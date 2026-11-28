@@ -246,6 +246,44 @@ fn bench_format_source_vs_with_parsed(c: &mut Criterion) {
     group.finish();
 }
 
+/// `generate_ledger` with a same-line comment on every transaction header and
+/// every posting.
+fn generate_commented_ledger(num_transactions: usize) -> String {
+    let mut out = String::new();
+    for (i, line) in generate_ledger(num_transactions).lines().enumerate() {
+        out.push_str(line);
+        if line.starts_with("  ") || line.contains(" * ") {
+            out.push_str(&format!(" ; comment {i}"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+// Trailing comments are written by the emitter at the end of the line it is
+// writing. They were once spliced into the finished output, shifting every
+// recorded line ending after the splice point, which made this shape
+// quadratic (24 s for 100k commented transactions). The scaling series makes
+// a regression to superlinear growth visible.
+fn bench_format_commented(c: &mut Criterion) {
+    let mut group = c.benchmark_group("format_commented");
+    group.sample_size(10);
+
+    for size in [1000, 10000, 50000] {
+        let ledger = generate_commented_ledger(size);
+        group.throughput(Throughput::Elements(size as u64));
+        group.bench_with_input(
+            BenchmarkId::new("format_source", size),
+            &ledger,
+            |b, ledger| {
+                b.iter(|| format_source(std::hint::black_box(ledger)));
+            },
+        );
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_parse_small,
@@ -257,5 +295,6 @@ criterion_group!(
     bench_tokenize_scaling,
     bench_tokenize_vs_parse,
     bench_format_source_vs_with_parsed,
+    bench_format_commented,
 );
 criterion_main!(benches);

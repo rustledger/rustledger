@@ -1098,6 +1098,11 @@ impl Out {
         self.line_suffix = None;
     }
 
+    /// Whether the formatter writes CRLF line endings.
+    const fn writes_crlf(&self) -> bool {
+        matches!(self.ending, LineEnding::Crlf)
+    }
+
     #[cfg(test)]
     fn truncate(&mut self, len: usize) {
         self.text.truncate(len);
@@ -2506,7 +2511,9 @@ fn emit_transaction(
     let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
     out.push_str(&date);
     out.push(' ');
-    out.push_str(&transaction_flag_string(d));
+    let flag = transaction_flag_string(d);
+    out.push_str(&flag);
+    let flag_end = out.len();
     if let Some(payee) = d.payee() {
         out.push(' ');
         out.push_str(payee.text());
@@ -2549,6 +2556,22 @@ fn emit_transaction(
             // DATE / flag / STRING etc. — header content has begun.
             _ => seen_content = true,
         }
+    }
+    // A letter flag the header ends with (`2024-05-12 P`) cannot be followed
+    // by a `\r`: beancount reads `P\r` as one invalid token (bean-check
+    // 3.2.3: `Invalid token: 'P'`), where `P\n` and `P \r\n` are a flag.
+    // So when the formatter writes CRLF, a space stands in between, as it
+    // does after a lone-marker comment (`push_comment_text`). A trailing
+    // comment, written at the end of the line (`Out::end_line_with`), already
+    // puts one there.
+    // LF output keeps no trailing blank: `P\n` reads as the flag, and
+    // bean-format writes it that way.
+    if out.len() == flag_end
+        && out.writes_crlf()
+        && flag.ends_with(|c: char| c.is_ascii_alphabetic())
+        && collect_trailing_comment(d.syntax()).is_none()
+    {
+        out.push(' ');
     }
     out.push('\n');
     // Body: a single source-order walk over the transaction's children,
@@ -5082,6 +5105,64 @@ mod tests {
             want.replace('\n', "\r\n")
                 .replace("line one\r\nline two", "line one\nline two")
         );
+    }
+
+    /// A header that ends with its flag, written with CRLF: a letter flag
+    /// keeps a space before the `\r` (beancount reads `P\r` as an invalid
+    /// token, and the certifier demoted the transaction), a symbol flag
+    /// needs none, and LF output keeps no trailing blank. Every case is
+    /// certified (no demotion) and a fixed point.
+    #[test]
+    fn test_format_crlf_bare_flag_header_certifies() {
+        let crlf = |src: &str| {
+            super::format_certified(
+                src,
+                None,
+                super::FormatOptions {
+                    line_ending: super::LineEnding::Crlf,
+                    ..super::FormatOptions::default()
+                },
+            )
+        };
+        for flag in [
+            "P", "S", "T", "C", "U", "R", "M", "*", "!", "#", "&", "?", "%",
+        ] {
+            for ending in ["\n", "\r\n"] {
+                for gap in ["", " "] {
+                    let src = format!(
+                        "2024-05-12 {flag}{gap}{ending}  Assets:A 1 USD{ending}  Assets:B{ending}"
+                    );
+                    let letter = flag.chars().all(|c| c.is_ascii_alphabetic());
+                    if letter && gap.is_empty() && ending == "\r\n" {
+                        // `P\r` is the input's own parse error: kept as written.
+                        assert_eq!(crlf(&src).0, src);
+                        continue;
+                    }
+                    let pad = if letter { " " } else { "" };
+                    let want =
+                        format!("2024-05-12 {flag}{pad}\r\n  Assets:A  1 USD\r\n  Assets:B\r\n");
+                    let (out, report) = crlf(&src);
+                    assert_eq!(out, want, "{src:?}");
+                    assert_eq!(report.demoted, 0, "{src:?}: {report:?}");
+                    assert!(!report.kept_whole_file, "{src:?}: {report:?}");
+                    assert_eq!(crlf(&out).0, out, "fixed point: {src:?}");
+                    // LF output: no trailing blank after the flag.
+                    let (lf, report) =
+                        super::__format_source_report(&src, GroupingStyle::default());
+                    assert_eq!(lf, want.replace(" \r\n", "\r\n").replace("\r\n", "\n"));
+                    assert_eq!(report.demoted, 0, "{src:?}: {report:?}");
+                }
+            }
+            // A trailing comment already separates the flag from the `\r`.
+            let (out, report) = crlf(&format!(
+                "2024-05-12 {flag} ; c\r\n  Assets:A 1 USD\r\n  Assets:B\r\n"
+            ));
+            assert_eq!(
+                out,
+                format!("2024-05-12 {flag} ; c\r\n  Assets:A  1 USD\r\n  Assets:B\r\n")
+            );
+            assert_eq!(report.demoted, 0, "{flag}: {report:?}");
+        }
     }
 
     #[test]

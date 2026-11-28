@@ -1031,18 +1031,21 @@ impl Verbatim {
     }
 }
 
-/// The text the formatter writes, recording every line ending it writes
-/// itself, as opposed to the line endings it copies from the source (inside a
-/// string literal, in a verbatim item).
+/// The text the formatter writes. `push('\n')` writes the formatter's own
+/// line ending, as opposed to the line endings it copies from the source
+/// (inside a string literal, in a verbatim item), which `push_str` writes.
 ///
-/// The record is what lets the emitter find the end of the line it just wrote
-/// (to put a trailing comment there, #3046) without lexing its own output
-/// again, and what makes the line ending a choice of the writer
-/// ([`LineEnding`]) instead of a rewrite of finished text.
+/// That distinction is what lets the emitter put a trailing comment at the
+/// end of the line it is writing (#3046) without lexing its own output again:
+/// [`Out::end_line_with`] holds the comment until the next line ending the
+/// formatter writes itself, so a `\n` inside a multi-line string is never
+/// taken for the end of the line. It is also what makes the line ending a
+/// choice of the writer ([`LineEnding`]) instead of a rewrite of finished
+/// text.
 pub(super) struct Out {
     text: String,
-    /// Where each line ending the formatter wrote starts, ascending.
-    line_ends: Vec<usize>,
+    /// Written just before the next line ending the formatter writes.
+    line_suffix: Option<String>,
     ending: LineEnding,
 }
 
@@ -1050,15 +1053,18 @@ impl Out {
     pub(super) const fn new(ending: LineEnding) -> Self {
         Self {
             text: String::new(),
-            line_ends: Vec::new(),
+            line_suffix: None,
             ending,
         }
     }
 
-    /// Write a character. `'\n'` writes the formatter's own line ending.
+    /// Write a character. `'\n'` writes the formatter's own line ending,
+    /// preceded by the pending line suffix ([`Out::end_line_with`]), if any.
     fn push(&mut self, c: char) {
         if c == '\n' {
-            self.line_ends.push(self.text.len());
+            if let Some(suffix) = self.line_suffix.take() {
+                self.text.push_str(&suffix);
+            }
             self.text.push_str(match self.ending {
                 LineEnding::Lf => "\n",
                 LineEnding::Crlf => "\r\n",
@@ -1074,26 +1080,27 @@ impl Out {
         self.text.push_str(s);
     }
 
-    /// Insert text without a line ending at `at`, which is not inside a
-    /// recorded line ending.
-    fn insert_str(&mut self, at: usize, s: &str) {
-        self.text.insert_str(at, s);
-        for end in self.line_ends.iter_mut().filter(|e| **e >= at) {
-            *end += s.len();
-        }
+    /// Write `suffix` (a same-line trailing comment) at the end of the line
+    /// being written: just before the next line ending the formatter writes
+    /// itself, never before a `\n` copied inside a string literal (#3046).
+    ///
+    /// Written in place rather than spliced into finished text: the splice
+    /// had to shift every line ending recorded after the insertion point,
+    /// a scan of the whole output per commented line, which made formatting
+    /// a ledger with a comment on every transaction quadratic.
+    fn end_line_with(&mut self, suffix: String) {
+        self.line_suffix = Some(suffix);
+    }
+
+    /// Drop a line suffix no line ending was written for (an emitter that
+    /// wrote no line ending of its own), so it cannot land on a later line.
+    fn clear_line_suffix(&mut self) {
+        self.line_suffix = None;
     }
 
     #[cfg(test)]
     fn truncate(&mut self, len: usize) {
         self.text.truncate(len);
-        self.line_ends.retain(|&e| e < len);
-    }
-
-    /// Where the first line ending the formatter wrote at or after `at`
-    /// starts.
-    fn line_end_from(&self, at: usize) -> Option<usize> {
-        let i = self.line_ends.partition_point(|&e| e < at);
-        self.line_ends.get(i).copied()
     }
 
     pub(super) fn into_string(self) -> String {
@@ -1902,13 +1909,18 @@ fn emit_directive(
     // content.
     emit_leading_comments(d.syntax(), out);
 
-    // Capture an optional same-line trailing comment so we can
-    // splice it back in immediately before the directive's
-    // terminating NEWLINE — see the comment-aware emit loop at
-    // the bottom of this function.
-    let trailing = collect_trailing_comment(d.syntax());
+    // A same-line trailing comment goes at the end of the directive's header
+    // line: before the first line ending the emitter writes. For single-line
+    // directives that is the only one and the comment lands on the directive
+    // line; for multi-line transactions it lands on the header line (where
+    // the source had it), not after the body. A multi-line string in the
+    // header (narration, query, custom value, note, ...) carries `\n` bytes
+    // of its own; `Out` never takes one of those for the end of the line, so
+    // the comment cannot move into the string and change its value (#3046).
+    if let Some(c) = collect_trailing_comment(d.syntax()) {
+        out.end_line_with(format!(" {c}"));
+    }
 
-    let len_before = out.len();
     match d {
         ast::Directive::Open(d) => emit_open(d, group, out),
         ast::Directive::Close(d) => emit_close(d, group, out),
@@ -1930,26 +1942,7 @@ fn emit_directive(
         ast::Directive::Popmeta(d) => emit_popmeta(d, out),
         ast::Directive::Transaction(d) => emit_transaction(d, align, group, out),
     }
-    // Splice the same-line trailing comment in: find the first '\n'
-    // after `len_before` that is OUTSIDE every string literal (= end of
-    // the directive's header line in the emitted bytes) and insert
-    // `" ; comment"` before it. For single-line directives that is the
-    // only line ending and this lands the comment on the directive line.
-    // For multi-line transactions it lands the comment on the header line
-    // (where the source had it), not after the body. A multi-line string
-    // in the header (narration, query, custom value, note, ...) carries
-    // `\n` bytes of its own; splicing before one of those moved the
-    // comment INTO the string and silently changed its value (#3046). The
-    // line endings the emitter wrote itself are recorded by `Out`, so the
-    // header's is found without reading the output again.
-    if let Some(c) = trailing
-        && let Some(insert_at) = out.line_end_from(len_before)
-    {
-        let mut splice = String::with_capacity(c.len() + 1);
-        splice.push(' ');
-        splice.push_str(&c);
-        out.insert_str(insert_at, &splice);
-    }
+    out.clear_line_suffix();
 }
 
 /// Whether `line` is one column-0 marker, which beancount reads as a bare
@@ -2635,10 +2628,13 @@ fn emit_posting(
     out: &mut Out,
 ) {
     // Posting-trailing comment (same-line, before the posting-line
-    // NEWLINE) — capture upfront so we can splice it back in just
-    // before that NEWLINE, preserving the user's attachment intent.
-    let trailing = collect_trailing_comment(p.syntax());
-    let posting_start = out.len();
+    // NEWLINE): written before the first line ending the emitter writes for
+    // the posting, not before a `\n` inside a string literal. A cost-spec
+    // label can be a multi-line string (`{"lab\nel"}`), and its `\n` is part
+    // of the value (#3046).
+    if let Some(c) = collect_trailing_comment(p.syntax()) {
+        out.end_line_with(format!(" {c}"));
+    }
 
     out.push_str(INDENT);
     let mut col = INDENT.len();
@@ -2730,19 +2726,6 @@ fn emit_posting(
         }
     }
     out.push('\n');
-    // Splice the trailing comment in BEFORE the posting-line
-    // NEWLINE: the first line ending the emitter wrote in the posting
-    // region (`Out` records them), not a `\n` inside a string literal. A
-    // cost-spec label can be a multi-line string (`{"lab\nel"}`), and its
-    // `\n` is part of the value (#3046).
-    if let Some(c) = trailing
-        && let Some(at) = out.line_end_from(posting_start)
-    {
-        let mut splice = String::with_capacity(c.len() + 1);
-        splice.push(' ');
-        splice.push_str(&c);
-        out.insert_str(at, &splice);
-    }
     // Posting body: emit attached metadata AND posting-internal comment
     // lines in source order, indented 4 (deeper than the posting's 2).
     // Comment-only lines inside a posting attach as COMMENT tokens of the
@@ -5065,6 +5048,40 @@ mod tests {
         let src = "2024-01-15 open Assets:Cash\n";
         let out = super::try_format_source(src).expect("clean input should format");
         assert_eq!(out, super::format_source(src));
+    }
+
+    /// Trailing comments are written at the end of the line being written
+    /// (`Out::end_line_with`), not spliced into finished text: the header's
+    /// lands after a multi-line narration's closing quote, each posting's on
+    /// its own line, in both line-ending modes, and one directive's comment
+    /// never reaches the next directive.
+    #[test]
+    fn test_format_trailing_comments_written_in_place() {
+        let src = "2024-01-01 open Assets:A ; open c\n\
+                   2024-01-02 * \"p\" \"line one\nline two\" ; head c\n  \
+                   Assets:A  1 USD ; post a\n  Assets:B ; post b\n\
+                   2024-01-03 close Assets:A\n";
+        let want = "2024-01-01 open Assets:A ; open c\n\
+                    2024-01-02 * \"p\" \"line one\nline two\" ; head c\n  \
+                    Assets:A  1 USD ; post a\n  Assets:B ; post b\n\
+                    2024-01-03 close Assets:A\n";
+        let (out, report) = super::__format_source_report(src, GroupingStyle::default());
+        assert_eq!(out, want);
+        assert_eq!(report.demoted, 0, "{report:?}");
+        assert!(!report.kept_whole_file, "{report:?}");
+        let crlf = super::format_source_with_options(
+            src,
+            super::FormatOptions {
+                line_ending: super::LineEnding::Crlf,
+                ..super::FormatOptions::default()
+            },
+        );
+        // The `\n` inside the narration is the string's own and stays.
+        assert_eq!(
+            crlf,
+            want.replace('\n', "\r\n")
+                .replace("line one\r\nline two", "line one\nline two")
+        );
     }
 
     #[test]

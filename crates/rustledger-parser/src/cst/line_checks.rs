@@ -12,7 +12,7 @@
 //! line).
 //!
 //! The builder now hands each line, in the role it gave it, to a
-//! [`BuildObserver`](super::parser::BuildObserver). [`Recorder`] runs the
+//! [`BuildObserver`]. [`Recorder`] runs the
 //! same canonical rules on the builder's own token slice, once, and keeps
 //! only the verdict: which top-level items hold a line some check could
 //! report on ([`LineChecks`]). The converter's checks then read the tree for

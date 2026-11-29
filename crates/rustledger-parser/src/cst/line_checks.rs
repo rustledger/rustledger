@@ -172,6 +172,7 @@ impl<'s> Recorder<'s> {
 }
 
 impl BuildObserver for Recorder<'_> {
+    #[inline]
     fn token(&mut self, kind: K, range: &Range<usize>) {
         // The column-0 comment rule of `DescendantsWalker::token`: a comment
         // no blank leads. The walk applies it in tree order, which is the
@@ -267,23 +268,29 @@ impl BuildObserver for Recorder<'_> {
     fn meta(&mut self, line: &[Token], on_posting: bool) {
         let line_end = line.last().map_or(self.start, |(_, r)| r.end);
         let (tokens, end) = header_line_tokens(line, line_end);
-        if !super::directive_header::is_plain_meta_line(tokens)
-            && (super::directive_header::first_meta_defect(tokens, end, self.src).is_some()
-                || super::convert::unevaluable_meta_value(tokens, self.src).is_some())
-        {
-            self.flags |= META;
-        }
-        if line.iter().any(|(k, _)| *k == K::LINK) {
-            self.checks.walk |= WALK;
+        // A plain line is `key: value` with one value that is no link, and
+        // blanks and a comment: nothing for the metadata check, nor for the
+        // walk's link rule (`tokens` is the whole line but its indent and
+        // `NEWLINE`).
+        if !super::directive_header::is_plain_meta_line(tokens) {
+            if super::directive_header::first_meta_defect(tokens, end, self.src).is_some()
+                || super::convert::unevaluable_meta_value(tokens, self.src).is_some()
+            {
+                self.flags |= META;
+            }
+            if line.iter().any(|(k, _)| *k == K::LINK) {
+                self.checks.walk |= WALK;
+            }
         }
         if self.kind != K::TRANSACTION {
             return;
         }
-        // The key as `report_duplicate_metadata` reads it: the line's
-        // `META_KEY`, without its colon.
-        let Some(key) = line
-            .iter()
-            .find(|(k, _)| *k == K::META_KEY)
+        // The key as `report_duplicate_metadata` reads it: the line's first
+        // `META_KEY` (it leads `tokens`, past the indent), without its colon.
+        let Some(key) = tokens
+            .first()
+            .filter(|(k, _)| *k == K::META_KEY)
+            .or_else(|| line.iter().find(|(k, _)| *k == K::META_KEY))
             .and_then(|(_, r)| self.src.get(r.clone()))
             .map(|t| t.trim_end_matches(':'))
         else {

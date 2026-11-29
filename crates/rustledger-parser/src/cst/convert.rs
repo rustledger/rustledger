@@ -3190,9 +3190,18 @@ pub(super) fn unevaluable_meta_value(
     tokens: &[(crate::SyntaxKind, std::ops::Range<usize>)],
     src: &str,
 ) -> Option<std::ops::Range<usize>> {
-    let key = tokens
+    use crate::SyntaxKind as K;
+    let key = tokens.iter().position(|(k, _)| *k == K::META_KEY)?;
+    // `cost_region_read` reads an expression only where an operator or a
+    // parenthesis stands, and answers `None` anywhere else: decided here
+    // first, before the two buffers below, for the plain values nearly every
+    // line has (`kk: 0`, `kk: 5 USD`).
+    if !tokens[key + 1..]
         .iter()
-        .position(|(k, _)| *k == crate::SyntaxKind::META_KEY)?;
+        .any(|(k, _)| matches!(k, K::PLUS | K::MINUS | K::STAR | K::SLASH | K::L_PAREN))
+    {
+        return None;
+    }
     let value: Vec<(crate::SyntaxKind, std::ops::Range<usize>)> = tokens[key + 1..]
         .iter()
         .filter(|(k, _)| !is_trivia_kind(*k))

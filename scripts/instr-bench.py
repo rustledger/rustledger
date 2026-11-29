@@ -450,8 +450,13 @@ def cmd_drift(a) -> int:
     table, over, uncovered = drift_report(baseline, current, a.threshold)
     out = [f"Cumulative instruction-count drift against `{baseline.get('ref')}` "
            f"(`{(baseline.get('commit') or '')[:12]}`), threshold +{a.threshold:g}%.", "", table, ""]
-    if uncovered:
-        out.append(f"Not in the baseline, so not checked: {', '.join(f'`{u}`' for u in uncovered)}.")
+    excluded = baseline.get("excluded", {})
+    for u in uncovered:
+        if u in excluded:
+            out.append(f"- `{u}` is deliberately not pinned: {excluded[u]}")
+    rest = [u for u in uncovered if u not in excluded]
+    if rest:
+        out.append(f"Not in the baseline, so not checked: {', '.join(f'`{u}`' for u in rest)}.")
     note = baseline.get("toolchain")
     if note and a.toolchain and note != a.toolchain:
         out.append(f"⚠️ The baseline was measured with Rust {note}, this run with {a.toolchain}: "

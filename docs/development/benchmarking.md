@@ -266,6 +266,10 @@ python3 scripts/instr-bench.py run --rledger target/profiling/rledger --out afte
 python3 scripts/instr-bench.py compare before.json after.json --baseline scripts/perf-baseline.json
 ```
 
+Compare numbers from the same environment only: counts include libc and the CPU features
+detected at run time, so a local build differs from CI's by 1–2% on identical source. Compare
+two local runs with each other, and CI with CI (the baseline is measured by CI for this reason).
+
 **Nightly (`profile.yml`):** the counts go to `history.jsonl` on the `profiling` branch
 (a `workloads` map per entry, alongside the original keys) and to the
 [dashboard](https://rustledger.github.io/rustledger/), whose source is

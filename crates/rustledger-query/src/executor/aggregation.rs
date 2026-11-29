@@ -234,7 +234,9 @@ impl<'a> Executor<'a> {
 
     pub(super) fn make_group_key(values: &[Value]) -> String {
         use std::fmt::Write;
-        let mut key = String::new();
+        // Sized for the common key, one or two short strings, so it is not
+        // grown a few bytes at a time once per row.
+        let mut key = String::with_capacity(32 * values.len());
         for (i, v) in values.iter().enumerate() {
             if i > 0 {
                 key.push('\x00'); // Null separator between values
@@ -322,9 +324,12 @@ impl<'a> Executor<'a> {
         if let Some(group_exprs) = group_by {
             // Use HashMap for O(1) grouping, with a Vec to preserve insertion order
             // so results without ORDER BY are deterministic across runs.
-            let mut group_map: HashMap<String, (Vec<Value>, Vec<&PostingContext<'a>>)> =
-                HashMap::default();
-            let mut key_order: Vec<String> = Vec::new();
+            // The groups in first-seen order, and each key's index into them.
+            // A row of a group already seen is a lookup by `&str`; this used
+            // to clone the key for every row to probe the map with it, and
+            // then look every group up again to put them in order.
+            let mut groups: Vec<(Vec<Value>, Vec<&PostingContext<'a>>)> = Vec::new();
+            let mut index: HashMap<String, usize> = HashMap::default();
 
             for ctx in postings {
                 let mut key_values = Vec::with_capacity(group_exprs.len());
@@ -333,18 +338,16 @@ impl<'a> Executor<'a> {
                 }
                 let hash_key = Self::make_group_key(&key_values);
 
-                let entry = group_map.entry(hash_key.clone()).or_insert_with(|| {
-                    key_order.push(hash_key);
-                    (key_values, Vec::new())
-                });
-                entry.1.push(ctx);
+                if let Some(&i) = index.get(hash_key.as_str()) {
+                    groups[i].1.push(ctx);
+                } else {
+                    index.insert(hash_key, groups.len());
+                    groups.push((key_values, vec![ctx]));
+                }
             }
 
-            // Return groups in insertion order for deterministic results
-            Ok(key_order
-                .into_iter()
-                .filter_map(|k| group_map.remove(&k))
-                .collect())
+            // Groups in insertion order for deterministic results
+            Ok(groups)
         } else {
             // No GROUP BY — pure aggregate. Always return exactly one group
             // so that COUNT(*) returns 0 and SUM/AVG return NULL on empty input,
@@ -462,7 +465,7 @@ impl<'a> Executor<'a> {
                 Self::eval_subscript(&self.evaluate_aggregate_expr(operand, group)?, key)
             }
             Expr::Function(func) => {
-                match func.name.to_uppercase().as_str() {
+                match super::UpperName::new(&func.name).as_str() {
                     "COUNT" => {
                         if func.args.len() > 1 {
                             return Err(QueryError::InvalidArguments(
@@ -1050,7 +1053,7 @@ impl<'a> Executor<'a> {
                 key,
             ),
             Expr::Function(func) => {
-                match func.name.to_uppercase().as_str() {
+                match super::UpperName::new(&func.name).as_str() {
                     "COUNT" => {
                         if func.args.len() > 1 {
                             return Err(QueryError::InvalidArguments(

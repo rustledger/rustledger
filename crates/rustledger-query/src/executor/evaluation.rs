@@ -407,13 +407,16 @@ impl Executor<'_> {
 
         match name {
             "date" => Ok(Value::Date(ctx.transaction.date)),
-            "account" => Ok(Value::String(posting.account.to_string())),
-            "narration" => Ok(Value::String(ctx.transaction.narration.to_string())),
+            // `as_str().to_owned()`, not `to_string()`: the same text, copied
+            // directly instead of written through the `Display` machinery,
+            // which was most of the cost of reading these columns.
+            "account" => Ok(Value::String(posting.account.as_str().to_owned())),
+            "narration" => Ok(Value::String(ctx.transaction.narration.as_str().to_owned())),
             "payee" => Ok(ctx
                 .transaction
                 .payee
                 .as_ref()
-                .map_or(Value::Null, |p| Value::String(p.to_string()))),
+                .map_or(Value::Null, |p| Value::String(p.as_str().to_owned()))),
             "flag" => Ok(Value::String(ctx.transaction.flag.to_string())),
             "tags" => Ok(Value::StringSet(
                 ctx.transaction
@@ -496,9 +499,9 @@ impl Executor<'_> {
             "year" => Ok(Value::Integer(ctx.transaction.date.year().into())),
             "month" => Ok(Value::Integer(ctx.transaction.date.month().into())),
             "day" => Ok(Value::Integer(ctx.transaction.date.day().into())),
-            "currency" => Ok(posting
-                .amount()
-                .map_or(Value::Null, |u| Value::String(u.currency.to_string()))),
+            "currency" => Ok(posting.amount().map_or(Value::Null, |u| {
+                Value::String(u.currency.as_str().to_owned())
+            })),
             "number" => Ok(posting
                 .amount()
                 .map_or(Value::Null, |u| Value::Number(u.number))),
@@ -530,7 +533,7 @@ impl Executor<'_> {
                 .cost
                 .as_ref()
                 .and_then(|c| c.currency.as_ref())
-                .map_or(Value::Null, |c| Value::String(c.to_string()))),
+                .map_or(Value::Null, |c| Value::String(c.as_str().to_owned()))),
             // Cost date — the *resolved* cost date, not the raw spec date: an
             // undated cost (`{150 USD}`) inherits the transaction date when
             // booked, which is what bean-query and the `#postings` table report.

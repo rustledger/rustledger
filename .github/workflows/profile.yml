@@ -251,11 +251,15 @@ jobs:
       - name: Compare with scripts/perf-baseline.json
         id: drift
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          # Exit 1 means "drifted", which this step must survive to record it:
+          # Actions runs `bash -e`, so a bare non-zero here would end the step
+          # before the summary and the output below, and the issue step would
+          # never run. The failure is raised by "Fail on drift" instead.
+          rc=0
           python3 scripts/instr-bench.py drift \
             --baseline scripts/perf-baseline.json --current dl/instr-results.json \
-            --threshold "$DRIFT_THRESHOLD" --toolchain 1.100.0 --markdown drift.md
-          rc=$?
+            --threshold "$DRIFT_THRESHOLD" --toolchain 1.100.0 --markdown drift.md || rc=$?
           cat drift.md >> "$GITHUB_STEP_SUMMARY"
           echo "over=$([ "$rc" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           [ "$rc" -le 1 ] || exit "$rc"

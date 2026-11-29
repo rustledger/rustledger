@@ -249,7 +249,7 @@ impl Executor<'_> {
         // implicit prices are kept in the database for internal
         // lookups but hidden from the `#prices` table for bean-query
         // compat.
-        let mut entries: Vec<_> = self.price_db.iter_explicit_entries().collect();
+        let mut entries: Vec<_> = self.price_db().iter_explicit_entries().collect();
         // Sort by (date, base_currency). NOT source order, unlike the other
         // system tables: these rows come from `price_db`, whose outer map is
         // an `FxHashMap` keyed by base currency, so iteration is grouped by

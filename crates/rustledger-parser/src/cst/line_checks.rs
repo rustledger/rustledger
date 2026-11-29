@@ -140,14 +140,56 @@ pub(super) struct Recorder<'s> {
     tokens: Vec<Token>,
     /// The metadata keys of the current transaction, and of its current
     /// posting.
-    txn_keys: Vec<&'s str>,
-    posting_keys: Vec<&'s str>,
+    txn_keys: KeySet<'s>,
+    posting_keys: KeySet<'s>,
     /// The last token was a blank (the column-0 comment rule).
     after_blank: bool,
 }
 
+/// The metadata keys seen so far on one transaction or posting.
+///
+/// A plain list while it is short, which is every real ledger; past
+/// [`KeySet::LIST_MAX`] keys it moves into a hash set, so one entry with
+/// tens of thousands of keys costs linear time, not one comparison per pair
+/// (`tests/metadata_many_keys.rs`).
+struct KeySet<'s> {
+    list: Vec<&'s str>,
+    set: std::collections::HashSet<&'s str>,
+}
+
+impl<'s> KeySet<'s> {
+    const LIST_MAX: usize = 16;
+
+    fn new() -> Self {
+        Self {
+            list: Vec::new(),
+            set: std::collections::HashSet::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.list.clear();
+        self.set.clear();
+    }
+
+    /// Adds `key`; false when it was already there.
+    fn insert(&mut self, key: &'s str) -> bool {
+        if self.set.is_empty() {
+            if self.list.contains(&key) {
+                return false;
+            }
+            if self.list.len() < Self::LIST_MAX {
+                self.list.push(key);
+                return true;
+            }
+            self.set.extend(self.list.drain(..));
+        }
+        self.set.insert(key)
+    }
+}
+
 impl<'s> Recorder<'s> {
-    pub(super) const fn new(src: &'s str) -> Self {
+    pub(super) fn new(src: &'s str) -> Self {
         Self {
             src,
             checks: LineChecks {
@@ -160,8 +202,8 @@ impl<'s> Recorder<'s> {
             start: 0,
             flags: 0,
             tokens: Vec::new(),
-            txn_keys: Vec::new(),
-            posting_keys: Vec::new(),
+            txn_keys: KeySet::new(),
+            posting_keys: KeySet::new(),
             after_blank: false,
         }
     }
@@ -299,7 +341,7 @@ impl BuildObserver for Recorder<'_> {
         else {
             return;
         };
-        let (keys, preset): (&mut Vec<&str>, &[&str]) = if on_posting {
+        let (keys, preset): (&mut KeySet<'_>, &[&str]) = if on_posting {
             (
                 &mut self.posting_keys,
                 &super::convert::POSTING_LOCATION_KEYS,
@@ -307,10 +349,8 @@ impl BuildObserver for Recorder<'_> {
         } else {
             (&mut self.txn_keys, &[])
         };
-        if preset.contains(&key) || keys.contains(&key) {
+        if preset.contains(&key) || !keys.insert(key) {
             self.flags |= DUP_META;
-        } else {
-            keys.push(key);
         }
     }
 
@@ -413,5 +453,26 @@ fn posting_line_tokens(line: &[Token]) -> (&[Token], usize) {
     match rest.iter().position(|(kind, _)| *kind == K::NEWLINE) {
         Some(at) => (&rest[..at], rest[at].1.start),
         None => (rest, line.last().map_or(0, |(_, r)| r.end)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeySet;
+
+    /// A repeat is found whether it falls among the first keys (the list) or
+    /// after the move into the hash set, and `clear` forgets both.
+    #[test]
+    fn test_key_set_finds_repeats_before_and_after_the_list_limit() {
+        let names: Vec<String> = (0..3 * KeySet::LIST_MAX).map(|i| format!("k{i}")).collect();
+        let mut keys = KeySet::new();
+        for (i, name) in names.iter().enumerate() {
+            assert!(keys.insert(name), "{name} is new");
+            assert!(!keys.insert(&names[0]), "k0 repeats after {i}");
+            assert!(!keys.insert(name), "{name} repeats");
+        }
+        keys.clear();
+        assert!(keys.insert(&names[0]));
+        assert!(keys.insert(&names[2 * KeySet::LIST_MAX]));
     }
 }

@@ -333,8 +333,12 @@ pub struct Executor<'a> {
     directives: &'a [Directive],
     /// Spanned directives (optional, for source location support).
     spanned_directives: Option<&'a [Spanned<Directive>]>,
-    /// Price database for `VALUE()` conversions.
-    price_db: crate::price::PriceDatabase,
+    /// Price database for `VALUE()` conversions, built from the directives
+    /// the first time a query reads a price ([`Self::price_db`]). Most
+    /// queries never do, and building it walks every transaction for its
+    /// implicit prices and sorts them: about 2% of a query on a 10k
+    /// investment ledger.
+    price_db: std::sync::OnceLock<crate::price::PriceDatabase>,
     /// Target currency for `VALUE()` conversions.
     target_currency: Option<String>,
     /// Query date for price lookups (defaults to today).
@@ -376,7 +380,12 @@ pub struct Executor<'a> {
     /// for a directive with no file in the source map (a synthesized pad
     /// transaction, an entry an embedder handed in), whose source columns
     /// then read NULL rather than an empty name and line 0 (#2825).
-    source_locations: Option<Vec<Option<SourceLocation>>>,
+    ///
+    /// Resolved from [`Self::spanned_directives`] and [`Self::source_map`] the
+    /// first time a query reads one ([`Self::get_source_location`]): a line
+    /// lookup per directive, which a query that reads no location paid for
+    /// nothing. Never filled without a source map.
+    source_locations: std::sync::OnceLock<Vec<Option<SourceLocation>>>,
     /// The source map, kept so per-posting source locations (the `lineno` /
     /// `filename` / `location` columns on posting rows) can be resolved from
     /// each posting's own span, not just the enclosing directive's.
@@ -765,8 +774,6 @@ impl<'a> Executor<'a> {
     /// unset). Without the second, `BALANCES` and `account_balance` refuse a
     /// ledger booked under a global NONE or AVERAGE method (#2386).
     pub fn new(directives: &'a [Directive]) -> Self {
-        let price_db = crate::price::PriceDatabase::from_directives(directives);
-
         // Build account info cache from Open/Close directives
         let mut account_info: FxHashMap<String, AccountInfo> = FxHashMap::default();
         let mut commodity_meta: FxHashMap<String, rustledger_core::Metadata> = FxHashMap::default();
@@ -801,7 +808,7 @@ impl<'a> Executor<'a> {
         Self {
             directives,
             spanned_directives: None,
-            price_db,
+            price_db: std::sync::OnceLock::new(),
             target_currency: None,
             query_date: jiff::ZonedDateTime::now().date(),
             account_types: rustledger_core::AccountTypes::default(),
@@ -811,7 +818,7 @@ impl<'a> Executor<'a> {
             sub_cache: RwLock::default(),
             account_info,
             commodity_meta,
-            source_locations: None,
+            source_locations: std::sync::OnceLock::new(),
             source_map: None,
             tables: CreatedTables::default(),
             balance_discrepancies: FxHashMap::default(),
@@ -903,34 +910,6 @@ impl<'a> Executor<'a> {
         spanned_directives: &'a [Spanned<Directive>],
         source_map: &'a SourceMap,
     ) -> Self {
-        // Build price database from spanned directives — two passes
-        // (mirrors `PriceDatabase::from_directives`).
-        // Pass 1: explicit Price directives.
-        // Pass 2: implicit prices from transactions, gated on the
-        // `(base, quote, date)` tuples already added by pass 1 so the
-        // plugin's output (which lands as explicit Price directives in
-        // pass 1) isn't duplicated by pass 2's transaction walk
-        // (issue #1006).
-        let mut price_db = crate::price::PriceDatabase::new();
-        for spanned in spanned_directives {
-            if let Directive::Price(p) = &spanned.value {
-                price_db.add_price(p);
-            }
-        }
-        let explicit = price_db.snapshot_keys();
-        for spanned in spanned_directives {
-            if let Directive::Transaction(txn) = &spanned.value {
-                price_db.add_implicit_prices_from_transaction(txn, &explicit);
-            }
-        }
-        price_db.sort_prices();
-
-        // Build source locations
-        let source_locations: Vec<Option<SourceLocation>> = spanned_directives
-            .iter()
-            .map(|spanned| location_in(source_map, spanned.file_id, spanned.span.start))
-            .collect();
-
         // Build account info cache from Open/Close directives
         let mut account_info: FxHashMap<String, AccountInfo> = FxHashMap::default();
         let mut commodity_meta: FxHashMap<String, rustledger_core::Metadata> = FxHashMap::default();
@@ -965,7 +944,7 @@ impl<'a> Executor<'a> {
         Self {
             directives: &[], // Empty - we use spanned_directives instead
             spanned_directives: Some(spanned_directives),
-            price_db,
+            price_db: std::sync::OnceLock::new(),
             target_currency: None,
             query_date: jiff::ZonedDateTime::now().date(),
             account_types: rustledger_core::AccountTypes::default(),
@@ -975,7 +954,7 @@ impl<'a> Executor<'a> {
             sub_cache: RwLock::default(),
             account_info,
             commodity_meta,
-            source_locations: Some(source_locations),
+            source_locations: std::sync::OnceLock::new(),
             source_map: Some(source_map),
             tables: CreatedTables::default(),
             balance_discrepancies: FxHashMap::default(),
@@ -1037,10 +1016,49 @@ impl<'a> Executor<'a> {
 
     /// Get the source location for a directive by index.
     fn get_source_location(&self, directive_index: usize) -> Option<&SourceLocation> {
+        let (Some(spanned), Some(source_map)) = (self.spanned_directives, self.source_map) else {
+            return None;
+        };
         self.source_locations
-            .as_ref()
-            .and_then(|locs| locs.get(directive_index))
+            .get_or_init(|| {
+                spanned
+                    .iter()
+                    .map(|spanned| location_in(source_map, spanned.file_id, spanned.span.start))
+                    .collect()
+            })
+            .get(directive_index)
             .and_then(Option::as_ref)
+    }
+
+    /// The price database, built on first use (see the field).
+    pub(super) fn price_db(&self) -> &crate::price::PriceDatabase {
+        self.price_db.get_or_init(|| {
+            let Some(spanned_directives) = self.spanned_directives else {
+                return crate::price::PriceDatabase::from_directives(self.directives);
+            };
+            // Two passes over the spanned directives (mirrors
+            // `PriceDatabase::from_directives`).
+            // Pass 1: explicit Price directives.
+            // Pass 2: implicit prices from transactions, gated on the
+            // `(base, quote, date)` tuples already added by pass 1 so the
+            // plugin's output (which lands as explicit Price directives in
+            // pass 1) isn't duplicated by pass 2's transaction walk
+            // (issue #1006).
+            let mut price_db = crate::price::PriceDatabase::new();
+            for spanned in spanned_directives {
+                if let Directive::Price(p) = &spanned.value {
+                    price_db.add_price(p);
+                }
+            }
+            let explicit = price_db.snapshot_keys();
+            for spanned in spanned_directives {
+                if let Directive::Transaction(txn) = &spanned.value {
+                    price_db.add_implicit_prices_from_transaction(txn, &explicit);
+                }
+            }
+            price_db.sort_prices();
+            price_db
+        })
     }
 
     /// Resolve a (file + line) source location from a span's start offset; see
@@ -2607,7 +2625,7 @@ impl<'a> Executor<'a> {
                 } else {
                     self.query_date
                 };
-                match self.price_db.get_price(&base, &quote, date) {
+                match self.price_db().get_price(&base, &quote, date) {
                     Some(price) => Ok(Value::Number(price)),
                     None => Ok(Value::Null),
                 }
@@ -2759,9 +2777,9 @@ impl<'a> Executor<'a> {
                 // Helper closure to convert an amount
                 let convert_amount = |amt: &Amount| -> Option<Amount> {
                     if let Some(d) = date {
-                        self.price_db.convert(amt, &target_currency, d)
+                        self.price_db().convert(amt, &target_currency, d)
                     } else {
-                        self.price_db.convert_latest(amt, &target_currency)
+                        self.price_db().convert_latest(amt, &target_currency)
                     }
                 };
 
@@ -3617,8 +3635,8 @@ impl<'a> Executor<'a> {
         //   if no such price exists, the conversion silently returns the raw units.
         let convert_one = |amount: &Amount| -> Option<Amount> {
             match at_date {
-                Some(d) => self.price_db.convert(amount, &target_currency, d),
-                None => self.price_db.convert_latest(amount, &target_currency),
+                Some(d) => self.price_db().convert(amount, &target_currency, d),
+                None => self.price_db().convert_latest(amount, &target_currency),
             }
         };
 

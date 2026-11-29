@@ -9,7 +9,7 @@
 //! multi-line and unicode strings with escapes, comments in every slot
 //! (header-trailing, own-line inside a body, posting-trailing, metadata-
 //! trailing, between directives, org-mode headings), metadata of every value
-//! type, tags and links, cost specs (per-unit, total, compound, dated,
+//! type, tags and links (on the header and on continuation lines), cost specs (per-unit, total, compound, dated,
 //! labelled, merge), prices, arithmetic, 28-digit numbers, thousands
 //! separators, deliberately sloppy spacing (tabs, runs of spaces), and a
 //! whole-file BOM, CRLF line endings and a missing final newline.
@@ -218,6 +218,24 @@ fn posting() -> impl Strategy<Value = String> {
         )
 }
 
+/// A tag/link continuation line after a transaction header (`  #a ^b`),
+/// with an optional trailing comment. Beancount accepts these before the
+/// first posting, before or after the transaction's metadata.
+fn tag_line() -> impl Strategy<Value = String> {
+    (
+        indent(),
+        prop::collection::vec(
+            prop_oneof![
+                "#[a-z][a-z0-9-]{0,6}".prop_map(|s| s),
+                "\\^[a-z][a-z0-9_.]{0,6}".prop_map(|s| s),
+            ],
+            1..3,
+        ),
+        trailing(),
+    )
+        .prop_map(|(ind, tl, c)| format!("{ind}{}{c}", tl.join(" ")))
+}
+
 /// An own-line comment inside a body, at any indent (not column 0: there
 /// it ends a transaction, as in beancount), or none.
 fn body_comment() -> impl Strategy<Value = Option<String>> {
@@ -243,36 +261,47 @@ fn transaction() -> impl Strategy<Value = String> {
         tags_links(),
         trailing(),
         meta_lines("  "),
+        prop_oneof![3 => Just(Vec::new()), 1 => prop::collection::vec(tag_line(), 1..3)],
+        any::<bool>(),
         prop::collection::vec((body_comment(), posting()), 0..4),
         body_comment(),
     )
-        .prop_map(|(d, flag, strings, tl, c, meta, postings, last_comment)| {
-            // A one-letter flag needs a space, a tab or a `\n` after it (a
-            // CRLF's `\r` is none), as beancount lexes it.
-            let flag = if flag == "P" && strings.is_empty() && tl.is_empty() {
-                "*"
-            } else {
-                flag
-            };
-            let mut out = format!("{d} {flag}{strings}{tl}{c}");
-            for m in meta {
-                out.push('\n');
-                out.push_str(&m);
-            }
-            for (comment, p) in &postings {
-                if let Some(bc) = comment {
+        .prop_map(
+            |(d, flag, strings, tl, c, meta, tag_lines, tags_first, postings, last_comment)| {
+                // A one-letter flag needs a space, a tab or a `\n` after it (a
+                // CRLF's `\r` is none), as beancount lexes it.
+                let flag = if flag == "P" && strings.is_empty() && tl.is_empty() {
+                    "*"
+                } else {
+                    flag
+                };
+                let mut out = format!("{d} {flag}{strings}{tl}{c}");
+                // Tag/link continuation lines before the first posting, before
+                // or after the metadata (beancount accepts both).
+                let (first, second) = if tags_first {
+                    (tag_lines, meta)
+                } else {
+                    (meta, tag_lines)
+                };
+                for line in first.iter().chain(&second) {
                     out.push('\n');
-                    out.push_str(bc);
+                    out.push_str(line);
                 }
-                out.push('\n');
-                out.push_str(p);
-            }
-            if let Some(bc) = last_comment {
-                out.push('\n');
-                out.push_str(&bc);
-            }
-            out
-        })
+                for (comment, p) in &postings {
+                    if let Some(bc) = comment {
+                        out.push('\n');
+                        out.push_str(bc);
+                    }
+                    out.push('\n');
+                    out.push_str(p);
+                }
+                if let Some(bc) = last_comment {
+                    out.push('\n');
+                    out.push_str(&bc);
+                }
+                out
+            },
+        )
 }
 
 fn simple_directive() -> impl Strategy<Value = String> {

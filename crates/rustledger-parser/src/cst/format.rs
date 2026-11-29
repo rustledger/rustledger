@@ -1643,11 +1643,22 @@ pub fn format_parsed_range_with_options(
     let input = Reading::new(&source, Some(parse_result), Some((prefix, suffix)));
     let (out, _) = certify::format_certified(&frontend, &input);
     // The text outside the snap is copied as written, so the output differs
-    // from the source only between the same prefix and suffix.
-    let replacement = out
-        .get(prefix..out.len().saturating_sub(suffix))
-        .filter(|_| out.len() >= prefix + suffix)
-        .unwrap_or(&source[prefix..source.len() - suffix]);
+    // from the source only between the same prefix and suffix. The edit
+    // replaces the snap alone, so an output that changed anything outside it
+    // would be applied wrongly: that is a bug (asserted in debug builds and
+    // tests), and a release build makes no change rather than a wrong one.
+    let (head, tail) = (&source[..prefix], &source[source.len() - suffix..]);
+    let outside_kept = out.len() >= prefix + suffix && out.starts_with(head) && out.ends_with(tail);
+    debug_assert!(
+        outside_kept,
+        "range formatting changed text outside the range: {source:?} -> {out:?} \
+         (prefix {prefix}, suffix {suffix})"
+    );
+    let replacement = if outside_kept {
+        &out[prefix..out.len() - suffix]
+    } else {
+        &source[prefix..source.len() - suffix]
+    };
     Some((snap, replacement.to_string()))
 }
 
@@ -1701,14 +1712,30 @@ fn range_snap(node: &crate::SyntaxNode, range: rowan::TextRange) -> Option<rowan
         // token does not, but its emitted line ends with one. Take the
         // comment's own NEWLINE into the snap, so the replacement covers
         // the line it writes instead of adding a blank line on every run
-        // (#2838).
-        let end = if let rowan::NodeOrToken::Token(t) = &el
-            && let Some(next) = t.next_sibling_or_token()
-            && next.kind() == crate::SyntaxKind::NEWLINE
-        {
-            next.text_range().end()
-        } else {
-            child_range.end()
+        // (#2838). Blanks between the comment and its NEWLINE (a stray `\r`
+        // run, `; c\r\r\n`, is WHITESPACE) are on the same line: the
+        // whole-file formatter drops them with the line ending it rewrites,
+        // so the snap takes them too; stopping at them left the source's
+        // line ending after the written one, a blank line the whole file
+        // does not have. On the last line, without a NEWLINE, the blanks up
+        // to the end of the file are taken for the same reason.
+        let end = match &el {
+            rowan::NodeOrToken::Token(t) => {
+                let mut blanks_end = child_range.end();
+                let mut next = t.next_sibling_or_token();
+                while let Some(n) = next.as_ref()
+                    && n.kind() == crate::SyntaxKind::WHITESPACE
+                {
+                    blanks_end = n.text_range().end();
+                    next = n.next_sibling_or_token();
+                }
+                match next {
+                    Some(n) if n.kind() == crate::SyntaxKind::NEWLINE => n.text_range().end(),
+                    None => blanks_end,
+                    Some(_) => child_range.end(),
+                }
+            }
+            rowan::NodeOrToken::Node(_) => child_range.end(),
         };
         snap_end = Some(snap_end.map_or(end, |e| e.max(end)));
     }

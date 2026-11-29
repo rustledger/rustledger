@@ -101,6 +101,27 @@ fn test_range_formatting_equals_whole_file_on_edge_shapes() {
             "2024-01-01 open   Assets:A\r\n2024-01-02 open   Assets:B\r\n",
         ),
         ("BOM", "\u{FEFF}2024-01-01 open   Assets:A\n"),
+        // A stray `\r` run between a top-level comment and its line ending
+        // is WHITESPACE before the NEWLINE: the snap stopped at it, so the
+        // range edit kept `\r\r\n` after the `\n` it wrote.
+        ("comment, stray CRs", "; c\r\r\n2024-01-01 open Assets:A\n"),
+        (
+            "comment, stray CR before CRLF",
+            "; c\r\r\n2024-01-01 open Assets:A\r\n",
+        ),
+        (
+            "comment, trailing blanks",
+            "; c \t\n2024-01-01 open Assets:A\n",
+        ),
+        (
+            "comment between directives, stray CRs",
+            "2024-01-01 open Assets:A\n; c\r\r\n\n2024-01-02 open Assets:B\n",
+        ),
+        (
+            "comment, stray CRs at EOF",
+            "2024-01-01 open Assets:A\n; c\r\r",
+        ),
+        ("comment, stray CRs, final NL", "; c\r\r\n"),
     ] {
         check(label, src);
     }
@@ -126,4 +147,21 @@ fn test_range_formatting_equals_whole_file_on_generated_ledgers() {
         }
         Ok(())
     });
+}
+
+/// The selection is exactly a comment whose line ends with a stray `\r`
+/// run: the edit covers the comment's whole line, `\r\r\n` included, and
+/// writes what whole-file formatting writes there.
+#[test]
+fn test_range_formatting_comment_with_stray_crs_takes_its_line() {
+    let src = "; c\r\r\n2024-01-01 open Assets:A\n";
+    let parsed = parse(src);
+    let comment = TextRange::new(0.into(), 3.into());
+    let (snap, replacement) =
+        format_parsed_range(&parsed, comment, GroupingStyle::default()).expect("a snap");
+    assert_eq!(snap, TextRange::new(0.into(), 6.into()));
+    assert_eq!(replacement, "; c\n");
+    let mut edited = src.to_string();
+    edited.replace_range(0..6, &replacement);
+    assert_eq!(edited, format_source(src));
 }

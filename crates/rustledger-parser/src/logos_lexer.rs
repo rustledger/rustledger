@@ -1033,6 +1033,41 @@ impl<'src> TokenIter<'src> {
         (token, span.into())
     }
 
+    /// Emit a line break, the start of the next line.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn emit_newline(&mut self, span: Range<usize>) -> (Token<'src>, Span) {
+        self.at_line_start = true;
+        self.last_newline_end = span.end;
+        (Token::Newline, span.into())
+    }
+
+    /// Whether a token that starts at `start` is at column 0, where the
+    /// line-start rules apply.
+    #[inline]
+    const fn at_column_0(&self, start: usize) -> bool {
+        self.at_line_start && start == self.last_newline_end
+    }
+
+    /// Whether the blanks the lexer just made at `span` are not followed by
+    /// more blanks or a `\r`, so the stray-`\r` step
+    /// (`stray_cr_trivia_end`) would scan an empty run, find no `\r`, and
+    /// only record the run as failed; it is recorded here instead. Nothing
+    /// after that step touches a `Whitespace` but the AST path's dropping.
+    #[inline]
+    fn plain_blanks(&mut self, span: &Range<usize>) -> bool {
+        if matches!(
+            self.source.as_bytes().get(span.end),
+            Some(b' ' | b'\t' | b'\r')
+        ) {
+            return false;
+        }
+        if span.start >= self.stray_cr_failed_until {
+            self.stray_cr_failed_until = span.end;
+        }
+        true
+    }
+
     /// The one-character token `next` splits off a `#!`, `#+` or `%`
     /// comment token that starts where the lexer stands, when it would split
     /// it: a `#` (HASH) for a `#!` or `#+` that is not at column 0, and a `%`
@@ -1461,7 +1496,64 @@ pub(crate) mod test_counters {
 impl<'src> Iterator for TokenIter<'src> {
     type Item = (Token<'src>, Span);
 
+    /// The common case inline, so a consumer's loop runs it without a call
+    /// of its own: nothing pending, a first byte that no comment split
+    /// (`split_comment_start`) looks at, and a token no rewrite applies to
+    /// (`rewrite_free`). Any other token goes through the same steps as
+    /// before, out of line (`finish_lexed`, `next_slow`).
+    // Always: a plain `#[inline]` left it out of line, a call per token.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
+        #[cfg(test)]
+        let fast = !test_counters::SLOW_PATH_ONLY.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let fast = true;
+        if fast
+            && self.pending.is_none()
+            && let Some(&first) = self.lexer.remainder().as_bytes().first()
+            && first != b'#'
+            && first != b'%'
+        {
+            // Not `None`: the lexer has input left, so it makes a token or
+            // an error.
+            let result = self.lexer.next()?;
+            let span = self.lexer.span();
+            match result {
+                Ok(token) if rewrite_free(&token) => return Some(self.emit_token(token, span)),
+                // Three more kinds the steps leave as lexed, decided as they
+                // decide them: a line break (only its own arm asks for it);
+                // a `*`, `!` or `:` that is not at column 0 (only the
+                // column-0 arms ask for those); and, on the CST path, blanks
+                // the stray-`\r` step has nothing to do for.
+                Ok(Token::Newline) => return Some(self.emit_newline(span)),
+                Ok(token @ (Token::Star | Token::Pending | Token::Colon))
+                    if !self.at_column_0(span.start) =>
+                {
+                    return Some(self.emit_token(token, span));
+                }
+                Ok(Token::Whitespace(blanks))
+                    if self.keep_whitespace && self.plain_blanks(&span) =>
+                {
+                    return Some(self.emit_token(Token::Whitespace(blanks), span));
+                }
+                result => {
+                    if let Some(item) = self.finish_lexed(result, span) {
+                        return Some(item);
+                    }
+                }
+            }
+        }
+        self.next_slow()
+    }
+}
+
+impl<'src> TokenIter<'src> {
+    /// [`Iterator::next`] after its inline fast path: the pending token,
+    /// the comment splits, the end of a line-at-a-time chunk, and every
+    /// token the lexer makes from there on, until one is emitted.
+    #[inline(never)]
+    fn next_slow(&mut self) -> Option<(Token<'src>, Span)> {
         if let Some(pending) = self.pending.take() {
             return Some(pending);
         }
@@ -1474,7 +1566,7 @@ impl<'src> Iterator for TokenIter<'src> {
             // relexed the rest of the line, which was quadratic (#2989). The
             // token then goes through every step below, as the split one did,
             // so an indented one still gets its `Indent`.
-            let (mut result, mut span) = if let Some(token) = self.split_comment_start() {
+            let (result, span) = if let Some(token) = self.split_comment_start() {
                 let start = self.lex_end - self.lexer.remainder().len();
                 self.lexer.bump(1);
                 (Ok(token), start..start + 1)
@@ -1511,442 +1603,449 @@ impl<'src> Iterator for TokenIter<'src> {
                     }
                     _ => {}
                 }
-                // Blanks not followed by more blanks or a `\r`: the stray-`\r`
-                // step (`stray_cr_trivia_end`) scans an empty run, finds no
-                // `\r`, and only records the run as failed; nothing after it
-                // touches a `Whitespace`.
-                if let Ok(Token::Whitespace(blanks)) = result
-                    && fast
-                    && !matches!(source.as_bytes().get(span.end), Some(b' ' | b'\t' | b'\r'))
-                {
-                    if span.start >= self.stray_cr_failed_until {
-                        self.stray_cr_failed_until = span.end;
-                    }
-                    if !self.keep_whitespace {
-                        continue;
-                    }
-                    return Some(self.emit_token(Token::Whitespace(blanks), span));
-                }
                 (result, span)
             };
-            if let Some(end) = self.stray_cr_trivia_end(&result, &span) {
-                self.lexer.bump(end - span.end);
-                span.end = end;
-                result = Ok(Token::Whitespace(&source[span.clone()]));
+            if let Some(item) = self.finish_lexed(result, span) {
+                return Some(item);
             }
-            // Where the lexer's own error starts, when `result` is one. Past
-            // `span.start` only for a lone capital merged into the error
-            // after it (below).
-            let mut error_start = span.start;
-            // beancount lexes a lone capital letter (its `CAPITAL`) only
-            // before a space, tab or `\n` (`[A-Z]/[ \t\n]`). Glued to anything
-            // else, no rule takes it, so it starts an invalid token there that
-            // runs to the next space: `R\x04` is `Invalid token: 'R\x04'` and
-            // `Assets:a` is `Invalid token: 'Assets:a'`. Here a lone capital is
-            // a `Currency` (or a `Flag`) wherever it stands, and what follows
-            // lexes on its own (`Assets:a` is `A`, the key `ssets:` and an
-            // error `a`). So the run from the capital to the next blank is one
-            // error, as there. When the rest of the run holds an error, this
-            // lookahead finds it and hands back a lexer standing at the run's
-            // end; otherwise
-            // the rule after it makes the capital the error, which the `Err`
-            // arm runs to the blank.
-            if is_lone_capital(&result)
-                && span.end >= self.capital_run_clean_until
-                && let Some((at, lexer)) = self.error_later_in_run(span.end)
-            {
-                error_start = at;
-                span.end = lexer.span().end;
-                self.lexer = lexer;
-                result = Err(());
-            }
-            // A lone capital glued to a non-blank whose run otherwise lexes
-            // (`U~SD`, `U?SD`, `V,`, `T#!`): the run is beancount's invalid
-            // token all the same (#2982). It was a token here, and the
-            // parser's glued one-letter rules reported it, one error, which
-            // matched on a clean line. After an earlier invalid token on the
-            // line, the line's construct checks are quieted (beancount's
-            // recovery discards the rest of it), that error with them, so
-            // `  Assets:A  $ U~SD` lost the `'U~SD'` beancount reports; and a
-            // first glued capital reported through grammar errors (sometimes
-            // two) stood before the line's first invalid token, so a later
-            // one was miscounted. Lexed as beancount lexes it, the run is the
-            // line's invalid token wherever it stands; the `Err` arm runs it
-            // to the next blank. A capital before a blank, a `\r` (the
-            // stray-`\r` rule below decides it) or the end of the source is
-            // left to the rules that already handle it, and so is a
-            // transaction's flag (`flag_position`) and a run a flag leads
-            // (`capital_rule_applies`): `txn_header`'s glued-flag rule reports
-            // it and keeps the transaction (`2024-01-02 P;c`), and an indented
-            // date's flag keeps beancount's two errors there (#2966's
-            // `identify_directive` arm reads only a one-letter error as one).
-            //
-            // Cheap tests first, and a flag-led run is decided once: every
-            // capital in it stays a token, so the lexer goes on inside the run
-            // and `capital_rule_applies` (which scans back to the run's start)
-            // would run for each of them, quadratic on `P"x"T"x"T...`.
-            if is_lone_capital(&result)
-                && span.start >= self.flag_led_run_until
-                && source
-                    .as_bytes()
-                    .get(span.end)
-                    .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                && self.flag_position(span.start).is_none()
-            {
-                if self.capital_rule_applies(span.start) {
-                    result = Err(());
-                } else {
-                    let rest = &source.as_bytes()[span.end..];
-                    let run_len = rest
-                        .iter()
-                        .position(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                        .unwrap_or(rest.len());
-                    #[cfg(test)]
-                    test_counters::CAPITAL_RULE_SCANNED_BYTES.with(|c| c.set(c.get() + run_len));
-                    self.flag_led_run_until = span.end + run_len;
-                }
-            }
-            // A `\r` that is not part of a line ending is none of the three
-            // either, so a lone capital glued to one is beancount's invalid
-            // token, which ends at the `\r` (#2966): `B\r$` is
-            // `Invalid token: 'B'`, then `\r` as a blank, then `'$'`, and
-            // `1N\rAssets:A` is `'N'`. That `\r` is mid-line, so it is
-            // trivia (`stray_cr_trivia_end`). A CRLF's `\r` is left to the
-            // parser's glued one-letter rules, as before, and so is a
-            // transaction's flag (`capital_rule_applies`).
-            if is_lone_capital(&result)
-                && self.stray_cr_follows(span.end)
-                && self.capital_rule_applies(span.start)
-            {
-                result = Err(());
-            }
-            // A `%` that is not at column 0 is a FLAG in beancount (`[!&#?%]`),
-            // never a comment: `  % Assets:A  1 USD` is a flagged posting and
-            // `2024-01-01 % "x"` a transaction there (#2802). Only a column-0 `%`
-            // line is skipped, as a whole-line comment. Lexing it as a comment to
-            // the end of the line dropped the posting, or the rest of the line, in
-            // silence. Rewritten here, before the arms below, so an indented one
-            // still gets its `Indent` like any other token; the lexer resumes
-            // right after it, and a stray `%` elsewhere is reported by the line's
-            // own rule.
-            //
-            // A column-0 `%` with nothing after it on its line is a FLAG too:
-            // beancount's rule is `^{FLAGS}/.`, which needs one more character
-            // before the line ending, so a bare `%` line is its `unexpected
-            // FLAG` error there (#2779). A `\r` counts as that character, so a
-            // bare `%` on a CRLF line is still skipped.
-            if matches!(result, Ok(Token::PercentComment(_)))
-                && !(self.at_line_start
-                    && span.start == self.last_newline_end
-                    && beancount_ignores_line(&source[span.start..]))
-            {
-                // `split_comment_start` takes every such `%` before logos
-                // lexes it, so this is a fallback; counted so the linear-cost
-                // test sees it if that ever stops being so.
-                #[cfg(test)]
-                test_counters::SPLIT_COMMENT_LEXED_BYTES.with(|c| c.set(c.get() + span.len()));
-                self.restart_lexer(span.start + 1);
-                span.end = span.start + 1;
-                result = Ok(Token::Flag(&source[span.clone()]));
-            }
-            // A `#!` or `#+` that is not at column 0 is a `#` (HASH) in
-            // beancount, then a `!` (FLAG) or a `+` (PLUS), and the rest of
-            // its line lexes as usual (#2928): only a column-0 `#` line is
-            // skipped (`^[\*\:\#]/.`). Lexing it as one `Shebang` or
-            // `EmacsDirective` token to the end of the line hid every invalid
-            // token after it (`2024-01-02 * "x" #!cd` is two errors there, the
-            // grammar's and `Invalid token: 'cd'`, and was one here), and an
-            // indented `  #!x` line was skipped as a comment where beancount
-            // reports it. Rewritten here, as `%` is above, so an indented one
-            // gets its `Indent`; the lexer resumes right after the `#`.
-            if matches!(result, Ok(Token::Shebang(_) | Token::EmacsDirective(_)))
-                && !(self.at_line_start && span.start == self.last_newline_end)
-            {
-                // A fallback, as for `%` above: `split_comment_start` takes
-                // these first.
-                #[cfg(test)]
-                test_counters::SPLIT_COMMENT_LEXED_BYTES.with(|c| c.set(c.get() + span.len()));
-                self.restart_lexer(span.start + 1);
-                span.end = span.start + 1;
-                result = Ok(Token::Hash);
-            }
+        }
+    }
 
-            // A comment runs to the end of its line, a `\r` with more of the
-            // line after it included, as in beancount (`;.*`: flex's `.` takes
-            // a `\r`), and as the column-0 `#` arm below already reads it. The
-            // regexes stop at any `\r`, which left the rest of the line as
-            // tokens of its own: the parser read the line as one comment, but
-            // the formatter, writing only the comment token, deleted the rest
-            // of it or moved it to a line of its own, where it was an error.
-            // A CRLF's `\r`, and a stray run before the line ending, stay out
-            // (`line_end_before_newline`). A `;` glued to a lone capital
-            // (`T;c`) is not a comment there but part of an invalid token,
-            // which a `\r` ends like any blank, so that run is left alone.
-            if let Ok(
-                Token::Comment(_)
-                | Token::PercentComment(_)
-                | Token::Shebang(_)
-                | Token::EmacsDirective(_),
-            ) = result
-                && source.as_bytes().get(span.end) == Some(&b'\r')
-                && !glued_to_lone_capital(source.as_bytes(), span.start)
+    /// Every rewrite step of [`Iterator::next`], for a token the lexer has
+    /// just made (or a comment split has): the token to emit, or `None`
+    /// when the step drops it (the AST path's blanks), so the caller lexes
+    /// on.
+    #[inline(never)]
+    fn finish_lexed(
+        &mut self,
+        mut result: Result<Token<'src>, ()>,
+        mut span: Range<usize>,
+    ) -> Option<(Token<'src>, Span)> {
+        let source = self.source;
+        #[cfg(test)]
+        let fast = !test_counters::SLOW_PATH_ONLY.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let fast = true;
+        if let Ok(Token::Whitespace(blanks)) = result
+            && fast
+            && self.plain_blanks(&span)
+        {
+            if !self.keep_whitespace {
+                return None;
+            }
+            return Some(self.emit_token(Token::Whitespace(blanks), span));
+        }
+        if let Some(end) = self.stray_cr_trivia_end(&result, &span) {
+            self.lexer.bump(end - span.end);
+            span.end = end;
+            result = Ok(Token::Whitespace(&source[span.clone()]));
+        }
+        // Where the lexer's own error starts, when `result` is one. Past
+        // `span.start` only for a lone capital merged into the error
+        // after it (below).
+        let mut error_start = span.start;
+        // beancount lexes a lone capital letter (its `CAPITAL`) only
+        // before a space, tab or `\n` (`[A-Z]/[ \t\n]`). Glued to anything
+        // else, no rule takes it, so it starts an invalid token there that
+        // runs to the next space: `R\x04` is `Invalid token: 'R\x04'` and
+        // `Assets:a` is `Invalid token: 'Assets:a'`. Here a lone capital is
+        // a `Currency` (or a `Flag`) wherever it stands, and what follows
+        // lexes on its own (`Assets:a` is `A`, the key `ssets:` and an
+        // error `a`). So the run from the capital to the next blank is one
+        // error, as there. When the rest of the run holds an error, this
+        // lookahead finds it and hands back a lexer standing at the run's
+        // end; otherwise
+        // the rule after it makes the capital the error, which the `Err`
+        // arm runs to the blank.
+        if is_lone_capital(&result)
+            && span.end >= self.capital_run_clean_until
+            && let Some((at, lexer)) = self.error_later_in_run(span.end)
+        {
+            error_start = at;
+            span.end = lexer.span().end;
+            self.lexer = lexer;
+            result = Err(());
+        }
+        // A lone capital glued to a non-blank whose run otherwise lexes
+        // (`U~SD`, `U?SD`, `V,`, `T#!`): the run is beancount's invalid
+        // token all the same (#2982). It was a token here, and the
+        // parser's glued one-letter rules reported it, one error, which
+        // matched on a clean line. After an earlier invalid token on the
+        // line, the line's construct checks are quieted (beancount's
+        // recovery discards the rest of it), that error with them, so
+        // `  Assets:A  $ U~SD` lost the `'U~SD'` beancount reports; and a
+        // first glued capital reported through grammar errors (sometimes
+        // two) stood before the line's first invalid token, so a later
+        // one was miscounted. Lexed as beancount lexes it, the run is the
+        // line's invalid token wherever it stands; the `Err` arm runs it
+        // to the next blank. A capital before a blank, a `\r` (the
+        // stray-`\r` rule below decides it) or the end of the source is
+        // left to the rules that already handle it, and so is a
+        // transaction's flag (`flag_position`) and a run a flag leads
+        // (`capital_rule_applies`): `txn_header`'s glued-flag rule reports
+        // it and keeps the transaction (`2024-01-02 P;c`), and an indented
+        // date's flag keeps beancount's two errors there (#2966's
+        // `identify_directive` arm reads only a one-letter error as one).
+        //
+        // Cheap tests first, and a flag-led run is decided once: every
+        // capital in it stays a token, so the lexer goes on inside the run
+        // and `capital_rule_applies` (which scans back to the run's start)
+        // would run for each of them, quadratic on `P"x"T"x"T...`.
+        if is_lone_capital(&result)
+            && span.start >= self.flag_led_run_until
+            && source
+                .as_bytes()
+                .get(span.end)
+                .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            && self.flag_position(span.start).is_none()
+        {
+            if self.capital_rule_applies(span.start) {
+                result = Err(());
+            } else {
+                let rest = &source.as_bytes()[span.end..];
+                let run_len = rest
+                    .iter()
+                    .position(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    .unwrap_or(rest.len());
+                #[cfg(test)]
+                test_counters::CAPITAL_RULE_SCANNED_BYTES.with(|c| c.set(c.get() + run_len));
+                self.flag_led_run_until = span.end + run_len;
+            }
+        }
+        // A `\r` that is not part of a line ending is none of the three
+        // either, so a lone capital glued to one is beancount's invalid
+        // token, which ends at the `\r` (#2966): `B\r$` is
+        // `Invalid token: 'B'`, then `\r` as a blank, then `'$'`, and
+        // `1N\rAssets:A` is `'N'`. That `\r` is mid-line, so it is
+        // trivia (`stray_cr_trivia_end`). A CRLF's `\r` is left to the
+        // parser's glued one-letter rules, as before, and so is a
+        // transaction's flag (`capital_rule_applies`).
+        if is_lone_capital(&result)
+            && self.stray_cr_follows(span.end)
+            && self.capital_rule_applies(span.start)
+        {
+            result = Err(());
+        }
+        // A `%` that is not at column 0 is a FLAG in beancount (`[!&#?%]`),
+        // never a comment: `  % Assets:A  1 USD` is a flagged posting and
+        // `2024-01-01 % "x"` a transaction there (#2802). Only a column-0 `%`
+        // line is skipped, as a whole-line comment. Lexing it as a comment to
+        // the end of the line dropped the posting, or the rest of the line, in
+        // silence. Rewritten here, before the arms below, so an indented one
+        // still gets its `Indent` like any other token; the lexer resumes
+        // right after it, and a stray `%` elsewhere is reported by the line's
+        // own rule.
+        //
+        // A column-0 `%` with nothing after it on its line is a FLAG too:
+        // beancount's rule is `^{FLAGS}/.`, which needs one more character
+        // before the line ending, so a bare `%` line is its `unexpected
+        // FLAG` error there (#2779). A `\r` counts as that character, so a
+        // bare `%` on a CRLF line is still skipped.
+        if matches!(result, Ok(Token::PercentComment(_)))
+            && !(self.at_line_start
+                && span.start == self.last_newline_end
+                && beancount_ignores_line(&source[span.start..]))
+        {
+            // `split_comment_start` takes every such `%` before logos
+            // lexes it, so this is a fallback; counted so the linear-cost
+            // test sees it if that ever stops being so.
+            #[cfg(test)]
+            test_counters::SPLIT_COMMENT_LEXED_BYTES.with(|c| c.set(c.get() + span.len()));
+            self.restart_lexer(span.start + 1);
+            span.end = span.start + 1;
+            result = Ok(Token::Flag(&source[span.clone()]));
+        }
+        // A `#!` or `#+` that is not at column 0 is a `#` (HASH) in
+        // beancount, then a `!` (FLAG) or a `+` (PLUS), and the rest of
+        // its line lexes as usual (#2928): only a column-0 `#` line is
+        // skipped (`^[\*\:\#]/.`). Lexing it as one `Shebang` or
+        // `EmacsDirective` token to the end of the line hid every invalid
+        // token after it (`2024-01-02 * "x" #!cd` is two errors there, the
+        // grammar's and `Invalid token: 'cd'`, and was one here), and an
+        // indented `  #!x` line was skipped as a comment where beancount
+        // reports it. Rewritten here, as `%` is above, so an indented one
+        // gets its `Indent`; the lexer resumes right after the `#`.
+        if matches!(result, Ok(Token::Shebang(_) | Token::EmacsDirective(_)))
+            && !(self.at_line_start && span.start == self.last_newline_end)
+        {
+            // A fallback, as for `%` above: `split_comment_start` takes
+            // these first.
+            #[cfg(test)]
+            test_counters::SPLIT_COMMENT_LEXED_BYTES.with(|c| c.set(c.get() + span.len()));
+            self.restart_lexer(span.start + 1);
+            span.end = span.start + 1;
+            result = Ok(Token::Hash);
+        }
+
+        // A comment runs to the end of its line, a `\r` with more of the
+        // line after it included, as in beancount (`;.*`: flex's `.` takes
+        // a `\r`), and as the column-0 `#` arm below already reads it. The
+        // regexes stop at any `\r`, which left the rest of the line as
+        // tokens of its own: the parser read the line as one comment, but
+        // the formatter, writing only the comment token, deleted the rest
+        // of it or moved it to a line of its own, where it was an error.
+        // A CRLF's `\r`, and a stray run before the line ending, stay out
+        // (`line_end_before_newline`). A `;` glued to a lone capital
+        // (`T;c`) is not a comment there but part of an invalid token,
+        // which a `\r` ends like any blank, so that run is left alone.
+        if let Ok(
+            Token::Comment(_)
+            | Token::PercentComment(_)
+            | Token::Shebang(_)
+            | Token::EmacsDirective(_),
+        ) = result
+            && source.as_bytes().get(span.end) == Some(&b'\r')
+            && !glued_to_lone_capital(source.as_bytes(), span.start)
+        {
+            let line_end = line_end_before_newline(source, span.start);
+            if line_end > span.end {
+                self.lexer.bump(line_end - span.end);
+                span.end = line_end;
+                let text = &source[span.clone()];
+                result = Ok(match result {
+                    Ok(Token::Comment(_)) => Token::Comment(text),
+                    Ok(Token::PercentComment(_)) => Token::PercentComment(text),
+                    Ok(Token::Shebang(_)) => Token::Shebang(text),
+                    _ => Token::EmacsDirective(text),
+                });
+            }
+        }
+
+        if !self.keep_whitespace && matches!(result, Ok(Token::Whitespace(_))) {
+            // AST-path drops mid-line whitespace; the CST path keeps
+            // it. Layout-relevant whitespace (start-of-line indentation,
+            // BOM error spans) is handled by the dedicated arms below
+            // regardless of which path we are on.
+            return None;
+        }
+
+        match result {
+            Ok(Token::Newline) => Some(self.emit_newline(span)),
+            // A column-0 `#`, `!`, `&`, `?` or `:` with more of its line
+            // after it: beancount ignores the whole line (`^[\*\:\#]/.`
+            // and `^{FLAGS}/.`, with `FLAGS [!&#?%]`, enter its IGNORE
+            // state), so it is one comment token here. The `!`, `&`, `?`
+            // and `:` lines were errors before (#2779). A bare marker,
+            // with its line ending (or the end of the source) right after
+            // it, is not ignored there, as the rule needs one more
+            // character: it stays its own token and the parser reports the
+            // line, as beancount reports `unexpected HASH`, `FLAG` or
+            // `COLON`. `%` is handled above and `*` below. A `#` followed
+            // by a tag character never gets here: logos lexes it as a
+            // `Tag`, as beancount's tag rule wins over `^#/.` there too.
+            Ok(Token::Hash | Token::Pending | Token::Colon | Token::Flag("&" | "?"))
+                if self.at_line_start
+                    && span.start == self.last_newline_end
+                    && beancount_ignores_line(&source[span.start..]) =>
             {
-                let line_end = line_end_before_newline(source, span.start);
+                let comment_start = span.start;
+                let line_end = line_end_before_newline(source, span.end);
+                let comment_text = &source[comment_start..line_end];
+                // Skip the rest of the line without lexing it, as
+                // beancount's lexer does (`^#` enters an IGNORE state
+                // that eats `.*`). Lexing it token by token let a `"`
+                // in the comment open a multi-line string that ran
+                // past the line ending and swallowed the directives
+                // after it, with no error (#2775). The lexer resumes
+                // exactly at `line_end`, so the next call emits the
+                // `Newline` (or the stray-`\r` trivia before it, or ends
+                // the stream) normally. `line_end` sits on a `\r`, a
+                // `\n` or the end of the source, so it is always a char
+                // boundary in range.
+                self.lexer.bump(line_end - span.end);
+                self.at_line_start = false;
+                Some((
+                    Token::Comment(comment_text),
+                    Span {
+                        start: comment_start,
+                        end: line_end,
+                    },
+                ))
+            }
+            Ok(Token::Star) if self.at_line_start && span.start == self.last_newline_end => {
+                // An org-mode heading. Beancount ignores the whole line
+                // (`^\*/.` enters the same IGNORE state as `^#`), so,
+                // like the `#` arm, the rest of the line is not lexed.
+                // Lexing it token by token let a `"` in the heading open
+                // an unterminated string that ran to the end of the file
+                // and swallowed every directive after it, with no error
+                // (#2778). The rest of the line comes out as one
+                // `Error` token after the `Star`, so the line keeps its
+                // shape: a `STAR`-led `ERROR_NODE`, silenced by the
+                // section-marker checks in both conversion paths, and
+                // copied verbatim by the formatter. Which `STAR` lines
+                // are SILENCED is decided separately, and more
+                // narrowly, by `convert::is_section_marker` (#2783):
+                // keep this arm at least as broad as that rule, so a
+                // silenced line is always one whose rest was skipped.
+                let line_end = line_end_before_newline(source, span.end);
+                self.at_line_start = false;
                 if line_end > span.end {
                     self.lexer.bump(line_end - span.end);
-                    span.end = line_end;
-                    let text = &source[span.clone()];
-                    result = Ok(match result {
-                        Ok(Token::Comment(_)) => Token::Comment(text),
-                        Ok(Token::PercentComment(_)) => Token::PercentComment(text),
-                        Ok(Token::Shebang(_)) => Token::Shebang(text),
-                        _ => Token::EmacsDirective(text),
-                    });
-                }
-            }
-
-            if !self.keep_whitespace && matches!(result, Ok(Token::Whitespace(_))) {
-                // AST-path drops mid-line whitespace; the CST path keeps
-                // it. Layout-relevant whitespace (start-of-line indentation,
-                // BOM error spans) is handled by the dedicated arms below
-                // regardless of which path we are on.
-                continue;
-            }
-
-            match result {
-                Ok(Token::Newline) => {
-                    self.at_line_start = true;
-                    self.last_newline_end = span.end;
-                    return Some((Token::Newline, span.into()));
-                }
-                // A column-0 `#`, `!`, `&`, `?` or `:` with more of its line
-                // after it: beancount ignores the whole line (`^[\*\:\#]/.`
-                // and `^{FLAGS}/.`, with `FLAGS [!&#?%]`, enter its IGNORE
-                // state), so it is one comment token here. The `!`, `&`, `?`
-                // and `:` lines were errors before (#2779). A bare marker,
-                // with its line ending (or the end of the source) right after
-                // it, is not ignored there, as the rule needs one more
-                // character: it stays its own token and the parser reports the
-                // line, as beancount reports `unexpected HASH`, `FLAG` or
-                // `COLON`. `%` is handled above and `*` below. A `#` followed
-                // by a tag character never gets here: logos lexes it as a
-                // `Tag`, as beancount's tag rule wins over `^#/.` there too.
-                Ok(Token::Hash | Token::Pending | Token::Colon | Token::Flag("&" | "?"))
-                    if self.at_line_start
-                        && span.start == self.last_newline_end
-                        && beancount_ignores_line(&source[span.start..]) =>
-                {
-                    let comment_start = span.start;
-                    let line_end = line_end_before_newline(source, span.end);
-                    let comment_text = &source[comment_start..line_end];
-                    // Skip the rest of the line without lexing it, as
-                    // beancount's lexer does (`^#` enters an IGNORE state
-                    // that eats `.*`). Lexing it token by token let a `"`
-                    // in the comment open a multi-line string that ran
-                    // past the line ending and swallowed the directives
-                    // after it, with no error (#2775). The lexer resumes
-                    // exactly at `line_end`, so the next call emits the
-                    // `Newline` (or the stray-`\r` trivia before it, or ends
-                    // the stream) normally. `line_end` sits on a `\r`, a
-                    // `\n` or the end of the source, so it is always a char
-                    // boundary in range.
-                    self.lexer.bump(line_end - span.end);
-                    self.at_line_start = false;
-                    return Some((
-                        Token::Comment(comment_text),
+                    self.pending = Some((
+                        Token::Error(&source[span.end..line_end]),
                         Span {
-                            start: comment_start,
+                            start: span.end,
                             end: line_end,
                         },
                     ));
                 }
-                Ok(Token::Star) if self.at_line_start && span.start == self.last_newline_end => {
-                    // An org-mode heading. Beancount ignores the whole line
-                    // (`^\*/.` enters the same IGNORE state as `^#`), so,
-                    // like the `#` arm, the rest of the line is not lexed.
-                    // Lexing it token by token let a `"` in the heading open
-                    // an unterminated string that ran to the end of the file
-                    // and swallowed every directive after it, with no error
-                    // (#2778). The rest of the line comes out as one
-                    // `Error` token after the `Star`, so the line keeps its
-                    // shape: a `STAR`-led `ERROR_NODE`, silenced by the
-                    // section-marker checks in both conversion paths, and
-                    // copied verbatim by the formatter. Which `STAR` lines
-                    // are SILENCED is decided separately, and more
-                    // narrowly, by `convert::is_section_marker` (#2783):
-                    // keep this arm at least as broad as that rule, so a
-                    // silenced line is always one whose rest was skipped.
-                    let line_end = line_end_before_newline(source, span.end);
-                    self.at_line_start = false;
-                    if line_end > span.end {
-                        self.lexer.bump(line_end - span.end);
-                        self.pending = Some((
-                            Token::Error(&source[span.end..line_end]),
-                            Span {
-                                start: span.end,
-                                end: line_end,
-                            },
-                        ));
-                    }
-                    return Some((Token::Star, span.into()));
-                }
-                Ok(token) => {
-                    return Some(self.emit_token(token, span));
-                }
-                Err(()) => {
-                    // Lexer error - produce an Error token with the invalid source text.
-                    let mut span = span;
-                    // beancount's invalid token (its `INVALID` state): from the
-                    // first character no rule takes, everything up to the next
-                    // space, tab, `\r` or `\n` (`[^ \t\n\r]+`) is ONE token and
-                    // one `Invalid token` error. logos ends its error where its
-                    // own scan stopped, often after one character, so
-                    // `Ass'ets:A` came out as several error tokens and the
-                    // tokens between them, each reported. The run takes in
-                    // everything glued to the bad character, a `"` or a `;`
-                    // too, so that quote opens no string and that `;` no
-                    // comment, as there.
-                    //
-                    // Two errors keep their own extent. A `\r` with more of
-                    // its line after it (beancount reads it as a space; see
-                    // `stray_cr_trivia_end`). And a mid-file BOM that starts
-                    // its line, which is layout-transparent here
-                    // (`apply_err_layout_transparency`) so that the directive
-                    // of a concatenated file after it still parses, under its
-                    // own `BomInDirectiveBody` diagnostic: deliberately not
-                    // beancount's `Invalid token: '\ufeff2024-01-01'`.
-                    //
-                    // Only there (#2928). Anywhere else on a line, layout is
-                    // not at stake, and a BOM-led error runs to the next
-                    // blank like any other, as beancount's does: `<BOM>"x"`,
-                    // `<BOM>#!d` and `<BOM>#+x` are each one invalid token,
-                    // so the quote opens no string and the `#!` / `#+` starts
-                    // no token of its own.
-                    let text = &source[span.start..];
-                    #[cfg(test)]
-                    test_counters::ERROR_SCANNED_BYTES
-                        .with(|c| c.set(c.get() + (span.end - span.start)));
-                    // `span.start == last_newline_end` is the test that
-                    // matters: on the AST path, which drops whitespace,
-                    // `at_line_start` still holds for a BOM after the
-                    // indentation (`  <BOM>"y"`), which is mid-line. The
-                    // offset test alone would do today, as `last_newline_end`
-                    // moves only where `at_line_start` is set; the flag keeps
-                    // `new_mid_line`'s promise (no line-start rule for its
-                    // first token) without relying on its offset being past 0.
-                    let bom_starts_line = text.starts_with(crate::bom::BOM_CHAR)
-                        && self.at_line_start
-                        && span.start == self.last_newline_end;
-                    // The run of BOMs that starts a line keeps its own extent
-                    // only while what follows it lexes as beancount lexes the
-                    // rest of its token (#2956). Two shapes do not:
-                    //
-                    // - The BOMs start an account in beancount
-                    //   (`bom_led_account`) and the account starts with a
-                    //   `:` (`<BOM>:A`): here `:A` at the start of the line
-                    //   would be a line beancount skips, hiding the rest of
-                    //   it. The token takes in the BOMs and that account, as
-                    //   a BOM-led one mid-line does.
-                    // - They start no account, so beancount's invalid token
-                    //   runs to the next blank, and the run starts with a
-                    //   line-start form beancount skips (`;`, `%`, `#`, `!`,
-                    //   `&`, `?`, `:`) or holds a `"` or a `;`: here that
-                    //   would open a comment or a string reaching past the
-                    //   run. The token runs to the blank like any other
-                    //   BOM-led one (`<BOM>; c x` is `'<BOM>;'`, `'c'` and
-                    //   `'x'` there, and `<BOM>~"x` opens no string).
-                    //
-                    // Layout is no longer at stake in either: a non-blank
-                    // follows the BOMs. Decided once, at the run's first BOM
-                    // (each later one keeps its own extent when the run
-                    // does), and the token consumes what it reads, so a run
-                    // and the word after it are read once.
-                    let first_of_run =
-                        bom_starts_line && !source[..span.start].ends_with(crate::bom::BOM_CHAR);
-                    let line_start_bom_end = if first_of_run {
-                        let after_run = &text[leading_bom_run(text)..];
-                        if after_run.starts_with([' ', '\t', '\r', '\n']) || after_run.is_empty() {
-                            None
-                        } else if let Some((_, account_end)) = bom_led_account(text) {
-                            after_run
-                                .starts_with(':')
-                                .then_some(span.start + account_end)
-                        } else {
-                            let word_end = text.find([' ', '\t', '\r', '\n']).unwrap_or(text.len());
-                            (after_run.starts_with([';', '%', '#', '!', '&', '?', ':'])
-                                || text[..word_end].contains(['"', ';']))
-                            .then_some(span.start + word_end)
-                        }
-                    } else {
+                Some((Token::Star, span.into()))
+            }
+            Ok(token) => Some(self.emit_token(token, span)),
+            Err(()) => {
+                // Lexer error - produce an Error token with the invalid source text.
+                let mut span = span;
+                // beancount's invalid token (its `INVALID` state): from the
+                // first character no rule takes, everything up to the next
+                // space, tab, `\r` or `\n` (`[^ \t\n\r]+`) is ONE token and
+                // one `Invalid token` error. logos ends its error where its
+                // own scan stopped, often after one character, so
+                // `Ass'ets:A` came out as several error tokens and the
+                // tokens between them, each reported. The run takes in
+                // everything glued to the bad character, a `"` or a `;`
+                // too, so that quote opens no string and that `;` no
+                // comment, as there.
+                //
+                // Two errors keep their own extent. A `\r` with more of
+                // its line after it (beancount reads it as a space; see
+                // `stray_cr_trivia_end`). And a mid-file BOM that starts
+                // its line, which is layout-transparent here
+                // (`apply_err_layout_transparency`) so that the directive
+                // of a concatenated file after it still parses, under its
+                // own `BomInDirectiveBody` diagnostic: deliberately not
+                // beancount's `Invalid token: '\ufeff2024-01-01'`.
+                //
+                // Only there (#2928). Anywhere else on a line, layout is
+                // not at stake, and a BOM-led error runs to the next
+                // blank like any other, as beancount's does: `<BOM>"x"`,
+                // `<BOM>#!d` and `<BOM>#+x` are each one invalid token,
+                // so the quote opens no string and the `#!` / `#+` starts
+                // no token of its own.
+                let text = &source[span.start..];
+                #[cfg(test)]
+                test_counters::ERROR_SCANNED_BYTES
+                    .with(|c| c.set(c.get() + (span.end - span.start)));
+                // `span.start == last_newline_end` is the test that
+                // matters: on the AST path, which drops whitespace,
+                // `at_line_start` still holds for a BOM after the
+                // indentation (`  <BOM>"y"`), which is mid-line. The
+                // offset test alone would do today, as `last_newline_end`
+                // moves only where `at_line_start` is set; the flag keeps
+                // `new_mid_line`'s promise (no line-start rule for its
+                // first token) without relying on its offset being past 0.
+                let bom_starts_line = text.starts_with(crate::bom::BOM_CHAR)
+                    && self.at_line_start
+                    && span.start == self.last_newline_end;
+                // The run of BOMs that starts a line keeps its own extent
+                // only while what follows it lexes as beancount lexes the
+                // rest of its token (#2956). Two shapes do not:
+                //
+                // - The BOMs start an account in beancount
+                //   (`bom_led_account`) and the account starts with a
+                //   `:` (`<BOM>:A`): here `:A` at the start of the line
+                //   would be a line beancount skips, hiding the rest of
+                //   it. The token takes in the BOMs and that account, as
+                //   a BOM-led one mid-line does.
+                // - They start no account, so beancount's invalid token
+                //   runs to the next blank, and the run starts with a
+                //   line-start form beancount skips (`;`, `%`, `#`, `!`,
+                //   `&`, `?`, `:`) or holds a `"` or a `;`: here that
+                //   would open a comment or a string reaching past the
+                //   run. The token runs to the blank like any other
+                //   BOM-led one (`<BOM>; c x` is `'<BOM>;'`, `'c'` and
+                //   `'x'` there, and `<BOM>~"x` opens no string).
+                //
+                // Layout is no longer at stake in either: a non-blank
+                // follows the BOMs. Decided once, at the run's first BOM
+                // (each later one keeps its own extent when the run
+                // does), and the token consumes what it reads, so a run
+                // and the word after it are read once.
+                let first_of_run =
+                    bom_starts_line && !source[..span.start].ends_with(crate::bom::BOM_CHAR);
+                let line_start_bom_end = if first_of_run {
+                    let after_run = &text[leading_bom_run(text)..];
+                    if after_run.starts_with([' ', '\t', '\r', '\n']) || after_run.is_empty() {
                         None
-                    };
-                    let end = if let Some(end) = line_start_bom_end {
-                        end
-                    } else if text.starts_with('\r') || bom_starts_line {
-                        span.end
-                    } else if let Some((run, account_end)) = bom_led_account(text) {
-                        // A run of BOMs beancount reads as an account's start
-                        // (`bom_led_account`). When an account of its own
-                        // follows the BOMs (`$x \u{feff}Assets:A`), they are
-                        // one token, as the line-start ones are, and the
-                        // account lexes as one; otherwise (`\u{feff}assets:A`,
-                        // `\u{feff}1:A`) the token ends where beancount's
-                        // account does. Either way the error recovery counts
-                        // it as none of beancount's invalid tokens.
-                        if account_follows_bom_run(text) {
-                            span.start + run
-                        } else {
-                            span.start + account_end
-                        }
+                    } else if let Some((_, account_end)) = bom_led_account(text) {
+                        after_run
+                            .starts_with(':')
+                            .then_some(span.start + account_end)
                     } else {
-                        span.start + text.find([' ', '\t', '\r', '\n']).unwrap_or(text.len())
-                    };
-                    let mut restart = end < span.end;
-                    // A failed `String` scan. logos reports everything the
-                    // `"([^"\\]|\\.)*"` regex scanned as ONE error, so a
-                    // stray quote hid every directive after it behind a
-                    // single error (#2784); beancount reports the quote's
-                    // run and carries on. The scan fails in one of two ways:
-                    // it reaches the end of the input without a closing `"`,
-                    // or it stops at a `\` before a line break (`\\.` does
-                    // not match a newline). Either way the error ends at its
-                    // run, above, and lexing resumes there. This cannot
-                    // change which quotes pair up: every `"` inside the
-                    // scanned region was escaped from the scan's point of
-                    // view, so it is glued to the `\` before it, and the
-                    // invalid run that takes that `\` takes the quote too.
-                    if source[error_start..span.end].starts_with('"') {
-                        let line_end = line_end_before_newline(source, error_start);
-                        if line_end < span.end {
-                            // Every `"` up to where this scan stopped is
-                            // escaped in its alignment, so any later scan
-                            // starting before that point reaches it (or the
-                            // end of its own line) too. Lex one line at a
-                            // time up to there, so each such scan stops at
-                            // its own line: restarting over the whole rest
-                            // of the file let K stray quotes cost O(K * n)
-                            // (one `\"` per line), whichever way the scans
-                            // stopped.
-                            self.chunk_until = self.chunk_until.max(span.end);
-                            self.lex_end = line_chunk_end(source, line_end);
-                            restart = true;
-                        }
+                        let word_end = text.find([' ', '\t', '\r', '\n']).unwrap_or(text.len());
+                        (after_run.starts_with([';', '%', '#', '!', '&', '?', ':'])
+                            || text[..word_end].contains(['"', ';']))
+                        .then_some(span.start + word_end)
                     }
-                    if restart {
-                        self.restart_lexer(end);
-                    } else if end > span.end {
-                        self.lexer.bump(end - span.end);
+                } else {
+                    None
+                };
+                let end = if let Some(end) = line_start_bom_end {
+                    end
+                } else if text.starts_with('\r') || bom_starts_line {
+                    span.end
+                } else if let Some((run, account_end)) = bom_led_account(text) {
+                    // A run of BOMs beancount reads as an account's start
+                    // (`bom_led_account`). When an account of its own
+                    // follows the BOMs (`$x \u{feff}Assets:A`), they are
+                    // one token, as the line-start ones are, and the
+                    // account lexes as one; otherwise (`\u{feff}assets:A`,
+                    // `\u{feff}1:A`) the token ends where beancount's
+                    // account does. Either way the error recovery counts
+                    // it as none of beancount's invalid tokens.
+                    if account_follows_bom_run(text) {
+                        span.start + run
+                    } else {
+                        span.start + account_end
                     }
-                    span.end = end;
-                    let invalid_text = &source[span.clone()];
-                    apply_err_layout_transparency(
-                        invalid_text,
-                        span.start,
-                        &mut self.at_line_start,
-                        &mut self.last_newline_end,
-                    );
-                    return Some((Token::Error(invalid_text), span.into()));
+                } else {
+                    span.start + text.find([' ', '\t', '\r', '\n']).unwrap_or(text.len())
+                };
+                let mut restart = end < span.end;
+                // A failed `String` scan. logos reports everything the
+                // `"([^"\\]|\\.)*"` regex scanned as ONE error, so a
+                // stray quote hid every directive after it behind a
+                // single error (#2784); beancount reports the quote's
+                // run and carries on. The scan fails in one of two ways:
+                // it reaches the end of the input without a closing `"`,
+                // or it stops at a `\` before a line break (`\\.` does
+                // not match a newline). Either way the error ends at its
+                // run, above, and lexing resumes there. This cannot
+                // change which quotes pair up: every `"` inside the
+                // scanned region was escaped from the scan's point of
+                // view, so it is glued to the `\` before it, and the
+                // invalid run that takes that `\` takes the quote too.
+                if source[error_start..span.end].starts_with('"') {
+                    let line_end = line_end_before_newline(source, error_start);
+                    if line_end < span.end {
+                        // Every `"` up to where this scan stopped is
+                        // escaped in its alignment, so any later scan
+                        // starting before that point reaches it (or the
+                        // end of its own line) too. Lex one line at a
+                        // time up to there, so each such scan stops at
+                        // its own line: restarting over the whole rest
+                        // of the file let K stray quotes cost O(K * n)
+                        // (one `\"` per line), whichever way the scans
+                        // stopped.
+                        self.chunk_until = self.chunk_until.max(span.end);
+                        self.lex_end = line_chunk_end(source, line_end);
+                        restart = true;
+                    }
                 }
+                if restart {
+                    self.restart_lexer(end);
+                } else if end > span.end {
+                    self.lexer.bump(end - span.end);
+                }
+                span.end = end;
+                let invalid_text = &source[span.clone()];
+                apply_err_layout_transparency(
+                    invalid_text,
+                    span.start,
+                    &mut self.at_line_start,
+                    &mut self.last_newline_end,
+                );
+                Some((Token::Error(invalid_text), span.into()))
             }
         }
     }

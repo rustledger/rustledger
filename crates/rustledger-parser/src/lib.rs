@@ -104,7 +104,7 @@ pub use cst::{
 // crate, NOT with `rowan` directly. A rowan minor bump that
 // changes any of these will require a coordinated bump of this
 // crate so the re-export contract holds at THIS crate's semver.
-pub use error::{COST_PRICE_CURRENCY_MISMATCH, ParseError, ParseErrorKind};
+pub use error::{COST_PRICE_CURRENCY_MISMATCH, EntryCheck, ParseError, ParseErrorKind};
 pub use logos_lexer::{
     is_valid_account_name, is_valid_account_name_strict, is_valid_currency, leading_date_len,
 };

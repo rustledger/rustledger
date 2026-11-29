@@ -359,10 +359,15 @@ pub fn syntax_message(tok: Tok, expected: u64) -> String {
 }
 
 /// How the reconciler treats an rledger diagnostic: the checks beancount
-/// makes in its builder (after its grammar has read the entry) and the state
-/// errors of push/pop directives are no syntax errors, so the oracle does not
-/// model them and they stand.
-fn classify(e: &ParseError) -> ErrorClass {
+/// makes in its builder (after its grammar has read the entry: an
+/// [`EntryCheck`](crate::EntryCheck), an invalid booking method) and the
+/// state errors of push/pop directives are no syntax errors, so the oracle
+/// does not model them and they stand. Decided by the error's kind and check,
+/// never by its wording, so rewording a message cannot reclassify it.
+const fn classify(e: &ParseError) -> ErrorClass {
+    if e.check.is_some() {
+        return ErrorClass::Other;
+    }
     match &e.kind {
         ParseErrorKind::UnclosedPushtag(_) | ParseErrorKind::UnclosedPushmeta(_) => {
             ErrorClass::FileLevel
@@ -371,13 +376,6 @@ fn classify(e: &ParseError) -> ErrorClass {
         | ParseErrorKind::InvalidPopmeta(_)
         | ParseErrorKind::DeprecatedPipeSymbol
         | ParseErrorKind::InvalidBookingMethod(_) => ErrorClass::Other,
-        ParseErrorKind::SyntaxError(m)
-            if super::super::convert::is_a_builder_message(m)
-                || super::super::convert::is_a_builder_error(e)
-                || m.starts_with("negative prices are not allowed") =>
-        {
-            ErrorClass::Other
-        }
         _ => ErrorClass::Syntax,
     }
 }
@@ -484,25 +482,7 @@ pub fn overlaid_slots(src: &str) -> Vec<(u32, &'static str)> {
 /// Whether rledger's gate skips the oracle on `src`: its own parse reports
 /// no error. The drift check holds the gate to the reference.
 pub fn gate_skips_grammar(src: &str) -> bool {
-    let _off = ForcedOff::new();
-    crate::parse(src).errors.is_empty()
-}
-
-/// Turns the reconciliation off on this thread while it lives.
-struct ForcedOff(Option<bool>);
-
-impl ForcedOff {
-    fn new() -> Self {
-        let before = super::OVERRIDE.with(std::cell::Cell::get);
-        super::set_enabled_on_this_thread(Some(false));
-        Self(before)
-    }
-}
-
-impl Drop for ForcedOff {
-    fn drop(&mut self) {
-        super::set_enabled_on_this_thread(self.0);
-    }
+    super::without_reconciliation(|| crate::parse(src).errors.is_empty())
 }
 
 /// The beancount reference's verdict on `source` (the text as given, a
@@ -796,6 +776,60 @@ mod tests {
         assert_eq!(never_clean(vec![other.clone()], Some(e)), [other]);
     }
 
+    /// A builder check is told from a syntax error by its `check`, never by
+    /// its message: a reworded message cannot move an error between the two.
+    #[test]
+    fn test_classify_reads_the_check_not_the_wording() {
+        let span = Span::new(0, 1);
+        for words in [
+            "duplicate cost in the cost spec, as beancount reports",
+            "negative prices are not allowed: -1 USD, as in beancount",
+            "duplicate metadata field on entry: `k`",
+        ] {
+            let e = ParseError::new(ParseErrorKind::SyntaxError(words.into()), span);
+            assert_eq!(classify(&e), ErrorClass::Syntax, "{words}");
+            let e = e.with_check(crate::EntryCheck::DuplicateMetadata);
+            assert_eq!(classify(&e), ErrorClass::Other, "{words}");
+        }
+        let e = ParseError::new(ParseErrorKind::SyntaxError("reworded".into()), span)
+            .with_check(crate::EntryCheck::NegativePrice);
+        assert_eq!(classify(&e), ErrorClass::Other);
+    }
+
+    /// Every builder check rledger makes marks its error with its
+    /// `EntryCheck`, so `classify` sees it: one input per check.
+    #[test]
+    fn test_parse_marks_each_builder_check() {
+        use crate::EntryCheck as C;
+        let posting = |p: &str| format!("2024-01-01 *\n  Assets:A  {p}\n  Assets:B\n");
+        let cases = [
+            (posting("1 X {1 USD, 2 USD}"), C::DuplicateCostComponent),
+            (posting("1 X {{1 # 2 USD}}"), C::PerUnitCostInTotalCost),
+            (posting("1 X @ -2 USD"), C::NegativePrice),
+            (posting("X @@ 2 USD"), C::TotalPriceWithoutUnits),
+            (posting("1 X {1 USD} @ 2 EUR"), C::CostPriceCurrencyMismatch),
+            (
+                "2024-01-01 *\n  Assets:A  1 USD\n  #t\n  Assets:B\n".to_string(),
+                C::TagsAfterFirstPosting,
+            ),
+            (
+                "2024-01-01 *\n  kk: 1\n  kk: 2\n  Assets:A  1 USD\n  Assets:B\n".to_string(),
+                C::DuplicateMetadata,
+            ),
+            (
+                "2024-01-01 * \"a\" \"b\" \"c\"\n  Assets:A  1 USD\n  Assets:B\n".to_string(),
+                C::TooManyStrings,
+            ),
+        ];
+        for (src, check) in cases {
+            let errors = crate::parse(&src).errors;
+            assert!(
+                errors.iter().any(|e| e.check == Some(check)),
+                "{check:?} on {src:?}: {errors:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_syntax_message_matches_beancounts_wording() {
         assert_eq!(
@@ -1014,7 +1048,6 @@ mod tests {
                 "AB-C\nkey:2024/01/03  P | 1\n".repeat(n)
             }),
         ];
-        super::super::set_enabled_on_this_thread(Some(true));
         let time = |src: &str| {
             (0..2)
                 .map(|_| {
@@ -1036,7 +1069,6 @@ mod tests {
                 large.len()
             );
         }
-        super::super::set_enabled_on_this_thread(None);
     }
 
     /// No input makes the oracle panic: each ASCII byte in each position the

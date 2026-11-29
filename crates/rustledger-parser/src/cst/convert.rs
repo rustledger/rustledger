@@ -87,8 +87,9 @@ pub fn parse_red_only(source: &str) -> ParseResult {
 }
 
 fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool) -> ParseResult {
-    // Only the outermost parse consults the reference oracle: the recovery
-    // model's own sub-parses are inputs to the errors it reconciles.
+    // Only the outermost parse consults the reference oracle: the
+    // reconciler's own sub-parses (of the entries beancount's recovery
+    // rebuilds) are inputs to the errors it reconciles.
     let nesting = super::oracle::NestingGuard::enter();
     // BOM detection mirrors the legacy parser's behavior: strip a
     // leading 3-byte BOM from the source before tokenizing and
@@ -510,8 +511,10 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     name_misspelled_booleans(&mut errors, stripped, bom_offset);
     name_mid_line_hash_comments(&mut errors, stripped, bom_offset);
     // Make the errors agree with beancount's, computed from its grammar (the
-    // error oracle). The hand-modeled passes above are being retired behind
-    // it; `RLEDGER_ERROR_ORACLE=0` turns it off to compare them alone.
+    // error oracle): the passes above find rledger's own diagnostics, and the
+    // reconciler decides which of them stand on each line, and adds the ones
+    // beancount reports that they miss. It always runs (only drift tooling
+    // turns it off, `oracle::without_reconciliation`).
     if nesting.is_outermost() && super::oracle::enabled() {
         errors = super::oracle::beancount::reconcile_errors(source, errors);
     }
@@ -3944,6 +3947,7 @@ pub(super) fn tags_after_posting_error(
         )),
         Span::new(line_start + bom_offset as usize, end + bom_offset as usize),
     )
+    .with_check(crate::EntryCheck::TagsAfterFirstPosting)
 }
 
 /// Whether a `#tag` / `^link` token on a transaction BODY line (outside any
@@ -4446,12 +4450,15 @@ fn posting_line_check(
             // 2024-02-30}`) is reported by `report_invalid_dates`.
             // Grammatical; beancount's builder still rejects some postings.
             if first_prior.is_none()
-                && let Some((range, message)) = posting_builder_error(tokens, stripped)
+                && let Some((range, message, check)) = posting_builder_error(tokens, stripped)
             {
-                errors.push(crate::ParseError::new(
-                    crate::ParseErrorKind::SyntaxError(message),
-                    Span::new(range.start + off, range.end + off),
-                ));
+                errors.push(
+                    crate::ParseError::new(
+                        crate::ParseErrorKind::SyntaxError(message),
+                        Span::new(range.start + off, range.end + off),
+                    )
+                    .with_check(check),
+                );
             }
             continue;
         };
@@ -4499,11 +4506,11 @@ fn posting_line_check(
 ///
 /// `tokens` is the posting line as [`posting_line_check`] flattens it, and
 /// grammatical: [`super::directive_header::first_posting_defect`] found
-/// nothing.
+/// nothing. Returns the range, the message and which check it is.
 fn posting_builder_error(
     tokens: &mut Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
     src: &str,
-) -> Option<(std::ops::Range<usize>, String)> {
+) -> Option<(std::ops::Range<usize>, String, crate::EntryCheck)> {
     use crate::SyntaxKind as K;
     // Most postings have neither a cost spec nor a price: nothing to check.
     if !tokens.iter().any(|(k, _)| {
@@ -4563,6 +4570,7 @@ fn posting_builder_error(
                         (
                             first.1.start..component.last().map_or(first.1.end, |t| t.1.end),
                             format!("duplicate {what} in the cost spec, as beancount reports"),
+                            crate::EntryCheck::DuplicateCostComponent,
                         )
                     })
                 };
@@ -4590,6 +4598,7 @@ fn posting_builder_error(
                         "a per-unit cost (`#`) cannot be written with the total-cost `{{ }}` \
                          syntax, as beancount reports"
                             .to_string(),
+                        crate::EntryCheck::PerUnitCostInTotalCost,
                     ));
                 }
             }
@@ -4635,6 +4644,7 @@ fn posting_builder_error(
                     "negative prices are not allowed: {}, as in beancount",
                     src.get(from..to).unwrap_or_default()
                 ),
+                crate::EntryCheck::NegativePrice,
             ));
         }
     }
@@ -4644,6 +4654,7 @@ fn posting_builder_error(
             "a total price (`@@`) on a posting without a number for its units, \
              as beancount reports"
                 .to_string(),
+            crate::EntryCheck::TotalPriceWithoutUnits,
         ));
     }
     // Both currencies written and different: beancount's builder rejects the
@@ -4663,6 +4674,7 @@ fn posting_builder_error(
                     "{}: {cost_text} != {price_text}",
                     crate::COST_PRICE_CURRENCY_MISMATCH
                 ),
+                crate::EntryCheck::CostPriceCurrencyMismatch,
             ));
         }
     }
@@ -4709,13 +4721,21 @@ pub(super) fn header_defect_error(
             range.start, range.end
         ),
     };
-    crate::ParseError::new(
+    let error = crate::ParseError::new(
         crate::ParseErrorKind::SyntaxError(message),
         Span::new(
             range.start + bom_offset as usize,
             range.end + bom_offset as usize,
         ),
-    )
+    );
+    // Too many strings is a check beancount's builder makes of the header
+    // its grammar read; the other defects are its grammar's.
+    match defect {
+        super::txn_header::HeaderDefect::TooManyStrings(_) => {
+            error.with_check(crate::EntryCheck::TooManyStrings)
+        }
+        _ => error,
+    }
 }
 
 fn transaction_body_check(
@@ -9827,10 +9847,13 @@ fn report_duplicate_metadata(
         offset += len;
     }
     for (start, end, message) in found {
-        errors.push(crate::ParseError::new(
-            crate::ParseErrorKind::SyntaxError(message),
-            Span::new(start + bom, end + bom),
-        ));
+        errors.push(
+            crate::ParseError::new(
+                crate::ParseErrorKind::SyntaxError(message),
+                Span::new(start + bom, end + bom),
+            )
+            .with_check(crate::EntryCheck::DuplicateMetadata),
+        );
     }
 }
 
@@ -9884,33 +9907,6 @@ fn name_misspelled_booleans(errors: &mut [crate::ParseError], stripped: &str, bo
                 "invalid token '{word}' (booleans are written TRUE or FALSE)"
             ));
         }
-    }
-}
-
-/// Whether beancount's builder raises `e`, from the action of a rule that has
-/// already reduced, rather than its grammar: it is reported on the directive's
-/// first line, not at a token. An invalid booking method, and too many
-/// strings on a transaction header (whose span starts at the first string, on
-/// that line, for this reason).
-/// Whether `m` is the message of a check beancount's builder makes of a
-/// posting or an entry it builds, after its grammar has read them: a
-/// posting's cost or price (`posting_builder_error`), a tag line after the
-/// first posting, a repeated metadata key. Such an entry is built, so its
-/// grammar does not fail there and no recovery starts (#2993).
-pub(super) fn is_a_builder_message(m: &str) -> bool {
-    m.contains("as beancount reports")
-        || m.contains("as in beancount")
-        || m.starts_with(crate::COST_PRICE_CURRENCY_MISMATCH)
-        || m.contains("not allowed after a transaction's first posting")
-        || m.starts_with("duplicate metadata field")
-        || m.starts_with("duplicate posting metadata field")
-}
-
-pub(super) fn is_a_builder_error(e: &crate::ParseError) -> bool {
-    match &e.kind {
-        crate::ParseErrorKind::InvalidBookingMethod(_) => true,
-        crate::ParseErrorKind::SyntaxError(m) => m.starts_with(super::txn_header::TOO_MANY_STRINGS),
-        _ => false,
     }
 }
 

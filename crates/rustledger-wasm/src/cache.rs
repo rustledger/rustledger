@@ -848,7 +848,10 @@ use crate::types::{Error, LedgerOptions};
 /// move: a transaction whose only posting is elided books with that posting
 /// dropped, as beancount books it, where it failed with "cannot infer
 /// currency".
-pub const CACHE_VERSION: u32 = 166;
+/// v167: loader v83, unchanged; a `Ledger`'s errors move: an invalid account
+/// name is reported at each directive and posting naming the account, and not
+/// at an `open` a plugin (`auto_accounts`) inserted.
+pub const CACHE_VERSION: u32 = 167;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

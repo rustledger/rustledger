@@ -145,6 +145,79 @@ pub fn push_invalid_accounts<'a>(
     }
 }
 
+/// Report each reference `directive` makes to an account in
+/// `state.invalid_opened` (one an `open` registered under a name invalid for
+/// this ledger's roots) as `E1005`, as beancount reports every account token
+/// it reads. A reference to an account no `open` registered is reported by
+/// [`push_unknown_account`] instead, so the two never both fire.
+///
+/// A posting's error is placed on the posting's own line when it has one,
+/// where beancount places it; anything else is anchored to the directive.
+/// Booking can split one posting into several sharing its location (a
+/// reduction across lots), which report once. `open` (checked by
+/// `validate_open`) and `custom` (by [`push_invalid_custom_accounts`]) are
+/// not handled here.
+pub fn push_invalid_opened_references(
+    state: &LedgerState,
+    directive: &rustledger_core::Directive,
+    errors: &mut Vec<ValidationError>,
+) {
+    use rustledger_core::Directive;
+    let date = directive.date();
+    // The source location of each error pushed for a posting, in order. A
+    // transaction's errors are all its postings', so they are the last ones.
+    let mut located_at: Vec<(u16, rustledger_core::Span)> = Vec::new();
+    let mut push = |account: &Account| -> bool {
+        if !state.invalid_opened.contains(account) {
+            return false;
+        }
+        let Some(reason) = validate_account_name(account, &state.options.account_types) else {
+            return false;
+        };
+        errors.push(invalid_account_name_error(account, &reason, date));
+        true
+    };
+    match directive {
+        Directive::Transaction(txn) => {
+            let mut reported: Vec<(u16, rustledger_core::Span)> = Vec::new();
+            for posting in &txn.postings {
+                let location = (posting.file_id, posting.span);
+                let located = rustledger_core::is_source_file_id(posting.file_id);
+                if located && reported.contains(&location) {
+                    continue;
+                }
+                if push(&posting.account) && located {
+                    reported.push(location);
+                    located_at.push(location);
+                }
+            }
+        }
+        Directive::Balance(bal) => {
+            push(&bal.account);
+        }
+        Directive::Pad(pad) => {
+            push(&pad.account);
+            push(&pad.source_account);
+        }
+        Directive::Note(note) => {
+            push(&note.account);
+        }
+        Directive::Document(doc) => {
+            push(&doc.account);
+        }
+        Directive::Close(close) => {
+            push(&close.account);
+        }
+        _ => {}
+    }
+    // Each posting's error on the posting's own line, in the order pushed.
+    let first = errors.len() - located_at.len();
+    for (error, (file_id, span)) in errors[first..].iter_mut().zip(located_at) {
+        error.span = Some(span);
+        error.file_id = Some(file_id);
+    }
+}
+
 /// Report each account-valued metadata entry in `meta` whose name is invalid
 /// under this ledger's roots, through [`push_invalid_accounts`] (#2813):
 /// `kk: Foo:Bar` is `Invalid account name` in beancount. Entries are visited

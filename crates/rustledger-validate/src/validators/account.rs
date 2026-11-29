@@ -8,14 +8,28 @@ use crate::{AccountState, LedgerState};
 use super::helpers::{invalid_account_name_error, push_account_not_open, validate_account_name};
 
 /// Validate an Open directive.
-pub fn validate_open(state: &mut LedgerState, open: &Open, errors: &mut Vec<ValidationError>) {
+///
+/// `from_source` is whether the user wrote this `open` (see the late walk's
+/// `from_source`). An invalid account name is reported on an `open` only
+/// then: beancount reports it per account token it reads, and an `open` a
+/// plugin inserted (`auto_accounts`) has none. Its references report it
+/// instead, at their own lines ([`super::helpers::push_invalid_opened_references`]).
+pub fn validate_open(
+    state: &mut LedgerState,
+    open: &Open,
+    from_source: bool,
+    errors: &mut Vec<ValidationError>,
+) {
     // Validate account name format
     if let Some(reason) = validate_account_name(&open.account, &state.options.account_types) {
-        errors.push(invalid_account_name_error(
-            &open.account,
-            &reason,
-            open.date,
-        ));
+        if from_source {
+            errors.push(invalid_account_name_error(
+                &open.account,
+                &reason,
+                open.date,
+            ));
+        }
+        state.invalid_opened.insert(open.account.clone());
         // Continue anyway to allow further validation
     }
 

@@ -133,9 +133,7 @@ impl DeviationOverlay<Lexeme> for TagsAfterFirstPosting {
         own: &mut [bool],
     ) {
         for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if let ParseErrorKind::SyntaxError(m) = &e.kind
-                && m.contains("not allowed after a transaction's first posting")
-            {
+            if e.check == Some(crate::EntryCheck::TagsAfterFirstPosting) {
                 *own = true;
             }
         }

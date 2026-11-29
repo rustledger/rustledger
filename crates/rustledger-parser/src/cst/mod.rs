@@ -168,7 +168,5 @@ pub use oracle::beancount::{
     overlaid_slots as __beancount_overlaid_slots, reference_errors as __beancount_reference_errors,
     reference_tokens as __beancount_reference_tokens,
 };
-#[doc(hidden)]
-pub use oracle::set_enabled_on_this_thread as set_error_oracle_on_this_thread;
 pub use parser::{parse_flat, parse_structured};
 pub use syntax_kind::{BeancountLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};

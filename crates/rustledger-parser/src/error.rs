@@ -21,6 +21,9 @@ pub struct ParseError {
     pub context: Option<String>,
     /// Optional hint for fixing the error.
     pub hint: Option<String>,
+    /// The check of a read entry that raised this error, or `None` for an
+    /// error of the grammar or the lexer. See [`EntryCheck`].
+    pub check: Option<EntryCheck>,
 }
 
 impl ParseError {
@@ -32,7 +35,16 @@ impl ParseError {
             span,
             context: None,
             hint: None,
+            check: None,
         }
+    }
+
+    /// Mark this error as raised by `check`, a check of an entry the
+    /// grammar has read, rather than by the grammar.
+    #[must_use]
+    pub const fn with_check(mut self, check: EntryCheck) -> Self {
+        self.check = Some(check);
+        self
     }
 
     /// Add context to this error.
@@ -194,6 +206,39 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// A check the parser makes of an entry its grammar has READ, as opposed to
+/// a syntax error, where the grammar rejects the text.
+///
+/// The entry is grammatical, so no error recovery starts there: the
+/// reference implementation of a format reports these from the code that
+/// builds its entries, after its grammar has accepted them. They are
+/// reported as parse errors (`P0012`, in the [`ParseErrorKind::SyntaxError`]
+/// wording) all the same; [`ParseError::check`] is what tells them apart, so
+/// code that treats the two differently (the reference-oracle
+/// reconciliation) matches on a value rather than on a message's wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EntryCheck {
+    /// A cost spec with two costs, two dates, two labels or two merge
+    /// markers.
+    DuplicateCostComponent,
+    /// A per-unit cost (`#`) written with the total-cost `{{ }}` syntax.
+    PerUnitCostInTotalCost,
+    /// A negative price.
+    NegativePrice,
+    /// A total price (`@@`) on a posting without a number for its units.
+    TotalPriceWithoutUnits,
+    /// A cost and a price written in different currencies
+    /// ([`COST_PRICE_CURRENCY_MISMATCH`]).
+    CostPriceCurrencyMismatch,
+    /// Tags or links on a line after a transaction's first posting.
+    TagsAfterFirstPosting,
+    /// A metadata key repeated on an entry or a posting.
+    DuplicateMetadata,
+    /// More than two strings (payee and narration) on a transaction header.
+    TooManyStrings,
+}
 
 /// The start of the parse error for a cost and price in different currencies.
 ///
@@ -430,6 +475,7 @@ mod tests {
         assert_eq!(err.span(), (0, 5));
         assert!(err.context.is_none());
         assert!(err.hint.is_none());
+        assert!(err.check.is_none());
     }
 
     #[test]

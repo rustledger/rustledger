@@ -29,34 +29,37 @@ pub mod beancount;
 
 use std::cell::Cell;
 use std::ops::Range;
-use std::sync::OnceLock;
 
 use crate::ParseError;
 
 thread_local! {
-    /// How deep in nested parses this thread is (the recovery model parses
-    /// parts of its input again).
+    /// How deep in nested parses this thread is (the reconciler parses the
+    /// entries beancount's recovery rebuilds again, on their own).
     static DEPTH: Cell<u32> = const { Cell::new(0) };
-    /// A per-thread override of the switch, for tests.
-    pub static OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Whether [`without_reconciliation`] is running on this thread.
+    static OFF: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The switch from the environment: the reconciliation is on unless
-/// `RLEDGER_ERROR_ORACLE=0`, which turns it off to compare against the
-/// hand-modeled passes alone while they are retired.
-static FROM_ENV: OnceLock<bool> = OnceLock::new();
-
-/// Whether parses reconcile their errors with the reference oracle.
+/// Whether parses on this thread reconcile their errors with the reference
+/// oracle: always, except inside [`without_reconciliation`]. There is no
+/// other switch: the reconciliation is part of what a parse reports.
 pub fn enabled() -> bool {
-    OVERRIDE.with(Cell::get).unwrap_or_else(|| {
-        *FROM_ENV.get_or_init(|| std::env::var("RLEDGER_ERROR_ORACLE").map_or(true, |v| v != "0"))
-    })
+    !OFF.with(Cell::get)
 }
 
-/// Turns the reconciliation on or off for parses on this thread (`None`:
-/// back to the environment's setting). For tests and measurements.
-pub fn set_enabled_on_this_thread(on: Option<bool>) {
-    OVERRIDE.with(|o| o.set(on));
+/// Runs `f` with the reconciliation off for parses on this thread, for the
+/// drift tooling, which asks what rledger's own passes report before the
+/// reconciler holds them to the reference (`gate_skips_grammar`).
+pub fn without_reconciliation<T>(f: impl FnOnce() -> T) -> T {
+    /// Restores the previous state, even if `f` panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFF.with(|o| o.set(self.0));
+        }
+    }
+    let _restore = Restore(OFF.with(|o| o.replace(true)));
+    f()
 }
 
 /// Marks one parse in progress on this thread, for its lifetime.

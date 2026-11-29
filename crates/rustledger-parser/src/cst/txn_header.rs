@@ -397,8 +397,9 @@ where
 }
 
 /// How [`defect_message`] starts for [`HeaderDefect::TooManyStrings`], an
-/// error beancount's builder raises (`is_a_builder_error` in `convert`).
-pub(super) const TOO_MANY_STRINGS: &str = "too many strings on transaction description";
+/// error beancount's builder raises (`header_defect_error` in `convert`
+/// marks it [`EntryCheck::TooManyStrings`](crate::EntryCheck::TooManyStrings)).
+const TOO_MANY_STRINGS: &str = "too many strings on transaction description";
 
 /// Diagnostic text for a defect. `text` is the source slice of the reported
 /// range — the caller has the source, this module does not.

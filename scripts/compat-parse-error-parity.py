@@ -435,14 +435,38 @@ def _is_tags_links_line(text):
     return bool(words) and all(w[:1] in "#^" and len(w) > 1 for w in words)
 
 
+def _ends_inside_string(text, inside):
+    """Whether a string is still open at the end of line `text`, which
+    starts inside one when `inside` is true (a `;` outside a string starts a
+    comment, and a backslash escapes the next character inside one)."""
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+        elif inside and ch == "\\":
+            escaped = True
+        elif ch == '"':
+            inside = not inside
+        elif ch == ";" and not inside:
+            break
+    return inside
+
+
 def tags_after_posting_lines(header, lines):
     """The tag lines (1-based) after the first posting of the transaction
     whose header is on line `header` of `lines`, in order: its indented lines
-    up to the first line that is neither indented nor a `;` comment."""
+    up to the first line that is neither indented nor a `;` comment. A line
+    a multi-line string runs on to (in the header, a posting or a metadata
+    value) belongs to the line the string starts on, whatever it holds."""
     out = []
     posting_seen = False
+    inside = _ends_inside_string(lines[header - 1], False)
     for n in range(header, len(lines)):
         text = lines[n].rstrip("\r")
+        if inside:
+            inside = _ends_inside_string(text, True)
+            continue
+        inside = _ends_inside_string(text, False)
         if text.startswith(";"):
             continue
         if text[:1] not in (" ", "\t") or not text.strip():
@@ -1119,6 +1143,12 @@ def self_test():
             [5, 7],
         ),
         ('2024-01-02 * "x"\n  Assets:A 1 USD\n\n  #tag\n', [1, 1]),
+        # A string running over lines, in the header or a metadata value:
+        # its continuation lines are not the end of the transaction, nor
+        # tag lines.
+        ('2024-01-02 * "x\ny"\n  Assets:A 1 USD\n  #tag\n', [4]),
+        ('2024-01-02 * "a" "x\\"\n#no\n"\n  Assets:A 1 USD\n  #t\n', [5]),
+        ('2024-01-02 * "x"\n  Assets:A 1 USD\n  k: "a\n  #no\n"\n  #t\n', [6]),
     ]:
         errs = [ParserSyntaxError(1, tags) for _ in want]
         kept = keep_parse_errors(errs, lambda e: False, src)

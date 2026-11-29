@@ -184,6 +184,16 @@ const INDENT: &str = "  ";
 /// inferred-amount inlay hint) must measure with it too.
 #[must_use]
 pub fn display_width(s: &str) -> usize {
+    // Printable ASCII takes one cell per byte. unicode-width agrees, but
+    // reaches that answer through its tables and its sequence rules (emoji
+    // and variation-selector sequences, `\r\n`), which only apply when some
+    // byte is outside that range: the check is on the whole string, so a
+    // sequence that starts with an ASCII character (a keycap, `1\u{FE0F}`)
+    // takes the table path. Pinned against unicode-width by
+    // `test_display_width_printable_ascii_matches_unicode_width`.
+    if s.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        return s.len();
+    }
     unicode_width::UnicodeWidthStr::width(s)
 }
 

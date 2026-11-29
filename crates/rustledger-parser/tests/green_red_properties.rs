@@ -476,6 +476,27 @@ fn green_equals_red_on_the_node_shape_rules() {
             "tag as metadata value (valid)",
             "2024-01-01 * \"t\"\n  key: #atag\n  Assets:B 1 USD\n  Assets:C\n",
         ),
+        // A `BOM` token in the tree is a second BOM (the leading one is
+        // stripped before the build), and the descendants walk reports it
+        // (#3101): the lean parse may not skip that walk.
+        (
+            "second BOM at the start of the file",
+            "\u{feff}\u{feff}2024-01-01 open Assets:A\n",
+        ),
+        (
+            "BOM at the start of a later line",
+            "2024-01-01 open Assets:A\n\u{feff}2024-01-02 open Assets:B\n",
+        ),
+        // A stray `\r` after a line's first token lexes as a blank (#3099).
+        (
+            "stray CR after a header's first token",
+            "2024-01-01\r * \"t\"\n  Assets:B 1 USD\n  Assets:C\n",
+        ),
+        (
+            "stray CR after a posting's account",
+            "2024-01-01 * \"t\"\n  Assets:B\r 1 USD\n  Assets:C\n",
+        ),
+        ("stray CR before a comment", "2024-01-01\r; c\n"),
         ("link in custom", "2024-01-01 custom \"budget\" ^alink\n"),
         ("tag in custom", "2024-01-01 custom \"budget\" #atag\n"),
         ("link in pushmeta", "pushmeta key: ^alink\n"),

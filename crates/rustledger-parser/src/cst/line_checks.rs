@@ -54,8 +54,8 @@ pub(super) const BODY: u8 = 1 << 3;
 pub(super) const DUP_META: u8 = 1 << 4;
 
 /// What the descendants walk (`green::walk_descendants`) could report on,
-/// for a caller that wants no occurrences: an invalid token (its inline
-/// error), a cost spec with a shape defect or no closing brace, a link as a
+/// for a caller that wants no occurrences: an invalid token or a second
+/// BOM (its inline error), a cost spec with a shape defect or no closing brace, a link as a
 /// metadata value, a `custom` or `pushmeta` directive (tag and link values).
 /// The walk's one other product, the column-0 comments, the recorder
 /// collects as the tokens go by, by the walk's own rule.
@@ -187,7 +187,10 @@ impl BuildObserver for Recorder<'_> {
                     self.checks.comments.push(range.clone());
                 }
             }
-            K::ERROR_TOKEN => {
+            // The walk reports every invalid token, and every `BOM` token:
+            // the leading BOM is stripped before the build, so one in the
+            // tree is a second BOM (`DescendantsWalker::token`, #3101).
+            K::ERROR_TOKEN | K::BOM => {
                 self.checks.walk |= WALK;
                 self.after_blank = false;
             }

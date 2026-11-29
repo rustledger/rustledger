@@ -224,10 +224,18 @@ impl DisplayContext {
     /// [`Precision`] policy.
     pub fn update(&mut self, number: Decimal, currency: &str) {
         let dp = Self::decimal_precision(number);
-        self.distributions
-            .entry(currency.to_string())
-            .or_default()
-            .update(dp);
+        // Look the currency up by `&str` first: `entry` needs an owned key,
+        // and the `String` it built for every sampled number (every posting,
+        // cost, price and balance of a load) was dropped again on all but a
+        // currency's first sample.
+        if let Some(dist) = self.distributions.get_mut(currency) {
+            dist.update(dp);
+        } else {
+            self.distributions
+                .entry(currency.to_string())
+                .or_default()
+                .update(dp);
+        }
     }
 
     /// Update the display context from another display context.

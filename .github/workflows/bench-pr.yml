@@ -3,6 +3,13 @@
 # Runs a benchmark on PRs (10K transactions) and posts results as a comment.
 # Uses same dataset size as nightly for accurate "vs main" comparison.
 #
+# Two measurements of the PR against its base, both built in this job:
+#   * instruction counts (cachegrind) over the full workload suite in
+#     scripts/instr-bench.py — deterministic to ~0.02%, so a 1% step is
+#     visible. This is the regression signal.
+#   * wall clock (hyperfine) on three shapes, with beancount alongside for
+#     context. Noisy on shared runners; a verdict needs >= 5%.
+#
 name: PR Benchmarks
 on:
   pull_request:
@@ -16,6 +23,10 @@ on:
       # Without this, a PR editing this file skips the benchmark and
       # lands unvalidated (which is exactly what happened on #2094).
       - '.github/workflows/bench-pr.yml'
+      # The suite, its workloads and the baseline it reports drift against.
+      - 'scripts/instr-bench.py'
+      - 'scripts/gen-profile-workload.py'
+      - 'scripts/perf-baseline.json'
 permissions:
   contents: read
   pull-requests: write
@@ -43,8 +54,9 @@ jobs:
       # it back, and a footer describing sampling that did not happen is the
       # exact bug this workflow already shipped once.
       BENCH_WARMUP: 3
-    # Two release builds now (PR and base), so the budget is doubled.
-    timeout-minutes: 30
+    # Two release builds (PR and base) plus the instruction-count suite on
+    # each (a few minutes under cachegrind).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,6 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           pip install beancount
+          sudo apt-get update && sudo apt-get install -y valgrind
 
           # Hyperfine — use authenticated `gh api` (5000/hr rate limit
           # vs 60/hr unauth) and `curl -f` so an HTTP error fails the
@@ -138,6 +151,24 @@ jobs:
           (cd /tmp/base && cargo build --release -p rustledger --no-default-features \
              --features mimalloc --target-dir "$GITHUB_WORKSPACE/target")
           cp "$GITHUB_WORKSPACE/target/release/rledger" /tmp/rledger-base
+      - name: Instruction counts (PR vs base, cachegrind)
+        # The same suite the nightly profile records (scripts/instr-bench.py),
+        # from the PR's checkout, run on both binaries. The base is the commit
+        # this PR merges onto, built here by the same toolchain: an exact
+        # comparison, where the latest nightly entry on the `profiling` branch
+        # can be a day and several merges behind. Cumulative drift from the
+        # pinned baseline (scripts/perf-baseline.json) is shown alongside.
+        #
+        # Advisory: reported in the comment, never fails the job. The nightly
+        # drift check is the gate.
+        run: |
+          set -euo pipefail
+          python3 scripts/instr-bench.py run --rledger /tmp/rledger-base \
+            --out instr-base.json --workdir "$RUNNER_TEMP/ib-base" --jobs "$(nproc)"
+          python3 scripts/instr-bench.py run --rledger /tmp/rledger-pr \
+            --out instr-pr.json --workdir "$RUNNER_TEMP/ib-pr" --jobs "$(nproc)"
+          python3 scripts/instr-bench.py compare instr-base.json instr-pr.json \
+            --baseline scripts/perf-baseline.json --markdown instr.md
       - name: Generate workloads
         run: |
           set -euo pipefail
@@ -366,6 +397,13 @@ jobs:
               return f'{kb / 1024:.1f} MB' if kb else 'n/a'
 
           out = ['## 📊 Benchmark Results', '']
+
+          # Deterministic first: it is the number a reviewer can act on.
+          instr = pathlib.Path('instr.md')
+          if instr.exists():
+              out += ['### Instruction counts vs base (cachegrind, deterministic)', '',
+                      instr.read_text().rstrip(), '',
+                      '### Wall clock (hyperfine)', '']
 
           regressed = [r['shape'] for r in rows if r['significant'] and r['change'] > 0]
           if regressed:

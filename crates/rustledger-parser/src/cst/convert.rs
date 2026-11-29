@@ -537,8 +537,8 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // Before any pass quiets an error: the formatter copies a directive
     // holding a quieted one verbatim too (`ParseResult::defect_spans`).
     let defect_spans: Vec<crate::Span> = errors.iter().map(|e| e.span).collect();
-    // Both only rename errors already found; a clean file has none, and each
-    // would scan the whole source to learn that.
+    // Both only rename errors already found, and a clean file has none: the
+    // second would scan the whole source for `#!` and `#+` to learn that.
     if !errors.is_empty() {
         name_misspelled_booleans(&mut errors, stripped, bom_offset);
         name_mid_line_hash_comments(&mut errors, stripped, bom_offset);

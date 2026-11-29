@@ -2588,9 +2588,19 @@ fn emit_transaction(
     // `past_header` early (#1321).
     let mut past_header = false;
     let mut seen_content = false;
+    // A body tag/link line is written without its line ending until the
+    // source line ends, so a comment after the tag on the same line
+    // (`  #tag ; c`) stays on that line as a trailing comment: written on a
+    // line of its own, it was a different comment (trailing in the input,
+    // standalone in the output), and the certifier demoted the transaction.
+    let mut tag_line_open = false;
     for el in d.syntax().children_with_tokens() {
         match el {
             rowan::NodeOrToken::Node(n) => {
+                if tag_line_open {
+                    out.push('\n');
+                    tag_line_open = false;
+                }
                 // A POSTING / META_ENTRY node is definitively past the header.
                 past_header = true;
                 if let Some(p) = ast::Posting::cast(n.clone()) {
@@ -2613,19 +2623,34 @@ fn emit_transaction(
                 // continuation tags/links, each on its own indented line.
                 match t.kind() {
                     k if super::convert::is_comment_kind(k) => {
-                        out.push_str(INDENT);
+                        if tag_line_open {
+                            out.push(' ');
+                        } else {
+                            out.push_str(INDENT);
+                        }
                         push_comment_text(out, t.text());
                         out.push('\n');
+                        tag_line_open = false;
                     }
                     crate::SyntaxKind::TAG | crate::SyntaxKind::LINK => {
+                        if tag_line_open {
+                            out.push('\n');
+                        }
                         out.push_str(INDENT);
                         out.push_str(t.text());
+                        tag_line_open = true;
+                    }
+                    crate::SyntaxKind::NEWLINE if tag_line_open => {
                         out.push('\n');
+                        tag_line_open = false;
                     }
                     _ => {}
                 }
             }
         }
+    }
+    if tag_line_open {
+        out.push('\n');
     }
 }
 
@@ -5162,6 +5187,41 @@ mod tests {
                 format!("2024-05-12 {flag} ; c\r\n  Assets:A  1 USD\r\n  Assets:B\r\n")
             );
             assert_eq!(report.demoted, 0, "{flag}: {report:?}");
+        }
+    }
+
+    /// A comment after a tag/link continuation line stays on that line
+    /// (`  #tag ; c`, as bean-format keeps it). Written on a line of its own
+    /// it was a standalone comment where the input had a trailing one, and
+    /// the certifier demoted the whole transaction, postings unaligned.
+    #[test]
+    fn test_format_tag_line_trailing_comment_stays_on_its_line() {
+        for (line, want) in [
+            ("  #tag ; c", "  #tag ; c"),
+            ("  ^link ; c", "  ^link ; c"),
+            ("\t#tag\t;c", "  #tag ;c"),
+            // Several on one line are still written one per line; the
+            // comment follows the last.
+            ("  #a ^b ; c", "  #a\n  ^b ; c"),
+            ("  #a\n  ^b ; c", "  #a\n  ^b ; c"),
+            ("  #a ; c\n  ^b", "  #a ; c\n  ^b"),
+            ("  #a\n  ; own line", "  #a\n  ; own line"),
+        ] {
+            for meta in ["", "\n  key: \"v\""] {
+                let src = format!(
+                    "2024-01-19 * \"x\"\n{line}{meta}\n  Assets:A 1 USD\n  Assets:Bank -1 USD\n"
+                );
+                let (out, report) = super::__format_source_report(&src, GroupingStyle::default());
+                assert_eq!(
+                    out,
+                    format!(
+                        "2024-01-19 * \"x\"\n{want}{meta}\n  Assets:A      1 USD\n  Assets:Bank  -1 USD\n"
+                    ),
+                    "{src:?}"
+                );
+                assert_eq!(report.demoted, 0, "{src:?}: {report:?}");
+                assert!(!report.kept_whole_file, "{src:?}: {report:?}");
+            }
         }
     }
 

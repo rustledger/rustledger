@@ -108,7 +108,7 @@ Located in `crates/*/benches/`. Each crate has focused benchmarks:
 
 **Triggers:**
 
-- Nightly at 2 AM UTC
+- Nightly at 10:07 UTC (the quietest hour for PR CI, so the job does not queue behind it)
 - On release publication
 - Manual via `workflow_dispatch`
 
@@ -125,6 +125,13 @@ Located in `crates/*/benches/`. Each crate has focused benchmarks:
 - hledger (Haskell)
 
 **Test data:** 10,000 synthetic transactions generated deterministically (seed=42)
+
+**Cold cache:** every timed run sets `BEANCOUNT_DISABLE_LOAD_CACHE=1`, which turns off both
+rledger's and beancount's on-disk parse caches. With them on, hyperfine's warmup writes the
+cache and every measured run is a cache hit that never parses (`rledger check` on this workload
+is ~535M instructions cold, ~172M warm), so a parser regression does not show. rledger's
+cache-hit path is timed separately and recorded as `rustledger_warm_ms`. History entries
+recorded cold carry `"cache": "cold"`; earlier entries were warm and are not comparable.
 
 **Results location:**
 
@@ -225,7 +232,7 @@ nix develop .#bench
 The script:
 
 1. Generates test ledgers (`.beancount` and `.ledger` formats)
-1. Runs hyperfine with 10 runs, 3 warmups (validation and balance benchmarks)
+1. Runs hyperfine with 10 runs, 3 warmups (validation and balance benchmarks), parse caches disabled
 1. Outputs JSON and a formatted summary
 
 ## Input Size Guidelines
@@ -340,11 +347,13 @@ npm packages); there is no standalone local chart-generation script.
 
 ## Performance Regression Detection
 
-The CI benchmark workflow includes automatic regression detection:
+Wall-clock timings from `bench.yml` are **not** used to gate regressions. On shared runners
+the run-to-run noise is about ±15%, as large as any threshold worth setting, so a
+night-over-night comparison can neither catch a real 5% regression nor be trusted when it fires.
+The workflow still prints the night-over-night change, as information.
 
-- **Threshold:** 15% regression triggers a warning
-- **Baseline:** Compared against the previous nightly run
-- **Scope:** Only rustledger is checked (comparison tools vary independently)
+Regressions are caught on deterministic instruction counts (cachegrind) by the `profile.yml`
+workflow instead.
 
 To investigate a regression:
 

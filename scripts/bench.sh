@@ -11,6 +11,12 @@
 set -euo pipefail
 
 TRANSACTIONS=${1:-10000}
+
+# Time cold runs, as CI does: with the parse caches on, hyperfine's warmup
+# writes `.<file>.cache` (and beancount's picklecache) and every measured run
+# is a cache hit that never parses. One variable disables both tools' caches;
+# rledger honors beancount's on purpose.
+export BEANCOUNT_DISABLE_LOAD_CACHE=1
 TMPDIR=$(mktemp -d)
 trap "rm -rf $TMPDIR" EXIT
 

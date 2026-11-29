@@ -12,6 +12,7 @@ rustledger uses multiple benchmarking systems for different purposes:
 | **PR Benchmarks** | Quick comparison on pull requests | Automatic on PRs touching Rust code |
 | **CI Comparison** | Compare against beancount/ledger/hledger | Nightly tracking, release validation |
 | **Scaling Benchmarks** | Test performance across input sizes | Manual trigger for scaling analysis |
+| **Instruction counts** | Deterministic regression signal (cachegrind) | Nightly, on PRs, and locally via `scripts/instr-bench.py` |
 | **Local Script** | Quick full-tool comparison | Before submitting performance PRs |
 
 ## Quick Start
@@ -157,6 +158,9 @@ recorded cold carry `"cache": "cold"`; earlier entries were warm and are not com
 
 **What it measures:**
 
+- Instruction counts (cachegrind) of the PR and its base over the whole workload suite
+  (see [Instruction counts](#7-instruction-counts-deterministic)), with cumulative drift
+  from the pinned baseline. Deterministic, so a 1% change is real; this is the signal to read.
 - Quick validation benchmark (10K transactions, 5 runs / 2 warmup for speed)
 - Memory usage (Peak RSS)
 - Comparison against baseline from main branch
@@ -234,6 +238,62 @@ The script:
 1. Generates test ledgers (`.beancount` and `.ledger` formats)
 1. Runs hyperfine with 10 runs, 3 warmups (validation and balance benchmarks), parse caches disabled
 1. Outputs JSON and a formatted summary
+
+### 7. Instruction counts (deterministic)
+
+**Script:** `scripts/instr-bench.py` · **Workflows:** `profile.yml` (nightly), `bench-pr.yml` (PRs)
+
+Wall clock on a shared runner moves about ±15% run to run, so it cannot see a 1–5% step, and
+fifteen such steps compounded to +23% on `rledger check` without any benchmark noticing.
+Instruction counts under `valgrind --tool=cachegrind` are a property of the binary and its
+input: repeat runs agree to ~0.02% (the suite pins `RAYON_NUM_THREADS=1`, since idle rayon
+workers spin for a scheduling-dependent number of instructions).
+
+The suite runs the real `rledger` binary (`--features mimalloc`, as released) over:
+
+| Workloads | What they cover |
+|-----------|-----------------|
+| `check/<shape>` for simple, investment, tagged, multicurrency, fifo, metadata | `rledger check` with the parse cache disabled |
+| `check-warm/simple` | the cache-hit path, separately |
+| `format/simple`, `format/metadata`, `format/errors` | the formatter |
+| `check/errors`, `check-json/errors` | error recovery and diagnostics (~10% junk lines, BOMs, stray CRs), text and JSON |
+| `check/junkline`, `check-json/junkline` | one 8 KB junk line (text rendering was once quadratic in line length) |
+| `query/journal/simple`, `query/groupby/{simple,investment}` | BQL |
+
+`scripts/instr-bench.py list` prints the current list. Inputs come from
+`scripts/gen-profile-workload.py` and are sized so that a regression to quadratic
+behavior comes out as a large number, not a hung job; each workload also has a timeout, and
+a timeout counts as a regression.
+
+Run it locally (needs valgrind):
+
+```bash
+cargo build --profile profiling -p rustledger --no-default-features --features mimalloc --bin rledger
+python3 scripts/instr-bench.py run --rledger target/profiling/rledger --out after.json
+python3 scripts/instr-bench.py compare before.json after.json --baseline scripts/perf-baseline.json
+```
+
+Compare numbers from the same environment only: counts include libc and the CPU features
+detected at run time, so a local build differs from CI's by 1–2% on identical source. Compare
+two local runs with each other, and CI with CI (the baseline is measured by CI for this reason).
+
+**Nightly (`profile.yml`):** the counts go to `history.jsonl` on the `profiling` branch
+(a `workloads` map per entry, alongside the original keys) and to the
+[dashboard](https://rustledger.github.io/rustledger/), whose source is
+`scripts/profiling-dashboard.html`. Each workload's `cachegrind.out` is uploaded for
+`cg_annotate` / `cg_diff`.
+
+**Drift gate:** the nightly compares the counts with `scripts/perf-baseline.json`, a pinned
+baseline (a release, measured by CI with the current toolchain). Any workload more than 10%
+above it fails the job and opens or updates a single `perf-drift` issue. When a cost is
+accepted, or after a toolchain bump (counts move with the compiler), re-pin it: dispatch
+`profile.yml` with `baseline_ref` set to the release tag, download the
+`perf-baseline-candidate` artifact, and commit it as `scripts/perf-baseline.json` in a
+reviewed PR.
+
+**PRs (`bench-pr.yml`):** both sides run the suite in the same job and the comment shows the
+change per workload (🟡 ≥ 1%, 🔴 ≥ 5%) and the drift from the baseline. Advisory: it never
+fails the PR.
 
 ## Input Size Guidelines
 

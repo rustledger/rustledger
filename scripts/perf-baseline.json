@@ -1,0 +1,30 @@
+{
+  "ref": "v0.24.0",
+  "commit": "0178f7f71ab1811a9ca6621298c80e38d04010de",
+  "toolchain": "1.100.0",
+  "valgrind": "valgrind-3.26.0",
+  "suite_version": 1,
+  "measured_by": "https://github.com/rustledger/rustledger/actions/runs/46210017737",
+  "workloads": {
+    "check/simple": 349501268,
+    "check/investment": 516010049,
+    "check/tagged": 515611520,
+    "check/multicurrency": 584347324,
+    "check/fifo": 528330563,
+    "check/metadata": 798273840,
+    "check-warm/simple": 157610207,
+    "format/simple": 539028417,
+    "format/metadata": 1189530868,
+    "format/errors": 45309353,
+    "check/junkline": 7629892,
+    "check-json/junkline": 6137433,
+    "query/journal/simple": 622750717,
+    "query/groupby/simple": 460081925,
+    "query/groupby/investment": 745087520
+  },
+  "excluded": {
+    "check/errors": "v0.24.0 spent 15,497,299,952 instructions here: error recovery was superlinear in that release (fixed since; main is 40-50x lower). Pinned at that value this workload could never trip the gate, so it is left out until the next release is pinned; PR comparisons and the nightly history still cover it.",
+    "check-json/errors": "v0.24.0 spent 8,545,889,189 instructions here: error recovery was superlinear in that release (fixed since; main is 40-50x lower). Pinned at that value this workload could never trip the gate, so it is left out until the next release is pinned; PR comparisons and the nightly history still cover it."
+  },
+  "note": "Measured by CI (measured_by) building the ref with the pinned toolchain and the suite of this commit. Re-pin by dispatching profile.yml with baseline_ref=<tag> and committing the perf-baseline-candidate artifact; see docs/development/benchmarking.md."
+}

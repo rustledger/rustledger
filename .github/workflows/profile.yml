@@ -1,22 +1,39 @@
-# Nightly heap profiling — surfaces allocation hotspots in the load → process
-# pipeline so we can spot optimization opportunities. Complements `bench.yml`
-# (wall-clock timing / regressions); this answers "where do the allocations
-# come from". Advisory only — uploads an artifact, never gates merges.
+# Nightly profiling of the load -> process pipeline and the rledger CLI.
 #
-# Slice 1 (this file): a `dhat` heap profile of `examples/profile_pipeline`
-# over a generated ledger, uploaded as an artifact. Future slices may add
-# flamegraphs, iai-callgrind instruction counts, and a `profiling` data branch
-# for night-over-night trends.
+#   profile       dhat heap profile + CPU flamegraph of `examples/profile_pipeline`
+#                 (where the bytes and the time go). Artifacts only.
+#   instructions  deterministic instruction counts (cachegrind) of the REAL
+#                 `rledger` binary over the canonical workload suite in
+#                 `scripts/instr-bench.py`: check (cold and warm) on every
+#                 shape, format, error paths in text and JSON, BQL queries.
+#   drift         compares tonight's counts with the pinned baseline in
+#                 `scripts/perf-baseline.json`; past the threshold it fails and
+#                 opens (or updates) a `perf-drift` issue.
+#   trend         appends one line to `history.jsonl` on the `profiling` data
+#                 branch and republishes the dashboard (GitHub Pages).
+#
+# Instruction counts, not wall clock, are what gate: the same binary on the
+# same input counts the same to ~0.02%, where shared-runner wall clock moves
+# +/-15%. Fifteen changes of 1-5% each compounded to +23% on `rledger check`
+# without any wall-clock benchmark noticing, and nothing here had a threshold.
 name: Profile
 
 on:
   schedule:
-    - cron: "0 3 * * *" # Nightly at 3 AM UTC (offset from bench.yml's 2 AM)
+    # 10:37 UTC, the quietest hour for PR CI over 21 days of run history
+    # (2026-11). At 03:00 the jobs queued 13-19 min behind PR bursts, and
+    # compat.yml's nightly shares that slot.
+    - cron: "37 10 * * *"
   workflow_dispatch:
     inputs:
       transactions:
-        description: "Number of transactions in the generated workload"
+        description: "Number of transactions in the heap/CPU profile workload"
         default: "10000"
+      baseline_ref:
+        description: >-
+          Also measure this ref (e.g. v0.24.0) with tonight's toolchain and
+          upload a perf-baseline.json candidate. Leave empty normally.
+        default: ""
 
 # Profiling runs are independent; never cancel an in-flight one.
 concurrency:
@@ -85,22 +102,16 @@ jobs:
             workload.beancount
           retention-days: 30
 
-  # Deterministic instruction count via cachegrind (Valgrind). Counts every
-  # instruction the load → process pipeline executes — identical run-to-run, so
-  # diffable night-over-night unlike wall-clock. Reuses the `profile_pipeline`
-  # binary built WITHOUT dhat (for a clean count); no crate dep, no runner.
-  cachegrind:
-    # One shape per job. A single workload cannot represent the pipeline: at
-    # the same transaction count `investment` costs 2.3x `simple`, and the
-    # subsystem split inverts — `simple` is 36% parser / 8% core, while
-    # `investment` is 15% parser / 51% core (lot matching in `Inventory`).
-    # Reading either one alone points optimization at the wrong subsystem.
-    name: Instruction counts (cachegrind) — ${{ matrix.shape }}
+  # Deterministic instruction counts of the rledger CLI, one job for the whole
+  # suite: under cachegrind it runs in a few minutes in parallel, far less
+  # than the release build in front of it, so a matrix would only multiply
+  # builds. The per-shape split this replaces (`profile_pipeline` on four
+  # shapes) is kept by the suite's `check/<shape>` workloads, which run the
+  # whole CLI rather than the library pipeline.
+  instructions:
+    name: Instruction counts (cachegrind) — workload suite
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shape: [simple, investment, tagged, multicurrency]
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
@@ -109,57 +120,193 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y valgrind
-      - name: Generate workload ledger
+      - name: Self-test the suite's comparison logic
+        run: python3 scripts/instr-bench.py --self-test
+      - name: Build rledger (profiling profile = release + symbols, shipped allocator)
+        # `--features mimalloc` because release-build.yml ships it, as
+        # bench-pr.yml does: a count on the system allocator describes a
+        # binary nobody installs.
+        run: cargo build --profile profiling -p rustledger --no-default-features --features mimalloc --bin rledger
+      - name: Check the workloads still measure what they claim
+        # A workload that stopped emitting cost specs, stopped loading, or (for
+        # an error shape) started loading, would keep producing a plausible
+        # instruction count for the wrong program.
+        run: scripts/check-profile-workloads.sh ./target/profiling/rledger
+      - name: Build profile_pipeline (no dhat — clean instruction count)
+        run: cargo build -p rustledger --profile profiling --example profile_pipeline
+      - name: Legacy series — profile_pipeline on `simple`
+        # history.jsonl's `instructions` has been this number since its first
+        # entry. Kept unchanged (same harness, same shape, same rayon pool) so
+        # the series stays continuous; the suite below is the broader signal.
         env:
           TXNS: ${{ github.event.inputs.transactions || '10000' }}
-          SHAPE: ${{ matrix.shape }}
-        # Generated by the committed script, not a heredoc: a profile has to be
-        # reproducible locally, and the inline version drifted into measuring a
-        # ledger with no cost specs, tags or links at all.
         run: |
-          python3 scripts/gen-profile-workload.py "$SHAPE" "$TXNS" > workload.beancount
-          echo "workload($SHAPE): $(wc -l < workload.beancount) lines"
-      - name: Check the workloads still measure what they claim
-        # A workload that stopped emitting cost specs, or stopped loading, would
-        # keep producing a plausible instruction count for the wrong program.
-        # Cheap enough to run before every profile.
+          set -euo pipefail
+          python3 scripts/gen-profile-workload.py simple "$TXNS" > workload.beancount
+          valgrind --tool=cachegrind --cachegrind-out-file=pipeline-simple.cachegrind.out \
+            ./target/profiling/examples/profile_pipeline workload.beancount 2> pipeline-simple.txt
+          grep -E "I +refs:" pipeline-simple.txt
+      - name: Run the instruction-count suite
         run: |
-          cargo build --release --bin rledger
-          scripts/check-profile-workloads.sh ./target/release/rledger
-      - name: Build harness (no dhat — clean instruction count)
-        run: cargo build -p rustledger --profile profiling --example profile_pipeline
-      - name: Run cachegrind
-        run: |
-          valgrind --tool=cachegrind --cachegrind-out-file=cachegrind.out \
-            ./target/profiling/examples/profile_pipeline workload.beancount 2> cachegrind.txt
-          grep -E "I +refs:" cachegrind.txt
+          set -euo pipefail
+          python3 scripts/instr-bench.py run \
+            --rledger ./target/profiling/rledger \
+            --out instr-results.json \
+            --workdir "$RUNNER_TEMP/instr-bench" \
+            --cg-dir cachegrind \
+            --jobs "$(nproc)"
       - name: Summarize
         run: |
+          set -euo pipefail
           {
-            echo "## Nightly instruction count (cachegrind)"
+            echo "## Nightly instruction counts (cachegrind)"
             echo ""
-            echo '```'
-            grep -E "I +refs:|I1 +misses:|LLi +misses:|D +refs:" cachegrind.txt
-            echo '```'
+            echo "Deterministic total instructions of the \`rledger\` CLI per workload (\`scripts/instr-bench.py list\`)."
+            echo "\`cg_annotate cachegrind/<workload>.cachegrind.out\` from the artifact breaks one down by function."
             echo ""
-            echo "Deterministic (machine-independent) total instructions for the load → process pipeline — diff night-over-night to catch regressions. \`cg_annotate cachegrind.out\` breaks it down by function."
+            python3 scripts/instr-bench.py table instr-results.json
+            echo ""
+            echo "Legacy \`profile_pipeline\` on \`simple\`: $(grep -aE 'I +refs:' pipeline-simple.txt | sed -E 's/.*refs:[[:space:]]*//')"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload cachegrind profile
+      - name: Upload instruction counts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: cachegrind-instructions-${{ matrix.shape }}
+          name: instruction-counts
           path: |
-            cachegrind.out
-            cachegrind.txt
+            instr-results.json
+            cachegrind/
+            pipeline-simple.cachegrind.out
+            pipeline-simple.txt
           retention-days: 30
 
+  # Measure an older ref with tonight's toolchain and runner, to (re)pin the
+  # drift baseline. Dispatch-only. Its output is a CANDIDATE: committing it to
+  # scripts/perf-baseline.json is a reviewed change, never automatic.
+  baseline-candidate:
+    name: Baseline candidate — ${{ github.event.inputs.baseline_ref }}
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.baseline_ref != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Build the ref with the pinned toolchain
+        env:
+          REF: ${{ github.event.inputs.baseline_ref }}
+          # The ref's own rust-toolchain.toml names the toolchain it was
+          # released with. Counts move with the compiler, so the baseline must
+          # be built by the toolchain the nightly uses, or the drift would
+          # measure the compiler too. RUSTUP_TOOLCHAIN beats the file.
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/ref" "$REF"
+          git -C "$RUNNER_TEMP/ref" rev-parse HEAD > ref-commit.txt
+          (cd "$RUNNER_TEMP/ref" && cargo build --profile profiling -p rustledger \
+             --no-default-features --features mimalloc --bin rledger)
+          cp "$RUNNER_TEMP/ref/target/profiling/rledger" ./rledger-ref
+      - name: Run the suite on the ref (tonight's suite, the ref's binary)
+        run: |
+          set -euo pipefail
+          python3 scripts/instr-bench.py run --rledger ./rledger-ref \
+            --out instr-ref.json --workdir "$RUNNER_TEMP/instr-bench" --jobs "$(nproc)"
+          python3 scripts/instr-bench.py baseline --results instr-ref.json \
+            --ref "${{ github.event.inputs.baseline_ref }}" --commit "$(cat ref-commit.txt)" \
+            --toolchain 1.100.0 \
+            --measured-by "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            > perf-baseline-candidate.json
+          cat perf-baseline-candidate.json
+      - name: Upload baseline candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-baseline-candidate
+          path: |
+            instr-ref.json
+            perf-baseline-candidate.json
+
+  # Cumulative drift against a pinned baseline. Night-over-night comparison
+  # cannot see a slow climb: every step is under any threshold worth setting,
+  # and the sum is not. This compares with a fixed point instead.
+  drift:
+    name: Instruction-count drift vs pinned baseline
+    needs: instructions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      DRIFT_THRESHOLD: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: instruction-counts
+          path: dl
+      - name: Compare with scripts/perf-baseline.json
+        id: drift
+        run: |
+          set -euo pipefail
+          # Exit 1 means "drifted", which this step must survive to record it:
+          # Actions runs `bash -e`, so a bare non-zero here would end the step
+          # before the summary and the output below, and the issue step would
+          # never run. The failure is raised by "Fail on drift" instead.
+          rc=0
+          python3 scripts/instr-bench.py drift \
+            --baseline scripts/perf-baseline.json --current dl/instr-results.json \
+            --threshold "$DRIFT_THRESHOLD" --toolchain 1.100.0 --markdown drift.md || rc=$?
+          cat drift.md >> "$GITHUB_STEP_SUMMARY"
+          echo "over=$([ "$rc" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          [ "$rc" -le 1 ] || exit "$rc"
+      - name: Open or update the perf-drift issue
+        # Only main's own runs speak for main. A dispatch on a branch is how a
+        # change to this workflow is tried out; it must not file issues.
+        if: steps.drift.outputs.over == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh label create perf-drift --color D93F0B \
+            --description "Nightly instruction counts drifted past the pinned baseline" 2>/dev/null || true
+          {
+            echo "The nightly instruction-count suite is more than ${DRIFT_THRESHOLD}% above the pinned baseline on at least one workload (run: $RUN_URL, commit \`$(git rev-parse --short HEAD)\`)."
+            echo ""
+            cat drift.md
+            echo ""
+            echo "Counts are deterministic, so this is real work added, not runner noise. Find the step(s) on the [profiling dashboard](https://rustledger.github.io/rustledger/) and diff two \`cachegrind/<workload>.cachegrind.out\` artifacts with \`cg_diff\`. If the cost is accepted, re-pin the baseline (\`scripts/perf-baseline.json\`; see docs/development/benchmarking.md) and close this issue."
+          } > issue.md
+          existing=$(gh issue list --label perf-drift --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            # One issue for as long as the drift lasts: tonight's numbers
+            # replace the body, so it is never a pile of nightly duplicates.
+            gh issue edit "$existing" --body-file issue.md
+            echo "Updated issue #$existing"
+          else
+            gh issue create --title "perf: instruction counts drifted more than ${DRIFT_THRESHOLD}% past the pinned baseline" \
+              --label perf-drift --body-file issue.md
+          fi
+      - name: Fail on drift
+        if: steps.drift.outputs.over == 'true'
+        run: |
+          echo "::error::Instruction counts drifted more than ${DRIFT_THRESHOLD}% past scripts/perf-baseline.json (see the job summary)"
+          exit 1
+
   # Append a deterministic data point to the `profiling` data branch each night
-  # (mirrors how bench.yml maintains `benchmarks`). Reuses the instruction count
-  # from the `cachegrind` job + the heap totals from the `profile` job — no
-  # re-running of the tools.
+  # (mirrors how bench.yml maintains `benchmarks`). Reuses the counts from the
+  # `instructions` job + the heap totals from the `profile` job — no re-running
+  # of the tools.
   trend:
     name: Commit trend data point
-    needs: [profile, cachegrind]
+    needs: [profile, instructions]
+    # main only: a dispatch on a branch measures that branch, which is not a
+    # point in main's history.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -171,11 +318,7 @@ jobs:
           path: dl-profile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # `simple` deliberately: the committed history was recorded from the
-          # old single workload, so tracking that shape keeps the series
-          # comparable. Per-shape trend points are a follow-up, and would
-          # need a schema change on the `profiling` branch.
-          name: cachegrind-instructions-simple
+          name: instruction-counts
           path: dl-cg
       - name: Append data point to the profiling branch
         env:
@@ -184,11 +327,16 @@ jobs:
           set -euo pipefail
           # The count is AFTER "refs:" — the line is "==PID== I refs: N", so take
           # the number following the label (not the leading PID).
-          INSTR=$(grep -aE "I +refs:" dl-cg/cachegrind.txt | sed -E 's/.*refs:[[:space:]]*([0-9,]+).*/\1/' | tr -d ' ,')
-          # heap totals from dhat-heap.json: sum tb (total bytes), tbk (blocks), gb (peak bytes)
-          read -r HB HK HP < <(python3 -c "import json;d=json.load(open('dl-profile/dhat-heap.json'));print(sum(p['tb'] for p in d['pps']),sum(p['tbk'] for p in d['pps']),sum(p.get('gb',0) for p in d['pps']))")
+          INSTR=$(grep -aE "I +refs:" dl-cg/pipeline-simple.txt | sed -E 's/.*refs:[[:space:]]*([0-9,]+).*/\1/' | tr -d ' ,')
           DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           COMMIT=$(git rev-parse HEAD)   # the measured commit, from this job's main checkout
+          # Every pre-existing key keeps its meaning (`instructions` is still
+          # profile_pipeline on `simple`); `workloads`, `suite_version` and
+          # `toolchain` are added. Old readers ignore them.
+          LINE=$(python3 scripts/instr-bench.py history-entry \
+            --results dl-cg/instr-results.json --commit "$COMMIT" --date "$DATE" \
+            --txns "$TXNS" --pipeline-instructions "$INSTR" \
+            --heap dl-profile/dhat-heap.json --toolchain 1.100.0)
           # Operate on the orphan `profiling` branch in a SEPARATE worktree so it
           # never collides with this job's main checkout. Checking it out in
           # place fails with "untracked working tree files would be overwritten
@@ -201,13 +349,16 @@ jobs:
           git worktree add --detach "$PROF" origin/profiling
           mkdir -p "$PROF/latest"
           cp dl-profile/flamegraph.svg dl-profile/dhat-heap.json "$PROF/latest/"
-          printf '{"date":"%s","commit":"%s","txns":%s,"instructions":%s,"heap_total_bytes":%s,"heap_peak_bytes":%s,"heap_blocks":%s}\n' \
-            "$DATE" "$COMMIT" "$TXNS" "$INSTR" "$HB" "$HP" "$HK" >> "$PROF/history.jsonl"
+          cp dl-cg/instr-results.json "$PROF/latest/"
+          printf '%s\n' "$LINE" >> "$PROF/history.jsonl"
+          # The dashboard's source lives on main (scripts/profiling-dashboard.html)
+          # so it is reviewed like code; publish it with the data it reads.
+          cp scripts/profiling-dashboard.html "$PROF/index.html"
           git -C "$PROF" config user.name "github-actions[bot]"
           git -C "$PROF" config user.email "github-actions[bot]@users.noreply.github.com"
           # Stage only the data-branch files — NOT the downloaded `dl-*` artifact
           # dirs, which `git add -A` would commit into the data branch.
-          git -C "$PROF" add history.jsonl latest/
+          git -C "$PROF" add history.jsonl latest/ index.html
           git -C "$PROF" diff --staged --quiet || git -C "$PROF" commit -m "profiling: nightly data point ($DATE)"
           git -C "$PROF" push origin HEAD:profiling
           git worktree remove --force "$PROF"

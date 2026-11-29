@@ -26,9 +26,19 @@ subsystems real ledgers actually exercise unmeasured.
 
 Every shape is seeded, so night-over-night instruction counts stay comparable;
 the seed is per-shape so shapes do not accidentally share a transaction
-sequence. Every shape must also LOAD CLEANLY — a workload with errors profiles
-the diagnostic paths instead of the happy path, which is a different program.
-`scripts/check-profile-workloads.sh` asserts both properties.
+sequence. Every CLEAN shape must also LOAD CLEANLY — a workload with errors
+profiles the diagnostic paths instead of the happy path, which is a different
+program.
+
+The ERROR shapes (`ERROR_SHAPES`) are the opposite, on purpose: they exist to
+profile those diagnostic paths, which a clean-only suite never runs. That is
+how text-mode diagnostic rendering went quadratic in the length of the line
+(a 20 KB junk line cost 16M instructions in v0.24.0 and 20 billion since)
+without any profile noticing. An error shape must FAIL to load, with many
+diagnostics; one that started loading cleanly would quietly measure the happy
+path again.
+
+`scripts/check-profile-workloads.sh` asserts all of these properties.
 """
 
 from __future__ import annotations
@@ -55,7 +65,31 @@ SHAPES: dict[str, str] = {
     "normally written. The other four shapes reach the ordered-selection path "
     "twice in 2k transactions between them, so it was effectively unprofiled "
     "until it turned out to be quadratic (#2083).",
+    "metadata": "Imported-ledger shape: several metadata keys of every value "
+    "type on each transaction and posting. The largest regression since "
+    "v0.24.0 (+38.6% instructions) was on this shape, which no profile ran.",
+    "errors": "A clean ledger with ~10% of lines replaced by junk: invalid "
+    "tokens, bad dates, unterminated strings, a mid-file BOM, stray CRs. "
+    "Profiles the error-recovery and diagnostic paths. Deliberately does NOT "
+    "load cleanly.",
+    "junkline": "One very long line of junk after a valid header; the argument "
+    "is the line length in bytes, not a transaction count. Diagnostic "
+    "rendering of a long line went quadratic once. Deliberately does NOT "
+    "load cleanly.",
 }
+
+# Shapes that exist to exercise the error paths: they must FAIL to load (and
+# `check-profile-workloads.sh` asserts that they do). Everything else must
+# load cleanly.
+ERROR_SHAPES = frozenset({"errors", "junkline"})
+
+# Default size per shape where the transaction count is the wrong unit or the
+# wrong scale. `errors` is smaller than the clean shapes because recovery
+# costs several times more per line than a clean parse, and a regression to
+# superlinear behavior there must come out as a big number, not a job that
+# never finishes: v0.24.0 spent 439 billion instructions on 10k transactions of
+# this shape. `junkline` is a byte count.
+DEFAULT_SIZE = {"errors": 2000, "junkline": 8000}
 
 
 def _header(title: str, accounts: list[str], commodities: Sequence[str] = ()) -> None:
@@ -210,6 +244,103 @@ def gen_tagged(n: int) -> None:
         print(f"  {dst}   {amt} USD")
 
 
+def gen_metadata(n: int) -> None:
+    """Metadata on every transaction and posting, the way importers write it.
+
+    `tagged` carries two transaction keys and one posting key, all strings or
+    integers. Imported ledgers carry more, of every value type (string, bool,
+    number, date, account, currency, amount), on postings as well — and that
+    shape is where the formatter and the parser's metadata handling spent the
+    instructions `tagged` never showed.
+    """
+    rng = random.Random(46)
+    accounts = [
+        "Assets:Bank:Checking",
+        "Assets:Bank:Savings",
+        "Expenses:Food",
+        "Expenses:Rent",
+        "Income:Salary",
+        "Liabilities:CreditCard",
+    ]
+    _header("Profiling Workload — metadata", [f"{a} USD" for a in accounts])
+    d = datetime.date(2020, 1, 2)
+    for i in range(n):
+        d += datetime.timedelta(days=1)
+        src, dst = rng.choice(accounts), rng.choice(accounts)
+        amt = round(rng.uniform(1, 500), 2)
+        print(f'{d.isoformat()} * "Payee {i}" "memo {i}"')
+        print(f'  id: "txn-{i + 1}"')
+        print('  source: "bank-import"')
+        print(f"  imported: {'TRUE' if i % 3 else 'FALSE'}")
+        print(f"  import-date: {d.isoformat()}")
+        print(f"  batch: {i // 50}")
+        print(f"  counterparty: {dst}")
+        print(f"  {src}  -{amt} USD")
+        print('    category: "auto"')
+        print(f"    original: {amt} USD")
+        print(f"  {dst}   {amt} USD")
+        print('    category: "auto"')
+        print("    currency-hint: USD")
+
+
+def gen_errors(n: int) -> None:
+    """A clean ledger with about one line in ten replaced by junk.
+
+    Every junk line is a different kind of mistake, so the workload walks
+    every recovery path rather than one of them many times: an invalid token,
+    an impossible date, a malformed number, a byte-order mark in the middle
+    of the file, an unterminated string, stray `}{` after tags, a line
+    starting with a bare account, a stray carriage return. Seeded, so the set
+    and order of mistakes is the same every night.
+
+    Built on `simple`'s transactions rather than on its own, so the clean
+    lines cost what a clean parse costs and the difference is the errors.
+    """
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        gen_simple(n)
+    rng = random.Random(47)
+    junk = [
+        "@@@ ### !!!",
+        "2024-13-45 open Assets:Impossible",
+        "  Assets:Bank:Checking  12.3.4 USD",
+        "\ufeff2020-01-01 open Assets:Bom",
+        "foo bar baz qux",
+        '  Expenses:Food   10 USD  extra garbage "unterminated',
+        '2021-01-01 * "x" "y" #tag ^link }{ ',
+        "#! mid #! line #! garbage",
+        "Assets:NoDate 10 USD",
+        '  key: "val" stray',
+        "2021-02-02 balance Assets:Bank:Checking 1 USD ;\r",
+        "*** org heading",
+        "  ! weird",
+    ]
+    out = []
+    for line in buf.getvalue().split("\n"):
+        r = rng.random()
+        if r < 0.10:
+            out.append(rng.choice(junk))
+        if r > 0.97:
+            line += "\r"
+        out.append(line)
+    sys.stdout.write("\n".join(out))
+
+
+def gen_junkline(n: int) -> None:
+    """A valid header, then a single line of `n` bytes of junk.
+
+    Space-separated words: each is a token the lexer accepts and the parser
+    rejects, so the line is one long error whose diagnostic has to point
+    into it. Rendering that diagnostic was once quadratic in the line length.
+    """
+    print("2020-01-01 open Assets:A")
+    word = "foo "
+    print(word * max(1, n // len(word)))
+
+
 def gen_multicurrency(n: int) -> None:
     rng = random.Random(45)
     currencies = ["EUR", "GBP", "JPY", "CHF"]
@@ -239,6 +370,9 @@ GENERATORS = {
     "tagged": gen_tagged,
     "multicurrency": gen_multicurrency,
     "fifo": gen_fifo,
+    "metadata": gen_metadata,
+    "errors": gen_errors,
+    "junkline": gen_junkline,
 }
 
 
@@ -258,7 +392,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    n = int(args[1]) if len(args) > 1 else DEFAULT_TXNS
+    n = int(args[1]) if len(args) > 1 else DEFAULT_SIZE.get(shape, DEFAULT_TXNS)
     GENERATORS[shape](n)
     return 0
 

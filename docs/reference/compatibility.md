@@ -762,13 +762,21 @@ on the statement's line on both.
 
 ### P3. A Stray Carriage Return
 
-A `\r` that is not part of a CRLF line end is a blank to beancount's lexer.
-rledger reports one before a token, or at the start of a line, as an error of
-its own. On a line beancount reports errors on, the `\r` stands for one of
-them, so the line has as many errors as in beancount; on a line beancount
-reports nothing on, it is an error beancount does not have; on a line
-beancount's error recovery swallows, it is as quiet as the rest of the line.
-Overlay `stray-carriage-return` (issue #2980).
+A `\r` that is not part of a CRLF line end is a blank to beancount's lexer,
+and to rledger's after the first token of a line: `Assets:A  10\r USD` is
+`10 USD` and `@@\r 9 EUR` a total price of `9 EUR` in both, with no error.
+
+At the start of a line it is not a blank to either. beancount does not take a
+run of blanks holding a `\r` as an indent, so the line reads as if it started
+at column 0: `\r  Assets:A  1 USD` inside a transaction is a syntax error
+there, and `\r2024-01-01 open Assets:A` an `open`. rledger reports such a
+`\r` as an error of its own, unless the line ends after it (a blank line in
+both) or the token after it is an error anyway. On a line beancount reports
+errors on, the `\r` stands for one of them, so the line has as many errors
+as in beancount; on a line beancount reports nothing on (the dated line
+above), it is an error beancount does not have; on a line beancount's error
+recovery swallows, it is as quiet as the rest of the line. Overlay
+`stray-carriage-return` (issue #2980).
 
 ### P4. A Tag Line After the First Posting
 

@@ -64,8 +64,10 @@ impl DeviationOverlay<Lexeme> for EolErrorOnFailingLine {
 }
 
 /// A stray `\r` (one not part of a CRLF line end) is a blank to beancount's
-/// lexer; rledger reports one before a token that lexes, or at a line start,
-/// as an error of its own (#2980). It is claimed as rledger's own: on a line
+/// lexer, and to rledger's after a line's first token; rledger reports one
+/// that starts its line before a token that lexes as an error of its own
+/// (#2980), where beancount reads the line as unindented. It is claimed as
+/// rledger's own: on a line
 /// beancount reports errors on, it takes the place of one of them (the
 /// reconciler counts rledger's own errors against the line's slots first),
 /// and it stands on a line beancount reports nothing on, but not on one

@@ -124,8 +124,9 @@ fn test_parse_lines_under_an_unreadable_line_are_quiet() {
 }
 
 /// A line holding a stray `\r` (one not right before a `\n`) is read here in
-/// ways that differ from beancount's by context (`\r;c` is an error here, a
-/// blank line there, a deliberate difference, #2980). Where this parser
+/// ways that differ from beancount's by context (`\r;c` at a line's start is
+/// an error here, a blank line there, a deliberate difference, #2980; after
+/// the line's first token the `\r` is a blank on both). Where this parser
 /// reports the `\r` itself, the line keeps its own errors; every other line
 /// from there on is counted as beancount counts the input with each stray
 /// `\r` read as the blank it is there (the error oracle's lexer reads it so), so
@@ -158,10 +159,10 @@ fn test_parse_stray_cr_lines_keep_their_errors() {
         ("option \r;c\n#\n".to_string(), vec![(1, 1)]),
         ("option \r;c\n-\n".to_string(), vec![(1, 1)]),
         ("include \r;c\n-\n".to_string(), vec![(1, 1)]),
-        (
-            "option \"a\" \"b\"\r;c\n-\n".to_string(),
-            vec![(1, 1), (2, 1)],
-        ),
+        // After the option's last token the `\r` is a blank, as in
+        // beancount, so its line is clean (its `Invalid option` is a load
+        // error here).
+        ("option \"a\" \"b\"\r;c\n-\n".to_string(), vec![(2, 1)]),
         ("2024-01-02\r;c\n-01\n".to_string(), vec![(1, 1)]),
         ("pushtag \r;c\n{\nx\n".to_string(), vec![(1, 1), (3, 1)]),
         (
@@ -178,7 +179,7 @@ fn test_parse_stray_cr_lines_keep_their_errors() {
         ),
         (
             "2024-01-02 open Assets:A\r;c\n-\n".to_string(),
-            vec![(1, 1), (2, 1)],
+            vec![(2, 1)],
         ),
         // No stray `\r` (`\r\n` ends a line): the `#` line is inside bison's
         // recovery from the `option` line's end, as in beancount (#2993).

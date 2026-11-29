@@ -162,15 +162,19 @@ fn test_parse_hash_bang_after_another_bad_token_leaves_its_error_alone() {
     }
 }
 
-/// A stray `\r` before a `#!` keeps its own error (#2774), at the `\r`.
+/// A stray `\r` before a `#!` mid-line is a blank, as in beancount: the line
+/// has beancount's two errors, the `#!` (its `unexpected HASH`) and the
+/// invalid token `x` after it, and none at the `\r`.
 #[test]
-fn test_parse_stray_cr_before_hash_bang_keeps_its_error() {
+fn test_parse_stray_cr_before_hash_bang_is_a_blank() {
     let src = "2024-01-02 *\n  Assets:A  1 USD\r#!x\n  Assets:B\n";
     let result = parse_both(src);
     assert_sorted(src, &result);
-    let at = src.find('\r').expect("the stray CR");
+    let marker = src.find("#!").expect("the marker");
+    let starts: Vec<usize> = result.errors.iter().map(|e| e.span.start).collect();
+    assert_eq!(starts, [marker, marker + 2], "{:?}", result.errors);
     assert!(
-        result.errors.iter().any(|e| e.span.start == at),
+        result.errors[0].message().contains("#!"),
         "{:?}",
         result.errors
     );

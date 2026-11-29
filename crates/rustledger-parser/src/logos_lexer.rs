@@ -920,15 +920,6 @@ pub(crate) struct TokenIter<'src> {
     /// skipping it keeps a long flag-led run (`P"x"T"x"T...`) linear instead of
     /// rescanning the run back to its start for each of its capitals.
     flag_led_run_until: usize,
-    /// Set on the clones `cr_chain_is_trivia` reads ahead with, where a lone
-    /// capital glued to a stray `\r` is left a token: the walk decides those
-    /// itself, so no lookahead starts another (#2966).
-    peeking: bool,
-    /// How far the last chain `cr_chain_is_trivia` walked reaches, and its
-    /// answer, which holds for every link of it (#2966). A later run that
-    /// ends before that point is a link of the same chain.
-    cr_chain_until: usize,
-    cr_chain_is_trivia: bool,
     pending: Option<(Token<'src>, Span)>,
 }
 
@@ -950,9 +941,6 @@ impl<'src> TokenIter<'src> {
             stray_cr_failed_until: 0,
             capital_run_clean_until: 0,
             flag_led_run_until: 0,
-            peeking: false,
-            cr_chain_until: 0,
-            cr_chain_is_trivia: false,
             pending: None,
         }
     }
@@ -1175,18 +1163,13 @@ impl<'src> TokenIter<'src> {
             // that is an error in the run too, so the run from the first
             // capital on is ONE invalid token, as beancount's `P@T` and
             // `B,B` are, not a token run and then the last capital's own
-            // error. Off on the clones that read ahead (`peeking`), as the
-            // capital rule is.
-            if !self.peeking
-                && peek.span().end == run_end
+            // error. The `\r` after it is mid-line, so it is a blank.
+            if peek.span().end == run_end
                 && result.as_ref().is_ok_and(is_lone_capital_token)
                 && self.stray_cr_follows(run_end)
                 && self.capital_rule_applies(at)
             {
-                let run = self.stray_run(run_end);
-                if run.at_line_end || self.cr_chain_is_trivia(run.end) {
-                    return Some((at, peek));
-                }
+                return Some((at, peek));
             }
         }
         self.capital_run_clean_until = run_end;
@@ -1195,45 +1178,47 @@ impl<'src> TokenIter<'src> {
 }
 
 impl TokenIter<'_> {
-    /// Where a run of stray `\r` bytes that ends its line ends, if the token
-    /// the lexer just produced starts one (#2774).
+    /// Where a run of stray `\r` bytes ends, if the token the lexer just
+    /// produced starts one that is trivia (#2774).
     ///
-    /// Beancount's lexer skips `\r` as whitespace (`[ \t\r]+`), so a `\r`
-    /// left over before the line ending (`\r\r\n`, which some editors and
-    /// converters write) or at the end of the file is accepted there. Ours
-    /// has no rule for a lone `\r`: the `Newline` token (`\r?\n`) claims
-    /// only the one right before the `\n`, so every other `\r` came out as an
-    /// error token. This turns the whole `[ \t\r]` run, starting at a
-    /// `Whitespace` token or a lone-`\r` error, into one `Whitespace` token
-    /// when it contains a `\r` and reaches the line ending (stopping before
-    /// the `\r` of a `\r\n`, which stays in the `Newline`) or the end of the
-    /// source. The bytes stay in the token stream, as trivia.
+    /// Beancount's lexer skips `\r` as whitespace (`[ \t\r]+`). Ours has no
+    /// rule for a lone `\r`: the `Newline` token (`\r?\n`) claims only the
+    /// one right before the `\n`, so every other `\r` came out as an error
+    /// token. This turns the whole `[ \t\r]` run, starting at a `Whitespace`
+    /// token or a lone-`\r` error, into one `Whitespace` token when it
+    /// contains a stray `\r` (stopping before the `\r` of a `\r\n`, which
+    /// stays in the `Newline`). The bytes stay in the token stream, as
+    /// trivia, so the CST still reproduces the source.
     ///
-    /// A run with more of its line after it is trivia too when the token the
-    /// iterator emits after it is itself an error (#2966): `\r$`, `\r<BOM>~`,
-    /// `\r $~`. beancount reads the `\r` as a blank there, so the line has
-    /// that one invalid token, and reporting the `\r` as well counted one
-    /// error more than beancount. The token is read as it is emitted, after
-    /// every rewrite in `next`; see `cr_chain_is_trivia`, which also covers a
-    /// lone capital glued to a stray `\r` after the run (`\rB\r$`).
+    /// Such a run is trivia wherever it stands after the first token of its
+    /// line, as in beancount: a separator between two tokens
+    /// (`Assets:A  10\r USD`, `@@\r 9 EUR`, `open\rAssets:Cash`), the
+    /// blank before a comment, or what is left before the line ending
+    /// (`\r\r\n`) or the end of the file. It used to be an error between
+    /// two tokens (#2804), on the grounds that the formatter folded a bare
+    /// `\r` into a line break; the formatter reads the source as written
+    /// now, and the error cost more than a count: the parser dropped what
+    /// came after the `\r` from the posting (its units, its price), a
+    /// meaning change.
     ///
-    /// Stricter than beancount, deliberately: a `\r` with more of the line
-    /// after it that is not an error (`open\rAssets:Cash`, or before the
-    /// first token of a line) is still an error, where beancount takes it as
-    /// a token separator. (In a comment it is comment text, as in beancount.)
-    /// The reason was that the formatter folded such a `\r` into a line
-    /// break; it now reads the source as written (no fold), so this
-    /// deviation (#2804) could be revisited. Pinned by
-    /// `test_parse_cr_with_more_of_the_line_after_it_stays_an_error` in
-    /// `tests/stray_cr.rs`. The #2966 case cannot reach the formatter that
-    /// way: its line keeps the error after the run.
+    /// A run that STARTS its line is different in beancount: its indent rule
+    /// does not take a run holding a `\r`, so the line reads as if it were
+    /// not indented (`\r  Assets:A  1 USD` in a transaction is `unexpected
+    /// ACCOUNT` there, `\r2024-01-01 open Assets:A` a directive). Here an
+    /// indent is a leading `Whitespace` token, so such a run stays an error
+    /// of its own, stricter than beancount on the directive line
+    /// (`docs/reference/compatibility.md`, P3), unless it ends the line (a
+    /// blank line, as `"  \r\n"` is in both) or the token after it is an
+    /// error anyway (#2966: `\r$`, `\r<BOM>~`), where beancount reports that
+    /// one invalid token and the `\r` as well would count one error more
+    /// (`line_start_run_is_trivia`).
     ///
     /// Returns `None`, after one byte comparison, for an ordinary
-    /// `Whitespace` token. Linear: a run that reaches the line ending is
-    /// consumed by the token, and a run that does not is remembered in
-    /// `stray_cr_failed_until`, so later tokens inside it (its `\r` bytes and
-    /// spaces, each a suffix of the run that would stop at the same byte)
-    /// return `None` without scanning. Each byte is scanned at most once.
+    /// `Whitespace` token. Linear: a run that is trivia is consumed by the
+    /// token, and a run that is not is remembered in `stray_cr_failed_until`,
+    /// so later tokens inside it (its `\r` bytes and spaces, each a suffix
+    /// of the run that would stop at the same byte) return `None` without
+    /// scanning. Each byte is scanned at most once.
     ///
     /// The offsets are absolute, like the spans. A restart never re-lexes
     /// before a failed run's end: line-at-a-time mode restarts at the old
@@ -1254,7 +1239,10 @@ impl TokenIter<'_> {
             return None;
         }
         let run = self.stray_run(span.end);
-        if (has_cr || run.has_cr) && (run.at_line_end || self.cr_chain_is_trivia(run.end)) {
+        let starts_line = self.at_line_start && span.start == self.last_newline_end;
+        if (has_cr || run.has_cr)
+            && (!starts_line || run.at_line_end || self.line_start_run_is_trivia(run.end))
+        {
             Some(run.end)
         } else {
             self.stray_cr_failed_until = run.end;
@@ -1296,56 +1284,27 @@ impl TokenIter<'_> {
         }
     }
 
-    /// Whether a run of stray `\r` bytes (and blanks) that ends at `at`, with
-    /// more of its line after it, is trivia (#2966): whether the token this
-    /// iterator emits at `at` is an error.
+    /// Whether a run of stray `\r` bytes (and blanks) that starts its line
+    /// and ends at `at`, with more of its line after it, is trivia (#2966):
+    /// whether the token this iterator emits at `at` is an error.
     ///
     /// The token is read on a clone, as it would be emitted (a lone capital
-    /// merged into the error after it, a BOM-led run), an indent synthesized
-    /// before it aside. One case needs more than that token: a lone capital
-    /// glued to a stray `\r` is an error exactly when the run after it is
-    /// trivia (the capital rule in `next`), so the answer is that of the run
-    /// after it, and so on along the chain (`\rB\rC\r$`). The chain is walked
-    /// here in one loop, not by each decision waiting on the next, with the
-    /// capital rule off on the clones (`peeking`); and its answer, the same
-    /// for every link, is remembered up to the chain's end, so each chain is
-    /// walked once. Linear in all.
-    fn cr_chain_is_trivia(&mut self, mut at: usize) -> bool {
-        if at <= self.cr_chain_until {
-            return self.cr_chain_is_trivia;
-        }
-        let lexer_at = self.lexer.span().end;
-        let result = loop {
-            let mut peek = self.clone();
-            peek.peeking = true;
-            peek.pending = None;
-            peek.lexer.bump(at - lexer_at);
-            let token = loop {
-                match peek.next() {
-                    Some((Token::Indent(_) | Token::DeepIndent(_), _)) => {}
-                    other => break other,
-                }
-            };
-            match token {
-                Some((Token::Error(_), span)) if span.start == at => break true,
-                Some((token, span))
-                    if span.start == at
-                        && is_lone_capital_token(&token)
-                        && self.stray_cr_follows(span.end)
-                        && self.capital_rule_applies(span.start) =>
-                {
-                    let run = self.stray_run(span.end);
-                    at = run.end;
-                    if run.at_line_end {
-                        break true;
-                    }
-                }
-                _ => break false,
+    /// merged into the error after it, a BOM-led run, a lone capital glued to
+    /// a stray `\r`), an indent synthesized before it aside. Reading it
+    /// starts no read-ahead of its own: every rule `next` applies to a token
+    /// after `at` is mid-line, where a stray `\r` is trivia without asking.
+    /// One token per line that starts with such a run, so linear.
+    fn line_start_run_is_trivia(&self, at: usize) -> bool {
+        let mut peek = self.clone();
+        peek.pending = None;
+        peek.lexer.bump(at - self.lexer.span().end);
+        loop {
+            match peek.next() {
+                Some((Token::Indent(_) | Token::DeepIndent(_), _)) => {}
+                Some((Token::Error(_), span)) => return span.start == at,
+                _ => return false,
             }
-        };
-        self.cr_chain_until = at;
-        self.cr_chain_is_trivia = result;
-        result
+        }
     }
 
     /// Whether a `\r` that is not part of a `\r\n` starts at `at`.
@@ -1589,7 +1548,7 @@ impl<'src> Iterator for TokenIter<'src> {
             // error `a`). So the run from the capital to the next blank is one
             // error, as there. When the rest of the run holds an error, this
             // lookahead finds it and hands back a lexer standing at the run's
-            // end (it also decides the stray-`\r` chains of #2966); otherwise
+            // end; otherwise
             // the rule after it makes the capital the error, which the `Err`
             // arm runs to the blank.
             if is_lone_capital(&result)
@@ -1650,25 +1609,16 @@ impl<'src> Iterator for TokenIter<'src> {
             // A `\r` that is not part of a line ending is none of the three
             // either, so a lone capital glued to one is beancount's invalid
             // token, which ends at the `\r` (#2966): `B\r$` is
-            // `Invalid token: 'B'`, then `\r` as a blank, then `'$'`. The
-            // capital is the error here when that `\r` starts a run that is
-            // trivia (`stray_cr_trivia_end`: it ends the line, or an error
-            // follows it, `cr_chain_is_trivia`); clones reading ahead leave
-            // that to the walk (`peeking`). Otherwise the `\r` stays an
-            // error of its own, the deliberate stricter reading, and it
-            // already stands for the capital's (`1N\rAssets:A` is one error
-            // there, `'N'`, and one here). A CRLF's `\r` is left to the
+            // `Invalid token: 'B'`, then `\r` as a blank, then `'$'`, and
+            // `1N\rAssets:A` is `'N'`. That `\r` is mid-line, so it is
+            // trivia (`stray_cr_trivia_end`). A CRLF's `\r` is left to the
             // parser's glued one-letter rules, as before, and so is a
             // transaction's flag (`capital_rule_applies`).
-            if !self.peeking
-                && is_lone_capital(&result)
+            if is_lone_capital(&result)
                 && self.stray_cr_follows(span.end)
                 && self.capital_rule_applies(span.start)
             {
-                let run = self.stray_run(span.end);
-                if run.at_line_end || self.cr_chain_is_trivia(run.end) {
-                    result = Err(());
-                }
+                result = Err(());
             }
             // A `%` that is not at column 0 is a FLAG in beancount (`[!&#?%]`),
             // never a comment: `  % Assets:A  1 USD` is a flagged posting and
@@ -2589,12 +2539,11 @@ mod tests {
         }
     }
 
-    /// The lookahead of #2966 stays linear and shallow: a stray `\r` run
-    /// reads the token after it, and a `\rB\rB...` chain, where each answer
-    /// is the next one's, is walked once in a loop and remembered for every
-    /// link, rather than each decision waiting on the next. Counted are the
-    /// bytes the stray-`\r` scans step over (the walk's included) and the
-    /// bytes the invalid-token runs take in; and the error tokens, exactly.
+    /// The lookahead of #2966 stays linear and shallow: a stray `\r` run that
+    /// starts its line reads the one token after it, and a mid-line run reads
+    /// nothing ahead, so a `\rB\rB...` chain costs one lookahead. Counted are
+    /// the bytes the stray-`\r` scans step over and the bytes the
+    /// invalid-token runs take in; and the error tokens, exactly.
     #[test]
     fn test_tokenize_lossless_cr_lookaheads_are_linear_and_shallow() {
         const N: usize = 20_000;
@@ -2626,14 +2575,15 @@ mod tests {
                 N + 1,
                 0,
             ),
-            // The same chain ending at a token that lexes: every capital is
-            // a token and every `\r` an error of its own, the deliberate
-            // stricter reading.
+            // The same chain ending at a token that lexes: the `\r` bytes
+            // after the first capital are mid-line, so they are blanks and
+            // every capital glued to one an error; the line-start run is
+            // trivia as the first capital is an error.
             (
                 "\\rB chain to a token",
                 open.to_string() + &"\rB".repeat(N) + "\rUSD\n",
-                N + 1,
-                N + 1,
+                N,
+                0,
             ),
             // Ending at a stray `\r` before the line ending: trivia all
             // along, the capitals errors.

@@ -207,8 +207,9 @@ pub fn comment_events(src: &str, r: &ParseResult) -> Vec<(usize, CommentEvent)> 
                                 },
                             ));
                         } else if !is_trivia(kind) && !self.pending.is_empty() {
-                            let pending = std::mem::take(&mut self.pending);
-                            self.out.extend(pending.into_iter().map(|e| (start, e)));
+                            // Drained, not taken: the buffer is reused for the
+                            // next node rather than allocated again.
+                            self.out.extend(self.pending.drain(..).map(|e| (start, e)));
                         }
                     }
                 }
@@ -319,18 +320,52 @@ pub fn is_directive_kind(kind: SyntaxKind) -> bool {
     <super::ast::Directive as super::ast::AstNode>::can_cast(kind)
 }
 
-/// The first and the last token of `n` that are not trivia, found by stepping
-/// in from either end (over the trivia only, not the whole node).
-pub fn content_span(n: &crate::SyntaxNode) -> Option<(crate::SyntaxToken, crate::SyntaxToken)> {
-    let range = n.text_range();
-    let inside = |t: &crate::SyntaxToken| range.contains_range(t.text_range());
-    let first = std::iter::successors(n.first_token(), crate::SyntaxToken::next_token)
-        .take_while(inside)
-        .find(|t| !is_trivia(t.kind()))?;
-    let last = std::iter::successors(n.last_token(), crate::SyntaxToken::prev_token)
-        .take_while(inside)
-        .find(|t| !is_trivia(t.kind()))?;
-    Some((first, last))
+/// Where the content of a node (its first to its last token that is not
+/// trivia) starts and ends, for a node `green` starting at byte `start`;
+/// `None` when every token of it is trivia.
+///
+/// Read from the green tree, stepping in from either end over the trivia
+/// only: the certifier asks this of every top-level node of the input and
+/// of the output, and a red walk allocates a cursor per token it visits.
+/// (Every token is non-empty, as the lexer makes them, so the first and
+/// the last content token are where a walk of the red tokens finds them.)
+pub fn content_range(green: &rowan::GreenNodeData, start: usize) -> Option<(usize, usize)> {
+    fn first(node: &rowan::GreenNodeData, mut at: usize) -> Option<usize> {
+        for child in node.children() {
+            match child {
+                rowan::NodeOrToken::Node(n) => {
+                    if let Some(found) = first(n, at) {
+                        return Some(found);
+                    }
+                }
+                rowan::NodeOrToken::Token(t) if !is_trivia(kind_of(t.kind())) => return Some(at),
+                rowan::NodeOrToken::Token(_) => {}
+            }
+            at += usize::from(child.text_len());
+        }
+        None
+    }
+    fn last(node: &rowan::GreenNodeData, mut end: usize) -> Option<usize> {
+        for child in node.children().rev() {
+            match child {
+                rowan::NodeOrToken::Node(n) => {
+                    if let Some(found) = last(n, end) {
+                        return Some(found);
+                    }
+                }
+                rowan::NodeOrToken::Token(t) if !is_trivia(kind_of(t.kind())) => return Some(end),
+                rowan::NodeOrToken::Token(_) => {}
+            }
+            end -= usize::from(child.text_len());
+        }
+        None
+    }
+    let end = start + usize::from(green.text_len());
+    Some((first(green, start)?, last(green, end)?))
+}
+
+fn kind_of(raw: rowan::SyntaxKind) -> SyntaxKind {
+    <crate::BeancountLanguage as rowan::Language>::kind_from_raw(raw)
 }
 
 #[cfg(test)]

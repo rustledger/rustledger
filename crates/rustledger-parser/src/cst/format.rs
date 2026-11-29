@@ -424,23 +424,31 @@ impl certify::Frontend for Beancount<'_> {
         let bom = reading.bom();
         let mut items = Vec::new();
         let mut indent: Option<rowan::TextSize> = None;
-        for el in reading.parsed.syntax_node().children_with_tokens() {
-            match el {
+        // Over the green root: no red cursor per top-level element.
+        let root = reading.parsed.syntax_node();
+        let mut at = root.text_range().start();
+        for child in root.green().children() {
+            let r = rowan::TextRange::at(at, child.text_len());
+            at = r.end();
+            match child {
                 rowan::NodeOrToken::Node(n) => {
-                    let r = n.text_range();
                     let start = indent.take().unwrap_or_else(|| r.start());
                     let outside = reading.range.is_some_and(|range| !inside_range(r, range));
+                    let kind =
+                        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(n.kind());
                     items.push(Item {
                         range: (usize::from(start) + bom, usize::from(r.end()) + bom),
                         opaque: outside
-                            || !super::meaning::is_directive_kind(n.kind())
+                            || !super::meaning::is_directive_kind(kind)
                             || reading.broken.overlaps(r),
-                        content: super::meaning::content_span(&n).is_some(),
+                        content: super::meaning::content_range(n, usize::from(r.start())).is_some(),
                     });
                 }
                 rowan::NodeOrToken::Token(t) => {
                     indent =
-                        (t.kind() == crate::SyntaxKind::WHITESPACE).then(|| t.text_range().start());
+                        (<crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind())
+                            == crate::SyntaxKind::WHITESPACE)
+                            .then(|| r.start());
                 }
             }
         }
@@ -485,18 +493,18 @@ impl certify::Frontend for Beancount<'_> {
 
     fn node_contents(&self, reading: &Reading<'_>) -> Vec<(usize, usize)> {
         let bom = reading.bom();
-        reading
-            .parsed
-            .syntax_node()
-            .children()
-            .filter_map(|n| super::meaning::content_span(&n))
-            .map(|(first, last)| {
-                (
-                    usize::from(first.text_range().start()) + bom,
-                    usize::from(last.text_range().end()) + bom,
-                )
-            })
-            .collect()
+        let root = reading.parsed.syntax_node();
+        let mut at = usize::from(root.text_range().start());
+        let mut contents = Vec::new();
+        for child in root.green().children() {
+            if let rowan::NodeOrToken::Node(n) = child
+                && let Some((first, last)) = super::meaning::content_range(n, at)
+            {
+                contents.push((first + bom, last + bom));
+            }
+            at += usize::from(child.text_len());
+        }
+        contents
     }
 
     fn meanings<'r>(

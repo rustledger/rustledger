@@ -83,3 +83,33 @@ fn test_display_width_counts_terminal_cells() {
     // one cell, as most terminals render them.
     assert_eq!(display_width("α"), 1);
 }
+
+/// `display_width` answers printable ASCII without unicode-width's tables;
+/// the answer must be the tables' answer, and any string with another byte
+/// in it (a control character, a sequence starting with an ASCII character)
+/// must still get the tables' answer.
+#[test]
+fn test_display_width_printable_ascii_matches_unicode_width() {
+    use unicode_width::UnicodeWidthStr;
+    let printable: String = (b' '..=b'~').map(char::from).collect();
+    for c in printable.chars() {
+        let s = c.to_string();
+        assert_eq!(display_width(&s), s.width(), "{s:?}");
+    }
+    assert_eq!(display_width(&printable), printable.width());
+    for s in [
+        "",
+        "\t",
+        "\r\n",
+        "a\tb",
+        "1\u{FE0F}",
+        "#\u{FE0F}\u{20E3}",
+        "e\u{301}",
+        "\u{1F1EF}\u{1F1F5}",
+        "Assets:생활",
+        "\u{7F}",
+        "x\u{0}y",
+    ] {
+        assert_eq!(display_width(s), s.width(), "{s:?}");
+    }
+}

@@ -3727,3 +3727,28 @@ fn system_tables_describe_their_real_columns() {
             .is_none()
     );
 }
+
+/// `UpperName` is `to_uppercase`, inline or not: an ASCII name of any case,
+/// one at and past the inline length, and non-ASCII text (`ß` upper-cases
+/// to two characters, which only `to_uppercase` knows).
+#[test]
+fn test_upper_name_matches_to_uppercase() {
+    let long = "a".repeat(33);
+    let exact = "b".repeat(32);
+    for name in [
+        "",
+        "sum",
+        "Sum",
+        "SUM",
+        "getitem",
+        "commodity_meta",
+        "x1_y2",
+        &long,
+        &exact,
+        "straße",
+        "ümlaut",
+        "日本",
+    ] {
+        assert_eq!(UpperName::new(name).as_str(), name.to_uppercase(), "{name}");
+    }
+}

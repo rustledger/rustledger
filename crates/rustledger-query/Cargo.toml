@@ -27,6 +27,7 @@ jiff.workspace = true
 thiserror.workspace = true
 regex = "1"
 rustc-hash.workspace = true
+smallvec.workspace = true
 rayon.workspace = true
 parking_lot.workspace = true
 

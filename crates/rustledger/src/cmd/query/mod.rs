@@ -132,8 +132,16 @@ impl std::fmt::Display for OutputFormat {
 /// output through the writer; the interactive REPL still uses stdout
 /// directly since it has no agent-native equivalent.
 pub fn run(args: &Args) -> Result<()> {
-    let mut stdout = io::stdout();
-    run_with_writer(args, &mut stdout, None, &mut io::stderr())
+    // Buffered: stdout is line-buffered, so a table went out one `write` per
+    // line, and each of the writers' small writes went through the line
+    // buffer's newline search. Flushed before an error is returned, so what
+    // was written still precedes the error message. The REPL writes to
+    // stdout itself, leaving this buffer empty.
+    let mut stdout = io::BufWriter::new(io::stdout());
+    let result = run_with_writer(args, &mut stdout, None, &mut io::stderr());
+    let flushed = io::Write::flush(&mut stdout);
+    result?;
+    Ok(flushed?)
 }
 
 /// Run the query command with the given arguments, writing batch query
@@ -360,9 +368,15 @@ pub fn run_with_writer<W: io::Write>(
     // Pager is only used in interactive REPL mode.
     let mut executor = output::session_executor(&directives, &source_map, &settings);
     if let Some(ref output_path) = settings.output_file {
-        let mut file = fs::File::create(output_path)
+        let file = fs::File::create(output_path)
             .with_context(|| format!("failed to create output file {}", output_path.display()))?;
-        output::execute_query(&query_str, &mut executor, &settings, &mut file)
+        // Unbuffered, a table was one `write` syscall per cell and padding run.
+        let mut file = io::BufWriter::new(file);
+        let result = output::execute_query(&query_str, &mut executor, &settings, &mut file);
+        let flushed = io::Write::flush(&mut file)
+            .with_context(|| format!("failed to write output file {}", output_path.display()));
+        result?;
+        flushed
     } else {
         output::execute_query(&query_str, &mut executor, &settings, out)
     }

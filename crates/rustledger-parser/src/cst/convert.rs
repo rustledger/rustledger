@@ -138,13 +138,61 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         link_meta_errors,
         custom_pushmeta_errors,
     } = if use_green {
-        // Green-tree walk (no per-node red allocation); byte-identical to red.
-        super::green::walk_descendants(
-            source_file.syntax(),
-            stripped,
-            bom_offset,
-            collect_occurrences,
-        )
+        // Without occurrences to collect, a file whose tree builder found
+        // nothing the walk reports on (no invalid token, cost-spec defect, link
+        // value, `custom` or `pushmeta`) needs no walk: the recorder collected
+        // its column-0 comments, the walk's one other product. Debug builds
+        // walk anyway and assert the two agree.
+        let walk_free = checks
+            .filter(|_| !collect_occurrences)
+            .and_then(|c| c.walk_free_comments(stripped, bom_offset as usize));
+        match walk_free {
+            Some(top_level_comments) => {
+                let skipped = DescendantsWalkResult {
+                    inline_errors: Vec::new(),
+                    top_level_comments,
+                    currency_occurrences: Vec::new(),
+                    account_occurrences: Vec::new(),
+                    cost_brace_errors: Vec::new(),
+                    link_meta_errors: Vec::new(),
+                    custom_pushmeta_errors: Vec::new(),
+                };
+                #[cfg(debug_assertions)]
+                {
+                    let walked = super::green::walk_descendants(
+                        source_file.syntax(),
+                        stripped,
+                        bom_offset,
+                        false,
+                    );
+                    debug_assert_eq!(
+                        (
+                            &walked.inline_errors,
+                            &walked.top_level_comments,
+                            &walked.cost_brace_errors,
+                            &walked.link_meta_errors,
+                            &walked.custom_pushmeta_errors,
+                        ),
+                        (
+                            &skipped.inline_errors,
+                            &skipped.top_level_comments,
+                            &skipped.cost_brace_errors,
+                            &skipped.link_meta_errors,
+                            &skipped.custom_pushmeta_errors,
+                        ),
+                        "the line-check recorder disagrees with the descendants walk"
+                    );
+                }
+                skipped
+            }
+            // Green-tree walk (no per-node red allocation); byte-identical to red.
+            None => super::green::walk_descendants(
+                source_file.syntax(),
+                stripped,
+                bom_offset,
+                collect_occurrences,
+            ),
+        }
     } else {
         walk_descendants_once(&source_file, bom_offset, collect_occurrences)
     };
@@ -4191,7 +4239,13 @@ fn header_line_tokens(
             range,
         ))
     });
-    super::line_checks::header_line_tokens(direct, tokens, usize::from(node.text_range().end()))
+    tokens.clear();
+    tokens.extend(direct);
+    let (line, end) =
+        super::line_checks::header_line_bounds(tokens, usize::from(node.text_range().end()));
+    tokens.truncate(line.end);
+    tokens.drain(..line.start);
+    end
 }
 
 /// Reject a non-transaction directive header line that beancount's grammar
@@ -4385,11 +4439,14 @@ impl MetaCheck<'_> {
             p = range.end;
             Some((kind_of(t.kind()), range))
         });
-        let end = super::line_checks::meta_line_tokens(
-            parts,
+        self.tokens.clear();
+        self.tokens.extend(parts);
+        let (line, end) = super::line_checks::header_line_bounds(
             self.tokens,
             start + u32::from(entry.text_len()) as usize,
         );
+        self.tokens.truncate(line.end);
+        self.tokens.drain(..line.start);
         // Nearly every metadata line: nothing below can report on it.
         if super::directive_header::is_plain_meta_line(self.tokens) {
             debug_assert!(

@@ -1240,9 +1240,9 @@ fn tl_transaction_header_check(
             NodeOrToken::Node(_) => None,
         }
     });
-    let mut tokens: Vec<(K, std::ops::Range<usize>)> = Vec::new();
-    super::line_checks::txn_header_tokens(direct, &mut tokens);
-    if let Some((defect, range)) = super::txn_header::first_header_defect_in(&tokens, stripped) {
+    let direct: Vec<(K, std::ops::Range<usize>)> = direct.collect();
+    let tokens = super::line_checks::txn_header_tokens(&direct);
+    if let Some((defect, range)) = super::txn_header::first_header_defect_in(tokens, stripped) {
         out.push(super::convert::header_defect_error(
             defect, &range, stripped, bom_offset,
         ));

@@ -145,6 +145,8 @@ pub(super) trait BuildObserver {
     /// Any other transaction body line (an indented comment, or a line no
     /// posting or metadata takes).
     fn body(&mut self, _line: &[Token]) {}
+    /// A `COST_SPEC` node's tokens, inside a posting line.
+    fn cost_spec(&mut self, _tokens: &[Token]) {}
     /// The item opened by the last [`Self::item`] is complete.
     fn item_end(&mut self) {}
 }
@@ -573,7 +575,7 @@ fn emit_transaction_body<O: BuildObserver>(
             builder.start_node(SyntaxKind::POSTING.into());
             open_posting_indent = Some(sub_line_indent);
             let line = i;
-            i = emit_posting_line(builder, source, tokens, i);
+            i = emit_posting_line(builder, source, tokens, i, observer);
             observer.posting(&tokens[line..i]);
         } else if starts_meta_sub_line(tokens, i) {
             // Beancount attributes metadata by POSITION: a `key: value`
@@ -670,11 +672,12 @@ fn emit_transaction_body<O: BuildObserver>(
 /// Trailing tokens (`WHITESPACE`, `COMMENT`, `PERCENT_COMMENT`,
 /// `NEWLINE`) that follow the last recognized sub-structure stay
 /// as flat children of `POSTING`.
-fn emit_posting_line(
+fn emit_posting_line<O: BuildObserver>(
     builder: &mut GreenNodeBuilder<'_>,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
+    observer: &mut O,
 ) -> usize {
     // Emit the indent `WHITESPACE`.
     if let Some((SyntaxKind::WHITESPACE, range)) = tokens.get(i) {
@@ -729,7 +732,9 @@ fn emit_posting_line(
             kind,
             SyntaxKind::L_BRACE | SyntaxKind::L_BRACE_HASH | SyntaxKind::L_DOUBLE_BRACE,
         ) {
+            let cost = i;
             i = emit_cost_spec(builder, source, tokens, i);
+            observer.cost_spec(&tokens[cost..i]);
             continue;
         }
         if matches!(kind, SyntaxKind::AT | SyntaxKind::AT_AT) {

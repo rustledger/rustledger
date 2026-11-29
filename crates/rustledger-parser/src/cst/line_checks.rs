@@ -25,8 +25,7 @@
 //! wins). So skipping an unflagged item can never hide an error, provided the
 //! recorder sees the same tokens the check would. That is pinned three ways:
 //! the token extraction for header and metadata lines is one function shared
-//! with the checks ([`txn_header_tokens`], [`header_line_tokens`],
-//! [`meta_line_tokens`]); in debug builds every check still runs on every
+//! with the checks ([`txn_header_tokens`], [`header_line_tokens`]); in debug builds every check still runs on every
 //! unflagged item and asserts it reports nothing (`convert::replay_skipped`);
 //! and the red parse path (`parse_red_only`) records nothing and runs every
 //! check, so the green/red parity tests compare the two.
@@ -54,6 +53,14 @@ pub(super) const BODY: u8 = 1 << 3;
 /// A transaction or posting repeats a metadata key.
 pub(super) const DUP_META: u8 = 1 << 4;
 
+/// What the descendants walk (`green::walk_descendants`) could report on,
+/// for a caller that wants no occurrences: an invalid token (its inline
+/// error), a cost spec with a shape defect or no closing brace, a link as a
+/// metadata value, a `custom` or `pushmeta` directive (tag and link values).
+/// The walk's one other product, the column-0 comments, the recorder
+/// collects as the tokens go by, by the walk's own rule.
+const WALK: u8 = 1;
+
 /// What [`Recorder`] found, for the converter's checks.
 #[derive(Debug, Default)]
 pub(super) struct LineChecks {
@@ -63,6 +70,11 @@ pub(super) struct LineChecks {
     flagged: Vec<(usize, u8)>,
     /// Some `DATE` token is not a calendar date (`report_invalid_dates`).
     bad_date: bool,
+    /// [`WALK`] if anything in the file needs the descendants walk.
+    walk: u8,
+    /// The column-0 comments (`DescendantsWalker::token`'s rule), in order,
+    /// stripped frame.
+    comments: Vec<Range<usize>>,
 }
 
 impl LineChecks {
@@ -81,6 +93,30 @@ impl LineChecks {
     /// Whether some `DATE` token is not a calendar date.
     pub(super) const fn has_bad_date(&self) -> bool {
         self.bad_date
+    }
+
+    /// The column-0 comments, as the descendants walk collects them, when
+    /// the walk has nothing else to report (else `None`): `src` the stripped
+    /// source, `bom_offset` added to every span as the walk adds it.
+    pub(super) fn walk_free_comments(
+        &self,
+        src: &str,
+        bom_offset: usize,
+    ) -> Option<Vec<rustledger_core::Spanned<String>>> {
+        (self.walk & WALK == 0).then(|| {
+            self.comments
+                .iter()
+                .map(|range| {
+                    rustledger_core::Spanned::new(
+                        src.get(range.clone()).unwrap_or_default().to_string(),
+                        rustledger_core::Span::new(
+                            range.start + bom_offset,
+                            range.end + bom_offset,
+                        ),
+                    )
+                })
+                .collect()
+        })
     }
 }
 
@@ -106,6 +142,8 @@ pub(super) struct Recorder<'s> {
     /// posting.
     txn_keys: Vec<&'s str>,
     posting_keys: Vec<&'s str>,
+    /// The last token was a blank (the column-0 comment rule).
+    after_blank: bool,
 }
 
 impl<'s> Recorder<'s> {
@@ -115,6 +153,8 @@ impl<'s> Recorder<'s> {
             checks: LineChecks {
                 flagged: Vec::new(),
                 bad_date: false,
+                walk: 0,
+                comments: Vec::new(),
             },
             kind: K::ERROR_NODE,
             start: 0,
@@ -122,6 +162,7 @@ impl<'s> Recorder<'s> {
             tokens: Vec::new(),
             txn_keys: Vec::new(),
             posting_keys: Vec::new(),
+            after_blank: false,
         }
     }
 
@@ -132,6 +173,25 @@ impl<'s> Recorder<'s> {
 
 impl BuildObserver for Recorder<'_> {
     fn token(&mut self, kind: K, range: &Range<usize>) {
+        // The column-0 comment rule of `DescendantsWalker::token`: a comment
+        // no blank leads. The walk applies it in tree order, which is the
+        // order tokens leave the lexer; it also clears the state where a
+        // directive node starts, which every token before one already does
+        // (a `NEWLINE`, a BOM, or nothing).
+        match kind {
+            K::NEWLINE => self.after_blank = false,
+            K::WHITESPACE => self.after_blank = true,
+            k if super::convert::is_comment_kind(k) => {
+                if !self.after_blank {
+                    self.checks.comments.push(range.clone());
+                }
+            }
+            K::ERROR_TOKEN => {
+                self.checks.walk |= WALK;
+                self.after_blank = false;
+            }
+            _ => self.after_blank = false,
+        }
         if kind == K::DATE
             && !self.checks.bad_date
             && super::convert::parse_date_token(self.src.get(range.clone()).unwrap_or_default())
@@ -142,6 +202,9 @@ impl BuildObserver for Recorder<'_> {
     }
 
     fn item(&mut self, kind: K, node_start: usize) {
+        if matches!(kind, K::CUSTOM_DIRECTIVE | K::PUSHMETA_DIRECTIVE) {
+            self.checks.walk |= WALK;
+        }
         self.kind = kind;
         self.start = node_start;
         self.flags = 0;
@@ -150,23 +213,27 @@ impl BuildObserver for Recorder<'_> {
     }
 
     fn header(&mut self, leading: &[Token], line: &[Token]) {
-        let tokens = leading.iter().chain(line).cloned();
+        // The node's direct tokens up to the header's end: the line, after
+        // the blank and comment lines the node takes in before it.
+        let node_tokens = if leading.is_empty() {
+            line
+        } else {
+            self.tokens.clear();
+            self.tokens.extend_from_slice(leading);
+            self.tokens.extend_from_slice(line);
+            &self.tokens
+        };
         let found = if self.kind == K::TRANSACTION {
-            txn_header_tokens(tokens, &mut self.tokens);
-            super::txn_header::first_header_defect_in(&self.tokens, self.src).is_some()
+            super::txn_header::first_header_defect_in(txn_header_tokens(node_tokens), self.src)
+                .is_some()
         } else if super::directive_header::directive_keyword(self.kind).is_some() {
             let line_end = line.last().map_or(self.start, |(_, r)| r.end);
-            let end = header_line_tokens(tokens, &mut self.tokens, line_end);
+            let (tokens, end) = header_line_tokens(node_tokens, line_end);
             // `pushmeta`'s value is checked for an expression with no value
             // as well, on a grammatical line; the check sorts that out.
             self.kind == K::PUSHMETA_DIRECTIVE
-                || super::directive_header::first_header_defect(
-                    self.kind,
-                    &self.tokens,
-                    end,
-                    self.src,
-                )
-                .is_some()
+                || super::directive_header::first_header_defect(self.kind, tokens, end, self.src)
+                    .is_some()
         } else {
             false
         };
@@ -177,22 +244,37 @@ impl BuildObserver for Recorder<'_> {
 
     fn posting(&mut self, line: &[Token]) {
         self.posting_keys.clear();
-        let end = posting_line_tokens(line, &mut self.tokens);
-        if super::directive_header::first_posting_defect(&self.tokens, end, self.src).is_some()
-            || super::convert::posting_builder_error(&mut self.tokens, self.src).is_some()
-        {
+        let (tokens, end) = posting_line_tokens(line);
+        if super::directive_header::first_posting_defect(tokens, end, self.src).is_some() {
             self.flags |= POSTING;
+            return;
+        }
+        // The builder's checks read a cost or a price, in place on a copy.
+        if tokens.iter().any(|(k, _)| {
+            matches!(
+                k,
+                K::L_BRACE | K::L_BRACE_HASH | K::L_DOUBLE_BRACE | K::AT | K::AT_AT
+            )
+        }) {
+            self.tokens.clear();
+            self.tokens.extend_from_slice(tokens);
+            if super::convert::posting_builder_error(&mut self.tokens, self.src).is_some() {
+                self.flags |= POSTING;
+            }
         }
     }
 
     fn meta(&mut self, line: &[Token], on_posting: bool) {
         let line_end = line.last().map_or(self.start, |(_, r)| r.end);
-        let end = meta_line_tokens(line.iter().cloned(), &mut self.tokens, line_end);
-        if !super::directive_header::is_plain_meta_line(&self.tokens)
-            && (super::directive_header::first_meta_defect(&self.tokens, end, self.src).is_some()
-                || super::convert::unevaluable_meta_value(&self.tokens, self.src).is_some())
+        let (tokens, end) = header_line_tokens(line, line_end);
+        if !super::directive_header::is_plain_meta_line(tokens)
+            && (super::directive_header::first_meta_defect(tokens, end, self.src).is_some()
+                || super::convert::unevaluable_meta_value(tokens, self.src).is_some())
         {
             self.flags |= META;
+        }
+        if line.iter().any(|(k, _)| *k == K::LINK) {
+            self.checks.walk |= WALK;
         }
         if self.kind != K::TRANSACTION {
             return;
@@ -230,6 +312,22 @@ impl BuildObserver for Recorder<'_> {
         }
     }
 
+    fn cost_spec(&mut self, tokens: &[Token]) {
+        // `DescendantsWalker::cost_spec_errors`: an opener with no closer, or
+        // the shape rule.
+        let unclosed = tokens
+            .iter()
+            .any(|(k, _)| matches!(k, K::L_BRACE | K::L_DOUBLE_BRACE | K::L_BRACE_HASH))
+            && !tokens
+                .iter()
+                .any(|(k, _)| matches!(k, K::R_BRACE | K::R_DOUBLE_BRACE));
+        if unclosed
+            || super::cost_spec_shape::first_cost_spec_defect(tokens.iter().cloned()).is_some()
+        {
+            self.checks.walk |= WALK;
+        }
+    }
+
     fn item_end(&mut self) {
         if self.flags != 0 {
             self.checks.flagged.push((self.start, self.flags));
@@ -237,17 +335,16 @@ impl BuildObserver for Recorder<'_> {
     }
 }
 
-/// A transaction's header tokens into `out` (cleared first), from its node's
-/// direct tokens in order (`None` where a child node begins): past the
-/// leading blank and comment lines, up to the `NEWLINE` that ends the header.
-/// A BOM is not skipped: a mid-file BOM is a corruption to surface. The one
-/// definition the green header check and the recorder share.
-pub(super) fn txn_header_tokens(tokens: impl IntoIterator<Item = Token>, out: &mut Vec<Token>) {
-    out.clear();
-    let mut started = false;
-    for (kind, range) in tokens {
-        if !started {
-            if matches!(
+/// A transaction's header tokens within `tokens`, its node's direct tokens
+/// in order (up to its first child node): past the leading blank and comment
+/// lines, up to the `NEWLINE` that ends the header. A BOM is not skipped: a
+/// mid-file BOM is a corruption to surface. The one definition the green
+/// header check and the recorder share.
+pub(super) fn txn_header_tokens(tokens: &[Token]) -> &[Token] {
+    let from = tokens
+        .iter()
+        .position(|(kind, _)| {
+            !matches!(
                 kind,
                 K::WHITESPACE
                     | K::NEWLINE
@@ -255,66 +352,56 @@ pub(super) fn txn_header_tokens(tokens: impl IntoIterator<Item = Token>, out: &m
                     | K::PERCENT_COMMENT
                     | K::SHEBANG
                     | K::EMACS_DIRECTIVE
-            ) {
-                continue;
-            }
-            started = true;
-        }
-        if kind == K::NEWLINE {
-            break;
-        }
-        out.push((kind, range));
+            )
+        })
+        .unwrap_or(tokens.len());
+    let rest = &tokens[from..];
+    let to = rest
+        .iter()
+        .position(|(kind, _)| *kind == K::NEWLINE)
+        .unwrap_or(rest.len());
+    &rest[..to]
+}
+
+/// A directive's header line within `tokens`, its node's direct tokens in
+/// order (up to its first child node): from the first content token (past
+/// leading trivia and a BOM) up to the `NEWLINE` that ends the line; and
+/// where the line's content ends, the `NEWLINE`'s start, else `end`. The one
+/// definition `convert::header_line_tokens`, `convert::MetaCheck::line` (a
+/// metadata line reads the same way) and the recorder share.
+pub(super) fn header_line_tokens(tokens: &[Token], end: usize) -> (&[Token], usize) {
+    let (bounds, end) = header_line_bounds(tokens, end);
+    (&tokens[bounds], end)
+}
+
+/// [`header_line_tokens`] as indices into `tokens`, for a caller that keeps
+/// the line in the buffer it collected the node's tokens in.
+pub(super) fn header_line_bounds(tokens: &[Token], end: usize) -> (Range<usize>, usize) {
+    let from = tokens
+        .iter()
+        .position(|(kind, _)| !super::convert::is_trivia_kind(*kind) && *kind != K::BOM)
+        .unwrap_or(tokens.len());
+    match tokens[from..]
+        .iter()
+        .position(|(kind, _)| *kind == K::NEWLINE)
+    {
+        Some(at) => (from..from + at, tokens[from + at].1.start),
+        None => (from..tokens.len(), end),
     }
 }
 
-/// A directive's header-line tokens into `out` (cleared first), from its
-/// node's direct tokens in order: from the first content token (past leading
-/// trivia and a BOM) up to the `NEWLINE` that ends the line. Returns where the
-/// line's content ends: the `NEWLINE`'s start, else `end`. The one definition
-/// `convert::header_line_tokens` and the recorder share.
-pub(super) fn header_line_tokens(
-    tokens: impl IntoIterator<Item = Token>,
-    out: &mut Vec<Token>,
-    end: usize,
-) -> usize {
-    out.clear();
-    for (kind, range) in tokens {
-        if out.is_empty() && (super::convert::is_trivia_kind(kind) || kind == K::BOM) {
-            continue;
-        }
-        if kind == K::NEWLINE {
-            return range.start;
-        }
-        out.push((kind, range));
-    }
-    end
-}
-
-/// A metadata line's tokens into `out` (cleared first), from its
-/// `META_ENTRY`'s tokens in order, as [`header_line_tokens`] reads a header:
-/// the same rule, named for its other caller, `MetaCheck::line`.
-pub(super) fn meta_line_tokens(
-    tokens: impl IntoIterator<Item = Token>,
-    out: &mut Vec<Token>,
-    end: usize,
-) -> usize {
-    header_line_tokens(tokens, out, end)
-}
-
-/// A posting line's tokens into `out` (cleared first), as
+/// A posting line's tokens within `line`, the line as the builder cut it
+/// (the `AMOUNT`, `COST_SPEC` and `PRICE_ANNOTATION` tokens in place), as
 /// `convert::posting_line_check` flattens a `POSTING` node: past the indent,
-/// up to the `NEWLINE`. `line` is the line as the builder cut it, the
-/// `AMOUNT`, `COST_SPEC` and `PRICE_ANNOTATION` tokens already in place.
-/// Returns where the line's content ends.
-fn posting_line_tokens(line: &[Token], out: &mut Vec<Token>) -> usize {
-    out.clear();
-    for (kind, range) in line {
-        if *kind == K::NEWLINE {
-            return range.start;
-        }
-        if !(out.is_empty() && *kind == K::WHITESPACE) {
-            out.push((*kind, range.clone()));
-        }
+/// up to the `NEWLINE`. Returns where the line's content ends.
+fn posting_line_tokens(line: &[Token]) -> (&[Token], usize) {
+    let from = line
+        .iter()
+        .position(|(kind, _)| *kind != K::WHITESPACE)
+        .unwrap_or(line.len());
+    let rest = &line[from..];
+    match rest.iter().position(|(kind, _)| *kind == K::NEWLINE) {
+        Some(at) => (&rest[..at], rest[at].1.start),
+        None => (rest, line.last().map_or(0, |(_, r)| r.end)),
     }
-    line.last().map_or(0, |(_, r)| r.end)
 }

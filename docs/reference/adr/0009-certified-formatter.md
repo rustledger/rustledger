@@ -199,6 +199,23 @@ before (#1335, #2794).
 - **The checks can be too strict.** A failure the certifier cannot attribute
   returns the whole file unchanged. That is safe, but unformatted; the
   corpus pins it at zero.
+- **What certification does not skip.** Three shortcuts were considered
+  and rejected because the certifier could then accept a change of meaning:
+  - *Not comparing an item whose formatted bytes equal its input.* Identical
+    bytes need not read the same: the push stack (`pushtag`, `pushmeta`)
+    reaches the transactions after it, and bison's recovery window quiets
+    errors across items. A `pushtag` the emitter rewrote wrongly changes
+    only the transactions after it, which may be byte-identical.
+  - *Reparsing only the items that changed.* The same context crosses item
+    boundaries, and the fixed point formats the whole output again, whose
+    alignment is a property of the whole file.
+  - *Comparing token streams without trivia instead of values.* The values
+    read trivia: a comment is part of a posting's value, and a line break
+    decides what is a posting. The stream is not provably as strong as the
+    values it would stand in for.
+
+  The one shortcut kept is the whole file: output equal to input reads as
+  the input by being it.
 
 ## Phase plan
 

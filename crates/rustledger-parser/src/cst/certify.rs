@@ -326,7 +326,9 @@ impl<F: Frontend + ?Sized> Default for Region<'_, F> {
 /// What a text yields, split by item.
 struct Facts<'r, F: Frontend + ?Sized> {
     text: &'r str,
-    lines: LineIndex,
+    /// The line starts of `text`, built on first use: only a text with an
+    /// error (or a quieted one) is ever asked for a line.
+    lines: std::cell::OnceCell<LineIndex>,
     items: Vec<Region<'r, F>>,
     separator: Region<'r, F>,
     has_errors: bool,
@@ -367,11 +369,10 @@ impl<'r, F: Frontend> Facts<'r, F> {
         locate: impl Fn(usize) -> Option<usize>,
     ) -> Self {
         let text = frontend.text(reading);
-        let lines = LineIndex::new(text);
         let errors = frontend.errors(reading);
         let mut facts = Self {
             text,
-            lines: lines.clone(),
+            lines: std::cell::OnceCell::new(),
             items: std::iter::repeat_with(Region::default)
                 .take(items)
                 .collect(),
@@ -384,9 +385,9 @@ impl<'r, F: Frontend> Facts<'r, F> {
         // artifact: which values the parser salvages from a line it cannot
         // read depends on details the formatter normalizes. Those lines are
         // checked verbatim instead (below).
-        let skip: Vec<usize> = errors.iter().map(|&at| lines.line(at)).collect();
+        let skip: Vec<usize> = errors.iter().map(|&at| facts.lines().line(at)).collect();
         for (span, m) in frontend.meanings(reading) {
-            if !lines.touches(&span, &skip) {
+            if skip.is_empty() || !facts.lines().touches(&span, &skip) {
                 facts.region(locate(span.start)).meaning.push(m);
             }
         }
@@ -414,6 +415,11 @@ impl<'r, F: Frontend> Facts<'r, F> {
             facts.region(locate(at)).defect_at.push(at);
         }
         facts
+    }
+
+    /// The line starts of the text.
+    fn lines(&self) -> &LineIndex {
+        self.lines.get_or_init(|| LineIndex::new(self.text))
     }
 
     fn region(&mut self, item: Option<usize>) -> &mut Region<'r, F> {
@@ -591,9 +597,9 @@ fn same_region<F: Frontend>(
     // reported or quieted (a recovery window hides an error the formatter's
     // normalization can uncover), and every line holding a reported error is
     // kept byte for byte.
-    let in_errors = lines_at(input.text, &input.lines, a.error_at.iter().copied());
-    let in_defects = lines_at(input.text, &input.lines, a.defect_at.iter().copied());
-    let out_errors = lines_at(output.text, &output.lines, b.error_at.iter().copied());
+    let in_errors = lines_at(input.text, input.lines(), a.error_at.iter().copied());
+    let in_defects = lines_at(input.text, input.lines(), a.defect_at.iter().copied());
+    let out_errors = lines_at(output.text, output.lines(), b.error_at.iter().copied());
     if !is_subsequence(&out_errors, &in_defects) {
         return Err("a line gained a parse error");
     }
@@ -615,7 +621,7 @@ fn region_lines<'s, F: Frontend>(
     item: Option<usize>,
     ranges: &[(usize, usize, usize)],
 ) -> Vec<&'s str> {
-    let (out, lines) = (output.text, &output.lines);
+    let (out, lines) = (output.text, output.lines());
     let text = |l: usize| line_text(out, lines.start(l));
     if let Some(it) = item {
         // The lines the item's written range overlaps.

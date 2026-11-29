@@ -225,6 +225,40 @@ impl IndexedSource {
             lines,
         }
     }
+
+    /// The line (from 0) and byte column (from 0) in the shown source of
+    /// byte `offset` of the file: what miette's snippet header reports, less
+    /// one each.
+    fn line_col(&self, offset: usize) -> (usize, usize) {
+        let offset = self.offset(offset);
+        let line = self.line_of(offset);
+        (line, offset - self.line_starts[line])
+    }
+
+    /// The length in bytes of line `line` of the shown source, with its
+    /// terminator.
+    fn line_len(&self, line: usize) -> usize {
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .copied()
+            .unwrap_or(self.escaped.text.len());
+        end - self.line_starts[line]
+    }
+
+    /// Whether a diagnostic at byte `offset` of file `file` may be drawn with
+    /// a snippet under `budget`.
+    fn take_snippet(&self, budget: &mut SnippetBudget, file: u16, offset: usize) -> bool {
+        let (line, _) = self.line_col(offset);
+        budget.take(file, line, self.line_len(line))
+    }
+
+    /// `path:line:column` of byte `offset` of the file, as a snippet's
+    /// header gives it.
+    fn location(&self, offset: usize) -> String {
+        let (line, column) = self.line_col(offset);
+        format!("{}:{}:{}", self.name, line + 1, column + 1)
+    }
 }
 
 /// The largest char boundary of `text` at or before `offset`.
@@ -333,9 +367,75 @@ fn build_handler(use_color: bool) -> GraphicalReportHandler {
     handler.with_context_lines(CONTEXT_LINES)
 }
 
+/// How many bytes of one source line may be drawn in snippets, summed over
+/// the diagnostics starting on it, before the rest on that line are printed
+/// as a one-line `path:line:column: error[CODE]: message` header (and their
+/// hint). At least [`SNIPPETS_PER_LINE`] are always drawn. Every diagnostic
+/// is still reported, as bean-check reports each; only the snippet is not
+/// drawn again.
+///
+/// Drawing one snippet per diagnostic made a line holding many errors cost
+/// one snippet per error: 16,000 stray `\u{FEFF}` tokens on one 64 KB line,
+/// one error each as in beancount, drew 16,000 snippets (35 s and 1.3 GB
+/// before [`SNIPPET_LINE_MAX`] bounded a snippet's width, 0.8 s and 11.8 MB
+/// after). The budget charges each snippet its line's full length, so a
+/// line longer than a third of it gets the three snippets and no more,
+/// while a short line with a handful of errors draws every one as before.
+const SNIPPET_BYTES_PER_LINE: usize = 8 * 1024;
+
+/// Snippets always drawn on a line, however long it is.
+const SNIPPETS_PER_LINE: usize = 3;
+
+/// How many snippets have been drawn on each line, per file.
+#[derive(Debug, Default)]
+struct SnippetBudget {
+    drawn: HashMap<(u16, usize), usize>,
+}
+
+impl SnippetBudget {
+    /// Whether a diagnostic starting on `line` of file `file`, `line_len`
+    /// bytes long, may be drawn with a snippet, counting it if so.
+    fn take(&mut self, file: u16, line: usize, line_len: usize) -> bool {
+        let drawn = self.drawn.entry((file, line)).or_default();
+        let within = *drawn < SNIPPETS_PER_LINE
+            || (*drawn + 1).saturating_mul(line_len) <= SNIPPET_BYTES_PER_LINE;
+        if within {
+            *drawn += 1;
+        }
+        within
+    }
+}
+
+/// The one-line form of a diagnostic: `location: severity[code]: message`,
+/// then its hint. Every argument is already escaped.
+fn write_header<W: Write>(
+    writer: &mut W,
+    location: &str,
+    severity: &str,
+    code: &str,
+    message: &str,
+    hint: Option<&str>,
+) -> std::io::Result<()> {
+    writeln!(writer, "{location}: {severity}[{code}]: {message}")?;
+    if let Some(hint) = hint {
+        writeln!(writer, "  help: {hint}")?;
+    }
+    Ok(())
+}
+
+/// The word a severity is printed as.
+const fn severity_label(severity: rustledger_loader::ErrorSeverity) -> &'static str {
+    match severity {
+        rustledger_loader::ErrorSeverity::Error => "error",
+        rustledger_loader::ErrorSeverity::Warning => "warning",
+    }
+}
+
 /// Report parse errors to the given writer.
 ///
-/// If `use_color` is false, ANSI color codes are disabled.
+/// If `use_color` is false, ANSI color codes are disabled. Once a line's
+/// snippets have cost [`SNIPPET_BYTES_PER_LINE`], the rest of its errors
+/// are printed as one-line headers.
 pub fn report_parse_errors<W: Write>(
     errors: &[ParseError],
     source_path: &Path,
@@ -347,21 +447,38 @@ pub fn report_parse_errors<W: Write>(
     let error_count = errors.len();
     let handler = build_handler(use_color);
     let indexed = IndexedSource::new(&path_str, source);
+    let mut budget = SnippetBudget::default();
 
     for error in errors {
         let (start, end) = error.span();
-        let (snippet, label) = indexed.snippet(start, end, escape_untrusted_text(error.label()));
 
         // The message and hint can quote the ledger's text, so they are
         // escaped like the snippet (#2538).
+        let message = escape_untrusted_text(&error.message()).into_owned();
+        let code = format!("P{:04}", error.kind_code());
+        let help = error
+            .hint
+            .as_ref()
+            .map(|hint| escape_untrusted_text(hint).into_owned());
+
+        if !indexed.take_snippet(&mut budget, 0, start) {
+            write_header(
+                writer,
+                &indexed.location(start),
+                "error",
+                &code,
+                &message,
+                help.as_deref(),
+            )?;
+            continue;
+        }
+        let (snippet, label) = indexed.snippet(start, end, escape_untrusted_text(error.label()));
+
         let diagnostic = miette::MietteDiagnostic {
-            message: escape_untrusted_text(&error.message()).into_owned(),
-            code: Some(format!("P{:04}", error.kind_code())),
+            message,
+            code: Some(code),
             severity: Some(Severity::Error),
-            help: error
-                .hint
-                .as_ref()
-                .map(|hint| escape_untrusted_text(hint).into_owned()),
+            help,
             url: None,
             labels: Some(vec![label]),
         };
@@ -400,6 +517,9 @@ pub struct LedgerErrorRenderer {
     /// miette is handed a per-diagnostic [`Snippet`] cut from it, never the
     /// whole file.
     sources: HashMap<u16, IndexedSource>,
+    /// Snippets drawn per line, so a line holding many errors is drawn a
+    /// bounded number of times.
+    budget: SnippetBudget,
 }
 
 impl LedgerErrorRenderer {
@@ -409,6 +529,7 @@ impl LedgerErrorRenderer {
         Self {
             handler: build_handler(use_color),
             sources: HashMap::new(),
+            budget: SnippetBudget::default(),
         }
     }
 
@@ -420,7 +541,10 @@ impl LedgerErrorRenderer {
     /// compact `file:line:col: error[CODE]: message` header is written
     /// (or `<unknown>: error[CODE]: message` if no location is available
     /// at all — which only happens for errors with no path through the
-    /// pipeline, e.g. some plugin errors).
+    /// pipeline, e.g. some plugin errors). Once a line's
+    /// snippets have cost [`SNIPPET_BYTES_PER_LINE`], a further error starting on that
+    /// line gets the compact header too, at the location its snippet would
+    /// have given.
     pub fn render<W: Write>(
         &mut self,
         err: &LedgerError,
@@ -439,7 +563,6 @@ impl LedgerErrorRenderer {
                     source_file.source.as_ref(),
                 )
             });
-            let (snippet, label) = indexed.snippet(span_start, span_end, "here");
             let miette_severity = match err.severity {
                 rustledger_loader::ErrorSeverity::Error => Severity::Error,
                 rustledger_loader::ErrorSeverity::Warning => Severity::Warning,
@@ -448,14 +571,29 @@ impl LedgerErrorRenderer {
             // The message and hint can quote the ledger's text (a document
             // path, a metadata value), so they are escaped like the snippet
             // (#2538).
+            let message = escape_untrusted_text(&err.message).into_owned();
+            let help = err
+                .hint
+                .as_ref()
+                .map(|hint| escape_untrusted_text(hint).into_owned());
+
+            if !indexed.take_snippet(&mut self.budget, file_id, span_start) {
+                return write_header(
+                    writer,
+                    &indexed.location(span_start),
+                    severity_label(err.severity),
+                    &err.code,
+                    &message,
+                    help.as_deref(),
+                );
+            }
+            let (snippet, label) = indexed.snippet(span_start, span_end, "here");
+
             let diagnostic = miette::MietteDiagnostic {
-                message: escape_untrusted_text(&err.message).into_owned(),
+                message,
                 code: Some(err.code.clone()),
                 severity: Some(miette_severity),
-                help: err
-                    .hint
-                    .as_ref()
-                    .map(|hint| escape_untrusted_text(hint).into_owned()),
+                help,
                 url: None,
                 labels: Some(vec![label]),
             };
@@ -470,39 +608,33 @@ impl LedgerErrorRenderer {
         }
 
         // Fallback: compact header when no snippet can be rendered.
-        let severity_label = match err.severity {
-            rustledger_loader::ErrorSeverity::Error => "error",
-            rustledger_loader::ErrorSeverity::Warning => "warning",
-        };
-        let message = escape_untrusted_text(&err.message);
-        if let Some(loc) = &err.location {
+        let location = match &err.location {
             // A placeholder location (`<check_closing>:0`, #2713) has no
             // column; it prints as `bean-check` prints it.
-            let column = if loc.column == 0 {
-                String::new()
-            } else {
-                format!(":{}", loc.column)
-            };
-            writeln!(
-                writer,
-                "{}:{}{column}: {}[{}]: {}",
+            Some(loc) if loc.column == 0 => format!(
+                "{}:{}",
+                escape_untrusted_line(&loc.file.display().to_string()),
+                loc.line
+            ),
+            Some(loc) => format!(
+                "{}:{}:{}",
                 escape_untrusted_line(&loc.file.display().to_string()),
                 loc.line,
-                severity_label,
-                err.code,
-                message,
-            )?;
-        } else {
-            writeln!(
-                writer,
-                "<unknown>: {}[{}]: {}",
-                severity_label, err.code, message,
-            )?;
-        }
-        if let Some(hint) = &err.hint {
-            writeln!(writer, "  help: {}", escape_untrusted_text(hint))?;
-        }
-        Ok(())
+                loc.column
+            ),
+            None => "<unknown>".to_string(),
+        };
+        write_header(
+            writer,
+            &location,
+            severity_label(err.severity),
+            &err.code,
+            &escape_untrusted_text(&err.message),
+            err.hint
+                .as_ref()
+                .map(|hint| escape_untrusted_text(hint))
+                .as_deref(),
+        )
     }
 }
 
@@ -855,5 +987,112 @@ mod tests {
             !output_str.is_empty(),
             "Should produce output for CJK source"
         );
+    }
+
+    /// Rendering many errors on one line must stay linear in their number
+    /// (#2604's per-file index made each snippet cheap to FIND; this pins
+    /// that drawing them stays cheap too). 4x the errors on a 4x longer
+    /// line must cost about 4x, where drawing a snippet of the whole line
+    /// per error cost 16x: 16,000 stray BOMs on one line took 35 s. Every
+    /// error is still reported, with its own location.
+    #[test]
+    fn test_report_parse_errors_many_on_one_line_scale_linearly() {
+        use rustledger_parser::parse;
+        use std::time::{Duration, Instant};
+
+        let render = |n: usize| {
+            let source = format!("{}\n", "\u{FEFF} ".repeat(n));
+            let result = parse(&source);
+            assert!(result.errors.len() + 1 >= n, "one error per stray BOM");
+            let mut fastest = Duration::MAX;
+            let mut output = Vec::new();
+            for _ in 0..3 {
+                output.clear();
+                let started = Instant::now();
+                let count = report_parse_errors(
+                    &result.errors,
+                    Path::new("bom.beancount"),
+                    &source,
+                    &mut output,
+                    false,
+                )
+                .unwrap();
+                fastest = fastest.min(started.elapsed());
+                assert_eq!(count, result.errors.len());
+            }
+            let output = String::from_utf8(output).unwrap();
+            // Every error is reported: a snippet's code is on its own line,
+            // a header's in `error[...]`.
+            let reported = output.matches("P0").count();
+            assert_eq!(reported, result.errors.len(), "every error is reported");
+            assert_eq!(
+                output.matches("error[P").count(),
+                result.errors.len() - SNIPPETS_PER_LINE,
+                "past the cap, each error is a one-line header"
+            );
+            (output.len(), fastest)
+        };
+
+        let (small_bytes, small_time) = render(1_000);
+        let (large_bytes, large_time) = render(4_000);
+        assert!(
+            large_bytes < 6 * small_bytes,
+            "output grew {large_bytes} / {small_bytes}: quadratic in the errors on a line"
+        );
+        // Generous: linear is ~4x, quadratic ~16x; the slack absorbs a
+        // loaded machine timing a small run.
+        assert!(
+            large_time < 8 * small_time + Duration::from_millis(250),
+            "rendering took {large_time:?} for 4x the errors of {small_time:?}: quadratic"
+        );
+    }
+
+    /// Once a long line's snippets have cost the budget, an error on it is a
+    /// one-line header at the location its snippet would have given, with
+    /// its hint. A short line keeps drawing every error, and each line has
+    /// its own budget.
+    #[test]
+    fn test_ledger_error_renderer_caps_snippets_per_line() {
+        // A line a third of the budget long: three snippets, then headers.
+        let long = format!(
+            "2024-01-01 open Assets:A ; {}\n",
+            "x".repeat(SNIPPET_BYTES_PER_LINE / 3)
+        );
+        let source = format!("{long}2024-01-02 open Assets:B\n");
+        let mut source_map = SourceMap::default();
+        let file_id = source_map.add_file(std::path::PathBuf::from("cap.beancount"), source.into());
+        let file_id = u16::try_from(file_id).unwrap();
+        let error_at = |offset: usize| {
+            let mut err = rustledger_loader::LedgerError::error("E9999", "boom");
+            err.hint = Some("try again".to_string());
+            err.source_span = Some((offset, offset + 1));
+            err.file_id = Some(file_id);
+            err
+        };
+        let mut renderer = LedgerErrorRenderer::new(false);
+        let mut render = |offset: usize| {
+            let mut output = Vec::new();
+            renderer
+                .render(&error_at(offset), &source_map, &mut output)
+                .unwrap();
+            String::from_utf8(output).unwrap()
+        };
+
+        for _ in 0..SNIPPETS_PER_LINE {
+            let drawn = render(16);
+            assert!(drawn.contains("[cap.beancount:1:17]"), "{drawn}");
+            assert!(drawn.contains("Assets:A"), "a snippet: {drawn}");
+        }
+        assert_eq!(
+            render(16),
+            "cap.beancount:1:17: error[E9999]: boom\n  help: try again\n"
+        );
+
+        // The short line next to it: well past three, every error is drawn.
+        for _ in 0..2 * SNIPPETS_PER_LINE {
+            let drawn = render(long.len() + 16);
+            assert!(drawn.contains("[cap.beancount:2:17]"), "{drawn}");
+            assert!(drawn.contains("Assets:B"), "a snippet: {drawn}");
+        }
     }
 }

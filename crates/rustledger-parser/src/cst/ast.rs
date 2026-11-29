@@ -565,6 +565,19 @@ impl SourceFile {
         source_file
     }
 
+    /// [`Self::parse_stripped`], recording which lines the converter's defect
+    /// checks have to read (`cst::line_checks`).
+    pub(super) fn parse_stripped_with_checks(
+        stripped: &str,
+    ) -> (Self, super::line_checks::LineChecks) {
+        let mut recorder = super::line_checks::Recorder::new(stripped);
+        let node = crate::cst::parser::build_structured_stripped(stripped, &mut recorder);
+        // As in `parse`: the builder always produces a SOURCE_FILE root.
+        #[allow(clippy::expect_used)]
+        let source_file = Self::cast(node).expect("build_structured always returns a SOURCE_FILE");
+        (source_file, recorder.finish())
+    }
+
     /// All recognized directives, in source order.
     pub fn directives(&self) -> impl Iterator<Item = Directive> + '_ {
         self.syntax().children().filter_map(Directive::cast)

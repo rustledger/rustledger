@@ -1004,7 +1004,9 @@ pub(super) fn walk_top_level(
     root: &crate::SyntaxNode,
     stripped: &str,
     bom_offset: u32,
+    checks: Option<&super::line_checks::LineChecks>,
 ) -> TopLevelWalkResult {
+    use super::line_checks::{BODY, HEADER, must_check};
     use crate::SyntaxKind as K;
     let mut errors = Vec::new();
     let mut section_marker_comments = Vec::new();
@@ -1022,9 +1024,29 @@ pub(super) fn walk_top_level(
                     tl_custom_check(n, offset, bom_offset, &mut errors);
                     tl_value_expression_check(n, "custom", offset, bom_offset, &mut errors);
                 }
+                // Each runs where the tree builder's recorder found a line it
+                // reports on; debug builds run it everywhere and assert so.
                 K::TRANSACTION => {
-                    tl_transaction_header_check(n, offset, bom_offset, stripped, &mut errors);
-                    tl_transaction_body_check(n, offset, bom_offset, &mut errors);
+                    let header = must_check(checks, offset, HEADER);
+                    if header || cfg!(debug_assertions) {
+                        let before = errors.len();
+                        tl_transaction_header_check(n, offset, bom_offset, stripped, &mut errors);
+                        debug_assert!(
+                            header || errors.len() == before,
+                            "the line-check recorder missed a header defect: {:?}",
+                            &errors[before..]
+                        );
+                    }
+                    let body = must_check(checks, offset, BODY);
+                    if body || cfg!(debug_assertions) {
+                        let before = errors.len();
+                        tl_transaction_body_check(n, offset, bom_offset, &mut errors);
+                        debug_assert!(
+                            body || errors.len() == before,
+                            "the line-check recorder missed a body line: {:?}",
+                            &errors[before..]
+                        );
+                    }
                 }
                 K::ERROR_NODE => {
                     tl_error_node_check(n, offset, bom_offset, stripped, &mut errors);
@@ -1201,43 +1223,26 @@ fn tl_transaction_header_check(
     out: &mut Vec<crate::ParseError>,
 ) {
     use crate::SyntaxKind as K;
-    let mut tokens: Vec<(crate::SyntaxKind, std::ops::Range<usize>)> = Vec::new();
-    let mut started = false;
+    // The node's direct tokens up to its first child node; which of them are
+    // the header is `txn_header_tokens`, the rule the tree builder's
+    // recorder reads the same line by (`cst::line_checks`). BOM stays OUT
+    // of its leading skip set, exactly as in `Transaction::header_tokens`:
+    // a mid-file BOM is a corruption to surface, not trivia.
     let mut offset = base;
-    for child in node.children() {
-        let len = child_len(child);
-        match &child {
-            NodeOrToken::Token(t) => {
-                let kind = crate::BeancountLanguage::kind_from_raw(t.kind());
-                if !started {
-                    // Leading trivia per the Directive-Terminator Rule. BOM
-                    // stays OUT of the skip set, exactly as in
-                    // `Transaction::header_tokens`: a mid-file BOM is a
-                    // corruption to surface, not trivia.
-                    if matches!(
-                        kind,
-                        K::WHITESPACE
-                            | K::NEWLINE
-                            | K::COMMENT
-                            | K::PERCENT_COMMENT
-                            | K::SHEBANG
-                            | K::EMACS_DIRECTIVE
-                    ) {
-                        offset += len;
-                        continue;
-                    }
-                    started = true;
-                }
-                if kind == K::NEWLINE {
-                    break;
-                }
-                tokens.push((kind, offset..offset + len));
-            }
-            NodeOrToken::Node(_) => break,
+    let direct = node.children().map_while(|child| {
+        let start = offset;
+        offset += child_len(child);
+        match child {
+            NodeOrToken::Token(t) => Some((
+                crate::BeancountLanguage::kind_from_raw(t.kind()),
+                start..offset,
+            )),
+            NodeOrToken::Node(_) => None,
         }
-        offset += len;
-    }
-    if let Some((defect, range)) = super::txn_header::first_header_defect_in(tokens, stripped) {
+    });
+    let mut tokens: Vec<(K, std::ops::Range<usize>)> = Vec::new();
+    super::line_checks::txn_header_tokens(direct, &mut tokens);
+    if let Some((defect, range)) = super::txn_header::first_header_defect_in(&tokens, stripped) {
         out.push(super::convert::header_defect_error(
             defect, &range, stripped, bom_offset,
         ));

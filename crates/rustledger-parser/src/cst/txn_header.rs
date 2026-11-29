@@ -219,7 +219,7 @@ where
 /// `directive_header`, the end of the file counts as a separator, so that
 /// formatting, which adds the final newline, stays idempotent.
 pub(super) fn first_header_defect_in(
-    tokens: Vec<(SyntaxKind, Range<usize>)>,
+    tokens: &[(SyntaxKind, Range<usize>)],
     src: &str,
 ) -> Option<(HeaderDefect, Range<usize>)> {
     let glued = tokens
@@ -236,7 +236,7 @@ pub(super) fn first_header_defect_in(
         .iter()
         .find(|(k, _)| *k == SyntaxKind::ERROR_TOKEN)
         .map(|(_, r)| r.start);
-    let grammar = first_header_defect(tokens);
+    let grammar = first_header_defect(tokens.iter().cloned());
     let defect = match (glued, grammar) {
         (Some(g), Some(d)) => Some(if g.1.start <= d.1.start { g } else { d }),
         (g, d) => g.or(d),

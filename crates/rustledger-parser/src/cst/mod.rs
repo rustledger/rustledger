@@ -57,6 +57,7 @@ mod cost_spec_shape;
 mod directive_header;
 pub(crate) mod format;
 mod green;
+mod line_checks;
 mod lossless_tokens;
 pub(crate) mod meaning;
 mod oracle;

@@ -34,6 +34,7 @@
 //! cost braces, indented top-level directives, and bare-currency
 //! values in custom directives.
 
+use super::line_checks;
 use rust_decimal::Decimal;
 use rustledger_core::cost::{CostNumber, CostSpec};
 use rustledger_core::directive::{PriceAnnotation, PriceKind};
@@ -98,7 +99,17 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
     let bom_offset: u32 = if has_leading_bom { 3 } else { 0 };
 
-    let source_file = SourceFile::parse_stripped(stripped);
+    // The green path builds with the line-check recorder, so its defect
+    // checks read only the items it flags (`cst::line_checks`). The red path
+    // records nothing and runs every check, which keeps the green/red parity
+    // tests comparing the two.
+    let (source_file, line_checks) = if use_green {
+        let (file, checks) = SourceFile::parse_stripped_with_checks(stripped);
+        (file, Some(checks))
+    } else {
+        (SourceFile::parse_stripped(stripped), None)
+    };
+    let checks = line_checks.as_ref();
 
     // Count first, allocate once: both vecs grow 1:1 with producing
     // directives, and doubling a `Vec<Spanned<Directive>>` on the way to
@@ -127,13 +138,61 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         link_meta_errors,
         custom_pushmeta_errors,
     } = if use_green {
-        // Green-tree walk (no per-node red allocation); byte-identical to red.
-        super::green::walk_descendants(
-            source_file.syntax(),
-            stripped,
-            bom_offset,
-            collect_occurrences,
-        )
+        // Without occurrences to collect, a file whose tree builder found
+        // nothing the walk reports on (no invalid token, cost-spec defect, link
+        // value, `custom` or `pushmeta`) needs no walk: the recorder collected
+        // its column-0 comments, the walk's one other product. Debug builds
+        // walk anyway and assert the two agree.
+        let walk_free = checks
+            .filter(|_| !collect_occurrences)
+            .and_then(|c| c.walk_free_comments(stripped, bom_offset as usize));
+        match walk_free {
+            Some(top_level_comments) => {
+                let skipped = DescendantsWalkResult {
+                    inline_errors: Vec::new(),
+                    top_level_comments,
+                    currency_occurrences: Vec::new(),
+                    account_occurrences: Vec::new(),
+                    cost_brace_errors: Vec::new(),
+                    link_meta_errors: Vec::new(),
+                    custom_pushmeta_errors: Vec::new(),
+                };
+                #[cfg(debug_assertions)]
+                {
+                    let walked = super::green::walk_descendants(
+                        source_file.syntax(),
+                        stripped,
+                        bom_offset,
+                        false,
+                    );
+                    debug_assert_eq!(
+                        (
+                            &walked.inline_errors,
+                            &walked.top_level_comments,
+                            &walked.cost_brace_errors,
+                            &walked.link_meta_errors,
+                            &walked.custom_pushmeta_errors,
+                        ),
+                        (
+                            &skipped.inline_errors,
+                            &skipped.top_level_comments,
+                            &skipped.cost_brace_errors,
+                            &skipped.link_meta_errors,
+                            &skipped.custom_pushmeta_errors,
+                        ),
+                        "the line-check recorder disagrees with the descendants walk"
+                    );
+                }
+                skipped
+            }
+            // Green-tree walk (no per-node red allocation); byte-identical to red.
+            None => super::green::walk_descendants(
+                source_file.syntax(),
+                stripped,
+                bom_offset,
+                collect_occurrences,
+            ),
+        }
     } else {
         walk_descendants_once(&source_file, bom_offset, collect_occurrences)
     };
@@ -146,7 +205,7 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         errors: top_level_errors,
         section_marker_comments,
     } = if use_green {
-        super::green::walk_top_level(source_file.syntax(), stripped, bom_offset)
+        super::green::walk_top_level(source_file.syntax(), stripped, bom_offset, checks)
     } else {
         walk_top_level_once(&source_file, stripped, bom_offset)
     };
@@ -233,6 +292,7 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         // alongside its CST node so the post-pass span fixup
         // can index them in parallel.
         let cst_node = directive.syntax().clone();
+        let node_start = usize::from(cst_node.text_range().start());
         // `is_directive_producing` tracks whether THIS arm is
         // expected to emit a `Spanned<Directive>` (the 12
         // directive types). The catch-all below uses it to
@@ -331,8 +391,13 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         let converted_or_stateful = pushed_directive.is_some() || !is_directive_producing;
         let only_tag_rejections = errors.len() > errors_before
             && errors[errors_before..].iter().all(is_tag_or_link_rejection);
+        // Each line check runs where the tree builder's recorder found a line
+        // it reports on (`line_checks::must_check`); debug builds run it on
+        // every other item too and assert it reports nothing.
+        let header_check = line_checks::must_check(checks, node_start, line_checks::HEADER);
         if converted_or_stateful
             && (errors.len() == errors_before || only_tag_rejections)
+            && (header_check || cfg!(debug_assertions))
             && let Some(err) = directive_header_check(
                 &cst_node,
                 stripped,
@@ -341,6 +406,10 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 &mut header_tokens,
             )
         {
+            debug_assert!(
+                header_check,
+                "the line-check recorder missed a header defect: {err:?}"
+            );
             if !only_tag_rejections {
                 errors.push(err);
             } else if err.span.start < errors[errors_before].span.start {
@@ -348,7 +417,12 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 errors.push(err);
             }
         }
-        if pushed_directive.is_some() && cst_node.kind() == crate::SyntaxKind::TRANSACTION {
+        let posting_check = line_checks::must_check(checks, node_start, line_checks::POSTING);
+        if pushed_directive.is_some()
+            && cst_node.kind() == crate::SyntaxKind::TRANSACTION
+            && (posting_check || cfg!(debug_assertions))
+        {
+            let before = errors.len();
             posting_line_check(
                 &cst_node,
                 stripped,
@@ -358,8 +432,15 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 &mut errors,
                 &mut header_tokens,
             );
+            debug_assert!(
+                posting_check || errors.len() == before,
+                "the line-check recorder missed a posting defect: {:?}",
+                &errors[before..]
+            );
         }
-        if converted_or_stateful {
+        let meta_check = line_checks::must_check(checks, node_start, line_checks::META);
+        if converted_or_stateful && (meta_check || cfg!(debug_assertions)) {
+            let before = errors.len();
             meta_entry_check(
                 &cst_node,
                 stripped,
@@ -368,6 +449,11 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 errors_before,
                 &mut errors,
                 &mut header_tokens,
+            );
+            debug_assert!(
+                meta_check || errors.len() == before,
+                "the line-check recorder missed a metadata defect: {:?}",
+                &errors[before..]
             );
         }
         if let Some(spanned) = pushed_directive {
@@ -411,19 +497,30 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         }
     }
 
-    report_invalid_dates(
-        source_file.syntax(),
-        stripped,
-        bom_offset,
-        &grammar_failures,
-        &mut errors,
-    );
+    // Only a `DATE` token that is no calendar date gives this pass anything
+    // to report, and the recorder saw every token.
+    let dates_check = checks.is_none_or(line_checks::LineChecks::has_bad_date);
+    if dates_check || cfg!(debug_assertions) {
+        let before = errors.len();
+        report_invalid_dates(
+            source_file.syntax(),
+            stripped,
+            bom_offset,
+            &grammar_failures,
+            &mut errors,
+        );
+        debug_assert!(
+            dates_check || errors.len() == before,
+            "the line-check recorder missed an invalid date: {:?}",
+            &errors[before..]
+        );
+    }
     // After `report_invalid_dates`, so an invalid date on a header is among
     // the errors that swallow the indented line after it.
     report_no_metadata_continuations(source_file.syntax(), stripped, bom_offset, &mut errors);
     // After `report_invalid_dates` too: a metadata line with an error of its
     // own (an invalid date included) is no repeat.
-    report_duplicate_metadata(source_file.syntax(), bom_offset, &mut errors);
+    report_duplicate_metadata(source_file.syntax(), bom_offset, checks, &mut errors);
     // Which push and pop directives take effect is beancount's grammar's
     // call (a push on a line it fails pushes nothing; one its recovery
     // builds in the middle of a line pushes), so where rledger reports
@@ -440,8 +537,12 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // Before any pass quiets an error: the formatter copies a directive
     // holding a quieted one verbatim too (`ParseResult::defect_spans`).
     let defect_spans: Vec<crate::Span> = errors.iter().map(|e| e.span).collect();
-    name_misspelled_booleans(&mut errors, stripped, bom_offset);
-    name_mid_line_hash_comments(&mut errors, stripped, bom_offset);
+    // Both only rename errors already found, and a clean file has none: the
+    // second would scan the whole source for `#!` and `#+` to learn that.
+    if !errors.is_empty() {
+        name_misspelled_booleans(&mut errors, stripped, bom_offset);
+        name_mid_line_hash_comments(&mut errors, stripped, bom_offset);
+    }
     // Make the errors agree with beancount's, computed from its grammar (the
     // error oracle): the passes above find rledger's own diagnostics, and the
     // reconciler decides which of them stand on each line, and adds the ones
@@ -1606,9 +1707,9 @@ fn header_has_pipe(node: &AstTransaction) -> bool {
                 usize::from(r.start()) - node_start..usize::from(r.end()) - node_start,
             )
         })
-        .collect();
+        .collect::<Vec<_>>();
     !matches!(
-        super::txn_header::first_header_defect_in(tokens, &text),
+        super::txn_header::first_header_defect_in(&tokens, &text),
         Some((defect, range))
             if !matches!(defect, super::txn_header::HeaderDefect::TooManyStrings(_))
                 && range.start + node_start < pipe_at
@@ -2718,7 +2819,7 @@ pub(super) fn drop_posting_location_keys(meta: &mut Metadata) {
 /// The metadata keys beancount sets on every posting itself, before its
 /// written keys: shared by `drop_posting_location_keys` and the posting
 /// preset in `report_duplicate_metadata`.
-const POSTING_LOCATION_KEYS: [&str; 2] = ["filename", "lineno"];
+pub(super) const POSTING_LOCATION_KEYS: [&str; 2] = ["filename", "lineno"];
 
 /// The `META_ENTRY` children of `node`, unresolved.
 fn meta_entries_builder(node: &crate::SyntaxNode) -> MetadataBuilder {
@@ -3089,9 +3190,18 @@ pub(super) fn unevaluable_meta_value(
     tokens: &[(crate::SyntaxKind, std::ops::Range<usize>)],
     src: &str,
 ) -> Option<std::ops::Range<usize>> {
-    let key = tokens
+    use crate::SyntaxKind as K;
+    let key = tokens.iter().position(|(k, _)| *k == K::META_KEY)?;
+    // `cost_region_read` reads an expression only where an operator or a
+    // parenthesis stands, and answers `None` anywhere else: decided here
+    // first, before the two buffers below, for the plain values nearly every
+    // line has (`kk: 0`, `kk: 5 USD`).
+    if !tokens[key + 1..]
         .iter()
-        .position(|(k, _)| *k == crate::SyntaxKind::META_KEY)?;
+        .any(|(k, _)| matches!(k, K::PLUS | K::MINUS | K::STAR | K::SLASH | K::L_PAREN))
+    {
+        return None;
+    }
     let value: Vec<(crate::SyntaxKind, std::ops::Range<usize>)> = tokens[key + 1..]
         .iter()
         .filter(|(k, _)| !is_trivia_kind(*k))
@@ -3967,8 +4077,8 @@ fn transaction_header_check(
             let r = t.text_range();
             (t.kind(), usize::from(r.start())..usize::from(r.end()))
         })
-        .collect();
-    if let Some((defect, range)) = super::txn_header::first_header_defect_in(tokens, stripped) {
+        .collect::<Vec<_>>();
+    if let Some((defect, range)) = super::txn_header::first_header_defect_in(&tokens, stripped) {
         out.push(header_defect_error(defect, &range, stripped, bom_offset));
     }
 }
@@ -4126,25 +4236,24 @@ fn header_line_tokens(
     node: &crate::SyntaxNode,
     tokens: &mut Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
 ) -> usize {
-    tokens.clear();
     let mut at = usize::from(node.text_range().start());
-    let mut end = usize::from(node.text_range().end());
-    for child in node.green().children() {
+    let direct = node.green().children().map_while(|child| {
         let rowan::NodeOrToken::Token(t) = child else {
-            break;
+            return None;
         };
-        let kind = <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind());
         let range = at..at + t.text().len();
         at = range.end;
-        if tokens.is_empty() && (is_trivia_kind(kind) || kind == crate::SyntaxKind::BOM) {
-            continue;
-        }
-        if kind == crate::SyntaxKind::NEWLINE {
-            end = range.start;
-            break;
-        }
-        tokens.push((kind, range));
-    }
+        Some((
+            <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
+            range,
+        ))
+    });
+    tokens.clear();
+    tokens.extend(direct);
+    let (line, end) =
+        super::line_checks::header_line_bounds(tokens, usize::from(node.text_range().end()));
+    tokens.truncate(line.end);
+    tokens.drain(..line.start);
     end
 }
 
@@ -4329,27 +4438,24 @@ struct MetaCheck<'a> {
 impl MetaCheck<'_> {
     /// Check one `META_ENTRY` starting at byte `start` (CST frame).
     fn line(&mut self, entry: &rowan::GreenNodeData, start: usize) {
-        use crate::SyntaxKind as K;
         let kind_of = <crate::BeancountLanguage as rowan::Language>::kind_from_raw;
-        self.tokens.clear();
         let mut p = start;
-        let mut end = start + u32::from(entry.text_len()) as usize;
-        for part in entry.children() {
+        let parts = entry.children().map_while(|part| {
             let rowan::NodeOrToken::Token(t) = part else {
-                break;
+                return None;
             };
-            let kind = kind_of(t.kind());
             let range = p..p + t.text().len();
             p = range.end;
-            if self.tokens.is_empty() && (is_trivia_kind(kind) || kind == K::BOM) {
-                continue;
-            }
-            if kind == K::NEWLINE {
-                end = range.start;
-                break;
-            }
-            self.tokens.push((kind, range));
-        }
+            Some((kind_of(t.kind()), range))
+        });
+        self.tokens.clear();
+        self.tokens.extend(parts);
+        let (line, end) = super::line_checks::header_line_bounds(
+            self.tokens,
+            start + u32::from(entry.text_len()) as usize,
+        );
+        self.tokens.truncate(line.end);
+        self.tokens.drain(..line.start);
         // Nearly every metadata line: nothing below can report on it.
         if super::directive_header::is_plain_meta_line(self.tokens) {
             debug_assert!(
@@ -4567,7 +4673,7 @@ fn posting_line_check(
 /// `tokens` is the posting line as [`posting_line_check`] flattens it, and
 /// grammatical: [`super::directive_header::first_posting_defect`] found
 /// nothing. Returns the range, the message and which check it is.
-fn posting_builder_error(
+pub(super) fn posting_builder_error(
     tokens: &mut Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
     src: &str,
 ) -> Option<(std::ops::Range<usize>, String, crate::EntryCheck)> {
@@ -9782,6 +9888,7 @@ fn holds_an_invalid_token(node: &rowan::GreenNodeData) -> bool {
 fn report_duplicate_metadata(
     root: &crate::SyntaxNode,
     bom_offset: u32,
+    checks: Option<&line_checks::LineChecks>,
     errors: &mut Vec<crate::ParseError>,
 ) {
     use crate::SyntaxKind as K;
@@ -9881,6 +9988,11 @@ fn report_duplicate_metadata(
         }
         out
     }
+    // Only a transaction whose metadata repeats a key (the recorder's
+    // `DUP_META`) can report; debug builds walk every one and assert so.
+    if !cfg!(debug_assertions) && checks.is_some_and(|c| !c.any(line_checks::DUP_META)) {
+        return;
+    }
     let bom = bom_offset as usize;
     let mut starts: Vec<usize> = errors.iter().map(|e| e.span.start).collect();
     starts.sort_unstable();
@@ -9892,8 +10004,10 @@ fn report_duplicate_metadata(
     let mut offset = 0usize;
     for child in root.green().children() {
         let len = len_of(child);
+        let repeats_here = line_checks::must_check(checks, offset, line_checks::DUP_META);
         if let NodeOrToken::Node(txn) = child
             && crate::BeancountLanguage::kind_from_raw(txn.kind()) == K::TRANSACTION
+            && (repeats_here || cfg!(debug_assertions))
         {
             // The header line: from the first non-trivia token to the end of
             // its NEWLINE.
@@ -9934,6 +10048,10 @@ fn report_duplicate_metadata(
                 }
                 at += part_len;
             }
+            debug_assert!(
+                repeats_here || messages.is_empty(),
+                "the line-check recorder missed a repeated metadata key: {messages:?}"
+            );
             // Last, as the costliest test: it walks the whole transaction, and
             // only one with a repeat needs it.
             if let (Some(start), false) = (header, messages.is_empty())

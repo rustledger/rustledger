@@ -593,7 +593,8 @@ pub(super) fn first_posting_defect(
 /// Whether `tokens` (a posting line, as [`first_posting_defect`] takes it) is
 /// one of the shapes nearly every posting has: an account, optionally
 /// followed by `[-]number currency`, a cost `{c, ...}` whose components are
-/// each `[-]number currency`, a date or a string, and a price `@ [-]number
+/// each `[-]number currency`, a date or a string (or `{}`, no component at
+/// all), and a price `@ [-]number
 /// currency` or `@@ ...`; no flag, and every currency two or more letters.
 /// Such a line has no defect by [`full_posting_check`]'s rules: no `optflag`
 /// is taken (the first token is the account), `incomplete_amount` reads the
@@ -635,21 +636,26 @@ fn is_plain_posting(tokens: &[(K, Range<usize>)]) -> bool {
         } else {
             K::R_DOUBLE_BRACE
         };
-        loop {
-            match significant.peek() {
-                Some((K::DATE | K::STRING, _)) => {
-                    significant.next();
-                }
-                _ => {
-                    if !amount(&mut significant) {
-                        return false;
+        // `{}`: no component at all, the cost the booking infers (a sale's).
+        if significant.peek().is_some_and(|(k, _)| *k == close) {
+            significant.next();
+        } else {
+            loop {
+                match significant.peek() {
+                    Some((K::DATE | K::STRING, _)) => {
+                        significant.next();
+                    }
+                    _ => {
+                        if !amount(&mut significant) {
+                            return false;
+                        }
                     }
                 }
-            }
-            match significant.next() {
-                Some((K::COMMA, _)) => {}
-                Some((k, _)) if k == close => break,
-                _ => return false,
+                match significant.next() {
+                    Some((K::COMMA, _)) => {}
+                    Some((k, _)) if k == close => break,
+                    _ => return false,
+                }
             }
         }
     }
@@ -838,6 +844,33 @@ mod tests {
                 (WS, 1),
                 (CURRENCY, 3),
             ],
+            // A sale's `{}`, with and without a price.
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 3),
+                (L_BRACE, 1),
+                (R_BRACE, 1),
+            ],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (MINUS, 1),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 4),
+                (WS, 1),
+                (L_DOUBLE_BRACE, 2),
+                (R_DOUBLE_BRACE, 2),
+                (WS, 1),
+                (AT, 1),
+                (WS, 1),
+                (NUMBER, 6),
+                (WS, 1),
+                (CURRENCY, 3),
+            ],
         ];
         for spec in plain_postings {
             let (tokens, end) = laid(spec);
@@ -867,6 +900,7 @@ mod tests {
                 (WS, 1),
                 (CURRENCY, 3),
                 (L_BRACE, 1),
+                (COMMA, 1),
                 (R_BRACE, 1),
             ],
             &[

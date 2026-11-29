@@ -94,7 +94,7 @@ pub fn parse_flat(source: &str) -> SyntaxNode {
 /// behavior. Round-trip byte-identical for every UTF-8 input.
 #[must_use]
 pub fn parse_structured(source: &str) -> SyntaxNode {
-    parse_structured_from(source, KindTokenIter::new(source))
+    parse_structured_from(source, KindTokenIter::new(source), &mut ())
 }
 
 /// [`parse_structured`] of a source whose leading BOM the caller has
@@ -104,10 +104,60 @@ pub fn parse_structured(source: &str) -> SyntaxNode {
 /// BOM (after which `;x` was a comment line and reported nothing).
 #[must_use]
 pub fn parse_structured_stripped(stripped: &str) -> SyntaxNode {
-    parse_structured_from(stripped, KindTokenIter::new_stripped(stripped))
+    parse_structured_from(stripped, KindTokenIter::new_stripped(stripped), &mut ())
 }
 
-fn parse_structured_from(source: &str, mut stream: KindTokenIter<'_>) -> SyntaxNode {
+/// [`parse_structured_stripped`], telling `observer` about each line as it
+/// builds.
+pub(super) fn build_structured_stripped<O: BuildObserver>(
+    stripped: &str,
+    observer: &mut O,
+) -> SyntaxNode {
+    parse_structured_from(stripped, KindTokenIter::new_stripped(stripped), observer)
+}
+
+type Token = (SyntaxKind, Range<usize>);
+
+/// What the tree builder tells an observer while it builds: each token as it
+/// leaves the lexer, and each line in the role the builder gives it. The
+/// builder is where a line's role (header, posting, metadata, other body
+/// line) is decided, so an observer never re-derives it from the tree.
+///
+/// `()` observes nothing and costs nothing: it is [`parse_structured`]. The
+/// converter builds with `line_checks::Recorder`, which records which lines
+/// its defect checks have to read (see `cst::line_checks`).
+///
+/// Every line is handed over as the builder's own token slice, including the
+/// `NEWLINE` that ends it (absent at the end of the file).
+pub(super) trait BuildObserver {
+    /// A token, in source order, as it enters the builder's window.
+    fn token(&mut self, _kind: SyntaxKind, _range: &Range<usize>) {}
+    /// A top-level item opens: a node of `kind` starting at `node_start`.
+    fn item(&mut self, _kind: SyntaxKind, _node_start: usize) {}
+    /// A directive's or transaction's header line. `leading` holds the blank
+    /// and comment lines the node takes in before it.
+    fn header(&mut self, _leading: &[Token], _line: &[Token]) {}
+    /// A posting line, its `AMOUNT` / `COST_SPEC` / `PRICE_ANNOTATION`
+    /// tokens in place.
+    fn posting(&mut self, _line: &[Token]) {}
+    /// A metadata line, attached to the posting before it or not.
+    fn meta(&mut self, _line: &[Token], _on_posting: bool) {}
+    /// Any other transaction body line (an indented comment, or a line no
+    /// posting or metadata takes).
+    fn body(&mut self, _line: &[Token]) {}
+    /// A `COST_SPEC` node's tokens, inside a posting line.
+    fn cost_spec(&mut self, _tokens: &[Token]) {}
+    /// The item opened by the last [`Self::item`] is complete.
+    fn item_end(&mut self) {}
+}
+
+impl BuildObserver for () {}
+
+fn parse_structured_from<O: BuildObserver>(
+    source: &str,
+    mut stream: KindTokenIter<'_>,
+    observer: &mut O,
+) -> SyntaxNode {
     let mut builder = GreenNodeBuilder::new();
     builder.start_node(SyntaxKind::SOURCE_FILE.into());
 
@@ -196,6 +246,7 @@ fn parse_structured_from(source: &str, mut stream: KindTokenIter<'_>) -> SyntaxN
                 stream_done = true;
                 break;
             };
+            observer.token(kind, &range);
             let idx = tokens.len();
             let is_content = !kind.is_trivia();
             if is_content && at_line_start && !line_has_whitespace {
@@ -225,22 +276,39 @@ fn parse_structured_from(source: &str, mut stream: KindTokenIter<'_>) -> SyntaxN
         // SOURCE_FILE; subsequent runs attach INSIDE the new
         // node), emit the body, then `finish_node()`.
         let node_kind = identify_directive(&tokens, i, source).unwrap_or(SyntaxKind::ERROR_NODE);
-        if seen_first_content {
+        // The leading trivia is inside the node except before the first
+        // content of the file.
+        let leading_inside = seen_first_content;
+        let node_start = match pending_leading.first() {
+            Some((_, range)) if leading_inside => range.start,
+            _ => tokens[i].1.start,
+        };
+        observer.item(node_kind, node_start);
+        if leading_inside {
             builder.start_node(node_kind.into());
-            emit_tokens(&mut builder, source, std::mem::take(&mut pending_leading));
+            emit_tokens(&mut builder, source, pending_leading.iter().cloned());
         } else {
-            emit_tokens(&mut builder, source, std::mem::take(&mut pending_leading));
+            emit_tokens(&mut builder, source, pending_leading.iter().cloned());
             builder.start_node(node_kind.into());
         }
         seen_first_content = true;
+        let leading: &[Token] = if leading_inside {
+            &pending_leading
+        } else {
+            &[]
+        };
         i = match node_kind {
-            SyntaxKind::TRANSACTION => emit_transaction_body(&mut builder, source, &tokens, i),
+            SyntaxKind::TRANSACTION => {
+                emit_transaction_body(&mut builder, source, &tokens, i, leading, observer)
+            }
             SyntaxKind::ERROR_NODE => emit_through_terminator(&mut builder, source, &tokens, i),
             // Recognized directive (PR 2.1a / 2.3 single-line shapes):
             // header + optional indented META_ENTRY sub-lines.
-            _ => emit_directive_body(&mut builder, source, &tokens, i),
+            _ => emit_directive_body(&mut builder, source, &tokens, i, leading, observer),
         };
         builder.finish_node();
+        observer.item_end();
+        pending_leading.clear();
     }
 
     // File-trailing trivia: drain any pending under SOURCE_FILE.
@@ -310,16 +378,19 @@ fn emit_through_terminator(
 /// `;`-comments flow through as flat children, NOT wrapped in
 /// `META_ENTRY`. POSTING lines are recognized earlier in
 /// `emit_transaction_body` and never reach this helper.
-fn emit_body_sub_line(
+fn emit_body_sub_line<O: BuildObserver>(
     builder: &mut GreenNodeBuilder<'_>,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     i: usize,
+    on_posting: bool,
+    observer: &mut O,
 ) -> usize {
     if starts_meta_sub_line(tokens, i) {
         builder.start_node(SyntaxKind::META_ENTRY.into());
         let next = emit_through_terminator(builder, source, tokens, i);
         builder.finish_node();
+        observer.meta(&tokens[i..next], on_posting);
         next
     } else {
         emit_through_terminator(builder, source, tokens, i)
@@ -372,13 +443,17 @@ fn starts_meta_sub_line(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> bool
 /// metadata entries closes the directive and orphans the second
 /// entry. PR 2.2's grammar will likely subsume this when it
 /// introduces `META_ENTRY` structure.
-fn emit_directive_body(
+fn emit_directive_body<O: BuildObserver>(
     builder: &mut GreenNodeBuilder<'_>,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
+    leading: &[Token],
+    observer: &mut O,
 ) -> usize {
+    let header = i;
     i = emit_through_terminator(builder, source, tokens, i);
+    observer.header(leading, &tokens[header..i]);
     // PROSPECTIVELY scan the upcoming indented-content block for
     // any `WS META_KEY`. If the block contains metadata, any
     // indented comments anywhere in it — including BEFORE the
@@ -392,7 +467,7 @@ fn emit_directive_body(
     // the directive and orphaned the metadata.
     let block_has_meta = upcoming_indented_block_has_meta(tokens, i);
     while is_indented_directive_continuation(tokens, i, block_has_meta) {
-        i = emit_body_sub_line(builder, source, tokens, i);
+        i = emit_body_sub_line(builder, source, tokens, i, false, observer);
     }
     i
 }
@@ -476,13 +551,17 @@ fn emit_directive_body(
 /// Termination: a blank line (NEWLINE alone, or WHITESPACE then
 /// NEWLINE), any non-indented top-level token, or EOF. Any open
 /// POSTING is closed before returning.
-fn emit_transaction_body(
+fn emit_transaction_body<O: BuildObserver>(
     builder: &mut GreenNodeBuilder<'_>,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
+    leading: &[Token],
+    observer: &mut O,
 ) -> usize {
+    let header = i;
     i = emit_through_terminator(builder, source, tokens, i);
+    observer.header(leading, &tokens[header..i]);
 
     let mut open_posting_indent: Option<usize> = None;
 
@@ -495,7 +574,9 @@ fn emit_transaction_body(
             }
             builder.start_node(SyntaxKind::POSTING.into());
             open_posting_indent = Some(sub_line_indent);
-            i = emit_posting_line(builder, source, tokens, i);
+            let line = i;
+            i = emit_posting_line(builder, source, tokens, i, observer);
+            observer.posting(&tokens[line..i]);
         } else if starts_meta_sub_line(tokens, i) {
             // Beancount attributes metadata by POSITION: a `key: value`
             // line following a posting attaches to that posting, even
@@ -506,7 +587,8 @@ fn emit_transaction_body(
                 sub_line_indent,
                 true,
             );
-            i = emit_body_sub_line(builder, source, tokens, i);
+            let on_posting = open_posting_indent.is_some();
+            i = emit_body_sub_line(builder, source, tokens, i, on_posting, observer);
         } else if starts_indented_comment(tokens, i) {
             // Comments use the STRICT (`>`) rule: deeper-indented
             // comments stay INSIDE the open POSTING; same-or-shallower
@@ -519,7 +601,9 @@ fn emit_transaction_body(
                 sub_line_indent,
                 false,
             );
+            let line = i;
             i = emit_through_terminator(builder, source, tokens, i);
+            observer.body(&tokens[line..i]);
         } else {
             // Catch-all: any other indented content (e.g., `WS
             // STRING`, `WS NUMBER`, or unrecognized shapes that
@@ -535,7 +619,9 @@ fn emit_transaction_body(
                 builder.finish_node();
                 open_posting_indent = None;
             }
+            let line = i;
             i = emit_through_terminator(builder, source, tokens, i);
+            observer.body(&tokens[line..i]);
         }
     }
 
@@ -586,11 +672,12 @@ fn emit_transaction_body(
 /// Trailing tokens (`WHITESPACE`, `COMMENT`, `PERCENT_COMMENT`,
 /// `NEWLINE`) that follow the last recognized sub-structure stay
 /// as flat children of `POSTING`.
-fn emit_posting_line(
+fn emit_posting_line<O: BuildObserver>(
     builder: &mut GreenNodeBuilder<'_>,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
+    observer: &mut O,
 ) -> usize {
     // Emit the indent `WHITESPACE`.
     if let Some((SyntaxKind::WHITESPACE, range)) = tokens.get(i) {
@@ -645,7 +732,9 @@ fn emit_posting_line(
             kind,
             SyntaxKind::L_BRACE | SyntaxKind::L_BRACE_HASH | SyntaxKind::L_DOUBLE_BRACE,
         ) {
+            let cost = i;
             i = emit_cost_spec(builder, source, tokens, i);
+            observer.cost_spec(&tokens[cost..i]);
             continue;
         }
         if matches!(kind, SyntaxKind::AT | SyntaxKind::AT_AT) {

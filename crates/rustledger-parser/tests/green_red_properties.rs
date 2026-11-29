@@ -29,7 +29,7 @@
 
 use proptest::prelude::*;
 use rustledger_parser::cst::parse_red_only;
-use rustledger_parser::parse;
+use rustledger_parser::{parse, parse_without_occurrences};
 
 const ACCOUNTS: &[&str] = &[
     "Assets:Bank",
@@ -284,8 +284,37 @@ fn observables(r: &rustledger_parser::ParseResult) -> Vec<(&'static str, String)
     ]
 }
 
+/// [`observables`] without the occurrence indices, which
+/// `parse_without_occurrences` does not collect. Everything else it must
+/// report exactly as `parse_red_only` does, which records no line checks
+/// and runs every check and walk: so this pins the tree builder's recorder
+/// (`cst::line_checks`), which lets the lean parse skip the descendants walk
+/// and the line checks of an item it flags nothing on.
+fn lean_observables(r: &rustledger_parser::ParseResult) -> Vec<(&'static str, String)> {
+    observables(r)
+        .into_iter()
+        .filter(|(name, _)| !name.ends_with("_occurrences"))
+        .collect()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// `parse_without_occurrences` (the loader's parse) must equal
+    /// `parse_red_only` on everything but the occurrence indices.
+    #[test]
+    fn lean_equals_red_on_generated_ledgers(source in ledger_source()) {
+        let lean = lean_observables(&parse_without_occurrences(&source));
+        let red = lean_observables(&parse_red_only(&source));
+
+        for ((name, l), (_, r)) in lean.iter().zip(red.iter()) {
+            prop_assert_eq!(
+                l, r,
+                "lean vs red diverged on `{}` for source:\n{}",
+                name, source
+            );
+        }
+    }
 
     /// The green-wired `parse` must equal `parse_red_only` on every input.
     ///
@@ -447,6 +476,27 @@ fn green_equals_red_on_the_node_shape_rules() {
             "tag as metadata value (valid)",
             "2024-01-01 * \"t\"\n  key: #atag\n  Assets:B 1 USD\n  Assets:C\n",
         ),
+        // A `BOM` token in the tree is a second BOM (the leading one is
+        // stripped before the build), and the descendants walk reports it
+        // (#3101): the lean parse may not skip that walk.
+        (
+            "second BOM at the start of the file",
+            "\u{feff}\u{feff}2024-01-01 open Assets:A\n",
+        ),
+        (
+            "BOM at the start of a later line",
+            "2024-01-01 open Assets:A\n\u{feff}2024-01-02 open Assets:B\n",
+        ),
+        // A stray `\r` after a line's first token lexes as a blank (#3099).
+        (
+            "stray CR after a header's first token",
+            "2024-01-01\r * \"t\"\n  Assets:B 1 USD\n  Assets:C\n",
+        ),
+        (
+            "stray CR after a posting's account",
+            "2024-01-01 * \"t\"\n  Assets:B\r 1 USD\n  Assets:C\n",
+        ),
+        ("stray CR before a comment", "2024-01-01\r; c\n"),
         ("link in custom", "2024-01-01 custom \"budget\" ^alink\n"),
         ("tag in custom", "2024-01-01 custom \"budget\" #atag\n"),
         ("link in pushmeta", "pushmeta key: ^alink\n"),
@@ -483,6 +533,11 @@ fn green_equals_red_on_the_node_shape_rules() {
             observables(&parse(source)),
             observables(&parse_red_only(source)),
             "green and red diverged on the {label} fixture",
+        );
+        assert_eq!(
+            lean_observables(&parse_without_occurrences(source)),
+            lean_observables(&parse_red_only(source)),
+            "the lean parse and red diverged on the {label} fixture",
         );
     }
 

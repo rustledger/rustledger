@@ -139,10 +139,29 @@ pub fn push_invalid_accounts<'a>(
     errors: &mut Vec<ValidationError>,
 ) {
     for account in accounts {
+        if is_opened_valid(state, account) {
+            continue;
+        }
         if let Some(reason) = validate_account_name(account, &state.options.account_types) {
             errors.push(invalid_account_name_error(account, &reason, date));
         }
     }
+}
+
+/// Whether `account` is already known to pass [`validate_account_name`]
+/// under this ledger's roots: [`super::account::validate_open`], the only
+/// place an account enters `state.accounts`, ran that same check with the
+/// same `account_types` and put every name it failed in
+/// `state.invalid_opened`.
+///
+/// So an opened account not in `invalid_opened` is valid, and the check,
+/// which runs the lexer, can be skipped: an account-valued metadata entry
+/// almost always names an opened account, and re-lexing each one was ~0.8%
+/// of `rledger check` on a metadata-heavy ledger. An account this cannot
+/// vouch for is checked as before.
+fn is_opened_valid(state: &LedgerState, account: &Account) -> bool {
+    state.accounts.contains_key(account)
+        && (state.invalid_opened.is_empty() || !state.invalid_opened.contains(account))
 }
 
 /// Report each reference `directive` makes to an account in

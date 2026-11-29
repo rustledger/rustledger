@@ -61,7 +61,7 @@ pub mod format {
     #[doc(hidden)]
     pub use crate::cst::certify::FormatReport;
     #[doc(hidden)]
-    pub use crate::cst::format::__format_source_report;
+    pub use crate::cst::format::{__format_source_report, __try_format_source_grouped_at_exit};
     pub use crate::cst::format::{
         CanonicalizeError, FormatOptions, GroupingStyle, LineEnding, PostingAlignment,
         canonicalize_directives, compute_alignment, display_width, format_node,

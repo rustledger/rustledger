@@ -66,6 +66,13 @@ pub trait Frontend {
     /// Where each error the grammar quiets (a recovery window) starts:
     /// unread text, though no error is reported there.
     fn defects(&self, reading: &Self::Reading<'_>) -> Vec<usize>;
+
+    /// Dispose of a reading of an output the driver is done with. The
+    /// default drops it; a frontend serving a caller that exits once it has
+    /// the result may leave freeing it to the process exit.
+    fn discard(&self, reading: Self::Reading<'_>) {
+        drop(reading);
+    }
 }
 
 /// One top-level item of a text.
@@ -264,7 +271,7 @@ fn certify_items<'r, F: Frontend, X>(
         let failure = match check(frontend, facts, plan, &reading) {
             Ok(()) => {
                 let made = then(&out, &reading);
-                drop(reading);
+                frontend.discard(reading);
                 return Some(Certified::Output(out, made));
             }
             Err(failure) => failure,

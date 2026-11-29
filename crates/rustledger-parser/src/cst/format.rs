@@ -315,9 +315,21 @@ fn format_certified(
     cached: Option<&crate::ParseResult>,
     options: FormatOptions<'_>,
 ) -> (String, FormatReport) {
+    format_certified_frontend(source, cached, options, false)
+}
+
+/// [`format_certified`], leaving the certifier's parse of the output to the
+/// process exit when `at_exit` (see [`Beancount::at_exit`]).
+fn format_certified_frontend(
+    source: &str,
+    cached: Option<&crate::ParseResult>,
+    options: FormatOptions<'_>,
+    at_exit: bool,
+) -> (String, FormatReport) {
     let frontend = Beancount {
         options,
         keep: None,
+        at_exit,
     };
     let input = Reading::new(source, cached, None);
     certify::format_certified(&frontend, &input)
@@ -333,6 +345,11 @@ pub(super) struct Beancount<'o> {
     /// forced opaque). The same counts hold for the input and its output,
     /// since the text outside the range is the same.
     keep: Option<(usize, usize)>,
+    /// The caller exits once it has the result (the `rledger format` CLI on
+    /// its last file): the reading of the output is not freed, as the
+    /// process exit frees it at no cost. Never set for a library caller,
+    /// which would leak it.
+    at_exit: bool,
 }
 
 /// A parse the formatter reads, borrowed from the caller or its own.
@@ -534,6 +551,12 @@ impl certify::Frontend for Beancount<'_> {
             .map(|s| s.start)
             .collect()
     }
+
+    fn discard(&self, reading: Reading<'_>) {
+        if self.at_exit {
+            std::mem::forget(reading);
+        }
+    }
 }
 
 /// Whether `child` (a CST range) lies inside the formatted `range`.
@@ -694,6 +717,34 @@ pub fn try_format_source_grouped(
     source: &str,
     style: GroupingStyle<'_>,
 ) -> Result<String, Vec<crate::ParseError>> {
+    try_format(source, style, false)
+}
+
+/// [`try_format_source_grouped`] for a process that exits once it has the
+/// result: the parse of `source` and the certifier's parse of the output are
+/// not freed, which costs as much as a tenth of the run (a parse holds
+/// every directive, posting and metadata value, and its tree), and which
+/// the process exit does for free. **Internal**: for the `rledger format`
+/// CLI on the last file it formats. Any other caller leaks both parses.
+///
+/// # Errors
+///
+/// As [`try_format_source`].
+#[doc(hidden)]
+pub fn __try_format_source_grouped_at_exit(
+    source: &str,
+    style: GroupingStyle<'_>,
+) -> Result<String, Vec<crate::ParseError>> {
+    try_format(source, style, true)
+}
+
+/// [`try_format_source_grouped`], leaving both parses to the process exit
+/// when `at_exit`.
+fn try_format(
+    source: &str,
+    style: GroupingStyle<'_>,
+    at_exit: bool,
+) -> Result<String, Vec<crate::ParseError>> {
     // Without the LSP's occurrence indices: the formatter never reads them,
     // and the parse is otherwise `parse`'s, its errors included.
     let result = crate::parse_without_occurrences(source);
@@ -702,7 +753,15 @@ pub fn try_format_source_grouped(
     }
     // Reuse the parse we already produced for the error gate rather than
     // letting `format_source_grouped` re-parse.
-    Ok(format_source_with_parsed_grouped(&result, source, style))
+    let options = FormatOptions {
+        grouping: style,
+        ..FormatOptions::default()
+    };
+    let (out, _) = format_certified_frontend(source, Some(&result), options, at_exit);
+    if at_exit {
+        std::mem::forget(result);
+    }
+    Ok(out)
 }
 /// Render typed Beancount `Directive`s in the canonical form
 /// emitted by [`format_source`].
@@ -1668,6 +1727,7 @@ pub fn format_parsed_range_with_options(
     let frontend = Beancount {
         options,
         keep: Some((prefix, suffix)),
+        at_exit: false,
     };
     let input = Reading::new(&source, Some(parse_result), Some((prefix, suffix)));
     let (out, _) = certify::format_certified(&frontend, &input);
@@ -5260,6 +5320,24 @@ mod tests {
                 assert_eq!(report.demoted, 0, "{src:?}: {report:?}");
                 assert!(!report.kept_whole_file, "{src:?}: {report:?}");
             }
+        }
+    }
+
+    /// The CLI's last-file entry gives what `try_format_source_grouped`
+    /// gives: it differs only in what it leaves to the process exit.
+    #[test]
+    fn test_try_format_source_at_exit_matches_try_format_source() {
+        for src in [
+            "2024-01-01 open   Assets:A\n2024-01-02 *  \"x\"\n  Assets:A   1 USD\n  Assets:B\n",
+            "2024-01-01 open Assets:A\n",
+            "this is not a directive at all\n",
+            "",
+        ] {
+            assert_eq!(
+                super::__try_format_source_grouped_at_exit(src, GroupingStyle::default()),
+                super::try_format_source_grouped(src, GroupingStyle::default()),
+                "{src:?}"
+            );
         }
     }
 

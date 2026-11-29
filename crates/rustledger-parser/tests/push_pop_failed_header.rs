@@ -10,6 +10,11 @@
 //! a failed pop of nothing pushed reports no absent tag. The parser used to
 //! skip the state change only for an invalid token (`ERROR_TOKEN`).
 //!
+//! The converter no longer re-derives "the line fails" itself: it replays the
+//! stacks over the push and pop directives the error oracle says beancount
+//! builds, which also takes in the ones beancount's recovery builds in the
+//! middle of a failed line (`push_pop_built_by_recovery.rs`).
+//!
 //! A directive node starts at the blank and comment lines before it, so the
 //! pop errors, which took the node's span, were reported on a comment line.
 //! They, and the unclosed-push errors, now start at the directive itself.

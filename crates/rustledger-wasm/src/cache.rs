@@ -841,7 +841,10 @@ use crate::types::{Error, LedgerOptions};
 /// is left out of the loaded ledger, so its postings move no balance. Every
 /// such source has a parse error, which the loader's cache is never saved
 /// for.
-pub const CACHE_VERSION: u32 = 164;
+/// v165: loader v83; a push or pop beancount's error recovery builds in the
+/// middle of a broken line takes effect, so the tags and metadata of a
+/// `Ledger`'s later directives move.
+pub const CACHE_VERSION: u32 = 165;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -873,7 +876,7 @@ pub const CACHE_VERSION: u32 = 164;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 82;
+const LOADER_CACHE_VERSION_PIN: u32 = 83;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

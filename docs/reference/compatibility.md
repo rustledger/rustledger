@@ -89,6 +89,12 @@ reported: beancount reports it at the end of the file (`<load>:0`),
 rustledger on the `pushtag` or `pushmeta` line. See the `grammar-*` rows of
 [Upstream Check Coverage](upstream-checks.md).
 
+Which pushes and pops take effect is the same in both, around syntax errors
+too: one on a line beancount's grammar rejects changes nothing, and one its
+error recovery reads in the middle of a broken line (`  poptag #trip` in a
+transaction's body, `option "a" "b"pushtag #t`) takes effect. rustledger
+reads both from its model of beancount's grammar (the error oracle).
+
 ### 4. Deprecated and Unknown Options
 
 Both engines report an unknown option name (`E7001`, beancount's `Invalid

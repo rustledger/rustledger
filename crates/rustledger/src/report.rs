@@ -434,7 +434,7 @@ const fn severity_label(severity: rustledger_loader::ErrorSeverity) -> &'static 
 /// Report parse errors to the given writer.
 ///
 /// If `use_color` is false, ANSI color codes are disabled. Once a line's
-/// snippets have cost [`SNIPPET_BYTES_PER_LINE`], the rest of its errors
+/// snippets have cost `SNIPPET_BYTES_PER_LINE`, the rest of its errors
 /// are printed as one-line headers.
 pub fn report_parse_errors<W: Write>(
     errors: &[ParseError],
@@ -542,7 +542,7 @@ impl LedgerErrorRenderer {
     /// (or `<unknown>: error[CODE]: message` if no location is available
     /// at all — which only happens for errors with no path through the
     /// pipeline, e.g. some plugin errors). Once a line's
-    /// snippets have cost [`SNIPPET_BYTES_PER_LINE`], a further error starting on that
+    /// snippets have cost `SNIPPET_BYTES_PER_LINE`, a further error starting on that
     /// line gets the compact header too, at the location its snippet would
     /// have given.
     pub fn render<W: Write>(

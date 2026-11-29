@@ -726,6 +726,13 @@ pub struct LedgerState {
     /// `diff = computed − asserted`. Lets consumers render per-assertion pass/fail
     /// without re-deriving the balance (#1663).
     pub(crate) balance_actuals: Vec<BalanceActual>,
+    /// Accounts an `open` registered whose name is invalid under this
+    /// ledger's roots. Beancount checks every account token as it reads it,
+    /// so it reports `Invalid account name` at each directive or posting
+    /// naming one, not only at its `open`; the late walk reports those
+    /// references from here (see [`validators::helpers::push_invalid_opened_references`]).
+    /// Empty for any ordinary ledger, which then pays nothing for the check.
+    pub(crate) invalid_opened: FxHashSet<Account>,
 }
 
 impl LedgerState {
@@ -974,7 +981,9 @@ fn validate_phase_inner<D: ValidatableDirective>(
                     *closed = Some(close.date);
                 }
             }
-            (Phase::Late, Directive::Open(open)) => validate_open(state, open, &mut errors),
+            (Phase::Late, Directive::Open(open)) => {
+                validate_open(state, open, from_source(d.span_info()), &mut errors);
+            }
             (Phase::Late, Directive::Close(close)) => validate_close(state, close, &mut errors),
             (Phase::Late, Directive::Commodity(comm)) => {
                 // Every declaration after the first is a duplicate, whatever
@@ -1132,6 +1141,13 @@ fn validate_phase_inner<D: ValidatableDirective>(
             // ── Everything else: skipped in this phase ──
             _ => {}
         }
+        // An invalid account name an `open` registered is reported where the
+        // ledger names it, as beancount reports it at each token: a posting
+        // on the posting's own line. Not on a directive a plugin made, which
+        // has no token to report.
+        if phase == Phase::Late && !state.invalid_opened.is_empty() && from_source(d.span_info()) {
+            validators::helpers::push_invalid_opened_references(state, directive, &mut errors);
+        }
         // An account-valued metadata entry is checked against the roots, on
         // every directive and posting (#2813).
         if phase == Phase::Late {
@@ -1157,6 +1173,14 @@ fn validate_phase_inner<D: ValidatableDirective>(
     }
 
     errors
+}
+
+/// Whether a directive at `span_info` is one the user wrote: in a source
+/// file, or with no location at all (an unspanned caller, which cannot tell
+/// and so keeps every check). A plugin's directive (synthesized, or at a
+/// placeholder such as `<auto_accounts>`) is not.
+fn from_source(span_info: Option<(rustledger_parser::Span, u16)>) -> bool {
+    span_info.is_none_or(|(_, file_id)| rustledger_core::is_source_file_id(file_id))
 }
 
 /// Anchor the errors pushed since `from` to their directive's location, and
@@ -4444,7 +4468,10 @@ mod tests {
     /// currency-constraint check a written one gets (#2651), as do the
     /// other directive kinds a plugin can insert: a `note` / `document` on
     /// an unopened account, a `close` (which then closes the account for
-    /// later postings), and an `open` (name check).
+    /// later postings). Not the name check on an `open`: beancount checks an
+    /// account name where it reads it, so a plugin's `open` under an invalid
+    /// name is reported nowhere (bean-check is clean for `auto_accounts`
+    /// opening one, #896); its source references are reported instead.
     #[test]
     fn plugin_inserted_directives_get_the_same_checks() {
         let mut open = Open::new(date(2024, 1, 1), "Assets:Cash");
@@ -4483,7 +4510,7 @@ mod tests {
         );
         assert_eq!(
             count(&errors, ErrorCode::InvalidAccountName, "Bogus:Root"),
-            1,
+            0,
             "{errors:?}"
         );
     }

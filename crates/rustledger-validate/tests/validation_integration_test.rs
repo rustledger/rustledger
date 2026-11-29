@@ -5,7 +5,8 @@
 
 use rust_decimal_macros::dec;
 use rustledger_core::{
-    Amount, Balance, Close, Directive, NaiveDate, Open, Pad, Posting, PriceAnnotation, Transaction,
+    Amount, Balance, Close, Directive, NaiveDate, Note, Open, Pad, Posting, PriceAnnotation,
+    Transaction,
 };
 use rustledger_parser::{Span, Spanned};
 use rustledger_validate::{ErrorCode, ValidationOptions};
@@ -937,10 +938,15 @@ fn test_spanned_validation_valid_ledger_no_errors() {
 fn test_plugin_synthesized_directive_gets_attribution_note() {
     // A validator error raised on a directive whose file_id is the synthesized
     // sentinel must carry an advisory note telling the user a plugin generated
-    // the directive. Without this, errors from plugin-generated Opens look
-    // like they came from nowhere.
+    // the directive. Without this, errors from plugin-generated directives
+    // look like they came from nowhere.
+    //
+    // (#896's own case, a plugin-made `open` with an invalid name, is no
+    // longer an error at all: beancount checks account names as it reads
+    // them, so a plugin's `open` is never checked, and bean-check reports
+    // nothing there. A `note` on an account never opened stands in.)
     let directives = vec![spanned_directive(
-        Directive::Open(Open::new(date(2024, 1, 1), "Equity:Currency:FSS_AUSFIX")),
+        Directive::Note(Note::new(date(2024, 1, 1), "Assets:Missing", "hi")),
         0,
         0,
         rustledger_parser::SYNTHESIZED_FILE_ID,
@@ -950,8 +956,8 @@ fn test_plugin_synthesized_directive_gets_attribution_note() {
 
     let account_error = errors
         .iter()
-        .find(|e| e.code == ErrorCode::InvalidAccountName)
-        .expect("expected E1005 for the '_'-containing account name");
+        .find(|e| e.code == ErrorCode::AccountNotOpen)
+        .expect("expected E1001 for the never-opened account");
 
     let note = account_error
         .note

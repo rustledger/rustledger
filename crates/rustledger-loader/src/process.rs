@@ -903,8 +903,19 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     // Compute `today` once for both phases — avoids a midnight-crossing
     // race where Early and Late could disagree on what day it is, and
     // gives `FutureDate` warnings a single coherent reference point.
+    //
+    // Only when the session reads it (`reads_today`): the local date loads
+    // the system time zone, which walks the whole zoneinfo database, and
+    // without `warn_future_dates` no phase looks at it.
     #[cfg(feature = "validation")]
-    let today = jiff::ZonedDateTime::now().date();
+    let today = if validation_session
+        .as_ref()
+        .is_some_and(rustledger_validate::ValidationSession::reads_today)
+    {
+        jiff::ZonedDateTime::now().date()
+    } else {
+        rustledger_core::NaiveDate::MAX
+    };
 
     let synthed = crate::Directives::<crate::Raw>::from_parser(raw.directives)
         .sort()

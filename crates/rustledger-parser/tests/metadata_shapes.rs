@@ -232,34 +232,73 @@ fn test_parse_reports_a_repeated_metadata_key_as_beancount() {
     assert_eq!(error_lines(src), Vec::<usize>::new());
 }
 
-/// Every repeat is reported, whatever its value. Stricter than Python:
-/// beancount checks `if value is not posting_or_kv.value` (object identity),
-/// so it misses a repeat whose value is the identical interned object
-/// (`TRUE`, `""`, one-character strings, accounts, tags) and reports only the
-/// `"ab"` here. A fixable quirk, not a rule (maintainer's decision, #2897).
+/// Every repeat is reported, whatever its value. Stricter than Python
+/// (`docs/reference/compatibility.md`, P12): beancount 3.2.3 is silent on a
+/// repeat equal to the key's first value when that value is `TRUE` / `FALSE`,
+/// an empty or one-character string, an account, a tag or empty, on a
+/// transaction and on a posting, and reports only the `"ab"` here. A fixable
+/// quirk, not a rule (maintainer's decision, #2897).
 #[test]
 fn test_parse_reports_a_repeat_with_an_identical_value_unlike_python() {
-    let mut src = String::from("2024-01-01 open Assets:A\n2024-01-02 * \"x\"\n");
-    for (key, value) in [
+    const VALUES: [(&str, &str); 7] = [
         ("kk", "TRUE"),
         ("jj", "\"\""),
         ("ii", "\"x\""),
         ("hh", "Assets:A"),
         ("gg", "#t"),
+        ("ee", ""),
         ("ff", "\"ab\""),
-    ] {
+    ];
+    // On the transaction.
+    let mut src = String::from("2024-01-01 open Assets:A\n2024-01-02 * \"x\"\n");
+    for (key, value) in VALUES {
         src.push_str(&format!("  {key}: {value}\n  {key}: {value}\n"));
     }
     src.push_str("  Assets:A  1 USD\n  Assets:A  -1 USD\n");
     let messages: Vec<String> = parse(&src).errors.iter().map(ToString::to_string).collect();
-    for key in ["kk", "jj", "ii", "hh", "gg", "ff"] {
+    for (key, _) in VALUES {
         let want = format!("duplicate metadata field on entry: `{key}`");
         assert!(
             messages.iter().any(|m| m.contains(&want)),
             "{key}: {messages:?}"
         );
     }
-    assert_eq!(messages.len(), 6, "{messages:?}");
+    assert_eq!(messages.len(), VALUES.len(), "{messages:?}");
+
+    // On a posting.
+    let mut src = String::from("2024-01-01 open Assets:A\n2024-01-02 * \"x\"\n  Assets:A  1 USD\n");
+    for (key, value) in VALUES {
+        src.push_str(&format!("    {key}: {value}\n    {key}: {value}\n"));
+    }
+    src.push_str("  Assets:A  -1 USD\n");
+    let messages: Vec<String> = parse(&src).errors.iter().map(ToString::to_string).collect();
+    for (key, _) in VALUES {
+        let want = format!("duplicate posting metadata field: `{key}`");
+        assert!(
+            messages.iter().any(|m| m.contains(&want)),
+            "{key}: {messages:?}"
+        );
+    }
+    assert_eq!(messages.len(), VALUES.len(), "{messages:?}");
+
+    // A third line back at the first value: beancount compares each repeat
+    // with the first value, so it reports only the middle line; both are
+    // repeats here.
+    for (first, second) in [("\"a\"", "\"b\""), ("TRUE", "FALSE")] {
+        let src = format!(
+            "2024-01-01 open Assets:A\n2024-01-02 * \"x\"\n  kk: {first}\n  kk: {second}\n  kk: {first}\n\
+             \x20 Assets:A  1 USD\n  Assets:A  -1 USD\n"
+        );
+        let repeats = parse(&src)
+            .errors
+            .iter()
+            .filter(|e| {
+                e.to_string()
+                    .contains("duplicate metadata field on entry: `kk`")
+            })
+            .count();
+        assert_eq!(repeats, 2, "{src:?}");
+    }
 }
 
 /// A metadata line with an error of its own is no repeat: beancount reports

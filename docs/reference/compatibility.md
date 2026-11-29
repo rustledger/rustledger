@@ -823,6 +823,23 @@ it is a load-time error in rledger's terms. rledger reports the mid-file BOM
 (`P0026`) instead, once per line however many BOMs or accounts the line
 holds, and no other syntax error on that line. Overlay `bom-in-account`.
 
+### P12. A Repeated Metadata Key With the Same Value
+
+A metadata key written twice on a transaction or on one of its postings is
+reported on every repeat (`duplicate metadata field on entry`, `duplicate
+posting metadata field`), and the first value stands. beancount reports a
+repeat too, except one whose value is the same as the key's first value when
+that value is `TRUE` or `FALSE`, an empty or one-character string, an
+account, a tag, or empty (`kk:`): `kk: "x"` twice is silent there, while
+`kk: "ab"`, `kk: USD`, `kk: 1`, a date or an amount twice is reported. Since
+beancount compares each repeat with the first value, `kk: "a"`, `kk: "b"`,
+`kk: "a"` is one error there and two here. The exception follows from how
+beancount represents those values, not from a rule, so rledger does not copy
+it (Python compatibility policy: fixable locally; issue #2897). No overlay:
+the repeat is a check of beancount's builder, which the error oracle leaves
+to rledger. Any other directive takes a repeated key's last value with no
+error, in both.
+
 ## BQL Query Compatibility
 
 BQL (Beancount Query Language) compatibility was tested with 11 standard queries on 50 files:

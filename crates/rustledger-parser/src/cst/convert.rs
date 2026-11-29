@@ -9691,14 +9691,21 @@ fn holds_an_invalid_token(node: &rowan::GreenNodeData) -> bool {
 /// entry under its error-recovery policy, so only that error is reported. `error_starts` (sorted, BOM frame) holds
 /// the errors reported so far; a line holding one is skipped.
 ///
-/// Stricter than Python: beancount checks a repeat with `if value is not
-/// posting_or_kv.value` (`grammar.py`, the transaction and posting
-/// builders), an OBJECT IDENTITY test, so it stays silent when the repeated
-/// value is the identical object: interned values such as `TRUE` / `TRUE`,
-/// `""` / `""`, one-character strings, accounts and tags. That is a quirk,
-/// not a rule, so every repeat is reported here, whatever its value
-/// (maintainer's decision on #2897; pinned by
-/// `test_parse_reports_a_repeat_with_an_identical_value_unlike_python`).
+/// Stricter than Python, deliberately: every repeat is reported here,
+/// whatever its value. beancount 3.2.3 (black-box, `bean-check`) stays silent
+/// on a repeat whose value is the same as the key's FIRST value when that
+/// value is `TRUE` / `FALSE`, an empty or one-character string, an account, a
+/// tag, or empty (`kk:`), on a transaction and on a posting alike; a repeat
+/// of a longer string, a currency, a number, a date or an amount is
+/// reported, as is any repeat with a value different from the first (`"a"`,
+/// `"b"`, `"a"` is one error there, at the `"b"`; two here). The silence
+/// follows from how the values are represented, not from a rule anyone would
+/// write, so it is a quirk rledger does not copy (Python compatibility
+/// policy: fixable locally; maintainer's decision on #2897). Documented in
+/// `docs/reference/compatibility.md` (P12); pinned by
+/// `test_parse_reports_a_repeat_with_an_identical_value_unlike_python`. No
+/// error-oracle overlay is needed: the repeat is a builder check
+/// (`is_a_builder_message`), which the reconciler leaves standing.
 ///
 /// rledger accepted a repeat silently and kept the last value, and a
 /// posting's written `filename:` / `lineno:` stood in for its real location.

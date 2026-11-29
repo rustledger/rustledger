@@ -98,7 +98,7 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
     let bom_offset: u32 = if has_leading_bom { 3 } else { 0 };
 
-    let source_file = SourceFile::parse(stripped);
+    let source_file = SourceFile::parse_stripped(stripped);
 
     // Count first, allocate once: both vecs grow 1:1 with producing
     // directives, and doubling a `Vec<Spanned<Directive>>` on the way to
@@ -5317,6 +5317,17 @@ fn walk_descendants_once(
 
         // ---- `extract_inline_token_errors` + currency walks ---
         if t.kind() == crate::SyntaxKind::BOM {
+            // A second BOM: the leading one is stripped before the tree is
+            // built (`KindTokenIter::new_stripped`). As in the green walk.
+            let range = t.text_range();
+            let (start, end): (u32, u32) = (range.start().into(), range.end().into());
+            inline_errors.push(
+                crate::ParseError::new(
+                    crate::ParseErrorKind::BomInDirectiveBody,
+                    Span::new((start + bom_offset) as usize, (end + bom_offset) as usize),
+                )
+                .with_hint(crate::diagnostics::BOM_REMOVAL_HINT),
+            );
             continue;
         }
         // ERROR_NODE-ancestor check is only consulted for tokens

@@ -31,6 +31,11 @@ pub struct KindTokenIter<'src> {
     inner: TokenIter<'src>,
     bom: Option<Range<usize>>,
     offset: usize,
+    /// Set by [`Self::new_stripped`] while the source's first token, which
+    /// starts with a BOM, is still to come: see there.
+    second_bom: bool,
+    /// The rest of an invalid token whose first BOM went out as a `BOM`.
+    pending: Option<Range<usize>>,
 }
 
 impl<'src> KindTokenIter<'src> {
@@ -43,6 +48,30 @@ impl<'src> KindTokenIter<'src> {
             inner: TokenIter::new(lexer_source, /* keep_whitespace = */ true),
             bom: had_bom.then_some(0..UTF8_BOM_LEN),
             offset: if had_bom { UTF8_BOM_LEN } else { 0 },
+            second_bom: false,
+            pending: None,
+        }
+    }
+
+    /// Stream the entries for `stripped`, a source whose leading BOM the
+    /// caller has already stripped. Nothing is stripped again: a BOM at its
+    /// start (a second one in the file) is lexed as one at the start of any
+    /// later line is, so what follows it lexes as there (`<BOM>;x` is one
+    /// invalid token, not a BOM and then a comment line, which reported
+    /// nothing).
+    ///
+    /// The tree still holds that BOM as a `BOM` token of its own, the shape
+    /// [`Self::new`] gives a second BOM, which the formatter keys on (it
+    /// keeps the file's leading BOM when a `BOM` token follows it). When the
+    /// lexer reads more after it into the same invalid token, the rest is
+    /// an `ERROR_TOKEN` right after it. The converter reports the `BOM`.
+    pub(crate) fn new_stripped(stripped: &'src str) -> Self {
+        Self {
+            inner: TokenIter::new(stripped, /* keep_whitespace = */ true),
+            bom: None,
+            offset: 0,
+            second_bom: stripped.starts_with(crate::bom::BOM_CHAR),
+            pending: None,
         }
     }
 }
@@ -54,7 +83,18 @@ impl Iterator for KindTokenIter<'_> {
         if let Some(bom) = self.bom.take() {
             return Some((SyntaxKind::BOM, bom));
         }
+        if let Some(rest) = self.pending.take() {
+            return Some((SyntaxKind::ERROR_TOKEN, rest));
+        }
         let (token, span) = self.inner.next()?;
+        if std::mem::take(&mut self.second_bom) && matches!(token, Token::Error(_)) {
+            // The lexer starts a line-start BOM's token at the BOM, so the
+            // first token is the BOM's.
+            if span.end > UTF8_BOM_LEN {
+                self.pending = Some(UTF8_BOM_LEN..span.end);
+            }
+            return Some((SyntaxKind::BOM, 0..UTF8_BOM_LEN));
+        }
         let start = span.start + self.offset;
         let end = span.end + self.offset;
         Some((map_kind(&token), start..end))

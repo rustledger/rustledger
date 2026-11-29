@@ -934,6 +934,16 @@ impl DescendantsWalker<'_> {
 
         // ---- inline errors + occurrence collection ----
         if kind == K::BOM {
+            // The file's leading BOM is stripped before the tree is built, so
+            // a `BOM` token here is a second one, text beancount reads as an
+            // invalid token (`KindTokenIter::new_stripped`).
+            self.result.inline_errors.push(
+                crate::ParseError::new(
+                    crate::ParseErrorKind::BomInDirectiveBody,
+                    Span::new(start, start + len),
+                )
+                .with_hint(crate::diagnostics::BOM_REMOVAL_HINT),
+            );
             return;
         }
         let has_bom = token_has_stray_bom(kind, text);

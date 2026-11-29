@@ -240,21 +240,24 @@ fn test_format_source_keeps_a_second_bom() {
 /// (former) line-ending fold found the string literals with the bare lexer, which
 /// glues that BOM into an invalid token with the `"""` after it, so the `"`
 /// on the next line opened a string holding the `\r\n`, and the fold left it.
-/// The tree the formatter emits makes the BOM a token of its own and reads
-/// `""` and `"\n"` there, the `\r\n` a line ending outside any string, which
-/// the verbatim copy of its error node kept with one more blank line ahead of
-/// it on every pass. #3085 made the fold read strings as the tree does;
-/// the fold is gone now (ADR 0009 phase B): the `\r\n` there is a blank line
-/// between two regions copied as written, which the formatter writes as
-/// `\n`, and one inside a string the tree reads is the string's. The broken
-/// last line gets no newline.
+/// The tree then made the BOM a token of its own and read `""` and `"\n"`
+/// there, the `\r\n` a line ending outside any string, which the verbatim
+/// copy of its error node kept with one more blank line ahead of it on every
+/// pass. #3085 made the fold read strings as the tree does; the fold is gone
+/// now (ADR 0009 phase B), and the tree reads the second BOM as beancount
+/// does: the start of an invalid token running through the `"""` (only the
+/// BOM is a token of its own), so the `"` on the next line opens a string
+/// holding the `\r\n`, which is the string's and kept. Where the BOM's
+/// token takes the only `"` before it (`<BOM>"`), the `\r\n` is a blank line
+/// outside any string, which the formatter writes as `\n`. The broken last
+/// line gets no newline.
 #[test]
 fn test_format_source_reads_line_endings_as_the_tree_reads_a_second_bom() {
     let src = "\u{FEFF}\u{FEFF}\"\"\"\n\"\n\r\n\"";
-    assert_eq!(format_source(src), "\u{FEFF}\u{FEFF}\"\"\"\n\"\n\n\"");
+    assert_eq!(format_source(src), src);
     assert_roundtrip(src);
     let src = "\u{FEFF}\u{FEFF}\"\n\r\n\"";
-    assert_eq!(format_source(src), src);
+    assert_eq!(format_source(src), "\u{FEFF}\u{FEFF}\"\n\n\"");
     assert_roundtrip(src);
 }
 

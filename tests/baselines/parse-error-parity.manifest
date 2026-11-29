@@ -1036,22 +1036,17 @@ tracked	75e1aaa08472	match	tests/regressions/precision-meta-on-commodity.beancou
 0e8ebc929c7c
 166ce6d2f6df
 357c0f696cb1
-3a243bf4e0f7
 43d5cd90b0a1
 47ced8b464c7
 51176d186aba
 5299cd199bec
 59e38d585d2d
 634b97efa204
-637b2c8da853
 6a19d36d4f50
 7994a3cc26c4
 96c4015f6aca
 aba58d3dcc22
-ad74bd04ac6e
 ada69e51ee7f
-d51c3ea59c4f
-f1c14285eb7a
 fef640357c09
 @ fuzz crash
 02a09eee0a72
@@ -2030,7 +2025,6 @@ dfa106f3de7e
 8	impl-more|impl:P0012|top|DATE HASH
 6	impl-more|impl:P0012|indented|DATE OPEN
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
-5	impl-fewer|oracle:lex:token|top|^ error
 5	impl-more|impl:P0012+P0026|indented|INDENT error
 5	impl-more|impl:P0012|top|DATE BALANCE
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT

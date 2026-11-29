@@ -180,7 +180,10 @@ mod tests {
     #[test]
     fn strip_leading_only_strips_one_bom() {
         // Double BOM at byte 0: strip the first, leave the second for
-        // the lexer to flag as mid-file.
+        // the lexer to flag as mid-file. The parser builds its tree from
+        // the stripped text without stripping again
+        // (`parse_structured_stripped`), so the second is reported, on line
+        // 1 as on any other (`line_start_bom_recovery.rs`).
         let s = "\u{FEFF}\u{FEFF}foo";
         let (out, had) = strip_leading(s);
         assert_eq!(out, "\u{FEFF}foo");

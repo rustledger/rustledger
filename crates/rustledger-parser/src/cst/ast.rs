@@ -555,6 +555,16 @@ impl SourceFile {
         source_file
     }
 
+    /// [`Self::parse`] of a source whose leading BOM the caller has already
+    /// stripped (see `parse_structured_stripped`).
+    #[must_use]
+    pub(crate) fn parse_stripped(stripped: &str) -> Self {
+        let node = crate::cst::parser::parse_structured_stripped(stripped);
+        #[allow(clippy::expect_used)]
+        let source_file = Self::cast(node).expect("parse_structured always returns a SOURCE_FILE");
+        source_file
+    }
+
     /// All recognized directives, in source order.
     pub fn directives(&self) -> impl Iterator<Item = Directive> + '_ {
         self.syntax().children().filter_map(Directive::cast)

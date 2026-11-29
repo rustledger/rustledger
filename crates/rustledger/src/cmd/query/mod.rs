@@ -285,7 +285,7 @@ pub fn run_with_writer<W: io::Write>(
     // the original Pad directives in the output so `FROM #entries WHERE type =
     // 'pad'` audits still enumerate them, AND handles multi-pad shadowing
     // (#1300) correctly by construction via `process_pads`.
-    let directives = merge_with_padding_spanned(
+    let directives = padded_directives(
         &ledger.directives,
         ledger.options.inferred_tolerance_multiplier,
     );
@@ -368,6 +368,29 @@ pub fn run_with_writer<W: io::Write>(
     }
 }
 
+/// The directives BQL reads: the ledger's, with the pad-synthesized
+/// transactions merged in by [`merge_with_padding_spanned`].
+///
+/// Borrowed when that merge would return the ledger unchanged, which is a
+/// ledger with no `pad` directive, already in date order: every padding
+/// transaction comes from a `pad` (`PadResult::padding_origins` locates each
+/// one at its pad), and the merge's date sort leaves a date-ordered stream as
+/// it is. The merge itself always copies every directive, about 5% of a
+/// query on a 10k-transaction ledger, to hand back that same stream. Any
+/// ledger outside this case still goes through the merge.
+fn padded_directives(
+    directives: &[rustledger_core::Spanned<rustledger_core::Directive>],
+    tolerance_multiplier: rustledger_core::Decimal,
+) -> std::borrow::Cow<'_, [rustledger_core::Spanned<rustledger_core::Directive>]> {
+    let has_pad = directives
+        .iter()
+        .any(|s| matches!(s.value, rustledger_core::Directive::Pad(_)));
+    if !has_pad && directives.is_sorted_by_key(|s| s.value.date()) {
+        return std::borrow::Cow::Borrowed(directives);
+    }
+    std::borrow::Cow::Owned(merge_with_padding_spanned(directives, tolerance_multiplier))
+}
+
 /// Shell settings for query output and interactive mode.
 struct ShellSettings {
     format: OutputFormat,
@@ -423,5 +446,52 @@ impl OutputFormat {
             "beancount" => Some(Self::Beancount),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directives(source: &str) -> Vec<rustledger_core::Spanned<rustledger_core::Directive>> {
+        let parsed = rustledger_parser::parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        parsed.directives
+    }
+
+    const NO_PAD: &str = "2024-01-01 open Assets:Bank\n2024-01-01 open Equity:Opening\n\
+        2024-01-02 * \"x\"\n  Assets:Bank  10 USD\n  Equity:Opening\n\
+        2024-01-03 balance Assets:Bank 10 USD\n";
+    const PAD: &str = "2024-01-01 open Assets:Bank\n2024-01-01 open Equity:Opening\n\
+        2024-01-01 pad Assets:Bank Equity:Opening\n\
+        2024-01-03 balance Assets:Bank 10 USD\n";
+    const OUT_OF_ORDER: &str = "2024-01-03 balance Assets:Bank 0 USD\n\
+        2024-01-01 open Assets:Bank\n";
+
+    #[test]
+    fn test_padded_directives_matches_the_merge() {
+        let tolerance = rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER;
+        for source in [NO_PAD, PAD, OUT_OF_ORDER] {
+            let input = directives(source);
+            assert_eq!(
+                &*padded_directives(&input, tolerance),
+                merge_with_padding_spanned(&input, tolerance).as_slice(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_padded_directives_borrows_a_ledger_without_pads() {
+        let tolerance = rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER;
+        let input = directives(NO_PAD);
+        assert!(matches!(
+            padded_directives(&input, tolerance),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let input = directives(PAD);
+        let merged = padded_directives(&input, tolerance);
+        assert!(matches!(merged, std::borrow::Cow::Owned(_)));
+        assert_eq!(merged.len(), input.len() + 1, "the pad's transaction");
     }
 }

@@ -1,4 +1,7 @@
 <!doctype html>
+<!-- Source of truth: scripts/profiling-dashboard.html on main. profile.yml
+     copies it onto the `profiling` branch every night; edit it there, not
+     on the branch. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -31,21 +34,32 @@
   th{ color:var(--muted); font-weight:600; }
   code{ font-size:11px; color:var(--muted); }
   .err{ color:var(--line2); }
+  .grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin-bottom:18px; }
+  .grid .chart{ margin-bottom:0; }
+  .grid svg{ height:150px; }
+  .grid .meta{ font-size:12px; color:var(--muted); margin:0 8px 6px; }
+  h3{ font-size:15px; margin:28px 0 4px; }
 </style>
 </head>
 <body>
 <h1>rustledger — profiling trends</h1>
 <p class="sub">Deterministic load&nbsp;→&nbsp;process metrics, one point per nightly run (cachegrind instruction count + dhat heap). Live from <code>history.jsonl</code>; updated by <code>profile.yml</code>.</p>
 <div id="cards" class="cards"></div>
-<div class="chart"><h2>Instructions — cachegrind I refs (lower is better)</h2><svg id="c-instr"></svg></div>
+<h3>Instruction-count suite — the <code>rledger</code> CLI, per workload</h3>
+<p class="sub">One chart per workload from <code>scripts/instr-bench.py</code> (check cold and warm on every shape, format, error paths, BQL). Each has its own axis; compare a workload with its own history, not with its neighbors. A gap is a night the workload timed out or failed.</p>
+<div id="suite" class="grid"></div>
+<table id="suite-table"></table>
+<h3>Pipeline and heap history</h3>
+<div class="chart"><h2>Instructions — profile_pipeline, simple shape (lower is better)</h2><svg id="c-instr"></svg></div>
 <div class="chart"><h2>Heap — total bytes &amp; allocation count</h2><svg id="c-heap"></svg></div>
 <table id="table"></table>
 <p class="sub" style="margin-top:18px">Latest artifacts: <a href="latest/flamegraph.svg">flamegraph.svg</a> · <a href="latest/dhat-heap.json">dhat-heap.json</a> (open at <a href="https://nnethercote.github.io/dh_view/">dh_view</a>).</p>
 
 <script>
-const fmt = n => Number(n).toLocaleString('en-US');
+const fmt = n => (n == null || Number.isNaN(Number(n))) ? '—' : Number(n).toLocaleString('en-US');
 const shortNum = v => v>=1e9 ? (v/1e9).toFixed(2)+'B' : v>=1e6 ? (v/1e6).toFixed(1)+'M' : v>=1e3 ? (v/1e3).toFixed(0)+'k' : ''+Math.round(v);
 const pct = (a,b) => (b-a)/a*100;
+const num = v => typeof v === 'number';
 
 async function main(){
   let txt;
@@ -56,15 +70,16 @@ async function main(){
   if(!pts.length){ document.body.insertAdjacentHTML('beforeend', '<p>No data points yet.</p>'); return; }
 
   const first = pts[0], last = pts[pts.length-1];
-  const delta = (a,b) => { const p = pct(a,b); return `<span class="${p<=0?'down':'up'}">${p>=0?'+':''}${p.toFixed(1)}% vs first</span>`; };
+  const delta = (a,b) => { if(!num(a)||!num(b)) return '—'; const p = pct(a,b); return `<span class="${p<=0?'down':'up'}">${p>=0?'+':''}${p.toFixed(1)}% vs first</span>`; };
   const card = (k,v,d) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;
   document.getElementById('cards').innerHTML =
-    card('Instructions', fmt(last.instructions), delta(first.instructions, last.instructions)) +
+    card('Instructions (profile_pipeline)', fmt(last.instructions), delta(first.instructions, last.instructions)) +
     card('Heap total', fmt(last.heap_total_bytes)+' B', delta(first.heap_total_bytes, last.heap_total_bytes)) +
     card('Heap blocks', fmt(last.heap_blocks), delta(first.heap_blocks, last.heap_blocks)) +
     card('Data points', pts.length, `over ${first.date.slice(0,10)} → ${last.date.slice(0,10)}`);
 
-  drawChart('c-instr', pts, [{key:'instructions', color:'var(--line)', label:'instructions'}]);
+  drawChart('c-instr', pts.filter(p => p.instructions != null), [{key:'instructions', color:'var(--line)', label:'instructions'}]);
+  drawSuite(pts);
   drawChart('c-heap', pts, [
     {key:'heap_total_bytes', color:'var(--line)', label:'heap bytes'},
     {key:'heap_blocks', color:'var(--line2)', label:'heap blocks'}
@@ -73,16 +88,40 @@ async function main(){
   document.getElementById('table').innerHTML =
     '<thead><tr><th>Date</th><th>Commit</th><th>Instructions</th><th>Heap bytes</th><th>Heap blocks</th></tr></thead><tbody>' +
     pts.slice().reverse().map(p =>
-      `<tr><td>${p.date.slice(0,10)}</td><td><code>${(p.commit||'').slice(0,7)}</code></td><td>${fmt(p.instructions)}</td><td>${fmt(p.heap_total_bytes)}</td><td>${fmt(p.heap_blocks)}</td></tr>`
+      `<tr><td>${p.date.slice(0,10)}</td><td><code>${(p.commit||'').slice(0,7)}</code></td><td>${p.instructions==null?'—':fmt(p.instructions)}</td><td>${fmt(p.heap_total_bytes)}</td><td>${fmt(p.heap_blocks)}</td></tr>`
     ).join('') + '</tbody>';
 }
 
-function drawChart(id, pts, series){
+function drawSuite(pts){
+  // Only entries written since the suite existed carry `workloads`; older ones
+  // are the profile_pipeline series above and are left out here, not zeroed.
+  const sp = pts.filter(p => p.workloads);
+  const host = document.getElementById('suite');
+  if (!sp.length){ host.innerHTML = '<p class="sub">No suite data points yet.</p>'; return; }
+  const ids = [...new Set(sp.flatMap(p => Object.keys(p.workloads)))];
+  const last = sp[sp.length-1], prev = sp.length > 1 ? sp[sp.length-2] : null;
+  const pctTxt = (a,b) => { if (a==null||b==null||!a) return '—'; const q = pct(a,b); const c = Math.abs(q) < 0.1 ? '' : (q < 0 ? 'down' : 'up'); return `<span class="${c}">${q>=0?'+':''}${q.toFixed(2)}%</span>`; };
+  host.innerHTML = ids.map((id,i) => `<div class="chart"><h2>${id}</h2><div class="meta">${last.workloads[id]==null?'<span class="err">not measured / timed out</span>':shortNum(last.workloads[id])} · vs previous ${pctTxt(prev&&prev.workloads[id], last.workloads[id])}</div><svg id="s-${i}"></svg></div>`).join('');
+  ids.forEach((id,i) => {
+    const series = sp.map(p => ({date:p.date, commit:p.commit, v: p.workloads[id] ?? null}));
+    drawChart(`s-${i}`, series, [{key:'v', color:'var(--line)', label:'instructions', nolegend:true}], 150, 360, 0.02);
+  });
+  const first = id => (sp.find(p => p.workloads[id] != null) || {}).workloads?.[id];
+  document.getElementById('suite-table').innerHTML =
+    `<thead><tr><th>Workload</th><th>Latest (${last.date.slice(0,10)}, <code>${(last.commit||'').slice(0,7)}</code>)</th><th>vs previous</th><th>vs first suite point</th></tr></thead><tbody>` +
+    ids.map(id => `<tr><td><code>${id}</code></td><td>${last.workloads[id]==null?'<span class="err">timed out / failed</span>':fmt(last.workloads[id])}</td><td>${pctTxt(prev&&prev.workloads[id], last.workloads[id])}</td><td>${pctTxt(first(id), last.workloads[id])}</td></tr>`).join('') + '</tbody>';
+}
+
+// minSpan: the y-range never shrinks below this fraction of the data, so
+// deterministic noise (~0.02%) draws flat instead of as a full-height swing.
+function drawChart(id, pts, series, height, width, minSpan){
   const svg = document.getElementById(id);
-  const W = 960, H = 240, pad = {l:62, r:14, t:14, b:30};
+  const W = width || 960, H = height || 240, pad = {l:62, r:14, t:14, b:30};
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  const vals = series.flatMap(s => pts.map(p => p[s.key]));
+  if(!pts.length){ svg.innerHTML=''; return; }
+  const vals = series.flatMap(s => pts.map(p => p[s.key])).filter(v => v != null);
   let min = Math.min(...vals), max = Math.max(...vals);
+  if (minSpan) { const mid = (min+max)/2, half = Math.max((max-min)/2, Math.abs(mid)*minSpan/2); min = mid-half; max = mid+half; }
   if (min === max) { min = 0; if (max === 0) max = 1; }
   const x = i => pad.l + (pts.length<=1 ? (W-pad.l-pad.r)/2 : (i/(pts.length-1))*(W-pad.l-pad.r));
   const y = v => pad.t + (1-(v-min)/(max-min))*(H-pad.t-pad.b);
@@ -94,10 +133,12 @@ function drawChart(id, pts, series){
   h += `<text class="axis" x="${pad.l}" y="${H-9}">${pts[0].date.slice(0,10)}</text>`;
   if (pts.length>1) h += `<text class="axis" x="${W-pad.r}" y="${H-9}" text-anchor="end">${pts[pts.length-1].date.slice(0,10)}</text>`;
   series.forEach((s,si) => {
-    const d = pts.map((p,i)=> `${i?'L':'M'}${x(i).toFixed(1)},${y(p[s.key]).toFixed(1)}`).join(' ');
+    // A null (timed out / failed) breaks the line rather than dropping to 0.
+    let d = '', pen = 'M';
+    pts.forEach((p,i) => { const v = p[s.key]; if (v == null) { pen = 'M'; return; } d += `${pen}${x(i).toFixed(1)},${y(v).toFixed(1)} `; pen = 'L'; });
     h += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
-    h += pts.map((p,i)=> `<circle cx="${x(i).toFixed(1)}" cy="${y(p[s.key]).toFixed(1)}" r="2.6" fill="${s.color}"/>`).join('');
-    h += `<rect x="${pad.l + si*120}" y="2" width="9" height="9" fill="${s.color}"/><text class="legend" x="${pad.l + si*120 + 13}" y="10">${s.label}</text>`;
+    h += pts.map((p,i)=> p[s.key] == null ? '' : `<circle cx="${x(i).toFixed(1)}" cy="${y(p[s.key]).toFixed(1)}" r="4" fill="${s.color}"><title>${p.date.slice(0,10)} ${(p.commit||'').slice(0,7)}: ${fmt(p[s.key])} ${s.label}</title></circle>`).join('');
+    if (!s.nolegend) h += `<rect x="${pad.l + si*120}" y="2" width="9" height="9" fill="${s.color}"/><text class="legend" x="${pad.l + si*120 + 13}" y="10">${s.label}</text>`;
   });
   svg.innerHTML = h;
 }

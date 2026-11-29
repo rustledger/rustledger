@@ -1,0 +1,92 @@
+{
+  "suite_version": 1,
+  "rledger_version": "rledger 0.24.0",
+  "valgrind": "valgrind-3.26.0",
+  "workloads": {
+    "check/simple": {
+      "status": "ok",
+      "instructions": 418615392,
+      "seconds": 3.5
+    },
+    "check/investment": {
+      "status": "ok",
+      "instructions": 621811695,
+      "seconds": 4.9
+    },
+    "check/tagged": {
+      "status": "ok",
+      "instructions": 646735227,
+      "seconds": 4.5
+    },
+    "check/multicurrency": {
+      "status": "ok",
+      "instructions": 584480011,
+      "seconds": 4.5
+    },
+    "check/fifo": {
+      "status": "ok",
+      "instructions": 599426199,
+      "seconds": 5.0
+    },
+    "check/metadata": {
+      "status": "ok",
+      "instructions": 1020560171,
+      "seconds": 5.6
+    },
+    "check-warm/simple": {
+      "status": "ok",
+      "instructions": 163363002,
+      "seconds": 2.7
+    },
+    "format/simple": {
+      "status": "ok",
+      "instructions": 1068681878,
+      "seconds": 5.2
+    },
+    "format/metadata": {
+      "status": "ok",
+      "instructions": 2727596141,
+      "seconds": 10.0
+    },
+    "format/errors": {
+      "status": "ok",
+      "instructions": 121180574,
+      "seconds": 2.7
+    },
+    "check/errors": {
+      "status": "ok",
+      "instructions": 304038425,
+      "seconds": 3.6
+    },
+    "check-json/errors": {
+      "status": "ok",
+      "instructions": 184318905,
+      "seconds": 3.1
+    },
+    "check/junkline": {
+      "status": "ok",
+      "instructions": 33160734,
+      "seconds": 2.3
+    },
+    "check-json/junkline": {
+      "status": "ok",
+      "instructions": 47175788,
+      "seconds": 2.2
+    },
+    "query/journal/simple": {
+      "status": "ok",
+      "instructions": 647436377,
+      "seconds": 9.2
+    },
+    "query/groupby/simple": {
+      "status": "ok",
+      "instructions": 513768711,
+      "seconds": 8.5
+    },
+    "query/groupby/investment": {
+      "status": "ok",
+      "instructions": 806866775,
+      "seconds": 9.3
+    }
+  }
+}

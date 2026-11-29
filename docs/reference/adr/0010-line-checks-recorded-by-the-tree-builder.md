@@ -41,7 +41,7 @@ The converter builds with `line_checks::Recorder`, which runs the **same**
 canonical rules on those slices, once, and keeps only a verdict per
 top-level item: which check could report there (`HEADER`, `POSTING`, `META`,
 `BODY`, `DUP_META`), whether any `DATE` is not a calendar date, and whether
-anything needs the descendants walk (an invalid token, a cost spec with a
+anything needs the descendants walk (an invalid token or a second BOM, a cost spec with a
 shape defect or no closing brace, a link as a metadata value, a `custom` or
 `pushmeta` directive). It also collects the column-0 comments by the walk's
 own rule as the tokens go by.

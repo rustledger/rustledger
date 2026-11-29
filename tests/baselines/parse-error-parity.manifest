@@ -1198,15 +1198,14 @@ d9646616ddf3
 ad1836dec864
 ae68385be51f
 b4c1b6d1c06e
+e28af3cd23b0
 @ fuzz more-on-line
 0c1cc89647ea
-19356d0bd951
 62d7ff558305
 79e4fac1e103
 895cdf6eaac2
 b546be3662ae
 b600414d5dc4
-e28af3cd23b0
 @ fuzz rl-indented-line
 25bdf4f828bf
 34ffa0d6b85d
@@ -1228,14 +1227,12 @@ eba853b45f86
 33c41eb415a3
 62e96534e24b
 71a860811bbd
-e15a1cff5582
 e5d1810c65e3
 @ fuzz rl-top-level-line
 75a23c4a8537
 7a454489e6b3
 ce059747d495
 da59bbf0ea17
-eb4121fcd5a2
 @ gen crash
 16b769b55c47
 @ gen lexer-token-split
@@ -1288,6 +1285,7 @@ aadb88aad951
 2f7e3ebbdc88
 31b792508ac4
 334ea135bbad
+337d2fa1d9c7
 33ebaf581e11
 34207671108f
 34b855e5f6a6
@@ -1298,6 +1296,7 @@ aadb88aad951
 3bc54bce8cd3
 3bd2ff636db6
 3c96027ec9a1
+3d18799aa4f7
 3d5499289aba
 3ffc1b312b33
 4179ca8bd59c
@@ -1335,11 +1334,13 @@ aadb88aad951
 5eaeb789948a
 5f21587bf401
 5f94330bb1fe
+63a59a963814
 63f02b86e37e
 64fa3a79e544
 65a97f1d26a1
 66ea61bdd93d
 676b95d82998
+685375d053ad
 6ad244e757d4
 6ccdbc60da3c
 6fa619ff5ae1
@@ -1356,6 +1357,7 @@ aadb88aad951
 7cf8ae99e53a
 7d37bd86456e
 807ad72ff990
+816002898ba6
 81fdc2fdbb82
 82b2469d8c99
 82c8c7b75827
@@ -1364,8 +1366,10 @@ aadb88aad951
 87d2620cdf4e
 895843f51d67
 89599f1c52cb
+895bb245e029
 89893982aadc
 8a48e1b597f7
+8b6198e3fc2c
 8b8816da68cd
 8c40fc86fd22
 8cae95203363
@@ -1388,6 +1392,8 @@ aadb88aad951
 9d1f1f04d2b6
 9d7443b271ee
 9ddfc4b09ec1
+a2286c1713ea
+a236f0960bbd
 a47b12a946f4
 a5c69c69574d
 a5cfcebddab2
@@ -1397,6 +1403,7 @@ a778b1d3bf32
 a7ee5360dc88
 a82bb8c98ebb
 a861224d4a8c
+a8adfa9b3d17
 abb62f18eec7
 ad0d7a485b86
 ae46d5c32b33
@@ -1406,6 +1413,7 @@ b0dd24a5dee6
 b18bd37f523f
 b2a778b073ce
 b3b2357dd190
+b44b82caecb7
 b49a59f09a32
 b550762998ee
 b69e2a5c4add
@@ -1424,12 +1432,15 @@ c5f219f83094
 c85ee88351dc
 c8fdea62863e
 c8fef24810ad
+c92fa2c3a55e
 c96a17a27ae0
 ca884067544b
 cb9153708e28
 cb9843fd8472
 ccc864716ae5
 cd743ea31a2d
+ce55f82768a2
+ce7ad485add7
 cec5e7027b60
 d12848d13c7d
 d2855c6ba379
@@ -1450,6 +1461,8 @@ defca0d91d7a
 e0c96d89e8c2
 e10ab9d65abb
 e5feb452937a
+e730200cc437
+e8daaecae350
 e9451d1fef0f
 ebde1b20c5bd
 ec6fe26f0a1e
@@ -1470,78 +1483,29 @@ faa4e4e9a0be
 fb03d8fdf645
 fda0ead3777a
 fdd3648b25c1
+fe6b6cba8ec3
 feaabba66c95
 ffcdf5ea60b7
-@ gen more-on-line
-539ff587b37a
-895bb245e029
-a8adfa9b3d17
-c92fa2c3a55e
-ce7ad485add7
 @ gen rl-indented-line
-0bd5b0b4b94e
-12f806d06595
 1a40f7781932
-1dbe5ac7b671
-26cfc0e1bf50
-2d5fc4d3954d
-32138b81106c
-3532197cb338
-36f3188a290c
 3dc53a2e6542
-5118fc6a359e
-533a442c2ee8
-54366eb367a2
-5776902b5f3b
-5d9f4c5f48f7
 61bd4e62b5bf
-65c310ac5208
 72d33cb588eb
-740be7ddda9e
-7737d1bd0ef6
 79313823dd28
-7d981b197340
-801a128d324b
-882328dd3969
-911f5d5b535f
-968efb9ae7b1
-98e52dff3275
 9cc4f5908f10
 aca1f10c1aa7
-acf523bd9f93
-b1050db1ae40
 b24731d0987d
-b4dbcc92bf17
 c8bd4d4a4459
-cf22130d7ddd
-d1022a487a8a
-d97934c6b0d3
-daf537594229
-df6a63f818f2
 e16e12f73e3e
-e88274f14d02
 e91a8df3d236
-eb388a5ba4ea
-ec535bbe9cfe
 @ gen rl-only
-1b6adf0a16b6
-28610a8aa796
-381108a7a564
-439fb6ce1a5c
-47e9df25c748
-4b9b53e3758f
 60d42766f2e1
 6364ac53a684
 6e2814f372ec
 7695d7c70506
-78edcd785341
-7aea19e7e296
 a36f569bbc52
-b55eaee62009
 d7b070704f9c
 e8767a7dbc86
-ed0e033edadb
-ff3bc5f8a245
 @ gen rl-top-level-line
 009513e36427
 03549e9a5f50
@@ -1549,36 +1513,21 @@ ff3bc5f8a245
 0a4393d2148a
 0bd45f257745
 0cd5d7ccdbef
-0db64df37c62
-0e355dc867b2
 102d25c0b2ba
 10a9307b6f1c
-11edf8cb60e9
 1241603a93ad
-15e3c0f1dce5
-1740f7950350
-1777c331fcc5
-191219d5edd8
 1c179b515eef
 1c756456ce78
-202a44cce60f
 2030f64b5a5e
-214a6fc2b799
 21b2968044a0
-250c30265d4a
 27f1d55f2e60
 28eaaa13a09f
 2a4a680be631
 2a5443e2665a
 32802a036700
 368dd3d4cd6d
-36ce15aa0923
-36f8155c9ab2
-36fcf830e471
 393e6aec0baf
 398b2b0cfbe4
-3bfc8c3877bc
-3ed0b1fd44b9
 3fe092927ac6
 4005b3b0e3e6
 425691766a7d
@@ -1586,93 +1535,52 @@ ff3bc5f8a245
 42d146580cb3
 48c69ef454b0
 4bf5e868073a
-4dc95a54cb18
 4e363ac01a8b
-4e497c8bcc75
-51381df868a1
 51f59207a039
 52c1dc52872b
 562543129b5b
 562b02d4dc33
 593200a5c330
+600a99de9e22
 644130304487
-647180150079
 652c873ac3e3
-664177b617c0
-668d4ebbcc8a
 69c47eba6d60
 6e64b149a232
 70919ee0d466
-74026236e248
 76d2325acb6d
-78bdae00ef8c
 78c50b09b34d
 79aa3f76d01f
 7ad0a4efa95f
 7c9c48e30780
-7fd2ae90a40e
-80069cdce82e
-816002898ba6
 8388566d9ca7
 883577791a47
 899f16027ba3
-8f74e666bb2a
-90c1c711b53d
-92d7bcc40ae2
-9452c4b27867
 94797249f2e4
 951fa65e1094
 9c0342c5ec3b
-9c4d11195662
 9cb9e23253d2
-9deaa1711dbe
 9fa51f7bf73c
-9fd4ddd1577b
 a0adef7b3586
 a843b2e27864
 a9db69f5ff41
 a9ebcc404556
 aa382acc73ca
 ab4c8d922424
-acd81b1ef2b9
 acf322a8d540
-ae110cafb946
-af821bb2eaf5
-b0fe265289f0
-b11bf732bdaa
-b256f55f76aa
-b29f13e1f708
 b2cc411273d0
-bae1bf28224e
 bb03ef6be208
-bfbf757699f6
 c400c49380a0
 c4c12b2297bf
 c6df31307b4b
-c71ac730fe01
 c897e05e99ac
-cc72bb27db4f
 cec161228c8c
 d1f2752809e8
-d2517fd9c7cc
-d26ce60b4b30
-d2ce29e23e51
 d981528e439d
-dada9e7ec15d
-dc006849c6c9
 df33ee4edf16
 df3d18dc3458
 e06080cae352
-e1aaadaaf9f9
-e3b44bd969d6
-e3fa2cb64049
 e8337a25b6ba
-ee914c417990
 f033c3645169
-f1daeb346ac0
-f4ce2a6ba7bf
-f8040c73ca06
-f88345f1f158
 f8f5ebadbbc3
 f914bbc3eed6
 f9aabc8fc7e4
@@ -2003,30 +1911,17 @@ ff1f9b847b11
 8db20c201611
 ee976010e3fe
 fbefc65af0a9
-@ matrix more-on-line
-46ead495205a
-@ matrix rl-only
-29ae16394bb1
-87922f45a379
-8de427f39aa1
-ccde1d8f49b1
-dfa106f3de7e
-@ matrix rl-top-level-line
-1e28b35d7307
 @ categories
-222	impl-fewer|oracle:lex:token+syn:INDENT|indented|INDENT error
-55	impl-more|impl:P0012|top|DATE OPEN
-48	impl-more|impl:P0012|top|DATE ASTERISK
-42	impl-more|impl:P0012|indented|INDENT ACCOUNT
+239	impl-fewer|oracle:lex:token+syn:INDENT|indented|INDENT error
+45	impl-more|impl:P0012|top|DATE ASTERISK
 14	impl-more|impl:P0012|indented|INDENT KEY
-12	impl-fewer|oracle:lex:date+lex:token+syn:INDENT|indented|INDENT error
+13	impl-fewer|oracle:lex:date+lex:token+syn:INDENT|indented|INDENT error
+13	impl-more|impl:P0025|top|DATE OPEN
 12	impl-more|impl:P0012|top|-
-12	impl-more|impl:P0025|top|DATE OPEN
 8	impl-more|impl:P0012|top|DATE HASH
 6	impl-more|impl:P0012|indented|DATE OPEN
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
-5	impl-more|impl:P0012+P0026|indented|INDENT error
-5	impl-more|impl:P0012|top|DATE BALANCE
+5	impl-more|impl:P0012|top|DATE OPEN
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
 4	impl-fewer|oracle:lex:number+lex:token+syn:INDENT|indented|INDENT error
 4	impl-fewer|oracle:lex:token|top|DATE error
@@ -2040,31 +1935,22 @@ dfa106f3de7e
 2	impl-fewer|oracle:lex:date+lex:number+lex:token+syn:INDENT|indented|INDENT error
 2	impl-fewer|oracle:lex:token|indented|COLON error
 2	impl-more|impl:P0012+P0024|top|HASH error
-2	impl-more|impl:P0012|top|DATE PRICE
-2	impl-more|impl:P0012|top|OPTION STRING
-2	impl-more|impl:P0012|top|PUSHMETA KEY
 1	eof|impl:P0023|eof|-
 1	impl-fewer|oracle:ParserSyntaxError+lex:token+syn:HASH|top|HASH error
 1	impl-fewer|oracle:ParserSyntaxError+lex:token|top|PIPE error
 1	impl-fewer|oracle:ParserSyntaxError+syn:HASH|top|DATE FLAG
 1	impl-fewer|oracle:ParserSyntaxError|top|DATE ASTERISK
 1	impl-fewer|oracle:lex:token|top|NUMBER error
-1	impl-more|impl:P0006+P0012+P0026|indented|INDENT error
 1	impl-more|impl:P0006|indented|DATE CLOSE
 1	impl-more|impl:P0006|top|ACCOUNT
-1	impl-more|impl:P0006|top|DATE OPEN
 1	impl-more|impl:P0012+P0024|top|CURRENCY error
-1	impl-more|impl:P0012+P0024|top|DATE ASTERISK
-1	impl-more|impl:P0012+P0024|top|DATE FLAG
 1	impl-more|impl:P0012+P0024|top|PIPE error
 1	impl-more|impl:P0012+P0024|top|STRING error
+1	impl-more|impl:P0012|indented|INDENT ACCOUNT
 1	impl-more|impl:P0012|indented|INDENT DATE
 1	impl-more|impl:P0012|top|CAPITAL
 1	impl-more|impl:P0012|top|CURRENCY
 1	impl-more|impl:P0012|top|CUSTOM PLUS
-1	impl-more|impl:P0012|top|DATE EVENT
-1	impl-more|impl:P0012|top|DATE FLAG
-1	impl-more|impl:P0012|top|DATE NOTE
 1	impl-more|impl:P0012|top|FLAG RCURL
-1	impl-more|impl:P0012|top|INCLUDE STRING
-1	impl-more|impl:P0012|top|PUSHTAG TAG
+1	impl-more|impl:P0012|top|OPTION STRING
+1	impl-more|impl:P0012|top|PUSHMETA KEY

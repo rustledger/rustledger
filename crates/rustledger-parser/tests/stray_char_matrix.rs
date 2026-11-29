@@ -131,14 +131,6 @@ fn stage(row: &Row, case: &Case) -> u8 {
     }
 }
 
-/// A character inserted right after a `\r` that the line goes on past: a
-/// mid-line `\r`, which we report and beancount accepts. A deliberate
-/// deviation (#2804), made when the formatter turned a bare `\r` into a line
-/// break (it now keeps it, so this could be revisited). Pinned by count.
-const fn known_mid_line_cr(row: &Row, case: &Case) -> bool {
-    case.offset > 0 && row.base.as_bytes()[case.offset - 1] == b'\r'
-}
-
 /// A `*` inserted as a component of its own in a cost spec: cost merging,
 /// which beancount 3.2.3 rejects ("Cost merging is not supported yet") and
 /// rledger implements, a correct feature it keeps deliberately (#2802);
@@ -158,7 +150,6 @@ fn known_cost_merge(case: &Case) -> bool {
 #[test]
 fn test_parse_reports_a_stray_character_exactly_when_beancount_does() {
     let mut checked = [0usize; 3];
-    let mut known_cr = 0usize;
     let mut known_merge = 0usize;
     let mut wrong = Vec::new();
     for row in rows() {
@@ -170,10 +161,6 @@ fn test_parse_reports_a_stray_character_exactly_when_beancount_does() {
             let beancount_rejects = *verdict == '1';
             let we_reject = !parse(&case.src).errors.is_empty();
             let disagree = we_reject != beancount_rejects;
-            if known_mid_line_cr(&row, case) && we_reject && !beancount_rejects {
-                known_cr += 1;
-                continue;
-            }
             if known_cost_merge(case) && !we_reject && beancount_rejects {
                 known_merge += 1;
                 continue;
@@ -212,7 +199,6 @@ fn test_parse_reports_a_stray_character_exactly_when_beancount_does() {
         "only {} transaction and posting cases checked",
         checked[2]
     );
-    assert_eq!(known_cr, 5, "the mid-line `\\r` (#2804) rows changed");
     assert_eq!(known_merge, 1, "the cost-merge (`{{*}}`) rows changed");
     assert!(
         wrong.is_empty(),

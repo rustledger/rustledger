@@ -853,7 +853,9 @@ use crate::types::{Error, LedgerOptions};
 /// at an `open` a plugin (`auto_accounts`) inserted.
 /// v168: loader v84; a second BOM at the start of a file is reported, so a
 /// source that parsed clean (`<BOM><BOM>; x`) has a parse error.
-pub const CACHE_VERSION: u32 = 168;
+/// v169: loader v85; a stray `\r` after a line's first token is a blank, so
+/// a posting holding one keeps its units and price.
+pub const CACHE_VERSION: u32 = 169;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -885,7 +887,7 @@ pub const CACHE_VERSION: u32 = 168;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 84;
+const LOADER_CACHE_VERSION_PIN: u32 = 85;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

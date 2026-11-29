@@ -929,20 +929,28 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     stale entry from any older build out regardless. The layout is
 ///     unchanged. `rustledger-wasm` archives the same directives, so it bumps
 ///     its own version too.
-///
 /// v84: CACHED VALUES changed (after #3096's v83). A second BOM at the
 ///     start of a file is reported (`P0026`) where line 1 was read as a
 ///     comment and the file loaded clean (`<BOM><BOM>; x`), and a load with
 ///     parse errors is never cached; an older entry for such a file would
 ///     keep serving the error-free load. The layout is unchanged.
 ///     `rustledger-wasm` bumps its own version too.
+/// v85: PARSER OUTPUT moved (after #3101's v84).
+///     A stray `\r` after a line's first token is a blank, as in beancount,
+///     so a file holding one between two tokens (`10\r USD`, `@@\r 9 EUR`)
+///     parses clean, with the posting's units and price it used to drop.
+///     Every such file had a parse error, and a load with parse errors is
+///     never cached, so no older entry should serve it; the version moves
+///     with the parser output all the same. The layout is unchanged.
+///     `rustledger-wasm` archives the same directives, so it bumps its own
+///     version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 84;
+pub const CACHE_VERSION: u32 = 85;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1846,7 +1854,9 @@ mod tests {
         // v81 runs a comment through a mid-line `\r` (parser output only);
         // no archived encoding moves, so the arrays still hold.
         // v82 reports invalid UTF-8; no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 84;
+        // v85 reads a mid-line stray `\r` as a blank (parser output only);
+        // no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 85;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2020,7 +2030,9 @@ mod tests {
         // v81 runs a comment through a mid-line `\r` (parser output only);
         // the `MetaValue` layout does not move, so the hash is unchanged.
         // v82 reports invalid UTF-8; no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 84;
+        // v85 reads a mid-line stray `\r` as a blank (parser output only);
+        // the `MetaValue` layout does not move.
+        const FIXTURE_VERSION: u32 = 85;
         const META_VALUE_LAYOUT_HASH: &str =
             "43e3c258fe376cede6a6c2c975100bcf67ddda0ab84b21566b123c01e0a54b25";
         assert_eq!(

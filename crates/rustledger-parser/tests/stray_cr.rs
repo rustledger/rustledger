@@ -9,17 +9,19 @@
 //! with spaces or tabs) that reaches the line ending or the end of the file
 //! is now one `Whitespace` token, so its bytes stay in the CST.
 //!
-//! A `\r` with more of the line after it is still an error. Beancount takes
-//! it as a token separator; we deliberately do not (#2804). The reason was
-//! that the formatter folded such a bare `\r` into a line break, so accepting
-//! it would have let `rledger format` split a line `rledger check` accepted;
-//! the formatter now keeps the `\r`, so the deviation could be revisited. In
-//! a comment the `\r` is comment text, as in beancount. See
-//! `TokenIter::stray_cr_trivia_end`.
+//! A `\r` with more of the line after it, after the line's first token, is a
+//! token separator, as in beancount (`Assets:A  10\r USD`). It used to be an
+//! error (#2804), from when the formatter folded a bare `\r` into a line
+//! break; it no longer does, and the error dropped what followed the `\r`
+//! from a posting. In a comment the `\r` is comment text, as in beancount.
+//! See `TokenIter::stray_cr_trivia_end`.
 //!
-//! Except before an invalid token (#2966): there the line has that token's
-//! error in any case, so nothing is accepted, and the `\r` is a blank, as in
-//! beancount, rather than one error more. A lone capital glued to such a
+//! A `\r` in the blanks that start a line is no blank to beancount: its
+//! indent rule does not take it, so the line reads as unindented. That `\r`
+//! stays an error here (a deliberate difference, P3 in
+//! `docs/reference/compatibility.md`), except before an invalid token
+//! (#2966): there the line has that token's error in any case, and the `\r`
+//! is a blank rather than one error more. A lone capital glued to a stray
 //! `\r` is an invalid token, as beancount's `CAPITAL` needs a space, tab or
 //! `\n` after it.
 //!
@@ -261,11 +263,18 @@ fn test_parse_cr_inside_string_is_unchanged() {
 /// posting's indentation (it reports `unexpected ACCOUNT`).
 #[test]
 fn test_parse_shapes_beancount_rejects_stay_errors() {
+    // The `\r` is a blank, so the second date is the error, as beancount's
+    // `unexpected DATE`.
     let src = "2024-01-01 open Assets:Cash\r2024-01-01 open Equity:Opening\r";
     assert_invariants(src);
     assert_eq!(
         errors(&parse(src)),
-        [("parse error: unexpected input".to_string(), 27, 28)]
+        [(
+            "parse error: unexpected \"2024-01-01\" in the open directive: expected the end of the line"
+                .to_string(),
+            28,
+            38
+        )]
     );
 
     for blank in ["  \r\n", "  \r\r\n"] {
@@ -291,31 +300,78 @@ fn test_parse_shapes_beancount_rejects_stay_errors() {
     }
 }
 
-/// Stricter than beancount, deliberately (see the module docs): a `\r` with
-/// more of the line after it is still an error, where `bean-check` accepts
-/// it as a token separator. Exact errors, so a change here is a decision.
+/// A `\r` with more of the line after it, after the line's first token, is a
+/// blank, as in beancount: between two tokens, before a comment, and inside a
+/// posting, where it was an error that dropped what came after it (the units
+/// of `10\r USD`, the price of `@@\r 9 EUR`), so the transaction no longer
+/// balanced. `bean-check` 3.2.3 accepts every one.
 #[test]
-fn test_parse_cr_with_more_of_the_line_after_it_stays_an_error() {
-    let unexpected = |start: usize| {
-        (
-            "parse error: unexpected input".to_string(),
-            start,
-            start + 1,
+fn test_parse_cr_between_tokens_is_a_blank() {
+    for src in [
+        "2024-01-01 open\rAssets:Cash\r\n",
+        "2024-01-01 open Assets:Cash\rUSD\r\n",
+        "2024-01-01 open Assets:Cash\r; c\r\n",
+        "2024-01-01 open Assets:Cash\r \r; c\r\n",
+        "2024-01-01\ropen\rAssets:Cash\n",
+    ] {
+        assert_invariants(src);
+        assert_eq!(errors(&parse(src)), [], "{src:?}");
+    }
+    let txn = |posting: &str| {
+        format!(
+            "2024-01-01 open Assets:A\n2024-01-01 open Assets:B\n\
+             2024-01-02 *\r\"t\"\r#tag\n{posting}\n  Assets:B\n"
         )
     };
-    let cases: [(&str, Vec<(String, usize, usize)>); 4] = [
-        ("2024-01-01 open\rAssets:Cash\r\n", vec![unexpected(15)]),
-        ("2024-01-01 open Assets:Cash\rUSD\r\n", vec![unexpected(27)]),
-        ("2024-01-01 open Assets:Cash\r; c\r\n", vec![unexpected(27)]),
-        (
-            "2024-01-01 open Assets:Cash\r \r; c\r\n",
-            vec![unexpected(27), unexpected(29)],
-        ),
-    ];
-    for (src, expected) in cases {
-        assert_invariants(src);
-        assert_eq!(errors(&parse(src)), expected, "{src:?}");
+    // Each reads as the same posting with a space for every `\r`, as in
+    // beancount (`10 USD`, a cost of `5 EUR`, a price of `9 EUR`...).
+    for posting in [
+        "  Assets:A  10 USD @@\r 9 EUR",
+        "  Assets:A  10\r USD",
+        "  Assets:A  10\rUSD",
+        "  Assets:A\r  10 USD",
+        "  Assets:A  10 USD\r @ 9 EUR",
+        "  Assets:A  10 USD {\r5 EUR}",
+        "  Assets:A  10 USD {5\r EUR}",
+        "  Assets:A  (1\r+\r2)\rUSD",
+        "  Assets:A  1\rUSD\r{\r2\rEUR\r}\r@\r3\rEUR\r; c",
+    ] {
+        let src = txn(posting);
+        assert_invariants(&src);
+        let result = parse(&src);
+        assert_eq!(errors(&result), [], "{src:?}");
+        let spaced = parse(&src.replace('\r', " "));
+        assert_eq!(errors(&spaced), [], "{src:?}");
+        let txn_of = |r: &ParseResult| match r.directives.last().map(|d| &d.value) {
+            Some(Directive::Transaction(t)) => {
+                let mut t = t.clone();
+                t.postings
+                    .iter_mut()
+                    .for_each(|p| p.meta = Default::default());
+                t.meta = Default::default();
+                format!("{t:?}")
+            }
+            other => panic!("{src:?}: no transaction, {other:?}"),
+        };
+        assert_eq!(txn_of(&result), txn_of(&spaced), "{src:?}");
+        assert!(txn_of(&result).contains("USD"), "{src:?}");
     }
+    // A metadata key and value, and a posting's flag.
+    let src = txn("  Assets:A  10 USD\n    kk:\r\"v\"");
+    assert_invariants(&src);
+    assert_eq!(errors(&parse(&src)), [], "{src:?}");
+    let src = txn("  !\rAssets:A  10 USD");
+    assert_invariants(&src);
+    assert_eq!(errors(&parse(&src)), [], "{src:?}");
+}
+
+/// A `\r` in the blanks that START a line is no blank to beancount: its
+/// indent rule does not take such a run, so the line reads as unindented
+/// (`\r2024-01-01 open Equity:Opening` is an `open` there, `\r  Assets:A`
+/// in a transaction an `unexpected ACCOUNT`). It stays an error here, a
+/// deliberate difference (P3): one error at most, on the `\r`'s line.
+#[test]
+fn test_parse_cr_in_a_line_start_run_stays_an_error() {
     let src = "2024-01-01 open Assets:Cash\r\n\r2024-01-01 open Equity:Opening\r\n";
     assert_invariants(src);
     assert_eq!(

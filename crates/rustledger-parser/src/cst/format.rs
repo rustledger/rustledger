@@ -694,7 +694,9 @@ pub fn try_format_source_grouped(
     source: &str,
     style: GroupingStyle<'_>,
 ) -> Result<String, Vec<crate::ParseError>> {
-    let result = crate::parse(source);
+    // Without the LSP's occurrence indices: the formatter never reads them,
+    // and the parse is otherwise `parse`'s, its errors included.
+    let result = crate::parse_without_occurrences(source);
     if !result.errors.is_empty() {
         return Err(result.errors);
     }
@@ -746,7 +748,9 @@ where
     let iter = directives.into_iter();
     let input_count = iter.len();
     let raw = rustledger_core::format::format_directives(iter, config);
-    let parse_result = crate::parse(&raw);
+    // Without the LSP's occurrence indices, which nothing here reads: BQL
+    // `PRINT` calls this once per entry.
+    let parse_result = crate::parse_without_occurrences(&raw);
     if !parse_result.errors.is_empty() {
         return Err(CanonicalizeError::ReparseFailed {
             errors: parse_result
@@ -5267,6 +5271,21 @@ mod tests {
         let src = "this is not a directive at all\n";
         let err = super::try_format_source(src).expect_err("garbage should error");
         assert!(!err.is_empty(), "errors must not be empty");
+    }
+
+    /// `try_format_source` refuses a file with exactly the errors `parse`
+    /// reports, in order (it reads the file without the LSP's occurrence
+    /// indices, which change nothing else).
+    #[test]
+    fn test_try_format_source_reports_the_errors_parse_reports() {
+        for src in [
+            "this is not a directive at all\n",
+            "2024-01-01 open Assets:A USD\n2024-01-02 * \"x\"\n  Assets:A 1 USD {\n  Assets:B\n",
+            "2024-01-01 open Assets:A\n  bad line\n2024-01-02 close Assets:A ^l\n",
+        ] {
+            let err = super::try_format_source(src).expect_err(src);
+            assert_eq!(err, crate::parse(src).errors, "{src:?}");
+        }
     }
 
     #[test]

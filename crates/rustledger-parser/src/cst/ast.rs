@@ -72,21 +72,33 @@ pub trait AstToken: Sized {
 
 // ---- Helpers --------------------------------------------------
 
-/// The direct-child tokens of `node`, each as its kind and range, read from
-/// the green node. `children_with_tokens` allocates a red cursor for every
-/// child it steps over; this allocates nothing, so an accessor that scans
-/// for one token pays for one cursor (the token it returns, through
-/// [`token_at`]) instead of one per child. Child nodes are skipped, as the
-/// red scans this replaces skip them.
-fn child_tokens(node: &SyntaxNode) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange)> + '_ {
-    let mut offset = node.text_range().start();
-    node.green().children().filter_map(move |child| {
+/// The direct-child tokens of `node`, each as its kind, range and text, read
+/// from the green node. `children_with_tokens` allocates a red cursor for
+/// every child it steps over; this allocates nothing, so an accessor that
+/// scans for one token pays for one cursor (the token it returns, through
+/// [`token_at`]) instead of one per child, and an accessor that needs only
+/// the token's text (the `*_text` accessors the formatter reads) pays for
+/// none. Child nodes are skipped, as the red scans this replaces skip them.
+fn child_tokens(
+    node: &SyntaxNode,
+) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange, &str)> + '_ {
+    green_tokens(node.green(), node.text_range().start())
+}
+
+/// [`child_tokens`] of a green node starting at `start`.
+fn green_tokens(
+    green: &rowan::GreenNodeData,
+    start: rowan::TextSize,
+) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange, &str)> + '_ {
+    let mut offset = start;
+    green.children().filter_map(move |child| {
         let range = rowan::TextRange::at(offset, child.text_len());
         offset = range.end();
         child.into_token().map(|t| {
             (
                 <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
                 range,
+                t.text(),
             )
         })
     })
@@ -98,7 +110,7 @@ fn child_tokens(node: &SyntaxNode) -> impl Iterator<Item = (SyntaxKind, rowan::T
 /// that lands on another token falls back to the scan.
 fn token_at(
     node: &SyntaxNode,
-    (kind, range): (SyntaxKind, rowan::TextRange),
+    (kind, range, _): (SyntaxKind, rowan::TextRange, &str),
 ) -> Option<SyntaxToken> {
     let is_it = move |t: &SyntaxToken| t.kind() == kind && t.text_range() == range;
     node.child_or_token_at_range(range)
@@ -113,14 +125,69 @@ fn token_at(
 
 /// First direct-child token of `kind` under `node`.
 fn first_token(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
-    let found = child_tokens(node).find(|&(k, _)| k == kind)?;
+    let found = child_tokens(node).find(|&(k, _, _)| k == kind)?;
     token_at(node, found)
 }
 
 /// Nth (0-indexed) direct-child token of `kind` under `node`.
 fn nth_token(node: &SyntaxNode, kind: SyntaxKind, n: usize) -> Option<SyntaxToken> {
-    let found = child_tokens(node).filter(|&(k, _)| k == kind).nth(n)?;
+    let found = child_tokens(node).filter(|&(k, _, _)| k == kind).nth(n)?;
     token_at(node, found)
+}
+
+/// The text of the first direct-child token of `kind` under `node`: the token
+/// [`first_token`] finds, read from the green node without materializing it.
+fn first_token_text(node: &SyntaxNode, kind: SyntaxKind) -> Option<&str> {
+    child_tokens(node)
+        .find(|&(k, _, _)| k == kind)
+        .map(|(_, _, text)| text)
+}
+
+/// A direct-child token read from the green node: its kind and text, without
+/// the red cursor a `SyntaxToken` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GreenToken<'a> {
+    kind: SyntaxKind,
+    text: &'a str,
+}
+
+impl<'a> GreenToken<'a> {
+    pub(crate) const fn kind(self) -> SyntaxKind {
+        self.kind
+    }
+
+    pub(crate) const fn text(self) -> &'a str {
+        self.text
+    }
+}
+
+/// The direct children of `node`, in order, as `children_with_tokens` lists
+/// them: each child node as its red node, each token as a [`GreenToken`].
+/// `children_with_tokens` allocates a red cursor for every child; this
+/// allocates one per child node only (`children` steps over the tokens in
+/// the green node), which is what a walk that reads tokens for their kind
+/// and text needs.
+pub(crate) fn children_with_green_tokens(
+    node: &SyntaxNode,
+) -> impl Iterator<Item = rowan::NodeOrToken<SyntaxNode, GreenToken<'_>>> + '_ {
+    let mut nodes = node.children();
+    node.green()
+        .children()
+        .filter_map(move |child| match child {
+            // The red children are the green child nodes, in the same order.
+            rowan::NodeOrToken::Node(_) => nodes.next().map(rowan::NodeOrToken::Node),
+            rowan::NodeOrToken::Token(t) => Some(rowan::NodeOrToken::Token(GreenToken {
+                kind: <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
+                text: t.text(),
+            })),
+        })
+}
+
+/// The direct-child tokens of `node`, in order, as [`GreenToken`]s (child
+/// nodes skipped, as `children_with_tokens().filter_map(into_token)` skips
+/// them), without a red cursor per token.
+pub(crate) fn green_child_tokens(node: &SyntaxNode) -> impl Iterator<Item = GreenToken<'_>> + '_ {
+    child_tokens(node).map(|(kind, _, text)| GreenToken { kind, text })
 }
 
 /// Whether a token of `kind`, before a transaction's first non-trivia token,
@@ -373,18 +440,27 @@ impl TransactionFlag {
     /// [`Self::classify`]'s result, so cast + classify cannot
     /// drift.
     pub fn cast(token: SyntaxToken) -> Option<Self> {
-        let classification = match token.kind() {
+        let classification = Self::classify_token(token.kind(), token.text())?;
+        Some(Self {
+            token,
+            classification,
+        })
+    }
+
+    /// The classification [`Self::cast`] gives a token of `kind` and `text`,
+    /// `None` when it is no transaction flag.
+    pub(crate) const fn classify_token(
+        kind: SyntaxKind,
+        text: &str,
+    ) -> Option<TransactionFlagKind> {
+        Some(match kind {
             SyntaxKind::STAR => TransactionFlagKind::Star,
             SyntaxKind::PENDING_KW => TransactionFlagKind::Pending,
             SyntaxKind::FLAG => TransactionFlagKind::Letter,
             SyntaxKind::HASH => TransactionFlagKind::Hash,
             SyntaxKind::TXN_KW => TransactionFlagKind::Txn,
-            SyntaxKind::CURRENCY if token.text().len() == 1 => TransactionFlagKind::CurrencyLetter,
+            SyntaxKind::CURRENCY if text.len() == 1 => TransactionFlagKind::CurrencyLetter,
             _ => return None,
-        };
-        Some(Self {
-            token,
-            classification,
         })
     }
 
@@ -454,17 +530,23 @@ pub struct PostingFlag {
 impl PostingFlag {
     /// Single source of truth for cast + classify — drift impossible.
     pub fn cast(token: SyntaxToken) -> Option<Self> {
-        let classification = match token.kind() {
+        let classification = Self::classify_token(token.kind(), token.text())?;
+        Some(Self {
+            token,
+            classification,
+        })
+    }
+
+    /// The classification [`Self::cast`] gives a token of `kind` and `text`,
+    /// `None` when it is no posting flag.
+    pub(crate) const fn classify_token(kind: SyntaxKind, text: &str) -> Option<PostingFlagKind> {
+        Some(match kind {
             SyntaxKind::STAR => PostingFlagKind::Star,
             SyntaxKind::PENDING_KW => PostingFlagKind::Pending,
             SyntaxKind::FLAG => PostingFlagKind::Letter,
             SyntaxKind::HASH => PostingFlagKind::Hash,
-            SyntaxKind::CURRENCY if token.text().len() == 1 => PostingFlagKind::CurrencyLetter,
+            SyntaxKind::CURRENCY if text.len() == 1 => PostingFlagKind::CurrencyLetter,
             _ => return None,
-        };
-        Some(Self {
-            token,
-            classification,
         })
     }
 
@@ -937,20 +1019,30 @@ impl Transaction {
             .take_while(|t| t.kind() != SyntaxKind::NEWLINE)
     }
 
-    /// [`Self::header_tokens`] as kinds and ranges, read from the green node
-    /// ([`child_tokens`]): the accessors below scan the header for one token
-    /// and materialize only that one ([`token_at`]).
-    fn header_kinds(&self) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange)> + '_ {
+    /// [`Self::header_tokens`] as kinds, ranges and texts, read from the green
+    /// node ([`child_tokens`]): the accessors below scan the header for one
+    /// token and materialize only that one ([`token_at`]), or none for the
+    /// `*_text` forms.
+    fn header_kinds(&self) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange, &str)> + '_ {
         child_tokens(self.syntax())
-            .skip_while(|&(k, _)| is_header_lead(k))
-            .take_while(|&(k, _)| k != SyntaxKind::NEWLINE)
+            .skip_while(|&(k, _, _)| is_header_lead(k))
+            .take_while(|&(k, _, _)| k != SyntaxKind::NEWLINE)
     }
 
     pub fn date(&self) -> Option<Date> {
         // DATE is in the header, so first_token over the whole node
         // is fine — but for symmetry, scope to header_tokens.
-        let found = self.header_kinds().find(|&(k, _)| k == SyntaxKind::DATE)?;
+        let found = self
+            .header_kinds()
+            .find(|&(k, _, _)| k == SyntaxKind::DATE)?;
         token_at(self.syntax(), found).and_then(Date::cast)
+    }
+
+    /// The text of [`Self::date`], read without materializing the token.
+    pub(crate) fn date_text(&self) -> Option<&str> {
+        self.header_kinds()
+            .find(|&(k, _, _)| k == SyntaxKind::DATE)
+            .map(|(_, _, text)| text)
     }
 
     /// Transaction flag token. May be `STAR` (`*`), `PENDING_KW`
@@ -964,14 +1056,28 @@ impl Transaction {
     /// single-char `CURRENCY` after the narration is NOT
     /// misclassified as a flag.
     pub fn flag(&self) -> Option<TransactionFlag> {
-        // `TransactionFlag::cast` decides (a `CURRENCY` qualifies by its
-        // text); whitespace never does, so it is not materialized.
+        let (found, _) = self.flag_found()?;
+        token_at(self.syntax(), found).and_then(TransactionFlag::cast)
+    }
+
+    /// [`Self::flag`]'s classification and text, read without materializing
+    /// the token.
+    pub(crate) fn flag_text(&self) -> Option<(TransactionFlagKind, &str)> {
+        self.flag_found().map(|((_, _, text), kind)| (kind, text))
+    }
+
+    /// The flag token [`Self::flag`] returns, found in the green node:
+    /// `TransactionFlag::classify_token` decides (a `CURRENCY` qualifies by
+    /// its text); whitespace never does.
+    fn flag_found(&self) -> Option<((SyntaxKind, rowan::TextRange, &str), TransactionFlagKind)> {
         self.header_kinds()
-            .take_while(|&(k, _)| {
+            .take_while(|&(k, _, _)| {
                 !matches!(k, SyntaxKind::STRING | SyntaxKind::TAG | SyntaxKind::LINK)
             })
-            .filter(|&(k, _)| k != SyntaxKind::WHITESPACE)
-            .find_map(|found| token_at(self.syntax(), found).and_then(TransactionFlag::cast))
+            .filter(|&(k, _, _)| k != SyntaxKind::WHITESPACE)
+            .find_map(|found| {
+                TransactionFlag::classify_token(found.0, found.2).map(|kind| (found, kind))
+            })
     }
 
     /// All `STRING` tokens in the header, in source order.
@@ -996,7 +1102,7 @@ impl Transaction {
     /// slot rule [`super::txn_header::header_strings`] (#2932), the one the
     /// directive converters use too.
     pub(super) fn string_slots(&self) -> super::txn_header::HeaderStrings {
-        super::txn_header::header_strings(self.header_kinds().map(|(k, _)| k))
+        super::txn_header::header_strings(self.header_kinds().map(|(k, _, _)| k))
     }
 
     /// The payee string, if the header has one.
@@ -1024,13 +1130,32 @@ impl Transaction {
     /// picks are materialized. The formatter asks for both on every
     /// transaction it writes.
     pub fn payee_and_narration(&self) -> (Option<StringLit>, Option<StringLit>) {
+        let (payee, narration) = self.payee_and_narration_found();
+        let lit = |found| token_at(self.syntax(), found?).and_then(StringLit::cast);
+        (lit(payee), lit(narration))
+    }
+
+    /// The texts of [`Self::payee_and_narration`] (quotes included), read
+    /// without materializing the tokens.
+    pub(crate) fn payee_and_narration_text(&self) -> (Option<&str>, Option<&str>) {
+        let (payee, narration) = self.payee_and_narration_found();
+        (payee.map(|(_, _, t)| t), narration.map(|(_, _, t)| t))
+    }
+
+    /// The payee and narration tokens by the slot rule, found in the green
+    /// node.
+    #[allow(clippy::type_complexity)]
+    fn payee_and_narration_found(
+        &self,
+    ) -> (
+        Option<(SyntaxKind, rowan::TextRange, &str)>,
+        Option<(SyntaxKind, rowan::TextRange, &str)>,
+    ) {
         let slots = self.string_slots();
         let nth = |slot: Option<usize>| {
-            let found = self
-                .header_kinds()
-                .filter(|&(k, _)| k == SyntaxKind::STRING)
-                .nth(slot?)?;
-            token_at(self.syntax(), found).and_then(StringLit::cast)
+            self.header_kinds()
+                .filter(|&(k, _, _)| k == SyntaxKind::STRING)
+                .nth(slot?)
         };
         (nth(slots.payee()), nth(slots.narration()))
     }
@@ -1074,22 +1199,56 @@ impl Posting {
     /// [`TransactionFlag`] minus `TXN_KW` — indicates whether
     /// THIS posting is pending, marked, etc.
     pub fn flag(&self) -> Option<PostingFlag> {
-        // Walk children up to the ACCOUNT; the first non-whitespace
-        // token is the flag iff it's a valid PostingFlag kind.
-        let found = child_tokens(self.syntax()).find(|&(k, _)| k != SyntaxKind::WHITESPACE)?;
+        let (found, _) = self.flag_found()?;
+        token_at(self.syntax(), found).and_then(PostingFlag::cast)
+    }
+
+    /// [`Self::flag`]'s classification and text, read without materializing
+    /// the token.
+    pub(crate) fn flag_text(&self) -> Option<(PostingFlagKind, &str)> {
+        self.flag_found().map(|((_, _, text), kind)| (kind, text))
+    }
+
+    /// The flag token [`Self::flag`] returns, found in the green node: the
+    /// first token that is not whitespace, if it is no `ACCOUNT` and
+    /// `PostingFlag::classify_token` accepts it.
+    fn flag_found(&self) -> Option<((SyntaxKind, rowan::TextRange, &str), PostingFlagKind)> {
+        let found = child_tokens(self.syntax()).find(|&(k, _, _)| k != SyntaxKind::WHITESPACE)?;
         if found.0 == SyntaxKind::ACCOUNT {
             return None;
         }
-        token_at(self.syntax(), found).and_then(PostingFlag::cast)
+        PostingFlag::classify_token(found.0, found.2).map(|kind| (found, kind))
     }
 
     pub fn account(&self) -> Option<Account> {
         first_token(self.syntax(), SyntaxKind::ACCOUNT).and_then(Account::cast)
     }
 
+    /// The text of [`Self::account`], read without materializing the token.
+    pub(crate) fn account_text(&self) -> Option<&str> {
+        first_token_text(self.syntax(), SyntaxKind::ACCOUNT)
+    }
+
     /// Units `AMOUNT` (optional — auto postings have none).
     pub fn amount(&self) -> Option<Amount> {
         first_child(self.syntax())
+    }
+
+    /// [`Self::amount`] read from its green node ([`GreenAmount`]), without
+    /// materializing it: the first child node of the kind
+    /// [`first_child`] looks for.
+    pub(crate) fn amount_green(&self) -> Option<GreenAmount<'_>> {
+        self.syntax()
+            .green()
+            .children()
+            .find_map(|child| {
+                child.into_node().filter(|n| {
+                    Amount::can_cast(
+                        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(n.kind()),
+                    )
+                })
+            })
+            .map(GreenAmount)
     }
 
     /// `COST_SPEC` annotation, if present.
@@ -1125,7 +1284,7 @@ impl Amount {
     /// sign or if the leading non-whitespace token is something
     /// else (e.g., `L_PAREN`, `NUMBER`, `CURRENCY`).
     pub fn sign(&self) -> Option<Sign> {
-        let first = child_tokens(self.syntax()).find(|&(k, _)| k != SyntaxKind::WHITESPACE)?;
+        let first = amount_sign(child_tokens(self.syntax()))?;
         token_at(self.syntax(), first).and_then(Sign::cast)
     }
 
@@ -1151,22 +1310,8 @@ impl Amount {
     /// flat under AMOUNT (no `PAREN_EXPR` sub-node), so depth
     /// tracking is the only structural disambiguator.
     pub fn currency(&self) -> Option<CurrencyName> {
-        let mut depth: i32 = 0;
-        let mut last_at_depth_0 = None;
-        for (kind, range) in child_tokens(self.syntax()) {
-            match kind {
-                SyntaxKind::L_PAREN => depth += 1,
-                SyntaxKind::R_PAREN => depth -= 1,
-                SyntaxKind::CURRENCY if depth == 0 => last_at_depth_0 = Some((kind, range)),
-                _ => {}
-            }
-        }
-        // Unbalanced parens (unclosed or stray closer): refuse to
-        // surface a currency rather than guess.
-        if depth != 0 {
-            return None;
-        }
-        token_at(self.syntax(), last_at_depth_0?).and_then(CurrencyName::cast)
+        let found = amount_currency(child_tokens(self.syntax()))?;
+        token_at(self.syntax(), found).and_then(CurrencyName::cast)
     }
 
     /// Returns true iff the amount contains an arithmetic operator
@@ -1175,27 +1320,118 @@ impl Amount {
     /// to defer to expression evaluation.
     #[must_use]
     pub fn is_arithmetic(&self) -> bool {
-        let mut seen_first_operand = false;
-        let mut signs = 0usize;
-        for (kind, _) in child_tokens(self.syntax()) {
-            match kind {
-                SyntaxKind::NUMBER => seen_first_operand = true,
-                SyntaxKind::L_PAREN | SyntaxKind::R_PAREN => return true,
-                SyntaxKind::STAR | SyntaxKind::SLASH => return true,
-                SyntaxKind::PLUS | SyntaxKind::MINUS if seen_first_operand => return true,
-                // Stacked signs (`--1`, `- -1`) are an expression: the
-                // single-sign shortcut would read `--1` as -1 (#2802).
-                SyntaxKind::PLUS | SyntaxKind::MINUS => {
-                    signs += 1;
-                    if signs > 1 {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
+        amount_is_arithmetic(child_tokens(self.syntax()))
     }
+
+    /// This amount read from its green node (the tests pin
+    /// [`GreenAmount`] against the accessors above).
+    #[cfg(test)]
+    pub(crate) fn green_view(&self) -> GreenAmount<'_> {
+        GreenAmount(self.syntax().green())
+    }
+}
+
+/// An `AMOUNT` read from its green node: the text of what the [`Amount`]
+/// accessors find, without materializing the node or its tokens. The
+/// formatter reads every posting's amount this way, twice per pass (the
+/// alignment pre-pass and the emitter). Each accessor runs the scan its
+/// [`Amount`] counterpart runs (`amount_sign`, `amount_currency`,
+/// `amount_is_arithmetic`), so the two cannot disagree.
+#[derive(Clone, Copy)]
+pub(crate) struct GreenAmount<'a>(&'a rowan::GreenNodeData);
+
+impl<'a> GreenAmount<'a> {
+    /// The node's direct-child tokens (ranges relative to the node).
+    fn tokens(self) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange, &'a str)> {
+        green_tokens(self.0, 0.into())
+    }
+
+    /// The direct-child tokens, for writing the amount's expression.
+    pub(crate) fn green_tokens(self) -> impl Iterator<Item = GreenToken<'a>> {
+        self.tokens()
+            .map(|(kind, _, text)| GreenToken { kind, text })
+    }
+
+    /// Whether [`Amount::sign`] is a `MINUS`.
+    pub(crate) fn sign_is_minus(self) -> bool {
+        amount_sign(self.tokens()).is_some_and(|(k, _, _)| k == SyntaxKind::MINUS)
+    }
+
+    /// The text of [`Amount::number`].
+    pub(crate) fn number_text(self) -> Option<&'a str> {
+        self.tokens()
+            .find(|&(k, _, _)| k == SyntaxKind::NUMBER)
+            .map(|(_, _, text)| text)
+    }
+
+    /// The text of [`Amount::currency`].
+    pub(crate) fn currency_text(self) -> Option<&'a str> {
+        amount_currency(self.tokens()).map(|(_, _, text)| text)
+    }
+
+    /// [`Amount::is_arithmetic`].
+    pub(crate) fn is_arithmetic(self) -> bool {
+        amount_is_arithmetic(self.tokens())
+    }
+}
+
+/// The token [`Amount::sign`] returns: the first that is not whitespace, if
+/// it is a `PLUS` or `MINUS`.
+fn amount_sign<'a>(
+    mut tokens: impl Iterator<Item = (SyntaxKind, rowan::TextRange, &'a str)>,
+) -> Option<(SyntaxKind, rowan::TextRange, &'a str)> {
+    tokens
+        .find(|&(k, _, _)| k != SyntaxKind::WHITESPACE)
+        .filter(|&(k, _, _)| matches!(k, SyntaxKind::PLUS | SyntaxKind::MINUS))
+}
+
+/// The token [`Amount::currency`] returns: the last `CURRENCY` at paren
+/// depth 0, `None` when the parens do not balance.
+fn amount_currency<'a>(
+    tokens: impl Iterator<Item = (SyntaxKind, rowan::TextRange, &'a str)>,
+) -> Option<(SyntaxKind, rowan::TextRange, &'a str)> {
+    let mut depth: i32 = 0;
+    let mut last_at_depth_0 = None;
+    for (kind, range, text) in tokens {
+        match kind {
+            SyntaxKind::L_PAREN => depth += 1,
+            SyntaxKind::R_PAREN => depth -= 1,
+            SyntaxKind::CURRENCY if depth == 0 => last_at_depth_0 = Some((kind, range, text)),
+            _ => {}
+        }
+    }
+    // Unbalanced parens (unclosed or stray closer): refuse to
+    // surface a currency rather than guess.
+    if depth != 0 {
+        return None;
+    }
+    last_at_depth_0
+}
+
+/// [`Amount::is_arithmetic`] over the amount's direct-child tokens.
+fn amount_is_arithmetic<'a>(
+    tokens: impl Iterator<Item = (SyntaxKind, rowan::TextRange, &'a str)>,
+) -> bool {
+    let mut seen_first_operand = false;
+    let mut signs = 0usize;
+    for (kind, _, _) in tokens {
+        match kind {
+            SyntaxKind::NUMBER => seen_first_operand = true,
+            SyntaxKind::L_PAREN | SyntaxKind::R_PAREN => return true,
+            SyntaxKind::STAR | SyntaxKind::SLASH => return true,
+            SyntaxKind::PLUS | SyntaxKind::MINUS if seen_first_operand => return true,
+            // Stacked signs (`--1`, `- -1`) are an expression: the
+            // single-sign shortcut would read `--1` as -1 (#2802).
+            SyntaxKind::PLUS | SyntaxKind::MINUS => {
+                signs += 1;
+                if signs > 1 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 ast_node!(
@@ -1425,6 +1661,26 @@ mod tests {
         let (payee, narration) = t.payee_and_narration();
         assert_eq!(payee.map(|s| s.0), nth(slots.payee()), "{src:?}");
         assert_eq!(narration.map(|s| s.0), nth(slots.narration()), "{src:?}");
+        // The text forms read the same tokens without materializing them.
+        assert_eq!(
+            t.date_text(),
+            t.date().as_ref().map(AstToken::text),
+            "{src:?}"
+        );
+        assert_eq!(
+            t.flag_text(),
+            t.flag().as_ref().map(|f| (f.classify(), f.text())),
+            "{src:?}"
+        );
+        let (payee, narration) = t.payee_and_narration();
+        assert_eq!(
+            t.payee_and_narration_text(),
+            (
+                payee.as_ref().map(AstToken::text),
+                narration.as_ref().map(AstToken::text)
+            ),
+            "{src:?}"
+        );
         for p in t.syntax().children().filter_map(Posting::cast) {
             check_posting(&p, src);
         }
@@ -1440,6 +1696,16 @@ mod tests {
         assert_eq!(p.flag(), flag, "{src:?}");
         let account = tokens.iter().find(|t| t.kind() == SyntaxKind::ACCOUNT);
         assert_eq!(p.account().map(|a| a.0).as_ref(), account, "{src:?}");
+        assert_eq!(
+            p.flag_text(),
+            p.flag().as_ref().map(|f| (f.classify(), f.text())),
+            "{src:?}"
+        );
+        assert_eq!(
+            p.account_text(),
+            p.account().as_ref().map(AstToken::text),
+            "{src:?}"
+        );
         let node = |n: Option<&super::SyntaxNode>| n.cloned();
         let first = |kind| p.syntax().children().find(|n| n.kind() == kind);
         assert_eq!(
@@ -1455,6 +1721,13 @@ mod tests {
         assert_eq!(
             node(p.price_annotation().as_ref().map(AstNode::syntax)),
             first(SyntaxKind::PRICE_ANNOTATION),
+            "{src:?}"
+        );
+        assert_eq!(
+            p.amount_green().map(|g| std::ptr::from_ref(g.0)),
+            p.amount()
+                .as_ref()
+                .map(|a| std::ptr::from_ref(a.syntax().green())),
             "{src:?}"
         );
         let Some(amount) = p.amount() else {
@@ -1484,6 +1757,23 @@ mod tests {
         }
         let currency = currency.filter(|_| depth == 0);
         assert_eq!(a.currency().map(|c| c.0), currency, "{src:?}");
+        let g = a.green_view();
+        assert_eq!(
+            g.sign_is_minus(),
+            a.sign().is_some_and(|s| s.is_minus()),
+            "{src:?}"
+        );
+        assert_eq!(
+            g.number_text(),
+            a.number().as_ref().map(AstToken::text),
+            "{src:?}"
+        );
+        assert_eq!(g.is_arithmetic(), a.is_arithmetic(), "{src:?}");
+        assert_eq!(
+            g.currency_text(),
+            a.currency().as_ref().map(AstToken::text),
+            "{src:?}"
+        );
         let mut seen_operand = false;
         let mut signs = 0usize;
         let arithmetic = tokens.iter().any(|t| match t.kind() {

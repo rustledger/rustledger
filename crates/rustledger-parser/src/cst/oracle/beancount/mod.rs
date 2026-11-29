@@ -147,6 +147,49 @@ fn rebuilt_statements(
         .collect()
 }
 
+/// Whether `tok` starts a `pushtag`, `poptag`, `pushmeta` or `popmeta`
+/// directive.
+const fn is_state_keyword(tok: Tok) -> bool {
+    matches!(
+        tok,
+        Tok::Pushtag | Tok::Poptag | Tok::Pushmeta | Tok::Popmeta
+    )
+}
+
+/// The `pushtag`, `poptag`, `pushmeta` and `popmeta` directives beancount
+/// builds in `source`, as byte ranges of `source` from the directive's
+/// keyword, in source order. `reference` is the full-trace reference of
+/// `source` ([`full_reference`]), whose `statements` hold every built one.
+///
+/// These, and only these, change beancount's tag and metadata stacks: a push
+/// or pop on a line its grammar fails pushes or pops nothing, and one its
+/// error recovery starts in the middle of a line (`  poptag #t` in a
+/// transaction's body, `option "a" "b"pushtag #t`) is built and takes
+/// effect. The parser's converter replays its stacks over exactly these, so
+/// the two agree wherever beancount's recovery runs.
+pub fn built_state_directives(source: &str, reference: &Reference) -> Vec<std::ops::Range<usize>> {
+    reference
+        .statements
+        .iter()
+        .filter(|s| s.built)
+        .filter_map(|s| {
+            let text = source.get(s.start..s.end.min(source.len()))?;
+            // Only the keyword is read: a built entry can run to the end of a
+            // long line, and lexing each one whole would make many entries on
+            // one line quadratic.
+            if !(text.starts_with("push") || text.starts_with("pop")) {
+                return None;
+            }
+            let word = text
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(text.len());
+            let head = Lexer::new(&text.as_bytes()[..word]).next()?;
+            (head.start == 0 && head.end as usize == word && is_state_keyword(head.tok))
+                .then_some(s.start..s.end)
+        })
+        .collect()
+}
+
 /// Takes one push of `name` off `pushed`, if there is one.
 fn pop(pushed: &mut HashMap<&str, usize>, name: &str) -> bool {
     match pushed.get_mut(name) {
@@ -161,10 +204,10 @@ fn pop(pushed: &mut HashMap<&str, usize>, name: &str) -> bool {
 /// beancount's builder's errors for the `poptag` / `popmeta` directives its
 /// grammar built (in order, `statements` holding every built one) that pop a
 /// tag or key no built `pushtag` / `pushmeta` pushed: `Attempting to pop
-/// absent tag`, on the directive's line. rledger reports these itself for
-/// the directives it builds, but beancount's recovery also builds some
-/// rledger does not (`2024-01-03 2024-01-04 poptag #t`, `$` then
-/// `\t1poptag #t`), so their lines would otherwise lose the error.
+/// absent tag`, on the directive's line. rledger reports these itself, as
+/// it replays its stacks over the same built directives
+/// ([`built_state_directives`]), so a slot here stands for its error there;
+/// these slots are what the drift check holds that set to.
 fn unbalanced_pops(src: &str, statements: &[lr::Statement]) -> Vec<Slot> {
     // How many times each tag and key is pushed: a pop needs one, whichever.
     let mut tags: HashMap<&str, usize> = HashMap::new();
@@ -497,6 +540,26 @@ fn reference(source: &str, full_trace: bool) -> Reference {
 /// keeping the documented deliberate differences.
 pub fn reconcile_errors(source: &str, errors: Vec<ParseError>) -> Vec<ParseError> {
     if errors.is_empty() {
+        return errors;
+    }
+    reconcile_errors_with(source, errors, &full_reference(source))
+}
+
+/// The beancount reference's full verdict on `source` (a byte-0 BOM
+/// included), every overlay applied and every built statement traced: what
+/// [`reconcile_errors_with`] and [`built_state_directives`] read.
+pub fn full_reference(source: &str) -> Reference {
+    reference(source, true)
+}
+
+/// [`reconcile_errors`], with `reference` ([`full_reference`] of `source`)
+/// already computed.
+pub fn reconcile_errors_with(
+    source: &str,
+    errors: Vec<ParseError>,
+    reference: &Reference,
+) -> Vec<ParseError> {
+    if errors.is_empty() {
         // Where rledger reports nothing, beancount's grammar rejects nothing
         // either (its overlaid reference has no syntax slot) on every input of
         // the parity corpora: `scripts/compat-beancount-oracle-drift.py`
@@ -507,16 +570,15 @@ pub fn reconcile_errors(source: &str, errors: Vec<ParseError>) -> Vec<ParseError
     }
     let set = overlays::Overlays::new();
     let all = set.all();
-    let reference = BeancountOracle.reference(source, &all, true);
     let first = errors.first().cloned();
-    let errors = with_rebuilt_builder_errors(source, errors, &reference);
+    let errors = with_rebuilt_builder_errors(source, errors, reference);
     let mut claims = Claims {
         own: vec![false; errors.len()],
         own_lines: Vec::new(),
     };
     for o in &all {
-        o.claim_own_errors(source, &errors, &reference, &mut claims.own);
-        o.claim_own_lines(source, &errors, &reference, &mut claims.own_lines);
+        o.claim_own_errors(source, &errors, reference, &mut claims.own);
+        o.claim_own_lines(source, &errors, reference, &mut claims.own_lines);
     }
     claims.own_lines.sort_unstable();
     claims.own_lines.dedup();
@@ -524,13 +586,13 @@ pub fn reconcile_errors(source: &str, errors: Vec<ParseError>) -> Vec<ParseError
     let mut out = super::reconcile(
         &lines,
         errors,
-        &reference,
+        reference,
         &claims,
         classify,
         |slot| synthesize(source, slot),
         |from, to| line_ends_inside_strings(source, from, to),
     );
-    name_invalid_tokens(source, &mut out, &reference);
+    name_invalid_tokens(source, &mut out, reference);
     never_clean(out, first)
 }
 

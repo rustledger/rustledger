@@ -1243,15 +1243,6 @@ da59bbf0ea17
 eb4121fcd5a2
 @ gen crash
 16b769b55c47
-@ gen eof
-3611946a414c
-40e831263279
-628d53d41ffb
-62a5302f7082
-6490ea5de9fd
-75fd0aeed3c8
-aa9f9397202e
-d76ae244087a
 @ gen lexer-token-split
 aadb88aad951
 @ gen lexer-tokens-merged
@@ -2008,29 +1999,6 @@ f9844cea5007
 fb3b9ad070cb
 feb46256c47a
 ff1f9b847b11
-@ matrix eof
-0e30ee7680c3
-1477366c377f
-1b31b970644e
-1e8259258564
-29b1aa554324
-42cd7c32a9ec
-46e99d4ccf8c
-4a410a754588
-562d175c9665
-a35bc09c84ef
-a56878441dd2
-a74e911e9016
-a85398bf3fac
-c42ecf361121
-c6b61c1ee694
-cc9a2041f882
-ccca2ffc610c
-d98608846498
-e27c8b126e56
-e336ce86fb1f
-f63f0e1a14bc
-fbf288afeb44
 @ matrix fewer-on-line
 0c8496937176
 0ee94c3bd924
@@ -2049,43 +2017,16 @@ fbefc65af0a9
 ccde1d8f49b1
 dfa106f3de7e
 @ matrix rl-top-level-line
-0ccf45bcd4b2
-103c21577c2a
-12357a943843
-14ab89a94309
-1958389dff0d
-1bd276d151d7
-1cc7b96a007c
 1e28b35d7307
-20965f13f89b
-274095ea85cf
-580d9c30be43
-5bfb90ff9b56
-6cd1c82b5623
-70feb72f9842
-7fcbc246616f
-80ed2d305f44
-856e979bf2ac
-8d84f5ec4e10
-bd774563963b
-c33c2cc38442
-c41dc962165e
-cf46f01bfffe
-e31d407f8ada
 @ categories
 222	impl-fewer|oracle:lex:token+syn:INDENT|indented|INDENT error
 55	impl-more|impl:P0012|top|DATE OPEN
 48	impl-more|impl:P0012|top|DATE ASTERISK
 42	impl-more|impl:P0012|indented|INDENT ACCOUNT
 14	impl-more|impl:P0012|indented|INDENT KEY
-12	eof|impl:P0023|eof|-
 12	impl-fewer|oracle:lex:date+lex:token+syn:INDENT|indented|INDENT error
 12	impl-more|impl:P0012|top|-
 12	impl-more|impl:P0025|top|DATE OPEN
-11	eof|impl:P0021|eof|-
-11	impl-more|impl:P0020|top|POPTAG TAG
-11	impl-more|impl:P0022|top|POPMETA KEY
-8	eof|oracle:ParserError|eof|-
 8	impl-more|impl:P0012|top|DATE HASH
 6	impl-more|impl:P0012|indented|DATE OPEN
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
@@ -2108,6 +2049,7 @@ e31d407f8ada
 2	impl-more|impl:P0012|top|DATE PRICE
 2	impl-more|impl:P0012|top|OPTION STRING
 2	impl-more|impl:P0012|top|PUSHMETA KEY
+1	eof|impl:P0023|eof|-
 1	impl-fewer|oracle:ParserSyntaxError+lex:token+syn:HASH|top|HASH error
 1	impl-fewer|oracle:ParserSyntaxError+lex:token|top|PIPE error
 1	impl-fewer|oracle:ParserSyntaxError+syn:HASH|top|DATE FLAG

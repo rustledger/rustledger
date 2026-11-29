@@ -207,20 +207,13 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     );
     let warnings = Vec::new();
 
-    // pushtag/poptag/pushmeta/popmeta state, a stack across directives:
-    // transactions, notes and documents inherit the active pushed-tag set
-    // (#2544), and only transactions inherit the pushed-meta set, under
-    // their own keys (#2812), as in beancount. See `apply_inherited_state`.
-    // We pair each entry
-    // with the originating directive's span so unclosed-at-EOF
-    // diagnostics can point at the offending push.
-    let mut tag_stack: Vec<(Tag, Span)> = Vec::new();
-    // Vec-of-tuples (NOT a `Metadata` map) so legacy semantics
-    // are preserved: `pushmeta x: 1` then `pushmeta x: 2` should
-    // shadow (peek returns 2) and `popmeta x` should pop the
-    // most recent, leaving x=1 active. A HashMap would have lost
-    // the shadowed entry on the second push.
-    let mut meta_stack: Vec<(String, MetaValue, Span)> = Vec::new();
+    // The pushtag/poptag/pushmeta/popmeta directives, in source order, and
+    // where each converted directive starts (parallel to `directives`): the
+    // tag and metadata stacks are replayed over them once every error is
+    // known (`replay_push_pop_state`), as which of them take effect depends
+    // on where beancount's grammar fails.
+    let mut state_nodes: Vec<ast::Directive> = Vec::new();
+    let mut directive_starts: Vec<usize> = Vec::with_capacity(directive_capacity);
 
     // Starts of the errors the walks above already reported, for the header
     // check below: a header that already has an error is not checked again
@@ -312,65 +305,13 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 }
                 None
             }
-            // State-only side effects: mutate the inherited
-            // tag/meta sets that apply to subsequent directives.
-            // A header line with any error on it is never reduced by
-            // beancount's grammar, so it pushes or pops nothing there: a later
-            // `poptag` of the tag is reported as absent, an earlier push stays
-            // unbalanced, and a pop of nothing pushed reports no absent key
-            // (`push_pop_header_fails`). Errors and pushed spans start at the
-            // directive's own line, past the blank and comment lines stored at
-            // the start of the node (`node_content_span`).
-            ast::Directive::Pushtag(node) => {
-                if !push_pop_header_fails(node.syntax(), stripped, &mut header_tokens)
-                    && let Some(tag_token) = node.tag()
-                {
-                    let span = node_content_span(node.syntax(), bom_offset);
-                    tag_stack.push((Tag::new(tag_token.text().trim_start_matches('#')), span));
-                }
-                None
-            }
-            ast::Directive::Poptag(node) => {
-                if !push_pop_header_fails(node.syntax(), stripped, &mut header_tokens)
-                    && let Some(tag_token) = node.tag()
-                {
-                    let name = tag_token.text().trim_start_matches('#');
-                    if let Some(pos) = tag_stack.iter().rposition(|(t, _)| t.as_str() == name) {
-                        tag_stack.remove(pos);
-                    } else {
-                        errors.push(crate::ParseError::new(
-                            crate::ParseErrorKind::InvalidPoptag(name.to_string()),
-                            node_content_span(node.syntax(), bom_offset),
-                        ));
-                    }
-                }
-                None
-            }
-            ast::Directive::Pushmeta(node) => {
-                if !push_pop_header_fails(node.syntax(), stripped, &mut header_tokens)
-                    && let Some(key_token) = node.key()
-                    && let Some(value) = pushmeta_value(node.syntax())
-                {
-                    let key = key_token.text_without_colon().to_string();
-                    let span = node_content_span(node.syntax(), bom_offset);
-                    meta_stack.push((key, value, span));
-                }
-                None
-            }
-            ast::Directive::Popmeta(node) => {
-                if !push_pop_header_fails(node.syntax(), stripped, &mut header_tokens)
-                    && let Some(key_token) = node.key()
-                {
-                    let key = key_token.text_without_colon().to_string();
-                    if let Some(pos) = meta_stack.iter().rposition(|(k, _, _)| k == &key) {
-                        meta_stack.remove(pos);
-                    } else {
-                        errors.push(crate::ParseError::new(
-                            crate::ParseErrorKind::InvalidPopmeta(key),
-                            node_content_span(node.syntax(), bom_offset),
-                        ));
-                    }
-                }
+            // State-only: the tag and metadata stacks are replayed after the
+            // walk (`replay_push_pop_state`).
+            ast::Directive::Pushtag(_)
+            | ast::Directive::Poptag(_)
+            | ast::Directive::Pushmeta(_)
+            | ast::Directive::Popmeta(_) => {
+                state_nodes.push(directive);
                 None
             }
         };
@@ -429,8 +370,8 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 &mut header_tokens,
             );
         }
-        if let Some(mut spanned) = pushed_directive {
-            apply_inherited_state(&mut spanned.value, &tag_stack, &meta_stack);
+        if let Some(spanned) = pushed_directive {
+            directive_starts.push(node_content_span(&cst_node, bom_offset).start);
             directives.push(spanned);
             directive_nodes.push(cst_node);
         } else if is_directive_producing && errors.len() == errors_before {
@@ -470,27 +411,6 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
         }
     }
 
-    // Unclosed pushtag/pushmeta at EOF, pointing at the originating push
-    // directive's own line. One error per leftover pushed tag, but one per
-    // leftover KEY: beancount 3.2.3 reports a key pushed twice and never
-    // popped once (`Unbalanced metadata key 'kk'; leftover metadata 'v, w'`),
-    // so the key's first leftover push carries it.
-    for (tag, span) in &tag_stack {
-        errors.push(crate::ParseError::new(
-            crate::ParseErrorKind::UnclosedPushtag(tag.as_str().to_string()),
-            *span,
-        ));
-    }
-    let mut unclosed_keys = std::collections::HashSet::new();
-    for (key, _, span) in &meta_stack {
-        if !unclosed_keys.insert(key.as_str()) {
-            continue;
-        }
-        errors.push(crate::ParseError::new(
-            crate::ParseErrorKind::UnclosedPushmeta(key.clone()),
-            *span,
-        ));
-    }
     report_invalid_dates(
         source_file.syntax(),
         stripped,
@@ -504,6 +424,18 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // After `report_invalid_dates` too: a metadata line with an error of its
     // own (an invalid date included) is no repeat.
     report_duplicate_metadata(source_file.syntax(), bom_offset, &mut errors);
+    // Which push and pop directives take effect is beancount's grammar's
+    // call (a push on a line it fails pushes nothing; one its recovery
+    // builds in the middle of a line pushes), so where rledger reports
+    // errors, it is read from the error oracle's record of what beancount
+    // builds, the reference the reconciliation below uses too. A file with
+    // no error is one beancount's grammar reads whole, so every push and
+    // pop in the tree takes effect, and the oracle is not run for it.
+    let oracle_on = nesting.is_outermost() && super::oracle::enabled();
+    let reference =
+        (oracle_on && !errors.is_empty()).then(|| super::oracle::beancount::full_reference(source));
+    let state = push_pop_directives(&state_nodes, reference.as_ref(), source, bom_offset);
+    replay_push_pop_state(&state, &directive_starts, &mut directives, &mut errors);
     errors.sort_by_key(|e| e.span.start);
     // Before any pass quiets an error: the formatter copies a directive
     // holding a quieted one verbatim too (`ParseResult::defect_spans`).
@@ -515,8 +447,11 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // reconciler decides which of them stand on each line, and adds the ones
     // beancount reports that they miss. It always runs (only drift tooling
     // turns it off, `oracle::without_reconciliation`).
-    if nesting.is_outermost() && super::oracle::enabled() {
-        errors = super::oracle::beancount::reconcile_errors(source, errors);
+    if oracle_on {
+        errors = match &reference {
+            Some(r) => super::oracle::beancount::reconcile_errors_with(source, errors, r),
+            None => super::oracle::beancount::reconcile_errors(source, errors),
+        };
     }
 
     // Post-pass: align directive spans with the legacy parser's
@@ -3407,9 +3342,9 @@ fn apply_inherited_state(
 /// `pushmeta kk: "v" !` or `1 2`) pushes nothing, as in beancount, whose
 /// grammar rejects the directive; its `popmeta` then
 /// reports the absent key, as beancount does. The syntax error itself comes
-/// from the header-line check. Every such line but a malformed expression is
-/// refused before this is asked, by `push_pop_header_fails`, the rule all four
-/// push and pop directives share (#2995). An expression with no value (`1/0`) is
+/// from the header-line check. Which push and pop directives beancount builds
+/// is decided before this is asked, from the error oracle
+/// (`push_pop_directives`, #2995). An expression with no value (`1/0`) is
 /// grammatical, so it pushes the key with no value, the same `MetaValue` a
 /// metadata line gets (the error comes from [`unevaluable_meta_value`]).
 fn pushmeta_value(node: &crate::SyntaxNode) -> Option<MetaValue> {
@@ -3426,8 +3361,8 @@ fn pushmeta_value(node: &crate::SyntaxNode) -> Option<MetaValue> {
         return None;
     }
     // Any other error on the line (a syntax error, an invalid token, a date
-    // that is not a calendar date, #2811) pushes nothing either; the caller
-    // asks `push_pop_header_fails` first.
+    // that is not a calendar date, #2811) pushes nothing either: beancount's
+    // grammar builds no such directive, so `push_pop_directives` leaves it out.
     Some(meta_value_from_tokens(tokens.into_iter()))
 }
 
@@ -4038,35 +3973,149 @@ fn transaction_header_check(
     }
 }
 
-/// Whether beancount's grammar fails on a `pushtag`, `poptag`, `pushmeta` or
-/// `popmeta` header line, so the directive changes no state there (#2995).
+/// The push and pop directives that take effect, in source order, each with
+/// its own span (from its keyword, past the blank and comment lines stored at
+/// the start of the node, `node_content_span`), BOM frame.
 ///
-/// The line is read by `header_line_tokens`, the header walk the header check
-/// uses: past the blank and comment lines stored at the start of the node,
-/// up to the `NEWLINE` that ends the header. It fails on an invalid token
-/// (`ERROR_TOKEN`: `pushtag" #t`, `pushtag #t $x`), on any token the
-/// statement does not take (`first_header_defect`, the rule that reports it:
-/// `poptag #a #b`, `poptag #a 2024-01-01`, `popmeta kk: 5`), and on a date
-/// that is not a calendar date anywhere on the line (`invalid_value_date`: the
-/// lexer raises it, so the parser never sees the token, `pushmeta kk:
-/// 2024-02-30`). beancount 3.2.3 then neither pushes nor pops: a later
-/// `poptag` of the tag is `Attempting to pop absent tag`, an earlier push
-/// stays unbalanced, and a pop of nothing pushed reports nothing more. An
-/// `open` asks `holds_an_invalid_token` instead, as its metadata lines belong
-/// to the same statement. `tokens` is scratch space. Walks GREEN children
-/// only.
-fn push_pop_header_fails(
-    node: &crate::SyntaxNode,
-    stripped: &str,
-    tokens: &mut Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
-) -> bool {
-    let end = header_line_tokens(node, tokens);
-    tokens
+/// With no `reference` (a file rledger reads with no error, which beancount's
+/// grammar reads whole), every one in the tree. Otherwise exactly the ones
+/// beancount builds (`built_state_directives`): one on a line its grammar
+/// fails is none (`pushtag #t $x`, `popmeta kk: 5`, a date that is not a
+/// calendar date, #2995), and one its error recovery builds in the middle of
+/// a line is one (`  poptag #t` in a transaction's body, `option "a"
+/// "b"pushtag #t`), though rledger's tree holds it inside another node, or in
+/// none: its text is read on its own then.
+fn push_pop_directives(
+    state_nodes: &[ast::Directive],
+    reference: Option<&super::oracle::Reference>,
+    source: &str,
+    bom_offset: u32,
+) -> Vec<(ast::Directive, Span)> {
+    let in_tree = state_nodes
         .iter()
-        .any(|(kind, _)| *kind == crate::SyntaxKind::ERROR_TOKEN)
-        || super::directive_header::first_header_defect(node.kind(), tokens, end, stripped)
-            .is_some()
-        || invalid_value_date(tokens, stripped, false).is_some()
+        .map(|d| (d.clone(), node_content_span(d.syntax(), bom_offset)));
+    let Some(reference) = reference else {
+        return in_tree.collect();
+    };
+    let built = super::oracle::beancount::built_state_directives(source, reference);
+    if built.is_empty() {
+        return Vec::new();
+    }
+    let by_start: std::collections::HashMap<usize, (ast::Directive, Span)> =
+        in_tree.map(|(d, span)| (span.start, (d, span))).collect();
+    built
+        .into_iter()
+        .filter_map(|range| {
+            if let Some(found) = by_start.get(&range.start) {
+                return Some(found.clone());
+            }
+            let text = source.get(range.clone())?;
+            let directive = SourceFile::parse(text).directives().next()?;
+            let local = node_content_span(directive.syntax(), 0);
+            let span = Span::new(local.start + range.start, local.end + range.start);
+            Some((directive, span))
+        })
+        .collect()
+}
+
+/// Replays the tag and metadata stacks over the push and pop directives that
+/// take effect (`push_pop_directives`), giving each converted directive the
+/// state active where it starts (`starts`, parallel to `directives`): see
+/// [`apply_inherited_state`]. A pop of something not pushed is reported at
+/// the pop; a push still open at the end of the file at the push. Each stack
+/// entry keeps its directive's span for that.
+fn replay_push_pop_state(
+    state: &[(ast::Directive, Span)],
+    starts: &[usize],
+    directives: &mut [Spanned<Directive>],
+    errors: &mut Vec<crate::ParseError>,
+) {
+    if state.is_empty() {
+        return;
+    }
+    let mut tag_stack: Vec<(Tag, Span)> = Vec::new();
+    // Vec-of-tuples (NOT a `Metadata` map) so legacy semantics
+    // are preserved: `pushmeta x: 1` then `pushmeta x: 2` should
+    // shadow (peek returns 2) and `popmeta x` should pop the
+    // most recent, leaving x=1 active. A HashMap would have lost
+    // the shadowed entry on the second push.
+    let mut meta_stack: Vec<(String, MetaValue, Span)> = Vec::new();
+    let mut ops = state.iter().peekable();
+    // One step past the last directive applies what is left.
+    for k in 0..=directives.len() {
+        let before = starts.get(k).copied().unwrap_or(usize::MAX);
+        while let Some((directive, span)) = ops.next_if(|(_, span)| span.start < before) {
+            let span = *span;
+            match directive {
+                ast::Directive::Pushtag(node) => {
+                    if let Some(tag_token) = node.tag() {
+                        tag_stack.push((Tag::new(tag_token.text().trim_start_matches('#')), span));
+                    }
+                }
+                ast::Directive::Poptag(node) => {
+                    if let Some(tag_token) = node.tag() {
+                        let name = tag_token.text().trim_start_matches('#');
+                        if let Some(pos) = tag_stack.iter().rposition(|(t, _)| t.as_str() == name) {
+                            tag_stack.remove(pos);
+                        } else {
+                            errors.push(crate::ParseError::new(
+                                crate::ParseErrorKind::InvalidPoptag(name.to_string()),
+                                span,
+                            ));
+                        }
+                    }
+                }
+                ast::Directive::Pushmeta(node) => {
+                    if let Some(key_token) = node.key()
+                        && let Some(value) = pushmeta_value(node.syntax())
+                    {
+                        let key = key_token.text_without_colon().to_string();
+                        meta_stack.push((key, value, span));
+                    }
+                }
+                ast::Directive::Popmeta(node) => {
+                    if let Some(key_token) = node.key() {
+                        let key = key_token.text_without_colon().to_string();
+                        if let Some(pos) = meta_stack.iter().rposition(|(k, _, _)| k == &key) {
+                            meta_stack.remove(pos);
+                        } else {
+                            errors.push(crate::ParseError::new(
+                                crate::ParseErrorKind::InvalidPopmeta(key),
+                                span,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(spanned) = directives.get_mut(k)
+            && !(tag_stack.is_empty() && meta_stack.is_empty())
+        {
+            apply_inherited_state(&mut spanned.value, &tag_stack, &meta_stack);
+        }
+    }
+    // Unclosed pushtag/pushmeta at EOF, pointing at the originating push
+    // directive's own line. One error per leftover pushed tag, but one per
+    // leftover KEY: beancount 3.2.3 reports a key pushed twice and never
+    // popped once (`Unbalanced metadata key 'kk'; leftover metadata 'v, w'`),
+    // so the key's first leftover push carries it.
+    for (tag, span) in &tag_stack {
+        errors.push(crate::ParseError::new(
+            crate::ParseErrorKind::UnclosedPushtag(tag.as_str().to_string()),
+            *span,
+        ));
+    }
+    let mut unclosed_keys = std::collections::HashSet::new();
+    for (key, _, span) in &meta_stack {
+        if !unclosed_keys.insert(key.as_str()) {
+            continue;
+        }
+        errors.push(crate::ParseError::new(
+            crate::ParseErrorKind::UnclosedPushmeta(key.clone()),
+            *span,
+        ));
+    }
 }
 
 /// A directive's header-line tokens into `tokens` (cleared first): its direct
@@ -5451,43 +5500,6 @@ pub fn parse_date_token(text: &str) -> Option<NaiveDate> {
     naive_date(year, month.parse().ok()?, day.parse().ok()?)
 }
 
-/// The first date in a value position on one line that is not a real
-/// calendar date (`kk: 2024-02-30`, `custom "x" 2024-13-01`), with the
-/// message the directive's own date gets (`InvalidDateValue`, from
-/// [`crate::diagnostics::describe_invalid_date`]), or `None`.
-///
-/// `tokens` are the line's `(kind, range)` pairs over `src`, from its first
-/// content token. `skip_leading_date` skips the first token when it is the
-/// directive's own `DATE`, which [`parse_directive_date`] already reports.
-///
-/// One check for metadata lines, `custom` and `pushmeta` values: those dates
-/// used to load as no value at all, with no error (#2811). beancount reports
-/// each (`day is out of range for month`).
-pub(super) fn invalid_value_date(
-    tokens: &[(crate::SyntaxKind, std::ops::Range<usize>)],
-    src: &str,
-    skip_leading_date: bool,
-) -> Option<(std::ops::Range<usize>, String)> {
-    let skip = usize::from(
-        skip_leading_date
-            && tokens
-                .first()
-                .is_some_and(|(k, _)| *k == crate::SyntaxKind::DATE),
-    );
-    tokens[skip..].iter().find_map(|(kind, range)| {
-        if *kind != crate::SyntaxKind::DATE {
-            return None;
-        }
-        let text = src.get(range.clone())?;
-        parse_date_token(text).is_none().then(|| {
-            (
-                range.clone(),
-                crate::diagnostics::describe_invalid_date(text),
-            )
-        })
-    })
-}
-
 /// Report every `DATE` token that is not a real calendar date, wherever it
 /// stands, and let that error stand for its line's grammar errors, as
 /// beancount does (#2856).
@@ -5881,7 +5893,7 @@ pub mod test_counters {
     }
 }
 
-/// The error for [`invalid_value_date`]'s finding, in the BOM frame.
+/// The error for an invalid date in a value position, in the BOM frame.
 const fn invalid_value_date_error(
     range: std::ops::Range<usize>,
     message: String,

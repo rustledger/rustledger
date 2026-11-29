@@ -920,13 +920,22 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     is never cached; an older entry for such a file would keep serving
 ///     the error-free load. The layout is unchanged; `rustledger-wasm` only
 ///     moves its pin.
+/// v83: PARSER OUTPUT moved (after #3059's v82). A `pushtag`, `poptag`,
+///     `pushmeta` or `popmeta` takes effect exactly where beancount's grammar
+///     builds it (the error oracle's record), so one its error recovery builds
+///     in the middle of a broken line now pushes or pops: the tags and
+///     metadata of later directives, and the push/pop errors, move. Every such
+///     source has a parse error, which is never cached, but the bump keeps a
+///     stale entry from any older build out regardless. The layout is
+///     unchanged. `rustledger-wasm` archives the same directives, so it bumps
+///     its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 82;
+pub const CACHE_VERSION: u32 = 83;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1830,7 +1839,7 @@ mod tests {
         // v81 runs a comment through a mid-line `\r` (parser output only);
         // no archived encoding moves, so the arrays still hold.
         // v82 reports invalid UTF-8; no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 82;
+        const FIXTURE_VERSION: u32 = 83;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2004,7 +2013,7 @@ mod tests {
         // v81 runs a comment through a mid-line `\r` (parser output only);
         // the `MetaValue` layout does not move, so the hash is unchanged.
         // v82 reports invalid UTF-8; no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 82;
+        const FIXTURE_VERSION: u32 = 83;
         const META_VALUE_LAYOUT_HASH: &str =
             "43e3c258fe376cede6a6c2c975100bcf67ddda0ab84b21566b123c01e0a54b25";
         assert_eq!(

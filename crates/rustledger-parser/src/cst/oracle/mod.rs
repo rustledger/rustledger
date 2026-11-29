@@ -518,6 +518,29 @@ pub fn reconcile(
         if owned_line(*line) {
             continue;
         }
+        // A semantic slot is a check the reference makes of a statement it
+        // built, which rledger makes too, after its grammar: the
+        // diagnostics that stand on the line (`ErrorClass::Other`) report
+        // it, so it takes neither one of rledger's own errors nor a syntax
+        // diagnostic (a pop of a tag never pushed, on a line with an error of
+        // rledger's own: the pop's error stands for beancount's, not both).
+        let mut stand_ins = count_on(&standing, *line);
+        let mut covered = stand_ins.min(
+            slots
+                .iter()
+                .filter(|s| s.kind == SlotKind::Semantic)
+                .count(),
+        );
+        stand_ins -= covered;
+        let slots: Vec<&Slot> = slots
+            .iter()
+            .copied()
+            .filter(|s| {
+                let skip = covered > 0 && s.kind == SlotKind::Semantic;
+                covered -= usize::from(skip);
+                !skip
+            })
+            .collect();
         // rledger's own errors on the line, up to its slots.
         let own_stand_ins = count_on(&own_standing, *line).min(slots.len());
         let mut kept = 0;
@@ -527,10 +550,9 @@ pub fn reconcile(
                 kept += 1;
             }
         }
-        let mut stand_ins = count_on(&standing, *line);
         let mut taken: Vec<Option<(usize, ParseError)>> = Vec::with_capacity(slots.len());
         let mut j = 0;
-        for slot in slots {
+        for slot in &slots {
             // Diagnostics wholly before this slot cannot overlap a later one.
             while candidates.get(j).is_some_and(|c| {
                 c.as_ref()

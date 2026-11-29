@@ -94,6 +94,20 @@ pub fn parse_flat(source: &str) -> SyntaxNode {
 /// behavior. Round-trip byte-identical for every UTF-8 input.
 #[must_use]
 pub fn parse_structured(source: &str) -> SyntaxNode {
+    parse_structured_from(source, KindTokenIter::new(source))
+}
+
+/// [`parse_structured`] of a source whose leading BOM the caller has
+/// already stripped (`crate::bom::strip_leading`): no BOM is stripped
+/// again, so a second BOM at the start of the file is lexed as the text it
+/// is, as one on any later line is, rather than read as the file's leading
+/// BOM (after which `;x` was a comment line and reported nothing).
+#[must_use]
+pub fn parse_structured_stripped(stripped: &str) -> SyntaxNode {
+    parse_structured_from(stripped, KindTokenIter::new_stripped(stripped))
+}
+
+fn parse_structured_from(source: &str, mut stream: KindTokenIter<'_>) -> SyntaxNode {
     let mut builder = GreenNodeBuilder::new();
     builder.start_node(SyntaxKind::SOURCE_FILE.into());
 
@@ -113,7 +127,6 @@ pub fn parse_structured(source: &str) -> SyntaxNode {
     // starts of top-level items, ascending. The window at `i` is
     // complete iff the back is `> i` (or the stream is done).
     let mut item_starts: VecDeque<usize> = VecDeque::new();
-    let mut stream = KindTokenIter::new(source);
     let mut stream_done = false;
     // Line-layout state of the tokens buffered so far (kept across
     // fills): a content token starts a top-level item iff it is the

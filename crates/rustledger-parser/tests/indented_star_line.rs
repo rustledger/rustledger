@@ -188,28 +188,36 @@ fn test_parse_indented_star_line_with_quote_is_not_silent() {
 }
 
 /// A `*` after a BOM is not at column 0 either. `parse` strips one leading
-/// BOM, so it takes a second one, or a BOM then indentation, to get here;
-/// beancount rejects the BOM with the `*` glued to it (`Invalid token`), as
-/// rledger does before a directive, and then each invalid run after it
-/// (bean-check 3.2.3: three errors on the line either way).
+/// BOM, so it takes a second one (below), or a BOM then indentation, to get
+/// here; beancount rejects the BOM with the `*` glued to it (`Invalid
+/// token`), as rledger does before a directive, and then each invalid run
+/// after it (bean-check 3.2.3: three errors on the line either way).
 #[test]
 fn test_parse_star_after_bom_is_reported() {
-    for case in [
-        Case {
-            src: "\u{feff}\u{feff}* h x\n2024-01-02 open Assets:B\n",
-            errors: &[(6, 12), (8, 9), (10, 11)],
-            comments: &[],
-            opens: &[B],
-        },
-        Case {
-            src: "\u{feff}  * h x\n2024-01-02 open Assets:B\n",
-            errors: &[(5, 11), (7, 8), (9, 10)],
-            comments: &[],
-            opens: &[B],
-        },
-    ] {
-        check(&case);
-    }
+    check(&Case {
+        src: "\u{feff}  * h x\n2024-01-02 open Assets:B\n",
+        errors: &[(5, 11), (7, 8), (9, 10)],
+        comments: &[],
+        opens: &[B],
+    });
+}
+
+/// The second BOM of `<BOM><BOM>* h x` is reported as the stray BOM it is
+/// (`P0026`), as one starting a later line is, and the line has its three
+/// errors still.
+#[test]
+fn test_parse_star_after_second_leading_bom_is_reported() {
+    let src = "\u{feff}\u{feff}* h x\n2024-01-02 open Assets:B\n";
+    let result = parse(src);
+    let got = errors(&result);
+    let spans: Vec<(usize, usize)> = got.iter().map(|&(_, s, e)| (s, e)).collect();
+    assert_eq!(spans, [(3, 6), (6, 12), (10, 11)], "{got:?}");
+    assert!(matches!(
+        result.errors[0].kind,
+        rustledger_parser::ParseErrorKind::BomInDirectiveBody
+    ));
+    assert_eq!(summary(&result), [B]);
+    assert_green_eq_red(src);
 }
 
 /// Column-0 headings are unchanged: no error, one section-marker comment

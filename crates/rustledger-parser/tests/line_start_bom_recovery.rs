@@ -245,3 +245,40 @@ fn test_parse_bom_account_after_another_unreadable_line_counts_as_a_plain_accoun
     assert_eq!(plain, vec![(3, 1), (4, 1)]);
     assert_eq!(bom, vec![(3, 1), (4, 1)]);
 }
+
+/// A second BOM at the very start of the file is a line-start BOM like any
+/// other: only the first is stripped, so line 1 lexes as a line a BOM starts
+/// does on a later line, `<BOM>; x` one invalid token and not a comment. The
+/// tree builder stripped the second BOM too, and these lines were comments,
+/// or nothing, with no error, where bean-check 3.2.3 reports `Invalid token:
+/// '﻿﻿;x'` on line 1.
+#[test]
+fn test_parse_second_bom_at_file_start_is_reported() {
+    for (rest, n) in [
+        (";x", 1),
+        ("%x", 1),
+        ("!x", 1),
+        ("&x", 1),
+        ("?x", 1),
+        (":x", 1),
+        ("#x", 1),
+        ("$x", 1),
+        ("*x", 1),
+        ("", 1),
+        // `'<BOM>;'`, `'c'` and `'x'`.
+        ("; c x", 3),
+    ] {
+        let first = format!("{BOM}{BOM}{rest}\n{OPENS}");
+        let later = format!("{OPENS}{BOM}{rest}\n");
+        assert_eq!(per_line(&first), vec![(1, n)], "{first:?}");
+        // The same line after the first: the same verdict.
+        assert_eq!(per_line(&later), vec![(3, n)], "{later:?}");
+    }
+    // The opens after it still load.
+    let result = parse(&format!("{BOM}{BOM};x\n{OPENS}"));
+    assert_eq!(result.directives.len(), 2);
+    assert!(result.errors.iter().all(|e| matches!(
+        e.kind,
+        rustledger_parser::ParseErrorKind::BomInDirectiveBody
+    )));
+}

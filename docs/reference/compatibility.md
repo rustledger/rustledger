@@ -748,7 +748,9 @@ normalizes the same differences.
 A UTF-8 byte-order mark at byte 0 is stripped, and the file parses as if it
 were not there. beancount reads it as the start of an invalid token and
 reports `Invalid token` on line 1. Overlay `byte-0-bom`. A BOM anywhere else
-is reported (`P0026`).
+is reported (`P0026`), a second one right after the first included: only the
+first is stripped, and line 1 is then read as a line starting with a BOM is
+anywhere else (`<BOM><BOM>; x` is an error there, not a comment).
 
 ### P2. An Error at the End of a Line
 

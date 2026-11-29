@@ -199,7 +199,7 @@ before (#1335, #2794).
 - **The checks can be too strict.** A failure the certifier cannot attribute
   returns the whole file unchanged. That is safe, but unformatted; the
   corpus pins it at zero.
-- **What certification does not skip.** Three shortcuts were considered
+- **What certification does not skip.** Five shortcuts were considered
   and rejected because the certifier could then accept a change of meaning:
   - *Not comparing an item whose formatted bytes equal its input.* Identical
     bytes need not read the same: the push stack (`pushtag`, `pushmeta`)
@@ -213,9 +213,32 @@ before (#1335, #2794).
     read trivia: a comment is part of a posting's value, and a line break
     decides what is a posting. The stream is not provably as strong as the
     values it would stand in for.
+  - *Reading the output's meaning from its tree instead of converting it.*
+    The meaning compared is what the parse yields (directives, options,
+    includes, plugins, errors), and the conversion is the one definition of
+    it. Facts rebuilt from the green tree would be a second derivation of
+    the same values, which can drift from the first without any check
+    noticing (AGENTS.md, Canonical-Function Discipline). The output's parse
+    already skips what the comparison does not read (the LSP's occurrence
+    indices).
+  - *Skipping the fixed-point pass when the certified output is what the
+    second emit reads.* It always is: the pass is formatting `y` itself,
+    `emit(read(y))`, compared with `y`. It reuses the reading certification
+    made, so it costs one emit and no parse; skipping it would make
+    `f(f(x)) == f(x)` a property of the emitter again rather than of the
+    driver.
 
   The one shortcut kept is the whole file: output equal to input reads as
   the input by being it.
+- **Freeing the two parses.** Dropping a parse walks every directive,
+  posting, metadata value and tree node it holds; for the input's and the
+  output's together that was 7-9% of `rledger format`. The certifier still
+  makes both parses and checks everything they yield; only the freeing is
+  skipped, and only where the process exits right after: the `rledger`
+  binary, on the last file it formats
+  (`__try_format_source_grouped_at_exit`, the output's parse through
+  `Frontend::discard`). Every library entry point, `run_with_writer`
+  (`ag-rledger`) and every file but the last still free them.
 
 ## Phase plan
 

@@ -80,7 +80,9 @@ pub struct Args {
 /// binary; `ag-rledger` calls `run_with_writer` with a buffer.
 pub fn run(args: &Args) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
-    run_with_writer(args, &mut stdout, &mut io::stderr())
+    // `rledger` exits once this returns, so the last file's parses are left
+    // to the process exit rather than freed (see `format_file`).
+    run_formatting(args, &mut stdout, &mut io::stderr(), true)
 }
 
 /// Run the format command, writing any stdout-bound formatted output to
@@ -96,6 +98,17 @@ pub fn run_with_writer<W: Write>(
     args: &Args,
     out: &mut W,
     err_out: &mut dyn Write,
+) -> Result<ExitCode> {
+    run_formatting(args, out, err_out, false)
+}
+
+/// [`run_with_writer`]; `exits` says the process exits once this returns
+/// (`rledger`, not an embedder such as `ag-rledger`).
+fn run_formatting<W: Write>(
+    args: &Args,
+    out: &mut W,
+    err_out: &mut dyn Write,
+    exits: bool,
 ) -> Result<ExitCode> {
     if args.files.is_empty() {
         anyhow::bail!("FILE is required (or set default.file in config)");
@@ -131,7 +144,7 @@ pub fn run_with_writer<W: Write>(
 
     let mut any_needs_formatting = false;
 
-    for (file, root) in args.files.iter().zip(&roots) {
+    for (i, (file, root)) in args.files.iter().zip(&roots).enumerate() {
         let ledger = root
             .as_ref()
             .and_then(|r| ledgers.get(r))
@@ -141,7 +154,8 @@ pub fn run_with_writer<W: Write>(
             .map_or_else(GroupingStyle::default, |l| {
                 GroupingStyle::from_context(&l.display_context)
             });
-        let result = format_file(file, args, style, out, err_out)?;
+        let at_exit = exits && i + 1 == args.files.len();
+        let result = format_file(file, args, style, at_exit, out, err_out)?;
         if result == ExitCode::from(1) {
             any_needs_formatting = true;
         }
@@ -271,6 +285,7 @@ fn format_file<W: Write>(
     file: &PathBuf,
     args: &Args,
     style: GroupingStyle<'_>,
+    at_exit: bool,
     out: &mut W,
     err_out: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -290,7 +305,15 @@ fn format_file<W: Write>(
     let had_invalid_utf8 = std::str::from_utf8(&bytes).is_err();
     let original_content = String::from_utf8_lossy(&bytes).into_owned();
 
-    let formatted = match try_format_source_grouped(&original_content, style) {
+    // On the last file before `rledger` exits, the parses are not freed: the
+    // exit frees them for nothing, where dropping them walks every
+    // directive and tree node of the input and of the formatted output.
+    let formatted = if at_exit {
+        rustledger_parser::format::__try_format_source_grouped_at_exit(&original_content, style)
+    } else {
+        try_format_source_grouped(&original_content, style)
+    };
+    let formatted = match formatted {
         Ok(out) => out,
         Err(errors) => {
             for error in &errors {

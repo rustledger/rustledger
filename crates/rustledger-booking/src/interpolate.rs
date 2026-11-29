@@ -1199,10 +1199,34 @@ impl AmbiguousElision {
 /// the booking failure that is this same refusal in other words (#2998).
 #[must_use]
 pub fn ambiguous_elision(txn: &Transaction) -> Option<AmbiguousElision> {
-    let groups = elided_unknown_groups(txn);
+    // Every unknown `elided_unknown_groups` returns is a posting counted
+    // here, and the condition below needs at least two of them (two in one
+    // currency group, or a fully-elided posting beside another). With fewer
+    // than two the answer is `None` without building the groups, which is
+    // every ordinary transaction: the `Vec` they allocate was ~2% of
+    // `rledger check` on a ledger of sales into an elided gains posting. A
+    // bound, not a second classifier: the grouping stays the one in
+    // `elided_unknown_groups`.
+    let candidates = txn
+        .postings
+        .iter()
+        .filter(|p| match &p.units {
+            Some(IncompleteAmount::CurrencyOnly(_)) => true,
+            None => p.cost.is_none(),
+            _ => false,
+        })
+        .count();
+    if candidates < 2 {
+        return None;
+    }
+    ambiguous_among(&elided_unknown_groups(txn))
+}
+
+/// [`ambiguous_elision`] from the transaction's [`elided_unknown_groups`].
+fn ambiguous_among(groups: &[(usize, UnknownGroup)]) -> Option<AmbiguousElision> {
     let mut per_currency: Vec<(Currency, u32, usize)> = Vec::new();
     let mut unassigned: Vec<usize> = Vec::new();
-    for (i, group) in &groups {
+    for (i, group) in groups {
         match group {
             UnknownGroup::Currency(c) => match per_currency.iter_mut().find(|(k, _, _)| k == c) {
                 Some(entry) => entry.1 += 1,
@@ -5504,6 +5528,52 @@ mod tests {
             ]),
             None
         );
+    }
+
+    /// `ambiguous_elision` answers `None` before grouping when fewer than two
+    /// postings could be unknowns. Drift guard: on every transaction of up to
+    /// four postings drawn from the shapes the grouping tells apart, it agrees
+    /// with the answer read off the full grouping.
+    #[test]
+    fn test_ambiguous_elision_bound_agrees_with_the_full_grouping() {
+        let palette: Vec<Posting> = vec![
+            Posting::new("Assets:A", Amount::new(dec!(1.5), "USD")),
+            Posting::new("Assets:A", Amount::new(dec!(2), "EUR")),
+            Posting::auto("Assets:B"),
+            Posting::auto("Assets:B").with_cost(CostSpec::empty().with_currency("USD")),
+            Posting::with_incomplete("Assets:C", IncompleteAmount::CurrencyOnly("USD".into())),
+            Posting::with_incomplete("Assets:C", IncompleteAmount::CurrencyOnly("EUR".into())),
+            Posting::with_incomplete("Assets:C", IncompleteAmount::CurrencyOnly("HOOL".into()))
+                .with_cost(CostSpec::empty().with_currency("USD")),
+            Posting::with_incomplete("Assets:C", IncompleteAmount::CurrencyOnly("HOOL".into()))
+                .with_cost(CostSpec::empty()),
+            Posting::with_incomplete("Assets:C", IncompleteAmount::CurrencyOnly("HOOL".into()))
+                .with_price(rustledger_core::PriceAnnotation::unit(Amount::new(
+                    dec!(3),
+                    "EUR",
+                ))),
+            Posting::with_incomplete("Assets:D", IncompleteAmount::NumberOnly(dec!(4))),
+            Posting::new("Assets:E", Amount::new(dec!(-5), "HOOL"))
+                .with_cost(CostSpec::empty().with_currency("USD")),
+        ];
+        let n = palette.len();
+        let mut checked = 0;
+        for len in 0..=4u32 {
+            for mut code in 0..n.pow(len) {
+                let mut txn = Transaction::new(date(2024, 1, 2), "t");
+                for _ in 0..len {
+                    txn = txn.with_synthesized_posting(palette[code % n].clone());
+                    code /= n;
+                }
+                assert_eq!(
+                    ambiguous_elision(&txn),
+                    ambiguous_among(&elided_unknown_groups(&txn)),
+                    "{txn:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 1 + n + n.pow(2) + n.pow(3) + n.pow(4));
     }
 
     /// #2998: a booking failure restates E3002 only when it is the same

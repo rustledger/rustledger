@@ -2334,6 +2334,10 @@ fn interpolate_inner(
         *residuals.slot(&weight_currency) += weight;
     }
 
+    // A lone elided posting left with no residual and no currency to fill
+    // it in; beancount drops it (see where it is set).
+    let mut absorbs_nothing: Option<usize> = None;
+
     // Handle unassigned missing postings
     // Each one absorbs one or more currencies' residuals
     if !unassigned_missing.is_empty() {
@@ -2442,8 +2446,26 @@ fn interpolate_inner(
                         Some(IncompleteAmount::Complete(Amount::zero(&currency)));
                     filled_indices.push(*idx);
                     zero_residual_fills.insert(*idx);
+                } else if transaction.postings.len() == 1 {
+                    // The transaction's only posting, elided
+                    // (`2024-01-02 * "x"` / `  Assets:A`): there is nothing
+                    // for it to absorb. Beancount fills an elided posting
+                    // with one posting per currency of the residual, so an
+                    // empty residual yields none and the posting is dropped,
+                    // silently: the same rule as the zero-residual prune
+                    // below, which we already match. Refusing it with
+                    // "cannot infer currency" reported an error bean-check
+                    // does not. Removed by that prune.
+                    //
+                    // Only the lone posting. Beside another posting, an
+                    // empty residual here can mean that posting's weight is
+                    // not known (a `{}` reduction booking could not match,
+                    // which beancount refuses as "Failed to categorize
+                    // posting"), and two elided postings with no currency
+                    // are ambiguous ("more than one auto-posting per
+                    // currency"); both stay refused.
+                    absorbs_nothing = Some(*idx);
                 } else {
-                    // No residuals and cannot infer currency
                     return Err(InterpolationError::CannotInferCurrency {
                         account: transaction.postings[*idx].account.clone(),
                     });
@@ -2496,6 +2518,7 @@ fn interpolate_inner(
             })
         })
         .copied()
+        .chain(absorbs_nothing)
         .collect();
     indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
 
@@ -4350,6 +4373,36 @@ mod tests {
         let cash = get_amount(&r.transaction.postings[1]).expect("filled");
         assert_eq!(cash.number, dec!(-100));
         assert_eq!(r.residuals.get("USD").copied(), Some(dec!(0)));
+    }
+
+    /// A transaction whose only posting is elided has nothing for it to
+    /// absorb: no residual and no currency anywhere. Beancount 3.2.3 accepts
+    /// it and drops the posting (`load_file` gives the transaction with
+    /// `postings=[]`), as it drops any elided posting filled from an empty
+    /// residual; rledger refused it with "cannot infer currency".
+    #[test]
+    fn test_interpolate_lone_elided_posting_is_dropped() {
+        let txn = Transaction::new(date(2024, 1, 2), "x")
+            .with_synthesized_posting(Posting::auto("Assets:A"));
+        let r = interpolate(&txn).expect("beancount accepts a lone elided posting");
+        assert!(r.transaction.postings.is_empty(), "{:?}", r.transaction);
+        assert!(r.filled_indices.is_empty());
+    }
+
+    /// Two elided postings with no currency between them stay refused:
+    /// beancount refuses them too ("You may not have more than one
+    /// auto-posting per currency"). Only the lone posting is dropped.
+    #[test]
+    fn test_interpolate_two_elided_postings_without_currency_are_refused() {
+        let txn = Transaction::new(date(2024, 1, 2), "x")
+            .with_synthesized_posting(Posting::auto("Assets:A"))
+            .with_synthesized_posting(Posting::auto("Assets:B"));
+        match interpolate(&txn) {
+            Err(InterpolationError::CannotInferCurrency { account }) => {
+                assert_eq!(account.as_str(), "Assets:A");
+            }
+            other => panic!("expected CannotInferCurrency, got {other:?}"),
+        }
     }
 
     #[test]

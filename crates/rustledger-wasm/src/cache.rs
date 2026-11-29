@@ -844,7 +844,11 @@ use crate::types::{Error, LedgerOptions};
 /// v165: loader v83; a push or pop beancount's error recovery builds in the
 /// middle of a broken line takes effect, so the tags and metadata of a
 /// `Ledger`'s later directives move.
-pub const CACHE_VERSION: u32 = 165;
+/// v166: loader v83, unchanged; a `Ledger`'s booked directives and errors
+/// move: a transaction whose only posting is elided books with that posting
+/// dropped, as beancount books it, where it failed with "cannot infer
+/// currency".
+pub const CACHE_VERSION: u32 = 166;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

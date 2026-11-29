@@ -375,6 +375,27 @@ impl StringInterner {
         }
     }
 
+    /// Intern `s` where it stands, returning whether its string was new.
+    ///
+    /// A string already interned re-points `s` at the shared copy, as
+    /// [`Self::intern_with_status`] does. A new one is interned as `s`'s own
+    /// allocation, which `s` keeps: [`Self::intern_with_status`] takes a
+    /// `&str`, so it allocates a copy for the table and the caller then drops
+    /// the original, an allocation and a free per distinct string for the
+    /// same result (a re-interning walk over a fresh parse, where every
+    /// string is its own allocation, paid it for every payee and narration).
+    pub fn intern_in_place(&mut self, s: &mut InternedStr) -> bool {
+        if let Some(existing) = self.strings.get(s.as_str()) {
+            if !Arc::ptr_eq(existing, &s.0) {
+                s.0 = existing.clone();
+            }
+            false
+        } else {
+            self.strings.insert(s.0.clone());
+            true
+        }
+    }
+
     /// Intern a string, taking ownership.
     pub fn intern_string(&mut self, s: String) -> InternedStr {
         if let Some(existing) = self.strings.get(s.as_str()) {
@@ -500,6 +521,34 @@ mod tests {
     // #2365: until this test, the only coverage of the code below lived in
     // `rustledger-booking`, which `cargo mutants --package rustledger-core`
     // never runs, so the mutation gate reported it untested.
+
+    /// A new string is interned as its own allocation; a later equal one is
+    /// re-pointed at it; one already shared is left as it is. Same answers as
+    /// `intern_with_status`.
+    #[test]
+    fn test_intern_in_place_keeps_a_new_strings_allocation() {
+        let mut interner = StringInterner::new();
+        let mut first = InternedStr::new("Assets:Cash");
+        let original = first.clone();
+        assert!(interner.intern_in_place(&mut first));
+        assert!(first.ptr_eq(&original));
+        assert_eq!(interner.len(), 1);
+
+        let mut second = InternedStr::new("Assets:Cash");
+        assert!(!second.ptr_eq(&original));
+        assert!(!interner.intern_in_place(&mut second));
+        assert!(second.ptr_eq(&original));
+        assert!(!interner.intern_in_place(&mut second));
+        assert!(second.ptr_eq(&original));
+
+        let (shared, was_new) = interner.intern_with_status("Assets:Cash");
+        assert!(!was_new);
+        assert!(shared.ptr_eq(&original));
+        let mut other = InternedStr::new("Assets:Bank");
+        assert!(interner.intern_in_place(&mut other));
+        assert_eq!(interner.len(), 2);
+        assert_eq!(other.as_str(), "Assets:Bank");
+    }
 
     #[test]
     fn interned_str_exposes_its_contents_through_as_ref() {

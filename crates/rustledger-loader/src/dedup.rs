@@ -57,17 +57,15 @@ pub fn reintern_plain_directives(directives: &mut [Directive]) -> usize {
     dedup_count
 }
 
-/// Single-lookup helper used by [`reintern_directive`]. The
-/// `intern_with_status` API on [`StringInterner`] does one hash probe
-/// and returns both the interned value and a "was it already there?"
-/// flag — replacing the earlier `contains` + `intern` double-lookup.
-/// Caught by Copilot review on PR #1081. Returns `true` when the
+/// Helper used by [`reintern_directive`]. Returns `true` when the
 /// string was already present (i.e., this call contributed a dedup
 /// hit).
+///
+/// [`StringInterner::intern_in_place`], so a string seen for the first
+/// time is interned as the allocation it already has, rather than copied
+/// into a new one while the original is freed.
 fn do_intern(s: &mut InternedStr, interner: &mut StringInterner) -> bool {
-    let (new, was_new) = interner.intern_with_status(s.as_str());
-    *s = new;
-    !was_new
+    !interner.intern_in_place(s)
 }
 
 /// Re-intern every entry of a slice of domain-typed identifiers

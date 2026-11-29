@@ -71,6 +71,10 @@ pub enum Token<'src> {
     /// Horizontal whitespace (`[ \t]+`). Significant for the CST and
     /// for the existing indent post-processing in [`tokenize`]; both
     /// callers handle this variant.
+    ///
+    /// `TokenIter` makes this token without calling logos
+    /// (`TokenIter::blanks_or_line_break`), which relies on no other rule
+    /// starting with a blank: keep it so.
     #[regex(r"[ \t]+")]
     Whitespace(&'src str),
     // ===== Literals =====
@@ -330,6 +334,10 @@ pub enum Token<'src> {
 
     // ===== Structural =====
     /// Newline (significant in Beancount for directive boundaries).
+    ///
+    /// `TokenIter` makes this token without calling logos
+    /// (`TokenIter::blanks_or_line_break`), which relies on no other rule
+    /// starting with a `\n` or a `\r`: keep it so.
     #[regex(r"\r?\n")]
     Newline,
 
@@ -1033,6 +1041,47 @@ impl<'src> TokenIter<'src> {
         (token, span.into())
     }
 
+    /// The [`Token::Whitespace`] or [`Token::Newline`] the lexer would make
+    /// where it stands, made without it, and the lexer moved past it; `None`
+    /// when the next byte is none of a blank, a `\n` or the `\r` of a
+    /// `\r\n`.
+    ///
+    /// The same token, not a second reading of the bytes: no other rule
+    /// starts with a blank, a `\n` or a `\r`, so the token at a blank is
+    /// `[ \t]+`'s longest match, the whole run of blanks, and the one at a
+    /// line break is `\r?\n`'s. A run ends where the visible source does,
+    /// as the lexer's does in line-at-a-time mode. These are about half the
+    /// tokens of a ledger, and a logos call costs more than the scan.
+    /// `rewrite_free_tokens_lex_as_before` compares every token with the
+    /// lexer's (its slow path calls logos) on its corpus and generated inputs.
+    ///
+    /// The lexer's span then starts where its last token did; only its end
+    /// is read before it lexes again, which restarts the span there.
+    #[inline]
+    fn blanks_or_line_break(&mut self) -> Option<(Result<Token<'src>, ()>, Range<usize>)> {
+        let rest = self.lexer.remainder().as_bytes();
+        let (len, newline) = match rest.first()? {
+            b' ' | b'\t' => (
+                rest.iter()
+                    .position(|b| !matches!(b, b' ' | b'\t'))
+                    .unwrap_or(rest.len()),
+                false,
+            ),
+            b'\n' => (1, true),
+            b'\r' if rest.get(1) == Some(&b'\n') => (2, true),
+            _ => return None,
+        };
+        let start = self.lexer.span().end;
+        let span = start..start + len;
+        self.lexer.bump(len);
+        let token = if newline {
+            Token::Newline
+        } else {
+            Token::Whitespace(&self.source[span.clone()])
+        };
+        Some((Ok(token), span))
+    }
+
     /// The one-character token `next` splits off a `#!`, `#+` or `%`
     /// comment token that starts where the lexer stands, when it would split
     /// it: a `#` (HASH) for a `#!` or `#+` that is not at column 0, and a `%`
@@ -1479,27 +1528,37 @@ impl<'src> Iterator for TokenIter<'src> {
                 self.lexer.bump(1);
                 (Ok(token), start..start + 1)
             } else {
-                let Some(result) = self.lexer.next() else {
-                    // Line-at-a-time mode (see the `Err` arm): move on to the
-                    // next line while still before `chunk_until`, then back to
-                    // the whole rest of the source; stop at its real end.
-                    if self.lex_end < source.len() {
-                        let from = self.lex_end;
-                        self.lex_end = if from < self.chunk_until {
-                            line_chunk_end(source, from)
-                        } else {
-                            source.len()
-                        };
-                        self.restart_lexer(from);
-                        continue;
-                    }
-                    return None;
-                };
-                let span = self.lexer.span();
                 #[cfg(test)]
                 let fast = !test_counters::SLOW_PATH_ONLY.with(std::cell::Cell::get);
                 #[cfg(not(test))]
                 let fast = true;
+                let made = if fast {
+                    self.blanks_or_line_break()
+                } else {
+                    None
+                };
+                let (result, span) = if let Some(made) = made {
+                    made
+                } else {
+                    let Some(result) = self.lexer.next() else {
+                        // Line-at-a-time mode (see the `Err` arm): move on to
+                        // the next line while still before `chunk_until`,
+                        // then back to the whole rest of the source; stop at
+                        // its real end.
+                        if self.lex_end < source.len() {
+                            let from = self.lex_end;
+                            self.lex_end = if from < self.chunk_until {
+                                line_chunk_end(source, from)
+                            } else {
+                                source.len()
+                            };
+                            self.restart_lexer(from);
+                            continue;
+                        }
+                        return None;
+                    };
+                    (result, self.lexer.span())
+                };
                 // Fast path: a token every step below leaves as lexed goes
                 // straight to the `Ok(token)` arm's emission (`emit_token`).
                 // Exact, not a heuristic: each skipped step tests for one of

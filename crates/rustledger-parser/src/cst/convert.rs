@@ -4350,6 +4350,17 @@ impl MetaCheck<'_> {
             }
             self.tokens.push((kind, range));
         }
+        // Nearly every metadata line: nothing below can report on it.
+        if super::directive_header::is_plain_meta_line(self.tokens) {
+            debug_assert!(
+                super::directive_header::first_meta_defect(self.tokens, end, self.stripped)
+                    .is_none()
+                    && unevaluable_meta_value(self.tokens, self.stripped).is_none(),
+                "a plain metadata line has something to report: {:?}",
+                self.tokens
+            );
+            return;
+        }
         let off = self.off;
         let (from, to) = (start + off, end + off);
         let first_after = self.prior_error_starts.partition_point(|&s| s < from);
@@ -6024,14 +6035,42 @@ fn node_span(node: &crate::SyntaxNode, bom_offset: u32) -> Span {
 /// start. The one rule for every directive-level error span and for
 /// `fixup_directive_spans`.
 fn node_content_span(node: &crate::SyntaxNode, bom_offset: u32) -> Span {
+    /// The offset in `node` of its first non-trivia token, in preorder (the
+    /// order of `descendants_with_tokens`), walking green children only: no
+    /// red node per element, which this did for every directive. `at` ends
+    /// past every token of a subtree with none.
+    fn first_content(node: &rowan::GreenNodeData, at: &mut usize) -> Option<usize> {
+        for child in node.children() {
+            match child {
+                rowan::NodeOrToken::Token(t) => {
+                    if !is_trivia_kind(
+                        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
+                    ) {
+                        return Some(*at);
+                    }
+                    *at += t.text().len();
+                }
+                rowan::NodeOrToken::Node(n) => {
+                    if let Some(found) = first_content(n, at) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
     let span = node_span(node, bom_offset);
-    let start = node
-        .descendants_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .find(|t| !is_trivia_kind(t.kind()))
-        .map_or(span.start, |t| {
-            (u32::from(t.text_range().start()) + bom_offset) as usize
-        });
+    let start = first_content(node.green(), &mut 0).map_or(span.start, |at| span.start + at);
+    debug_assert_eq!(
+        start,
+        node.descendants_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .find(|t| !is_trivia_kind(t.kind()))
+            .map_or(span.start, |t| {
+                (u32::from(t.text_range().start()) + bom_offset) as usize
+            }),
+        "the green walk finds the red walk's first content token"
+    );
     Span::new(start, span.end)
 }
 
@@ -9764,8 +9803,32 @@ fn report_duplicate_metadata(
         has_error: &dyn Fn(usize, usize) -> bool,
     ) -> Vec<&'a str> {
         const PAIRWISE: usize = 16;
-        let mut seen: Vec<&str> = preset.to_vec();
+        // A repeat needs two keys, the preset ones counted: with fewer
+        // `META_ENTRY` children than that there is none, and no allocation.
+        let needed = if preset.is_empty() { 2 } else { 1 };
+        let entries = owner
+            .children()
+            .filter(|child| {
+                matches!(child, NodeOrToken::Node(n)
+                    if crate::BeancountLanguage::kind_from_raw(n.kind()) == K::META_ENTRY)
+            })
+            .take(needed)
+            .count();
+        if entries < needed {
+            return Vec::new();
+        }
+        // The keys so far, in a fixed buffer until there are more than
+        // `PAIRWISE` of them, then in a set: no allocation for the handful a
+        // directive or posting has.
+        let mut seen: [&str; PAIRWISE] = [""; PAIRWISE];
+        let mut len = 0;
         let mut index: Option<std::collections::HashSet<&str>> = None;
+        if preset.len() <= PAIRWISE {
+            seen[..preset.len()].copy_from_slice(preset);
+            len = preset.len();
+        } else {
+            index = Some(preset.iter().copied().collect());
+        }
         let mut out = Vec::new();
         let mut at = base;
         for child in owner.children() {
@@ -9786,12 +9849,17 @@ fn report_duplicate_metadata(
                 !set.insert(key)
             } else {
                 #[cfg(test)]
-                test_counters::DUP_META_COMPARED.with(|c| c.set(c.get() + seen.len()));
-                let repeated = seen.contains(&key);
+                test_counters::DUP_META_COMPARED.with(|c| c.set(c.get() + len));
+                let repeated = seen[..len].contains(&key);
                 if !repeated {
-                    seen.push(key);
-                    if seen.len() > PAIRWISE {
-                        index = Some(std::mem::take(&mut seen).into_iter().collect());
+                    if len < PAIRWISE {
+                        seen[len] = key;
+                        len += 1;
+                    } else {
+                        let mut set: std::collections::HashSet<&str> =
+                            seen.iter().copied().collect();
+                        set.insert(key);
+                        index = Some(set);
                     }
                 }
                 repeated
@@ -9815,7 +9883,6 @@ fn report_duplicate_metadata(
         let len = len_of(child);
         if let NodeOrToken::Node(txn) = child
             && crate::BeancountLanguage::kind_from_raw(txn.kind()) == K::TRANSACTION
-            && !holds_an_invalid_token(txn)
         {
             // The header line: from the first non-trivia token to the end of
             // its NEWLINE.
@@ -9856,7 +9923,11 @@ fn report_duplicate_metadata(
                 }
                 at += part_len;
             }
-            if let (Some(start), false) = (header, messages.is_empty()) {
+            // Last, as the costliest test: it walks the whole transaction, and
+            // only one with a repeat needs it.
+            if let (Some(start), false) = (header, messages.is_empty())
+                && !holds_an_invalid_token(txn)
+            {
                 let end = header_end.unwrap_or(offset + len);
                 for message in messages {
                     found.push((start, end, message));

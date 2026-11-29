@@ -406,6 +406,36 @@ fn glued_one_letter_currency(tokens: &[(K, Range<usize>)], src: &str) -> Option<
     })
 }
 
+/// Whether `tokens` (a metadata line, as [`first_meta_defect`] takes it) is
+/// `key: value` with one value token of a kind `key_value_value` takes
+/// whole (a string, account, date, tag, boolean, `NULL`, or a currency of two
+/// or more letters), and only blanks and a comment besides. Such a line has
+/// no defect by [`first_meta_defect`]'s rule, and its value is no expression
+/// (`convert::unevaluable_meta_value`), so the metadata check has nothing to
+/// report on it; `MetaCheck::line` replays both under a debug assertion. A
+/// shortcut, not a second grammar: any other shape goes through the rule.
+pub(super) fn is_plain_meta_line(tokens: &[(K, Range<usize>)]) -> bool {
+    let mut significant = tokens
+        .iter()
+        .filter(|(k, _)| !matches!(k, K::WHITESPACE | K::COMMENT));
+    matches!(significant.next(), Some((K::META_KEY, _)))
+        && match significant.next() {
+            Some((
+                K::STRING
+                | K::ACCOUNT
+                | K::DATE
+                | K::TAG
+                | K::BOOL_TRUE
+                | K::BOOL_FALSE
+                | K::NULL_KW,
+                _,
+            )) => true,
+            Some((K::CURRENCY, currency)) => currency.len() >= 2,
+            _ => false,
+        }
+        && significant.next().is_none()
+}
+
 /// The first defect in a metadata line (`key: value` under a directive, a
 /// transaction or a posting; stage 2 of #2802), if any. beancount's rule is
 /// `key_value_line : INDENT key_value eol` with `key_value : KEY COLON
@@ -550,6 +580,90 @@ pub(super) fn first_posting_defect(
     end: usize,
     src: &str,
 ) -> Option<HeaderDefect> {
+    if is_plain_posting(tokens) {
+        debug_assert!(
+            full_posting_check(tokens, end, src).is_none(),
+            "a plain posting has a defect: {tokens:?}"
+        );
+        return None;
+    }
+    full_posting_check(tokens, end, src)
+}
+
+/// Whether `tokens` (a posting line, as [`first_posting_defect`] takes it) is
+/// one of the shapes nearly every posting has: an account, optionally
+/// followed by `[-]number currency`, a cost `{c, ...}` whose components are
+/// each `[-]number currency`, a date or a string, and a price `@ [-]number
+/// currency` or `@@ ...`; no flag, and every currency two or more letters.
+/// Such a line has no defect by [`full_posting_check`]'s rules: no `optflag`
+/// is taken (the first token is the account), `incomplete_amount` reads the
+/// signed number and the currency, `cost_spec` reads each component
+/// (`cost_comp`) up to the closing brace, the price is an `incomplete_amount`
+/// again, the line ends there, no one-letter currency is glued to anything,
+/// and there is no `{#`. Checked against the full rule by a debug assertion
+/// in [`first_posting_defect`], so every debug test run replays it. A
+/// shortcut, not a second grammar: any other shape goes through the full
+/// rule. (The posting builder's own checks on a cost or price,
+/// `convert::posting_builder_error`, run either way.)
+fn is_plain_posting(tokens: &[(K, Range<usize>)]) -> bool {
+    // `[-]number currency`, the currency of two or more letters.
+    fn amount(t: &mut std::iter::Peekable<impl Iterator<Item = (K, usize)>>) -> bool {
+        if t.peek().is_some_and(|(k, _)| *k == K::MINUS) {
+            t.next();
+        }
+        matches!(t.next(), Some((K::NUMBER, _)))
+            && matches!(t.next(), Some((K::CURRENCY, len)) if len >= 2)
+    }
+    let mut significant = tokens
+        .iter()
+        .filter(|(k, _)| !is_skipped(*k))
+        .map(|(k, r)| (*k, r.len()))
+        .peekable();
+    if !matches!(significant.next(), Some((K::ACCOUNT, _))) {
+        return false;
+    }
+    if significant.peek().is_none() {
+        return true;
+    }
+    if !amount(&mut significant) {
+        return false;
+    }
+    if let Some((open @ (K::L_BRACE | K::L_DOUBLE_BRACE), _)) = significant.peek().copied() {
+        significant.next();
+        let close = if open == K::L_BRACE {
+            K::R_BRACE
+        } else {
+            K::R_DOUBLE_BRACE
+        };
+        loop {
+            match significant.peek() {
+                Some((K::DATE | K::STRING, _)) => {
+                    significant.next();
+                }
+                _ => {
+                    if !amount(&mut significant) {
+                        return false;
+                    }
+                }
+            }
+            match significant.next() {
+                Some((K::COMMA, _)) => {}
+                Some((k, _)) if k == close => break,
+                _ => return false,
+            }
+        }
+    }
+    if let Some((K::AT | K::AT_AT, _)) = significant.peek() {
+        significant.next();
+        if !amount(&mut significant) {
+            return false;
+        }
+    }
+    significant.next().is_none()
+}
+
+/// [`first_posting_defect`], always by the full rule.
+fn full_posting_check(tokens: &[(K, Range<usize>)], end: usize, src: &str) -> Option<HeaderDefect> {
     let mut c = Cursor {
         tokens: tokens
             .iter()
@@ -630,6 +744,173 @@ pub(super) fn defect_message(place: &str, defect: &HeaderDefect, text: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tokens of the given kinds and lengths, laid end to end.
+    fn laid(spec: &[(K, usize)]) -> (Vec<(K, Range<usize>)>, usize) {
+        let mut at = 0;
+        let tokens = spec
+            .iter()
+            .map(|&(kind, len)| {
+                let range = at..at + len;
+                at += len;
+                (kind, range)
+            })
+            .collect();
+        (tokens, at)
+    }
+
+    /// The plain-line shortcuts take the shapes they are for, the full rules
+    /// agree on each of them, and anything else goes to the full rules.
+    #[test]
+    fn test_plain_line_shortcuts_take_the_common_shapes() {
+        use K::{
+            ACCOUNT, AT, AT_AT, BOOL_TRUE, COMMA, COMMENT, CURRENCY, DATE, FLAG, L_BRACE,
+            L_BRACE_HASH, L_DOUBLE_BRACE, META_KEY, MINUS, NUMBER, R_BRACE, R_DOUBLE_BRACE, STRING,
+            WHITESPACE as WS,
+        };
+        let plain_postings: &[&[(K, usize)]] = &[
+            &[(ACCOUNT, 9)],
+            &[(ACCOUNT, 9), (WS, 2), (NUMBER, 4), (WS, 1), (CURRENCY, 3)],
+            &[
+                (ACCOUNT, 9),
+                (WS, 2),
+                (MINUS, 1),
+                (NUMBER, 4),
+                (WS, 1),
+                (CURRENCY, 3),
+                (WS, 1),
+                (COMMENT, 3),
+            ],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (NUMBER, 2),
+                (WS, 1),
+                (CURRENCY, 4),
+                (WS, 1),
+                (L_BRACE, 1),
+                (NUMBER, 6),
+                (WS, 1),
+                (CURRENCY, 3),
+                (R_BRACE, 1),
+            ],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (MINUS, 1),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 4),
+                (WS, 1),
+                (L_BRACE, 1),
+                (NUMBER, 6),
+                (WS, 1),
+                (CURRENCY, 3),
+                (COMMA, 1),
+                (WS, 1),
+                (DATE, 10),
+                (COMMA, 1),
+                (STRING, 3),
+                (R_BRACE, 1),
+                (WS, 1),
+                (AT, 1),
+                (WS, 1),
+                (NUMBER, 5),
+                (WS, 1),
+                (CURRENCY, 3),
+            ],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (NUMBER, 2),
+                (WS, 1),
+                (CURRENCY, 3),
+                (WS, 1),
+                (L_DOUBLE_BRACE, 2),
+                (NUMBER, 3),
+                (WS, 1),
+                (CURRENCY, 3),
+                (R_DOUBLE_BRACE, 2),
+                (WS, 1),
+                (AT_AT, 2),
+                (WS, 1),
+                (NUMBER, 3),
+                (WS, 1),
+                (CURRENCY, 3),
+            ],
+        ];
+        for spec in plain_postings {
+            let (tokens, end) = laid(spec);
+            let src = " ".repeat(end);
+            assert!(is_plain_posting(&tokens), "{spec:?}");
+            assert!(full_posting_check(&tokens, end, &src).is_none(), "{spec:?}");
+        }
+        let other_postings: &[&[(K, usize)]] = &[
+            &[(FLAG, 1), (WS, 1), (ACCOUNT, 9)],
+            &[(ACCOUNT, 9), (WS, 1), (NUMBER, 1), (WS, 1), (CURRENCY, 1)],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 3),
+                (L_BRACE_HASH, 2),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 3),
+                (R_BRACE, 1),
+            ],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 3),
+                (L_BRACE, 1),
+                (R_BRACE, 1),
+            ],
+            &[
+                (ACCOUNT, 9),
+                (WS, 1),
+                (NUMBER, 1),
+                (WS, 1),
+                (CURRENCY, 3),
+                (WS, 1),
+                (NUMBER, 1),
+            ],
+            &[(ACCOUNT, 9), (WS, 1), (CURRENCY, 3)],
+        ];
+        for spec in other_postings {
+            assert!(!is_plain_posting(&laid(spec).0), "{spec:?}");
+        }
+        let plain_meta: &[&[(K, usize)]] = &[
+            &[(META_KEY, 3), (WS, 1), (STRING, 5)],
+            &[
+                (META_KEY, 3),
+                (WS, 1),
+                (BOOL_TRUE, 4),
+                (WS, 1),
+                (COMMENT, 3),
+            ],
+            &[(META_KEY, 3), (WS, 1), (CURRENCY, 3)],
+            &[(META_KEY, 3), (WS, 1), (DATE, 10)],
+        ];
+        for spec in plain_meta {
+            let (tokens, end) = laid(spec);
+            let src = " ".repeat(end);
+            assert!(is_plain_meta_line(&tokens), "{spec:?}");
+            assert!(first_meta_defect(&tokens, end, &src).is_none(), "{spec:?}");
+        }
+        let other_meta: &[&[(K, usize)]] = &[
+            &[(META_KEY, 3)],
+            &[(META_KEY, 3), (WS, 1), (NUMBER, 1)],
+            &[(META_KEY, 3), (WS, 1), (CURRENCY, 1)],
+            &[(META_KEY, 3), (WS, 1), (STRING, 3), (WS, 1), (STRING, 3)],
+        ];
+        for spec in other_meta {
+            assert!(!is_plain_meta_line(&laid(spec).0), "{spec:?}");
+        }
+    }
 
     /// Lex `line` with the real lexer and run the rule over its tokens, the
     /// way the converter does.

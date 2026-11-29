@@ -10,14 +10,14 @@ use rustledger_query::executor::{BalanceDiscrepancies, LedgerContext};
 use rustledger_query::{Executor, Value, parse as parse_query};
 use std::io::Write;
 
-/// Cap on the dynamic width passed to `write!("{:width$}", .., width = w)`.
-/// `std::fmt::rt::Argument::from_usize` panics with "Formatting argument
-/// out of range" when the runtime width exceeds `u16::MAX`. Cells wider
-/// than this cap are still written verbatim because `write!` does not
-/// truncate when content length exceeds the requested width — capping
-/// only suppresses padding, which is the correct fallback at this scale
-/// (no terminal can usefully align 65k-character columns). Surfaces on
-/// JOURNAL queries with thousands of lots in the `balance` column (#1086).
+/// Cap on a text column's width. Cells wider than this cap are still written
+/// verbatim — capping only suppresses padding, which is the correct fallback
+/// at this scale (no terminal can usefully align 65k-character columns).
+/// Surfaces on JOURNAL queries with thousands of lots in the `balance` column
+/// (#1086). It began as the bound `write!("{:width$}", ..)` accepts
+/// (`std::fmt::rt::Argument::from_usize` panics past `u16::MAX`); the cells
+/// are now padded by [`write_padded`], which has no such limit, and the cap
+/// stays so a wide column pads as it always has.
 const MAX_COLUMN_WIDTH: usize = u16::MAX as usize;
 
 /// The executor a query runs on, set up from the loaded ledger.
@@ -181,15 +181,21 @@ fn write_text<W: Write>(
                 .enumerate()
                 .map(|(i, value)| {
                     let col_ctx = col_contexts.get(i).unwrap_or(ctx);
-                    escape_untrusted_line(&format_value(value, numberify, col_ctx)).into_owned()
+                    let cell = format_value(value, numberify, col_ctx);
+                    // Keep the cell itself when there is nothing to escape,
+                    // rather than copying it.
+                    let escaped = match escape_untrusted_line(&cell) {
+                        std::borrow::Cow::Owned(escaped) => Some(escaped),
+                        std::borrow::Cow::Borrowed(_) => None,
+                    };
+                    escaped.unwrap_or(cell)
                 })
                 .collect()
         })
         .collect();
 
     // Calculate column widths using per-column contexts. Each column is
-    // clamped to `MAX_COLUMN_WIDTH` to keep the dynamic width passed to
-    // `write!` below within the stdlib's `u16::MAX` cap — see the constant.
+    // clamped to `MAX_COLUMN_WIDTH` — see the constant.
     let mut widths: Vec<usize> = headers
         .iter()
         .map(|c| c.len().min(MAX_COLUMN_WIDTH))
@@ -217,48 +223,77 @@ fn write_text<W: Write>(
     // Print header (right-align numeric column headers to match Python)
     for (i, col) in headers.iter().enumerate() {
         if i > 0 {
-            write!(writer, "  ")?;
+            writer.write_all(b"  ")?;
         }
-        if i < is_numeric_col.len() && is_numeric_col[i] {
-            write!(writer, "{:>width$}", col, width = widths[i])?;
-        } else {
-            write!(writer, "{:width$}", col, width = widths[i])?;
-        }
+        let right = i < is_numeric_col.len() && is_numeric_col[i];
+        write_padded(writer, col, widths[i], right)?;
     }
-    writeln!(writer)?;
+    writer.write_all(b"\n")?;
 
     // Print separator
     for (i, width) in widths.iter().enumerate() {
         if i > 0 {
-            write!(writer, "  ")?;
+            writer.write_all(b"  ")?;
         }
-        write!(writer, "{}", "-".repeat(*width))?;
+        write_fill(writer, b'-', *width)?;
     }
-    writeln!(writer)?;
+    writer.write_all(b"\n")?;
 
     // Print rows using per-column display contexts
     for row in &cells {
         for (i, formatted) in row.iter().enumerate() {
             if i > 0 {
-                write!(writer, "  ")?;
+                writer.write_all(b"  ")?;
             }
             if i < widths.len() {
                 // Right-align numeric columns to match Python beancount
-                if i < is_numeric_col.len() && is_numeric_col[i] {
-                    write!(writer, "{:>width$}", formatted, width = widths[i])?;
-                } else {
-                    write!(writer, "{:width$}", formatted, width = widths[i])?;
-                }
+                let right = i < is_numeric_col.len() && is_numeric_col[i];
+                write_padded(writer, formatted, widths[i], right)?;
             } else {
-                write!(writer, "{formatted}")?;
+                writer.write_all(formatted.as_bytes())?;
             }
         }
-        writeln!(writer)?;
+        writer.write_all(b"\n")?;
     }
 
     // Print row count
     writeln!(writer)?;
     writeln!(writer, "{} row(s)", result.rows.len())?;
+    Ok(())
+}
+
+/// Write `cell` padded with spaces to `width`, after it or (`right`) before
+/// it: what `{:width$}` and `{:>width$}` print, in one write per run of
+/// spaces rather than the formatter's one per space.
+///
+/// The width counts `char`s, as the formatter's does, so a cell of
+/// multi-byte text pads exactly as it did; a cell at or past `width` gets
+/// no padding.
+fn write_padded<W: Write>(
+    writer: &mut W,
+    cell: &str,
+    width: usize,
+    right: bool,
+) -> std::io::Result<()> {
+    let fill = width.saturating_sub(cell.chars().count());
+    if right {
+        write_fill(writer, b' ', fill)?;
+        writer.write_all(cell.as_bytes())
+    } else {
+        writer.write_all(cell.as_bytes())?;
+        write_fill(writer, b' ', fill)
+    }
+}
+
+/// Write `count` copies of the ASCII byte `byte`.
+fn write_fill<W: Write>(writer: &mut W, byte: u8, count: usize) -> std::io::Result<()> {
+    let chunk = [byte; 64];
+    let mut left = count;
+    while left > 0 {
+        let n = left.min(chunk.len());
+        writer.write_all(&chunk[..n])?;
+        left -= n;
+    }
     Ok(())
 }
 
@@ -716,6 +751,27 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
     use rustledger_core::{Amount, Cost, Inventory, Position};
+
+    /// `write_padded` prints what the `{:width$}` / `{:>width$}` it replaced
+    /// printed: the width counts chars, not bytes, and a cell at or past the
+    /// width is not padded (or cut).
+    #[test]
+    fn test_write_padded_matches_the_formatter() {
+        let long = "x".repeat(150);
+        for cell in ["", "a", "USD", "Ünïcödé", "日本語", "€100.00 EUR", &long] {
+            for width in [0, 1, 3, 7, 10, 64, 65, 200] {
+                let mut left = Vec::new();
+                write_padded(&mut left, cell, width, false).unwrap();
+                assert_eq!(String::from_utf8(left).unwrap(), format!("{cell:width$}"));
+                let mut right = Vec::new();
+                write_padded(&mut right, cell, width, true).unwrap();
+                assert_eq!(String::from_utf8(right).unwrap(), format!("{cell:>width$}"));
+            }
+        }
+        let mut dashes = Vec::new();
+        write_fill(&mut dashes, b'-', 130).unwrap();
+        assert_eq!(dashes, "-".repeat(130).into_bytes());
+    }
 
     /// The precision histogram must describe the numbers that are PRINTED.
     ///

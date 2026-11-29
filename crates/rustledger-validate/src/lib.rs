@@ -1086,6 +1086,10 @@ fn validate_phase_inner<D: ValidatableDirective>(
         // could never fire: this loop walks `keyed`, sorted by
         // `booking_sort_key` (date first) immediately above, so `date <
         // last` was unreachable. Removed with the code (#1970).
+        //
+        // The ONE read of `today`: `ValidationSession::reads_today` says
+        // whether it happens, so a caller can skip computing it. A second
+        // read must be added there too.
         if phase == Phase::Early && state.options.warn_future_dates && date > today {
             errors.push(ValidationError::new(
                 ErrorCode::FutureDate,
@@ -1590,6 +1594,20 @@ impl ValidationSession<Pending> {
             state: LedgerState::with_options(options),
             _phase: std::marker::PhantomData,
         }
+    }
+
+    /// Whether the phases read the `today` they are given: only the
+    /// future-date check does, and only with
+    /// [`ValidationOptions::warn_future_dates`]. When this is `false`, any
+    /// date gives the same result.
+    ///
+    /// The local date costs a load of the system time zone, which walks the
+    /// whole zoneinfo database (2.5M instructions, ~0.7% of `rledger check`
+    /// on a 10k-transaction ledger), so a caller can skip it when it is not
+    /// read.
+    #[must_use]
+    pub const fn reads_today(&self) -> bool {
+        self.state.options.warn_future_dates
     }
 
     /// Run [`Phase::Early`] over a slice of raw [`Directive`]s.
@@ -2393,6 +2411,34 @@ mod tests {
             !errors.iter().any(|e| e.code == ErrorCode::FutureDate),
             "with today=2025-01-01 the 2024-06-15 directive must not trigger a FutureDate warning"
         );
+    }
+
+    /// `reads_today` is what lets the loader skip loading the system time
+    /// zone: when it says `false`, the result must not depend on `today`.
+    #[test]
+    fn test_reads_today_false_means_today_is_not_read() {
+        let directives = vec![Directive::Open(Open {
+            date: date(2024, 6, 15),
+            account: "Assets:Bank".into(),
+            currencies: vec![],
+            booking: None,
+            meta: Default::default(),
+        })];
+        let quiet = ValidationOptions::default();
+        assert!(!ValidationSession::new(quiet.clone()).reads_today());
+        assert!(ValidationSession::new(quiet.clone().with_warn_future_dates(true)).reads_today());
+        let render = |errors: Vec<ValidationError>| format!("{errors:?}");
+        let before = render(validate_with_today(
+            &directives,
+            quiet.clone(),
+            date(2024, 1, 1),
+        ));
+        for today in [date(2025, 1, 1), NaiveDate::MIN, NaiveDate::MAX] {
+            assert_eq!(
+                render(validate_with_today(&directives, quiet.clone(), today)),
+                before
+            );
+        }
     }
 
     #[test]

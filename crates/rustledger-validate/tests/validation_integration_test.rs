@@ -1043,6 +1043,33 @@ fn test_validate_reports_an_account_metadata_value_with_an_invalid_root() {
     assert!(errors[0].contains("\"Assets:B\""), "{errors:?}");
 }
 
+/// An account metadata value naming an opened account skips the name check
+/// only when that account's `open` passed it: one opened under an invalid
+/// name is still reported where the metadata names it, as well as on the
+/// `open`, under the default roots and under renamed ones.
+#[test]
+fn test_validate_reports_account_metadata_naming_an_invalid_opened_account() {
+    const ROOTS: [&str; 5] = ["Assets", "Liabilities", "Equity", "Income", "Expenses"];
+    let source =
+        "2024-01-01 open Foo:Bar\n2024-01-01 open Assets:A\n  kk: Foo:Bar\n  jj: Assets:A\n";
+    let errors = meta_account_errors(source, &ROOTS);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors.iter().all(|e| e.contains("\"Foo:Bar\"")),
+        "{errors:?}"
+    );
+
+    let renamed = ["Actifs", "Liabilities", "Equity", "Income", "Expenses"];
+    let source =
+        "2024-01-01 open Assets:A\n2024-01-01 open Actifs:A\n  kk: Assets:A\n  jj: Actifs:A\n";
+    let errors = meta_account_errors(source, &renamed);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors.iter().all(|e| e.contains("\"Assets:A\"")),
+        "{errors:?}"
+    );
+}
+
 /// Invalid account metadata values are reported in the order written, as
 /// bean-check 3.2.3 reports them (`zz`, `aa`, `mm` here, lines 2 to 4), not
 /// sorted by key. Sorting was only needed while `Metadata` was a hash map

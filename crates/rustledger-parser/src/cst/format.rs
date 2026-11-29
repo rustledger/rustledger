@@ -1098,6 +1098,13 @@ impl Out {
         self.text.push_str(s);
     }
 
+    /// The text written so far, to append copied text to in place (as
+    /// [`Out::push_str`] does) without building it in a `String` of its own
+    /// first. Never for the formatter's own line endings.
+    const fn copied_text(&mut self) -> &mut String {
+        &mut self.text
+    }
+
     /// Write `suffix` (a same-line trailing comment) at the end of the line
     /// being written: just before the next line ending the formatter writes
     /// itself, never before a `\n` copied inside a string literal (#3046).
@@ -1860,11 +1867,11 @@ pub fn compute_alignment(sf: &SourceFile, style: GroupingStyle<'_>) -> PostingAl
                 continue;
             };
             let mut lhs = 0usize;
-            if let Some(flag) = p.flag() {
-                lhs += display_width(flag.text()) + 1; // `! ` etc.
+            if let Some((_, flag)) = p.flag_text() {
+                lhs += display_width(flag) + 1; // `! ` etc.
             }
-            if let Some(account) = p.account() {
-                lhs += display_width(account.text());
+            if let Some(account) = p.account_text() {
+                lhs += display_width(account);
             }
 
             // Only postings that render a number drive the alignment
@@ -1879,8 +1886,8 @@ pub fn compute_alignment(sf: &SourceFile, style: GroupingStyle<'_>) -> PostingAl
             // disagreed and round-tripping never converged (issue #1290).
             // `amount_number_text` is the shared predicate that keeps
             // this pre-pass in lockstep with `emit_posting`.
-            if let Some(amt) = p.amount()
-                && let Some(text) = amount_number_text(&amt, style)
+            if let Some(amt) = p.amount_green()
+                && let Some(text) = amount_number_text(amt, style)
             {
                 any_aligned_posting = true;
                 max_lhs = max_lhs.max(lhs);
@@ -1910,40 +1917,51 @@ pub fn compute_alignment(sf: &SourceFile, style: GroupingStyle<'_>) -> PostingAl
 /// disagree about which postings participate in alignment — the bug
 /// class behind #1290 (amount-less postings) and its currency-only
 /// sibling.
-fn amount_number_text(amt: &ast::Amount, group: GroupingStyle<'_>) -> Option<String> {
+fn amount_number_text<'a>(
+    amt: ast::GreenAmount<'a>,
+    group: GroupingStyle<'_>,
+) -> Option<std::borrow::Cow<'a, str>> {
     let text = amount_value_text(amt, group);
     (!text.is_empty()).then_some(text)
 }
 
 /// Render an amount's value portion (number or arithmetic
 /// expression) as a string, EXCLUDING the trailing currency.
-/// Mirrors the value half of [`format_amount`].
-fn amount_value_text(amt: &ast::Amount, group: GroupingStyle<'_>) -> String {
-    let mut buf = String::new();
+/// Mirrors the value half of [`format_amount`]. Borrowed from the tree for
+/// the common shape (an unsigned number with nothing to regroup): this runs
+/// for every posting in the alignment pass and again in the emitter.
+fn amount_value_text<'a>(
+    amt: ast::GreenAmount<'a>,
+    group: GroupingStyle<'_>,
+) -> std::borrow::Cow<'a, str> {
     if amt.is_arithmetic() {
-        emit_amount_subnode_expression(amt.syntax(), group, &mut buf);
-        return buf;
+        let mut buf = String::new();
+        emit_amount_subnode_expression(amt.green_tokens(), group, &mut buf);
+        return std::borrow::Cow::Owned(buf);
     }
-    if let Some(sign) = amt.sign()
-        && sign.is_minus()
-    {
+    let minus = amt.sign_is_minus();
+    let Some(n) = amt.number_text() else {
+        return std::borrow::Cow::Borrowed(if minus { "-" } else { "" });
+    };
+    // `amt.currency()` is a CST child lookup, and `groups()` ignores the
+    // currency entirely under the default style — so resolving it first
+    // costs a tree walk to answer a question already settled. That is per
+    // posting, per PARSE, because `compute_alignment` runs on every parse
+    // (see `convert.rs`), long before anything asks to be formatted. It
+    // measured 1.35% of the load pipeline's instructions.
+    //
+    // Same short-circuit `emit_amount_expression` already applies to
+    // `run_currency`; these two sites were missed when that was added.
+    let grouped = group.groups_anything() && group.groups(amt.currency_text());
+    let number = canonical_number(n, grouped);
+    if minus {
+        let mut buf = String::with_capacity(number.len() + 1);
         buf.push('-');
+        buf.push_str(&number);
+        std::borrow::Cow::Owned(buf)
+    } else {
+        number
     }
-    if let Some(n) = amt.number() {
-        // `amt.currency()` is a CST child lookup, and `groups()` ignores the
-        // currency entirely under the default style — so resolving it first
-        // costs a tree walk to answer a question already settled. That is per
-        // posting, per PARSE, because `compute_alignment` runs on every parse
-        // (see `convert.rs`), long before anything asks to be formatted. It
-        // measured 1.35% of the load pipeline's instructions.
-        //
-        // Same short-circuit `emit_amount_expression` already applies to
-        // `run_currency`; these two sites were missed when that was added.
-        let grouped = group.groups_anything()
-            && group.groups(amt.currency().as_ref().map(ast::CurrencyName::text));
-        buf.push_str(&canonical_number(n.text(), grouped));
-    }
-    buf
 }
 
 fn emit_directive(
@@ -2035,7 +2053,7 @@ fn push_comment_text(out: &mut Out, text: &str) {
 /// (that gap is collapsed by `emit_leading_comments`, as before).
 fn leading_blank_lines(node: &crate::SyntaxNode) -> usize {
     let mut blanks = 0;
-    for el in node.children_with_tokens() {
+    for el in ast::children_with_green_tokens(node) {
         let rowan::NodeOrToken::Token(t) = el else {
             break;
         };
@@ -2062,7 +2080,7 @@ fn emit_leading_comments(node: &crate::SyntaxNode, out: &mut Out) {
     let mut seen_comment = false;
     let mut line_has_comment = false;
     let mut pending = 0usize;
-    for el in node.children_with_tokens() {
+    for el in ast::children_with_green_tokens(node) {
         let rowan::NodeOrToken::Token(t) = el else {
             break;
         };
@@ -2299,7 +2317,7 @@ fn emit_pad(d: &ast::PadDirective, group: GroupingStyle<'_>, out: &mut Out) {
 /// from drifting apart again.
 fn emit_header_tags_and_links(node: &crate::SyntaxNode, out: &mut Out) {
     let mut seen_content = false;
-    for el in node.children_with_tokens() {
+    for el in ast::children_with_green_tokens(node) {
         let rowan::NodeOrToken::Token(t) = el else {
             // A child NODE is header content, not a reason to stop. For today's
             // two callers it can only be a META_ENTRY, which sits past the
@@ -2548,20 +2566,19 @@ fn emit_transaction(
     group: GroupingStyle<'_>,
     out: &mut Out,
 ) {
-    let date = d.date();
-    out.push_str(date.as_ref().map_or("", AstToken::text));
+    out.push_str(d.date_text().unwrap_or(""));
     out.push(' ');
     let flag = transaction_flag_string(d);
-    out.push_str(&flag);
+    out.push_str(flag);
     let flag_end = out.len();
-    let (payee, narration) = d.payee_and_narration();
+    let (payee, narration) = d.payee_and_narration_text();
     if let Some(payee) = payee {
         out.push(' ');
-        out.push_str(payee.text());
+        out.push_str(payee);
     }
     if let Some(narration) = narration {
         out.push(' ');
-        out.push_str(narration.text());
+        out.push_str(narration);
     }
     // Header-region tags/links — emitted in source order
     // (typed `.tags()` / `.links()` accessors return each kind
@@ -2576,7 +2593,7 @@ fn emit_transaction(
     // a leading one — otherwise this loop would break immediately and
     // emit no header tags (#1321).
     let mut seen_content = false;
-    for el in d.syntax().children_with_tokens() {
+    for el in ast::children_with_green_tokens(d.syntax()) {
         let rowan::NodeOrToken::Token(t) = el else {
             break;
         };
@@ -2635,7 +2652,7 @@ fn emit_transaction(
     // line of its own, it was a different comment (trailing in the input,
     // standalone in the output), and the certifier demoted the transaction.
     let mut tag_line_open = false;
-    for el in d.syntax().children_with_tokens() {
+    for el in ast::children_with_green_tokens(d.syntax()) {
         match el {
             rowan::NodeOrToken::Node(n) => {
                 if tag_line_open {
@@ -2695,17 +2712,15 @@ fn emit_transaction(
     }
 }
 
-fn transaction_flag_string(d: &ast::Transaction) -> String {
+fn transaction_flag_string(d: &ast::Transaction) -> &str {
     use crate::cst::ast::TransactionFlagKind;
-    match d.flag() {
-        None => "*".to_string(),
-        Some(f) => match f.classify() {
-            TransactionFlagKind::Star | TransactionFlagKind::Txn => "*".to_string(),
-            TransactionFlagKind::Pending => "!".to_string(),
-            TransactionFlagKind::Hash => "#".to_string(),
-            TransactionFlagKind::Letter | TransactionFlagKind::CurrencyLetter => {
-                f.text().to_string()
-            }
+    match d.flag_text() {
+        None => "*",
+        Some((kind, text)) => match kind {
+            TransactionFlagKind::Star | TransactionFlagKind::Txn => "*",
+            TransactionFlagKind::Pending => "!",
+            TransactionFlagKind::Hash => "#",
+            TransactionFlagKind::Letter | TransactionFlagKind::CurrencyLetter => text,
         },
     }
 }
@@ -2727,21 +2742,20 @@ fn emit_posting(
 
     out.push_str(INDENT);
     let mut col = INDENT.len();
-    if let Some(flag) = p.flag() {
-        out.push_str(flag.text());
+    if let Some((_, flag)) = p.flag_text() {
+        out.push_str(flag);
         out.push(' ');
-        col += display_width(flag.text()) + 1;
+        col += display_width(flag) + 1;
     }
-    let account = p.account();
-    let account_text = account.as_ref().map_or("", AstToken::text);
+    let account_text = p.account_text().unwrap_or("");
     out.push_str(account_text);
     col += display_width(account_text);
 
-    if let Some(amt) = p.amount() {
+    if let Some(amt) = p.amount_green() {
         // `amount_number_text` is the shared "does this render a number?"
         // predicate (see `compute_alignment`); a currency-only amount
         // returns `None` and prints no number.
-        if let Some(value) = amount_number_text(&amt, group) {
+        if let Some(value) = amount_number_text(amt, group) {
             // Two stages of padding:
             //   1) Account end → start of number field (`number_col`).
             //      Fall back to 2 spaces when the LHS already exceeds
@@ -2756,9 +2770,9 @@ fn emit_posting(
                 out.push(' ');
             }
             out.push_str(&value);
-            if let Some(c) = amt.currency() {
+            if let Some(c) = amt.currency_text() {
                 out.push(' ');
-                out.push_str(c.text());
+                out.push_str(c);
             }
             if let Some(cs) = p.cost_spec() {
                 out.push(' ');
@@ -2780,7 +2794,7 @@ fn emit_posting(
             // these postings from the column width so a long currency-only
             // account cannot widen the file.
             for part in [
-                amt.currency().map(|c| c.text().to_string()),
+                amt.currency_text().map(str::to_string),
                 p.cost_spec().map(|cs| format_cost_spec(&cs, group)),
                 p.price_annotation()
                     .map(|pa| format_price_annotation(&pa, group)),
@@ -2822,7 +2836,7 @@ fn emit_posting(
     // (spliced above) is not duplicated here.
     let mut past_header = false;
     let mut seen_content = false;
-    for el in p.syntax().children_with_tokens() {
+    for el in ast::children_with_green_tokens(p.syntax()) {
         match el {
             rowan::NodeOrToken::Node(n) => {
                 // Header child nodes (AMOUNT / COST_SPEC / PRICE_ANNOTATION)
@@ -2861,7 +2875,7 @@ fn emit_posting(
 fn format_amount(amt: &ast::Amount, group: GroupingStyle<'_>) -> String {
     let mut out = String::new();
     if amt.is_arithmetic() {
-        emit_amount_subnode_expression(amt.syntax(), group, &mut out);
+        emit_amount_subnode_expression(ast::green_child_tokens(amt.syntax()), group, &mut out);
         if let Some(c) = amt.currency() {
             if !out.is_empty() {
                 out.push(' ');
@@ -2919,10 +2933,7 @@ fn format_cost_spec(cs: &ast::CostSpec, group: GroupingStyle<'_>) -> String {
     // is identical to balance/price/AMOUNT-subnode arithmetic — most
     // importantly, unary `+`/`-` stays tight (`{-500 USD}`, not
     // `{- 500 USD}`) and COMMA stays tight.
-    let inner_tokens: Vec<crate::SyntaxToken> = cs
-        .syntax()
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
+    let inner_tokens: Vec<ast::GreenToken<'_>> = ast::green_child_tokens(cs.syntax())
         .filter(|t| {
             !matches!(
                 t.kind(),
@@ -3042,9 +3053,7 @@ fn canonical_number(text: &str, group: bool) -> std::borrow::Cow<'_, str> {
 /// corruption — a balance assertion that previously asserted a
 /// debit would assert a credit after a round-trip.
 fn emit_amount_expression(node: &crate::SyntaxNode, group: GroupingStyle<'_>, out: &mut Out) {
-    let raw: Vec<crate::SyntaxToken> = node
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
+    let raw: Vec<ast::GreenToken<'_>> = ast::green_child_tokens(node)
         .filter(|t| !is_trivia_kind(t.kind()))
         .skip_while(|t| {
             !matches!(
@@ -3078,25 +3087,20 @@ fn emit_amount_expression(node: &crate::SyntaxNode, group: GroupingStyle<'_>, ou
         }
     }
     let end = first_currency_idx.unwrap_or(raw.len());
-    let mut text = String::new();
-    write_canonical_token_sequence(&raw[..end], group, &mut text);
-    out.push_str(&text);
+    write_canonical_token_sequence(&raw[..end], group, out.copied_text());
 }
 
 /// Emit an `AMOUNT` subnode's expression region: every non-trivia
 /// token minus the trailing `CURRENCY` (caller re-emits the
 /// currency itself). Used by [`format_amount`] for arithmetic
 /// posting amounts like `-(1.00 + 2.00) USD`.
-fn emit_amount_subnode_expression(
-    node: &crate::SyntaxNode,
+fn emit_amount_subnode_expression<'a>(
+    tokens: impl Iterator<Item = ast::GreenToken<'a>>,
     group: GroupingStyle<'_>,
     out: &mut String,
 ) {
-    let mut tokens: Vec<crate::SyntaxToken> = node
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .filter(|t| !is_trivia_kind(t.kind()))
-        .collect();
+    let mut tokens: Vec<ast::GreenToken<'a>> =
+        tokens.filter(|t| !is_trivia_kind(t.kind())).collect();
     if let Some(last) = tokens.last()
         && last.kind() == crate::SyntaxKind::CURRENCY
     {
@@ -3135,16 +3139,16 @@ fn emit_amount_subnode_expression(
 /// the ledger default instead is how `{1,234,567.89 USD}` came out grouped
 /// while a plain `1234567.89 USD` posting in the same file stayed bare — USD
 /// had declared `render_commas: FALSE` and only one of the two honored it.
-fn run_currency(tokens: &[crate::SyntaxToken]) -> Option<&str> {
+fn run_currency<'a>(tokens: &[ast::GreenToken<'a>]) -> Option<&'a str> {
     tokens
         .iter()
         .rev()
         .find(|t| t.kind() == crate::SyntaxKind::CURRENCY)
-        .map(rowan::SyntaxToken::text)
+        .map(|t| t.text())
 }
 
 fn write_canonical_token_sequence(
-    tokens: &[crate::SyntaxToken],
+    tokens: &[ast::GreenToken<'_>],
     group: GroupingStyle<'_>,
     out: &mut String,
 ) {
@@ -3204,10 +3208,7 @@ fn balance_tolerance(
     // rather than mid-walk.
     let run_group = group.groups_anything() && {
         // Only materialized when something groups — see above.
-        let toks: Vec<crate::SyntaxToken> = node
-            .children_with_tokens()
-            .filter_map(rowan::NodeOrToken::into_token)
-            .collect();
+        let toks: Vec<ast::GreenToken<'_>> = ast::green_child_tokens(node).collect();
         group.groups(run_currency(&toks))
     };
     // The tolerance is an EXPRESSION, not a number: `~ 0.005 + 0.005 USD` and
@@ -3331,27 +3332,21 @@ fn emit_meta_entry(m: &MetaEntry, indent: &str, group: GroupingStyle<'_>, out: &
     // write_canonical_token_sequence so the spacing rules — unary +/-
     // tight, COMMA tight, paren-tight, NUMBER canonicalized — are
     // shared with the balance/price/cost-spec/posting-amount paths.
-    let content: Vec<crate::SyntaxToken> = m
-        .syntax()
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .filter(|t| {
-            !matches!(
-                t.kind(),
-                crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::NEWLINE
-            )
-        })
-        .collect();
-    let mut iter = content.iter();
-    if let Some(key) = iter.next() {
+    let mut content = ast::green_child_tokens(m.syntax()).filter(|t| {
+        !matches!(
+            t.kind(),
+            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::NEWLINE
+        )
+    });
+    if let Some(key) = content.next() {
         out.push_str(key.text());
     }
-    let value_tokens: Vec<crate::SyntaxToken> = iter.cloned().collect();
+    let value_tokens: Vec<ast::GreenToken<'_>> = content.collect();
     if !value_tokens.is_empty() {
         out.push(' ');
-        let mut text = String::new();
-        write_canonical_token_sequence(&value_tokens, group, &mut text);
-        out.push_str(&text);
+        // Written as copied text: the sequence holds no line ending of the
+        // formatter's own (a `\n` inside a string token is the string's).
+        write_canonical_token_sequence(&value_tokens, group, out.copied_text());
     }
     out.push('\n');
 }

@@ -160,10 +160,14 @@ pub fn validate_transaction_late(
         return;
     }
 
-    // Compute tolerances and check transaction balance.
-    let tolerances = calculate_tolerances(txn, &state.options);
+    // Check transaction balance, computing the tolerances only if the
+    // check reads them.
     let before = errors.len();
-    validate_transaction_balance(txn, &tolerances, errors);
+    validate_transaction_balance(
+        txn,
+        || std::borrow::Cow::Owned(calculate_tolerances(txn, &state.options)),
+        errors,
+    );
     if errors.len() > before && kept_under_error_recovery(&state.options, location) {
         errors.truncate(before);
     }
@@ -563,9 +567,16 @@ pub fn validate_posting_currency(
 ///    each cost or price contributes
 ///    `min(units_quantum * tolerance_multiplier * number, 0.5)`, summed per
 ///    currency (see [`rustledger_booking::transaction_tolerances`])
-pub fn validate_transaction_balance(
+///
+/// `tolerances` is called only when they are read: only a transaction whose
+/// `rust_decimal` residual is not exactly zero is compared against them, and
+/// that is almost none. The validator's walk passes [`calculate_tolerances`],
+/// so a balanced transaction no longer builds a tolerance map it never reads
+/// (~2% of `rledger check`). The tolerances are a pure function of the
+/// transaction, so when they are computed cannot change the result.
+pub fn validate_transaction_balance<'t>(
     txn: &Transaction,
-    tolerances: &FxHashMap<rustledger_core::Currency, Decimal>,
+    tolerances: impl FnOnce() -> std::borrow::Cow<'t, FxHashMap<rustledger_core::Currency, Decimal>>,
     errors: &mut Vec<ValidationError>,
 ) {
     // Skip balance checking if there are any empty cost specs (e.g., `{}`).
@@ -630,6 +641,7 @@ pub fn validate_transaction_balance(
     // Slow path: use arbitrary-precision arithmetic for edge cases where
     // Decimal's 28-digit precision causes false positives.
     let residuals = rustledger_booking::calculate_residual_precise(txn);
+    let tolerances = tolerances();
 
     for (currency, residual) in &residuals {
         // Get the tolerance for this currency, defaulting to 0 (exact balance).
@@ -856,6 +868,17 @@ pub fn process_inventory_addition(
     inv.add(position)
 }
 
+/// [`validate_transaction_balance`] against a map computed up front, for the
+/// tests that pin its verdicts.
+#[cfg(test)]
+fn balance_with_map(
+    txn: &Transaction,
+    tolerances: &FxHashMap<rustledger_core::Currency, Decimal>,
+    errors: &mut Vec<ValidationError>,
+) {
+    validate_transaction_balance(txn, || std::borrow::Cow::Borrowed(tolerances), errors);
+}
+
 #[cfg(test)]
 mod tolerance_tests {
     //! Direct unit tests for `calculate_tolerances` (#1309 cluster 3).
@@ -1027,7 +1050,7 @@ mod tolerance_tests {
                 "22 capped 0.5s"
             );
             let mut errors = Vec::new();
-            validate_transaction_balance(&txn, &tolerances, &mut errors);
+            balance_with_map(&txn, &tolerances, &mut errors);
             errors
                 .iter()
                 .filter(|e| e.code == ErrorCode::TransactionUnbalanced)
@@ -1117,7 +1140,7 @@ mod validator_comparison_tests {
         let txn = Transaction::new(d(2024, 1, 1), "edge")
             .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(0.01), "USD")));
         let mut errs = Vec::new();
-        validate_transaction_balance(&txn, &usd_tol(dec!(0.01)), &mut errs);
+        balance_with_map(&txn, &usd_tol(dec!(0.01)), &mut errs);
         assert!(
             !has(&errs, ErrorCode::TransactionUnbalanced),
             "a residual exactly at tolerance must pass: {errs:?}"
@@ -1129,11 +1152,49 @@ mod validator_comparison_tests {
         let txn = Transaction::new(d(2024, 1, 1), "unbalanced")
             .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(0.02), "USD")));
         let mut errs = Vec::new();
-        validate_transaction_balance(&txn, &usd_tol(dec!(0.01)), &mut errs);
+        balance_with_map(&txn, &usd_tol(dec!(0.01)), &mut errs);
         assert!(
             has(&errs, ErrorCode::TransactionUnbalanced),
             "a residual above tolerance must error: {errs:?}"
         );
+    }
+
+    /// The validator's walk computes the tolerances only for a transaction
+    /// whose residual is not exactly zero, and its verdict is the one the
+    /// eagerly computed map gives.
+    #[test]
+    fn test_validate_transaction_balance_reads_tolerances_only_off_zero() {
+        let balanced = Transaction::new(d(2024, 1, 1), "balanced")
+            .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(0.02), "USD")))
+            .with_synthesized_posting(Posting::new("Assets:B", Amount::new(dec!(-0.02), "USD")));
+        let mut errs = Vec::new();
+        validate_transaction_balance(
+            &balanced,
+            || panic!("a zero residual must not compute tolerances"),
+            &mut errs,
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+
+        let opts = ValidationOptions::default();
+        for second in [dec!(-0.015), dec!(-0.025), dec!(-0.026), dec!(-0.03)] {
+            let txn = Transaction::new(d(2024, 1, 1), "off zero")
+                .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(0.02), "USD")))
+                .with_synthesized_posting(Posting::new("Assets:B", Amount::new(second, "USD")));
+            let mut eager = Vec::new();
+            balance_with_map(&txn, &calculate_tolerances(&txn, &opts), &mut eager);
+            let mut called = false;
+            let mut lazy = Vec::new();
+            validate_transaction_balance(
+                &txn,
+                || {
+                    called = true;
+                    std::borrow::Cow::Owned(calculate_tolerances(&txn, &opts))
+                },
+                &mut lazy,
+            );
+            assert!(called, "{second}");
+            assert_eq!(format!("{eager:?}"), format!("{lazy:?}"), "{second}");
+        }
     }
 
     // ---- validate_transaction_structure: `value < Decimal::ZERO` (cost)

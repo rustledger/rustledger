@@ -36,6 +36,9 @@ pub struct KindTokenIter<'src> {
     second_bom: bool,
     /// The rest of an invalid token whose first BOM went out as a `BOM`.
     pending: Option<Range<usize>>,
+    /// Whether `bom`, `second_bom` or `pending` is set: one test per token
+    /// instead of three.
+    at_bom: bool,
 }
 
 impl<'src> KindTokenIter<'src> {
@@ -50,6 +53,7 @@ impl<'src> KindTokenIter<'src> {
             offset: if had_bom { UTF8_BOM_LEN } else { 0 },
             second_bom: false,
             pending: None,
+            at_bom: had_bom,
         }
     }
 
@@ -72,6 +76,7 @@ impl<'src> KindTokenIter<'src> {
             offset: 0,
             second_bom: stripped.starts_with(crate::bom::BOM_CHAR),
             pending: None,
+            at_bom: stripped.starts_with(crate::bom::BOM_CHAR),
         }
     }
 }
@@ -79,7 +84,32 @@ impl<'src> KindTokenIter<'src> {
 impl Iterator for KindTokenIter<'_> {
     type Item = (SyntaxKind, Range<usize>);
 
+    /// Inline for every token but the file's first BOM, the one a stripped
+    /// source starts with, and the rest of an invalid token after it
+    /// (`next_bom`), so a consumer's loop runs the lexer's inline fast path
+    /// without a call of its own.
+    // Always: a plain `#[inline]` left it out of line, a call per token.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
+        if self.at_bom {
+            let item = self.next_bom();
+            self.at_bom = self.bom.is_some() || self.pending.is_some() || self.second_bom;
+            return item;
+        }
+        let (token, span) = self.inner.next()?;
+        Some((
+            map_kind(&token),
+            span.start + self.offset..span.end + self.offset,
+        ))
+    }
+}
+
+impl KindTokenIter<'_> {
+    /// [`Iterator::next`] while a BOM entry, or the rest of the token it
+    /// starts, is still to come.
+    #[inline(never)]
+    fn next_bom(&mut self) -> Option<(SyntaxKind, Range<usize>)> {
         if let Some(bom) = self.bom.take() {
             return Some((SyntaxKind::BOM, bom));
         }
@@ -118,6 +148,9 @@ pub fn lossless_kind_tokens(source: &str) -> Vec<(SyntaxKind, Range<usize>)> {
 /// Map a lexer `Token` variant to its CST `SyntaxKind`. 1:1 mapping;
 /// token payloads (`&str` arguments) are not consulted — the CST
 /// carries bytes via the range, not via the variant payload.
+// Always: it was left out of line, a call per token.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 const fn map_kind(token: &Token<'_>) -> SyntaxKind {
     match token {
         // Literals

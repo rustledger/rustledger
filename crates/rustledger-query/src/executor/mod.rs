@@ -437,6 +437,47 @@ mod sort;
 mod system_tables;
 mod window;
 
+/// A BQL function name in upper case, as `str::to_uppercase` gives it,
+/// without allocating for a name that fits [`UpperName::INLINE`] ASCII bytes:
+/// every built-in does. A function call upper-cases its name on each row it
+/// is evaluated for, and as a `String` that was an allocation and a free per
+/// call, twice for a function taking the value path.
+pub(super) enum UpperName {
+    /// An ASCII name, upper-cased in place.
+    Inline { buf: [u8; Self::INLINE], len: usize },
+    /// Anything else, through `to_uppercase`.
+    Heap(String),
+}
+
+impl UpperName {
+    /// Longest name kept inline.
+    const INLINE: usize = 32;
+
+    pub(super) fn new(name: &str) -> Self {
+        if name.len() <= Self::INLINE && name.is_ascii() {
+            let mut buf = [0u8; Self::INLINE];
+            buf[..name.len()].copy_from_slice(name.as_bytes());
+            buf[..name.len()].make_ascii_uppercase();
+            Self::Inline {
+                buf,
+                len: name.len(),
+            }
+        } else {
+            Self::Heap(name.to_uppercase())
+        }
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            // ASCII in, ASCII out: upper-casing keeps it valid UTF-8.
+            Self::Inline { buf, len } => {
+                std::str::from_utf8(&buf[..*len]).expect("an upper-cased ASCII name is UTF-8")
+            }
+            Self::Heap(name) => name,
+        }
+    }
+}
+
 /// Position count from which a row's retained `account_balance` is replaced
 /// by [`Inventory::detached_snapshot`] (#2383). Below it there is nothing to
 /// shed, and a detached copy of every one-position cash balance measured
@@ -1987,8 +2028,8 @@ impl<'a> Executor<'a> {
         func: &FunctionCall,
         ctx: &PostingContext,
     ) -> Result<Value, QueryError> {
-        let name = func.name.to_uppercase();
-        let name = name.as_str();
+        let upper = UpperName::new(&func.name);
+        let name = upper.as_str();
         match name {
             // Metadata functions read the row's `PostingContext`, so they stay
             // on the lazy path rather than routing through the value registry.
@@ -2080,31 +2121,34 @@ impl<'a> Executor<'a> {
         func: &FunctionCall,
         ctx: &PostingContext,
     ) -> Result<Value, QueryError> {
+        // On the stack for the usual one to three arguments: this runs once
+        // per call per row, and a `Vec` was an allocation each time.
         let args = func
             .args
             .iter()
             .map(|a| self.evaluate_expr(a, ctx))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<smallvec::SmallVec<[Value; 3]>, _>>()?;
         self.evaluate_function_on_values(name, &args)
     }
 
     /// Evaluate a function with pre-evaluated arguments (for subquery context).
     fn evaluate_function_on_values(&self, name: &str, args: &[Value]) -> Result<Value, QueryError> {
-        let name_upper = name.to_uppercase();
-        if Self::is_null_in_null_out(&name_upper, args.len())
+        let upper = UpperName::new(name);
+        let name_upper = upper.as_str();
+        if Self::is_null_in_null_out(name_upper, args.len())
             && args.iter().any(|a| matches!(a, Value::Null))
         {
             return Ok(Value::Null);
         }
-        match name_upper.as_str() {
+        match name_upper {
             // Date functions
             "TODAY" => {
                 // Takes no arguments; reject extras to match the lazy path.
-                Self::require_args_count(&name_upper, args, 0)?;
+                Self::require_args_count(name_upper, args, 0)?;
                 Ok(Value::Date(jiff::ZonedDateTime::now().date()))
             }
             "YEAR" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Date(d) => Ok(Value::Integer(d.year().into())),
                     Value::Null => Ok(Value::Null),
@@ -2112,7 +2156,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "MONTH" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Date(d) => Ok(Value::Integer(d.month().into())),
                     Value::Null => Ok(Value::Null),
@@ -2120,7 +2164,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "DAY" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Date(d) => Ok(Value::Integer(d.day().into())),
                     Value::Null => Ok(Value::Null),
@@ -2129,7 +2173,7 @@ impl<'a> Executor<'a> {
             }
             // String functions
             "LENGTH" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     // Count Unicode characters, not UTF-8 bytes (matches beanquery).
                     Value::String(s) => Ok(Value::Integer(s.chars().count() as i64)),
@@ -2141,7 +2185,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "UPPER" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => Ok(Value::String(s.to_uppercase())),
                     Value::Null => Ok(Value::Null),
@@ -2149,7 +2193,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "LOWER" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => Ok(Value::String(s.to_lowercase())),
                     Value::Null => Ok(Value::Null),
@@ -2157,7 +2201,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "TRIM" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => Ok(Value::String(s.trim().to_string())),
                     Value::Null => Ok(Value::Null),
@@ -2169,7 +2213,7 @@ impl<'a> Executor<'a> {
             // (not an amount). A position keeps its cost, as beancount's
             // `abs(Position)` does, and an inventory takes each position's.
             "ABS" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Number(n) => Ok(Value::Number(n.abs())),
                     Value::Integer(i) => Ok(Value::Integer(i.abs())),
@@ -2193,7 +2237,7 @@ impl<'a> Executor<'a> {
             }
             // Position/Amount functions
             "NUMBER" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Amount(a) => Ok(Value::Number(a.number)),
                     Value::Position(p) => Ok(Value::Number(p.units.number)),
@@ -2249,7 +2293,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "CURRENCY" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Amount(a) => Ok(Value::String(a.currency.to_string())),
                     Value::Position(p) => Ok(Value::String(p.units.currency.to_string())),
@@ -2270,7 +2314,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "UNITS" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Position(p) => Ok(Value::Amount(p.units.clone())),
                     Value::Amount(a) => Ok(Value::Amount(a.clone())),
@@ -2291,7 +2335,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "COST" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Position(p) => {
                         if let Some(cost) = &p.cost {
@@ -2363,7 +2407,7 @@ impl<'a> Executor<'a> {
             }
             // Math functions
             "SAFEDIV" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 let (dividend, divisor) = (&args[0], &args[1]);
                 match (dividend, divisor) {
                     // NULL propagates.
@@ -2395,7 +2439,7 @@ impl<'a> Executor<'a> {
             // inventory (#2703). A position keeps its cost, as beancount's
             // `-Position` does, and an inventory negates each position.
             "NEG" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Number(n) => Ok(Value::Number(-n)),
                     Value::Integer(i) => Ok(Value::Integer(-i)),
@@ -2412,7 +2456,7 @@ impl<'a> Executor<'a> {
             }
             // Account functions
             "ACCOUNT_SORTKEY" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => {
                         let type_index = self.account_type_index(s);
@@ -2425,7 +2469,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "PARENT" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => {
                         if let Some(idx) = s.rfind(':') {
@@ -2441,7 +2485,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "LEAF" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => {
                         if let Some(idx) = s.rfind(':') {
@@ -2500,7 +2544,7 @@ impl<'a> Executor<'a> {
             }
             // ONLY function: extract single-currency amount from inventory
             "ONLY" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 let currency = match &args[0] {
                     Value::String(s) => s.clone(),
                     // NULL propagates (beanquery parity): `first(cost_currency)`
@@ -2588,7 +2632,7 @@ impl<'a> Executor<'a> {
             }
             // Inventory functions
             "EMPTY" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Inventory(inv) => Ok(Value::Boolean(inv.is_empty())),
                     Value::Null => Ok(Value::Boolean(true)),
@@ -2596,7 +2640,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "FILTER_CURRENCY" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 let currency = match &args[1] {
                     Value::String(s) => s.clone(),
                     Value::Null => return Ok(Value::Null),
@@ -2635,7 +2679,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "POSSIGN" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 let account_str = match &args[1] {
                     Value::String(s) => s.clone(),
                     Value::Null => return Ok(Value::Null),
@@ -2829,24 +2873,24 @@ impl<'a> Executor<'a> {
             }
             // Type casting functions - use shared helpers
             "STR" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 Self::value_to_str(&args[0])
             }
             "INT" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 Self::value_to_int(&args[0])
             }
             "DECIMAL" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 Self::value_to_decimal(&args[0])
             }
             "BOOL" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 Self::value_to_bool(&args[0])
             }
             // Date functions for wrapping aggregates: QUARTER(MAX(date))
             "QUARTER" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     // beanquery returns a `YYYY-Qn` string, not an integer.
                     // Through the canonical, like `DATE_TRUNC('QUARTER', …)`
@@ -2865,7 +2909,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "WEEKDAY" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Date(d) => Ok(Value::String(
                         functions::weekday_abbrev(d.weekday().to_monday_zero_offset() as u32)
@@ -2875,7 +2919,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "YMONTH" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Date(d) => {
                         Ok(Value::String(format!("{:04}-{:02}", d.year(), d.month())))
@@ -2887,7 +2931,7 @@ impl<'a> Executor<'a> {
             "SUBSTR" | "SUBSTRING" => {
                 if args.len() < 2 || args.len() > 3 {
                     return Err(QueryError::InvalidArguments(
-                        name_upper,
+                        name_upper.to_string(),
                         "expected 2 or 3 arguments".to_string(),
                     ));
                 }
@@ -2910,7 +2954,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "STARTSWITH" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 match (&args[0], &args[1]) {
                     (Value::String(s), Value::String(prefix)) => {
                         Ok(Value::Boolean(s.starts_with(prefix.as_str())))
@@ -2921,7 +2965,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "ENDSWITH" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 match (&args[0], &args[1]) {
                     (Value::String(s), Value::String(suffix)) => {
                         Ok(Value::Boolean(s.ends_with(suffix.as_str())))
@@ -2932,7 +2976,7 @@ impl<'a> Executor<'a> {
             "MAXWIDTH" => Self::maxwidth_on_values(args),
             // Account function used in GROUP BY
             "ACCOUNT_DEPTH" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(s) => Ok(Value::Integer(s.matches(':').count() as i64 + 1)),
                     _ => Err(QueryError::Type(
@@ -2947,7 +2991,7 @@ impl<'a> Executor<'a> {
             "GETITEM" | "GET" => {
                 if !(2..=3).contains(&args.len()) {
                     return Err(QueryError::InvalidArguments(
-                        name_upper.clone(),
+                        name_upper.to_string(),
                         format!("expected 2 or 3 argument(s), got {}", args.len()),
                     ));
                 }
@@ -2973,7 +3017,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "WEIGHT" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Position(p) => {
                         if let Some(cost) = &p.cost {
@@ -3061,7 +3105,7 @@ impl<'a> Executor<'a> {
             "INTERVAL" => Self::interval_on_values(args),
             // Date: DATE_DIFF for wrapping aggregates like DATE_DIFF(MAX(date), MIN(date))
             "DATE_DIFF" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 match (&args[0], &args[1]) {
                     (Value::Date(d1), Value::Date(d2)) => Ok(Value::Integer(i64::from(
                         d1.since(*d2).unwrap_or_default().get_days(),
@@ -3076,7 +3120,7 @@ impl<'a> Executor<'a> {
             // literal text). A NULL argument gives NULL, as bean-query's
             // functions do.
             "GREP" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 match (&args[0], &args[1]) {
                     (Value::String(pattern), Value::String(s)) => {
                         let re = self.python_regex(pattern, RegexMode::Search)?;
@@ -3091,7 +3135,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "GREPN" => {
-                Self::require_args_count(&name_upper, args, 3)?;
+                Self::require_args_count(name_upper, args, 3)?;
                 let n = match &args[2] {
                     Value::Integer(i) => Some(*i),
                     Value::Number(n) => {
@@ -3137,7 +3181,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "SUBST" => {
-                Self::require_args_count(&name_upper, args, 3)?;
+                Self::require_args_count(name_upper, args, 3)?;
                 match (&args[0], &args[1], &args[2]) {
                     (Value::String(pattern), Value::String(replacement), Value::String(s)) => {
                         let sub = self.python_sub(pattern, replacement)?;
@@ -3157,7 +3201,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "SPLITCOMP" => {
-                Self::require_args_count(&name_upper, args, 3)?;
+                Self::require_args_count(name_upper, args, 3)?;
                 let n = match &args[2] {
                     Value::Integer(i) => (*i).max(0) as usize,
                     Value::Number(n) => {
@@ -3206,7 +3250,7 @@ impl<'a> Executor<'a> {
             }
             // Account metadata functions — look up open/close info
             "OPEN_DATE" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(account) => Ok(self
                         .account_info
@@ -3220,7 +3264,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "CLOSE_DATE" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(account) => Ok(self
                         .account_info
@@ -3234,7 +3278,7 @@ impl<'a> Executor<'a> {
                 }
             }
             "OPEN_META" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 match (&args[0], &args[1]) {
                     (Value::String(account), Value::String(key)) => Ok(self
                         .account_info
@@ -3251,7 +3295,7 @@ impl<'a> Executor<'a> {
             // because metadata is accessed via row context in eval_meta_on_table_row.
             // This branch handles edge cases where META is called outside table context.
             "META" | "ENTRY_META" | "ANY_META" | "POSTING_META" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::String(_) | Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(format!(
@@ -3265,7 +3309,7 @@ impl<'a> Executor<'a> {
             // spellings are `commodity(units(position))` and
             // `commodity(cost(position))`, both of which yield an Amount.
             "COMMODITY" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Amount(amount) => Ok(Value::String(amount.currency.to_string())),
                     Value::Null => Ok(Value::Null),
@@ -3279,7 +3323,7 @@ impl<'a> Executor<'a> {
             "COMMODITY_META" | "CURRENCY_META" => {
                 if args.is_empty() || args.len() > 2 {
                     return Err(QueryError::InvalidArguments(
-                        name_upper.clone(),
+                        name_upper.to_string(),
                         "expected 1 or 2 arguments".to_string(),
                     ));
                 }
@@ -3308,7 +3352,7 @@ impl<'a> Executor<'a> {
             // First element of a string set, in sorted order, that a regex
             // matches from its start (see below).
             "FINDFIRST" => {
-                Self::require_args_count(&name_upper, args, 2)?;
+                Self::require_args_count(name_upper, args, 2)?;
                 let (Value::String(pattern), haystack) = (&args[0], &args[1]) else {
                     return match (&args[0], &args[1]) {
                         (Value::Null, _) => Ok(Value::Null),
@@ -3352,7 +3396,7 @@ impl<'a> Executor<'a> {
             // date here, not a string, so `yearmonth(date)` stays orderable
             // and comparable against other dates.
             "YEARMONTH" => {
-                Self::require_args_count(&name_upper, args, 1)?;
+                Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Date(date) => Ok(Value::Date(
                         rustledger_core::CalendarPeriod::Month.start_of(*date),

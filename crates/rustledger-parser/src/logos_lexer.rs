@@ -987,6 +987,64 @@ impl<'src> TokenIter<'src> {
         lexer
     }
 
+    /// Emit `token`, which no rewrite of [`Iterator::next`] applies to, as
+    /// lexed: after an `Indent` / `DeepIndent` for the indentation before it
+    /// when it is the first token of an indented line.
+    // Always: the per-token call is what the fast path saves. A plain
+    // `#[inline]` left it out of line, measured at a third of the gain.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn emit_token(&mut self, token: Token<'src>, span: Range<usize>) -> (Token<'src>, Span) {
+        let source = self.source;
+        // Check for indentation at line start
+        if self.at_line_start && span.start > self.last_newline_end {
+            // Count leading whitespace between last newline and this token
+            // Tabs count as indentation (treat 1 tab as 4 spaces for counting purposes)
+            let leading = &source[self.last_newline_end..span.start];
+            let mut space_count = 0;
+            let mut char_count = 0;
+            for c in leading.chars() {
+                match c {
+                    ' ' => {
+                        space_count += 1;
+                        char_count += 1;
+                    }
+                    '\t' => {
+                        space_count += 4; // Treat tab as 4 spaces
+                        char_count += 1;
+                    }
+                    _ => break,
+                }
+            }
+            // Python beancount accepts 1+ space for metadata indentation
+            if space_count >= 1 {
+                let indent_start = self.last_newline_end;
+                let indent_end = self.last_newline_end + char_count;
+                // Use DeepIndent for 3+ spaces (posting metadata level).
+                // Python beancount allows flexible indentation where posting
+                // metadata just needs to be more indented than the posting.
+                // Common patterns: 2-space posting / 4-space meta, or
+                // 1-space posting / 3-space meta (as in beancount_reds_plugins).
+                let indent_token = if space_count >= 3 {
+                    Token::DeepIndent(space_count)
+                } else {
+                    Token::Indent(space_count)
+                };
+                self.pending = Some((token, span.into()));
+                self.at_line_start = false;
+                return (
+                    indent_token,
+                    Span {
+                        start: indent_start,
+                        end: indent_end,
+                    },
+                );
+            }
+        }
+        self.at_line_start = false;
+        (token, span.into())
+    }
+
     /// The one-character token `next` splits off a `#!`, `#+` or `%`
     /// comment token that starts where the lexer stands, when it would split
     /// it: a `#` (HASH) for a `#!` or `#+` that is not at column 0, and a `%`
@@ -995,6 +1053,11 @@ impl<'src> TokenIter<'src> {
     /// comment is never lexed to its line end only to be thrown away (#2989).
     fn split_comment_start(&self) -> Option<Token<'src>> {
         let start = self.lex_end - self.lexer.remainder().len();
+        // Every other first byte is no split: decided before the column test
+        // and the slice, as nearly every token starts with one.
+        if !matches!(self.lexer.remainder().as_bytes().first(), Some(b'#' | b'%')) {
+            return None;
+        }
         let at_column_0 = self.at_line_start && start == self.last_newline_end;
         match &self.source.as_bytes()[start..self.lex_end] {
             [b'#', b'!' | b'+', ..] if !at_column_0 => Some(Token::Hash),
@@ -1393,6 +1456,10 @@ struct StrayRun {
 #[cfg(test)]
 pub(crate) mod test_counters {
     thread_local! {
+        /// Set to make `TokenIter::next` skip its fast paths, so a test can
+        /// compare them with the full rewrite chain (`rewrite_free`).
+        pub(crate) static SLOW_PATH_ONLY: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
         /// Total bytes visible to the lexers `TokenIter::restart_lexer`
         /// created on this thread.
         pub(crate) static RESTART_VISIBLE_BYTES: std::cell::Cell<usize> =
@@ -1469,7 +1536,39 @@ impl<'src> Iterator for TokenIter<'src> {
                     }
                     return None;
                 };
-                (result, self.lexer.span())
+                let span = self.lexer.span();
+                #[cfg(test)]
+                let fast = !test_counters::SLOW_PATH_ONLY.with(std::cell::Cell::get);
+                #[cfg(not(test))]
+                let fast = true;
+                // Fast path: a token every step below leaves as lexed goes
+                // straight to the `Ok(token)` arm's emission (`emit_token`).
+                // Exact, not a heuristic: each skipped step tests for one of
+                // the kinds `rewrite_free` excludes before it does anything.
+                // Nearly every token of a clean ledger takes it.
+                match result {
+                    Ok(token) if fast && rewrite_free(&token) => {
+                        return Some(self.emit_token(token, span));
+                    }
+                    _ => {}
+                }
+                // Blanks not followed by more blanks or a `\r`: the stray-`\r`
+                // step (`stray_cr_trivia_end`) scans an empty run, finds no
+                // `\r`, and only records the run as failed; nothing after it
+                // touches a `Whitespace`.
+                if let Ok(Token::Whitespace(blanks)) = result
+                    && fast
+                    && !matches!(source.as_bytes().get(span.end), Some(b' ' | b'\t' | b'\r'))
+                {
+                    if span.start >= self.stray_cr_failed_until {
+                        self.stray_cr_failed_until = span.end;
+                    }
+                    if !self.keep_whitespace {
+                        continue;
+                    }
+                    return Some(self.emit_token(Token::Whitespace(blanks), span));
+                }
+                (result, span)
             };
             if let Some(end) = self.stray_cr_trivia_end(&result, &span) {
                 self.lexer.bump(end - span.end);
@@ -1742,53 +1841,7 @@ impl<'src> Iterator for TokenIter<'src> {
                     return Some((Token::Star, span.into()));
                 }
                 Ok(token) => {
-                    // Check for indentation at line start
-                    if self.at_line_start && span.start > self.last_newline_end {
-                        // Count leading whitespace between last newline and this token
-                        // Tabs count as indentation (treat 1 tab as 4 spaces for counting purposes)
-                        let leading = &source[self.last_newline_end..span.start];
-                        let mut space_count = 0;
-                        let mut char_count = 0;
-                        for c in leading.chars() {
-                            match c {
-                                ' ' => {
-                                    space_count += 1;
-                                    char_count += 1;
-                                }
-                                '\t' => {
-                                    space_count += 4; // Treat tab as 4 spaces
-                                    char_count += 1;
-                                }
-                                _ => break,
-                            }
-                        }
-                        // Python beancount accepts 1+ space for metadata indentation
-                        if space_count >= 1 {
-                            let indent_start = self.last_newline_end;
-                            let indent_end = self.last_newline_end + char_count;
-                            // Use DeepIndent for 3+ spaces (posting metadata level).
-                            // Python beancount allows flexible indentation where posting
-                            // metadata just needs to be more indented than the posting.
-                            // Common patterns: 2-space posting / 4-space meta, or
-                            // 1-space posting / 3-space meta (as in beancount_reds_plugins).
-                            let indent_token = if space_count >= 3 {
-                                Token::DeepIndent(space_count)
-                            } else {
-                                Token::Indent(space_count)
-                            };
-                            self.pending = Some((token, span.into()));
-                            self.at_line_start = false;
-                            return Some((
-                                indent_token,
-                                Span {
-                                    start: indent_start,
-                                    end: indent_end,
-                                },
-                            ));
-                        }
-                    }
-                    self.at_line_start = false;
-                    return Some((token, span.into()));
+                    return Some(self.emit_token(token, span));
                 }
                 Err(()) => {
                     // Lexer error - produce an Error token with the invalid source text.
@@ -1956,6 +2009,37 @@ const fn is_lone_capital(result: &Result<Token<'_>, ()>) -> bool {
     match result {
         Ok(token) => is_lone_capital_token(token),
         Err(()) => false,
+    }
+}
+
+/// Whether every rewrite step of [`TokenIter::next`] leaves a lexed `token`
+/// as it is, so it can go straight to `emit_token`. Each step first asks for
+/// one of the kinds named here: the stray-`\r` step a `Whitespace` (or an
+/// error), the three lone-capital steps `is_lone_capital_token`, the
+/// mid-line comment-marker steps a `PercentComment`, `Shebang` or
+/// `EmacsDirective`, the comment-to-line-end step one of those or a
+/// `Comment`, the AST path's blank dropping a `Whitespace`, and the arms
+/// before `Ok(token)` a `Newline`, `Hash`, `Pending`, `Colon`, `Flag` or
+/// `Star`. A kind added to a step must be added here too; the
+/// `rewrite_free_tokens_lex_as_before` test replays the slow path on every
+/// token of its inputs to catch one that is not.
+const fn rewrite_free(token: &Token<'_>) -> bool {
+    match token {
+        Token::Whitespace(_)
+        | Token::Comment(_)
+        | Token::PercentComment(_)
+        | Token::Shebang(_)
+        | Token::EmacsDirective(_)
+        | Token::Newline
+        | Token::Hash
+        | Token::Pending
+        | Token::Colon
+        | Token::Flag(_)
+        | Token::Star
+        | Token::Error(_)
+        | Token::Indent(_)
+        | Token::DeepIndent(_) => false,
+        _ => !is_lone_capital_token(token),
     }
 }
 
@@ -3575,5 +3659,75 @@ mod tests {
             matches!(tokens.as_slice(), [(Token::Tag("#t"), _)]),
             "{tokens:?}"
         );
+    }
+
+    /// Both of `TokenIter::next`'s fast paths (`rewrite_free` tokens, and
+    /// blanks with no blank or `\r` after them) give the tokens the full
+    /// rewrite chain gives, on the AST and the CST path: every tracked ledger
+    /// and fuzz regression, and every string of up to three characters over
+    /// the bytes the rewrites key on, alone and after a line prefix.
+    #[test]
+    fn rewrite_free_tokens_lex_as_before() {
+        fn both(source: &str) -> [Vec<(Token<'_>, Span)>; 2] {
+            [tokenize(source), tokenize_lossless(source)]
+        }
+        fn check(source: &str) {
+            let fast = both(source);
+            test_counters::SLOW_PATH_ONLY.with(|c| c.set(true));
+            let slow = both(source);
+            test_counters::SLOW_PATH_ONLY.with(|c| c.set(false));
+            assert_eq!(fast, slow, "fast path diverges on {source:?}");
+        }
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in [
+            "tests",
+            "examples",
+            "crates/rustledger-parser/fuzz/regressions",
+        ] {
+            walk(&root.join(dir), &mut files);
+        }
+        let mut checked = 0;
+        for path in files {
+            let is_input = path
+                .extension()
+                .is_some_and(|e| e == "beancount" || e == "bean")
+                || path.components().any(|c| c.as_os_str() == "regressions");
+            if let (true, Ok(text)) = (is_input, std::fs::read_to_string(&path))
+                && text.len() <= 1 << 20
+            {
+                check(&text);
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "only {checked} files found under {root:?}");
+        let alphabet = [
+            " ", "\t", "\r", "\n", "\r\n", "A", "a", "1", "#", "%", "!", "+", ":", ";", "*", "&",
+            "\"", "{", "-", "\u{feff}", "USD", "Assets:A",
+        ];
+        let prefixes = ["", "  ", "2024-01-01 * \"x\" ", "  Assets:A  1 ", "x"];
+        for a in alphabet {
+            for b in alphabet {
+                for c in alphabet {
+                    for p in prefixes {
+                        check(&format!("{p}{a}{b}{c}"));
+                        check(&format!("{p}{a}{b}{c}\n{p}{c}{a}"));
+                    }
+                }
+            }
+        }
     }
 }

@@ -2064,22 +2064,37 @@ fn emit_leading_comments(node: &crate::SyntaxNode, out: &mut Out) {
 /// header line. Returns the verbatim comment text (no trailing
 /// newline).
 fn collect_trailing_comment(node: &crate::SyntaxNode) -> Option<String> {
-    // Find the directive-header terminating NEWLINE: the FIRST
-    // direct-child NEWLINE that follows at least one non-trivia
-    // content token. (For single-line directives there's only one
-    // NEWLINE; for transactions the header line is the first
-    // NEWLINE, after which postings/metadata follow.)
-    let mut header_nl_idx: Option<usize> = None;
+    // Over the green node, not the red one: this runs for every directive
+    // and every posting the emitter writes, and a red cursor is allocated
+    // for each child visited.
+    //
+    // The header line ends at the FIRST direct-child NEWLINE that follows at
+    // least one non-trivia content token (for single-line directives there
+    // is only one NEWLINE; for transactions the header line is the first,
+    // after which postings/metadata follow). Child nodes are not looked
+    // into. With no such NEWLINE (the directive ends the file without one),
+    // the header line runs to the last token: a trailing comment on the last
+    // line of a file without a final newline is still found (it was once
+    // dropped there).
+    //
+    // The trailing comment is the last token before that NEWLINE that is not
+    // WHITESPACE, if it is a comment.
+    let kind = |t: &rowan::GreenTokenData| {
+        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind())
+    };
+    let green = node.green();
     let mut saw_content = false;
-    let tokens: Vec<crate::SyntaxToken> = node
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .collect();
-    for (i, t) in tokens.iter().enumerate() {
-        let k = t.kind();
+    let mut last: Option<&rowan::GreenTokenData> = None;
+    for child in green.children() {
+        let rowan::NodeOrToken::Token(t) = child else {
+            continue;
+        };
+        let k = kind(t);
         if k == crate::SyntaxKind::NEWLINE && saw_content {
-            header_nl_idx = Some(i);
             break;
+        }
+        if k != crate::SyntaxKind::WHITESPACE {
+            last = Some(t);
         }
         if !matches!(
             k,
@@ -2089,28 +2104,8 @@ fn collect_trailing_comment(node: &crate::SyntaxNode) -> Option<String> {
             saw_content = true;
         }
     }
-    // EOF-without-newline fallback: if there is no header-
-    // terminating NEWLINE, the directive runs to the end of the
-    // file. Scan from the LAST token instead. A `?` early-return
-    // here previously dropped same-line trailing comments at the
-    // final line of a file that lacked a trailing newline, e.g.
-    // `2024-01-15 open Assets:A ; trailing` (no `\n`). The
-    // canonical formatter restores the trailing newline, but the
-    // comment was already gone.
-    let nl_idx = header_nl_idx.unwrap_or(tokens.len());
-    // Scan backwards from the header NEWLINE (or EOF): the
-    // trailing comment is the last COMMENT before the NEWLINE
-    // separated only by WHITESPACE.
-    for i in (0..nl_idx).rev() {
-        let k = tokens[i].kind();
-        if super::convert::is_comment_kind(k) {
-            return Some(tokens[i].text().to_string());
-        }
-        if k != crate::SyntaxKind::WHITESPACE {
-            return None;
-        }
-    }
-    None
+    last.filter(|&t| super::convert::is_comment_kind(kind(t)))
+        .map(|t| t.text().to_string())
 }
 
 // ---- Single-line directives ------------------------------------
@@ -2518,17 +2513,18 @@ fn emit_transaction(
     group: GroupingStyle<'_>,
     out: &mut Out,
 ) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    out.push_str(&date);
+    let date = d.date();
+    out.push_str(date.as_ref().map_or("", AstToken::text));
     out.push(' ');
     let flag = transaction_flag_string(d);
     out.push_str(&flag);
     let flag_end = out.len();
-    if let Some(payee) = d.payee() {
+    let (payee, narration) = d.payee_and_narration();
+    if let Some(payee) = payee {
         out.push(' ');
         out.push_str(payee.text());
     }
-    if let Some(narration) = d.narration() {
+    if let Some(narration) = narration {
         out.push(' ');
         out.push_str(narration.text());
     }
@@ -2701,12 +2697,10 @@ fn emit_posting(
         out.push(' ');
         col += display_width(flag.text()) + 1;
     }
-    let account_text = p
-        .account()
-        .map(|a| a.text().to_string())
-        .unwrap_or_default();
-    out.push_str(&account_text);
-    col += display_width(&account_text);
+    let account = p.account();
+    let account_text = account.as_ref().map_or("", AstToken::text);
+    out.push_str(account_text);
+    col += display_width(account_text);
 
     if let Some(amt) = p.amount() {
         // `amount_number_text` is the shared "does this render a number?"

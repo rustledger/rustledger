@@ -72,19 +72,77 @@ pub trait AstToken: Sized {
 
 // ---- Helpers --------------------------------------------------
 
-/// First direct-child token of `kind` under `node`, or `None`.
+/// The direct-child tokens of `node`, each as its kind and range, read from
+/// the green node. `children_with_tokens` allocates a red cursor for every
+/// child it steps over; this allocates nothing, so an accessor that scans
+/// for one token pays for one cursor (the token it returns, through
+/// [`token_at`]) instead of one per child. Child nodes are skipped, as the
+/// red scans this replaces skip them.
+fn child_tokens(node: &SyntaxNode) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange)> + '_ {
+    let mut offset = node.text_range().start();
+    node.green().children().filter_map(move |child| {
+        let range = rowan::TextRange::at(offset, child.text_len());
+        offset = range.end();
+        child.into_token().map(|t| {
+            (
+                <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
+                range,
+            )
+        })
+    })
+}
+
+/// The direct-child token of `node` of `kind` at `range` (one that
+/// [`child_tokens`] listed). Found by rowan's search of the green children;
+/// a zero-length token can share its offset with a neighbor, so a search
+/// that lands on another token falls back to the scan.
+fn token_at(
+    node: &SyntaxNode,
+    (kind, range): (SyntaxKind, rowan::TextRange),
+) -> Option<SyntaxToken> {
+    let is_it = move |t: &SyntaxToken| t.kind() == kind && t.text_range() == range;
+    node.child_or_token_at_range(range)
+        .and_then(rowan::NodeOrToken::into_token)
+        .filter(is_it)
+        .or_else(|| {
+            node.children_with_tokens()
+                .filter_map(rowan::NodeOrToken::into_token)
+                .find(is_it)
+        })
+}
+
+/// First direct-child token of `kind` under `node`.
 fn first_token(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
-    node.children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .find(|t| t.kind() == kind)
+    let found = child_tokens(node).find(|&(k, _)| k == kind)?;
+    token_at(node, found)
 }
 
 /// Nth (0-indexed) direct-child token of `kind` under `node`.
 fn nth_token(node: &SyntaxNode, kind: SyntaxKind, n: usize) -> Option<SyntaxToken> {
-    node.children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .filter(|t| t.kind() == kind)
-        .nth(n)
+    let found = child_tokens(node).filter(|&(k, _)| k == kind).nth(n)?;
+    token_at(node, found)
+}
+
+/// Whether a token of `kind`, before a transaction's first non-trivia token,
+/// is leading trivia rather than the start of its header: blank-line
+/// newlines, top-of-directive whitespace, leading comments.
+///
+/// Comment-trivia covers all four comment kinds — ledger-style `%` comments
+/// and org-mode `#!`/`#+` lines are attached as leading trivia by the
+/// Directive-Terminator Rule the same way `;` comments are, so a transaction
+/// preceded by any of them must skip them too. BOM stays OUT of the skip
+/// set: a mid-file BOM in a transaction header is a corruption to surface,
+/// not trivia.
+const fn is_header_lead(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::WHITESPACE
+            | SyntaxKind::NEWLINE
+            | SyntaxKind::COMMENT
+            | SyntaxKind::PERCENT_COMMENT
+            | SyntaxKind::SHEBANG
+            | SyntaxKind::EMACS_DIRECTIVE
+    )
 }
 
 /// All direct-child tokens of `kind` under `node`.
@@ -94,9 +152,25 @@ fn tokens_of_kind(node: &SyntaxNode, kind: SyntaxKind) -> impl Iterator<Item = S
         .filter(move |t| t.kind() == kind)
 }
 
-/// First direct-child node castable to `N`.
+/// First direct-child node castable to `N`, found in the green node (a
+/// red walk of the children allocates a cursor for each one it passes) and
+/// materialized alone. A search that lands elsewhere (an empty node shares
+/// its offset with a neighbor) falls back to the walk.
 fn first_child<N: AstNode>(node: &SyntaxNode) -> Option<N> {
-    node.children().find_map(N::cast)
+    let mut offset = node.text_range().start();
+    let found = node.green().children().find_map(|child| {
+        let range = rowan::TextRange::at(offset, child.text_len());
+        offset = range.end();
+        let kind = <crate::BeancountLanguage as rowan::Language>::kind_from_raw(child.kind());
+        (child.as_node().is_some() && N::can_cast(kind)).then_some((kind, range))
+    });
+    let (kind, range) = found?;
+    let is_it = move |n: &SyntaxNode| n.kind() == kind && n.text_range() == range;
+    node.child_or_token_at_range(range)
+        .and_then(rowan::NodeOrToken::into_node)
+        .filter(is_it)
+        .or_else(|| node.children().find(is_it))
+        .and_then(N::cast)
 }
 
 /// All direct-child nodes castable to `N`.
@@ -836,49 +910,24 @@ impl Transaction {
         self.syntax()
             .children_with_tokens()
             .filter_map(rowan::NodeOrToken::into_token)
-            // Skip leading trivia (blank-line newlines, top-of-
-            // directive whitespace, leading comments). The first
-            // non-trivia token marks the start of the header.
-            //
-            // Comment-trivia covers all four comment kinds — ledger-
-            // style `%` comments and org-mode `#!`/`#+` lines are
-            // attached as leading trivia by the Directive-Terminator
-            // Rule the same way `;` comments are, so a transaction
-            // preceded by any of them must skip them too. BOM stays
-            // OUT of the skip set: a mid-file BOM in a transaction
-            // header is a corruption to surface, not trivia.
-            .skip_while(|t| {
-                matches!(
-                    t.kind(),
-                    SyntaxKind::WHITESPACE
-                        | SyntaxKind::NEWLINE
-                        | SyntaxKind::COMMENT
-                        | SyntaxKind::PERCENT_COMMENT
-                        | SyntaxKind::SHEBANG
-                        | SyntaxKind::EMACS_DIRECTIVE
-                )
-            })
+            .skip_while(|t| is_header_lead(t.kind()))
             .take_while(|t| t.kind() != SyntaxKind::NEWLINE)
     }
 
-    /// Header tokens BEFORE the first STRING/TAG/LINK — i.e., the
-    /// flag-position region (between DATE and the first header
-    /// content token). Used by [`Self::flag`] to scope its search.
-    fn flag_region_tokens(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
-        self.header_tokens().take_while(|t| {
-            !matches!(
-                t.kind(),
-                SyntaxKind::STRING | SyntaxKind::TAG | SyntaxKind::LINK
-            )
-        })
+    /// [`Self::header_tokens`] as kinds and ranges, read from the green node
+    /// ([`child_tokens`]): the accessors below scan the header for one token
+    /// and materialize only that one ([`token_at`]).
+    fn header_kinds(&self) -> impl Iterator<Item = (SyntaxKind, rowan::TextRange)> + '_ {
+        child_tokens(self.syntax())
+            .skip_while(|&(k, _)| is_header_lead(k))
+            .take_while(|&(k, _)| k != SyntaxKind::NEWLINE)
     }
 
     pub fn date(&self) -> Option<Date> {
         // DATE is in the header, so first_token over the whole node
         // is fine — but for symmetry, scope to header_tokens.
-        self.header_tokens()
-            .find(|t| t.kind() == SyntaxKind::DATE)
-            .and_then(Date::cast)
+        let found = self.header_kinds().find(|&(k, _)| k == SyntaxKind::DATE)?;
+        token_at(self.syntax(), found).and_then(Date::cast)
     }
 
     /// Transaction flag token. May be `STAR` (`*`), `PENDING_KW`
@@ -892,7 +941,14 @@ impl Transaction {
     /// single-char `CURRENCY` after the narration is NOT
     /// misclassified as a flag.
     pub fn flag(&self) -> Option<TransactionFlag> {
-        self.flag_region_tokens().find_map(TransactionFlag::cast)
+        // `TransactionFlag::cast` decides (a `CURRENCY` qualifies by its
+        // text); whitespace never does, so it is not materialized.
+        self.header_kinds()
+            .take_while(|&(k, _)| {
+                !matches!(k, SyntaxKind::STRING | SyntaxKind::TAG | SyntaxKind::LINK)
+            })
+            .filter(|&(k, _)| k != SyntaxKind::WHITESPACE)
+            .find_map(|found| token_at(self.syntax(), found).and_then(TransactionFlag::cast))
     }
 
     /// All `STRING` tokens in the header, in source order.
@@ -917,7 +973,7 @@ impl Transaction {
     /// slot rule [`super::txn_header::header_strings`] (#2932), the one the
     /// directive converters use too.
     pub(super) fn string_slots(&self) -> super::txn_header::HeaderStrings {
-        super::txn_header::header_strings(self.header_tokens().map(|t| t.kind()))
+        super::txn_header::header_strings(self.header_kinds().map(|(k, _)| k))
     }
 
     /// The payee string, if the header has one.
@@ -928,7 +984,7 @@ impl Transaction {
     /// (#2932). `None` for no string, a lone narration, or 3+ strings, which
     /// are ambiguous: use [`Self::strings`] for lossless access.
     pub fn payee(&self) -> Option<StringLit> {
-        self.strings().nth(self.string_slots().payee()?)
+        self.payee_and_narration().0
     }
 
     /// The narration string. `Some(only)` for a single header string in
@@ -937,7 +993,23 @@ impl Transaction {
     /// strings: use [`Self::strings`] for lossless access on malformed
     /// headers.
     pub fn narration(&self) -> Option<StringLit> {
-        self.strings().nth(self.string_slots().narration()?)
+        self.payee_and_narration().1
+    }
+
+    /// [`Self::payee`] and [`Self::narration`] together: the slot rule reads
+    /// the header's kinds from the green node, and only the strings it
+    /// picks are materialized. The formatter asks for both on every
+    /// transaction it writes.
+    pub fn payee_and_narration(&self) -> (Option<StringLit>, Option<StringLit>) {
+        let slots = self.string_slots();
+        let nth = |slot: Option<usize>| {
+            let found = self
+                .header_kinds()
+                .filter(|&(k, _)| k == SyntaxKind::STRING)
+                .nth(slot?)?;
+            token_at(self.syntax(), found).and_then(StringLit::cast)
+        };
+        (nth(slots.payee()), nth(slots.narration()))
     }
 
     /// All `#TAG` tokens attached to the transaction header.
@@ -981,16 +1053,11 @@ impl Posting {
     pub fn flag(&self) -> Option<PostingFlag> {
         // Walk children up to the ACCOUNT; the first non-whitespace
         // token is the flag iff it's a valid PostingFlag kind.
-        for el in self.syntax().children_with_tokens() {
-            if let rowan::NodeOrToken::Token(t) = el {
-                match t.kind() {
-                    SyntaxKind::WHITESPACE => {}
-                    SyntaxKind::ACCOUNT => return None,
-                    _ => return PostingFlag::cast(t),
-                }
-            }
+        let found = child_tokens(self.syntax()).find(|&(k, _)| k != SyntaxKind::WHITESPACE)?;
+        if found.0 == SyntaxKind::ACCOUNT {
+            return None;
         }
-        None
+        token_at(self.syntax(), found).and_then(PostingFlag::cast)
     }
 
     pub fn account(&self) -> Option<Account> {
@@ -1035,12 +1102,8 @@ impl Amount {
     /// sign or if the leading non-whitespace token is something
     /// else (e.g., `L_PAREN`, `NUMBER`, `CURRENCY`).
     pub fn sign(&self) -> Option<Sign> {
-        let first = self
-            .syntax()
-            .children_with_tokens()
-            .filter_map(rowan::NodeOrToken::into_token)
-            .find(|t| t.kind() != SyntaxKind::WHITESPACE)?;
-        Sign::cast(first)
+        let first = child_tokens(self.syntax()).find(|&(k, _)| k != SyntaxKind::WHITESPACE)?;
+        token_at(self.syntax(), first).and_then(Sign::cast)
     }
 
     /// First `NUMBER` child token (the leading operand). For an
@@ -1066,15 +1129,12 @@ impl Amount {
     /// tracking is the only structural disambiguator.
     pub fn currency(&self) -> Option<CurrencyName> {
         let mut depth: i32 = 0;
-        let mut last_at_depth_0: Option<SyntaxToken> = None;
-        for el in self.syntax().children_with_tokens() {
-            let rowan::NodeOrToken::Token(t) = el else {
-                continue;
-            };
-            match t.kind() {
+        let mut last_at_depth_0 = None;
+        for (kind, range) in child_tokens(self.syntax()) {
+            match kind {
                 SyntaxKind::L_PAREN => depth += 1,
                 SyntaxKind::R_PAREN => depth -= 1,
-                SyntaxKind::CURRENCY if depth == 0 => last_at_depth_0 = Some(t),
+                SyntaxKind::CURRENCY if depth == 0 => last_at_depth_0 = Some((kind, range)),
                 _ => {}
             }
         }
@@ -1083,7 +1143,7 @@ impl Amount {
         if depth != 0 {
             return None;
         }
-        last_at_depth_0.and_then(CurrencyName::cast)
+        token_at(self.syntax(), last_at_depth_0?).and_then(CurrencyName::cast)
     }
 
     /// Returns true iff the amount contains an arithmetic operator
@@ -1094,23 +1154,21 @@ impl Amount {
     pub fn is_arithmetic(&self) -> bool {
         let mut seen_first_operand = false;
         let mut signs = 0usize;
-        for el in self.syntax().children_with_tokens() {
-            if let rowan::NodeOrToken::Token(t) = el {
-                match t.kind() {
-                    SyntaxKind::NUMBER => seen_first_operand = true,
-                    SyntaxKind::L_PAREN | SyntaxKind::R_PAREN => return true,
-                    SyntaxKind::STAR | SyntaxKind::SLASH => return true,
-                    SyntaxKind::PLUS | SyntaxKind::MINUS if seen_first_operand => return true,
-                    // Stacked signs (`--1`, `- -1`) are an expression: the
-                    // single-sign shortcut would read `--1` as -1 (#2802).
-                    SyntaxKind::PLUS | SyntaxKind::MINUS => {
-                        signs += 1;
-                        if signs > 1 {
-                            return true;
-                        }
+        for (kind, _) in child_tokens(self.syntax()) {
+            match kind {
+                SyntaxKind::NUMBER => seen_first_operand = true,
+                SyntaxKind::L_PAREN | SyntaxKind::R_PAREN => return true,
+                SyntaxKind::STAR | SyntaxKind::SLASH => return true,
+                SyntaxKind::PLUS | SyntaxKind::MINUS if seen_first_operand => return true,
+                // Stacked signs (`--1`, `- -1`) are an expression: the
+                // single-sign shortcut would read `--1` as -1 (#2802).
+                SyntaxKind::PLUS | SyntaxKind::MINUS => {
+                    signs += 1;
+                    if signs > 1 {
+                        return true;
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
         false
@@ -1249,5 +1307,177 @@ impl MetaEntry {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Amount, AstNode, AstToken, Directive, Posting, PostingFlag, Sign, SourceFile, SyntaxKind,
+        SyntaxToken, Transaction, TransactionFlag,
+    };
+
+    fn red_tokens(node: &super::SyntaxNode) -> Vec<SyntaxToken> {
+        node.children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .collect()
+    }
+
+    /// The accessors read the green tree and materialize one token; each
+    /// must find the token the plain red walk finds (the walks they
+    /// replaced, kept here as the reference), on well-formed and broken
+    /// headers and amounts alike.
+    #[test]
+    fn test_green_accessors_match_red_walks() {
+        let headers = [
+            "*",
+            "* \"n\"",
+            "* \"p\" \"n\"",
+            "* \"a\" \"b\" \"c\"",
+            "\"n\"",
+            "* \"p\" <bad>",
+            "* <bad> \"n\" <bad>",
+            "* 123 \"n\" <bad>",
+            "* \"p\" \"n\" #t ^l",
+            "* #t \"n\"",
+            "! \"p\"\t\"n\" ; c",
+            "txn \"p\" \"n\"",
+            "X \"p\" \"n\"",
+            "# \"n\"",
+            "* \"n\" X",
+            "2024-01-02 \"n\"",
+        ];
+        let postings = [
+            "Assets:A 1 USD",
+            "! Assets:A -1.50 USD",
+            "* Assets:A +2 USD",
+            "X Assets:A (1 + 2) USD",
+            "Assets:A --1 USD",
+            "Assets:A 2*3 USD {1 EUR}",
+            "Assets:A USD",
+            "Assets:A (1 USD)",
+            "Assets:A (1 USD",
+            "Assets:A 1 USD)",
+            "Assets:A 10/4USD @ 2 EUR",
+            "Assets:A",
+        ];
+        for header in headers {
+            for posting in postings {
+                let src = format!("; lead\n\n2024-01-01 {header}\n  {posting}\n  Assets:B\n");
+                let file = SourceFile::parse(&src);
+                for d in file.directives() {
+                    let Directive::Transaction(t) = d else {
+                        continue;
+                    };
+                    check_transaction(&t, &src);
+                }
+            }
+        }
+    }
+
+    fn check_transaction(t: &Transaction, src: &str) {
+        let header: Vec<SyntaxToken> = t.header_tokens().collect();
+        let date = header.iter().find(|t| t.kind() == SyntaxKind::DATE);
+        assert_eq!(
+            t.date().map(|d| d.syntax().clone()).as_ref(),
+            date,
+            "{src:?}"
+        );
+        let flag = header
+            .iter()
+            .take_while(|t| {
+                !matches!(
+                    t.kind(),
+                    SyntaxKind::STRING | SyntaxKind::TAG | SyntaxKind::LINK
+                )
+            })
+            .find_map(|t| TransactionFlag::cast(t.clone()));
+        assert_eq!(t.flag(), flag, "{src:?}");
+        let slots = super::super::txn_header::header_strings(header.iter().map(SyntaxToken::kind));
+        let strings: Vec<&SyntaxToken> = header
+            .iter()
+            .filter(|t| t.kind() == SyntaxKind::STRING)
+            .collect();
+        let nth = |slot: Option<usize>| slot.and_then(|i| strings.get(i).map(|t| (*t).clone()));
+        let (payee, narration) = t.payee_and_narration();
+        assert_eq!(payee.map(|s| s.0), nth(slots.payee()), "{src:?}");
+        assert_eq!(narration.map(|s| s.0), nth(slots.narration()), "{src:?}");
+        for p in t.syntax().children().filter_map(Posting::cast) {
+            check_posting(&p, src);
+        }
+    }
+
+    fn check_posting(p: &Posting, src: &str) {
+        let tokens = red_tokens(p.syntax());
+        let flag = tokens
+            .iter()
+            .find(|t| t.kind() != SyntaxKind::WHITESPACE)
+            .filter(|t| t.kind() != SyntaxKind::ACCOUNT)
+            .and_then(|t| PostingFlag::cast(t.clone()));
+        assert_eq!(p.flag(), flag, "{src:?}");
+        let account = tokens.iter().find(|t| t.kind() == SyntaxKind::ACCOUNT);
+        assert_eq!(p.account().map(|a| a.0).as_ref(), account, "{src:?}");
+        let node = |n: Option<&super::SyntaxNode>| n.cloned();
+        let first = |kind| p.syntax().children().find(|n| n.kind() == kind);
+        assert_eq!(
+            node(p.amount().as_ref().map(AstNode::syntax)),
+            first(SyntaxKind::AMOUNT),
+            "{src:?}"
+        );
+        assert_eq!(
+            node(p.cost_spec().as_ref().map(AstNode::syntax)),
+            first(SyntaxKind::COST_SPEC),
+            "{src:?}"
+        );
+        assert_eq!(
+            node(p.price_annotation().as_ref().map(AstNode::syntax)),
+            first(SyntaxKind::PRICE_ANNOTATION),
+            "{src:?}"
+        );
+        let Some(amount) = p.amount() else {
+            return;
+        };
+        check_amount(&amount, src);
+    }
+
+    fn check_amount(a: &Amount, src: &str) {
+        let tokens = red_tokens(a.syntax());
+        let sign = tokens
+            .iter()
+            .find(|t| t.kind() != SyntaxKind::WHITESPACE)
+            .and_then(|t| Sign::cast(t.clone()));
+        assert_eq!(a.sign().map(|s| s.0), sign.map(|s| s.0), "{src:?}");
+        let number = tokens.iter().find(|t| t.kind() == SyntaxKind::NUMBER);
+        assert_eq!(a.number().map(|n| n.0).as_ref(), number, "{src:?}");
+        let mut depth = 0i32;
+        let mut currency = None;
+        for t in &tokens {
+            match t.kind() {
+                SyntaxKind::L_PAREN => depth += 1,
+                SyntaxKind::R_PAREN => depth -= 1,
+                SyntaxKind::CURRENCY if depth == 0 => currency = Some(t.clone()),
+                _ => {}
+            }
+        }
+        let currency = currency.filter(|_| depth == 0);
+        assert_eq!(a.currency().map(|c| c.0), currency, "{src:?}");
+        let mut seen_operand = false;
+        let mut signs = 0usize;
+        let arithmetic = tokens.iter().any(|t| match t.kind() {
+            SyntaxKind::NUMBER => {
+                seen_operand = true;
+                false
+            }
+            SyntaxKind::L_PAREN | SyntaxKind::R_PAREN | SyntaxKind::STAR | SyntaxKind::SLASH => {
+                true
+            }
+            SyntaxKind::PLUS | SyntaxKind::MINUS if seen_operand => true,
+            SyntaxKind::PLUS | SyntaxKind::MINUS => {
+                signs += 1;
+                signs > 1
+            }
+            _ => false,
+        });
+        assert_eq!(a.is_arithmetic(), arithmetic, "{src:?}");
     }
 }

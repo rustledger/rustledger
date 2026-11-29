@@ -881,13 +881,16 @@ impl Loader {
         // included sub-ledger must not silently change how the whole tree
         // books or what counts as balanced (#2151).
         let top_level = self.include_stack.len() == 1;
+        // Options come in source order, so their lines are counted forward
+        // (`line_forward`), not looked up through tables built for it.
+        let mut line_cursor = source_map::LineCursor::default();
         for (key, value, span) in result.options {
             // Where the option is: every diagnostic it raises carries this
             // file and line, as beancount's do (#2925), and so does a
             // rejection that refuses queries (`Options::query_refusal`).
             let site = source_map.get(file_id).map(|file| OptionSite {
                 file: file.path.display().to_string(),
-                line: file.line_col(span.start).0,
+                line: file.line_forward(&mut line_cursor, span.start),
             });
             options.set_in_file_at(file_id, &key, &value, top_level, site);
         }

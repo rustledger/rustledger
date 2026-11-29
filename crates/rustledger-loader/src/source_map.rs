@@ -289,6 +289,20 @@ impl<'a> LineIndex<'a> {
     }
 }
 
+/// Where [`SourceFile::line_forward`] last stopped: a byte offset and the
+/// 1-based line it is on. Starts at the top of the file.
+#[derive(Debug, Clone, Copy)]
+pub struct LineCursor {
+    offset: usize,
+    line: usize,
+}
+
+impl Default for LineCursor {
+    fn default() -> Self {
+        Self { offset: 0, line: 1 }
+    }
+}
+
 impl SourceFile {
     /// Create a new source file.
     #[cfg(test)]
@@ -386,6 +400,34 @@ impl SourceFile {
         }
         let marks = self.char_marks.get_or_init(|| char_marks_of(&self.source));
         line_col_indexed(&self.source, self.line_starts(), marks, offset)
+    }
+
+    /// The 1-based line of `offset`, as [`Self::line_col`] answers it, found
+    /// by counting `\n`s forward from where `cursor` last stood instead of
+    /// through the line-start and character-mark tables.
+    ///
+    /// For a few lookups in increasing offset order on a clean load: the
+    /// loader records the line of every `option` (#2925), and building both
+    /// tables for the two options at the top of a ledger scanned the whole
+    /// file twice (2% of `check` on a 10k-transaction ledger) for tables that
+    /// nothing else reads unless there is a diagnostic. In order, the counts
+    /// add up to one scan of the text up to the last lookup; out of order, or
+    /// once the text is dropped, it falls back to [`Self::line_col`].
+    // A plain count: no `bytecount` dependency for a scan that stops at the
+    // last option, normally a few lines into the file.
+    #[allow(clippy::naive_bytecount)]
+    pub(crate) fn line_forward(&self, cursor: &mut LineCursor, offset: usize) -> usize {
+        if !self.text_retained || offset < cursor.offset {
+            return self.line_col(offset).0;
+        }
+        let bytes = self.source.as_bytes();
+        let to = offset.min(bytes.len());
+        let from = cursor.offset.min(to);
+        // A line starts after each `\n` strictly before `offset`, exactly the
+        // entries `line_col`'s `partition_point` counts past entry 0.
+        cursor.line += bytes[from..to].iter().filter(|&&b| b == b'\n').count();
+        cursor.offset = to;
+        cursor.line
     }
 
     /// Get the source text for a span.
@@ -921,6 +963,45 @@ mod tests {
                     index.line_col(offset),
                     expected,
                     "LineIndex: offset {offset} in {source:?}"
+                );
+            }
+        }
+    }
+
+    /// `line_forward` answers `line_col`'s line at every offset, walked in
+    /// order (the counting path), past the end, and backwards (the fallback),
+    /// without building either lookup table on the way forward.
+    #[test]
+    fn test_line_forward_agrees_with_line_col() {
+        for source in [
+            "option \"a\" \"b\"\noption \"c\" \"d\"\n",
+            "a\r\nb\r\n\n\nc",
+            "\u{1f600} emoji\n\u{e9}\n",
+            "no trailing newline",
+            "",
+            "\n",
+        ] {
+            let file = SourceFile::new(0, PathBuf::from("t.beancount"), source.into());
+            let mut cursor = LineCursor::default();
+            let forward: Vec<usize> = (0..=source.len() + 2)
+                .map(|offset| file.line_forward(&mut cursor, offset))
+                .collect();
+            assert!(
+                file.line_starts.get().is_none() && file.char_marks.get().is_none(),
+                "forward lookups build no table"
+            );
+            for (offset, line) in forward.into_iter().enumerate() {
+                assert_eq!(
+                    line,
+                    file.line_col(offset).0,
+                    "offset {offset} in {source:?}"
+                );
+            }
+            for offset in (0..=source.len()).rev() {
+                assert_eq!(
+                    file.line_forward(&mut cursor, offset),
+                    file.line_col(offset).0,
+                    "backwards: offset {offset} in {source:?}"
                 );
             }
         }

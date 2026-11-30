@@ -8,7 +8,7 @@
 //! reference's verdict does not apply, so that the reconciler keeps rledger's
 //! behavior there.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::lexer::Lexeme;
 use crate::cst::oracle::{DeviationOverlay, LineIndex, Reference, SlotKind};
@@ -306,7 +306,33 @@ impl DeviationOverlay<Lexeme> for BomOrphanLine {
 /// on, the first account its parser reads (shifts, not discards) holding a
 /// BOM gets a stand-in slot: rledger's BOM diagnostic there stands, and the
 /// line's other syntax diagnostics go.
-pub(super) struct BomInAccount;
+#[derive(Default)]
+pub(super) struct BomInAccount {
+    /// What [`DeviationOverlay::observe_token`] recorded of the reference's
+    /// token stream, for `transform_reference`.
+    observed: RefCell<Observed>,
+}
+
+/// The reference's tokens [`BomInAccount`] reads, recorded as it lexed.
+#[derive(Default)]
+enum Observed {
+    /// No stream was observed: `transform_reference` lexes the text itself.
+    #[default]
+    Nothing,
+    /// The text holds no BOM, so no account does.
+    NoBom,
+    /// The accounts holding a BOM, in order.
+    Accounts(Vec<Lexeme>),
+}
+
+impl BomInAccount {
+    /// Whether `l` is an account token holding a BOM.
+    fn holds_bom(b: &[u8], l: Lexeme) -> bool {
+        l.tok == super::tables::Tok::Account
+            && b.get(l.start as usize..l.end as usize)
+                .is_some_and(|t| t.windows(BOM.len()).any(|w| w == BOM))
+    }
+}
 
 impl DeviationOverlay<Lexeme> for BomInAccount {
     fn name(&self) -> &'static str {
@@ -315,9 +341,39 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
     fn compatibility_section(&self) -> &'static str {
         "p11-a-bom-in-an-account"
     }
+    fn observes_tokens(&self, src: &str) -> bool {
+        let holds = src.as_bytes().windows(BOM.len()).any(|w| w == BOM);
+        *self.observed.borrow_mut() = if holds {
+            Observed::Accounts(Vec::new())
+        } else {
+            Observed::NoBom
+        };
+        holds
+    }
+    fn observe_token(&self, src: &str, token: &Lexeme) {
+        if Self::holds_bom(src.as_bytes(), *token)
+            && let Observed::Accounts(accounts) = &mut *self.observed.borrow_mut()
+        {
+            accounts.push(*token);
+        }
+    }
     fn transform_reference(&self, src: &str, reference: &mut Reference) {
         let b = src.as_bytes();
-        if !b.windows(BOM.len()).any(|w| w == BOM) {
+        // The reference's own token stream, recorded as it lexed (the same
+        // a fresh lexer over `src` yields); lexed here only if it was not.
+        let accounts = match std::mem::take(&mut *self.observed.borrow_mut()) {
+            Observed::Accounts(accounts) => accounts,
+            Observed::NoBom => return,
+            Observed::Nothing => {
+                if !b.windows(BOM.len()).any(|w| w == BOM) {
+                    return;
+                }
+                super::lexer::Lexer::new(b)
+                    .filter(|l| Self::holds_bom(b, *l))
+                    .collect()
+            }
+        };
+        if accounts.is_empty() {
             return;
         }
         let mut lines_with_slots: Vec<u32> = reference.slots.iter().map(|s| s.line).collect();
@@ -329,8 +385,8 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
         let discarded = &reference.discarded;
         let mut added = Vec::new();
         let mut last_line = 0;
-        for l in super::lexer::Lexer::new(b) {
-            if l.tok != super::tables::Tok::Account || l.line == last_line {
+        for l in accounts {
+            if l.line == last_line {
                 continue;
             }
             let span = l.start as usize..l.end as usize;
@@ -338,12 +394,7 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
             // one or in none.
             let k = discarded.partition_point(|r| r.end <= span.start);
             let read = discarded.get(k).is_none_or(|r| r.start > span.start);
-
-            let holds_bom = b
-                .get(span.clone())
-                .is_some_and(|t| t.windows(BOM.len()).any(|w| w == BOM));
             if read
-                && holds_bom
                 && lines_with_slots.binary_search(&l.line).is_err()
                 && quiet.binary_search(&l.line).is_err()
             {
@@ -490,6 +541,7 @@ impl DeviationOverlay<Lexeme> for DecimalPrecision {
 #[derive(Default)]
 pub(super) struct Overlays {
     indented_comment: IndentedCommentAfterGap,
+    bom_in_account: BomInAccount,
 }
 
 impl Overlays {
@@ -506,7 +558,7 @@ impl Overlays {
             &TagsAfterFirstPosting,
             &self.indented_comment,
             &BomOrphanLine,
-            &BomInAccount,
+            &self.bom_in_account,
             &KeptEntries,
             &CostMerge,
             &DivideByZero,
@@ -646,6 +698,61 @@ mod tests {
         );
         // None without a BOM.
         assert_eq!(stand_ins("2024-01-01 open Assets:A\n"), [] as [u32; 0]);
+    }
+
+    /// [`BomInAccount`] reads the accounts off the reference's own token
+    /// stream, observed as the reference lexes, where it used to lex the
+    /// text a second time. The two must agree, the tokens after a parse
+    /// bison aborts (its stack exhausted) included: the reference's parser
+    /// never asks for those, so they are seen only because the reference
+    /// lexes on to the end for the overlay.
+    #[test]
+    fn test_bom_in_account_observed_stream_is_a_fresh_lex() {
+        use crate::cst::oracle::ReferenceOracle;
+
+        /// The overlay, never offered the reference's tokens: it lexes the
+        /// text itself, as before.
+        struct Unobserved(BomInAccount);
+        impl DeviationOverlay<Lexeme> for Unobserved {
+            fn name(&self) -> &'static str {
+                self.0.name()
+            }
+            fn compatibility_section(&self) -> &'static str {
+                self.0.compatibility_section()
+            }
+            fn transform_reference(&self, src: &str, reference: &mut Reference) {
+                self.0.transform_reference(src, reference);
+            }
+        }
+        let stand_ins = |src: &str, o: &dyn DeviationOverlay<Lexeme>| -> Vec<u32> {
+            super::super::BeancountOracle
+                .reference(src, &[o], true)
+                .slots
+                .iter()
+                .filter(|s| s.kind == SlotKind::StandIn)
+                .map(|s| s.line)
+                .collect()
+        };
+        let exhausted = format!(
+            "2024-01-01 custom \"x\" {}1\n2024-01-02 pad \u{feff}assets:A Assets:B\n",
+            "-".repeat(20_000)
+        );
+        let cases: [(&str, &[u32]); 4] = [
+            ("2024-01-02 pad \u{feff}assets:A \u{feff}assets:B\n", &[1]),
+            (
+                "2024-01-01 open Assets:A\n2024-01-02 *\n  \u{feff}assets:A\u{feff}x\n",
+                &[3],
+            ),
+            // A BOM inside a string that runs over lines is no account.
+            ("2024-01-01 note Assets:A \"a\n\u{feff}assets:B\"\n", &[]),
+            (&exhausted, &[2]),
+        ];
+        for (i, (src, want)) in cases.into_iter().enumerate() {
+            let observed = BomInAccount::default();
+            let fresh = Unobserved(BomInAccount::default());
+            assert_eq!(stand_ins(src, &observed), want, "case {i}, observed");
+            assert_eq!(stand_ins(src, &fresh), want, "case {i}, lexed again");
+        }
     }
 
     #[test]

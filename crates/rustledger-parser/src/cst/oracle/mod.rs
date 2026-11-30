@@ -289,6 +289,23 @@ pub trait DeviationOverlay<T> {
         true
     }
 
+    /// Whether this overlay wants [`observe_token`](Self::observe_token)
+    /// called on the reference's tokens over `src` (the text the reference
+    /// reads). Asked once, before the reference lexes, so an overlay that
+    /// needs the token stream reads the reference's own instead of lexing
+    /// `src` a second time.
+    fn observes_tokens(&self, _src: &str) -> bool {
+        false
+    }
+
+    /// Sees each token the reference's lexer yields over `src`, in order and
+    /// before any [`rewrite_token`](Self::rewrite_token), the ones after
+    /// where its parser stopped included: the whole stream a fresh lexer
+    /// over `src` yields. Called only if
+    /// [`observes_tokens`](Self::observes_tokens) said so, and before
+    /// [`transform_reference`](Self::transform_reference).
+    fn observe_token(&self, _src: &str, _token: &T) {}
+
     /// Transforms the reference's verdict. `src` is the text the reference
     /// read (from [`input_start`](Self::input_start) on), and the reference's
     /// offsets are in its frame.

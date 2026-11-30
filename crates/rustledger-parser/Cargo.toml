@@ -23,12 +23,16 @@ rkyv = ["dep:rkyv", "rustledger-core/rkyv"]
 [dependencies]
 rustledger-core.workspace = true
 logos.workspace = true
+# Stack buffers for the few tokens of a metadata line.
+smallvec.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 # CST migration (#1262).
 rowan.workspace = true
 # Display width (terminal cells) of account names for amount alignment (#2852).
 unicode-width.workspace = true
+# The tree builder's token and node caches (`cst::tree_builder`).
+rustc-hash.workspace = true
 num_enum.workspace = true
 # Used by the doc-hidden `__baseline_canonical_payload` helper that
 # the corpus baseline test consumes. The helper canonicalizes

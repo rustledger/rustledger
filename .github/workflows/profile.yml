@@ -6,7 +6,9 @@
 #                 `rledger` binary over the canonical workload suite in
 #                 `scripts/instr-bench.py`: check (cold and warm) on every
 #                 shape, format, error paths in text and JSON, BQL queries,
-#                 and `rledger-lsp` sessions (open, format, edit).
+#                 and `rledger-lsp` sessions (open, format, edit); and
+#                 wasmtime FUEL (exact) of the rustledger-wasm package and
+#                 the FFI component (`wasm/`, `ffi/`), a separate metric.
 #   drift         compares tonight's counts with the pinned baseline in
 #                 `scripts/perf-baseline.json`; past the threshold it fails and
 #                 opens (or updates) a `perf-drift` issue.
@@ -118,7 +120,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+          # The wasm/ (wasm-bindgen package) and ffi/ (wasip2 component)
+          # fuel workloads.
+          targets: wasm32-unknown-unknown, wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-pack@0.15.1
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y valgrind
       - name: Self-test the suite's comparison logic
@@ -133,6 +141,18 @@ jobs:
         # invocation unifies the two packages' features over their shared
         # crates, which can change the `rledger` binary being measured.
         run: cargo build --profile profiling -p rustledger-lsp --bin rledger-lsp
+      - name: Build the wasm package, the FFI component and fuel-bench (as released)
+        # The wasm/ and ffi/ workloads count wasmtime fuel of the artifacts
+        # users embed: release-build.yml's `wasm-pack build --target web
+        # --release` (wasm-opt included) and its release wasip2 component.
+        # The `release` profile, not `profiling`: these are what ships, and
+        # fuel needs no host symbols.
+        run: |
+          set -euo pipefail
+          (cd crates/rustledger-wasm && wasm-pack build --target web --release \
+             --out-dir "$GITHUB_WORKSPACE/wasm-pkg")
+          cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component
+          cargo build --release -p rustledger-ffi-component-tests --bin fuel-bench
       - name: Check the workloads still measure what they claim
         # A workload that stopped emitting cost specs, stopped loading, or (for
         # an error shape) started loading, would keep producing a plausible
@@ -158,6 +178,9 @@ jobs:
           python3 scripts/instr-bench.py run \
             --rledger ./target/profiling/rledger \
             --rledger-lsp ./target/profiling/rledger-lsp \
+            --fuel-bench ./target/release/fuel-bench \
+            --wasm-pkg ./wasm-pkg \
+            --ffi-component ./target/wasm32-wasip2/release/rustledger_ffi_component.wasm \
             --out instr-results.json \
             --workdir "$RUNNER_TEMP/instr-bench" \
             --cg-dir cachegrind \
@@ -168,7 +191,7 @@ jobs:
           {
             echo "## Nightly instruction counts (cachegrind)"
             echo ""
-            echo "Deterministic total instructions of the \`rledger\` CLI and \`rledger-lsp\` per workload (\`scripts/instr-bench.py list\`)."
+            echo "Deterministic total instructions of the \`rledger\` CLI and \`rledger-lsp\` per workload (\`scripts/instr-bench.py list\`), and the exact wasmtime fuel of the \`wasm/\` and \`ffi/\` embedding workloads (a separate table: fuel counts WebAssembly operators, not instructions)."
             echo "\`cg_annotate cachegrind/<workload>.cachegrind.out\` from the artifact breaks one down by function."
             echo ""
             python3 scripts/instr-bench.py table instr-results.json
@@ -201,6 +224,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+          targets: wasm32-unknown-unknown, wasm32-wasip2
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-pack@0.15.1
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y valgrind
       - name: Build the ref with the pinned toolchain
@@ -226,12 +253,29 @@ jobs:
           else
             echo "::warning::rledger-lsp does not build at $REF; the candidate has no lsp/ workloads"
           fi
+          # The wasm/ and ffi/ artifacts of the ref, likewise optional. The
+          # harness that counts them is tonight's (below), not the ref's.
+          if ! (cd "$RUNNER_TEMP/ref/crates/rustledger-wasm" && wasm-pack build --target web \
+                  --release --out-dir "$GITHUB_WORKSPACE/wasm-pkg-ref"); then
+            rm -rf ./wasm-pkg-ref
+            echo "::warning::rustledger-wasm does not build at $REF; the candidate has no wasm/ workloads"
+          fi
+          if (cd "$RUNNER_TEMP/ref" && cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component); then
+            cp "$RUNNER_TEMP/ref/target/wasm32-wasip2/release/rustledger_ffi_component.wasm" ./ffi-component-ref.wasm
+          else
+            echo "::warning::the FFI component does not build at $REF; the candidate has no ffi/ workloads"
+          fi
+      - name: Build fuel-bench (tonight's harness)
+        run: cargo build --release -p rustledger-ffi-component-tests --bin fuel-bench
       - name: Run the suite on the ref (tonight's suite, the ref's binary)
         run: |
           set -euo pipefail
           LSP_ARGS=()
           if [ -x ./rledger-lsp-ref ]; then LSP_ARGS=(--rledger-lsp ./rledger-lsp-ref); fi
-          python3 scripts/instr-bench.py run --rledger ./rledger-ref "${LSP_ARGS[@]}" \
+          FUEL_ARGS=(--fuel-bench ./target/release/fuel-bench)
+          if [ -d ./wasm-pkg-ref ]; then FUEL_ARGS+=(--wasm-pkg ./wasm-pkg-ref); fi
+          if [ -f ./ffi-component-ref.wasm ]; then FUEL_ARGS+=(--ffi-component ./ffi-component-ref.wasm); fi
+          python3 scripts/instr-bench.py run --rledger ./rledger-ref "${LSP_ARGS[@]}" "${FUEL_ARGS[@]}" \
             --out instr-ref.json --workdir "$RUNNER_TEMP/instr-bench" --jobs "$(nproc)"
           python3 scripts/instr-bench.py baseline --results instr-ref.json \
             --ref "${{ github.event.inputs.baseline_ref }}" --commit "$(cat ref-commit.txt)" \

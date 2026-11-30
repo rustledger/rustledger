@@ -1,11 +1,20 @@
 [package]
 name = "rustledger-ffi-component-tests"
-description = "Parity tests: WIT component output vs the JSON-RPC surface (#1384)"
+description = "Parity tests for the WIT component (#1384), and the fuel-bench harness for the wasm surfaces (#3104)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+
+# The fuel counter for scripts/instr-bench.py (#3104). It has no tests of its
+# own (instr-bench.py --self-test covers its report), and `test = false` keeps
+# an empty test binary out of the Component Parity job, which requires every
+# test binary of this package to run something.
+[[bin]]
+name = "fuel-bench"
+path = "src/bin/fuel-bench/main.rs"
+test = false
 
 [dependencies]
 # The compiled component the test files share (`compiled_component`).
@@ -15,9 +24,12 @@ wasmtime = { workspace = true, features = ["component-model"] }
 anyhow = "1"
 # The lock around it: library code uses parking_lot, never std::sync (#1076).
 parking_lot.workspace = true
+# The `fuel-bench` bin (src/bin/fuel-bench): the WASI host for the component,
+# and its one-line JSON report to scripts/instr-bench.py (#3104).
+wasmtime-wasi.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-wasmtime-wasi.workspace = true
 tempfile.workspace = true
 rustledger-booking.workspace = true
 rustledger-core.workspace = true

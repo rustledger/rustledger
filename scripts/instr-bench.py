@@ -4,7 +4,7 @@
 Usage:
 
     instr-bench.py list
-    instr-bench.py run --rledger BIN --out results.json [--jobs N] [--only REGEX]
+    instr-bench.py run --rledger BIN [--rledger-lsp BIN] --out results.json [--jobs N] [--only REGEX]
     instr-bench.py compare BASE.json HEAD.json [--baseline perf-baseline.json] [--markdown OUT]
     instr-bench.py drift --baseline perf-baseline.json --current results.json [--threshold PCT]
     instr-bench.py table results.json
@@ -12,8 +12,9 @@ Usage:
     instr-bench.py baseline --results results.json --ref TAG --commit SHA ...
     instr-bench.py --self-test
 
-Every workload runs the real `rledger` binary under `valgrind --tool=cachegrind`
-and records the total instruction count. The count is a property of the binary
+Every workload runs the real `rledger` binary (or, for the `lsp/` workloads, a
+real `rledger-lsp` session driven by `instr_bench_lsp.py`) under
+`valgrind --tool=cachegrind` and records the total instruction count. The count is a property of the binary
 and its input, not of the runner, so two numbers taken on different nights or
 different machines can be compared to a fraction of a percent. Wall clock on a
 shared runner cannot: its noise is about +/-15%, and that let fifteen changes of
@@ -37,6 +38,11 @@ profile):
     quadratic in the line length (16M instructions to 20 billion on a 20 KB
     line) while every profiled workload loaded cleanly.
   * queries: a journal and a GROUP BY, the two shapes BQL work takes.
+  * the LSP (`lsp/`): opening a ledger and receiving its diagnostics,
+    formatting it, and one edit through the debounced re-validation. The
+    editor runs the same pipeline under different code (VFS, debounce,
+    LSP formatting, diagnostic conversion), so a regression there would
+    otherwise reach us only as a user report (#3104).
 
 Each workload has a timeout, and its input is sized so a regression to
 quadratic behavior shows up as a big number rather than a hung job; a workload
@@ -63,6 +69,8 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 GEN_PATH = HERE / "gen-profile-workload.py"
+sys.path.insert(0, str(HERE))
+import instr_bench_lsp as lsp  # noqa: E402  (the sibling LSP driver)
 
 # Bump when a workload's input or command changes, so a comparison across the
 # change is visibly a comparison of two different suites.
@@ -84,6 +92,9 @@ class Workload:
     expect_exit: int = 0
     warm: bool = False  # run once first with the parse cache ON, then measure
     why: str = ""
+    # An `instr_bench_lsp.SCRIPTS` name: the workload is an `rledger-lsp`
+    # session playing that script against the ledger, and `args` is unused.
+    lsp: str = ""
 
 
 WORKLOADS: tuple[Workload, ...] = (
@@ -152,6 +163,36 @@ WORKLOADS: tuple[Workload, ...] = (
         ("query", "{file}", Q_GROUPBY),
         why="BQL GROUP BY over lots at cost",
     ),
+    # `rledger-lsp` sessions (instr_bench_lsp.py). Each count is the whole
+    # server process, initialize to exit, so it includes startup and the
+    # shutdown, which are small and fixed next to a 10k-transaction ledger.
+    *(
+        Workload(
+            f"lsp/open-diagnostics/{s}",
+            s,
+            (),
+            lsp="open-diagnostics",
+            why=f"LSP `didOpen` of `{s}` until its `publishDiagnostics`",
+        )
+        for s in ("simple", "metadata")
+    ),
+    *(
+        Workload(
+            f"lsp/format/{s}",
+            s,
+            (),
+            lsp="format",
+            why=f"LSP open, then `textDocument/formatting` of `{s}`",
+        )
+        for s in ("simple", "metadata")
+    ),
+    Workload(
+        "lsp/edit/simple",
+        "simple",
+        (),
+        lsp="edit",
+        why="LSP open, one single-line `didChange`, the debounced re-validation",
+    ),
 )
 
 BY_ID = {w.id: w for w in WORKLOADS}
@@ -217,6 +258,7 @@ def run_one(
     cg_dir: pathlib.Path | None,
     timeout: int,
 ) -> dict:
+    """Measure one workload. For an `lsp` workload, `rledger` is `rledger-lsp`."""
     safe = w.id.replace("/", "_")
     wd = workdir / "runs" / safe
     wd.mkdir(parents=True, exist_ok=True)
@@ -228,6 +270,21 @@ def run_one(
     shutil.copyfile(workdir / "inputs" / f"{w.shape}.beancount", ledger)
     args = [str(rledger), *(str(ledger) if a == "{file}" else a for a in w.args)]
     env = hermetic_env(home, w.warm)
+    log = wd / "cachegrind.log"
+    cg_out = (cg_dir / f"{safe}.cachegrind.out") if cg_dir else (wd / "cachegrind.out")
+    cmd = [
+        "valgrind", "--tool=cachegrind", "--cache-sim=no",
+        f"--cachegrind-out-file={cg_out}", f"--log-file={log}", "--", *args,
+    ]
+
+    if w.lsp:
+        r = lsp.drive(w.lsp, cmd, ledger, wd, env, timeout)
+        if r["status"] in ("ok", "unexpected-diagnostics"):
+            r["instructions"] = parse_irefs(log.read_text(errors="replace")) if log.exists() else None
+            if r["instructions"] is None:
+                r = {**r, "status": "error",
+                     "detail": "no 'I refs' in the cachegrind log after a clean exit"}
+        return r
 
     if w.warm:
         subprocess.run(args, env=env, cwd=wd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -236,12 +293,6 @@ def run_one(
             return {"status": "error", "instructions": None, "seconds": 0.0,
                     "detail": f"warm workload: priming run left no {cache.name}"}
 
-    log = wd / "cachegrind.log"
-    cg_out = (cg_dir / f"{safe}.cachegrind.out") if cg_dir else (wd / "cachegrind.out")
-    cmd = [
-        "valgrind", "--tool=cachegrind", "--cache-sim=no",
-        f"--cachegrind-out-file={cg_out}", f"--log-file={log}", "--", *args,
-    ]
     start = time.monotonic()
     with open(wd / "stdout", "wb") as out, open(wd / "stderr", "wb") as err:
         proc = subprocess.Popen(cmd, env=env, cwd=wd, stdout=out, stderr=err,
@@ -276,7 +327,20 @@ def cmd_run(a) -> int:
     if shutil.which("valgrind") is None:
         print("error: valgrind not on PATH", file=sys.stderr)
         return 2
+    rledger_lsp = None
+    if a.rledger_lsp:
+        rledger_lsp = pathlib.Path(a.rledger_lsp).resolve()
+        if not os.access(rledger_lsp, os.X_OK):
+            print(f"error: not executable: {rledger_lsp}", file=sys.stderr)
+            return 2
     selected = [w for w in WORKLOADS if not a.only or re.search(a.only, w.id)]
+    if rledger_lsp is None and any(w.lsp for w in selected):
+        # Skipped, not failed: bench-pr.yml measures a base commit whose
+        # rledger-lsp may not build there, and a workload absent from one
+        # side is reported as `new`, not as a regression. The nightly always
+        # passes it.
+        print("::warning::no --rledger-lsp given: skipping the lsp/ workloads", file=sys.stderr)
+        selected = [w for w in selected if not w.lsp]
     workdir = pathlib.Path(a.workdir or tempfile.mkdtemp(prefix="instr-bench-")).resolve()
     (workdir / "inputs").mkdir(parents=True, exist_ok=True)
     for shape in sorted({w.shape for w in selected}):
@@ -287,20 +351,24 @@ def cmd_run(a) -> int:
 
     version = subprocess.run([str(rledger), "--version"], capture_output=True, text=True).stdout.strip()
     vg = subprocess.run(["valgrind", "--version"], capture_output=True, text=True).stdout.strip()
+    lsp_version = (subprocess.run([str(rledger_lsp), "--version"], capture_output=True,
+                                  text=True).stdout.strip() if rledger_lsp else None)
     results: dict[str, dict] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
-        futs = {pool.submit(run_one, w, rledger, workdir, cg_dir, a.timeout): w for w in selected}
+        futs = {pool.submit(run_one, w, rledger_lsp if w.lsp else rledger, workdir, cg_dir,
+                            a.timeout): w for w in selected}
         for fut in concurrent.futures.as_completed(futs):
             w = futs[fut]
             r = fut.result()
             results[w.id] = r
             n = f"{r['instructions']:,}" if r["instructions"] is not None else "-"
-            print(f"{r['status']:16} {w.id:28} {n:>18}  {r['seconds']}s  {r.get('detail', '')}",
+            print(f"{r['status']:16} {w.id:30} {n:>18}  {r['seconds']}s  {r.get('detail', '')}",
                   flush=True)
 
     doc = {
         "suite_version": SUITE_VERSION,
         "rledger_version": version,
+        "rledger_lsp_version": lsp_version,
         "valgrind": vg,
         "workloads": {w.id: results[w.id] for w in selected},
     }
@@ -525,7 +593,8 @@ def cmd_table(a) -> int:
 
 def cmd_list(_a) -> int:
     for w in WORKLOADS:
-        print(f"{w.id:28} {' '.join(w.args):40.40} {w.why}")
+        what = f"rledger-lsp: {w.lsp}" if w.lsp else " ".join(w.args)
+        print(f"{w.id:30} {what:40.40} {w.why}")
     return 0
 
 
@@ -566,11 +635,86 @@ def self_test() -> int:
     _, over, _ = drift_report(base, cur, 10)
     check("drift: a baselined workload that was not measured trips", "check/simple" in over)
 
+    # A workload the baseline neither pins nor excludes with a reason is
+    # silently outside the drift gate; the gate only lists it.
+    pinned = json.loads((HERE / "perf-baseline.json").read_text())
+    check("every workload is pinned or excluded (with a reason) in perf-baseline.json",
+          all(w.id in pinned["workloads"] or pinned.get("excluded", {}).get(w.id)
+              for w in WORKLOADS))
+
     # Every workload's shape must exist, and every arg list must name the file.
     gen = _load_generator()
     check("every workload's shape is a generator shape",
           all(w.shape in gen.GENERATORS for w in WORKLOADS))
-    check("every workload reads its ledger", all("{file}" in w.args for w in WORKLOADS))
+    check("every CLI workload reads its ledger",
+          all("{file}" in w.args for w in WORKLOADS if not w.lsp))
+    check("every LSP workload plays a known script and takes no CLI args",
+          all(w.lsp in lsp.SCRIPTS and not w.args for w in WORKLOADS if w.lsp))
+    check("LSP workloads run clean shapes (they expect zero diagnostics)",
+          all(w.shape not in gen.ERROR_SHAPES and w.expect_exit == 0 for w in WORKLOADS if w.lsp))
+
+    # LSP framing (instr_bench_lsp.py): Content-Length is in BYTES, the body
+    # may contain newlines, header names are case-insensitive.
+    import io
+    msg = {"jsonrpc": "2.0", "id": 1, "result": {"t": "é\nx"}}
+    framed = lsp.frame(msg)
+    body_len = len(framed.split(b"\r\n\r\n", 1)[1])
+    check("frame: Content-Length counts UTF-8 bytes, not characters",
+          framed.startswith(b"Content-Length: %d\r\n\r\n" % body_len) and body_len > len(
+              json.dumps(msg, ensure_ascii=False, separators=(",", ":"))))
+    two = io.BytesIO(framed + lsp.frame({"jsonrpc": "2.0", "method": "m"}))
+    check("read: two back-to-back messages round-trip",
+          lsp.read_message(two) == msg and lsp.read_message(two) == {"jsonrpc": "2.0", "method": "m"})
+    check("read: clean EOF between messages is None", lsp.read_message(io.BytesIO(b"")) is None)
+    body = b'{"a":1}'
+    check("read: lower-case name and an extra Content-Type header",
+          lsp.read_message(io.BytesIO(b"content-length: 7\r\nContent-Type: application/"
+                                      b"vscode-jsonrpc; charset=utf-8\r\n\r\n" + body)) == {"a": 1})
+
+    def raises(data: bytes) -> bool:
+        try:
+            lsp.read_message(io.BytesIO(data))
+        except lsp.ProtocolError:
+            return True
+        return False
+
+    check("read: truncated body is an error", raises(b"Content-Length: 9\r\n\r\n" + body))
+    check("read: EOF inside the header is an error", raises(b"Content-Length: 7\r\n"))
+    check("read: missing Content-Length is an error", raises(b"Content-Type: x\r\n\r\n" + body))
+    check("read: non-numeric Content-Length is an error", raises(b"Content-Length: x\r\n\r\n"))
+    check("read: a header line without a colon is an error", raises(b"garbage\r\n\r\n"))
+    with tempfile.TemporaryDirectory() as tmp:
+        wd = pathlib.Path(tmp) / "a" / "b"
+        wd.mkdir(parents=True)
+        own = wd / "x.beancount"
+        own.touch()
+        (wd / "notes.txt").touch()
+        root = pathlib.Path(tmp)
+
+        def inside() -> list[pathlib.Path]:  # ignore whatever sits above the temp dir
+            return [f for f in lsp.foreign_ledgers(own.parent, own) if root in f.parents]
+
+        check("foreign_ledgers: the workload's own ledger and non-ledgers are not foreign",
+              inside() == [])
+        stray = root / "a" / "other.bean"
+        stray.touch()
+        check("foreign_ledgers: a ledger in an ancestor directory is found", inside() == [stray])
+        stray.unlink()
+        deep = wd.joinpath(*"12345678")
+        deep.mkdir(parents=True)
+        own = deep / "x.beancount"
+        own.touch()
+        (root / "a" / "other.bean").touch()
+        check("foreign_ledgers: past the include search's 8 levels, other names are not read",
+              inside() == [])
+        (root / "a" / "main.bean").touch()
+        check("foreign_ledgers: a COMMON_ROOT_NAMES file is found at any height",
+              inside() == [root / "a" / "main.bean"])
+    ledger = '2020-01-01 open A\n2020-01-02 * "P" "n"\n  A 1 USD\n2020-01-03 * "Q" "m"\n'
+    edited, i = lsp.one_line_edit(ledger)
+    diff = [k for k, (x, y) in enumerate(zip(ledger.split("\n"), edited.split("\n"))) if x != y]
+    check("one_line_edit changes exactly one transaction header, and says which",
+          diff == [i] and edited.split("\n")[i] == '2020-01-03 * "Q" "m (edited)"')
     check("error workloads use error shapes and expect failure",
           all((w.shape in gen.ERROR_SHAPES) == (w.expect_exit != 0) for w in WORKLOADS))
     print(f"{'FAILED' if failures else 'passed'}: {failures} failure(s)")
@@ -591,6 +735,8 @@ def main(argv: list[str]) -> int:
 
     r = sub.add_parser("run")
     r.add_argument("--rledger", required=True)
+    r.add_argument("--rledger-lsp", help="rledger-lsp binary for the lsp/ workloads "
+                   "(skipped without it)")
     r.add_argument("--out", required=True)
     r.add_argument("--workdir")
     r.add_argument("--cg-dir", help="keep each workload's cachegrind.out here (for cg_annotate)")

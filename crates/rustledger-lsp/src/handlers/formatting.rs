@@ -299,25 +299,23 @@ fn without_bom(s: &str) -> &str {
 /// Uses [`similar::TextDiff::from_lines`] and the structured `DiffOp`
 /// API: every operation carries explicit `old_range` (source line index
 /// range) and `new_range` (formatted line index range), so each
-/// non-Equal op becomes one `TextEdit` with byte ranges resolved via
-/// `Rope::line_to_byte`. No state machine, no implicit cursor — the
-/// previous review confirmed a state-machine implementation corrupted
-/// the buffer on pure insertions.
+/// non-Equal op becomes one `TextEdit`. No state machine, no implicit
+/// cursor — the previous review confirmed a state-machine implementation
+/// corrupted the buffer on pure insertions.
 ///
-/// Two ropes are constructed up front (one each for source and
-/// formatted) and threaded through the helpers, so the per-edit work is
-/// O(1) lookups rather than O(N) rope construction per call.
+/// A line index resolves to a byte offset through a table built from the
+/// diff's own line slices, so the line breaks are similar's by
+/// construction (LF, CRLF, bare CR), not a second tokenizer's. Edit offsets become LSP positions through
+/// a [`ForwardPositions`] cursor, which the ops' ascending order lets walk
+/// the source once.
 fn minimal_diff_edits(source: &str, formatted: &str, encoding: PositionEncoding) -> Vec<TextEdit> {
     use similar::{DiffTag, TextDiff};
 
-    let src_rope = ropey::Rope::from_str(source);
-    let fmt_rope = ropey::Rope::from_str(formatted);
     let diff = TextDiff::from_lines(source, formatted);
+    let src_lines = line_starts(diff.iter_old_slices());
+    let fmt_lines = line_starts(diff.iter_new_slices());
+    let mut positions = ForwardPositions::new(source, encoding);
     let mut edits: Vec<TextEdit> = Vec::new();
-    // Source line index for emitting edits in the negotiated encoding.
-    // The rope is kept only for `line_to_byte` lookups during diff
-    // resolution; column math goes through LineIndex.
-    let src_index = LineIndex::new(source, encoding);
 
     for op in diff.ops() {
         match op.tag() {
@@ -325,10 +323,10 @@ fn minimal_diff_edits(source: &str, formatted: &str, encoding: PositionEncoding)
             DiffTag::Delete | DiffTag::Insert | DiffTag::Replace => {
                 let old = op.old_range();
                 let new = op.new_range();
-                let src_start = line_idx_to_byte(&src_rope, old.start);
-                let src_end = line_idx_to_byte(&src_rope, old.end);
-                let fmt_start = line_idx_to_byte(&fmt_rope, new.start);
-                let fmt_end = line_idx_to_byte(&fmt_rope, new.end);
+                let src_start = src_lines[old.start];
+                let src_end = src_lines[old.end];
+                let fmt_start = fmt_lines[new.start];
+                let fmt_end = fmt_lines[new.end];
                 let src_slice = &source[src_start..src_end];
                 let fmt_slice = &formatted[fmt_start..fmt_end];
 
@@ -350,15 +348,10 @@ fn minimal_diff_edits(source: &str, formatted: &str, encoding: PositionEncoding)
                 if sub_start == sub_end && sub_new.is_empty() {
                     continue;
                 }
-                let edit_start = src_start + sub_start;
-                let edit_end = src_start + sub_end;
-                let (sl, sc) = src_index.offset_to_position(edit_start);
-                let (el, ec) = src_index.offset_to_position(edit_end);
+                let start = positions.position(src_start + sub_start);
+                let end = positions.position(src_start + sub_end);
                 edits.push(TextEdit {
-                    range: Range {
-                        start: Position::new(sl, sc),
-                        end: Position::new(el, ec),
-                    },
+                    range: Range { start, end },
                     new_text: sub_new.to_string(),
                 });
             }
@@ -366,6 +359,78 @@ fn minimal_diff_edits(source: &str, formatted: &str, encoding: PositionEncoding)
     }
 
     edits
+}
+
+/// The byte offset at which each of `lines` starts, followed by the end of
+/// the last (so index `lines.len()`, one past the last line, is the text's
+/// end): the lines of a text, in order, partition it (similar's line
+/// tokens are consecutive slices of its input), so line `i` starts at the
+/// sum of the lengths before it.
+fn line_starts<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut at = 0;
+    for line in lines {
+        at += line.len();
+        starts.push(at);
+    }
+    starts
+}
+
+/// Byte offsets to LSP positions, for offsets visited in ascending order.
+/// The answers are [`LineIndex::offset_to_position`]'s (lines broken at
+/// `\n` only, columns in the negotiated encoding), but each call scans only
+/// the bytes since the previous one, so all of a document's edits cost one
+/// pass over it instead of a rope lookup each.
+struct ForwardPositions<'a> {
+    text: &'a str,
+    encoding: PositionEncoding,
+    /// The last offset resolved, and its line and column.
+    offset: usize,
+    line: u32,
+    col: u32,
+}
+
+impl<'a> ForwardPositions<'a> {
+    fn new(text: &'a str, encoding: PositionEncoding) -> Self {
+        Self {
+            text,
+            encoding,
+            offset: 0,
+            line: 0,
+            col: 0,
+        }
+    }
+
+    /// The position of `offset`, a char boundary at or after the previous
+    /// call's.
+    fn position(&mut self, offset: usize) -> Position {
+        debug_assert!(offset >= self.offset, "offsets must ascend");
+        let skipped = &self.text[self.offset..offset];
+        // The column restarts after the last `\n` skipped, if any.
+        let tail = match skipped.rfind('\n') {
+            Some(nl) => {
+                self.line += skipped.bytes().filter(|&b| b == b'\n').count() as u32;
+                self.col = 0;
+                &skipped[nl + 1..]
+            }
+            None => skipped,
+        };
+        self.col += match self.encoding {
+            PositionEncoding::Utf8 => tail.len() as u32,
+            PositionEncoding::Utf16 => utf16_len(tail) as u32,
+        };
+        self.offset = offset;
+        Position::new(self.line, self.col)
+    }
+}
+
+/// The length of `s` in UTF-16 code units.
+fn utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().map(char::len_utf16).sum()
+    }
 }
 
 /// Strip the longest common UTF-8 prefix and suffix between `src_slice`
@@ -431,16 +496,6 @@ fn narrow_single_line_replace<'a>(src_slice: &str, fmt_slice: &'a str) -> (usize
         s.len() - suffix,
         &fmt_body[prefix..f.len() - suffix],
     )
-}
-
-/// Map a line index (possibly == line_count, meaning "past last line")
-/// to a byte offset. Saturates at `rope.len_bytes()`.
-fn line_idx_to_byte(rope: &ropey::Rope, line: usize) -> usize {
-    if line >= rope.len_lines() {
-        rope.len_bytes()
-    } else {
-        rope.line_to_byte(line)
-    }
 }
 
 #[cfg(test)]
@@ -1085,5 +1140,106 @@ mod grouping_tests {
             cols[0], cols[1],
             "currency column must line up under grouping:\n{after}"
         );
+    }
+
+    /// `minimal_diff_edits` as it was before it dropped its ropes: line
+    /// offsets from a `ropey::Rope` per text (`cr_lines`, so the same line
+    /// breaks as similar's), positions from a `LineIndex`. The oracle the
+    /// current implementation must match edit for edit.
+    fn minimal_diff_edits_with_ropes(
+        source: &str,
+        formatted: &str,
+        encoding: PositionEncoding,
+    ) -> Vec<TextEdit> {
+        use similar::{DiffTag, TextDiff};
+
+        fn line_idx_to_byte(rope: &ropey::Rope, line: usize) -> usize {
+            if line >= rope.len_lines() {
+                rope.len_bytes()
+            } else {
+                rope.line_to_byte(line)
+            }
+        }
+
+        let src_rope = ropey::Rope::from_str(source);
+        let fmt_rope = ropey::Rope::from_str(formatted);
+        let diff = TextDiff::from_lines(source, formatted);
+        let src_index = LineIndex::new(source, encoding);
+        let mut edits = Vec::new();
+        for op in diff.ops() {
+            if op.tag() == DiffTag::Equal {
+                continue;
+            }
+            let old = op.old_range();
+            let new = op.new_range();
+            let src_start = line_idx_to_byte(&src_rope, old.start);
+            let src_end = line_idx_to_byte(&src_rope, old.end);
+            let fmt_start = line_idx_to_byte(&fmt_rope, new.start);
+            let fmt_end = line_idx_to_byte(&fmt_rope, new.end);
+            let (sub_start, sub_end, sub_new) = narrow_single_line_replace(
+                &source[src_start..src_end],
+                &formatted[fmt_start..fmt_end],
+            );
+            if sub_start == sub_end && sub_new.is_empty() {
+                continue;
+            }
+            let (sl, sc) = src_index.offset_to_position(src_start + sub_start);
+            let (el, ec) = src_index.offset_to_position(src_start + sub_end);
+            edits.push(TextEdit {
+                range: Range {
+                    start: Position::new(sl, sc),
+                    end: Position::new(el, ec),
+                },
+                new_text: sub_new.to_string(),
+            });
+        }
+        edits
+    }
+
+    /// A text of lines drawn from a small alphabet (so two of them share
+    /// lines and the diff has Equal runs to skip), with every line break
+    /// similar and `LineIndex` handle differently (LF, CRLF, bare CR, none
+    /// at the end), non-ASCII text (2-, 3- and 4-byte UTF-8; a surrogate
+    /// pair in UTF-16), a BOM, and the empty text.
+    fn diff_text() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let line = prop::sample::select(vec![
+            "",
+            "2024-01-01 open Assets:Bank",
+            "  Assets:Bank  1.00 USD",
+            "  Assets:Bank    1.00 USD",
+            "  Expenses:Café  -1.00 USD",
+            "  Expenses:Café -1.00 USD",
+            "; 生活 🍕 note",
+            ";  生活 🍕 note ",
+            "\u{FEFF}2024-01-01 * \"x\"",
+            "2024-01-01 * \"x\"",
+            "\t",
+        ]);
+        let eol = prop::sample::select(vec!["\n", "\n", "\r\n", "\r", ""]);
+        prop::collection::vec((line, eol), 0..24)
+            .prop_map(|parts| parts.into_iter().map(|(l, e)| format!("{l}{e}")).collect())
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        /// The rope-free diff emits exactly the edits the rope-based one
+        /// did, in both encodings, and they turn `source` into `formatted`.
+        #[test]
+        fn minimal_diff_edits_match_the_rope_oracle(
+            source in diff_text(),
+            formatted in diff_text(),
+        ) {
+            for encoding in [PositionEncoding::Utf16, PositionEncoding::Utf8] {
+                let edits = minimal_diff_edits(&source, &formatted, encoding);
+                proptest::prop_assert_eq!(
+                    &edits,
+                    &minimal_diff_edits_with_ropes(&source, &formatted, encoding)
+                );
+                let applied = apply_edits(&source, &edits, encoding);
+                proptest::prop_assert_eq!(applied.as_deref(), Some(formatted.as_str()));
+            }
+        }
     }
 }

@@ -118,7 +118,7 @@ impl LspTestClient {
             // hard-coded UTF-8 here (what modern clients negotiate);
             // tests that need UTF-16 behavior can switch via a
             // separate constructor (not yet needed).
-            let (id, _params) = match server.initialize_start() {
+            let (id, params) = match server.initialize_start() {
                 Ok(pair) => pair,
                 Err(e) => {
                     eprintln!("[harness server] initialize_start failed: {e}");
@@ -136,6 +136,13 @@ impl LspTestClient {
                 return;
             }
 
+            // The workspace folders the client sent, read by the server's
+            // own function, so a test that opens a workspace exercises the
+            // same extraction production does. They bound the root search.
+            let workspace_roots = serde_json::from_value::<lsp_types::InitializeParams>(params)
+                .map(|p| rustledger_lsp::workspace_roots(&p))
+                .unwrap_or_default();
+
             // No-op exit action: the `exit` notification will not
             // terminate the test process. The loop breaks cleanly via
             // the new `pending_exit_code` path (post-stdio-flake fix);
@@ -145,6 +152,7 @@ impl LspTestClient {
                 server.receiver,
                 server.sender,
                 journal_file,
+                workspace_roots,
                 PositionEncoding::Utf8,
                 |_code| {},
             );
@@ -168,7 +176,25 @@ impl LspTestClient {
 
     /// Perform the `initialize` + `initialized` handshake.
     pub fn initialize(&mut self) {
+        self.initialize_with_workspace(&[]);
+    }
+
+    /// [`Self::initialize`], declaring `folders` as the client's workspace
+    /// folders. They bound the server's root search, so a test whose root
+    /// sits above the opened file needs one; without, the server is in
+    /// single-file mode and searches only the file's own directory.
+    pub fn initialize_with_workspace(&mut self, folders: &[&std::path::Path]) {
+        let workspace_folders = (!folders.is_empty()).then(|| {
+            folders
+                .iter()
+                .map(|f| lsp_types::WorkspaceFolder {
+                    uri: rustledger_lsp::path_to_uri(f).expect("workspace folder uri"),
+                    name: f.display().to_string(),
+                })
+                .collect()
+        });
         let init_params = lsp_types::InitializeParams {
+            workspace_folders,
             capabilities: lsp_types::ClientCapabilities {
                 general: Some(lsp_types::GeneralClientCapabilities {
                     position_encodings: Some(vec![lsp_types::PositionEncodingKind::UTF8]),

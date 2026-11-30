@@ -197,6 +197,42 @@ Install the LSP package, then add to LSP settings:
 }
 ```
 
+## Root journal
+
+Cross-file features (an account opened in an `include`d file, balances, the
+ledger's options) need the ledger's root journal, the file that `include`s the
+others. The server finds it in this order:
+
+1. **`journalFile`**, if configured (`rustledger.journalFile` in VS Code, or
+   `journalFile` in `initializationOptions`). An absolute path, or one
+   relative to the workspace folder. It is loaded wherever it is, and nothing
+   is searched.
+1. Otherwise, at startup, a conventionally named root (`main.beancount`,
+   `ledger.beancount`, `journal.beancount`, `index.beancount`, or their
+   `.bean` spellings) directly in the workspace folder (with no workspace
+   folder, in the directory the server was started in).
+1. Otherwise, when a file is opened: the file itself if it `include`s
+   anything; then the nearest conventionally named root at or above it; then
+   any nearby file that declares an `include`. A candidate is adopted only if
+   it actually includes the opened file.
+
+The search in step 3 never looks above:
+
+- the **workspace folder** that contains the file (`workspaceFolders`, or
+  `rootUri` for clients that send only that), and never above `$HOME` even if
+  the workspace folder is;
+- with no workspace folder (or for a file outside all of them), the nearest
+  **`.git`, `.hg` or `.jj`** directory strictly below `$HOME`;
+- failing both, the **file's own directory**.
+
+Within that bound the include scan looks at most 8 directories up and reads at
+most 512 files and 64 MiB; the server logs a warning when a cap is hit.
+
+So opening `~/notes/x.beancount` does not read the ledgers that happen to sit
+in `~`. If your root journal is **above** your workspace folder (or above the
+file in single-file mode), it will not be found automatically: set
+`journalFile` to it.
+
 ## Troubleshooting
 
 **LSP not starting?**

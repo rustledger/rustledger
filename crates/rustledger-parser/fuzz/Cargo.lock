@@ -825,6 +825,7 @@ dependencies = [
  "rustledger-core",
  "serde",
  "serde_json",
+ "smallvec",
  "unicode-width",
 ]
 

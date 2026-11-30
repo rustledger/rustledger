@@ -259,6 +259,23 @@ The suite runs the real `rledger` binary (`--features mimalloc`, as released) ov
 | `check/errors`, `check-json/errors` | error recovery and diagnostics (~10% junk lines, BOMs, stray CRs), text and JSON |
 | `check/junkline`, `check-json/junkline` | one 8 KB junk line (text rendering was once quadratic in line length) |
 | `query/journal/simple`, `query/groupby/{simple,investment}` | BQL |
+| `lsp/open-diagnostics/{simple,metadata}` | `rledger-lsp`: `didOpen` of the ledger until its `publishDiagnostics` |
+| `lsp/format/{simple,metadata}` | `rledger-lsp`: open, then `textDocument/formatting` |
+| `lsp/edit/simple` | `rledger-lsp`: open, one single-line `didChange` (a narration edit mid-file), and the debounced re-validation it triggers |
+
+The `lsp/` workloads run `rledger-lsp` (same profile; it is released without an allocator
+feature) under cachegrind and play the editor with `scripts/instr_bench_lsp.py`, a stdlib
+JSON-RPC client: `initialize`/`initialized`, the script above, then `shutdown`/`exit`. Each
+count is the whole server process, startup to exit. The client never sleeps or polls: it
+sends a message, then blocks reading the server's stdout until the reply or notification it
+needs arrives, so the client's speed does not reach the count. The edit workload waits out
+the 200 ms `DIAGNOSTICS_DEBOUNCE`, but the server parks in `select!` on an `at(deadline)`
+timer (a futex wait, not a spin), so that wait costs no instructions. A clean shape that
+starts producing diagnostics is recorded as `unexpected-diagnostics`, like a CLI workload's
+`unexpected-exit`. `run` takes the server as `--rledger-lsp`; without it the `lsp/`
+workloads are skipped (with a warning), which is how `bench-pr.yml` handles a base commit
+whose `rledger-lsp` does not build. They were added after v0.24.0, so `perf-baseline.json`
+lists them under `excluded` until the v0.25.0 re-pin measures them.
 
 `scripts/instr-bench.py list` prints the current list. Inputs come from
 `scripts/gen-profile-workload.py` and are sized so that a regression to quadratic
@@ -269,9 +286,15 @@ Run it locally (needs valgrind):
 
 ```bash
 cargo build --profile profiling -p rustledger --no-default-features --features mimalloc --bin rledger
-python3 scripts/instr-bench.py run --rledger target/profiling/rledger --out after.json
+cargo build --profile profiling -p rustledger-lsp --bin rledger-lsp   # separately: see below
+python3 scripts/instr-bench.py run --rledger target/profiling/rledger \
+  --rledger-lsp target/profiling/rledger-lsp --out after.json
 python3 scripts/instr-bench.py compare before.json after.json --baseline scripts/perf-baseline.json
 ```
+
+Build the two binaries in separate `cargo build` invocations, as the workflows do: one
+invocation unifies their features over the shared crates, which can change the `rledger` being
+measured.
 
 Compare numbers from the same environment only: counts include libc and the CPU features
 detected at run time, so a local build differs from CI's by 1–2% on identical source. Compare

@@ -32,6 +32,9 @@ fn option_description(key: &str) -> Option<&'static str> {
         "infer_tolerance_from_cost" => "Infer tolerance from cost and price",
         "use_precise_interpolation" => "Accepted; rustledger always interpolates precisely",
         "booking_method" => "Default booking method (STRICT, FIFO, LIFO, etc.)",
+        "use_total_cost_lot_matching" => {
+            "Experimental (beancount#1055): match total-cost reductions at the total's precision"
+        }
         "render_commas" => "Render commas in numbers",
         "display_precision" => "Display precision per currency (e.g. USD:0.01)",
         "allow_pipe_separator" => "Allow the pipe separator (deprecated)",

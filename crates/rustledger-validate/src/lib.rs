@@ -207,6 +207,13 @@ pub struct ValidationOptions {
     /// re-raising the very `NoMatchingLot`/`AmbiguousMatch` errors
     /// the booker just decided to skip under `NONE` (issue #1182).
     pub default_booking_method: BookingMethod,
+    /// The experimental `use_total_cost_lot_matching` option (beancount#1055).
+    /// The validator does not read it: it is carried, as
+    /// [`Self::default_booking_method`] is, for a caller that books from these
+    /// options (the LSP), so it books a total-only reduction as `rledger
+    /// check` does. See
+    /// `rustledger_booking::BookingEngine::with_total_cost_lot_matching`.
+    pub total_cost_lot_matching: bool,
     /// Where a located directive comes in beancount's entry order, from its
     /// file id and byte offset: its line (`(date, type, lineno)`) and its
     /// file's place in the load, which breaks a tie on the line. The order
@@ -392,6 +399,7 @@ impl Default for ValidationOptions {
             tolerance_multiplier: Decimal::new(5, 1), // 0.5
             inferred_tolerance_default: FxHashMap::default(),
             default_booking_method: BookingMethod::default(),
+            total_cost_lot_matching: false,
             source_lines: None,
         }
     }
@@ -479,6 +487,14 @@ impl ValidationOptions {
     #[must_use]
     pub const fn with_default_booking_method(mut self, method: BookingMethod) -> Self {
         self.default_booking_method = method;
+        self
+    }
+
+    /// Set [`Self::total_cost_lot_matching`] (the experimental
+    /// `use_total_cost_lot_matching` option).
+    #[must_use]
+    pub const fn with_total_cost_lot_matching(mut self, on: bool) -> Self {
+        self.total_cost_lot_matching = on;
         self
     }
 

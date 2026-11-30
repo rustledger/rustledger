@@ -72,6 +72,65 @@ Values:
 
 The values are case-sensitive, as in beancount and as an `open` directive's booking method is (P0025): `"fifo"` is `E7002`, the option keeps its previous method, and `rledger query` and `rledger report` refuse to answer when that method is not the one the ledger asks for (see [rledger query](../commands/query.md#when-it-refuses-to-answer)).
 
+### use_total_cost_lot_matching
+
+> **Experimental.** This option comes from a beancount pull request that has not
+> been merged, [beancount#1055](https://github.com/beancount/beancount/pull/1055).
+> Until it is, `bean-check` and every other beancount tool reject a ledger that
+> sets it as an unknown option, so a ledger that turns it on can no longer be
+> checked by beancount. Its name, default and behavior follow #1055 and may
+> change with it.
+
+Match a total-cost reduction (<span v-pre>`{{...}}`</span>) to its lot at the precision the total is
+written to, rather than by its exact per-unit value.
+
+```beancount
+option "use_total_cost_lot_matching" "TRUE"
+```
+
+A brokerage statement reports a lot's basis to the cent. Divide that total over
+fractional units and you get a per-unit value no lot was bought at, so a sale
+written with the statement's rounded total finds no lot, or finds two when two
+lots round to it:
+
+```beancount
+2015-10-01 * "Dividend reinvestment"
+  Assets:Account1      1.234 HOOL {{123.45 USD}}   ; 100.0405186… USD a share
+  Assets:Other       -123.45 USD
+
+2015-10-02 * "Sell one share"
+  Assets:Account1         -1 HOOL {{100.04 USD}}   ; no lot is at 100.04
+  Assets:Other        100.04 USD
+```
+
+Without the option this sale fails with "No matching lot" (`E4001`). With it:
+
+- **Matching.** A lot matches when its per-unit cost times the units sold rounds
+  to the stated total at the total's own precision (half to even). `100.04` is
+  read to the cent and `100` to the unit; no precision is assumed.
+- **The closest lot.** When several lots match, only those whose per-unit cost
+  is closest to the total divided by the units are kept. A tie, two lots equally
+  far on either side, goes to the booking method: `STRICT` reports an ambiguous
+  match (`E4003`), `FIFO` takes the oldest lot, and so on.
+- **Weight.** A sale that takes a single lot weighs the total as written
+  (`-100.04 USD` above), not the lot's per-unit cost times the units.
+- **Lot identity.** The sale keeps the lot's own per-unit cost, date and label,
+  so it reduces that lot. The stated total is never part of a lot's identity.
+
+It applies to a reduction written with a total and nothing per unit (<span v-pre>`{{T}}`</span>, or
+`{# T}`) on an account booked `STRICT`, `STRICT_WITH_SIZE`, `FIFO`, `LIFO` or
+`HIFO`. A per-unit cost (`{100.04 USD}`) still names its lot exactly, and
+`AVERAGE`, `NONE` and `{*}` are unchanged. Like `booking_method`, it is read
+from the top-level file only. It is off by default, and then booking is exactly
+what it was without the option.
+
+Plugins (`implicit_prices`, `sell_gains`, and any plugin that rewrites the sale)
+see and return such a sale's booked cost under the option. The FFI component's
+entry functions that take directives back from the host (`builder.create`,
+`format.format-loaded`, `session.from-entries`, `builder.query-entries`, …) carry no
+ledger options, so they check a booked cost as strictly as without the option:
+they refuse or skip a sale booked this way.
+
 ### Account-name options
 
 These options name an account as a **leaf under a root**, as beancount defines
@@ -295,6 +354,7 @@ directory below the filesystem root.
 | `title` | string | - | Ledger title |
 | `operating_currency` | string | - | Primary currency (can specify multiple) |
 | `booking_method` | string | STRICT | Lot booking method |
+| `use_total_cost_lot_matching` | bool | FALSE | **Experimental** (beancount#1055, unknown to bean-check): match <span v-pre>`{{...}}`</span> reductions at the total's precision |
 | `render_commas` | bool | FALSE | Thousand separators |
 | `name_assets` | string | Assets | Assets root name |
 | `name_liabilities` | string | Liabilities | Liabilities root name |

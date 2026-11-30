@@ -855,6 +855,10 @@ pub fn apply_plugins(
                 },
                 tolerance_multiplier: options.inferred_tolerance_multiplier.clone(),
                 infer_tolerance_from_cost: options.infer_tolerance_from_cost,
+                // Not carried by the FFI's `LedgerOptions` (nor the WIT record it
+                // mirrors), so booked costs convert as strictly as on every
+                // ledger without `use_total_cost_lot_matching`.
+                use_total_cost_lot_matching: false,
             },
             config: None,
         };

@@ -999,6 +999,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     let (booked, failed) = directives.book(
         effective_booking_method,
         tolerance_policy,
+        raw.options.use_total_cost_lot_matching,
         mark_interpolated,
         elision_validated,
         &mut errors,
@@ -1259,10 +1260,12 @@ impl crate::Directives<crate::EarlyValidated> {
     /// already reported the root cause and the downstream checks
     /// would cascade misleading errors. They get re-merged at
     /// [`crate::Directives::<crate::LateValidated>::finalize`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn book(
         mut self,
         effective_method: rustledger_core::BookingMethod,
         tolerance_policy: rustledger_booking::TolerancePolicy,
+        total_cost_lot_matching: bool,
         mark_interpolated: bool,
         elision_validated: bool,
         errors: &mut Vec<LedgerError>,
@@ -1276,6 +1279,7 @@ impl crate::Directives<crate::EarlyValidated> {
             std::mem::take(self.as_vec_mut()),
             effective_method,
             tolerance_policy,
+            total_cost_lot_matching,
             mark_interpolated,
             elision_validated,
             errors,
@@ -1529,10 +1533,12 @@ const fn booking_failure_code(e: &rustledger_booking::BookingError) -> &'static 
 /// cascade misleading errors). The caller is responsible for
 /// re-merging `failed` into the final `Ledger.directives` for output
 /// so the user still sees their original input.
+#[allow(clippy::too_many_arguments)]
 fn run_booking(
     mut directives: Vec<Spanned<Directive>>,
     booking_method: BookingMethod,
     tolerance_policy: rustledger_booking::TolerancePolicy,
+    total_cost_lot_matching: bool,
     mark_interpolated: bool,
     elision_validated: bool,
     errors: &mut Vec<LedgerError>,
@@ -1543,6 +1549,9 @@ fn run_booking(
 
     let mut engine = BookingEngine::with_method(booking_method)
         .with_tolerance_policy(tolerance_policy)
+        // The experimental `use_total_cost_lot_matching` (beancount#1055);
+        // off unless the ledger sets it.
+        .with_total_cost_lot_matching(total_cost_lot_matching)
         .with_interpolated_marks(mark_interpolated);
     engine.register_account_methods(directives.iter().map(|s| &s.value));
 
@@ -2048,7 +2057,13 @@ fn dispatch_plugins(
         ) {
             Ok(output) => {
                 record_plugin_errors(errors, &output.errors, source_map);
-                apply_plugin_ops(directives, output.ops, errors, source_map)?;
+                apply_plugin_ops(
+                    directives,
+                    output.ops,
+                    errors,
+                    source_map,
+                    plugin_options.use_total_cost_lot_matching,
+                )?;
             }
             Err(e) => errors.push(run_error_to_ledger(&e).with_plugin_failure()),
         }
@@ -2265,6 +2280,7 @@ fn apply_plugin_ops(
     ops: Vec<rustledger_plugin::PluginOp>,
     errors: &mut Vec<LedgerError>,
     source_map: &SourceMap,
+    stated_totals: bool,
 ) -> Result<(), ProcessError> {
     use rustledger_plugin::PluginOp;
 
@@ -2297,7 +2313,8 @@ fn apply_plugin_ops(
                 new_directives.push(directives[i].clone());
             }
             PluginOp::Modify(i, wrapper) => {
-                let Some(mut directive) = convert_plugin_entry(&wrapper, errors) else {
+                let Some(mut directive) = convert_plugin_entry(&wrapper, errors, stated_totals)
+                else {
                     return Ok(());
                 };
                 // Plugins are not trusted to return well-formed inner
@@ -2351,7 +2368,8 @@ fn apply_plugin_ops(
                         rustledger_parser::SYNTHESIZED_FILE_ID,
                     ),
                 };
-                let Some(mut directive) = convert_plugin_entry(&wrapper, errors) else {
+                let Some(mut directive) = convert_plugin_entry(&wrapper, errors, stated_totals)
+                else {
                     return Ok(());
                 };
                 sanitize_inner_posting_spans(&mut directive, source_map);
@@ -2432,11 +2450,14 @@ fn plugin_ops_move_lots(
 /// other diagnostic lost). Now the plugin's changes are discarded, as
 /// for an op set that does not cover its input, and the load goes on.
 #[cfg(feature = "plugins")]
+/// `stated_totals` is the ledger's `use_total_cost_lot_matching`: only then
+/// is a booked cost whose total is the one the author stated accepted.
 fn convert_plugin_entry(
     wrapper: &rustledger_plugin::DirectiveWrapper,
     errors: &mut Vec<LedgerError>,
+    stated_totals: bool,
 ) -> Option<Directive> {
-    match rustledger_plugin::wrapper_to_directive(wrapper) {
+    match rustledger_plugin::wrapper_to_directive_with(wrapper, stated_totals) {
         Ok(directive) => Some(directive),
         Err(e) => {
             errors.push(
@@ -2538,6 +2559,8 @@ pub fn validation_options_from_options(
         .with_default_booking_method(
             options.effective_booking_method(LoadOptions::default().booking_method),
         )
+        // Not read by the validator: the LSP books with it, as `check` does.
+        .with_total_cost_lot_matching(options.use_total_cost_lot_matching)
 }
 
 /// Resolve `documents` option directories to filesystem paths.
@@ -3510,7 +3533,7 @@ mod plugin_decision_tests {
         .collect();
         let ops = ops(&directives);
         let mut errors = Vec::new();
-        apply_plugin_ops(&mut directives, ops, &mut errors, &SourceMap::new()).unwrap();
+        apply_plugin_ops(&mut directives, ops, &mut errors, &SourceMap::new(), false).unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         directives
             .iter()
@@ -3583,7 +3606,7 @@ mod plugin_decision_tests {
                 Spanned::synthesized(cash_only()),
             ];
             let mut errors = Vec::new();
-            apply_plugin_ops(&mut directives, ops, &mut errors, &SourceMap::new()).unwrap();
+            apply_plugin_ops(&mut directives, ops, &mut errors, &SourceMap::new(), false).unwrap();
             errors
         };
         // Index 1 is neither kept, modified nor deleted.

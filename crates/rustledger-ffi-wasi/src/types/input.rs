@@ -275,7 +275,23 @@ fn parse_account(context: &str, value: &str) -> Result<rustledger_core::Account,
 }
 
 /// Convert `InputEntry` to core Directive.
+///
+/// A booked `PerUnitFromTotal` cost must be consistent to `Decimal`'s
+/// precision ([`rustledger_core::BookedCost::try_new`]). For a ledger that
+/// sets `use_total_cost_lot_matching`, use [`input_entry_to_directive_with`].
 pub fn input_entry_to_directive(entry: &InputEntry) -> Result<Directive, String> {
+    input_entry_to_directive_with(entry, false)
+}
+
+/// [`input_entry_to_directive`], with the ledger's `use_total_cost_lot_matching`.
+///
+/// When `stated_totals` is set, a booked cost whose total is the one the
+/// author stated is accepted too
+/// ([`rustledger_core::BookedCost::try_new_for`]).
+pub fn input_entry_to_directive_with(
+    entry: &InputEntry,
+    stated_totals: bool,
+) -> Result<Directive, String> {
     match entry {
         InputEntry::Transaction {
             date,
@@ -360,8 +376,13 @@ pub fn input_entry_to_directive(entry: &InputEntry) -> Result<Directive, String>
                                          this is the post-booking shape and is meaningless without units. \
                                          Send `{kind:\"per_unit\", value:...}` or `{kind:\"total\", value:...}` for unbooked specs.".to_string()
                                     })?;
-                                    let booked = rustledger_core::BookedCost::try_new(
-                                        per_unit_d, total_d, units_n,
+                                    // Strict unless the ledger sets
+                                    // `use_total_cost_lot_matching`: a sale
+                                    // booked under it pairs its lot's per-unit
+                                    // cost with the total as written
+                                    // (beancount#1055).
+                                    let booked = rustledger_core::BookedCost::try_new_for(
+                                        per_unit_d, total_d, units_n, stated_totals,
                                     )
                                     .map_err(|e| format!("{e}"))?;
                                     Some(rustledger_core::CostNumber::PerUnitFromTotal(booked))
@@ -743,6 +764,47 @@ mod tests {
             err.contains("invariant") || err.contains("per_unit") || err.contains("total"),
             "error message must describe the invariant violation, got: {err}"
         );
+    }
+
+    /// `use_total_cost_lot_matching` (beancount#1055): a sale booked under it
+    /// pairs its lot's per-unit cost (`100.0405186…`) with the total as
+    /// written (`100.04`), consistent only at the total's precision. Only a
+    /// ledger that sets the option accepts that pair here; without it the
+    /// check is the strict one, as before the option existed.
+    #[test]
+    fn test_input_entry_to_directive_stated_total_only_with_the_option() {
+        let entry_json = r#"{
+            "type": "transaction",
+            "date": "2015-10-02",
+            "flag": "*",
+            "payee": null,
+            "narration": "Sell one share",
+            "tags": [],
+            "links": [],
+            "meta": {},
+            "postings": [
+                {
+                    "account": "Assets:Account1",
+                    "units": {"number": "-1", "currency": "HOOL"},
+                    "cost": {
+                        "number": {"kind": "per_unit_from_total", "per_unit": "100.0405186385737439222042139", "total": "100.04"},
+                        "currency": "USD",
+                        "date": "2015-10-01",
+                        "label": null
+                    },
+                    "price": null,
+                    "meta": {}
+                }
+            ]
+        }"#;
+        let entry: InputEntry = serde_json::from_str(entry_json).unwrap();
+        let strict = input_entry_to_directive(&entry).expect_err("off: strict");
+        assert!(strict.contains("invariant"), "{strict}");
+        assert_eq!(
+            input_entry_to_directive_with(&entry, false).expect_err("off: strict"),
+            strict
+        );
+        assert!(input_entry_to_directive_with(&entry, true).is_ok());
     }
 
     #[test]

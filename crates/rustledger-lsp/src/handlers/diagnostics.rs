@@ -517,6 +517,10 @@ pub(crate) fn run_ledger_validation(
             infer_from_cost: validation_options.infer_tolerance_from_cost,
             defaults: validation_options.inferred_tolerance_default.clone(),
         })
+        // And the experimental `use_total_cost_lot_matching` (beancount#1055),
+        // which `validation_options_from_options` carries for exactly this: a
+        // total-only sale books here as `rledger check` books it.
+        .with_total_cost_lot_matching(validation_options.total_cost_lot_matching)
         // Mark the postings booking interpolates for the regular plugins, as
         // the loader does (#2653), when they will run; their pass removes
         // the marks before Late validation.
@@ -3668,6 +3672,73 @@ plugin "auto_accounts"
                 diags.is_empty(),
                 "{method}: must book under the global method: {diags:?}"
             );
+        }
+    }
+
+    /// The experimental `use_total_cost_lot_matching` (beancount#1055, #3008):
+    /// the editor books a total-only sale as `rledger check` does. The
+    /// ledger's sale states its basis to the cent, which no lot is booked at:
+    /// with the option both are clean; off or unset, both report the same
+    /// `E4001` on the same line. `check` here is `rustledger_loader::load`,
+    /// the pipeline `rledger check` runs.
+    #[test]
+    fn booking_uses_total_cost_lot_matching_as_check_does() {
+        use std::io::Write as _;
+
+        const LEDGER: &str = "2015-01-01 open Assets:Account1\n\
+                              2015-01-01 open Assets:Other\n\
+                              2015-10-01 * \"Dividend reinvestment\"\n\
+                             \x20 Assets:Account1      1.234 HOOL {{123.45 USD}}\n\
+                             \x20 Assets:Other       -123.45 USD\n\
+                              2015-10-02 * \"Sell one share\"\n\
+                             \x20 Assets:Account1         -1 HOOL {{100.04 USD}}\n\
+                             \x20 Assets:Other        100.04 USD\n";
+        let lsp = |src: &str| -> Vec<(String, u32)> {
+            let parsed = rustledger_parser::parse(src);
+            let mut found: Vec<(String, u32)> =
+                all_diagnostics(&parsed, src, None, None, None, &[], PositionEncoding::Utf16)
+                    .into_iter()
+                    .map(|d| {
+                        let code = match d.code {
+                            Some(lsp_types::NumberOrString::String(s)) => s,
+                            Some(lsp_types::NumberOrString::Number(n)) => n.to_string(),
+                            None => String::new(),
+                        };
+                        (code, d.range.start.line + 1)
+                    })
+                    .collect();
+            found.sort();
+            found
+        };
+        let check = |src: &str| -> Vec<(String, u32)> {
+            let mut f = tempfile::Builder::new()
+                .suffix(".beancount")
+                .tempfile()
+                .expect("tempfile");
+            f.write_all(src.as_bytes()).expect("write");
+            let ledger = rustledger_loader::load(f.path(), &LoadOptions::default()).expect("load");
+            let mut found: Vec<(String, u32)> = ledger
+                .errors
+                .iter()
+                .map(|e| {
+                    let line = e.location.as_ref().map_or(0, |l| l.line);
+                    (e.code.clone(), u32::try_from(line).expect("a line"))
+                })
+                .collect();
+            found.sort();
+            found
+        };
+        for (option, expected) in [
+            ("option \"use_total_cost_lot_matching\" \"TRUE\"\n", vec![]),
+            (
+                "option \"use_total_cost_lot_matching\" \"FALSE\"\n",
+                vec![("E4001".to_string(), 8)],
+            ),
+            ("", vec![("E4001".to_string(), 7)]),
+        ] {
+            let src = format!("{option}{LEDGER}");
+            assert_eq!(check(&src), expected, "check, {option:?}");
+            assert_eq!(lsp(&src), expected, "LSP, {option:?}");
         }
     }
 

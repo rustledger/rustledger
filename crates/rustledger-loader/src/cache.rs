@@ -958,13 +958,19 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     parse error and dropped. Such a file had a parse error and was never
 ///     cached; the version moves with the parser output all the same. The
 ///     layout is unchanged. `rustledger-wasm` bumps its own version too.
+/// v88: PARSER OUTPUT moved (after #3162's v87).
+///     A second BOM at the start of a file reports line 1 as any later line
+///     starting with one does: one `P0026` at the BOM, where `<BOM><BOM>*x`
+///     named the `x` (`P0012`). Such a file has a parse error and is never
+///     cached; the version moves with the parser output all the same. The
+///     layout is unchanged. `rustledger-wasm` bumps its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 87;
+pub const CACHE_VERSION: u32 = 88;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1874,7 +1880,9 @@ mod tests {
         // output only); no archived encoding moves.
         // v87 reads a line-start run holding a stray `\r` as no indent (parser
         // output only); no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 87;
+        // v88 reports a second leading BOM on line 1 as `P0026` (parser output
+        // only); no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 88;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2054,7 +2062,9 @@ mod tests {
         // output only); no archived encoding moves.
         // v87 reads a line-start run holding a stray `\r` as no indent (parser
         // output only); no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 87;
+        // v88 reports a second leading BOM on line 1 as `P0026` (parser output
+        // only); no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 88;
         const META_VALUE_LAYOUT_HASH: &str =
             "43e3c258fe376cede6a6c2c975100bcf67ddda0ab84b21566b123c01e0a54b25";
         assert_eq!(

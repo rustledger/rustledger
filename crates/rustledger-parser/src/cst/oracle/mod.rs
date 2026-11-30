@@ -403,7 +403,9 @@ pub struct Claims {
 /// claimed, and `synthesize` builds the diagnostic for a slot no rledger
 /// diagnostic covers. `one_statement(from, to)` says whether the text between
 /// the two offsets can be one statement's: its line ends, if any, are inside
-/// tokens (strings) the format lets run over them. The result is sorted by
+/// tokens (strings) the format lets run over them. `names(e, slot)` says
+/// whether diagnostic `e` names `slot`'s token outright, so it is taken for
+/// the slot before a tighter diagnostic on the token. The result is sorted by
 /// start.
 pub fn reconcile(
     lines: &LineIndex,
@@ -413,6 +415,7 @@ pub fn reconcile(
     classify: impl Fn(&ParseError) -> ErrorClass,
     synthesize: impl Fn(&Slot) -> ParseError,
     one_statement: impl Fn(usize, usize) -> bool,
+    names: impl Fn(&ParseError, &Slot) -> bool,
 ) -> Vec<ParseError> {
     let owned_line = |line: u32| claims.own_lines.binary_search(&line).is_ok();
     // A diagnostic made for a slot starts on the line the slot is reported
@@ -577,8 +580,9 @@ pub fn reconcile(
             }) {
                 j += 1;
             }
-            // Of the diagnostics on the slot's token, the tightest names it
-            // best (an invalid date over a whole-amount "trailing tokens").
+            // Of the diagnostics on the slot's token, one that `names` it
+            // first, then the tightest (an invalid date over a whole-amount
+            // "trailing tokens").
             // A few at most overlap one token; the window is capped so a
             // pathological line stays linear.
             let best = candidates
@@ -593,10 +597,10 @@ pub fn reconcile(
                 .filter_map(|(k, c)| {
                     c.as_ref()
                         .filter(|(_, e)| overlaps(e.span, &slot.span))
-                        .map(|(_, e)| (e.span.end - e.span.start, k))
+                        .map(|(_, e)| (!names(e, slot), e.span.end - e.span.start, k))
                 })
                 .min()
-                .map(|(_, k)| k);
+                .map(|(_, _, k)| k);
             let hit = best
                 .and_then(|k| candidates.get_mut(k))
                 .and_then(Option::take);
@@ -696,6 +700,7 @@ mod tests {
             },
             |s| err(s.span.start, s.span.end, &s.message),
             |_, _| false,
+            |_, _| false,
         )
         .into_iter()
         .map(|e| format!("{}:{}", lines.line_of(e.span.start), e.message()))
@@ -775,6 +780,7 @@ mod tests {
                 |_| ErrorClass::Syntax,
                 |s| err(s.span.start, s.span.end, &s.message),
                 |_, _| one_statement,
+                |_, _| false,
             )
             .into_iter()
             .map(|e| (lines.line_of(e.span.start), e.span.end, e.message()))

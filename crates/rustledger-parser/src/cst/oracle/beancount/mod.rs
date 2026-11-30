@@ -608,9 +608,27 @@ pub fn reconcile_errors_with(
         classify,
         |slot| synthesize(source, slot),
         |from, to| line_ends_inside_strings(source, from, to),
+        |e, slot| names_line_1_bom_led_token(source, e, slot),
     );
     name_invalid_tokens(source, &mut out, reference);
     never_clean(out, first)
+}
+
+/// Whether `e` is the BOM diagnostic (`P0026`) of a second BOM at the start
+/// of `source`, at the start of the token beancount reads from it: it names
+/// that token, as the one diagnostic of a line a BOM starts does anywhere
+/// later in a file. Only line 1 needs it (P1): the tree keeps that BOM as a
+/// token of its own and lexes the rest of the word apart (`<BOM><BOM>*x`: the
+/// BOM, `*`, `x`), so the token has rival diagnostics, and the tightest,
+/// `x`, named the line.
+fn names_line_1_bom_led_token(source: &str, e: &ParseError, slot: &Slot) -> bool {
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    matches!(e.kind, ParseErrorKind::BomInDirectiveBody)
+        && e.span.start == BOM.len()
+        && source.as_bytes().starts_with(BOM)
+        && source.as_bytes().get(BOM.len()..2 * BOM.len()) == Some(BOM)
+        && slot.kind == SlotKind::Lexical
+        && slot.span.start == e.span.start
 }
 
 /// The message rledger's parser gives a token it cannot read, before it is

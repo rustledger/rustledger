@@ -19,8 +19,10 @@ agree, before any of rledger's deliberate differences is applied:
     error on, so the oracle (with rledger's deliberate differences applied)
     must find no syntax error on any such input. A lexer error it finds
     there is a known gap, counted: rledger reads a few lone capitals
-    beancount's lexer rejects (`2229-4/3G`), and lexing every clean file to
-    catch them would cost every parse far more than they are worth.
+    beancount's lexer rejects (`2229-4/3G`, a capital at the end of the
+    input), and lexing every clean file to catch them would cost every parse
+    far more than they are worth. It is documented as P13 in
+    `docs/reference/compatibility.md`.
 
 beancount is called as a black box, in ptadiff's forked workers (its C
 parser can crash); ptadiff is loaded as the parity harness loads it (the

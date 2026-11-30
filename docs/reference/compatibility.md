@@ -852,6 +852,22 @@ the repeat is a check of beancount's builder, which the error oracle leaves
 to rledger. Any other directive takes a repeated key's last value with no
 error, in both.
 
+### P13. A Capital Letter at the End of the Input
+
+beancount's lexer reads a lone capital letter (its `CAPITAL` token) only
+before a space, a tab or a `\n`, so one that is the last byte of an input
+with no final newline is an invalid token there: `…\n0861-02-13T` and
+`…open Assets:C A` give `Invalid token: 'T'` and `'A'`. With a final newline
+beancount accepts both. rledger's lexer has no such rule, and what it reports
+depends on the rest of the file. In a file with other parse errors, rledger
+reports the capital as beancount does, since its emulation of beancount's
+error recovery runs there and reads beancount's tokens. In an otherwise clean
+file it accepts it: rledger skips that emulation where its own parse finds
+no error, and lexing every clean file again to catch this case would cost
+every parse more than it is worth. No overlay: the parity harnesses count such
+an input as it comes out (`scripts/compat-beancount-oracle-drift.py` counts
+the clean ones as a known gap).
+
 ## BQL Query Compatibility
 
 BQL (Beancount Query Language) compatibility was tested with 11 standard queries on 50 files:

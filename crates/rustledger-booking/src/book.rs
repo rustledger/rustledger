@@ -2134,7 +2134,11 @@ impl BookingEngine {
             // point. `begin_undo` asserts it is not called twice; that
             // assertion only does its job if this never calls it twice for a
             // legitimate reason.
-            let mut touched: Vec<&rustledger_core::Account> = Vec::new();
+            //
+            // On the stack: a transaction names a handful of accounts, and
+            // this runs for every transaction that reduces.
+            let mut touched: smallvec::SmallVec<[&rustledger_core::Account; 8]> =
+                smallvec::SmallVec::new();
             for posting in &txn.postings {
                 if !touched.contains(&&posting.account) {
                     touched.push(&posting.account);
@@ -2173,6 +2177,17 @@ impl BookingEngine {
         // the pool booking recorded, and comparing them would reject a valid
         // ledger (a buy and a `{*}` sale in one transaction). The recorded cost
         // is only comparable against the state booking actually saw.
+        //
+        // Only a `{*}` is ever checked, so a transaction without one keeps no
+        // set: `verify_merge_precondition` accepts every other posting
+        // without looking, and filling the set cost a hash and, per
+        // transaction, an allocation for each cost-bearing posting, 5.5M
+        // instructions of `rledger check` on the 10,000-transaction
+        // `investment` shape, to answer a question nothing asked.
+        let checks_merge = txn
+            .postings
+            .iter()
+            .any(|p| p.cost.as_deref().is_some_and(|spec| spec.merge));
         let mut touched: rustc_hash::FxHashSet<&rustledger_core::Account> =
             rustc_hash::FxHashSet::default();
 
@@ -2238,12 +2253,14 @@ impl BookingEngine {
                     // posting rather than as a pre-pass because an earlier
                     // posting of this transaction can legitimately change the
                     // pool a later `{*}` sees.
-                    let checked = if touched.contains(&posting.account) {
+                    let checked = if !checks_merge || touched.contains(&posting.account) {
                         Ok(())
                     } else {
                         self.verify_merge_precondition(posting)
                     };
-                    touched.insert(&posting.account);
+                    if checks_merge {
+                        touched.insert(&posting.account);
+                    }
                     checked.and_then(|()| self.reduce_posting(posting))
                 }
             };
@@ -2259,12 +2276,14 @@ impl BookingEngine {
             }
         }
         for posting in deferred.into_iter().map(|i| &txn.postings[i]) {
-            let checked = if touched.contains(&posting.account) {
+            let checked = if !checks_merge || touched.contains(&posting.account) {
                 Ok(())
             } else {
                 self.verify_merge_precondition(posting)
             };
-            touched.insert(&posting.account);
+            if checks_merge {
+                touched.insert(&posting.account);
+            }
             // Added, not re-asked: live state now holds the reductions and any
             // shorts they opened, which `book` never saw when it decided this
             // was an augmentation.
@@ -2296,7 +2315,8 @@ impl BookingEngine {
         // Deduplicated: a transaction with several postings on one account
         // would otherwise re-enter `compact_if_sparse` for it, and compaction
         // is O(slots) when it fires.
-        let mut committed: Vec<&rustledger_core::Account> = Vec::new();
+        let mut committed: smallvec::SmallVec<[&rustledger_core::Account; 8]> =
+            smallvec::SmallVec::new();
         for posting in &txn.postings {
             if committed.contains(&&posting.account) {
                 continue;

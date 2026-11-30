@@ -238,6 +238,8 @@ impl DeviationOverlay<Lexeme> for BomOrphanLine {
         let start = ByteZeroBom.input_start(src);
         let mut moved = reference.clone();
         if start > 0 {
+            // Its line index is of `src`, not of the frame it moves to.
+            moved.lines = std::cell::OnceCell::new();
             for s in &mut moved.slots {
                 s.span = s.span.start - start..s.span.end - start;
             }
@@ -330,7 +332,7 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
         // A line the reference's recovery consumed something on, or that a
         // statement its recovery started holds, takes its verdict, as every
         // quiet line does.
-        let quiet = reference.quiet_lines(&LineIndex::new(src));
+        let quiet = reference.quiet_lines(reference.line_index(src));
         let discarded = &reference.discarded;
         let mut added = Vec::new();
         let mut last_line = 0;
@@ -432,12 +434,12 @@ impl DeviationOverlay<Lexeme> for DivideByZero {
     ) {
         // The line index, the quiet lines and the lines with syntax slots
         // (sorted), built once on the first such error.
-        let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
+        let mut index: Option<(&LineIndex, Vec<u32>, Vec<u32>)> = None;
         for (e, own) in errors.iter().zip(own.iter_mut()) {
             if e.number_error == Some(crate::NumberError::UnevaluableExpression) {
                 let (lines, quiet, syntax) = index.get_or_insert_with(|| {
-                    let lines = LineIndex::new(src);
-                    let quiet = reference.quiet_lines(&lines);
+                    let lines = reference.line_index(src);
+                    let quiet = reference.quiet_lines(lines);
                     let mut syntax: Vec<u32> = reference
                         .slots
                         .iter()

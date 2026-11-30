@@ -66,7 +66,7 @@ use lsp_types::{DocumentRangeFormattingParams, Position, Range, TextEdit};
 use rustledger_parser::ParseResult;
 use rustledger_parser::format::{GroupingStyle, format_parsed_range_with_options};
 
-use super::formatting::{apply_edits, canonical_text, format_document};
+use super::formatting::{apply_edits, canonical_text, edits_to_canonical};
 use super::utils::{LineIndex, PositionEncoding};
 
 /// Handle a `textDocument/rangeFormatting` request.
@@ -86,13 +86,20 @@ pub fn handle_range_formatting(
     style: GroupingStyle<'_>,
 ) -> Option<Vec<TextEdit>> {
     // Happy path: the file parses cleanly, run the minimal-diff
-    // pipeline. The fallback below covers ONLY the case where
-    // `format_document` declines because of parse errors — a clean
-    // parse that produces an already-canonical result (i.e.
-    // `format_document` returns None for the OTHER reason: no edits
-    // needed) must still surface as None so the client sees a no-op,
-    // not a coarse CST-snap reformat over an already-canonical file.
-    if let Some(all_edits) = format_document(source, parse_result, encoding, style) {
+    // pipeline (`format_document`'s two halves). The fallback below
+    // covers ONLY the case where `canonical_text` declines because of
+    // parse errors — a clean parse that is already canonical
+    // (`edits_to_canonical` returns None: no edits needed) must still
+    // surface as None so the client sees a no-op, not a coarse CST-snap
+    // reformat over an already-canonical file.
+    //
+    // The canonical text is kept, not just its edits: `converges` compares
+    // against it, and formatting the document a second time to get it back
+    // doubled the cost of every range format (a certified format of the
+    // whole document is most of a request).
+    if let Some(formatted) = canonical_text(source, parse_result, style)
+        && let Some(all_edits) = edits_to_canonical(source, &formatted, encoding)
+    {
         let kept = clip_edits_to_range(params, source, encoding, all_edits)?;
         // The clip keeps edits by position alone, so it can split a move:
         // the line diff may express a reformatted run as an insertion inside
@@ -100,7 +107,7 @@ pub fn handle_range_formatting(
         // insertion duplicated a posting (a new posting, a different
         // transaction). Kept edits must still lead to the same canonical
         // form; when they do not, format the selected directives whole.
-        if converges(source, parse_result, &kept, encoding, style) {
+        if converges(source, &formatted, &kept, encoding, style) {
             return Some(kept);
         }
         return fallback_cst_snap_edit(params, source, parse_result, encoding, style);
@@ -117,12 +124,12 @@ pub fn handle_range_formatting(
     None
 }
 
-/// Whether `source` with `kept` applied formats to what `source` formats to:
-/// the clipped edits are a step toward the canonical form, not a different
-/// file.
+/// Whether `source` with `kept` applied formats to `formatted`, what
+/// `source` formats to: the clipped edits are a step toward the canonical
+/// form, not a different file.
 fn converges(
     source: &str,
-    parse_result: &ParseResult,
+    formatted: &str,
     kept: &[TextEdit],
     encoding: PositionEncoding,
     style: GroupingStyle<'_>,
@@ -131,8 +138,7 @@ fn converges(
         return false;
     };
     let reparsed = rustledger_parser::parse(&stepped);
-    let target = canonical_text(source, parse_result, style);
-    target.is_some() && canonical_text(&stepped, &reparsed, style) == target
+    canonical_text(&stepped, &reparsed, style).as_deref() == Some(formatted)
 }
 
 /// Clip the canonical document edits to the user's selection.

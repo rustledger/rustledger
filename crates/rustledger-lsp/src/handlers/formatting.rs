@@ -87,10 +87,21 @@ pub fn format_document(
     style: GroupingStyle<'_>,
 ) -> Option<Vec<TextEdit>> {
     let formatted = canonical_text(source, parse_result, style)?;
+    edits_to_canonical(source, &formatted, encoding)
+}
+
+/// The edits that turn `source` into `formatted`, its [`canonical_text`];
+/// `None` when it is already canonical. The second half of
+/// [`format_document`], for a caller that keeps the canonical text too.
+pub(crate) fn edits_to_canonical(
+    source: &str,
+    formatted: &str,
+    encoding: PositionEncoding,
+) -> Option<Vec<TextEdit>> {
     if formatted == source {
         return None;
     }
-    Some(minimal_diff_edits(source, &formatted, encoding))
+    Some(minimal_diff_edits(source, formatted, encoding))
 }
 
 /// The canonical form of a clean `source`, written with CRLF on a CRLF

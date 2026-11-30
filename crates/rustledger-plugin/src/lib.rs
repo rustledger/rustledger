@@ -59,7 +59,7 @@ pub use convert::{
     directives_to_wrappers, wrapper_to_directive, wrappers_to_directives,
 };
 pub use dispatch::{
-    ExternalPluginKind, PluginLimits, PluginPass, PluginResolveError, PluginRunError,
+    ExternalPluginKind, ModuleHints, PluginLimits, PluginPass, PluginResolveError, PluginRunError,
     ResolvedPlugin, classify_external_plugin, find_native_plugin, plugin_parts, resolve_plugin,
 };
 pub use native::{

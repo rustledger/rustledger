@@ -37,7 +37,7 @@ mod runtime;
 pub use compat::BEANCOUNT_COMPAT_PY;
 pub use runtime::{
     PythonRuntime, builtin_python_plugin, is_python_available, is_python_plugin_file_ref,
-    suggest_module_path,
+    suggest_module_path, suggest_module_paths,
 };
 
 /// Python plugin error types.

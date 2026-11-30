@@ -25,6 +25,7 @@ on:
       - '.github/workflows/bench-pr.yml'
       # The suite, its workloads and the baseline it reports drift against.
       - 'scripts/instr-bench.py'
+      - 'scripts/instr_bench_lsp.py'
       - 'scripts/gen-profile-workload.py'
       - 'scripts/perf-baseline.json'
 permissions:
@@ -54,8 +55,8 @@ jobs:
       # it back, and a footer describing sampling that did not happen is the
       # exact bug this workflow already shipped once.
       BENCH_WARMUP: 3
-    # Two release builds (PR and base) plus the instruction-count suite on
-    # each (a few minutes under cachegrind).
+    # Two release builds (PR and base) of rledger and rledger-lsp, plus the
+    # instruction-count suite on each (a few minutes under cachegrind).
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -124,6 +125,11 @@ jobs:
           # `[features]` comment in crates/rustledger/Cargo.toml.
           cargo build --release -p rustledger --no-default-features --features mimalloc
           cp target/release/rledger /tmp/rledger-pr
+          # The lsp/ workloads. Same profile; rledger-lsp ships without an
+          # allocator feature (release-build.yml). A separate invocation so
+          # feature unification cannot change the `rledger` built above.
+          cargo build --release -p rustledger-lsp --bin rledger-lsp
+          cp target/release/rledger-lsp /tmp/rledger-lsp-pr
 
           # On a pull_request event actions/checkout leaves HEAD at the
           # merge commit GitHub computed, so the PR side already contains the
@@ -151,6 +157,14 @@ jobs:
           (cd /tmp/base && cargo build --release -p rustledger --no-default-features \
              --features mimalloc --target-dir "$GITHUB_WORKSPACE/target")
           cp "$GITHUB_WORKSPACE/target/release/rledger" /tmp/rledger-base
+          # A base whose rledger-lsp does not build is measured without the
+          # lsp/ workloads, which the comparison then reports as `new`.
+          if (cd /tmp/base && cargo build --release -p rustledger-lsp --bin rledger-lsp \
+                --target-dir "$GITHUB_WORKSPACE/target"); then
+            cp "$GITHUB_WORKSPACE/target/release/rledger-lsp" /tmp/rledger-lsp-base
+          else
+            echo "::warning::rledger-lsp does not build at base $BASE_SHA; lsp/ workloads are PR-only"
+          fi
       - name: Instruction counts (PR vs base, cachegrind)
         # The same suite the nightly profile records (scripts/instr-bench.py),
         # from the PR's checkout, run on both binaries. The base is the commit
@@ -163,9 +177,12 @@ jobs:
         # drift check is the gate.
         run: |
           set -euo pipefail
-          python3 scripts/instr-bench.py run --rledger /tmp/rledger-base \
+          BASE_LSP=()
+          if [ -x /tmp/rledger-lsp-base ]; then BASE_LSP=(--rledger-lsp /tmp/rledger-lsp-base); fi
+          python3 scripts/instr-bench.py run --rledger /tmp/rledger-base "${BASE_LSP[@]}" \
             --out instr-base.json --workdir "$RUNNER_TEMP/ib-base" --jobs "$(nproc)"
           python3 scripts/instr-bench.py run --rledger /tmp/rledger-pr \
+            --rledger-lsp /tmp/rledger-lsp-pr \
             --out instr-pr.json --workdir "$RUNNER_TEMP/ib-pr" --jobs "$(nproc)"
           python3 scripts/instr-bench.py compare instr-base.json instr-pr.json \
             --baseline scripts/perf-baseline.json --markdown instr.md

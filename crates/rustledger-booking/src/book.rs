@@ -348,6 +348,27 @@ pub struct BookingEngine {
     /// [`rustledger_core::AUTOMATIC_META`]. Off by default; see
     /// [`Self::with_interpolated_marks`].
     mark_interpolated: bool,
+    /// An upper bound on the magnitude of every running total and lot in
+    /// `inventories`: the saturating sum of the integer mantissas of every
+    /// units number [`Self::augment_posting`] and [`Self::reduce_posting`]
+    /// have applied. See [`Self::overflow_is_possible`], which reads it.
+    applied_magnitude: u128,
+}
+
+/// [`BookingEngine::applied_magnitude`] below which no running total or lot
+/// can reach the magnitudes where `Inventory::add` fails: its `checked_add`s
+/// fail only past `Decimal::MAX` (~7.9e28), and its exact near-ceiling check
+/// starts at `1e28` (`Inventory::is_near_ceiling`). Ten times below the
+/// latter.
+const MAGNITUDE_SAFE_BELOW: u128 = 10_u128.pow(27);
+
+/// An upper bound on `|number|`: its integer mantissa, which `number` is
+/// divided by `10^scale` (at least 1) to give. Exact for an integer, and an
+/// over-estimate for a fraction, which is the safe direction for
+/// [`BookingEngine::applied_magnitude`]. An integer add per posting, where an
+/// exact `Decimal` sum would align scales on every one.
+const fn magnitude_bound(number: rustledger_core::Decimal) -> u128 {
+    number.mantissa().unsigned_abs()
 }
 
 impl BookingEngine {
@@ -360,6 +381,7 @@ impl BookingEngine {
             account_methods: FxHashMap::default(),
             tolerance: crate::TolerancePolicy::default(),
             mark_interpolated: false,
+            applied_magnitude: 0,
         }
     }
 
@@ -372,6 +394,7 @@ impl BookingEngine {
             account_methods: FxHashMap::default(),
             tolerance: crate::TolerancePolicy::default(),
             mark_interpolated: false,
+            applied_magnitude: 0,
         }
     }
 
@@ -1777,6 +1800,11 @@ impl BookingEngine {
         // Resolve the per-account booking method before mutably borrowing the
         // inventories map.
         let method = self.method_for(&posting.account);
+        // Before the mutation, so the bound covers a reduction that fails
+        // partway and is rolled back (over-counting is the safe direction).
+        self.applied_magnitude = self
+            .applied_magnitude
+            .saturating_add(magnitude_bound(units.number));
         // `make_mut` copies only when a caller is holding a snapshot of this
         // account. Booking on its own never is, so this is a plain `&mut`.
         let inv =
@@ -1927,6 +1955,10 @@ impl BookingEngine {
                 account: posting.account.clone(),
             });
         };
+        // Before the mutation, as in `reduce_posting`.
+        self.applied_magnitude = self
+            .applied_magnitude
+            .saturating_add(magnitude_bound(units.number));
         let inv =
             std::sync::Arc::make_mut(self.inventories.entry(posting.account.clone()).or_default());
         // Add to inventory via the canonical cost-resolve shared with the Late
@@ -2055,6 +2087,7 @@ impl BookingEngine {
 
     fn overflow_is_possible(&self, txn: &Transaction) -> bool {
         let mut sum_abs = rustledger_core::Decimal::ZERO;
+        let mut txn_magnitude = 0_u128;
         for posting in &txn.postings {
             let Some(units) = posting.amount() else {
                 // An unfilled posting means booking did not complete; do not
@@ -2067,6 +2100,22 @@ impl BookingEngine {
                 // snapshot exists for.
                 None => return true,
             }
+            txn_magnitude = txn_magnitude.saturating_add(magnitude_bound(units.number));
+        }
+        // Nothing the engine holds, and nothing this transaction adds to it,
+        // can reach `Decimal`'s range: every running total and every lot is
+        // a sum of applied units numbers, so its magnitude is at most
+        // `applied_magnitude`, and this transaction moves it by at most
+        // `txn_magnitude`. Below `1e27` neither `add`'s `checked_add`s nor
+        // its near-ceiling check (`1e28` and up) can fire, which is every
+        // way an `add` fails. That answers almost every transaction without
+        // looking up each posting's inventory and its headroom below, which
+        // cost two hashes per posting (6M instructions of `rledger check` on
+        // the 10,000-transaction `metadata` shape) to prove what this proves
+        // from two integers. A ledger with numbers that large takes the exact
+        // per-account test below, as before.
+        if self.applied_magnitude.saturating_add(txn_magnitude) < MAGNITUDE_SAFE_BELOW {
+            return false;
         }
         // `checked_add` rounds rather than failing, so `MAX + 0.3` came back
         // as `MAX` and an account with no inventory read as safe -- while
@@ -5756,6 +5805,44 @@ mod tests {
             !engine.overflow_is_possible(&other_currency),
             "the ceiling is per currency; EUR has room"
         );
+    }
+
+    #[test]
+    fn test_magnitude_bound_is_the_mantissa() {
+        assert_eq!(magnitude_bound(dec!(-123.45)), 12_345);
+        assert_eq!(magnitude_bound(dec!(7)), 7);
+        assert_eq!(magnitude_bound(Decimal::ZERO), 0);
+        assert_eq!(
+            magnitude_bound(Decimal::MAX),
+            Decimal::MAX.mantissa().unsigned_abs()
+        );
+    }
+
+    /// The engine-wide bound must count every posting it applies, so an
+    /// account walked up to the ceiling by many postings, none of them large
+    /// alone, still reaches the per-account headroom test.
+    #[test]
+    fn test_overflow_is_possible_after_many_small_postings_reach_the_ceiling() {
+        let mut engine = BookingEngine::new();
+        // 80 x 9.9e26 = 7.92e28, just under `Decimal::MAX` (~7.9228e28).
+        let step = Decimal::from_i128_with_scale(990_000_000_000_000_000_000_000_000, 0);
+        let fill = Transaction::new(date(2024, 1, 1), "fill")
+            .with_synthesized_posting(Posting::new("Assets:Full", Amount::new(step, "USD")));
+        for _ in 0..80 {
+            engine.apply(&fill).expect("still below the ceiling");
+        }
+        let small = Transaction::new(date(2024, 1, 2), "small")
+            .with_synthesized_posting(Posting::new("Assets:Full", Amount::new(dec!(1.00), "USD")));
+        assert!(
+            engine.overflow_is_possible(&small),
+            "the account sits at the ceiling, so a small posting into it \
+             cannot be proven safe"
+        );
+        // An engine that has applied only ordinary magnitudes answers from
+        // the bound alone.
+        let mut ordinary = BookingEngine::new();
+        ordinary.apply(&small).expect("applies");
+        assert!(!ordinary.overflow_is_possible(&small));
     }
 
     /// A transaction whose `apply` overflows partway must leave the running

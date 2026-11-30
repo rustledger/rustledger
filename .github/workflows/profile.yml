@@ -5,7 +5,8 @@
 #   instructions  deterministic instruction counts (cachegrind) of the REAL
 #                 `rledger` binary over the canonical workload suite in
 #                 `scripts/instr-bench.py`: check (cold and warm) on every
-#                 shape, format, error paths in text and JSON, BQL queries.
+#                 shape, format, error paths in text and JSON, BQL queries,
+#                 and `rledger-lsp` sessions (open, format, edit).
 #   drift         compares tonight's counts with the pinned baseline in
 #                 `scripts/perf-baseline.json`; past the threshold it fails and
 #                 opens (or updates) a `perf-drift` issue.
@@ -127,6 +128,11 @@ jobs:
         # bench-pr.yml does: a count on the system allocator describes a
         # binary nobody installs.
         run: cargo build --profile profiling -p rustledger --no-default-features --features mimalloc --bin rledger
+      - name: Build rledger-lsp (same profile; as released, it has no allocator feature)
+        # A separate invocation, not `-p rustledger -p rustledger-lsp`: one
+        # invocation unifies the two packages' features over their shared
+        # crates, which can change the `rledger` binary being measured.
+        run: cargo build --profile profiling -p rustledger-lsp --bin rledger-lsp
       - name: Check the workloads still measure what they claim
         # A workload that stopped emitting cost specs, stopped loading, or (for
         # an error shape) started loading, would keep producing a plausible
@@ -151,6 +157,7 @@ jobs:
           set -euo pipefail
           python3 scripts/instr-bench.py run \
             --rledger ./target/profiling/rledger \
+            --rledger-lsp ./target/profiling/rledger-lsp \
             --out instr-results.json \
             --workdir "$RUNNER_TEMP/instr-bench" \
             --cg-dir cachegrind \
@@ -161,7 +168,7 @@ jobs:
           {
             echo "## Nightly instruction counts (cachegrind)"
             echo ""
-            echo "Deterministic total instructions of the \`rledger\` CLI per workload (\`scripts/instr-bench.py list\`)."
+            echo "Deterministic total instructions of the \`rledger\` CLI and \`rledger-lsp\` per workload (\`scripts/instr-bench.py list\`)."
             echo "\`cg_annotate cachegrind/<workload>.cachegrind.out\` from the artifact breaks one down by function."
             echo ""
             python3 scripts/instr-bench.py table instr-results.json
@@ -211,10 +218,20 @@ jobs:
           (cd "$RUNNER_TEMP/ref" && cargo build --profile profiling -p rustledger \
              --no-default-features --features mimalloc --bin rledger)
           cp "$RUNNER_TEMP/ref/target/profiling/rledger" ./rledger-ref
+          # The lsp/ workloads are pinned from the same ref. A ref whose
+          # rledger-lsp does not build leaves them out of the candidate
+          # (`run` skips them without --rledger-lsp) instead of failing it.
+          if (cd "$RUNNER_TEMP/ref" && cargo build --profile profiling -p rustledger-lsp --bin rledger-lsp); then
+            cp "$RUNNER_TEMP/ref/target/profiling/rledger-lsp" ./rledger-lsp-ref
+          else
+            echo "::warning::rledger-lsp does not build at $REF; the candidate has no lsp/ workloads"
+          fi
       - name: Run the suite on the ref (tonight's suite, the ref's binary)
         run: |
           set -euo pipefail
-          python3 scripts/instr-bench.py run --rledger ./rledger-ref \
+          LSP_ARGS=()
+          if [ -x ./rledger-lsp-ref ]; then LSP_ARGS=(--rledger-lsp ./rledger-lsp-ref); fi
+          python3 scripts/instr-bench.py run --rledger ./rledger-ref "${LSP_ARGS[@]}" \
             --out instr-ref.json --workdir "$RUNNER_TEMP/instr-bench" --jobs "$(nproc)"
           python3 scripts/instr-bench.py baseline --results instr-ref.json \
             --ref "${{ github.event.inputs.baseline_ref }}" --commit "$(cat ref-commit.txt)" \

@@ -354,6 +354,29 @@ fn test_format_source_keeps_a_leading_indented_comment_indented() {
     assert_roundtrip(src);
 }
 
+/// An indented comment in the gap before a directive keeps its indent too
+/// (P5), as bean-format keeps it: it was moved to column 0, which beancount
+/// reads as an ordinary comment, so formatting silently removed the
+/// `syntax error, unexpected INDENT` bean-check 3.2.3 reports on lines 3 and
+/// 9 of the fixture (line 5 is inside its recovery from line 3). Pinned by
+/// beancount's own errors over the text, before and after formatting.
+#[test]
+fn test_format_source_keeps_an_indented_comment_in_a_leading_gap_indented() {
+    let src = "2024-01-01 open Assets:A\n\n\t; plain\n\n  ; after a second gap\n\
+               2024-01-02 open Assets:B\n\n; column 0\n    ; indented after a column-0 comment\n\
+               2024-01-03 open Assets:C\n";
+    assert_eq!(format_source(src), src);
+    let lines = |s: &str| -> Vec<u32> {
+        rustledger_parser::cst::__beancount_reference_errors(s)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    };
+    assert_eq!(lines(src), [3, 9]);
+    assert_eq!(lines(&format_source(src)), [3, 9]);
+    assert_roundtrip(src);
+}
+
 // ---- Exhaustive short inputs ---------------------------------------------
 
 /// The symbols the exhaustive sweep strings together: the bytes every

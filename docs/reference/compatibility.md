@@ -774,7 +774,10 @@ line beancount's lexer skips, or the top of the file (other such lines
 between) is a comment. beancount reports `syntax error, unexpected INDENT`
 there, since its grammar takes an indented line only inside an entry, and its
 error recovery then stays quiet for a few tokens. After a directive that
-takes no indented lines (`option`, `pushtag`, ...) both report it. Overlay
+takes no indented lines (`option`, `pushtag`, ...) both report it.
+`rledger format` keeps such a comment's indent wherever it stands, as
+bean-format does: moved to column 0 it would be an ordinary comment to
+beancount too, and the error beancount reports there would be gone. Overlay
 `indented-comment-after-gap`.
 
 ### P6. A BOM on an Orphan Indented Line

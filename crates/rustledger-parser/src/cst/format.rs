@@ -1500,7 +1500,15 @@ fn walk_source_file(
                 item += 1;
             }
             rowan::NodeOrToken::Token(t) => {
-                if t.kind() == crate::SyntaxKind::WHITESPACE {
+                // A `CR_BLANK` (a line-start run holding a stray `\r`) is
+                // carried the same way: kept before a line copied as written,
+                // where dropping it would change how the line lexes (`\r*` is
+                // an error, `*` a heading), and dropped before a directive,
+                // which reads at column 0 either way.
+                if matches!(
+                    t.kind(),
+                    crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK
+                ) {
                     indent = Some(t);
                 } else {
                     // An indented comment line here (only the file-leading
@@ -2193,7 +2201,7 @@ fn leading_blank_lines(node: &crate::SyntaxNode) -> usize {
         };
         match t.kind() {
             crate::SyntaxKind::NEWLINE => blanks += 1,
-            crate::SyntaxKind::WHITESPACE => {}
+            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK => {}
             // First comment or content token — past the leading gap.
             _ => break,
         }
@@ -2236,7 +2244,9 @@ fn emit_leading_comments(node: &crate::SyntaxNode, out: &mut Out) {
                     pending += 1;
                 }
             }
-            crate::SyntaxKind::WHITESPACE => {}
+            // A `CR_BLANK` is no indent: the comment after it is a column-0
+            // one, and the run is dropped.
+            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK => {}
             _ => break,
         }
     }
@@ -2280,12 +2290,17 @@ fn collect_trailing_comment(node: &crate::SyntaxNode) -> Option<String> {
         if k == crate::SyntaxKind::NEWLINE && saw_content {
             break;
         }
-        if k != crate::SyntaxKind::WHITESPACE {
+        if !matches!(
+            k,
+            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK
+        ) {
             last = Some(t);
         }
         if !matches!(
             k,
-            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::NEWLINE
+            crate::SyntaxKind::WHITESPACE
+                | crate::SyntaxKind::CR_BLANK
+                | crate::SyntaxKind::NEWLINE
         ) && !super::convert::is_comment_kind(k)
         {
             saw_content = true;
@@ -3113,6 +3128,7 @@ const fn is_trivia_kind(kind: crate::SyntaxKind) -> bool {
     matches!(
         kind,
         crate::SyntaxKind::WHITESPACE
+            | crate::SyntaxKind::CR_BLANK
             | crate::SyntaxKind::NEWLINE
             | crate::SyntaxKind::COMMENT
             | crate::SyntaxKind::PERCENT_COMMENT

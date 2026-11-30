@@ -404,6 +404,7 @@ pub(super) fn txn_header_tokens(tokens: &[Token]) -> &[Token] {
             !matches!(
                 kind,
                 K::WHITESPACE
+                    | K::CR_BLANK
                     | K::NEWLINE
                     | K::COMMENT
                     | K::PERCENT_COMMENT

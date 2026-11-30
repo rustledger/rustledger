@@ -453,6 +453,14 @@ pub enum Token<'src> {
     /// Deep indentation (3+ spaces) - used for posting-level metadata.
     DeepIndent(usize),
 
+    /// A run of blanks (`[ \t\r]`) that starts its line, holds a stray `\r`
+    /// (one not part of a CRLF line end) and has more of its line after it
+    /// (inserted by post-processing, not by Logos). Trivia, but no indent:
+    /// beancount's indent rule does not take a run holding a `\r`, so the line
+    /// reads as if it started at column 0 (`\r2024-01-01 open Assets:A` is an
+    /// `open`). See `TokenIter::stray_cr_trivia_end`.
+    CrBlank(&'src str),
+
     /// Error token for unrecognized input.
     /// Contains the invalid source text for better error messages.
     Error(&'src str),
@@ -903,7 +911,7 @@ impl fmt::Display for Token<'_> {
             Self::Slash => write!(f, "/"),
             Self::Pending => write!(f, "!"),
             Self::Flag(s) => write!(f, "{s}"),
-            Self::Whitespace(s) => write!(f, "{s}"),
+            Self::Whitespace(s) | Self::CrBlank(s) => write!(f, "{s}"),
             Self::Newline => write!(f, "\\n"),
             Self::Comment(s) => write!(f, "{s}"),
             Self::Hash => write!(f, "#"),
@@ -1427,8 +1435,9 @@ impl<'src> TokenIter<'src> {
                     _ => break,
                 }
             }
-            // Python beancount accepts 1+ space for metadata indentation
-            if space_count >= 1 {
+            // Python beancount accepts 1+ space for metadata indentation, but
+            // not a run of blanks holding a stray `\r` (a `Token::CrBlank`).
+            if space_count >= 1 && !leading[char_count..].starts_with('\r') {
                 let indent_start = self.last_newline_end;
                 let indent_end = self.last_newline_end + char_count;
                 // Use DeepIndent for 3+ spaces (posting metadata level).
@@ -1637,7 +1646,8 @@ impl<'src> TokenIter<'src> {
 
 impl TokenIter<'_> {
     /// Where a run of stray `\r` bytes ends, if the token the lexer just
-    /// produced starts one that is trivia (#2774).
+    /// produced starts one (#2774), and whether the run is a [`Token::CrBlank`]
+    /// rather than a `Whitespace`. Such a run is always trivia.
     ///
     /// Beancount's lexer skips `\r` as whitespace (`[ \t\r]+`). Ours has no
     /// rule for a lone `\r`: the `Newline` token (`\r?\n`) claims only the
@@ -1663,16 +1673,16 @@ impl TokenIter<'_> {
     /// does not take a run holding a `\r`, so the line reads as if it were
     /// not indented (`\r  Assets:A  1 USD` in a transaction is `unexpected
     /// ACCOUNT` there, `\r2024-01-01 open Assets:A` a directive). Here an
-    /// indent is a leading `Whitespace` token, so such a run stays an error
-    /// of its own, stricter than beancount on the directive line
-    /// (`docs/reference/compatibility.md`, P3), unless it ends the line (a
-    /// blank line, as `"  \r\n"` is in both) or the token after it is an
-    /// error anyway (#2966: `\r$`, `\r<BOM>~`), where beancount reports that
-    /// one invalid token and the `\r` as well would count one error more
-    /// (`line_start_run_is_trivia`).
+    /// indent is a leading `Whitespace` token, so such a run, with more of its
+    /// line after it, is a [`Token::CrBlank`] instead: trivia no rule takes
+    /// as an indent, so the line reads as beancount reads it. (It used to be
+    /// an error of its own, a deliberate difference that was P3 in
+    /// `docs/reference/compatibility.md`, and the
+    /// directive after it was dropped.) A run that ends its line is a blank
+    /// line, as `"  \r\n"` is in both, and stays a `Whitespace`.
     ///
     /// Returns `None`, after one byte comparison, for an ordinary
-    /// `Whitespace` token. Linear: a run that is trivia is consumed by the
+    /// `Whitespace` token. Linear: a run with a stray `\r` is consumed by the
     /// token, and a run that is not is remembered in `stray_cr_failed_until`,
     /// so later tokens inside it (its `\r` bytes and spaces, each a suffix
     /// of the run that would stop at the same byte) return `None` without
@@ -1686,7 +1696,7 @@ impl TokenIter<'_> {
         &mut self,
         result: &Result<Token<'_>, ()>,
         span: &Range<usize>,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
         let bytes = self.source.as_bytes();
         let has_cr = match result {
             Ok(Token::Whitespace(_)) => false,
@@ -1697,11 +1707,9 @@ impl TokenIter<'_> {
             return None;
         }
         let run = self.stray_run(span.end);
-        let starts_line = self.at_line_start && span.start == self.last_newline_end;
-        if (has_cr || run.has_cr)
-            && (!starts_line || run.at_line_end || self.line_start_run_is_trivia(run.end))
-        {
-            Some(run.end)
+        if has_cr || run.has_cr {
+            let starts_line = self.at_line_start && span.start == self.last_newline_end;
+            Some((run.end, starts_line && !run.at_line_end))
         } else {
             self.stray_cr_failed_until = run.end;
             None
@@ -1739,29 +1747,6 @@ impl TokenIter<'_> {
             end,
             has_cr,
             at_line_end,
-        }
-    }
-
-    /// Whether a run of stray `\r` bytes (and blanks) that starts its line
-    /// and ends at `at`, with more of its line after it, is trivia (#2966):
-    /// whether the token this iterator emits at `at` is an error.
-    ///
-    /// The token is read on a clone, as it would be emitted (a lone capital
-    /// merged into the error after it, a BOM-led run, a lone capital glued to
-    /// a stray `\r`), an indent synthesized before it aside. Reading it
-    /// starts no read-ahead of its own: every rule `next` applies to a token
-    /// after `at` is mid-line, where a stray `\r` is trivia without asking.
-    /// One token per line that starts with such a run, so linear.
-    fn line_start_run_is_trivia(&self, at: usize) -> bool {
-        let mut peek = self.clone();
-        peek.pending = None;
-        peek.lexer.bump(at - self.lexer.span().end);
-        loop {
-            match peek.next() {
-                Some((Token::Indent(_) | Token::DeepIndent(_), _)) => {}
-                Some((Token::Error(_), span)) => return span.start == at,
-                _ => return false,
-            }
         }
     }
 
@@ -2058,10 +2043,15 @@ impl<'src> TokenIter<'src> {
             }
             return Some(self.emit_token(Token::Whitespace(blanks), span));
         }
-        if let Some(end) = self.stray_cr_trivia_end(&result, &span) {
+        if let Some((end, no_indent)) = self.stray_cr_trivia_end(&result, &span) {
             self.lexer.bump(end - span.end);
             span.end = end;
-            result = Ok(Token::Whitespace(&source[span.clone()]));
+            let text = &source[span.clone()];
+            result = Ok(if no_indent {
+                Token::CrBlank(text)
+            } else {
+                Token::Whitespace(text)
+            });
         }
         // Where the lexer's own error starts, when `result` is one. Past
         // `span.start` only for a lone capital merged into the error
@@ -2234,7 +2224,7 @@ impl<'src> TokenIter<'src> {
             }
         }
 
-        if !self.keep_whitespace && matches!(result, Ok(Token::Whitespace(_))) {
+        if !self.keep_whitespace && matches!(result, Ok(Token::Whitespace(_) | Token::CrBlank(_))) {
             // AST-path drops mid-line whitespace; the CST path keeps
             // it. Layout-relevant whitespace (start-of-line indentation,
             // BOM error spans) is handled by the dedicated arms below
@@ -3053,17 +3043,20 @@ mod tests {
                 "{label}: stray-\\r scans stepped over {scanned} bytes of a {}-byte input",
                 src.len()
             );
-            // Still errors: the run is followed by more of the line.
+            // One token of no indent: the run starts its line, and more of
+            // the line follows it.
             assert!(
-                tokens.iter().any(|(t, _)| matches!(t, Token::Error("\r"))),
+                tokens
+                    .iter()
+                    .any(|(t, _)| matches!(t, Token::CrBlank(run) if run.len() >= N)),
                 "{label}"
             );
         }
     }
 
-    /// The lookahead of #2966 stays linear and shallow: a stray `\r` run that
-    /// starts its line reads the one token after it, and a mid-line run reads
-    /// nothing ahead, so a `\rB\rB...` chain costs one lookahead. Counted are
+    /// The stray-`\r` runs of #2966 stay linear: no run reads ahead (one that
+    /// starts its line is a `CrBlank`, a mid-line one a blank), so a
+    /// `\rB\rB...` chain costs no lookahead. Counted are
     /// the bytes the stray-`\r` scans step over and the bytes the
     /// invalid-token runs take in; and the error tokens, exactly.
     #[test]

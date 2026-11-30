@@ -63,57 +63,6 @@ impl DeviationOverlay<Lexeme> for EolErrorOnFailingLine {
     }
 }
 
-/// A stray `\r` (one not part of a CRLF line end) is a blank to beancount's
-/// lexer, and to rledger's after a line's first token; rledger reports one
-/// that starts its line before a token that lexes as an error of its own
-/// (#2980), where beancount reads the line as unindented. It is claimed as
-/// rledger's own: on a line
-/// beancount reports errors on, it takes the place of one of them (the
-/// reconciler counts rledger's own errors against the line's slots first),
-/// and it stands on a line beancount reports nothing on, but not on one
-/// beancount's recovery swallows whole.
-pub(super) struct StrayCarriageReturn;
-
-impl DeviationOverlay<Lexeme> for StrayCarriageReturn {
-    fn name(&self) -> &'static str {
-        "stray-carriage-return"
-    }
-    fn compatibility_section(&self) -> &'static str {
-        "p3-a-stray-carriage-return"
-    }
-    fn claim_own_errors(
-        &self,
-        src: &str,
-        errors: &[ParseError],
-        reference: &Reference,
-        own: &mut [bool],
-    ) {
-        let b = src.as_bytes();
-        let is_stray = |i: usize| b.get(i) == Some(&b'\r') && b.get(i + 1) != Some(&b'\n');
-        // The line index, the quiet lines and the lines with slots (sorted),
-        // built once on the first stray `\r`.
-        let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
-        for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if !is_stray(e.span.start) {
-                continue;
-            }
-            // On a line beancount's recovery swallows whole (no error of its
-            // own there), the `\r` is as quiet as the rest of the line.
-            let (lines, quiet, with_slots) = index.get_or_insert_with(|| {
-                let lines = LineIndex::new(src);
-                let quiet = reference.quiet_lines(&lines);
-                let mut with_slots: Vec<u32> = reference.slots.iter().map(|s| s.line).collect();
-                with_slots.sort_unstable();
-                (lines, quiet, with_slots)
-            });
-            let line = lines.line_of(e.span.start);
-            let swallowed =
-                quiet.binary_search(&line).is_ok() && with_slots.binary_search(&line).is_err();
-            *own = !swallowed;
-        }
-    }
-}
-
 /// beancount's builder reports a tag or link line after a transaction's first
 /// posting on the transaction's header line; rledger reports it on the tag
 /// line, where the mistake is (#2575). It is no syntax error to the
@@ -576,7 +525,6 @@ impl Overlays {
         vec![
             &ByteZeroBom,
             &EolErrorOnFailingLine,
-            &StrayCarriageReturn,
             &TagsAfterFirstPosting,
             &self.indented_comment,
             &BomOrphanLine,

@@ -3960,6 +3960,24 @@ fn extract_unclosed_cost_brace_errors(
 /// The CST grammar happily accepts an indented `open` / `balance`
 /// / etc., which is why this surfaces at converter level instead
 /// of as a lex/parse error.
+/// Whether the bytes from `line_start` to `content_start` are a `CR_BLANK`: a
+/// run of blanks holding a stray `\r`, which beancount takes as no indent, so
+/// the line's content stands at column 0. The lexer makes every such
+/// run a `CR_BLANK`, so its bytes decide it. Shared by both trees' indented
+/// directive checks.
+pub(super) fn starts_after_cr_blank(
+    stripped: &str,
+    line_start: usize,
+    content_start: usize,
+) -> bool {
+    stripped
+        .as_bytes()
+        .get(line_start..content_start)
+        .is_some_and(|run| {
+            run.contains(&b'\r') && run.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+        })
+}
+
 fn indented_directive_check(
     child: &crate::SyntaxNode,
     stripped: &str,
@@ -3995,7 +4013,7 @@ fn indented_directive_check(
         .get(..content_start)
         .and_then(|bytes| bytes.iter().rposition(|&b| b == b'\n'))
         .map_or(0, |nl| nl + 1);
-    if content_start > line_start {
+    if content_start > line_start && !starts_after_cr_blank(stripped, line_start, content_start) {
         let end: u32 = content.text_range().end().into();
         let span = Span::new(
             (line_start as u32 + bom_offset) as usize,
@@ -6429,6 +6447,7 @@ pub(super) const fn is_trivia_kind(kind: crate::SyntaxKind) -> bool {
     matches!(
         kind,
         crate::SyntaxKind::WHITESPACE
+            | crate::SyntaxKind::CR_BLANK
             | crate::SyntaxKind::NEWLINE
             | crate::SyntaxKind::COMMENT
             | crate::SyntaxKind::PERCENT_COMMENT

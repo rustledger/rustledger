@@ -11,8 +11,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::lexer::Lexeme;
+use crate::ParseError;
 use crate::cst::oracle::{DeviationOverlay, LineIndex, Reference, SlotKind};
-use crate::{ParseError, ParseErrorKind};
 
 /// The UTF-8 encoding of U+FEFF.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -464,7 +464,7 @@ impl DeviationOverlay<Lexeme> for CostMerge {
 /// compatibility policy: fixable). rledger words a malformed expression the
 /// same way; that one is a syntax error to the reference too, so only an
 /// expression on a line the reference reads without a syntax error is
-/// claimed.
+/// claimed. Told by its `number_error`, never by its wording.
 pub(super) struct DivideByZero;
 
 impl DeviationOverlay<Lexeme> for DivideByZero {
@@ -485,9 +485,7 @@ impl DeviationOverlay<Lexeme> for DivideByZero {
         // (sorted), built once on the first such error.
         let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
         for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if let ParseErrorKind::SyntaxError(m) = &e.kind
-                && m.starts_with("invalid arithmetic expression")
-            {
+            if e.number_error == Some(crate::NumberError::UnevaluableExpression) {
                 let (lines, quiet, syntax) = index.get_or_insert_with(|| {
                     let lines = LineIndex::new(src);
                     let quiet = reference.quiet_lines(&lines);
@@ -510,7 +508,16 @@ impl DeviationOverlay<Lexeme> for DivideByZero {
 }
 
 /// A number beyond the ~28 significant digits rledger's decimal type holds is
-/// rledger's own error (beancount's decimals are arbitrary precision).
+/// rledger's own error (beancount's decimals are arbitrary precision), in
+/// every place a number stands: an amount, a price, a cost, a balance and its
+/// tolerance, a metadata, `custom` or `pushmeta` value. Told by its
+/// `number_error`, never by its wording.
+///
+/// Claimed only on a line beancount reads and reports nothing on. On a line
+/// beancount reports, its errors there are the line's, and the reconciler
+/// pairs them with rledger's diagnostics on their tokens (an invalid token
+/// after the number keeps its name); on a line its recovery skips, it reads
+/// no number either.
 pub(super) struct DecimalPrecision;
 
 impl DeviationOverlay<Lexeme> for DecimalPrecision {
@@ -522,16 +529,31 @@ impl DeviationOverlay<Lexeme> for DecimalPrecision {
     }
     fn claim_own_errors(
         &self,
-        _src: &str,
+        src: &str,
         errors: &[ParseError],
-        _reference: &Reference,
+        reference: &Reference,
         own: &mut [bool],
     ) {
+        // The line index, the quiet lines and the lines with slots (sorted),
+        // built once on the first such error.
+        let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
         for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if let ParseErrorKind::SyntaxError(m) = &e.kind
-                && m.starts_with("invalid number in amount (likely exceeds")
-            {
-                *own = true;
+            if e.number_error == Some(crate::NumberError::BeyondPrecision) {
+                let (lines, quiet, reported) = index.get_or_insert_with(|| {
+                    let lines = LineIndex::new(src);
+                    let quiet = reference.quiet_lines(&lines);
+                    let mut reported: Vec<u32> = reference
+                        .slots
+                        .iter()
+                        .filter(|s| s.kind != SlotKind::StandIn)
+                        .map(|s| s.line)
+                        .collect();
+                    reported.sort_unstable();
+                    (lines, quiet, reported)
+                });
+                let line = lines.line_of(e.span.start);
+                *own =
+                    quiet.binary_search(&line).is_err() && reported.binary_search(&line).is_err();
             }
         }
     }
@@ -571,6 +593,7 @@ impl Overlays {
 mod tests {
     use super::super::reference;
     use super::*;
+    use crate::ParseErrorKind;
 
     const COMPATIBILITY_MD: &str =
         include_str!("../../../../../../docs/reference/compatibility.md");

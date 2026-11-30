@@ -821,14 +821,24 @@ An arithmetic expression that divides by zero or overflows is reported where
 it is (`invalid arithmetic expression`). beancount's C parser crashes on some
 of these and, on a division by zero, replaces the next token with a lexer
 error, so its errors there depend on what follows. This is a beancount bug
-rledger does not copy (Python compatibility policy: fixable locally). Overlay
-`divide-by-zero`.
+rledger does not copy (Python compatibility policy: fixable locally). An
+expression holding a number beyond 28 digits is reported at that number, as
+P10 below. Overlay `divide-by-zero`.
 
 ### P10. Numbers Beyond 28 Digits
 
 A number with more significant digits than rledger's decimal type holds
-(about 28) is an error, where beancount's arbitrary-precision decimals accept
-it. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
+(about 28) is an error (`invalid number in amount (likely exceeds 28-digit
+Decimal precision)`), where beancount's arbitrary-precision decimals accept
+it. It is reported at the number wherever the number stands: an amount, an
+`@` or `@@` price, a cost spec, a `price` or `balance` directive and its
+tolerance, a metadata, `custom` or `pushmeta` value (the message names the
+place: `in cost`, `in metadata value`, ...), alone or in an expression. Its
+value is not loaded: a cost with such a number is unknown, a `price` or
+`balance` directive whose amount holds it is dropped, a balance keeps no
+tolerance, a metadata value has none. On a line beancount reports an error
+on, or skips while recovering from one, its verdict on the line stands
+instead. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
 `decimal-precision`.
 
 ### P11. A BOM in an Account

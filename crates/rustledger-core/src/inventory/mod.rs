@@ -3216,6 +3216,40 @@ impl Inventory {
         cost_spec: Option<&CostSpec>,
         method: BookingMethod,
     ) -> Result<BookingResult, BookingError> {
+        self.reduce_in(units, cost_spec, method, None)
+    }
+
+    /// [`Self::reduce`], drawing only from the lots `cost_spec` matches whose
+    /// per-unit cost is one of `costs`.
+    ///
+    /// The lot selection of the experimental `use_total_cost_lot_matching`
+    /// option (beancount#1055): `costs` comes from
+    /// [`Self::stated_total_lot_costs`], and `cost_spec` names no number, so
+    /// it filters on currency, date and label alone. The booking method then
+    /// chooses among those lots exactly as it chooses among the lots any spec
+    /// matches, which is what beancount does with its narrowed match list.
+    /// AVERAGE, NONE and `{*}` select no lot by cost, so they ignore `costs`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::reduce`].
+    pub fn reduce_among(
+        &mut self,
+        units: &Amount,
+        cost_spec: Option<&CostSpec>,
+        method: BookingMethod,
+        costs: &[Decimal],
+    ) -> Result<BookingResult, BookingError> {
+        self.reduce_in(units, cost_spec, method, Some(costs))
+    }
+
+    fn reduce_in(
+        &mut self,
+        units: &Amount,
+        cost_spec: Option<&CostSpec>,
+        method: BookingMethod,
+        costs: booking::Among<'_>,
+    ) -> Result<BookingResult, BookingError> {
         let spec = cost_spec.cloned().unwrap_or_default();
 
         // An AVERAGE sale takes from the account's pool, one undated,
@@ -3318,11 +3352,11 @@ impl Inventory {
         }
 
         match method {
-            BookingMethod::Strict => self.reduce_strict(units, &spec),
-            BookingMethod::StrictWithSize => self.reduce_strict_with_size(units, &spec),
-            BookingMethod::Fifo => self.reduce_fifo(units, &spec),
-            BookingMethod::Lifo => self.reduce_lifo(units, &spec),
-            BookingMethod::Hifo => self.reduce_hifo(units, &spec),
+            BookingMethod::Strict => self.reduce_strict(units, &spec, costs),
+            BookingMethod::StrictWithSize => self.reduce_strict_with_size(units, &spec, costs),
+            BookingMethod::Fifo => self.reduce_fifo(units, &spec, costs),
+            BookingMethod::Lifo => self.reduce_lifo(units, &spec, costs),
+            BookingMethod::Hifo => self.reduce_hifo(units, &spec, costs),
             BookingMethod::Average => self.reduce_average(units),
             BookingMethod::None => self.reduce_none(units),
         }

@@ -171,7 +171,10 @@ impl NativePlugin for SellGainsPlugin {
                 continue;
             }
 
-            let tolerances = match crate::convert::wrapper_to_directive(wrapper) {
+            let tolerances = match crate::convert::wrapper_to_directive_with(
+                wrapper,
+                input.options.use_total_cost_lot_matching,
+            ) {
                 Ok(rustledger_core::Directive::Transaction(t)) => {
                     rustledger_booking::transaction_tolerances(&t, &tolerance_options)
                 }

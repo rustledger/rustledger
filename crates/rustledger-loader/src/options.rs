@@ -26,6 +26,9 @@ const KNOWN_OPTIONS: &[&str] = &[
     "infer_tolerance_from_cost",
     "use_precise_interpolation",
     "booking_method",
+    // Experimental, from beancount#1055 (not yet merged upstream: bean-check
+    // without it reports this option as unknown).
+    "use_total_cost_lot_matching",
     "render_commas",
     "display_precision",
     "allow_pipe_separator",
@@ -159,6 +162,7 @@ pub fn option_value_kind(key: &str) -> Option<&'static str> {
         "inferred_tolerance_multiplier" | "tolerance_multiplier" => "decimal",
         "infer_tolerance_from_cost"
         | "use_precise_interpolation"
+        | "use_total_cost_lot_matching"
         | "render_commas"
         | "allow_pipe_separator"
         | "allow_deprecated_none_for_tags_and_links"
@@ -802,6 +806,13 @@ pub struct Options {
     /// Default booking method.
     pub booking_method: String,
 
+    /// Experimental `use_total_cost_lot_matching` (beancount#1055, not yet
+    /// merged upstream): a total-only reduction (`{{T}}`) names its lot at
+    /// the precision `T` is written to, the closest of several, and keeps `T`
+    /// as its weight. Off by default. See
+    /// `rustledger_booking::BookingEngine::with_total_cost_lot_matching`.
+    pub use_total_cost_lot_matching: bool,
+
     /// Whether to render commas in numbers.
     pub render_commas: bool,
 
@@ -1052,6 +1063,7 @@ impl Options {
             infer_tolerance_from_cost: false,
             use_precise_interpolation: false,
             booking_method: "STRICT".to_string(),
+            use_total_cost_lot_matching: false,
             render_commas: false, // Python beancount default is FALSE
             display_precision: FxHashMap::default(),
             allow_pipe_separator: false,
@@ -1703,6 +1715,11 @@ impl Options {
                 // so an earlier rejection no longer refuses queries.
                 self.rejected_booking_method = None;
             }
+            "use_total_cost_lot_matching" => {
+                // beancount#1055 declares it with `options_validate_boolean`.
+                self.use_total_cost_lot_matching =
+                    self.read_bool(key, value, BoolVocabulary::Converter);
+            }
             "render_commas" => {
                 // beancount's `options_validate_boolean` converter (#2925).
                 self.render_commas = self.read_bool(key, value, BoolVocabulary::Converter);
@@ -1849,6 +1866,7 @@ impl Options {
             inferred_tolerance_default,
             tolerance_multiplier: self.inferred_tolerance_multiplier.to_string(),
             infer_tolerance_from_cost: self.infer_tolerance_from_cost,
+            use_total_cost_lot_matching: self.use_total_cost_lot_matching,
         }
     }
 
@@ -2063,6 +2081,25 @@ mod tests {
             opts.warnings
         );
         assert!(opts.use_precise_interpolation);
+    }
+
+    /// The experimental `use_total_cost_lot_matching` (beancount#1055,
+    /// #3008): known, so no E7001 (bean-check without #1055 reports it
+    /// unknown), off by default, and a boolean read with beancount's
+    /// `options_validate_boolean`, as #1055 declares it (its words are
+    /// pinned with the other converter options in
+    /// `test_set_converter_boolean_options_read_like_beancount`).
+    #[test]
+    fn test_set_use_total_cost_lot_matching() {
+        assert!(!Options::new().use_total_cost_lot_matching);
+        assert_eq!(
+            option_value_kind("use_total_cost_lot_matching"),
+            Some("bool")
+        );
+        let mut opts = Options::new();
+        opts.set("use_total_cost_lot_matching", "TRUE");
+        assert!(opts.warnings.is_empty(), "{:?}", opts.warnings);
+        assert!(opts.use_total_cost_lot_matching);
     }
 
     #[test]
@@ -2600,6 +2637,7 @@ mod tests {
         match key {
             "render_commas" => opts.render_commas,
             "use_precise_interpolation" => opts.use_precise_interpolation,
+            "use_total_cost_lot_matching" => opts.use_total_cost_lot_matching,
             "allow_pipe_separator" => opts.allow_pipe_separator,
             "infer_tolerance_from_cost" => opts.infer_tolerance_from_cost,
             other => panic!("not a boolean option: {other}"),
@@ -2614,6 +2652,7 @@ mod tests {
         for key in [
             "render_commas",
             "use_precise_interpolation",
+            "use_total_cost_lot_matching",
             "allow_pipe_separator",
         ] {
             for (value, expected) in [

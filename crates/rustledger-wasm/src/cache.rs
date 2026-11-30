@@ -862,7 +862,11 @@ use crate::types::{Error, LedgerOptions};
 /// at column 0, so a directive after such a run loads where it was dropped.
 /// v172: loader v88; a second BOM at the start of a file is reported on line 1
 /// as `P0026`, as on any later line.
-pub const CACHE_VERSION: u32 = 172;
+/// v173: loader v89; a `Ledger`'s booked directives move for a source that
+/// sets the experimental `use_total_cost_lot_matching` (beancount#1055): a
+/// total-only reduction books at the precision its total is written to, where
+/// it matched its lot exactly and the option was reported unknown (`E7001`).
+pub const CACHE_VERSION: u32 = 173;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -894,7 +898,7 @@ pub const CACHE_VERSION: u32 = 172;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 88;
+const LOADER_CACHE_VERSION_PIN: u32 = 89;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

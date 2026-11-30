@@ -194,16 +194,34 @@ pub fn directives_to_wrappers(directives: &[Directive]) -> Vec<DirectiveWrapper>
 }
 
 /// Convert a serializable wrapper back to a directive.
+///
+/// A booked `PerUnitFromTotal` cost must be consistent to `Decimal`'s
+/// precision ([`rustledger_core::BookedCost::try_new`]). For a ledger that
+/// sets `use_total_cost_lot_matching`, use [`wrapper_to_directive_with`].
 pub fn wrapper_to_directive(wrapper: &DirectiveWrapper) -> Result<Directive, ConversionError> {
+    wrapper_to_directive_with(wrapper, false)
+}
+
+/// [`wrapper_to_directive`], with the ledger's `use_total_cost_lot_matching`.
+///
+/// When `stated_totals` is set, a booked cost whose total is the one the
+/// author stated is accepted too
+/// ([`rustledger_core::BookedCost::try_new_for`]).
+pub fn wrapper_to_directive_with(
+    wrapper: &DirectiveWrapper,
+    stated_totals: bool,
+) -> Result<Directive, ConversionError> {
     let date = wrapper
         .date
         .parse::<NaiveDate>()
         .map_err(|_| ConversionError::InvalidDate(wrapper.date.clone()))?;
 
     match &wrapper.data {
-        DirectiveData::Transaction(data) => {
-            Ok(Directive::Transaction(data_to_transaction(data, date)?))
-        }
+        DirectiveData::Transaction(data) => Ok(Directive::Transaction(data_to_transaction(
+            data,
+            date,
+            stated_totals,
+        )?)),
         DirectiveData::Balance(data) => Ok(Directive::Balance(data_to_balance(data, date)?)),
         DirectiveData::Open(data) => Ok(Directive::Open(data_to_open(data, date))),
         DirectiveData::Close(data) => Ok(Directive::Close(data_to_close(data, date))),
@@ -286,7 +304,7 @@ mod tests {
         };
         // A multi-char wire flag must be REJECTED, not silently truncated to
         // its first char ("txn" -> 't').
-        let result = super::from_wrapper::data_to_transaction(&data, date);
+        let result = super::from_wrapper::data_to_transaction(&data, date, false);
         assert!(
             matches!(&result, Err(ConversionError::InvalidFlag(f)) if f == "txn"),
             "multi-char flag must be rejected, got {result:?}"
@@ -297,7 +315,7 @@ mod tests {
             flag: "x".to_string(),
             ..data
         };
-        let ok = super::from_wrapper::data_to_transaction(&single, date);
+        let ok = super::from_wrapper::data_to_transaction(&single, date, false);
         assert!(
             matches!(ok, Ok(txn) if txn.flag == 'x'),
             "single-char flag should convert"

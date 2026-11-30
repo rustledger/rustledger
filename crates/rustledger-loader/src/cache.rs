@@ -93,6 +93,10 @@ pub struct CachedOptions {
     pub infer_tolerance_from_cost: bool,
     pub use_precise_interpolation: bool,
     pub booking_method: String,
+    /// The experimental `use_total_cost_lot_matching` (beancount#1055): it
+    /// changes how a total-only reduction books, so a hit that dropped it
+    /// would re-book the ledger without it.
+    pub use_total_cost_lot_matching: bool,
     pub render_commas: bool,
     /// `option "display_precision" "USD:0.0001"` overrides (the digit count is
     /// the example number's decimal scale, so `0.0001` → 4), stored as
@@ -206,6 +210,7 @@ impl From<&Options> for CachedOptions {
             infer_tolerance_from_cost: opts.infer_tolerance_from_cost,
             use_precise_interpolation: opts.use_precise_interpolation,
             booking_method: opts.booking_method.clone(),
+            use_total_cost_lot_matching: opts.use_total_cost_lot_matching,
             render_commas: opts.render_commas,
             display_precision: opts
                 .display_precision
@@ -274,6 +279,7 @@ impl From<CachedOptions> for Options {
         opts.infer_tolerance_from_cost = cached.infer_tolerance_from_cost;
         opts.use_precise_interpolation = cached.use_precise_interpolation;
         opts.booking_method = cached.booking_method;
+        opts.use_total_cost_lot_matching = cached.use_total_cost_lot_matching;
         opts.render_commas = cached.render_commas;
         opts.display_precision = cached.display_precision.into_iter().collect();
         opts.allow_pipe_separator = cached.allow_pipe_separator;
@@ -964,13 +970,20 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     named the `x` (`P0012`). Such a file has a parse error and is never
 ///     cached; the version moves with the parser output all the same. The
 ///     layout is unchanged. `rustledger-wasm` bumps its own version too.
+/// v89: ARCHIVED LAYOUT moved (after #3168's v88). `CachedOptions` gained
+///     `use_total_cost_lot_matching`, the experimental option of
+///     beancount#1055, which changes how a total-only reduction books. An
+///     older entry for a file setting it also replays the `E7001` (unknown
+///     option) it raised then. `rustledger-wasm` archives no `CachedOptions`,
+///     but a `Ledger` it caches holds booked directives, which move for such
+///     a file, so it bumps its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 88;
+pub const CACHE_VERSION: u32 = 89;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1882,7 +1895,9 @@ mod tests {
         // output only); no archived encoding moves.
         // v88 reports a second leading BOM on line 1 as `P0026` (parser output
         // only); no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 88;
+        // v89 adds `CachedOptions::use_total_cost_lot_matching`; no
+        // `CostNumber` encoding moves, so the arrays still hold.
+        const FIXTURE_VERSION: u32 = 89;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2064,7 +2079,9 @@ mod tests {
         // output only); no archived encoding moves.
         // v88 reports a second leading BOM on line 1 as `P0026` (parser output
         // only); no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 88;
+        // v89 adds `CachedOptions::use_total_cost_lot_matching`; the
+        // `MetaValue` layout does not move, so the hash is unchanged.
+        const FIXTURE_VERSION: u32 = 89;
         const META_VALUE_LAYOUT_HASH: &str =
             "43e3c258fe376cede6a6c2c975100bcf67ddda0ab84b21566b123c01e0a54b25";
         assert_eq!(
@@ -2347,6 +2364,7 @@ mod tests {
         opts.infer_tolerance_from_cost = true;
         opts.use_precise_interpolation = true;
         opts.booking_method = "FIFO".into();
+        opts.use_total_cost_lot_matching = true;
         opts.render_commas = true;
         opts.display_precision = [("USD".to_string(), 4u32), ("JPY".to_string(), 0)]
             .into_iter()

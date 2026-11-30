@@ -30,6 +30,21 @@ enum LotScope {
     Any,
 }
 
+/// The per-unit costs a reduction is narrowed to, beyond what its spec
+/// matches: `None` for every ordinary reduction, `Some` for a total-only one
+/// under `use_total_cost_lot_matching` ([`Inventory::reduce_among`]).
+pub(super) type Among<'a> = Option<&'a [Decimal]>;
+
+/// Whether lot `p` is at one of the costs a reduction is narrowed to; always,
+/// when it is not narrowed.
+fn cost_among(p: &Position, costs: Among<'_>) -> bool {
+    costs.is_none_or(|costs| {
+        p.cost
+            .as_ref()
+            .is_some_and(|cost| costs.contains(&cost.number))
+    })
+}
+
 /// Sum a pool's units, and say whether `checked_add` had to round to do it.
 ///
 /// Every AVERAGE caller needs the pool total, and `weighted_average_cost` also
@@ -468,6 +483,102 @@ impl Inventory {
         cost_spec: Option<&CostSpec>,
         method: BookingMethod,
     ) -> Result<BookingResult, BookingError> {
+        self.try_reduce_in(units, cost_spec, method, None)
+    }
+
+    /// [`Self::try_reduce`] narrowed to the lots at `costs`; see
+    /// [`Self::reduce_among`].
+    ///
+    /// # Errors
+    ///
+    /// Exactly the errors [`Self::reduce_among`] would return for the same
+    /// input.
+    pub fn try_reduce_among(
+        &self,
+        units: &Amount,
+        cost_spec: Option<&CostSpec>,
+        method: BookingMethod,
+        costs: &[Decimal],
+    ) -> Result<BookingResult, BookingError> {
+        self.try_reduce_in(units, cost_spec, method, Some(costs))
+    }
+
+    /// The per-unit costs a total-only reduction may draw from under the
+    /// experimental `use_total_cost_lot_matching` option (beancount#1055).
+    ///
+    /// `units` is the reduction, signed as written, and `total` the total its
+    /// `{{total}}` states. A lot is a candidate when it could take the
+    /// reduction (same commodity, opposite sign, held at cost), `spec` matches
+    /// it on everything but the number (currency, date, label: `spec`'s number
+    /// is ignored), and its per-unit cost times `|units|` rounds to `total` at
+    /// the total's precision ([`crate::rounds_to_stated_total`]).
+    ///
+    /// A rounded total can admit several nearby lots, so only those whose
+    /// per-unit cost is closest to the per-unit value the total implies are
+    /// kept: `total / |units|`, divided as beancount divides it. One cost
+    /// usually survives. Two survive only when they sit equally far on either
+    /// side, and then the booking method chooses among their lots as it would
+    /// among any other matches ([`Self::reduce_among`]): STRICT reports the
+    /// ambiguity, FIFO takes the oldest.
+    ///
+    /// Empty when no lot matches, when `units` is zero, or when the implied
+    /// per-unit has no `Decimal`.
+    #[must_use]
+    pub fn stated_total_lot_costs(
+        &self,
+        units: &Amount,
+        spec: &CostSpec,
+        total: Decimal,
+    ) -> SmallVec<[Decimal; 2]> {
+        let mut costs: SmallVec<[Decimal; 2]> = SmallVec::new();
+        if units.number.is_zero() {
+            return costs;
+        }
+        let Some(target) = crate::py_div(total, units.number.abs()) else {
+            return costs;
+        };
+        let target = crate::to_bigdecimal(target);
+        let others = CostSpec {
+            number: None,
+            ..spec.clone()
+        };
+        let mut nearest: Option<bigdecimal::BigDecimal> = None;
+        for (_, p) in self.positions.iter_slots() {
+            let Some(cost) = p.cost.as_ref() else {
+                continue;
+            };
+            if p.units.currency != units.currency
+                || p.is_empty()
+                || !p.can_reduce(units)
+                || !others.matches(cost)
+                || !crate::rounds_to_stated_total(cost.number, units.number, total)
+            {
+                continue;
+            }
+            // Exact, so two lots equally far from the target tie exactly.
+            let distance = (crate::to_bigdecimal(cost.number) - &target).abs();
+            match &nearest {
+                Some(best) if distance > *best => continue,
+                Some(best) if distance == *best => {}
+                _ => {
+                    nearest = Some(distance);
+                    costs.clear();
+                }
+            }
+            if !costs.contains(&cost.number) {
+                costs.push(cost.number);
+            }
+        }
+        costs
+    }
+
+    fn try_reduce_in(
+        &self,
+        units: &Amount,
+        cost_spec: Option<&CostSpec>,
+        method: BookingMethod,
+        costs: Among<'_>,
+    ) -> Result<BookingResult, BookingError> {
         let spec = cost_spec.cloned().unwrap_or_default();
 
         // Planned methods answer from `&self`. The rest still preview by
@@ -478,17 +589,17 @@ impl Inventory {
             return self.clone().reduce(units, cost_spec, method);
         }
         match method {
-            BookingMethod::Strict => self.plan_strict(units, &spec).map(|(r, _)| r),
+            BookingMethod::Strict => self.plan_strict(units, &spec, costs).map(|(r, _)| r),
             BookingMethod::Fifo => self
-                .plan_ordered(units, &spec, LotOrder::Date)
+                .plan_ordered(units, &spec, LotOrder::Date, costs)
                 .map(|(r, _)| r),
             BookingMethod::Lifo => self
-                .plan_ordered(units, &spec, LotOrder::DateDescending)
+                .plan_ordered(units, &spec, LotOrder::DateDescending, costs)
                 .map(|(r, _)| r),
-            BookingMethod::Hifo => self.plan_hifo(units, &spec).map(|(r, _)| r),
-            BookingMethod::StrictWithSize => {
-                self.plan_strict_with_size(units, &spec).map(|(r, _)| r)
-            }
+            BookingMethod::Hifo => self.plan_hifo(units, &spec, costs).map(|(r, _)| r),
+            BookingMethod::StrictWithSize => self
+                .plan_strict_with_size(units, &spec, costs)
+                .map(|(r, _)| r),
             BookingMethod::Average | BookingMethod::None => {
                 self.clone().reduce(units, cost_spec, method)
             }
@@ -542,8 +653,9 @@ impl Inventory {
         &mut self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        let (result, plan) = self.plan_strict(units, spec)?;
+        let (result, plan) = self.plan_strict(units, spec, costs)?;
         self.commit_plan(&plan, units);
         Ok(result)
     }
@@ -560,6 +672,7 @@ impl Inventory {
         &self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<(BookingResult, ReductionPlan), BookingError> {
         // Candidates from the cost index when the spec names a per-unit cost,
         // otherwise every lot — a spec without one can match anything. Both
@@ -588,6 +701,7 @@ impl Inventory {
                             && !p.is_empty()
                             && p.can_reduce(units)
                             && p.matches_cost_spec(spec)
+                            && cost_among(p, costs)
                     })
                 })
                 .collect(),
@@ -599,6 +713,7 @@ impl Inventory {
                         && !p.is_empty()
                         && p.can_reduce(units)
                         && p.matches_cost_spec(spec)
+                        && cost_among(p, costs)
                 })
                 .map(|(i, _)| i)
                 .collect(),
@@ -664,7 +779,8 @@ impl Inventory {
                     .all(|&i| self.positions[i].cost.as_ref() == first_cost);
 
                 if all_indistinguishable {
-                    let (result, updates) = self.plan_ordered(units, spec, LotOrder::Date)?;
+                    let (result, updates) =
+                        self.plan_ordered(units, spec, LotOrder::Date, costs)?;
                     return Ok((result, ReductionPlan::Updates(updates)));
                 }
 
@@ -684,7 +800,8 @@ impl Inventory {
                         .map(|&i| self.positions[i].units.number.abs()),
                     units.number.abs(),
                 ) {
-                    let (result, updates) = self.plan_ordered(units, spec, LotOrder::Slot)?;
+                    let (result, updates) =
+                        self.plan_ordered(units, spec, LotOrder::Slot, costs)?;
                     return Ok((result, ReductionPlan::Updates(updates)));
                 }
 
@@ -708,6 +825,7 @@ impl Inventory {
         &self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<(BookingResult, ReductionPlan), BookingError> {
         // Narrow through the cost index before filtering, the way `plan_strict`
         // does. This walked every slot in the account on every reduction. A
@@ -728,6 +846,7 @@ impl Inventory {
                         && !p.is_empty()
                         && p.can_reduce(units)
                         && p.matches_cost_spec(spec)
+                        && cost_among(p, costs)
                 })
             })
             .collect();
@@ -791,7 +910,8 @@ impl Inventory {
                         .map(|&i| self.positions[i].units.number.abs()),
                     units.number.abs(),
                 ) {
-                    let (result, updates) = self.plan_ordered(units, spec, LotOrder::Slot)?;
+                    let (result, updates) =
+                        self.plan_ordered(units, spec, LotOrder::Slot, costs)?;
                     return Ok((result, ReductionPlan::Updates(updates)));
                 }
                 Err(BookingError::AmbiguousMatch {
@@ -806,8 +926,9 @@ impl Inventory {
         &mut self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        let (result, plan) = self.plan_strict_with_size(units, spec)?;
+        let (result, plan) = self.plan_strict_with_size(units, spec, costs)?;
         self.commit_plan(&plan, units);
         Ok(result)
     }
@@ -816,8 +937,9 @@ impl Inventory {
         &mut self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        self.reduce_ordered(units, spec, LotOrder::Date)
+        self.reduce_ordered(units, spec, LotOrder::Date, costs)
     }
 
     /// LIFO booking: reduce from newest lots first.
@@ -825,8 +947,9 @@ impl Inventory {
         &mut self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        self.reduce_ordered(units, spec, LotOrder::DateDescending)
+        self.reduce_ordered(units, spec, LotOrder::DateDescending, costs)
     }
 
     /// HIFO booking: reduce from highest-cost lots first.
@@ -843,16 +966,18 @@ impl Inventory {
         &self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<(BookingResult, SmallVec<[(usize, Decimal); 1]>), BookingError> {
-        self.plan_ordered(units, spec, LotOrder::CostDescending)
+        self.plan_ordered(units, spec, LotOrder::CostDescending, costs)
     }
 
     pub(super) fn reduce_hifo(
         &mut self,
         units: &Amount,
         spec: &CostSpec,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        let (result, updates) = self.plan_hifo(units, spec)?;
+        let (result, updates) = self.plan_hifo(units, spec, costs)?;
         self.commit_updates(&updates, units);
         Ok(result)
     }
@@ -862,8 +987,9 @@ impl Inventory {
         units: &Amount,
         spec: &CostSpec,
         order: LotOrder,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        self.reduce_ordered_in(units, spec, order, LotScope::CostHeld)
+        self.reduce_ordered_in(units, spec, order, LotScope::CostHeld, costs)
     }
 
     /// [`Self::reduce_ordered`] over a chosen set of lots; see [`LotScope`].
@@ -873,8 +999,9 @@ impl Inventory {
         spec: &CostSpec,
         order: LotOrder,
         scope: LotScope,
+        costs: Among<'_>,
     ) -> Result<BookingResult, BookingError> {
-        let (result, updates) = self.plan_ordered_in(units, spec, order, scope)?;
+        let (result, updates) = self.plan_ordered_in(units, spec, order, scope, costs)?;
         self.commit_updates(&updates, units);
         Ok(result)
     }
@@ -891,8 +1018,9 @@ impl Inventory {
         units: &Amount,
         spec: &CostSpec,
         order: LotOrder,
+        costs: Among<'_>,
     ) -> Result<(BookingResult, SmallVec<[(usize, Decimal); 1]>), BookingError> {
-        self.plan_ordered_in(units, spec, order, LotScope::CostHeld)
+        self.plan_ordered_in(units, spec, order, LotScope::CostHeld, costs)
     }
 
     /// [`Self::plan_ordered`] over a chosen set of lots; see [`LotScope`].
@@ -902,6 +1030,7 @@ impl Inventory {
         spec: &CostSpec,
         order: LotOrder,
         scope: LotScope,
+        costs: Among<'_>,
     ) -> Result<(BookingResult, SmallVec<[(usize, Decimal); 1]>), BookingError> {
         // The units still to find. EXACT, which `remaining -= take` was not:
         // past the mantissa a `Decimal` subtraction rounds, `MAX - 0.48` is
@@ -959,6 +1088,7 @@ impl Inventory {
                         LotScope::CostHeld => p.matches_cost_spec(spec),
                         LotScope::Any => p.cost.is_none() || p.matches_cost_spec(spec),
                     }
+                    && cost_among(p, costs)
             })
         };
 
@@ -1815,6 +1945,7 @@ impl Inventory {
                 &CostSpec::default(),
                 LotOrder::Date,
                 LotScope::Any,
+                None,
             )?;
             self.add(Position::simple(Amount::new(
                 short * sign,
@@ -1824,7 +1955,13 @@ impl Inventory {
         }
 
         // Reduce positions proportionally (simplified: just reduce first matching)
-        self.reduce_ordered_in(units, &CostSpec::default(), LotOrder::Date, LotScope::Any)
+        self.reduce_ordered_in(
+            units,
+            &CostSpec::default(),
+            LotOrder::Date,
+            LotScope::Any,
+            None,
+        )
     }
 
     /// Reduce from a specific lot.
@@ -2040,6 +2177,7 @@ mod reduction_tests {
                 &Amount::new(d(-99), "STK"),
                 &CostSpec::default(),
                 LotOrder::Date,
+                None,
             )
             .expect_err("99 units are not there");
         assert!(
@@ -2160,11 +2298,11 @@ mod reduction_tests {
                             "the fixture must produce an index, or this test compares \
                          the scan against itself",
                         );
-                        let indexed = indexing.plan_ordered(&units, spec, order);
+                        let indexed = indexing.plan_ordered(&units, spec, order, None);
 
                         let mut scanning = inv.clone();
                         scanning.ordered_index = None;
-                        let scanned = scanning.plan_ordered(&units, spec, order);
+                        let scanned = scanning.plan_ordered(&units, spec, order, None);
 
                         match (indexed, scanned) {
                             (Ok((a_result, a_updates)), Ok((b_result, b_updates))) => {
@@ -4161,5 +4299,101 @@ mod reduction_tests {
             assert!(is_overflow(&r), "got {r:?}");
             assert_eq!(inv.units("CORP"), dec!(0.48), "nothing consumed");
         }
+    }
+
+    /// A lot at `cost` USD (a decimal), dated 2024-01-`day`.
+    fn lot_at(units: Decimal, cost: Decimal, day: u32) -> Position {
+        Position::with_cost(
+            Amount::new(units, "STK"),
+            Cost::new(cost, "USD").with_date(naive_date(2024, 1, day).unwrap()),
+        )
+    }
+
+    /// `use_total_cost_lot_matching` (beancount#1055): the lots a total-only
+    /// sale may draw from are those that round to its total, closest first,
+    /// and the spec's number does not narrow them.
+    #[test]
+    fn test_stated_total_lot_costs_keeps_the_closest_and_a_tie() {
+        let total_spec = |total| {
+            CostSpec::empty()
+                .with_number(crate::CostNumber::Total { value: total })
+                .with_currency("USD")
+        };
+        let sell = Amount::new(dec!(-1), "STK");
+        let first = crate::py_div(dec!(988.49), dec!(3)).unwrap();
+        let inv = mk([
+            lot_at(dec!(3), first, 1),
+            lot_at(dec!(4), dec!(329.495), 1),
+            lot_at(dec!(1), dec!(340), 1),
+        ]);
+        // Both round to 329.50; the first is closer.
+        let costs = inv.stated_total_lot_costs(&sell, &total_spec(dec!(329.50)), dec!(329.50));
+        assert_eq!(costs.as_slice(), &[first]);
+        // None rounds to 329.60.
+        assert!(
+            inv.stated_total_lot_costs(&sell, &total_spec(dec!(329.60)), dec!(329.60))
+                .is_empty()
+        );
+        // A tie keeps both, in slot order.
+        let tie = mk([
+            lot_at(dec!(250), dec!(99.996), 1),
+            lot_at(dec!(250), dec!(100.004), 2),
+        ]);
+        let costs = tie.stated_total_lot_costs(&sell, &total_spec(dec!(100.00)), dec!(100.00));
+        assert_eq!(costs.as_slice(), &[dec!(99.996), dec!(100.004)]);
+        // The spec's date still filters.
+        let dated = total_spec(dec!(100.00)).with_date(naive_date(2024, 1, 2).unwrap());
+        let costs = tie.stated_total_lot_costs(&sell, &dated, dec!(100.00));
+        assert_eq!(costs.as_slice(), &[dec!(100.004)]);
+        // A purchase reduces nothing.
+        let buy = Amount::new(dec!(1), "STK");
+        assert!(
+            tie.stated_total_lot_costs(&buy, &total_spec(dec!(100.00)), dec!(100.00))
+                .is_empty()
+        );
+    }
+
+    /// `reduce_among` previews as `try_reduce_among` and draws only from the
+    /// listed costs; the method chooses among them.
+    #[test]
+    fn test_reduce_among_agrees_with_try_reduce_among() {
+        let spec = CostSpec::empty().with_currency("USD");
+        let lots = [
+            lot_at(dec!(250), dec!(99.996), 1),
+            lot_at(dec!(250), dec!(100.004), 2),
+            lot_at(dec!(250), dec!(90), 3),
+        ];
+        let sell = Amount::new(dec!(-1), "STK");
+        let among = [dec!(99.996), dec!(100.004)];
+        for method in [
+            BookingMethod::Strict,
+            BookingMethod::StrictWithSize,
+            BookingMethod::Fifo,
+            BookingMethod::Lifo,
+            BookingMethod::Hifo,
+        ] {
+            let mut live = mk(lots.clone());
+            let preview = live.try_reduce_among(&sell, Some(&spec), method, &among);
+            let done = live.reduce_among(&sell, Some(&spec), method, &among);
+            assert_eq!(format!("{preview:?}"), format!("{done:?}"), "{method:?}");
+            if let Ok(result) = done {
+                let cost = result.matched[0].cost.as_ref().unwrap().number;
+                assert!(among.contains(&cost), "{method:?} took {cost}");
+            }
+        }
+        // STRICT cannot choose between two costs; LIFO takes the newer of
+        // the two, not the 90 lot added after them.
+        let mut inv = mk(lots);
+        assert!(matches!(
+            inv.reduce_among(&sell, Some(&spec), BookingMethod::Strict, &among),
+            Err(crate::BookingError::AmbiguousMatch { num_matches: 2, .. })
+        ));
+        let result = inv
+            .reduce_among(&sell, Some(&spec), BookingMethod::Lifo, &among)
+            .unwrap();
+        assert_eq!(
+            result.matched[0].cost.as_ref().unwrap().number,
+            dec!(100.004)
+        );
     }
 }

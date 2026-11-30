@@ -13,6 +13,7 @@ use rustledger_core::{
     Directive, IncompleteAmount, Inventory, Position, Posting, Transaction, fills_decimal,
     half_unit_in_last_place, written_allowance,
 };
+use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::{InterpolationError, InterpolationResult};
@@ -353,6 +354,11 @@ pub struct BookingEngine {
     /// units number [`Self::augment_posting`] and [`Self::reduce_posting`]
     /// have applied. See [`Self::overflow_is_possible`], which reads it.
     applied_magnitude: u128,
+    /// Whether a total-only reduction (`{{T}}`) names its lot at the precision
+    /// `T` is written to: the experimental `use_total_cost_lot_matching`
+    /// option (beancount#1055). Off by default; see
+    /// [`Self::with_total_cost_lot_matching`].
+    total_cost_lot_matching: bool,
 }
 
 /// [`BookingEngine::applied_magnitude`] below which no running total or lot
@@ -382,6 +388,7 @@ impl BookingEngine {
             tolerance: crate::TolerancePolicy::default(),
             mark_interpolated: false,
             applied_magnitude: 0,
+            total_cost_lot_matching: false,
         }
     }
 
@@ -395,6 +402,7 @@ impl BookingEngine {
             tolerance: crate::TolerancePolicy::default(),
             mark_interpolated: false,
             applied_magnitude: 0,
+            total_cost_lot_matching: false,
         }
     }
 
@@ -428,6 +436,69 @@ impl BookingEngine {
     pub const fn with_interpolated_marks(mut self, on: bool) -> Self {
         self.mark_interpolated = on;
         self
+    }
+
+    /// Book total-only reductions as the experimental
+    /// `use_total_cost_lot_matching` option asks (beancount#1055).
+    ///
+    /// A reduction written with a total and nothing per unit (`{{T}}`, or
+    /// `{# T}`) on an account booked STRICT, `STRICT_WITH_SIZE`, FIFO, LIFO or
+    /// HIFO then names its lot at the precision `T` is written to: a lot
+    /// matches when its per-unit cost times the units sold rounds to `T`
+    /// ([`rustledger_core::rounds_to_stated_total`]), and of several, the one
+    /// closest to `T / |units|` is kept, a tie going to the booking method
+    /// ([`Inventory::stated_total_lot_costs`]). A reduction that takes a single
+    /// lot keeps `T` as its weight, beside the lot's per-unit cost, which stays
+    /// its identity.
+    ///
+    /// Off by default, and then booking is exactly what it was without the
+    /// option: a `{{T}}` reduction matches the lot booked at `T / |units|` per
+    /// unit, exactly. The loader turns it on from the option; every other
+    /// caller books as before.
+    #[must_use]
+    pub const fn with_total_cost_lot_matching(mut self, on: bool) -> Self {
+        self.total_cost_lot_matching = on;
+        self
+    }
+
+    /// The total a reduction states under `use_total_cost_lot_matching`, when
+    /// the option is on and the reduction is one it governs: a total-only
+    /// spec (beancount#1055's `number_per == 0`), a lot-selecting method, and
+    /// some units to divide the total over.
+    ///
+    /// `written` is the spec's number as written: a `{# T}` has been resolved
+    /// to its per-unit by the time the reduction is matched.
+    ///
+    /// AVERAGE and NONE select no lot by cost, and `{*}` is an operation on
+    /// the pool rather than a lot to name, so they book as without the option.
+    fn stated_total(
+        &self,
+        written: Option<rustledger_core::CostNumber>,
+        spec: &CostSpec,
+        units: &rustledger_core::Amount,
+        method: BookingMethod,
+    ) -> Option<Decimal> {
+        if !self.total_cost_lot_matching
+            || spec.merge
+            || units.number.is_zero()
+            || !matches!(
+                method,
+                BookingMethod::Strict
+                    | BookingMethod::StrictWithSize
+                    | BookingMethod::Fifo
+                    | BookingMethod::Lifo
+                    | BookingMethod::Hifo
+            )
+        {
+            return None;
+        }
+        match written? {
+            rustledger_core::CostNumber::Total { value } => Some(value),
+            rustledger_core::CostNumber::Compound { per_unit, total } if per_unit.is_zero() => {
+                Some(total)
+            }
+            _ => None,
+        }
     }
 
     /// Register the booking method for a specific account.
@@ -1104,17 +1175,56 @@ impl BookingEngine {
                                 })
                                 .and_then(|inv| inv.reduction_pool_exact(units))
                         });
-                        let booking_result = match working_inventories.get_mut(&posting.account) {
-                            Some(working) => working.reduce(units, Some(match_spec), method),
+                        // `use_total_cost_lot_matching` (experimental,
+                        // beancount#1055): a total-only reduction names its
+                        // lot at the precision its total is written to, the
+                        // closest of several, and the method picks among a
+                        // tie. Narrowed to those lots' costs rather than to
+                        // `match_spec`'s exact `T / |units|`, which a total
+                        // rounded to the cent over fractional units need not
+                        // equal. `None` when the option is off: nothing here
+                        // runs, and the reduction books as it always has.
+                        let stated_total =
+                            self.stated_total(written_number, cost_spec, units, method);
+                        // The spec without its number (the costs narrow the
+                        // number; its currency, date and label still filter),
+                        // and the costs of the lots it may draw from.
+                        let stated: Option<(CostSpec, SmallVec<[Decimal; 2]>)> =
+                            stated_total.map(|total| {
+                                let spec = CostSpec {
+                                    number: None,
+                                    ..cost_spec.clone()
+                                };
+                                let costs = working_inventories
+                                    .get(&posting.account)
+                                    .or_else(|| {
+                                        self.inventories.get(&posting.account).map(AsRef::as_ref)
+                                    })
+                                    .map(|inv| inv.stated_total_lot_costs(units, &spec, total))
+                                    .unwrap_or_default();
+                                (spec, costs)
+                            });
+                        let booking_result = match (
+                            working_inventories.get_mut(&posting.account),
+                            stated.as_ref(),
+                        ) {
+                            (Some(working), None) => {
+                                working.reduce(units, Some(match_spec), method)
+                            }
+                            (Some(working), Some((spec, costs))) => {
+                                working.reduce_among(units, Some(spec), method, costs)
+                            }
                             // Indexing cannot panic here: reaching this arm
                             // means the enclosing `if let` bound `inv` from
                             // its `self.inventories` branch, so the account is
                             // present.
-                            None => self.inventories[&posting.account].try_reduce(
+                            (None, None) => self.inventories[&posting.account].try_reduce(
                                 units,
                                 Some(match_spec),
                                 method,
                             ),
+                            (None, Some((spec, costs))) => self.inventories[&posting.account]
+                                .try_reduce_among(units, Some(spec), method, costs),
                         }
                         .map_err(|e| match (&e, &filled_currency) {
                             // Only when the currency is what excluded the lots:
@@ -1128,12 +1238,31 @@ impl BookingEngine {
                                 .or_else(|| {
                                     self.inventories.get(&posting.account).map(AsRef::as_ref)
                                 })
-                                .is_some_and(|inv| {
-                                    let wildcard = CostSpec {
-                                        currency: None,
-                                        ..match_spec.clone()
-                                    };
-                                    inv.try_reduce(units, Some(&wildcard), method).is_ok()
+                                .is_some_and(|inv| match stated_total.zip(stated.as_ref()) {
+                                    None => {
+                                        let wildcard = CostSpec {
+                                            currency: None,
+                                            ..match_spec.clone()
+                                        };
+                                        inv.try_reduce(units, Some(&wildcard), method).is_ok()
+                                    }
+                                    Some((total, (spec, _))) => {
+                                        let wildcard = CostSpec {
+                                            currency: None,
+                                            ..spec.clone()
+                                        };
+                                        let costs =
+                                            inv.stated_total_lot_costs(units, &wildcard, total);
+                                        !costs.is_empty()
+                                            && inv
+                                                .try_reduce_among(
+                                                    units,
+                                                    Some(&wildcard),
+                                                    method,
+                                                    &costs,
+                                                )
+                                                .is_ok()
+                                    }
                                 }) =>
                             {
                                 no_lot_in_filled(currency)
@@ -1307,12 +1436,35 @@ impl BookingEngine {
                                 // Booked at the lot's basis, exact when the
                                 // sale empties a lot or pool whose total the
                                 // inventory keeps (#2417, #2425).
+                                //
+                                // Under `use_total_cost_lot_matching` a sale
+                                // that takes one lot weighs what it states:
+                                // the lot's per-unit cost stays its identity,
+                                // and the total as written is its weight
+                                // (beancount#1055 keeps the reduction's
+                                // `number_total`; a sale split over several
+                                // lots keeps none, as there).
+                                let booked_number = stated_total
+                                    .and_then(|total| {
+                                        rustledger_core::BookedCost::try_new_stated(
+                                            matched_cost.number,
+                                            total,
+                                            units.number,
+                                        )
+                                        .ok()
+                                    })
+                                    .map_or_else(
+                                        || {
+                                            booked_cost_number(
+                                                matched_cost.number,
+                                                Some(cost_basis.number),
+                                                units.number,
+                                            )
+                                        },
+                                        rustledger_core::CostNumber::PerUnitFromTotal,
+                                    );
                                 result.postings[idx].cost = Some(Box::new(CostSpec {
-                                    number: Some(booked_cost_number(
-                                        matched_cost.number,
-                                        Some(cost_basis.number),
-                                        units.number,
-                                    )),
+                                    number: Some(booked_number),
                                     currency: Some(matched_cost.currency),
                                     date: matched_cost.date,
                                     label: matched_cost.label,

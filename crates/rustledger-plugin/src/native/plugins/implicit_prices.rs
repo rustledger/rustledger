@@ -122,6 +122,9 @@ impl NativePlugin for ImplicitPricesPlugin {
     fn process(&self, input: PluginInput) -> PluginOutput {
         let mut generated_prices = Vec::new();
         let mut errors: Vec<PluginError> = Vec::new();
+        // The ledger's `use_total_cost_lot_matching` (beancount#1055): whether a
+        // booked cost whose total is the one the author stated is accepted.
+        let stated_totals = input.options.use_total_cost_lot_matching;
 
         // Per-account lot quantities, keyed identically to Python's
         // `Inventory.add_amount`. Used solely to detect REDUCED for
@@ -274,10 +277,15 @@ impl NativePlugin for ImplicitPricesPlugin {
                                     )));
                                 }
                             };
-                            match rustledger_core::BookedCost::try_new(
+                            // Strict unless the ledger sets
+                            // `use_total_cost_lot_matching`: a sale booked
+                            // under it pairs its lot's per-unit cost with
+                            // the total as written (beancount#1055).
+                            match rustledger_core::BookedCost::try_new_for(
                                 per_unit_d,
                                 total_d,
                                 units_number,
+                                stated_totals,
                             ) {
                                 Ok(b) => Some(rustledger_core::CostNumber::PerUnitFromTotal(b)),
                                 Err(e) => {

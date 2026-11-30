@@ -999,6 +999,63 @@ fn included_file_validation_errors_are_published() {
     );
 }
 
+/// A workspace folder for root-discovery tests: `<tmp>/ws`, which the test
+/// declares to the server with `initialize_with_workspace`.
+///
+/// Its parent `<tmp>` stands for everything above a real workspace
+/// (`$HOME`, `/tmp`), so [`Self::plant_strays_for`] puts ledgers there that
+/// would be adopted if the search reached them. The tests pass with them in
+/// place, which is what makes them independent of whatever sits in the
+/// machine's TMPDIR: a search bounded by the workspace cannot reach that
+/// either.
+struct StrayedWorkspace {
+    tmp: tempfile::TempDir,
+    ws: std::path::PathBuf,
+}
+
+impl StrayedWorkspace {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        Self { tmp, ws }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.ws
+    }
+
+    /// Ledgers above the workspace that include `target` and nothing else.
+    /// One has a conventional root name, so the old unbounded search tried
+    /// it before any include-declaring root inside the workspace, and it
+    /// reaches `target`, so it would have been ADOPTED, leaving every account
+    /// `target` uses reported as never opened.
+    fn plant_strays_for(&self, target: &std::path::Path) {
+        for name in ["main.beancount", "stray.beancount"] {
+            std::fs::write(
+                self.tmp.path().join(name),
+                format!(
+                    "include \"{}\"\n",
+                    relative_include(self.tmp.path(), target)
+                ),
+            )
+            .expect("write stray");
+        }
+    }
+}
+
+/// `target` as an `include` path relative to `from`, with `/` separators,
+/// which the loader accepts on every platform.
+fn relative_include(from: &std::path::Path, target: &std::path::Path) -> String {
+    target
+        .strip_prefix(from)
+        .expect("target below from")
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Drain every `publishDiagnostics` for `uri` and return its E1001s.
 ///
 /// Waits up to a hard deadline for the FIRST publish, then only for a short
@@ -1086,7 +1143,7 @@ fn issue_2285_open_in_an_included_file_counts_without_a_journal_file() {
 /// who opens a transactions file rather than the root.
 #[test]
 fn issue_2285_a_sub_file_finds_its_root_upward() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = StrayedWorkspace::new();
     let sub_dir = tmp.path().join("ledger");
     std::fs::create_dir_all(&sub_dir).expect("mkdir");
 
@@ -1113,8 +1170,10 @@ fn issue_2285_a_sub_file_finds_its_root_upward() {
     )
     .expect("write root");
 
+    tmp.plant_strays_for(&sub_path);
+
     let mut client = LspTestClient::spawn();
-    client.initialize();
+    client.initialize_with_workspace(&[tmp.path()]);
 
     let sub_uri = uri_for(&sub_path);
     let sub_src = std::fs::read_to_string(&sub_path).expect("read sub");
@@ -1141,7 +1200,7 @@ fn issue_2285_a_sub_file_finds_its_root_upward() {
 /// `contains_file` removed.
 #[test]
 fn issue_2285_an_unrelated_root_upward_is_not_adopted() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = StrayedWorkspace::new();
 
     // Ledger A, unrelated, with the conventional name the upward search finds.
     let other_dir = tmp.path().join("other");
@@ -1174,8 +1233,10 @@ fn issue_2285_an_unrelated_root_upward_is_not_adopted() {
     let sub_path = proj.join("txns.beancount");
     std::fs::write(&sub_path, "2026-02-01 balance Assets:Cash 0.00 EUR\n").expect("write sub");
 
+    tmp.plant_strays_for(&sub_path);
+
     let mut client = LspTestClient::spawn();
-    client.initialize();
+    client.initialize_with_workspace(&[tmp.path()]);
 
     // Opening the sub-file first is what triggers the upward search, and
     // ledger A is what it finds. Without `contains_file` that gets adopted.
@@ -1302,7 +1363,7 @@ fn issue_2285_adoption_corrects_documents_already_open() {
 /// happens to be called something else.
 #[test]
 fn a_sub_file_finds_an_unconventionally_named_root() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = StrayedWorkspace::new();
     let sub_dir = tmp.path().join("ledger");
     std::fs::create_dir_all(&sub_dir).expect("mkdir");
 
@@ -1324,8 +1385,10 @@ fn a_sub_file_finds_an_unconventionally_named_root() {
     )
     .expect("write root");
 
+    tmp.plant_strays_for(&sub_path);
+
     let mut client = LspTestClient::spawn();
-    client.initialize();
+    client.initialize_with_workspace(&[tmp.path()]);
 
     let sub_uri = uri_for(&sub_path);
     let sub_src = std::fs::read_to_string(&sub_path).expect("read sub");
@@ -1407,7 +1470,7 @@ fn a_root_probed_for_one_file_is_still_adoptable_for_another() {
 /// opposite directions here.
 #[test]
 fn a_master_ledger_beats_a_nested_sub_ledger() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = StrayedWorkspace::new();
     let sub = tmp.path().join("sub");
     std::fs::create_dir_all(&sub).expect("mkdir");
 
@@ -1437,8 +1500,10 @@ fn a_master_ledger_beats_a_nested_sub_ledger() {
     )
     .expect("write nested");
 
+    tmp.plant_strays_for(&txns);
+
     let mut client = LspTestClient::spawn();
-    client.initialize();
+    client.initialize_with_workspace(&[tmp.path()]);
 
     let txns_uri = uri_for(&txns);
     let txns_src = std::fs::read_to_string(&txns).expect("read txns");
@@ -1449,6 +1514,134 @@ fn a_master_ledger_beats_a_nested_sub_ledger() {
         offenders.is_empty(),
         "the nested sub-ledger answered instead of the master, so an account \
          the master opens reads as never opened; got: {offenders:?}"
+    );
+}
+
+/// A root ABOVE the workspace is never read, even one that would be the right
+/// answer: the search stops at the workspace folder that contains the file.
+///
+/// Asserts the visible consequence: the root that would have opened the
+/// account is not adopted, so the account still reads as never opened. With
+/// the old unbounded search this root was found (it has a conventional name,
+/// one level above the workspace) and this assertion fails.
+#[test]
+fn a_root_above_the_workspace_is_not_read() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let accounts = tmp.path().join("accounts.beancount");
+    std::fs::write(&accounts, "2025-01-01 open Assets:Cash EUR\n").expect("write accounts");
+    let sub_path = ws.join("txns.beancount");
+    std::fs::write(&sub_path, "2026-01-01 balance Assets:Cash 0.00 EUR\n").expect("write sub");
+    std::fs::write(
+        tmp.path().join("main.beancount"),
+        format!(
+            "include \"{}\"\ninclude \"{}\"\n",
+            include_name(&accounts),
+            relative_include(tmp.path(), &sub_path)
+        ),
+    )
+    .expect("write root above the workspace");
+
+    let mut client = LspTestClient::spawn();
+    client.initialize_with_workspace(&[ws.as_path()]);
+
+    let sub_uri = uri_for(&sub_path);
+    let sub_src = std::fs::read_to_string(&sub_path).expect("read sub");
+    client.open_document(&sub_uri, &sub_src);
+
+    let offenders = drain_e1001_for(&mut client, &sub_uri);
+    assert!(
+        !offenders.is_empty(),
+        "a root above the workspace was read and adopted"
+    );
+}
+
+/// The opt-out for the case above: a configured `journalFile` is loaded
+/// wherever it is, workspace or not, because the user named it.
+#[test]
+fn a_configured_journal_file_above_the_workspace_is_used() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let accounts = tmp.path().join("accounts.beancount");
+    std::fs::write(&accounts, "2025-01-01 open Assets:Cash EUR\n").expect("write accounts");
+    let sub_path = ws.join("txns.beancount");
+    std::fs::write(&sub_path, "2026-01-01 balance Assets:Cash 0.00 EUR\n").expect("write sub");
+    let root = tmp.path().join("books.beancount");
+    std::fs::write(
+        &root,
+        format!(
+            "include \"{}\"\ninclude \"{}\"\n",
+            include_name(&accounts),
+            relative_include(tmp.path(), &sub_path)
+        ),
+    )
+    .expect("write root");
+
+    let mut client = LspTestClient::spawn_with_journal(Some(root));
+    client.initialize_with_workspace(&[ws.as_path()]);
+
+    let sub_uri = uri_for(&sub_path);
+    let sub_src = std::fs::read_to_string(&sub_path).expect("read sub");
+    client.open_document(&sub_uri, &sub_src);
+
+    let offenders = drain_e1001_for(&mut client, &sub_uri);
+    assert!(
+        offenders.is_empty(),
+        "the configured journal was not used; got: {offenders:?}"
+    );
+}
+
+/// Single-file mode (no workspace folder) stops at the file's VCS root: a
+/// root inside the repository is found, a stray above it is not.
+///
+/// The `.git` is what makes this hermetic: the search cannot climb past it
+/// into the machine's TMPDIR whatever that holds. Rule 3 (no VCS root: only
+/// the file's own directory) depends on `$HOME`, so it is pinned by the unit
+/// tests that can inject it (`root_search_ceiling`'s, and the main loop's).
+#[test]
+fn single_file_mode_stops_at_the_vcs_root() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    let sub = repo.join("ledger");
+    std::fs::create_dir_all(&sub).expect("mkdir");
+    std::fs::create_dir(repo.join(".git")).expect("mkdir .git");
+    std::fs::write(
+        repo.join("accounts.beancount"),
+        "2025-01-01 open Assets:Cash EUR\n2025-01-01 open Expenses:Food EUR\n",
+    )
+    .expect("write accounts");
+    let sub_path = sub.join("2025-01.beancount");
+    std::fs::write(
+        &sub_path,
+        "2026-01-01 * \"lunch\"\n  Assets:Cash   -5 EUR\n  Expenses:Food  5 EUR\n",
+    )
+    .expect("write sub");
+    std::fs::write(
+        repo.join("m1.beancount"),
+        "include \"accounts.beancount\"\ninclude \"ledger/2025-01.beancount\"\n",
+    )
+    .expect("write root");
+    // Above the repository, and conventionally named, so the old search
+    // tried it first and adopted it.
+    std::fs::write(
+        tmp.path().join("main.beancount"),
+        format!("include \"{}\"\n", relative_include(tmp.path(), &sub_path)),
+    )
+    .expect("write stray");
+
+    let mut client = LspTestClient::spawn();
+    client.initialize();
+
+    let sub_uri = uri_for(&sub_path);
+    let sub_src = std::fs::read_to_string(&sub_path).expect("read sub");
+    client.open_document(&sub_uri, &sub_src);
+
+    let offenders = drain_e1001_for(&mut client, &sub_uri);
+    assert!(
+        offenders.is_empty(),
+        "the in-repository root was not the one adopted; got: {offenders:?}"
     );
 }
 

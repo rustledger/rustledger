@@ -123,26 +123,20 @@ fn test_parse_lines_under_an_unreadable_line_are_quiet() {
     ]);
 }
 
-/// A line holding a stray `\r` (one not right before a `\n`) is read here in
-/// ways that differ from beancount's by context (`\r;c` at a line's start is
-/// an error here, a blank line there, a deliberate difference, #2980; after
-/// the line's first token the `\r` is a blank on both). Where this parser
-/// reports the `\r` itself, the line keeps its own errors; every other line
-/// from there on is counted as beancount counts the input with each stray
-/// `\r` read as the blank it is there (the error oracle's lexer reads it so), so
+/// A line holding a stray `\r` (one not right before a `\n`) is read as
+/// beancount reads it: in the blanks that start a line it is no indent
+/// (`\r;c` is a comment line, as `;c` is), after the line's first token a
+/// blank. Each line is counted as beancount counts it (bean-check 3.2.3), so
 /// bison's recovery from a statement that fails on such a line keeps the
 /// lines after it quiet (`\r$` then a posting, `option \r;c` then `-`).
 #[test]
 fn test_parse_stray_cr_lines_keep_their_errors() {
     assert_counts(&[
-        ("\r;c\n02\n".to_string(), vec![(1, 1), (2, 1)]),
-        ("\r;c\r\n02\r\n".to_string(), vec![(1, 1), (2, 1)]),
-        ("\r;c\n-\n".to_string(), vec![(1, 1), (2, 1)]),
-        ("\r;c\n  Assets:A 1 USD\n".to_string(), vec![(1, 1), (2, 1)]),
-        (
-            "\r;c\n\r;c\n  Assets:A 1 USD\n".to_string(),
-            vec![(1, 1), (2, 1), (3, 1)],
-        ),
+        ("\r;c\n02\n".to_string(), vec![(2, 1)]),
+        ("\r;c\r\n02\r\n".to_string(), vec![(2, 1)]),
+        ("\r;c\n-\n".to_string(), vec![(2, 1)]),
+        ("\r;c\n  Assets:A 1 USD\n".to_string(), vec![(2, 1)]),
+        ("\r;c\n\r;c\n  Assets:A 1 USD\n".to_string(), vec![(3, 1)]),
         // beancount: the `!x` line is a comment, and the indented line after
         // it is reported (#2993's model, which reads beancount's own tokens).
         (
@@ -152,8 +146,8 @@ fn test_parse_stray_cr_lines_keep_their_errors() {
         // Unchanged neighbors.
         ("\r\n02\n".to_string(), vec![(2, 1)]),
         ("\r$\n  Assets:A 1 USD\n".to_string(), vec![(1, 1)]),
-        (" \r;c\n02\n".to_string(), vec![(1, 1), (2, 1)]),
-        ("\t\r;c\n02\n".to_string(), vec![(1, 1), (2, 1)]),
+        (" \r;c\n02\n".to_string(), vec![(2, 1)]),
+        ("\t\r;c\n02\n".to_string(), vec![(2, 1)]),
         // A stray `\r` mid-line: the line after it is inside bison's
         // recovery from the line's end, as in beancount.
         ("option \r;c\n#\n".to_string(), vec![(1, 1)]),
@@ -173,9 +167,11 @@ fn test_parse_stray_cr_lines_keep_their_errors() {
             "\npoptag\t\r\t#t\n  *USD#t-02\n".to_string(),
             vec![(2, 1), (3, 1)],
         ),
+        // beancount reports the `pushmeta`'s missing key on line 3, where its
+        // lexer stands (P2: rledger reports it on the failing line).
         (
             "   \r;cinclude\t1.5\t-01\npushmeta  \r;c\n  }#\n  \r\r\n".to_string(),
-            vec![(1, 1), (2, 1)],
+            vec![(2, 1)],
         ),
         (
             "2024-01-02 open Assets:A\r;c\n-\n".to_string(),

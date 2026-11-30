@@ -204,6 +204,7 @@ const fn is_header_lead(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::WHITESPACE
+            | SyntaxKind::CR_BLANK
             | SyntaxKind::NEWLINE
             | SyntaxKind::COMMENT
             | SyntaxKind::PERCENT_COMMENT

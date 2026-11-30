@@ -722,6 +722,7 @@ fn flag_child_index(node: &rowan::GreenNodeData, kind: crate::SyntaxKind) -> Opt
                     matches!(
                         k,
                         K::WHITESPACE
+                            | K::CR_BLANK
                             | K::NEWLINE
                             | K::COMMENT
                             | K::PERCENT_COMMENT
@@ -1176,7 +1177,9 @@ fn tl_indented_check(
         .get(..content_start)
         .and_then(|bytes| bytes.iter().rposition(|&b| b == b'\n'))
         .map_or(0, |nl| nl + 1);
-    if content_start > line_start {
+    if content_start > line_start
+        && !super::convert::starts_after_cr_blank(stripped, line_start, content_start)
+    {
         let span = Span::new(
             line_start + bom_offset as usize,
             content_end + bom_offset as usize,

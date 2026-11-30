@@ -211,6 +211,7 @@ const fn map_kind(token: &Token<'_>) -> SyntaxKind {
 
         // Trivia
         Token::Whitespace(_) => SyntaxKind::WHITESPACE,
+        Token::CrBlank(_) => SyntaxKind::CR_BLANK,
         Token::Newline => SyntaxKind::NEWLINE,
         Token::Comment(_) => SyntaxKind::COMMENT,
         Token::PercentComment(_) => SyntaxKind::PERCENT_COMMENT,

@@ -143,9 +143,13 @@ $ rledger format postings.beancount
 
 It looks for the nearest root journal at or above the file — `main.beancount`,
 `ledger.beancount`, `journal.beancount`, `index.beancount` and their `.bean`
-spellings, nearest first — which is the same rule the language server uses. A
-file therefore formats the same on save as it does in a pre-commit hook. This
-matters because `format` is otherwise a per-file text transform: it cannot see
+spellings, nearest first — but never above the file's project: the nearest
+`.git`, `.hg` or `.jj` directory strictly below `$HOME`, or, with none, only
+the file's own directory. That is the same rule the language server uses for a
+file outside every workspace folder (inside one, the server searches up to
+that folder), so a file formats the same on save as it does in a pre-commit
+hook. A root above that bound is used only when you name it: `--ledger` here,
+`journalFile` in the editor. This matters because `format` is otherwise a per-file text transform: it cannot see
 an `option` or `commodity` directive that sits in the root while the postings
 sit in an `include`d file.
 
@@ -155,7 +159,7 @@ your journal is left alone.
 
 | Flag | Effect |
 |------|--------|
-| *(none)* | Use the nearest root journal that includes this file |
+| *(none)* | Use the nearest root journal, within the file's repository (or its own directory), that includes this file |
 | `--ledger <ROOT>` | Use exactly this root, and apply it to every file listed |
 | `--no-ledger` | Do not look for a ledger; format from the file's bytes alone |
 
@@ -170,13 +174,27 @@ A grouped file is *canonical* for a ledger that asked for grouping, so
 declares nothing is unaffected by any of this, which bounds the blast radius of
 discovery: only a ledger that asked for separators can get them.
 
-**In an editor**, the language server applies the same rule without any flag:
+**In an editor**, the language server applies the same rule without any flag
+(see [Root journal](https://github.com/rustledger/rustledger/tree/main/crates/rustledger-lsp#root-journal)
+in the LSP README):
 format-on-save, range formatting, and the *Align Amounts* command all group
 when the ledger asks. It resolves the root from its own configuration or
 workspace rather than by walking up from the file, but the fallbacks match — a
 buffer no journal includes is left alone, and so is anything formatted before
 the ledger has finished loading (formatting still works rather than blocking on
 it).
+
+The server's search reads files to find a root that `include`s the open one,
+so it is capped, by two settings:
+
+| Setting | Default | Range |
+|---------|---------|-------|
+| `rootSearchMaxFiles` (`rustledger.rootSearchMaxFiles`) | 512 files | 1 to 100,000 |
+| `rootSearchMaxBytes` (`rustledger.rootSearchMaxBytes`) | 64 MiB | 1 byte to 1 GiB |
+
+They change how much the search reads, never how far up it looks: there is no
+setting that widens it. `journalFile` (`rustledger.journalFile`) is the only way
+to use a root above the bound.
 
 ### Per-commodity declarations
 

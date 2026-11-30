@@ -303,6 +303,15 @@ pub enum SyntaxKind {
     // kind (`AT` vs `AT_AT`) and walks the `AMOUNT` child for the
     // number and currency.
     PRICE_ANNOTATION,
+
+    // ---- Trivia appended after the nodes (discriminants are append-only) --
+    /// A run of blanks (`[ \t\r]`) that starts its line and holds a stray
+    /// `\r` (one not part of a CRLF line end), with more of the line after
+    /// it. Trivia, like `WHITESPACE`, but no indent: beancount's indent rule
+    /// does not take a run holding a `\r`, so the line reads as if it
+    /// started at column 0. Every rule that reads a leading `WHITESPACE` as
+    /// an indent leaves it alone.
+    CR_BLANK,
 }
 
 impl SyntaxKind {
@@ -316,6 +325,7 @@ impl SyntaxKind {
             self,
             Self::BOM
                 | Self::WHITESPACE
+                | Self::CR_BLANK
                 | Self::NEWLINE
                 | Self::COMMENT
                 | Self::PERCENT_COMMENT
@@ -385,6 +395,7 @@ impl SyntaxKind {
             self,
             Self::BOM
                 | Self::WHITESPACE
+                | Self::CR_BLANK
                 | Self::NEWLINE
                 | Self::COMMENT
                 | Self::PERCENT_COMMENT

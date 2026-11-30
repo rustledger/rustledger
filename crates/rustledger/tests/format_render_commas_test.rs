@@ -359,7 +359,9 @@ fn a_root_that_does_not_check_clean_still_supplies_declarations() {
 }
 
 /// With no flag at all, `format` finds the nearest root journal above the file
-/// and honors it — the same rule the language server applies on save.
+/// (within its repository, or its own directory) and honors it — the same
+/// rule the language server applies on save to a file outside every workspace
+/// folder.
 ///
 /// Without this, a pre-commit `rledger format` strips the separators that
 /// format-on-save just wrote, and the two fight on every save.
@@ -427,4 +429,127 @@ fn no_ledger_opts_out_of_discovery() {
         !out.contains(','),
         "--no-ledger means the file's own bytes decide: {out}"
     );
+}
+
+/// `rledger format` with `HOME` set to `home`, so the root search's `$HOME`
+/// bound is the test's and not the machine's.
+fn run_with_home(bin: &std::path::Path, args: &[&str], home: &std::path::Path) -> String {
+    let out = Command::new(bin)
+        .args(args)
+        .env("HOME", home)
+        .output()
+        .expect("run rledger");
+    assert!(
+        out.status.success(),
+        "rledger {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A root that groups digits and includes `include`, and the included
+/// postings, written under `dir` as `root_name` and `ledger/postings.beancount`.
+/// Returns the postings path.
+fn grouped_ledger_at(dir: &std::path::Path, root_dir: &std::path::Path, root_name: &str) -> String {
+    let sub = dir.join("ledger");
+    std::fs::create_dir_all(&sub).expect("mkdir");
+    let postings = sub.join("postings.beancount");
+    std::fs::write(
+        &postings,
+        "2020-01-02 * \"local\"\n\x20 Assets:Local    1234567.89 IQD\n\x20 Assets:Local   -1234567.89 IQD\n",
+    )
+    .expect("write postings");
+    let rel = postings
+        .strip_prefix(root_dir)
+        .expect("postings below the root")
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    std::fs::write(
+        root_dir.join(root_name),
+        format!(
+            "option \"render_commas\" \"TRUE\"\n2020-01-01 commodity IQD\n\
+             2020-01-01 open Assets:Local\ninclude \"{rel}\"\n"
+        ),
+    )
+    .expect("write root");
+    postings.to_str().expect("utf8").to_owned()
+}
+
+/// The search climbs to the file's repository root, as the language server's
+/// does for a file outside every workspace folder.
+#[test]
+fn format_finds_a_root_above_the_file_inside_its_repository() {
+    let bin = require_rledger!();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let repo = home.join("books");
+    std::fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
+    let postings = grouped_ledger_at(&repo, &repo, "main.beancount");
+
+    let out = run_with_home(bin.as_ref(), &["format", &postings], &home);
+    assert!(
+        out.contains("1,234,567.89 IQD"),
+        "the repository's root must govern the file: {out}"
+    );
+}
+
+/// Never above the repository: a root that includes the file, one level above
+/// its `.git`, is not used.
+#[test]
+fn format_does_not_look_above_the_repository() {
+    let bin = require_rledger!();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let repo = home.join("books");
+    std::fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
+    let postings = grouped_ledger_at(&repo, &home, "main.beancount");
+
+    let out = run_with_home(bin.as_ref(), &["format", &postings], &home);
+    assert!(
+        !out.contains(','),
+        "a root above the repository was read: {out}"
+    );
+    // Naming it is how to reach it.
+    let root = home.join("main.beancount");
+    let out = run_with_home(
+        bin.as_ref(),
+        &[
+            "format",
+            "--ledger",
+            root.to_str().expect("utf8"),
+            &postings,
+        ],
+        &home,
+    );
+    assert!(
+        out.contains("1,234,567.89 IQD"),
+        "--ledger reaches it: {out}"
+    );
+}
+
+/// With no repository, only the file's own directory is searched: a root one
+/// level up, or at `$HOME`, is not used.
+#[test]
+fn format_without_a_repository_searches_only_the_files_directory() {
+    let bin = require_rledger!();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let notes = home.join("notes");
+    std::fs::create_dir_all(&notes).expect("mkdir");
+    let postings = grouped_ledger_at(&notes, &notes, "main.beancount");
+
+    let out = run_with_home(bin.as_ref(), &["format", &postings], &home);
+    assert!(
+        !out.contains(','),
+        "a root above the file's directory was read: {out}"
+    );
+
+    // A `.git` at `$HOME` (a dotfiles repository) does not make `$HOME` a
+    // project, so a root there is not used either.
+    std::fs::create_dir_all(home.join(".git")).expect("mkdir .git");
+    let at_home = grouped_ledger_at(&home.join("x"), &home, "ledger.beancount");
+    let out = run_with_home(bin.as_ref(), &["format", &at_home], &home);
+    assert!(!out.contains(','), "a root at $HOME was read: {out}");
 }

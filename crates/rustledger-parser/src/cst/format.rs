@@ -1500,7 +1500,15 @@ fn walk_source_file(
                 item += 1;
             }
             rowan::NodeOrToken::Token(t) => {
-                if t.kind() == crate::SyntaxKind::WHITESPACE {
+                // A `CR_BLANK` (a line-start run holding a stray `\r`) is
+                // carried the same way: kept before a line copied as written,
+                // where dropping it would change how the line lexes (`\r*` is
+                // an error, `*` a heading), and dropped before a directive,
+                // which reads at column 0 either way.
+                if matches!(
+                    t.kind(),
+                    crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK
+                ) {
                     indent = Some(t);
                 } else {
                     // An indented comment line here (only the file-leading
@@ -2193,7 +2201,7 @@ fn leading_blank_lines(node: &crate::SyntaxNode) -> usize {
         };
         match t.kind() {
             crate::SyntaxKind::NEWLINE => blanks += 1,
-            crate::SyntaxKind::WHITESPACE => {}
+            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK => {}
             // First comment or content token — past the leading gap.
             _ => break,
         }
@@ -2203,9 +2211,15 @@ fn leading_blank_lines(node: &crate::SyntaxNode) -> usize {
 
 /// Walk the directive's direct-child tokens until the first
 /// non-trivia token, emitting each line comment (every kind
-/// `convert::is_comment_kind` accepts) on its own line. Whitespace and newlines in the leading region
-/// are ignored — the canonical form controls inter-directive
-/// blank-line spacing separately.
+/// `convert::is_comment_kind` accepts) on its own line. Other whitespace and
+/// the newlines in the leading region are ignored — the canonical form
+/// controls inter-directive blank-line spacing separately.
+///
+/// An indented comment keeps its indent, as one outside every node does (the
+/// top-level walk in `format_source_with`): beancount reports such a line
+/// (`unexpected INDENT`) after some lines and not others, and moved to
+/// column 0 it would be an ordinary comment, that error gone. bean-format
+/// keeps it as written too.
 fn emit_leading_comments(node: &crate::SyntaxNode, out: &mut Out) {
     // Blank lines AFTER the first comment (between comments, and between the
     // last comment and the directive) are the author's and are kept (#2506).
@@ -2214,6 +2228,10 @@ fn emit_leading_comments(node: &crate::SyntaxNode, out: &mut Out) {
     let mut seen_comment = false;
     let mut line_has_comment = false;
     let mut pending = 0usize;
+    // The blanks that start the current line, if any: the indent of a
+    // comment after them.
+    let mut at_line_start = true;
+    let mut indent: Option<String> = None;
     for el in ast::children_with_green_tokens(node) {
         let rowan::NodeOrToken::Token(t) = el else {
             break;
@@ -2224,19 +2242,34 @@ fn emit_leading_comments(node: &crate::SyntaxNode, out: &mut Out) {
                     out.push('\n');
                 }
                 pending = 0;
+                out.push_str(indent.take().as_deref().unwrap_or_default());
                 push_comment_text(out, t.text());
+                at_line_start = false;
                 out.push('\n');
                 seen_comment = true;
                 line_has_comment = true;
             }
             crate::SyntaxKind::NEWLINE => {
+                at_line_start = true;
+                indent = None;
                 if line_has_comment {
                     line_has_comment = false;
                 } else if seen_comment {
                     pending += 1;
                 }
             }
-            crate::SyntaxKind::WHITESPACE => {}
+            crate::SyntaxKind::WHITESPACE => {
+                if at_line_start {
+                    indent = Some(t.text().to_string());
+                }
+                at_line_start = false;
+            }
+            // A `CR_BLANK` is no indent: the comment after it is a column-0
+            // one, and the run is dropped.
+            crate::SyntaxKind::CR_BLANK => {
+                indent = None;
+                at_line_start = false;
+            }
             _ => break,
         }
     }
@@ -2280,12 +2313,17 @@ fn collect_trailing_comment(node: &crate::SyntaxNode) -> Option<String> {
         if k == crate::SyntaxKind::NEWLINE && saw_content {
             break;
         }
-        if k != crate::SyntaxKind::WHITESPACE {
+        if !matches!(
+            k,
+            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::CR_BLANK
+        ) {
             last = Some(t);
         }
         if !matches!(
             k,
-            crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::NEWLINE
+            crate::SyntaxKind::WHITESPACE
+                | crate::SyntaxKind::CR_BLANK
+                | crate::SyntaxKind::NEWLINE
         ) && !super::convert::is_comment_kind(k)
         {
             saw_content = true;
@@ -3113,6 +3151,7 @@ const fn is_trivia_kind(kind: crate::SyntaxKind) -> bool {
     matches!(
         kind,
         crate::SyntaxKind::WHITESPACE
+            | crate::SyntaxKind::CR_BLANK
             | crate::SyntaxKind::NEWLINE
             | crate::SyntaxKind::COMMENT
             | crate::SyntaxKind::PERCENT_COMMENT
@@ -4765,6 +4804,12 @@ mod tests {
         ("poptag_directive", "poptag #active\n"),
         ("pushmeta_directive", "pushmeta location: \"NYC\"\n"),
         ("popmeta_directive", "popmeta location:\n"),
+        // An indented comment in the gap before a directive keeps its indent,
+        // as one before the first directive does (P5).
+        (
+            "indented_comment_in_leading_gap",
+            "2024-01-01 open Assets:A\n\n\t; plain\n  ; two\n2024-01-02 open Assets:B\n",
+        ),
     ];
 
     /// Number of fixtures in [`IDEMPOTENCE_MATRIX`] that legitimately

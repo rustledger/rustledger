@@ -47,3 +47,19 @@ fn test_transactions_beancount_drops_keeps_one_a_later_line_fails() {
     assert!(!parse(src).errors.is_empty());
     assert_eq!(dropped(src), [] as [usize; 0]);
 }
+
+#[test]
+fn test_transactions_beancount_drops_one_a_second_leading_bom_starts() {
+    // `<BOM><BOM>2024-...` on line 1: beancount reads the second BOM and the
+    // date as one invalid token, and builds nothing there. rledger's tree
+    // keeps that BOM as a token of its own before the transaction, so the
+    // transaction is asked from the start of its line.
+    let src = "\u{feff}\u{feff}2024-01-02 * \"x\"\n  Assets:A  1 USD\n  Assets:B  -1 USD\n";
+    assert!(!parse(src).errors.is_empty());
+    assert_eq!(dropped(src), [0]);
+    // A byte-0 BOM alone is stripped: the transaction is kept.
+    let src =
+        "\u{feff}2024-01-02 * \"x\"\n  kk: 1\n  kk: 2\n  Assets:A  1 USD\n  Assets:B  -1 USD\n";
+    assert!(!parse(src).errors.is_empty());
+    assert_eq!(dropped(src), [] as [usize; 0]);
+}

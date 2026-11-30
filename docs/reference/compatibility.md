@@ -750,7 +750,8 @@ were not there. beancount reads it as the start of an invalid token and
 reports `Invalid token` on line 1. Overlay `byte-0-bom`. A BOM anywhere else
 is reported (`P0026`), a second one right after the first included: only the
 first is stripped, and line 1 is then read as a line starting with a BOM is
-anywhere else (`<BOM><BOM>; x` is an error there, not a comment).
+anywhere else (`<BOM><BOM>; x` is an error there, not a comment), with the
+same one `P0026` (`<BOM><BOM>*x` names the BOM, not the `x`).
 
 ### P2. An Error at the End of a Line
 
@@ -759,24 +760,6 @@ is reported on that line. beancount reports it on the next line, because
 bison takes the line from its lexer, which has already read the `\n`. Overlay
 `eol-error-on-failing-line` (issue #2993). An error at the end of the file is
 on the statement's line on both.
-
-### P3. A Stray Carriage Return
-
-A `\r` that is not part of a CRLF line end is a blank to beancount's lexer,
-and to rledger's after the first token of a line: `Assets:A  10\r USD` is
-`10 USD` and `@@\r 9 EUR` a total price of `9 EUR` in both, with no error.
-
-At the start of a line it is not a blank to either. beancount does not take a
-run of blanks holding a `\r` as an indent, so the line reads as if it started
-at column 0: `\r  Assets:A  1 USD` inside a transaction is a syntax error
-there, and `\r2024-01-01 open Assets:A` an `open`. rledger reports such a
-`\r` as an error of its own, unless the line ends after it (a blank line in
-both) or the token after it is an error anyway. On a line beancount reports
-errors on, the `\r` stands for one of them, so the line has as many errors
-as in beancount; on a line beancount reports nothing on (the dated line
-above), it is an error beancount does not have; on a line beancount's error
-recovery swallows, it is as quiet as the rest of the line. Overlay
-`stray-carriage-return` (issue #2980).
 
 ### P4. A Tag Line After the First Posting
 
@@ -791,7 +774,10 @@ line beancount's lexer skips, or the top of the file (other such lines
 between) is a comment. beancount reports `syntax error, unexpected INDENT`
 there, since its grammar takes an indented line only inside an entry, and its
 error recovery then stays quiet for a few tokens. After a directive that
-takes no indented lines (`option`, `pushtag`, ...) both report it. Overlay
+takes no indented lines (`option`, `pushtag`, ...) both report it.
+`rledger format` keeps such a comment's indent wherever it stands, as
+bean-format does: moved to column 0 it would be an ordinary comment to
+beancount too, and the error beancount reports there would be gone. Overlay
 `indented-comment-after-gap`.
 
 ### P6. A BOM on an Orphan Indented Line
@@ -821,14 +807,24 @@ An arithmetic expression that divides by zero or overflows is reported where
 it is (`invalid arithmetic expression`). beancount's C parser crashes on some
 of these and, on a division by zero, replaces the next token with a lexer
 error, so its errors there depend on what follows. This is a beancount bug
-rledger does not copy (Python compatibility policy: fixable locally). Overlay
-`divide-by-zero`.
+rledger does not copy (Python compatibility policy: fixable locally). An
+expression holding a number beyond 28 digits is reported at that number, as
+P10 below. Overlay `divide-by-zero`.
 
 ### P10. Numbers Beyond 28 Digits
 
 A number with more significant digits than rledger's decimal type holds
-(about 28) is an error, where beancount's arbitrary-precision decimals accept
-it. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
+(about 28) is an error (`invalid number in amount (likely exceeds 28-digit
+Decimal precision)`), where beancount's arbitrary-precision decimals accept
+it. It is reported at the number wherever the number stands: an amount, an
+`@` or `@@` price, a cost spec, a `price` or `balance` directive and its
+tolerance, a metadata, `custom` or `pushmeta` value (the message names the
+place: `in cost`, `in metadata value`, ...), alone or in an expression. Its
+value is not loaded: a cost with such a number is unknown, a `price` or
+`balance` directive whose amount holds it is dropped, a balance keeps no
+tolerance, a metadata value has none. On a line beancount reports an error
+on, or skips while recovering from one, its verdict on the line stands
+instead. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
 `decimal-precision`.
 
 ### P11. A BOM in an Account

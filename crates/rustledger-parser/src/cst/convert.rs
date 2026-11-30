@@ -1073,6 +1073,18 @@ fn convert_query(
     Some(Spanned::new(Directive::Query(q), span))
 }
 
+/// The first `NUMBER` of a `price` or `balance` directive's value (before a
+/// `~ tolerance`) that is [beyond precision](number_beyond_precision), alone
+/// or in an expression: the directive's value has no value, and that number
+/// is the reason. Asked before [`malformed_directive_value`], which would
+/// call an expression holding it malformed.
+fn directive_value_beyond_precision(node: &crate::SyntaxNode) -> Option<crate::SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+        .take_while(|t| t.kind() != crate::SyntaxKind::TILDE)
+        .find(|t| t.kind() == crate::SyntaxKind::NUMBER && number_beyond_precision(t.text()))
+}
+
 /// The span of a `balance` / `price` value that holds MORE than the single
 /// signed number those directives can represent — extra `NUMBER` tokens, or a
 /// misplaced `,`.
@@ -1150,6 +1162,14 @@ fn convert_price(
     // directive's value can use `+`, `-`, `*`, `/`, and parens.
     let number =
         directive_arithmetic_value(node.syntax(), ToleranceForm::Forbidden).or_else(|| {
+            // A number rledger's decimals cannot hold has no value (P10).
+            if let Some(token) = directive_value_beyond_precision(node.syntax()) {
+                errors.push(beyond_precision_error(
+                    "amount",
+                    token_span(&token, bom_offset),
+                ));
+                return None;
+            }
             // The fallback keeps only the first NUMBER, so refuse a value that
             // carries more than one — see `malformed_directive_value`.
             if let Some(range) = malformed_directive_value(node.syntax()) {
@@ -1204,6 +1224,14 @@ fn convert_balance(
     // can't be evaluated, with the legacy sign-flip behavior.
     let number =
         directive_arithmetic_value(node.syntax(), ToleranceForm::Allowed).or_else(|| {
+            // A number rledger's decimals cannot hold has no value (P10).
+            if let Some(token) = directive_value_beyond_precision(node.syntax()) {
+                errors.push(beyond_precision_error(
+                    "amount",
+                    token_span(&token, bom_offset),
+                ));
+                return None;
+            }
             // The fallback keeps only the first NUMBER, so refuse a value that
             // carries more than one — see `malformed_directive_value`.
             if let Some(range) = malformed_directive_value(node.syntax()) {
@@ -1376,6 +1404,15 @@ fn check_balance_tolerance(
             ),
             Span::new((start + bom_offset) as usize, (end + bom_offset) as usize),
         ));
+        return None;
+    }
+    // A tolerance rledger's decimals cannot hold is reported, not dropped in
+    // silence (P10).
+    if let Some(t) = region
+        .iter()
+        .find(|t| t.kind() == crate::SyntaxKind::NUMBER && number_beyond_precision(t.text()))
+    {
+        errors.push(beyond_precision_error("amount", token_span(t, bom_offset)));
         return None;
     }
     // Stay quiet unless the region is made only of things an expression can
@@ -2019,7 +2056,25 @@ fn convert_amount_to_incomplete(
     // the common case allocation-free.
     let number = if amt.is_arithmetic() {
         let evaluated = evaluate_amount_expression(amt);
-        if evaluated.is_none() {
+        // A number rledger's decimals cannot hold is the reason an expression
+        // holding it has no value (P10), reported at the number.
+        let beyond = evaluated
+            .is_none()
+            .then(|| {
+                amt.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(rowan::NodeOrToken::into_token)
+                    .find(|t| {
+                        t.kind() == crate::SyntaxKind::NUMBER && number_beyond_precision(t.text())
+                    })
+            })
+            .flatten();
+        if let Some(token) = beyond {
+            errors.push(beyond_precision_error(
+                "amount",
+                token_span(&token, bom_offset),
+            ));
+        } else if evaluated.is_none() {
             // `is_arithmetic` was true but the evaluator gave up
             // (decimal overflow, division by zero, malformed
             // expression, unbalanced parens). Without this
@@ -2032,14 +2087,17 @@ fn convert_amount_to_incomplete(
             let start: u32 = range.start().into();
             let end: u32 = range.end().into();
             let span = Span::new((start + bom_offset) as usize, (end + bom_offset) as usize);
-            errors.push(crate::ParseError::new(
-                crate::ParseErrorKind::SyntaxError(
-                    "invalid arithmetic expression in amount (overflow, division by zero, \
-                     an inexact quotient below 1e-28, or malformed)"
-                        .to_string(),
-                ),
-                span,
-            ));
+            errors.push(
+                crate::ParseError::new(
+                    crate::ParseErrorKind::SyntaxError(
+                        "invalid arithmetic expression in amount (overflow, division by zero, \
+                         an inexact quotient below 1e-28, or malformed)"
+                            .to_string(),
+                    ),
+                    span,
+                )
+                .with_number_error(crate::NumberError::UnevaluableExpression),
+            );
         }
         evaluated
     } else {
@@ -2055,16 +2113,9 @@ fn convert_amount_to_incomplete(
                 // degrading to `CurrencyOnly`. Without this the
                 // user only sees "transaction doesn't balance"
                 // and never learns the parser dropped a number.
-                let range = n.syntax().text_range();
-                let start: u32 = range.start().into();
-                let end: u32 = range.end().into();
-                let span = Span::new((start + bom_offset) as usize, (end + bom_offset) as usize);
-                errors.push(crate::ParseError::new(
-                    crate::ParseErrorKind::SyntaxError(
-                        "invalid number in amount (likely exceeds 28-digit Decimal precision)"
-                            .to_string(),
-                    ),
-                    span,
+                errors.push(beyond_precision_error(
+                    "amount",
+                    token_span(n.syntax(), bom_offset),
                 ));
             }
             let mut value = parsed?;
@@ -3172,6 +3223,20 @@ pub(super) fn unevaluable_value_expressions<T: TokenView>(
         .collect()
 }
 
+/// The indices of the `NUMBER` tokens in a `custom` directive's values that
+/// are [beyond precision](number_beyond_precision): their values are not
+/// emitted, so each is a parse error, raised by both trees from this one rule.
+/// An [unevaluable expression](unevaluable_value_expressions) holding one is
+/// that number's error, not one of its own.
+pub(super) fn values_beyond_precision<T: TokenView>(tokens: &[T]) -> Vec<usize> {
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind() == crate::SyntaxKind::NUMBER && number_beyond_precision(t.text()))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The diagnostic for an expression from [`unevaluable_value_expressions`] or
 /// [`unevaluable_meta_value`], in the style of the amount path's `invalid
 /// arithmetic expression in amount`.
@@ -3191,6 +3256,58 @@ pub(super) fn unevaluable_value_error(what: &str, span: Span) -> crate::ParseErr
         )),
         span,
     )
+    .with_number_error(crate::NumberError::UnevaluableExpression)
+}
+
+/// The diagnostic for a `NUMBER` token with more significant digits than
+/// `rust_decimal` holds (see [`number_beyond_precision`]), at the token, in
+/// `what` (`amount`, `metadata value`, ...).
+///
+/// Stricter than Python: beancount's arbitrary-precision `Decimal` reads such
+/// a number, and rledger cannot hold it (its coefficient ceiling, see
+/// AGENTS.md "Decimal Precision"), so it reports the number rather than load
+/// a different one, or none. Overlay `decimal-precision` (P10 in
+/// `docs/reference/compatibility.md`) keeps it as rledger's own error.
+pub(super) fn beyond_precision_error(what: &str, span: Span) -> crate::ParseError {
+    crate::ParseError::new(
+        crate::ParseErrorKind::SyntaxError(format!(
+            "invalid number in {what} (likely exceeds 28-digit Decimal precision)"
+        )),
+        span,
+    )
+    .with_number_error(crate::NumberError::BeyondPrecision)
+}
+
+/// Whether the text of a `NUMBER` token holds more significant digits than
+/// `rust_decimal` holds, so [`parse_decimal_token`] has no value for it.
+///
+/// A token of at most 28 bytes holds at most 28 digits, which always fit, so
+/// only a longer one is parsed: this runs on every number of a metadata line.
+pub(super) fn number_beyond_precision(text: &str) -> bool {
+    text.len() > 28 && parse_decimal_token(text).is_none()
+}
+
+/// The byte range of the first `NUMBER` of a `key: value` value that is
+/// [beyond precision](number_beyond_precision), or `None`. `tokens` are one
+/// line's `(kind, range)` pairs over `src`, from the key on, as
+/// [`unevaluable_meta_value`] takes them: a metadata line, or a `pushmeta`
+/// header. [`meta_value_from_tokens`] has no value for that number, so the
+/// value used to load as no value, or as the currency after the number, with
+/// no error.
+pub(super) fn meta_number_beyond_precision(
+    tokens: &[(crate::SyntaxKind, std::ops::Range<usize>)],
+    src: &str,
+) -> Option<std::ops::Range<usize>> {
+    let key = tokens
+        .iter()
+        .position(|(k, _)| *k == crate::SyntaxKind::META_KEY)?;
+    tokens[key + 1..]
+        .iter()
+        .find(|(k, r)| {
+            *k == crate::SyntaxKind::NUMBER
+                && number_beyond_precision(src.get(r.clone()).unwrap_or_default())
+        })
+        .map(|(_, r)| r.clone())
 }
 
 /// A token as a kind and its source text, for the header-line token buffers
@@ -3818,6 +3935,16 @@ fn extract_unclosed_cost_brace_errors(
                     range.end + bom_offset as usize,
                 ),
             ));
+        } else if let Some(token) = cs
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .find(|t| t.kind() == crate::SyntaxKind::NUMBER && number_beyond_precision(t.text()))
+        {
+            // `cost_spec_from_tokens` has no value for it: the cost is unknown.
+            out.push(beyond_precision_error(
+                "cost",
+                token_span(&token, bom_offset),
+            ));
         }
     }
     out
@@ -3833,6 +3960,24 @@ fn extract_unclosed_cost_brace_errors(
 /// The CST grammar happily accepts an indented `open` / `balance`
 /// / etc., which is why this surfaces at converter level instead
 /// of as a lex/parse error.
+/// Whether the bytes from `line_start` to `content_start` are a `CR_BLANK`: a
+/// run of blanks holding a stray `\r`, which beancount takes as no indent, so
+/// the line's content stands at column 0. The lexer makes every such
+/// run a `CR_BLANK`, so its bytes decide it. Shared by both trees' indented
+/// directive checks.
+pub(super) fn starts_after_cr_blank(
+    stripped: &str,
+    line_start: usize,
+    content_start: usize,
+) -> bool {
+    stripped
+        .as_bytes()
+        .get(line_start..content_start)
+        .is_some_and(|run| {
+            run.contains(&b'\r') && run.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+        })
+}
+
 fn indented_directive_check(
     child: &crate::SyntaxNode,
     stripped: &str,
@@ -3868,7 +4013,7 @@ fn indented_directive_check(
         .get(..content_start)
         .and_then(|bytes| bytes.iter().rposition(|&b| b == b'\n'))
         .map_or(0, |nl| nl + 1);
-    if content_start > line_start {
+    if content_start > line_start && !starts_after_cr_blank(stripped, line_start, content_start) {
         let end: u32 = content.text_range().end().into();
         let span = Span::new(
             (line_start as u32 + bom_offset) as usize,
@@ -3972,14 +4117,28 @@ fn value_expression_check(
         .filter_map(rowan::NodeOrToken::into_token)
         .filter(|t| !is_value_walk_trivia(t.kind()))
         .collect();
+    // In source order, as `tl_value_expression_check` reports them.
+    let mut found = Vec::new();
+    let beyond = values_beyond_precision(&raw);
     for range in unevaluable_value_expressions(&raw) {
+        if beyond.iter().any(|i| range.contains(i)) {
+            continue;
+        }
         let start: u32 = raw[range.start].text_range().start().into();
         let end: u32 = raw[range.end - 1].text_range().end().into();
-        out.push(unevaluable_value_error(
+        found.push(unevaluable_value_error(
             what,
             Span::new((start + bom_offset) as usize, (end + bom_offset) as usize),
         ));
     }
+    for i in beyond {
+        found.push(beyond_precision_error(
+            &format!("{what} value"),
+            token_span(&raw[i], bom_offset),
+        ));
+    }
+    found.sort_by_key(|e| e.span.start);
+    out.extend(found);
 }
 
 /// Walk a `TRANSACTION` body and emit a `SyntaxError` for any body
@@ -4351,6 +4510,14 @@ fn directive_header_check(
         if node.kind() != crate::SyntaxKind::PUSHMETA_DIRECTIVE || first_prior.is_some() {
             return None;
         }
+        // A number rledger's decimals cannot hold has no value either (P10),
+        // in an expression or not.
+        if let Some(range) = meta_number_beyond_precision(tokens, stripped) {
+            return Some(beyond_precision_error(
+                "pushmeta value",
+                Span::new(range.start + off, range.end + off),
+            ));
+        }
         let range = unevaluable_meta_value(tokens, stripped)?;
         return Some(unevaluable_value_error(
             "pushmeta",
@@ -4537,9 +4704,17 @@ impl MetaCheck<'_> {
             // reported by `report_invalid_dates`, for every line.
             // Grammatical, but an expression with no value (`kk: 1/0`) is
             // still an error, from the check `pushmeta` uses too.
-            if first_prior.is_none()
-                && let Some(range) = unevaluable_meta_value(self.tokens, self.stripped)
-            {
+            // So is a number rledger's decimals cannot hold (P10), in an
+            // expression or not: that number is the error.
+            if first_prior.is_some() {
+                return;
+            }
+            if let Some(range) = meta_number_beyond_precision(self.tokens, self.stripped) {
+                self.errors.push(beyond_precision_error(
+                    "metadata value",
+                    Span::new(range.start + off, range.end + off),
+                ));
+            } else if let Some(range) = unevaluable_meta_value(self.tokens, self.stripped) {
                 self.errors.push(unevaluable_value_error(
                     "metadata",
                     Span::new(range.start + off, range.end + off),
@@ -6192,6 +6367,14 @@ fn node_span(node: &crate::SyntaxNode, bom_offset: u32) -> Span {
     Span::new((start + bom_offset) as usize, (end + bom_offset) as usize)
 }
 
+/// [`node_span`] for a token.
+fn token_span(token: &crate::SyntaxToken, bom_offset: u32) -> Span {
+    let range = token.text_range();
+    let start: u32 = range.start().into();
+    let end: u32 = range.end().into();
+    Span::new((start + bom_offset) as usize, (end + bom_offset) as usize)
+}
+
 /// [`node_span`] from the node's first content token: past the blank and
 /// comment lines stored at the start of a directive node, so an error
 /// reported at the directive lands on its own line, where beancount reports
@@ -6264,6 +6447,7 @@ pub(super) const fn is_trivia_kind(kind: crate::SyntaxKind) -> bool {
     matches!(
         kind,
         crate::SyntaxKind::WHITESPACE
+            | crate::SyntaxKind::CR_BLANK
             | crate::SyntaxKind::NEWLINE
             | crate::SyntaxKind::COMMENT
             | crate::SyntaxKind::PERCENT_COMMENT

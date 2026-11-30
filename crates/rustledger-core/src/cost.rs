@@ -569,6 +569,64 @@ impl BookedCost {
         Ok(Self { per_unit, total })
     }
 
+    /// [`Self::try_new`], also accepting a STATED total: one that
+    /// `per_unit × |units|` rounds to at the precision the total is written to
+    /// ([`rounds_to_stated_total`]).
+    ///
+    /// Booking makes such a pair under the experimental
+    /// `use_total_cost_lot_matching` option (beancount#1055). A total-only
+    /// reduction `-1 HOOL {{100.04 USD}}` matched to a lot booked at
+    /// `100.0405186385737439222042139 USD` per unit keeps the lot's per-unit
+    /// cost, which is the lot's identity, and the total as written, which is
+    /// the posting's weight. The two disagree by less than half a cent, far
+    /// outside [`Self::try_new`]'s window, which bounds only `Decimal`'s own
+    /// rounding.
+    ///
+    /// A boundary that rebuilds a booked posting's cost (plugin and FFI
+    /// ingress, `implicit_prices`) accepts through this only for a ledger
+    /// that sets the option ([`Self::try_new_for`]), so such a posting
+    /// round-trips there and every other ledger's boundary is as strict as
+    /// it ever was. Every other pair is judged exactly as [`Self::try_new`]
+    /// judges it, and its error is that check's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_new`], for a pair that is neither consistent nor a
+    /// stated total.
+    pub fn try_new_stated(
+        per_unit: Decimal,
+        total: Decimal,
+        units: Decimal,
+    ) -> Result<Self, BookedCostInvariantError> {
+        match Self::check_invariant(per_unit, total, units) {
+            Ok(()) => Ok(Self { per_unit, total }),
+            Err(_) if !units.is_zero() && rounds_to_stated_total(per_unit, units, total) => {
+                Ok(Self { per_unit, total })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Self::try_new_stated`] when `stated_totals` is set, [`Self::try_new`]
+    /// otherwise: the one switch a boundary that rebuilds a booked cost
+    /// turns with the ledger's `use_total_cost_lot_matching` option.
+    ///
+    /// # Errors
+    ///
+    /// As whichever of the two it calls.
+    pub fn try_new_for(
+        per_unit: Decimal,
+        total: Decimal,
+        units: Decimal,
+        stated_totals: bool,
+    ) -> Result<Self, BookedCostInvariantError> {
+        if stated_totals {
+            Self::try_new_stated(per_unit, total, units)
+        } else {
+            Self::try_new(per_unit, total, units)
+        }
+    }
+
     /// Construct from rkyv archive bytes the host itself wrote.
     ///
     /// Bypasses the consistency invariant because rkyv archives carry
@@ -767,6 +825,32 @@ pub struct CostSpec {
     pub label: Option<String>,
     /// Whether to merge with existing lot (average cost)
     pub merge: bool,
+}
+
+/// Whether `per_unit × |units|` rounds to `total` at the precision `total` is
+/// written to (its scale), half to even.
+///
+/// This is how a total-only reduction `{{T}}` names its lot under the
+/// experimental `use_total_cost_lot_matching` option, as beancount#1055
+/// defines it: a statement reports a lot's basis to the cent, and dividing
+/// that cent-rounded total across fractional units gives a per-unit value no
+/// lot was booked at. The lot matches when its own per-unit cost, times the
+/// units sold, comes to the stated total at the total's precision. The
+/// precision is read from the total (`100.04` is to the cent, `100` to the
+/// unit), never assumed.
+///
+/// The product is taken exactly. beancount rounds it to 28 significant digits
+/// before quantizing, which can differ only when that rounding lands a product
+/// exactly on a half-quantum boundary it was not on.
+///
+/// Also the acceptance rule of [`BookedCost::try_new_stated`], so a booked
+/// stated total and the lot it was matched to cannot disagree about whether
+/// they belong together.
+#[must_use]
+pub fn rounds_to_stated_total(per_unit: Decimal, units: Decimal, total: Decimal) -> bool {
+    let product = crate::to_bigdecimal(per_unit) * crate::to_bigdecimal(units.abs());
+    product.with_scale_round(i64::from(total.scale()), bigdecimal::RoundingMode::HalfEven)
+        == crate::to_bigdecimal(total)
 }
 
 /// `a == b`, taking a cheap path when the two share a scale.
@@ -1527,6 +1611,59 @@ mod tests {
     /// the representation's limit, not an inconsistency: accepted. One unit
     /// in the 28th place further off is not, and neither is a zero per-unit
     /// beside a nonzero total, however many units.
+    /// The `use_total_cost_lot_matching` predicate (beancount#1055): the
+    /// product rounds half to even at the total's own scale.
+    #[test]
+    fn test_rounds_to_stated_total_at_the_totals_precision() {
+        let share = crate::py_div(dec!(123.45), dec!(1.234)).expect("representable");
+        // 100.0405186… over one unit, at each precision it can be stated to.
+        for (total, rounds) in [
+            (dec!(100), true),
+            (dec!(100.0), true),
+            (dec!(100.04), true),
+            (dec!(100.041), true),
+            (dec!(100.040), false),
+            (dec!(100.05), false),
+            (dec!(-100.04), false),
+        ] {
+            assert_eq!(
+                rounds_to_stated_total(share, dec!(-1), total),
+                rounds,
+                "{total}"
+            );
+        }
+        // Half to even, as Python's `quantize` under the default context:
+        // 329.495 is 329.50 (9 is odd, so up) and 0.125 is 0.12.
+        assert!(rounds_to_stated_total(dec!(329.495), dec!(1), dec!(329.50)));
+        assert!(rounds_to_stated_total(dec!(0.125), dec!(1), dec!(0.12)));
+        assert!(!rounds_to_stated_total(dec!(0.125), dec!(1), dec!(0.13)));
+        // The units' sign does not matter; the product's sign does.
+        assert!(rounds_to_stated_total(
+            dec!(-99.996),
+            dec!(1),
+            dec!(-100.00)
+        ));
+    }
+
+    /// `try_new_stated` accepts what `try_new` does, and a stated total
+    /// beside it; anything else gets `try_new`'s own error.
+    #[test]
+    fn test_booked_cost_try_new_stated_accepts_a_stated_total() {
+        let share = crate::py_div(dec!(123.45), dec!(1.234)).expect("representable");
+        // The pair booking makes for `-1 HOOL {{100.04 USD}}`.
+        assert!(BookedCost::try_new(share, dec!(100.04), dec!(-1)).is_err());
+        let booked = BookedCost::try_new_stated(share, dec!(100.04), dec!(-1)).expect("stated");
+        assert_eq!((booked.per_unit, booked.total), (share, dec!(100.04)));
+        // A consistent pair is a consistent pair either way.
+        assert!(BookedCost::try_new_stated(dec!(50), dec!(500), dec!(10)).is_ok());
+        // Not a stated total: the strict check's diagnostic, unchanged.
+        let strict = BookedCost::try_new(dec!(50), dec!(999), dec!(10)).unwrap_err();
+        let stated = BookedCost::try_new_stated(dec!(50), dec!(999), dec!(10)).unwrap_err();
+        assert_eq!(strict, stated);
+        // Zero units is still refused: nothing to divide the total over.
+        assert!(BookedCost::try_new_stated(dec!(7), dec!(0), dec!(0)).is_err());
+    }
+
     #[test]
     fn booked_cost_invariant_allows_the_per_units_quantization() {
         let units = dec!(30000000000);

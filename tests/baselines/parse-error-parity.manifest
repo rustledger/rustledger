@@ -1488,20 +1488,8 @@ feaabba66c95
 ffcdf5ea60b7
 @ gen rl-indented-line
 1a40f7781932
-3dc53a2e6542
 61bd4e62b5bf
-72d33cb588eb
-79313823dd28
-9cc4f5908f10
-aca1f10c1aa7
-b24731d0987d
-c8bd4d4a4459
-e16e12f73e3e
-e91a8df3d236
 @ gen rl-only
-60d42766f2e1
-6364ac53a684
-6e2814f372ec
 7695d7c70506
 a36f569bbc52
 d7b070704f9c
@@ -1509,22 +1497,17 @@ e8767a7dbc86
 @ gen rl-top-level-line
 009513e36427
 03549e9a5f50
-0732d92b496d
 0a4393d2148a
 0bd45f257745
 0cd5d7ccdbef
 102d25c0b2ba
-10a9307b6f1c
 1241603a93ad
 1c179b515eef
 1c756456ce78
 2030f64b5a5e
 21b2968044a0
-27f1d55f2e60
 28eaaa13a09f
-2a4a680be631
 2a5443e2665a
-32802a036700
 368dd3d4cd6d
 393e6aec0baf
 398b2b0cfbe4
@@ -1533,17 +1516,13 @@ e8767a7dbc86
 425691766a7d
 42a4a574ab98
 42d146580cb3
+47574c6873f2
 48c69ef454b0
 4bf5e868073a
-4e363ac01a8b
-51f59207a039
-52c1dc52872b
 562543129b5b
-562b02d4dc33
 593200a5c330
 600a99de9e22
 644130304487
-652c873ac3e3
 69c47eba6d60
 6e64b149a232
 70919ee0d466
@@ -1554,15 +1533,12 @@ e8767a7dbc86
 7c9c48e30780
 8388566d9ca7
 883577791a47
-899f16027ba3
 94797249f2e4
 951fa65e1094
 9c0342c5ec3b
 9cb9e23253d2
 9fa51f7bf73c
 a0adef7b3586
-a843b2e27864
-a9db69f5ff41
 a9ebcc404556
 aa382acc73ca
 ab4c8d922424
@@ -1572,7 +1548,6 @@ bb03ef6be208
 c400c49380a0
 c4c12b2297bf
 c6df31307b4b
-c897e05e99ac
 cec161228c8c
 d1f2752809e8
 d981528e439d
@@ -1581,8 +1556,6 @@ df3d18dc3458
 e06080cae352
 e8337a25b6ba
 f033c3645169
-f8f5ebadbbc3
-f914bbc3eed6
 f9aabc8fc7e4
 @ matrix crash
 0151b2ac7c16
@@ -1915,18 +1888,14 @@ fbefc65af0a9
 239	impl-fewer|oracle:lex:token+syn:INDENT|indented|INDENT error
 45	impl-more|impl:P0012|top|DATE ASTERISK
 14	impl-more|impl:P0012|indented|INDENT KEY
+14	impl-more|impl:P0025|top|DATE OPEN
 13	impl-fewer|oracle:lex:date+lex:token+syn:INDENT|indented|INDENT error
-13	impl-more|impl:P0025|top|DATE OPEN
-12	impl-more|impl:P0012|top|-
 8	impl-more|impl:P0012|top|DATE HASH
-6	impl-more|impl:P0012|indented|DATE OPEN
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
-5	impl-more|impl:P0012|top|DATE OPEN
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
 4	impl-fewer|oracle:lex:number+lex:token+syn:INDENT|indented|INDENT error
 4	impl-fewer|oracle:lex:token|top|DATE error
 4	impl-more|impl:P0012+P0024|top|FLAG error
-4	impl-more|impl:P0012|indented|-
 3	impl-fewer|oracle:ParserError|indented|INDENT ACCOUNT
 3	impl-fewer|oracle:lex:token|indented|RPAREN error
 3	impl-more|impl:P0026|top|DATE OPEN
@@ -1941,16 +1910,15 @@ fbefc65af0a9
 1	impl-fewer|oracle:ParserSyntaxError+syn:HASH|top|DATE FLAG
 1	impl-fewer|oracle:ParserSyntaxError|top|DATE ASTERISK
 1	impl-fewer|oracle:lex:token|top|NUMBER error
-1	impl-more|impl:P0006|indented|DATE CLOSE
 1	impl-more|impl:P0006|top|ACCOUNT
 1	impl-more|impl:P0012+P0024|top|CURRENCY error
 1	impl-more|impl:P0012+P0024|top|PIPE error
 1	impl-more|impl:P0012+P0024|top|STRING error
+1	impl-more|impl:P0012|indented|-
+1	impl-more|impl:P0012|indented|DATE CLOSE
 1	impl-more|impl:P0012|indented|INDENT ACCOUNT
 1	impl-more|impl:P0012|indented|INDENT DATE
 1	impl-more|impl:P0012|top|CAPITAL
 1	impl-more|impl:P0012|top|CURRENCY
 1	impl-more|impl:P0012|top|CUSTOM PLUS
 1	impl-more|impl:P0012|top|FLAG RCURL
-1	impl-more|impl:P0012|top|OPTION STRING
-1	impl-more|impl:P0012|top|PUSHMETA KEY

@@ -722,6 +722,7 @@ fn flag_child_index(node: &rowan::GreenNodeData, kind: crate::SyntaxKind) -> Opt
                     matches!(
                         k,
                         K::WHITESPACE
+                            | K::CR_BLANK
                             | K::NEWLINE
                             | K::COMMENT
                             | K::PERCENT_COMMENT
@@ -969,6 +970,18 @@ impl DescendantsWalker<'_> {
                 crate::ParseErrorKind::SyntaxError(message),
                 Span::new(range.start + bom, range.end + bom),
             ));
+        } else if let Some((_, _, start, end)) =
+            Self::child_tokens(node, self.offset).find(|(kind, text, _, _)| {
+                *kind == K::NUMBER && super::convert::number_beyond_precision(text)
+            })
+        {
+            // `cost_spec_from_tokens` has no value for it: the cost is unknown.
+            self.result
+                .cost_brace_errors
+                .push(super::convert::beyond_precision_error(
+                    "cost",
+                    Span::new(start, end),
+                ));
         }
     }
 
@@ -1164,7 +1177,9 @@ fn tl_indented_check(
         .get(..content_start)
         .and_then(|bytes| bytes.iter().rposition(|&b| b == b'\n'))
         .map_or(0, |nl| nl + 1);
-    if content_start > line_start {
+    if content_start > line_start
+        && !super::convert::starts_after_cr_blank(stripped, line_start, content_start)
+    {
         let span = Span::new(
             line_start + bom_offset as usize,
             content_end + bom_offset as usize,
@@ -1250,14 +1265,29 @@ fn tl_value_expression_check(
         }
         offset += len;
     }
+    // In source order, as red's `value_expression_check` reports them.
+    let mut found = Vec::new();
+    let beyond = super::convert::values_beyond_precision(&toks);
     for range in super::convert::unevaluable_value_expressions(&toks) {
+        if beyond.iter().any(|i| range.contains(i)) {
+            continue;
+        }
         let start = spans[range.start].0 + bom_offset as usize;
         let end = spans[range.end - 1].1 + bom_offset as usize;
-        out.push(super::convert::unevaluable_value_error(
+        found.push(super::convert::unevaluable_value_error(
             what,
             Span::new(start, end),
         ));
     }
+    for i in beyond {
+        let (start, end) = spans[i];
+        found.push(super::convert::beyond_precision_error(
+            &format!("{what} value"),
+            Span::new(start + bom_offset as usize, end + bom_offset as usize),
+        ));
+    }
+    found.sort_by_key(|e| e.span.start);
+    out.extend(found);
 }
 
 /// The `unexpected input` diagnostic for one catch-all transaction-body line.

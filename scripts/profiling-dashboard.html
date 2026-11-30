@@ -45,10 +45,14 @@
 <h1>rustledger — profiling trends</h1>
 <p class="sub">Deterministic load&nbsp;→&nbsp;process metrics, one point per nightly run (cachegrind instruction count + dhat heap). Live from <code>history.jsonl</code>; updated by <code>profile.yml</code>.</p>
 <div id="cards" class="cards"></div>
-<h3>Instruction-count suite — the <code>rledger</code> CLI, per workload</h3>
-<p class="sub">One chart per workload from <code>scripts/instr-bench.py</code> (check cold and warm on every shape, format, error paths, BQL). Each has its own axis; compare a workload with its own history, not with its neighbors. A gap is a night the workload timed out or failed.</p>
+<h3>Instruction-count suite — the <code>rledger</code> CLI and <code>rledger-lsp</code>, per workload</h3>
+<p class="sub">One chart per workload from <code>scripts/instr-bench.py</code> (check cold and warm on every shape, format, error paths, BQL, and <code>lsp/</code> editor sessions). Each has its own axis; compare a workload with its own history, not with its neighbors. A gap is a night the workload timed out or failed.</p>
 <div id="suite" class="grid"></div>
 <table id="suite-table"></table>
+<h3>Fuel suite — the WebAssembly embeddings, in wasmtime fuel, not instructions</h3>
+<p class="sub">The <code>wasm/</code> and <code>ffi/</code> workloads, measured as the exact wasmtime fuel their artifacts burn (fuel counts WebAssembly operators, not CPU instructions, so these are never plotted against the suite above). Fuel is comparable across nights only under one wasmtime version; each point records its own (<code>wasmtime</code> in <code>history.jsonl</code>).</p>
+<div id="fuel-suite" class="grid"></div>
+<table id="fuel-table"></table>
 <h3>Pipeline and heap history</h3>
 <div class="chart"><h2>Instructions — profile_pipeline, simple shape (lower is better)</h2><svg id="c-instr"></svg></div>
 <div class="chart"><h2>Heap — total bytes &amp; allocation count</h2><svg id="c-heap"></svg></div>
@@ -79,7 +83,8 @@ async function main(){
     card('Data points', pts.length, `over ${first.date.slice(0,10)} → ${last.date.slice(0,10)}`);
 
   drawChart('c-instr', pts.filter(p => p.instructions != null), [{key:'instructions', color:'var(--line)', label:'instructions'}]);
-  drawSuite(pts);
+  drawSuite(pts, {key:'workloads', host:'suite', table:'suite-table', unit:'instructions', prefix:'s', none:'No suite data points yet.'});
+  drawSuite(pts, {key:'fuel', host:'fuel-suite', table:'fuel-table', unit:'fuel', prefix:'f', none:'No fuel data points yet.'});
   drawChart('c-heap', pts, [
     {key:'heap_total_bytes', color:'var(--line)', label:'heap bytes'},
     {key:'heap_blocks', color:'var(--line2)', label:'heap blocks'}
@@ -92,25 +97,31 @@ async function main(){
     ).join('') + '</tbody>';
 }
 
-function drawSuite(pts){
-  // Only entries written since the suite existed carry `workloads`; older ones
-  // are the profile_pipeline series above and are left out here, not zeroed.
-  const sp = pts.filter(p => p.workloads);
-  const host = document.getElementById('suite');
-  if (!sp.length){ host.innerHTML = '<p class="sub">No suite data points yet.</p>'; return; }
-  const ids = [...new Set(sp.flatMap(p => Object.keys(p.workloads)))];
+// One section of per-workload charts and its table, from the map `key` of
+// each history entry: `workloads` (instruction counts) or `fuel` (wasmtime
+// fuel). `unit` labels the points; `prefix` keeps the chart ids of two
+// sections apart.
+function drawSuite(pts, {key, host: hostId, table: tableId, unit, prefix, none}){
+  // Only entries written since the suite existed carry the map; older ones
+  // are the profile_pipeline series below and are left out here, not zeroed.
+  const sp = pts.filter(p => p[key]);
+  const host = document.getElementById(hostId);
+  if (!sp.length){ host.innerHTML = `<p class="sub">${none}</p>`; return; }
+  const ids = [...new Set(sp.flatMap(p => Object.keys(p[key])))];
   const last = sp[sp.length-1], prev = sp.length > 1 ? sp[sp.length-2] : null;
+  const at = (p, id) => p ? p[key][id] : undefined;
   const pctTxt = (a,b) => { if (a==null||b==null||!a) return '—'; const q = pct(a,b); const c = Math.abs(q) < 0.1 ? '' : (q < 0 ? 'down' : 'up'); return `<span class="${c}">${q>=0?'+':''}${q.toFixed(2)}%</span>`; };
-  host.innerHTML = ids.map((id,i) => `<div class="chart"><h2>${id}</h2><div class="meta">${last.workloads[id]==null?'<span class="err">not measured / timed out</span>':shortNum(last.workloads[id])} · vs previous ${pctTxt(prev&&prev.workloads[id], last.workloads[id])}</div><svg id="s-${i}"></svg></div>`).join('');
+  host.innerHTML = ids.map((id,i) => `<div class="chart"><h2>${id}</h2><div class="meta">${at(last,id)==null?'<span class="err">not measured / timed out</span>':shortNum(at(last,id))+' '+unit} · vs previous ${pctTxt(at(prev,id), at(last,id))}</div><svg id="${prefix}-${i}"></svg></div>`).join('');
   ids.forEach((id,i) => {
-    const series = sp.map(p => ({date:p.date, commit:p.commit, v: p.workloads[id] ?? null}));
-    drawChart(`s-${i}`, series, [{key:'v', color:'var(--line)', label:'instructions', nolegend:true}], 150, 360, 0.02);
+    const series = sp.map(p => ({date:p.date, commit:p.commit, v: at(p,id) ?? null}));
+    drawChart(`${prefix}-${i}`, series, [{key:'v', color:'var(--line)', label:unit, nolegend:true}], 150, 360, 0.02);
   });
-  const first = id => (sp.find(p => p.workloads[id] != null) || {}).workloads?.[id];
-  document.getElementById('suite-table').innerHTML =
-    `<thead><tr><th>Workload</th><th>Latest (${last.date.slice(0,10)}, <code>${(last.commit||'').slice(0,7)}</code>)</th><th>vs previous</th><th>vs first suite point</th></tr></thead><tbody>` +
-    ids.map(id => `<tr><td><code>${id}</code></td><td>${last.workloads[id]==null?'<span class="err">timed out / failed</span>':fmt(last.workloads[id])}</td><td>${pctTxt(prev&&prev.workloads[id], last.workloads[id])}</td><td>${pctTxt(first(id), last.workloads[id])}</td></tr>`).join('') + '</tbody>';
+  const first = id => at(sp.find(p => at(p,id) != null), id);
+  document.getElementById(tableId).innerHTML =
+    `<thead><tr><th>Workload</th><th>Latest ${unit} (${last.date.slice(0,10)}, <code>${(last.commit||'').slice(0,7)}</code>)</th><th>vs previous</th><th>vs first point</th></tr></thead><tbody>` +
+    ids.map(id => `<tr><td><code>${id}</code></td><td>${at(last,id)==null?'<span class="err">timed out / failed</span>':fmt(at(last,id))}</td><td>${pctTxt(at(prev,id), at(last,id))}</td><td>${pctTxt(first(id), at(last,id))}</td></tr>`).join('') + '</tbody>';
 }
+
 
 // minSpan: the y-range never shrinks below this fraction of the data, so
 // deterministic noise (~0.02%) draws flat instead of as a full-height swing.

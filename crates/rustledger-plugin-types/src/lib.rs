@@ -420,6 +420,17 @@ pub struct PluginOptions {
     /// (issue #2653).
     #[serde(default)]
     pub infer_tolerance_from_cost: bool,
+    /// The experimental `option "use_total_cost_lot_matching"`
+    /// (beancount#1055): whether a booked cost whose total is the one the
+    /// author stated (`BookedCost::try_new_stated`) is accepted when a
+    /// plugin's output is converted back, and by a native plugin that
+    /// rebuilds a booked cost (`implicit_prices`, `sell_gains`).
+    ///
+    /// HOST-SIDE ONLY: `#[serde(skip)]`, so it never crosses the wire and the
+    /// options array a WASM guest decodes is unchanged (no ABI bump). A guest
+    /// always reads `false`.
+    #[serde(skip)]
+    pub use_total_cost_lot_matching: bool,
 }
 
 impl Default for PluginOptions {
@@ -433,6 +444,7 @@ impl Default for PluginOptions {
             inferred_tolerance_default: Vec::new(),
             tolerance_multiplier: default_tolerance_multiplier(),
             infer_tolerance_from_cost: false,
+            use_total_cost_lot_matching: false,
         }
     }
 }

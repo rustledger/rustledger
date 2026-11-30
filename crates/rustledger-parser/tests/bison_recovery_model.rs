@@ -669,9 +669,8 @@ fn test_parse_recovery_runs_through_a_line_holding_a_stray_cr() {
 /// A stray `\r` between two tokens is a blank, as in beancount, and the
 /// lines after are counted as beancount counts them: here beancount reads the
 /// `open` and fails at the string under it, whose window keeps the line after
-/// it quiet. A `\r` that starts its line before a token that lexes is still an
-/// error of its own (a deliberate difference, #2980), and the lines after
-/// follow beancount all the same.
+/// it quiet. A `\r` in the blanks that start a line is no indent, as in
+/// beancount, so the dated line after it is an `open` there and here.
 #[test]
 fn test_parse_stray_cr_lines_after_follow_beancount() {
     assert_counts(&[
@@ -682,7 +681,7 @@ fn test_parse_stray_cr_lines_after_follow_beancount() {
         (
             "2024-01-01 open Assets:A\n\r2024-01-02 open Assets:B\n  \"a\"\n  Assets:A\n"
                 .to_string(),
-            vec![(2, 1), (3, 1)],
+            vec![(3, 1)],
         ),
     ]);
 }

@@ -114,6 +114,29 @@ Reinvested dividend (DRIP):
   Income:Dividends:VTI   -36.75 USD
 ```
 
+### Selling Fractional Lots at the Statement's Total (experimental)
+
+A statement gives a lot's basis to the cent, and that total divided over
+fractional units is a per-unit value no lot was bought at. Written with the
+statement's total, the sale below finds no lot:
+
+```beancount
+2024-03-15 * "VTI dividend reinvested"
+  Assets:Brokerage:VTI    1.234 VTI {{123.45 USD}}
+  Income:Dividends:VTI   -123.45 USD
+
+2024-06-03 * "Plan fee paid in shares"
+  Assets:Brokerage:VTI   -1 VTI {{100.04 USD}}
+  Expenses:Fees:Plan     100.04 USD
+```
+
+The experimental
+[`use_total_cost_lot_matching`](../reference/options.md#use-total-cost-lot-matching)
+option matches it at the cent instead, to the closest lot, and weighs the sale
+at the 100.04 USD written. It comes from an unmerged beancount pull request,
+so `bean-check` rejects a ledger that sets it. Read the reference before you
+turn it on.
+
 ### Stock Split
 
 ```beancount

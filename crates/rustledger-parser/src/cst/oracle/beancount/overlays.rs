@@ -11,8 +11,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::lexer::Lexeme;
+use crate::ParseError;
 use crate::cst::oracle::{DeviationOverlay, LineIndex, Reference, SlotKind};
-use crate::{ParseError, ParseErrorKind};
 
 /// The UTF-8 encoding of U+FEFF.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -59,57 +59,6 @@ impl DeviationOverlay<Lexeme> for EolErrorOnFailingLine {
                 // An EOL token carries the number of the line after it.
                 slot.line = slot.line.saturating_sub(1).max(1);
             }
-        }
-    }
-}
-
-/// A stray `\r` (one not part of a CRLF line end) is a blank to beancount's
-/// lexer, and to rledger's after a line's first token; rledger reports one
-/// that starts its line before a token that lexes as an error of its own
-/// (#2980), where beancount reads the line as unindented. It is claimed as
-/// rledger's own: on a line
-/// beancount reports errors on, it takes the place of one of them (the
-/// reconciler counts rledger's own errors against the line's slots first),
-/// and it stands on a line beancount reports nothing on, but not on one
-/// beancount's recovery swallows whole.
-pub(super) struct StrayCarriageReturn;
-
-impl DeviationOverlay<Lexeme> for StrayCarriageReturn {
-    fn name(&self) -> &'static str {
-        "stray-carriage-return"
-    }
-    fn compatibility_section(&self) -> &'static str {
-        "p3-a-stray-carriage-return"
-    }
-    fn claim_own_errors(
-        &self,
-        src: &str,
-        errors: &[ParseError],
-        reference: &Reference,
-        own: &mut [bool],
-    ) {
-        let b = src.as_bytes();
-        let is_stray = |i: usize| b.get(i) == Some(&b'\r') && b.get(i + 1) != Some(&b'\n');
-        // The line index, the quiet lines and the lines with slots (sorted),
-        // built once on the first stray `\r`.
-        let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
-        for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if !is_stray(e.span.start) {
-                continue;
-            }
-            // On a line beancount's recovery swallows whole (no error of its
-            // own there), the `\r` is as quiet as the rest of the line.
-            let (lines, quiet, with_slots) = index.get_or_insert_with(|| {
-                let lines = LineIndex::new(src);
-                let quiet = reference.quiet_lines(&lines);
-                let mut with_slots: Vec<u32> = reference.slots.iter().map(|s| s.line).collect();
-                with_slots.sort_unstable();
-                (lines, quiet, with_slots)
-            });
-            let line = lines.line_of(e.span.start);
-            let swallowed =
-                quiet.binary_search(&line).is_ok() && with_slots.binary_search(&line).is_err();
-            *own = !swallowed;
         }
     }
 }
@@ -289,6 +238,8 @@ impl DeviationOverlay<Lexeme> for BomOrphanLine {
         let start = ByteZeroBom.input_start(src);
         let mut moved = reference.clone();
         if start > 0 {
+            // Its line index is of `src`, not of the frame it moves to.
+            moved.lines = std::cell::OnceCell::new();
             for s in &mut moved.slots {
                 s.span = s.span.start - start..s.span.end - start;
             }
@@ -381,7 +332,7 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
         // A line the reference's recovery consumed something on, or that a
         // statement its recovery started holds, takes its verdict, as every
         // quiet line does.
-        let quiet = reference.quiet_lines(&LineIndex::new(src));
+        let quiet = reference.quiet_lines(reference.line_index(src));
         let discarded = &reference.discarded;
         let mut added = Vec::new();
         let mut last_line = 0;
@@ -464,7 +415,7 @@ impl DeviationOverlay<Lexeme> for CostMerge {
 /// compatibility policy: fixable). rledger words a malformed expression the
 /// same way; that one is a syntax error to the reference too, so only an
 /// expression on a line the reference reads without a syntax error is
-/// claimed.
+/// claimed. Told by its `number_error`, never by its wording.
 pub(super) struct DivideByZero;
 
 impl DeviationOverlay<Lexeme> for DivideByZero {
@@ -483,14 +434,12 @@ impl DeviationOverlay<Lexeme> for DivideByZero {
     ) {
         // The line index, the quiet lines and the lines with syntax slots
         // (sorted), built once on the first such error.
-        let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
+        let mut index: Option<(&LineIndex, Vec<u32>, Vec<u32>)> = None;
         for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if let ParseErrorKind::SyntaxError(m) = &e.kind
-                && m.starts_with("invalid arithmetic expression")
-            {
+            if e.number_error == Some(crate::NumberError::UnevaluableExpression) {
                 let (lines, quiet, syntax) = index.get_or_insert_with(|| {
-                    let lines = LineIndex::new(src);
-                    let quiet = reference.quiet_lines(&lines);
+                    let lines = reference.line_index(src);
+                    let quiet = reference.quiet_lines(lines);
                     let mut syntax: Vec<u32> = reference
                         .slots
                         .iter()
@@ -510,7 +459,16 @@ impl DeviationOverlay<Lexeme> for DivideByZero {
 }
 
 /// A number beyond the ~28 significant digits rledger's decimal type holds is
-/// rledger's own error (beancount's decimals are arbitrary precision).
+/// rledger's own error (beancount's decimals are arbitrary precision), in
+/// every place a number stands: an amount, a price, a cost, a balance and its
+/// tolerance, a metadata, `custom` or `pushmeta` value. Told by its
+/// `number_error`, never by its wording.
+///
+/// Claimed only on a line beancount reads and reports nothing on. On a line
+/// beancount reports, its errors there are the line's, and the reconciler
+/// pairs them with rledger's diagnostics on their tokens (an invalid token
+/// after the number keeps its name); on a line its recovery skips, it reads
+/// no number either.
 pub(super) struct DecimalPrecision;
 
 impl DeviationOverlay<Lexeme> for DecimalPrecision {
@@ -522,16 +480,31 @@ impl DeviationOverlay<Lexeme> for DecimalPrecision {
     }
     fn claim_own_errors(
         &self,
-        _src: &str,
+        src: &str,
         errors: &[ParseError],
-        _reference: &Reference,
+        reference: &Reference,
         own: &mut [bool],
     ) {
+        // The line index, the quiet lines and the lines with slots (sorted),
+        // built once on the first such error.
+        let mut index: Option<(LineIndex, Vec<u32>, Vec<u32>)> = None;
         for (e, own) in errors.iter().zip(own.iter_mut()) {
-            if let ParseErrorKind::SyntaxError(m) = &e.kind
-                && m.starts_with("invalid number in amount (likely exceeds")
-            {
-                *own = true;
+            if e.number_error == Some(crate::NumberError::BeyondPrecision) {
+                let (lines, quiet, reported) = index.get_or_insert_with(|| {
+                    let lines = LineIndex::new(src);
+                    let quiet = reference.quiet_lines(&lines);
+                    let mut reported: Vec<u32> = reference
+                        .slots
+                        .iter()
+                        .filter(|s| s.kind != SlotKind::StandIn)
+                        .map(|s| s.line)
+                        .collect();
+                    reported.sort_unstable();
+                    (lines, quiet, reported)
+                });
+                let line = lines.line_of(e.span.start);
+                *own =
+                    quiet.binary_search(&line).is_err() && reported.binary_search(&line).is_err();
             }
         }
     }
@@ -554,7 +527,6 @@ impl Overlays {
         vec![
             &ByteZeroBom,
             &EolErrorOnFailingLine,
-            &StrayCarriageReturn,
             &TagsAfterFirstPosting,
             &self.indented_comment,
             &BomOrphanLine,
@@ -571,6 +543,7 @@ impl Overlays {
 mod tests {
     use super::super::reference;
     use super::*;
+    use crate::ParseErrorKind;
 
     const COMPATIBILITY_MD: &str =
         include_str!("../../../../../../docs/reference/compatibility.md");
@@ -625,6 +598,40 @@ mod tests {
             [] as [u32; 0]
         );
         assert_eq!(slot_lines("x\u{feff}\n"), [1]);
+    }
+
+    /// A second BOM at byte 3 starts line 1 as a BOM starts any later line,
+    /// and line 1 reports the BOM's `P0026` for the token beancount reads from
+    /// it, as a later line does, with as many errors (bean-check 3.2.3:
+    /// `Invalid token: '<BOM><BOM>*x'`, one error, on either line). Line 1
+    /// named `x` (`unexpected input: invalid token 'x'`).
+    #[test]
+    fn test_byte_zero_bom_then_a_second_reports_line_1_as_a_later_line() {
+        for rest in [
+            "*x",
+            "$x",
+            "x",
+            ";x",
+            "*x y",
+            "* h x",
+            "2024-01-01 open Assets:A",
+        ] {
+            let first = format!("\u{feff}\u{feff}{rest}\n2024-01-01 open Assets:B\n");
+            let later = format!("2024-01-01 open Assets:B\n\u{feff}\u{feff}{rest}\n");
+            let kinds = |src: &str| -> Vec<ParseErrorKind> {
+                crate::parse(src)
+                    .errors
+                    .into_iter()
+                    .map(|e| e.kind)
+                    .collect()
+            };
+            assert_eq!(kinds(&first).len(), kinds(&later).len(), "{rest:?}");
+            assert_eq!(
+                kinds(&first).first(),
+                Some(&ParseErrorKind::BomInDirectiveBody),
+                "{rest:?}"
+            );
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ use super::ConversionError;
 pub(super) fn data_to_transaction(
     data: &TransactionData,
     date: NaiveDate,
+    stated_totals: bool,
 ) -> Result<Transaction, ConversionError> {
     let flag = match data.flag.as_str() {
         "*" => '*',
@@ -38,7 +39,7 @@ pub(super) fn data_to_transaction(
     let postings = data
         .postings
         .iter()
-        .map(data_to_spanned_posting)
+        .map(|p| data_to_spanned_posting(p, stated_totals))
         .collect::<Result<Vec<_>, _>>()?;
 
     let meta = data
@@ -60,7 +61,10 @@ pub(super) fn data_to_transaction(
     })
 }
 
-pub(super) fn data_to_posting(data: &PostingData) -> Result<Posting, ConversionError> {
+pub(super) fn data_to_posting(
+    data: &PostingData,
+    stated_totals: bool,
+) -> Result<Posting, ConversionError> {
     let units = data
         .units
         .as_ref()
@@ -74,7 +78,7 @@ pub(super) fn data_to_posting(data: &PostingData) -> Result<Posting, ConversionE
     let cost = data
         .cost
         .as_ref()
-        .map(|c| data_to_cost(c, units_number))
+        .map(|c| data_to_cost(c, units_number, stated_totals))
         .transpose()?;
     let price = data
         .price
@@ -108,8 +112,9 @@ pub(super) fn data_to_posting(data: &PostingData) -> Result<Posting, ConversionE
 /// [`Spanned::synthesized`].
 pub(super) fn data_to_spanned_posting(
     data: &PostingData,
+    stated_totals: bool,
 ) -> Result<Spanned<Posting>, ConversionError> {
-    let posting = data_to_posting(data)?;
+    let posting = data_to_posting(data, stated_totals)?;
     match data.span {
         Some(s) => {
             // u64-to-usize is a no-op on 64-bit hosts, which is every
@@ -157,9 +162,13 @@ pub(super) fn data_to_amount(data: &AmountData) -> Result<Amount, ConversionErro
     Ok(Amount::new(number, &data.currency))
 }
 
+/// `stated_totals` is the ledger's `use_total_cost_lot_matching`: only then
+/// is a `PerUnitFromTotal` whose total is the one the author stated accepted
+/// (`BookedCost::try_new_for`); otherwise the check is `try_new`'s, strict.
 pub(super) fn data_to_cost(
     data: &CostData,
     units_number: Option<Decimal>,
+    stated_totals: bool,
 ) -> Result<CostSpec, ConversionError> {
     use crate::types::CostNumberData;
     let parse = |s: &String| {
@@ -195,7 +204,16 @@ pub(super) fn data_to_cost(
                 per_unit: per_unit_d,
                 total: total_d,
             })?;
-            let booked = rustledger_core::BookedCost::try_new(per_unit_d, total_d, units)?;
+            // Strict unless the ledger sets `use_total_cost_lot_matching`: a
+            // total-only sale booked under it keeps its lot's per-unit cost
+            // beside the total as written (beancount#1055), and must
+            // round-trip there.
+            let booked = rustledger_core::BookedCost::try_new_for(
+                per_unit_d,
+                total_d,
+                units,
+                stated_totals,
+            )?;
             Some(rustledger_core::CostNumber::PerUnitFromTotal(booked))
         }
         None => None,

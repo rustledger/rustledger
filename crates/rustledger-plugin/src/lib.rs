@@ -56,7 +56,8 @@ pub mod wasm_dir_scan;
 
 pub use convert::{
     ConversionError, directive_to_wrapper, directive_to_wrapper_with_location,
-    directives_to_wrappers, wrapper_to_directive, wrappers_to_directives,
+    directives_to_wrappers, wrapper_to_directive, wrapper_to_directive_with,
+    wrappers_to_directives,
 };
 pub use dispatch::{
     ExternalPluginKind, ModuleHints, PluginLimits, PluginPass, PluginResolveError, PluginRunError,

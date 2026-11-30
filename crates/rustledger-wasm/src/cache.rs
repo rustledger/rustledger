@@ -855,7 +855,21 @@ use crate::types::{Error, LedgerOptions};
 /// source that parsed clean (`<BOM><BOM>; x`) has a parse error.
 /// v169: loader v85; a stray `\r` after a line's first token is a blank, so
 /// a posting holding one keeps its units and price.
-pub const CACHE_VERSION: u32 = 169;
+/// v170: loader v86; a number beyond precision in a cost spec, a balance
+/// tolerance, a metadata, `custom` or `pushmeta` value is a parse error, so a
+/// source that parsed clean has one.
+/// v171: loader v87; a line that starts with blanks holding a stray `\r` reads
+/// at column 0, so a directive after such a run loads where it was dropped.
+/// v172: loader v88; a second BOM at the start of a file is reported on line 1
+/// as `P0026`, as on any later line.
+/// v173: loader v89; a `Ledger`'s booked directives move for a source that
+/// sets the experimental `use_total_cost_lot_matching` (beancount#1055): a
+/// total-only reduction books at the precision its total is written to, where
+/// it matched its lot exactly and the option was reported unknown (`E7001`).
+/// v174: loader v89, unchanged; every directive kind beancount's grammar
+/// discards is left out of the loaded ledger, not only a transaction, so an
+/// `open` a syntax error fails opens nothing and a `Ledger`'s errors move.
+pub const CACHE_VERSION: u32 = 174;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -887,7 +901,7 @@ pub const CACHE_VERSION: u32 = 169;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 85;
+const LOADER_CACHE_VERSION_PIN: u32 = 89;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

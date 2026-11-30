@@ -16,12 +16,12 @@
 //! from a posting. In a comment the `\r` is comment text, as in beancount.
 //! See `TokenIter::stray_cr_trivia_end`.
 //!
-//! A `\r` in the blanks that start a line is no blank to beancount: its
-//! indent rule does not take it, so the line reads as unindented. That `\r`
-//! stays an error here (a deliberate difference, P3 in
-//! `docs/reference/compatibility.md`), except before an invalid token
-//! (#2966): there the line has that token's error in any case, and the `\r`
-//! is a blank rather than one error more. A lone capital glued to a stray
+//! A `\r` in the blanks that start a line is no indent to beancount: its
+//! indent rule does not take it, so the line reads as if it started at
+//! column 0. Such a run is a `CrBlank` here, trivia no rule takes as an
+//! indent, so the line reads the same (it used to be an error, P3 in
+//! `docs/reference/compatibility.md`, and the directive after it was
+//! dropped). A lone capital glued to a stray
 //! `\r` is an invalid token, as beancount's `CAPITAL` needs a space, tab or
 //! `\n` after it.
 //!
@@ -365,19 +365,82 @@ fn test_parse_cr_between_tokens_is_a_blank() {
     assert_eq!(errors(&parse(&src)), [], "{src:?}");
 }
 
-/// A `\r` in the blanks that START a line is no blank to beancount: its
-/// indent rule does not take such a run, so the line reads as unindented
-/// (`\r2024-01-01 open Equity:Opening` is an `open` there, `\r  Assets:A`
-/// in a transaction an `unexpected ACCOUNT`). It stays an error here, a
-/// deliberate difference (P3): one error at most, on the `\r`'s line.
+/// A `\r` in the blanks that START a line is no indent to beancount: its
+/// indent rule does not take such a run, so the line reads as if it started
+/// at column 0. bean-check 3.2.3 reads `\r2024-01-01 open Equity:Opening` as
+/// an `open`, with no error, wherever the `\r` stands in the run. It used to
+/// be an error here (P3), and the `open` was dropped, so every later posting
+/// to the account was `E1001 never opened`.
 #[test]
-fn test_parse_cr_in_a_line_start_run_stays_an_error() {
-    let src = "2024-01-01 open Assets:Cash\r\n\r2024-01-01 open Equity:Opening\r\n";
-    assert_invariants(src);
-    assert_eq!(
-        errors(&parse(src)),
-        [("parse error: unexpected input".to_string(), 29, 62)]
-    );
+fn test_parse_cr_in_a_line_start_run_reads_the_line_at_column_0() {
+    for run in ["\r", "\r\r", " \r", "\r ", "\t\r  ", "  \r\t"] {
+        let src = format!("2024-01-01 open Assets:Cash\r\n{run}2024-01-01 open Equity:Opening\r\n");
+        assert_clean(&src, &[CASH, OPENING]);
+        // The run is trivia of no indent.
+        let kinds: Vec<String> = tokenize_lossless(&src)
+            .iter()
+            .map(|(t, _)| format!("{t:?}"))
+            .collect();
+        assert!(
+            kinds.iter().any(|k| k.starts_with("CrBlank(")),
+            "{src:?}: {kinds:?}"
+        );
+        // A transaction after such a line is still read, and so is one
+        // before it.
+        let src = format!(
+            "2024-01-01 open Assets:Cash\n{run}2024-01-01 open Equity:Opening\n\
+             2024-01-02 * \"x\"\n  Assets:Cash  1 USD\n  Equity:Opening\n"
+        );
+        assert_clean(&src, &[CASH, OPENING, TXN]);
+        let src = format!(
+            "2024-01-01 open Assets:Cash\n2024-01-01 open Equity:Opening\n\
+             2024-01-02 * \"x\"\n  Assets:Cash  1 USD\n  Equity:Opening\n{run}2024-01-01 open Assets:B\n"
+        );
+        assert_invariants(&src);
+        assert_eq!(errors(&parse(&src)), [], "{src:?}");
+        assert_eq!(parse(&src).directives.len(), 4, "{src:?}");
+    }
+}
+
+/// `rledger format` drops such a run before a directive, which reads at
+/// column 0 either way, and keeps it before a line it copies as written, where
+/// it decides how the line lexes (`\r*` is beancount's `ASTERISK`, an error;
+/// `*` at column 0 a heading it skips).
+#[test]
+fn test_try_format_source_drops_a_line_start_cr_run_before_a_directive() {
+    for run in ["\r", " \r", "\t\r  "] {
+        let src = format!("2024-01-01 open Assets:A\n{run}2024-01-02 open Assets:B\n");
+        assert_eq!(
+            try_format_source(&src).as_deref(),
+            Ok("2024-01-01 open Assets:A\n2024-01-02 open Assets:B\n"),
+            "{src:?}"
+        );
+        let src = format!("{run}2024-01-02 open Assets:B\n");
+        assert_eq!(
+            try_format_source(&src).as_deref(),
+            Ok("2024-01-02 open Assets:B\n"),
+            "{src:?}"
+        );
+    }
+    let src = "2024-01-01 open Assets:A\n\r* x\n";
+    assert!(!parse(src).errors.is_empty());
+    assert_eq!(rustledger_parser::format::format_source(src), src);
+}
+
+/// Inside a transaction, the line after such a run is no posting: it reads
+/// at column 0, where beancount's grammar takes no account (bean-check 3.2.3:
+/// `syntax error, unexpected ACCOUNT`), so the line has the one error
+/// beancount reports there.
+#[test]
+fn test_parse_cr_in_a_line_start_run_inside_a_transaction() {
+    for run in ["\r", "\r  ", "  \r  "] {
+        let src = format!(
+            "2024-01-01 open Assets:Cash\n2024-01-01 open Equity:Opening\n\
+             2024-01-02 * \"x\"\n{run}Assets:Cash  1 USD\n  Equity:Opening\n"
+        );
+        assert_invariants(&src);
+        assert_eq!(per_line(&src), [(4, 1)], "{src:?}");
+    }
 }
 
 /// `rledger format` goes through `try_format_source`, which refused these

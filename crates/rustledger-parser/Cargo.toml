@@ -23,12 +23,16 @@ rkyv = ["dep:rkyv", "rustledger-core/rkyv"]
 [dependencies]
 rustledger-core.workspace = true
 logos.workspace = true
+# Stack buffers for the few tokens of a metadata line.
+smallvec.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 # CST migration (#1262).
 rowan.workspace = true
 # Display width (terminal cells) of account names for amount alignment (#2852).
 unicode-width.workspace = true
+# The tree builder's token and node caches (`cst::tree_builder`).
+rustc-hash.workspace = true
 num_enum.workspace = true
 # Used by the doc-hidden `__baseline_canonical_payload` helper that
 # the corpus baseline test consumes. The helper canonicalizes
@@ -47,6 +51,12 @@ proptest.workspace = true
 # Used by tests/corpus_baseline.rs to hash parser output across the
 # compat corpus for drift detection (#1262 phase 0).
 blake3.workspace = true
+# tests/lexer_no_recursive_states.rs runs logos's code generator over the
+# `Token` enum and fails on any state cycle (a recursion per repetition under
+# logos's default codegen, #2789). Cargo.lock holds one 0.16 release, the one
+# `logos` itself uses.
+logos-codegen = "0.16"
+proc-macro2 = "1"
 
 [[bench]]
 name = "parser_bench"

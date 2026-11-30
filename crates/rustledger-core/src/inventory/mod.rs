@@ -2642,11 +2642,20 @@ impl Inventory {
         cached_after: Decimal,
         delta: impl FnOnce() -> bigdecimal::BigDecimal,
     ) -> bool {
-        if !Self::is_near_ceiling(cached_after) {
-            return true;
-        }
-        let exact: bigdecimal::BigDecimal = self
-            .positions
+        !Self::is_near_ceiling(cached_after)
+            || Self::lots_total_in_range(&self.positions, currency, delta)
+    }
+
+    /// The slow half of [`Self::exact_total_in_range_near_ceiling`]: sum the
+    /// lots of `currency` in `positions` exactly, plus `delta`, and compare
+    /// with `Decimal::MAX`. Takes the store rather than `&self` so `add`
+    /// can ask it while it holds the currency's cache entry.
+    fn lots_total_in_range(
+        positions: &PositionStore,
+        currency: &str,
+        delta: impl FnOnce() -> bigdecimal::BigDecimal,
+    ) -> bool {
+        let exact: bigdecimal::BigDecimal = positions
             .iter()
             .filter(|p| p.units.currency == currency)
             .map(|p| crate::to_bigdecimal(p.units.number))
@@ -2712,13 +2721,17 @@ impl Inventory {
             currency: position.units.currency.clone(),
         };
 
+        // The currency's cache entry, looked up ONCE and held for the whole
+        // add: the running total, the cost-less merge target and the counts
+        // below all live in it. This was a `get` for the total, a second `get`
+        // for the merge target and a `get_mut` to write them back, three
+        // hashes of the same interned string per posting (an `add` runs for
+        // every posting, twice: in booking and in the validator).
+        let stats = self.units_cache.get_mut(&position.units.currency);
+
         // Compute both running totals BEFORE mutating anything, so an overflow
         // leaves the inventory untouched rather than half-updated.
-        let cached = self
-            .units_cache
-            .get(&position.units.currency)
-            .map(|s| s.total)
-            .unwrap_or_default();
+        let cached = stats.as_ref().map(|s| s.total).unwrap_or_default();
         // Python `decimal` scale semantics, not raw `checked_add` — see
         // `crate::decimal::add_python_scale`. `rust_decimal` returns the other
         // operand untouched when one side is zero, so a running total that
@@ -2745,11 +2758,7 @@ impl Inventory {
         // the first member agreeing on date and label is the one to join.
         // Buckets are a `SmallVec<[usize; 2]>`.
         let merge_idx = position.cost.as_ref().map_or_else(
-            || {
-                self.units_cache
-                    .get(&position.units.currency)
-                    .and_then(|s| s.simple_slot)
-            },
+            || stats.as_ref().and_then(|s| s.simple_slot),
             |cost| {
                 if self.indexless {
                     // No index to consult: the same test, over every lot.
@@ -2788,15 +2797,19 @@ impl Inventory {
         // review, `fuzz_booking`). Near the ceiling, check the exact total --
         // with the merged lot as it will actually be stored, since that sum
         // rounds too.
-        if !self.exact_total_in_range_near_ceiling(&position.units.currency, new_cached, || {
-            match merge_idx.zip(merged_units) {
-                Some((idx, merged)) => {
-                    crate::to_bigdecimal(merged)
-                        - crate::to_bigdecimal(self.positions[idx].units.number)
+        // (`exact_total_in_range_near_ceiling`, asked through its parts
+        // because `stats` still borrows the cache.)
+        if Self::is_near_ceiling(new_cached)
+            && !Self::lots_total_in_range(&self.positions, &position.units.currency, || {
+                match merge_idx.zip(merged_units) {
+                    Some((idx, merged)) => {
+                        crate::to_bigdecimal(merged)
+                            - crate::to_bigdecimal(self.positions[idx].units.number)
+                    }
+                    None => crate::to_bigdecimal(position.units.number),
                 }
-                None => crate::to_bigdecimal(position.units.number),
-            }
-        }) {
+            })
+        {
             return Err(overflow());
         }
 
@@ -2819,14 +2832,15 @@ impl Inventory {
         // `Hash` walks its bytes — this used to be a `get` plus an `insert`,
         // and hanging the counts off a second map made it three hashes per
         // posting, which measured as a regression on ledgers that book no
-        // cost specs. `get_mut` first so only a currency's first lot pays for
-        // an owned key.
-        if let Some(stats) = self.units_cache.get_mut(&position.units.currency) {
+        // cost specs. The entry looked up above, so only a currency's first
+        // lot pays for a second hash and an owned key.
+        let stats = if let Some(stats) = stats {
             stats.total = new_cached;
             if let Some((had_cost, had_units)) = vacated {
                 stats.counts.bump(had_cost, had_units, -1);
             }
             stats.counts.bump(occupied.0, occupied.1, 1);
+            Some(stats)
         } else {
             // No entry yet means no lot of this currency has ever been added,
             // so there is nothing to vacate: `merge_idx` came from
@@ -2846,7 +2860,8 @@ impl Inventory {
                     simple_slot: None,
                 },
             );
-        }
+            None
+        };
 
         // For positions without cost, use index for O(1) lookup
         // Apply the merge, for a cost-bearing lot as much as a cost-less one.
@@ -2900,11 +2915,16 @@ impl Inventory {
             // `push_slot`, not `len()`: with tombstones present the live
             // count is not the slot the lot lands in, and `simple_index`
             // stores slots.
-            let currency = position.units.currency.clone();
-            let idx = self.positions.push_slot(position);
             // The stats entry exists: the totals above were written before
-            // this point for every currency that reaches here.
-            self.units_cache.entry(currency).or_default().simple_slot = Some(idx);
+            // this point for every currency that reaches here, into `stats`
+            // when it was found and by the `insert` when it was not.
+            if let Some(stats) = stats {
+                stats.simple_slot = Some(self.positions.push_slot(position));
+            } else {
+                let currency = position.units.currency.clone();
+                let idx = self.positions.push_slot(position);
+                self.units_cache.entry(currency).or_default().simple_slot = Some(idx);
+            }
             return Ok(());
         }
 

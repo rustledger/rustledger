@@ -63,6 +63,7 @@ pub(crate) mod meaning;
 mod oracle;
 mod parser;
 mod syntax_kind;
+mod tree_builder;
 mod trivia;
 mod txn_header;
 

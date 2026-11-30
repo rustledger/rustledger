@@ -15,6 +15,17 @@ Guides for contributing to rustledger development.
 
 See [CONTRIBUTING.md](https://github.com/rustledger/rustledger/blob/main/CONTRIBUTING.md) for detailed setup.
 
+## Where the Docs Are Published
+
+This `docs/` directory is published to [rustledger.github.io](https://rustledger.github.io/) in two channels:
+
+| URL | Built from | Audience |
+|-----|-----------|----------|
+| [`/`](https://rustledger.github.io/) | `docs/` at the latest published release tag | Users of released binaries |
+| [`/next/`](https://rustledger.github.io/next/) | `docs/` on `main` | Unreleased changes (marked with a banner) |
+
+A docs change merged to `main` appears under `/next/` right away and under `/` with the next release, so document a feature in the PR that adds it. The site, its VitePress config, and the build live in [rustledger/rustledger.github.io](https://github.com/rustledger/rustledger.github.io).
+
 ## Guides
 
 | Guide | Description |

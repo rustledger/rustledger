@@ -866,7 +866,10 @@ use crate::types::{Error, LedgerOptions};
 /// sets the experimental `use_total_cost_lot_matching` (beancount#1055): a
 /// total-only reduction books at the precision its total is written to, where
 /// it matched its lot exactly and the option was reported unknown (`E7001`).
-pub const CACHE_VERSION: u32 = 173;
+/// v174: loader v89, unchanged; every directive kind beancount's grammar
+/// discards is left out of the loaded ledger, not only a transaction, so an
+/// `open` a syntax error fails opens nothing and a `Ledger`'s errors move.
+pub const CACHE_VERSION: u32 = 174;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

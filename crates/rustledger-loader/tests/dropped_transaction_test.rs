@@ -70,3 +70,32 @@ fn test_load_display_context_still_samples_a_discarded_transaction() {
         .format(rust_decimal::Decimal::new(1, 0), "USD");
     assert_eq!(shown, "1.00000");
 }
+
+/// Every directive kind, not only a transaction: an `open` its grammar
+/// fails (a second currency list, parser-lima
+/// `examples_data_error-duplicates`) opens nothing in beancount, so a posting
+/// to the account is `Invalid reference to unknown account` there and
+/// `E1001` here, beside the syntax error. bean-check 3.2.3 reports lines 1
+/// and 4 of this ledger.
+#[test]
+fn test_load_leaves_out_an_open_beancount_discards() {
+    let ledger = load_source(
+        "2013-05-01 open Expenses:Technology NZD NZD GBP\n\
+         2013-05-01 open Assets:Cash\n\
+         2013-05-02 open Expenses:Food\n\
+         2013-05-03 * \"a\"\n  Expenses:Technology  10 NZD\n  Assets:Cash\n",
+    );
+    let opens: Vec<String> = ledger
+        .directives
+        .iter()
+        .filter_map(|d| match &d.value {
+            Directive::Open(o) => Some(o.account.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opens, ["Assets:Cash", "Expenses:Food"]);
+    // The syntax error stays, as a load error, and the posting to the
+    // discarded `open`'s account is `never opened`.
+    let codes: Vec<&str> = ledger.errors.iter().map(|e| e.code.as_str()).collect();
+    assert_eq!(codes, ["LOAD", "E1001"]);
+}

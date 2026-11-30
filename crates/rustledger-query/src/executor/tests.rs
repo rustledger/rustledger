@@ -3568,7 +3568,7 @@ fn system_tables_describe_their_real_columns() {
   Assets:Bank  -200 USD
 2024-01-06 price HOOL 110 USD
 2024-01-07 event "location" "Paris"
-  k: "v"
+  kk: "v"
 2024-01-08 note Assets:Bank "called" #call ^ref
 2024-01-09 document Assets:Bank "statement.pdf" #doc ^ref
 2024-01-10 balance Assets:Bank 700 ~ 1 USD

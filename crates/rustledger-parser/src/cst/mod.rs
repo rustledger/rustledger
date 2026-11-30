@@ -100,22 +100,25 @@ pub fn beancount_drops_directive(source: &str) -> bool {
     drops_statement(source)
 }
 
-/// The transactions of `result` (a parse of `source`) that beancount
-/// discards, as indices into `result.directives`, ascending.
+/// The directives of `result` (a parse of `source`) that beancount discards,
+/// as indices into `result.directives`, ascending.
 ///
-/// beancount's grammar builds no statement for a transaction a syntax error
-/// fails (`Assets:A  1 $ USD`), so nothing of it reaches its entries: no
-/// posting moves a balance, and no check runs on it. rledger's parser keeps
-/// such a transaction under error recovery, for the editor; the loader
-/// leaves these out of the ledger it loads, so every report agrees with
-/// beancount's. Only a transaction a parse error starts in is asked
+/// beancount's grammar builds no statement for a directive a syntax error
+/// fails (`Assets:A  1 $ USD` in a transaction, `open Assets:A NZD NZD GBP`),
+/// so nothing of it reaches its entries: no posting moves a balance, no
+/// `open` opens its account, and no check runs on it. rledger's parser keeps
+/// such a directive under error recovery, for the editor; the loader leaves
+/// these out of the ledger it loads, so every report agrees with
+/// beancount's: a posting to an account whose `open` is discarded is
+/// `never opened`, as there (#3081 did this for transactions; every kind is
+/// asked now). Only a directive a parse error starts in is asked
 /// ([`beancount_drops_directive`] over its text and the line after it), so
 /// a clean source costs one pass over its errors; one whose next line alone
 /// fails it is kept, a documented difference (P7). The validator asks the same of a
 /// directive it reads from source text (`dropped_by_beancount` in
 /// `rustledger-validate`, for the surfaces that validate a parse directly).
 #[must_use]
-pub fn transactions_beancount_drops(source: &str, result: &crate::ParseResult) -> Vec<usize> {
+pub fn directives_beancount_drops(source: &str, result: &crate::ParseResult) -> Vec<usize> {
     if result.errors.is_empty() {
         return Vec::new();
     }
@@ -135,7 +138,6 @@ pub fn transactions_beancount_drops(source: &str, result: &crate::ParseResult) -
         .directives
         .iter()
         .enumerate()
-        .filter(|(_, d)| matches!(d.value, rustledger_core::Directive::Transaction(_)))
         .filter_map(|(i, d)| {
             let end = d.span.end.min(source.len());
             // From the start of its header line: a token before the directive

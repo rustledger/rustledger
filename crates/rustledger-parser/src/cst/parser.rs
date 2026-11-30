@@ -59,7 +59,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use rowan::GreenNodeBuilder;
+use crate::cst::tree_builder::TreeBuilder;
 
 use crate::cst::lossless_tokens::{KindTokenIter, lossless_kind_tokens};
 use crate::cst::syntax_kind::{SyntaxKind, SyntaxNode};
@@ -71,7 +71,7 @@ use crate::cst::syntax_kind::{SyntaxKind, SyntaxNode};
 /// `SOURCE_FILE`; no structural directive wrapping.
 #[must_use]
 pub fn parse_flat(source: &str) -> SyntaxNode {
-    let mut builder = GreenNodeBuilder::new();
+    let mut builder = TreeBuilder::new();
     builder.start_node(SyntaxKind::SOURCE_FILE.into());
     for (kind, range) in lossless_kind_tokens(source) {
         builder.token(kind.into(), &source[range]);
@@ -158,7 +158,7 @@ fn parse_structured_from<O: BuildObserver>(
     mut stream: KindTokenIter<'_>,
     observer: &mut O,
 ) -> SyntaxNode {
-    let mut builder = GreenNodeBuilder::new();
+    let mut builder = TreeBuilder::new();
     builder.start_node(SyntaxKind::SOURCE_FILE.into());
 
     let mut pending_leading: Vec<(SyntaxKind, Range<usize>)> = Vec::new();
@@ -334,7 +334,7 @@ mod test_counters {
 
 /// Emit a sequence of `(kind, range)` tokens into the builder.
 fn emit_tokens(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: impl IntoIterator<Item = (SyntaxKind, Range<usize>)>,
 ) {
@@ -346,7 +346,7 @@ fn emit_tokens(
 /// Consume `tokens[i..]` into `builder` up to and including the
 /// next `NEWLINE` token (or EOF). Returns the new index `i`.
 fn emit_through_terminator(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -379,7 +379,7 @@ fn emit_through_terminator(
 /// `META_ENTRY`. POSTING lines are recognized earlier in
 /// `emit_transaction_body` and never reach this helper.
 fn emit_body_sub_line<O: BuildObserver>(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     i: usize,
@@ -444,7 +444,7 @@ fn starts_meta_sub_line(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> bool
 /// entry. PR 2.2's grammar will likely subsume this when it
 /// introduces `META_ENTRY` structure.
 fn emit_directive_body<O: BuildObserver>(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -552,7 +552,7 @@ fn emit_directive_body<O: BuildObserver>(
 /// NEWLINE), any non-indented top-level token, or EOF. Any open
 /// POSTING is closed before returning.
 fn emit_transaction_body<O: BuildObserver>(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -673,7 +673,7 @@ fn emit_transaction_body<O: BuildObserver>(
 /// `NEWLINE`) that follow the last recognized sub-structure stay
 /// as flat children of `POSTING`.
 fn emit_posting_line<O: BuildObserver>(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -812,7 +812,7 @@ const fn is_arith_op(kind: SyntaxKind) -> bool {
 /// `L_BRACE` cost-spec opener, `AT` price opener, `NEWLINE`,
 /// `COMMENT`, etc.). Returns the new index.
 fn emit_amount(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -948,7 +948,7 @@ fn starts_amount_operand(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> boo
 /// unclosed paren at EOF or NEWLINE stops without emitting a
 /// closing paren — round-trip preserves bytes.
 fn emit_amount_operand(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -997,7 +997,7 @@ fn emit_amount_operand(
 /// simply has no matching close-brace child. Contents stay flat
 /// children of `COST_SPEC`.
 fn emit_cost_spec(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -1040,7 +1040,7 @@ fn emit_cost_spec(
 /// before a comment or `NEWLINE` (only swallows WS that precedes
 /// an actual amount start).
 fn emit_price_annotation(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     source: &str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
@@ -1101,7 +1101,7 @@ fn emit_price_annotation(
 /// Called with `open_posting_indent = None` is a no-op (no POSTING to
 /// close).
 fn close_open_posting_unless_attached(
-    builder: &mut GreenNodeBuilder<'_>,
+    builder: &mut TreeBuilder,
     open_posting_indent: &mut Option<usize>,
     sub_line_indent: usize,
     attach_on_equal: bool,

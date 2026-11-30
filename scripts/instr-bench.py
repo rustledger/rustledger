@@ -939,25 +939,35 @@ def self_test() -> int:
         (wd / "notes.txt").touch()
         root = pathlib.Path(tmp)
 
-        def inside() -> list[pathlib.Path]:  # ignore whatever sits above the temp dir
-            return [f for f in lsp.foreign_ledgers(own.parent, own) if root in f.parents]
+        def raises_value_error(f) -> bool:
+            try:
+                f()
+            except ValueError:
+                return True
+            return False
+
+        def found() -> list[pathlib.Path]:
+            return lsp.foreign_ledgers(wd, own)
 
         check("foreign_ledgers: the workload's own ledger and non-ledgers are not foreign",
-              inside() == [])
-        stray = root / "a" / "other.bean"
-        stray.touch()
-        check("foreign_ledgers: a ledger in an ancestor directory is found", inside() == [stray])
-        stray.unlink()
-        deep = wd.joinpath(*"12345678")
-        deep.mkdir(parents=True)
-        own = deep / "x.beancount"
-        own.touch()
+              found() == [])
+        beside = wd / "other.bean"
+        beside.touch()
+        check("foreign_ledgers: another ledger in the workspace is found", found() == [beside])
+        beside.unlink()
         (root / "a" / "other.bean").touch()
-        check("foreign_ledgers: past the include search's 8 levels, other names are not read",
-              inside() == [])
         (root / "a" / "main.bean").touch()
-        check("foreign_ledgers: a COMMON_ROOT_NAMES file is found at any height",
-              inside() == [root / "a" / "main.bean"])
+        check("foreign_ledgers: ledgers above the workspace are not read, by any name",
+              found() == [])
+        sub = wd / "sub"
+        sub.mkdir()
+        own = sub / "x.beancount"
+        own.touch()
+        (wd / "main.bean").touch()
+        check("foreign_ledgers: a ledger between the file and the workspace folder is found",
+              found() == [wd / "main.bean", wd / "x.beancount"])
+        check("foreign_ledgers: a ledger outside the workspace is refused",
+              raises_value_error(lambda: lsp.foreign_ledgers(sub / "deeper", own)))
     ledger = '2020-01-01 open A\n2020-01-02 * "P" "n"\n  A 1 USD\n2020-01-03 * "Q" "m"\n'
     edited, i = lsp.one_line_edit(ledger)
     diff = [k for k, (x, y) in enumerate(zip(ledger.split("\n"), edited.split("\n"))) if x != y]

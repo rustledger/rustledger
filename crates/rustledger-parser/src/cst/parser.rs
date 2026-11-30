@@ -1662,7 +1662,12 @@ mod tests {
     /// similar) and propagate the choice to the three call sites.
     #[test]
     fn is_comment_token_covers_all_comment_class_trivia() {
-        let non_comment_trivia = [SyntaxKind::BOM, SyntaxKind::WHITESPACE, SyntaxKind::NEWLINE];
+        let non_comment_trivia = [
+            SyntaxKind::BOM,
+            SyntaxKind::WHITESPACE,
+            SyntaxKind::CR_BLANK,
+            SyntaxKind::NEWLINE,
+        ];
 
         let mut trivia_missed_from_comment: Vec<SyntaxKind> = Vec::new();
         let mut comment_not_trivia: Vec<SyntaxKind> = Vec::new();

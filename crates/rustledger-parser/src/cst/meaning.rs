@@ -149,7 +149,7 @@ const fn is_comment(kind: SyntaxKind) -> bool {
 const fn is_trivia(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::WHITESPACE | SyntaxKind::NEWLINE | SyntaxKind::BOM
+        SyntaxKind::WHITESPACE | SyntaxKind::CR_BLANK | SyntaxKind::NEWLINE | SyntaxKind::BOM
     ) || is_comment(kind)
 }
 

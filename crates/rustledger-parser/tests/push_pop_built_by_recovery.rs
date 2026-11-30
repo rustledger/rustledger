@@ -134,8 +134,7 @@ fn test_parse_push_on_a_failed_line_still_pushes_nothing() {
 fn test_parse_absent_pop_beancount_builds_is_its_lines_one_error() {
     // beancount reads the `\r` as a blank and builds the pop, of a tag never
     // pushed: its one error on line 2 is `Attempting to pop absent tag`.
-    // rledger reports that error, and the stray `\r` (compatibility.md, P3)
-    // does not stand for a second one there.
+    // rledger reports that error, and reads the stray `\r` as the blank it is.
     let src = "  \npoptag \r #a\n";
     assert_eq!(errors(&both(src), src), [(2, "absent tag")]);
     let src = "poptag\r#a\n";

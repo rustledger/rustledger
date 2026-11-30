@@ -320,6 +320,7 @@ impl BuildObserver for Recorder<'_> {
         if !super::directive_header::is_plain_meta_line(tokens) {
             if super::directive_header::first_meta_defect(tokens, end, self.src).is_some()
                 || super::convert::unevaluable_meta_value(tokens, self.src).is_some()
+                || super::convert::meta_number_beyond_precision(tokens, self.src).is_some()
             {
                 self.flags |= META;
             }
@@ -364,7 +365,7 @@ impl BuildObserver for Recorder<'_> {
 
     fn cost_spec(&mut self, tokens: &[Token]) {
         // `DescendantsWalker::cost_spec_errors`: an opener with no closer, or
-        // the shape rule.
+        // the shape rule, or a number beyond precision.
         let unclosed = tokens
             .iter()
             .any(|(k, _)| matches!(k, K::L_BRACE | K::L_DOUBLE_BRACE | K::L_BRACE_HASH))
@@ -373,6 +374,12 @@ impl BuildObserver for Recorder<'_> {
                 .any(|(k, _)| matches!(k, K::R_BRACE | K::R_DOUBLE_BRACE));
         if unclosed
             || super::cost_spec_shape::first_cost_spec_defect(tokens.iter().cloned()).is_some()
+            || tokens.iter().any(|(k, r)| {
+                *k == K::NUMBER
+                    && super::convert::number_beyond_precision(
+                        self.src.get(r.clone()).unwrap_or_default(),
+                    )
+            })
         {
             self.checks.walk |= WALK;
         }
@@ -397,6 +404,7 @@ pub(super) fn txn_header_tokens(tokens: &[Token]) -> &[Token] {
             !matches!(
                 kind,
                 K::WHITESPACE
+                    | K::CR_BLANK
                     | K::NEWLINE
                     | K::COMMENT
                     | K::PERCENT_COMMENT

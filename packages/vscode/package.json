@@ -77,8 +77,24 @@
         "rustledger.journalFile": {
           "type": "string",
           "default": "",
-          "description": "Path to the root journal file. Relative paths resolve against the workspace folder, so each folder in a multi-root workspace can point at its own ledger from its .vscode/settings.json. Leave empty to auto-discover.",
+          "description": "Path to the root journal file. Relative paths resolve against the workspace folder, so each folder in a multi-root workspace can point at its own ledger from its .vscode/settings.json. Leave empty to auto-discover inside the workspace folder. This is the only way to use a root journal above the workspace folder.",
           "scope": "resource"
+        },
+        "rustledger.rootSearchMaxFiles": {
+          "type": "integer",
+          "default": 512,
+          "minimum": 1,
+          "maximum": 100000,
+          "scope": "resource",
+          "description": "With no journalFile, the most files the server reads while looking for a root journal that includes the opened file. Raise it if a large directory of statements hides an unconventionally named root above it. It changes how much is read, never how far up: nothing above the workspace folder is searched; set journalFile for a root there."
+        },
+        "rustledger.rootSearchMaxBytes": {
+          "type": "integer",
+          "default": 67108864,
+          "minimum": 1,
+          "maximum": 1073741824,
+          "scope": "resource",
+          "description": "With no journalFile, the most bytes (across all files, default 64 MiB) the server reads while looking for a root journal that includes the opened file. Like rootSearchMaxFiles, it never widens the search beyond the workspace folder."
         },
         "rustledger.checkForUpdates": {
           "type": "boolean",

@@ -154,9 +154,22 @@ pub struct Reference {
     /// The reduction trace: every dropped statement, and the built ones when
     /// the oracle was asked for them.
     pub statements: Vec<Statement>,
+    /// The line index of the source these offsets are in, built on first use
+    /// ([`Self::line_index`]) and shared by every overlay and the
+    /// reconciler, which each built their own. Cleared when the offsets move
+    /// to another frame ([`Self::shift`]).
+    pub lines: std::cell::OnceCell<LineIndex>,
 }
 
 impl Reference {
+    /// The [`LineIndex`] of `src`, the text this reference's offsets are in,
+    /// built once and then shared.
+    pub fn line_index(&self, src: &str) -> &LineIndex {
+        let lines = self.lines.get_or_init(|| LineIndex::new(src));
+        debug_assert_eq!(lines.len, src.len(), "a line index of another text");
+        lines
+    }
+
     /// The sorted lines (of `lines`' source) the reference's recovery
     /// consumed something on, or that a statement it rebuilt holds: where
     /// rledger's syntax diagnostics yield to the reference.
@@ -230,6 +243,9 @@ impl Reference {
     /// Moves every offset `by` bytes later: from the frame of a text the
     /// reference read to that of a source it is a suffix of.
     pub fn shift(&mut self, by: usize) {
+        if by > 0 {
+            self.lines = std::cell::OnceCell::new();
+        }
         let mv = |r: &mut Range<usize>| *r = r.start + by..r.end + by;
         for s in &mut self.slots {
             mv(&mut s.span);
@@ -349,19 +365,20 @@ pub enum ErrorClass {
 }
 
 /// Line numbers of byte offsets in one source text.
+#[derive(Clone, Debug)]
 pub struct LineIndex {
     /// Offsets of every `\n`.
     newlines: Vec<usize>,
+    /// The length of the text, to tell it from another one.
+    len: usize,
 }
 
 impl LineIndex {
     pub fn new(src: &str) -> Self {
         Self {
-            newlines: src
-                .bytes()
-                .enumerate()
-                .filter_map(|(i, b)| (b == b'\n').then_some(i))
-                .collect(),
+            // `match_indices` finds each `\n` with `memchr`, not byte by byte.
+            newlines: src.match_indices('\n').map(|(i, _)| i).collect(),
+            len: src.len(),
         }
     }
 
@@ -403,7 +420,9 @@ pub struct Claims {
 /// claimed, and `synthesize` builds the diagnostic for a slot no rledger
 /// diagnostic covers. `one_statement(from, to)` says whether the text between
 /// the two offsets can be one statement's: its line ends, if any, are inside
-/// tokens (strings) the format lets run over them. The result is sorted by
+/// tokens (strings) the format lets run over them. `names(e, slot)` says
+/// whether diagnostic `e` names `slot`'s token outright, so it is taken for
+/// the slot before a tighter diagnostic on the token. The result is sorted by
 /// start.
 pub fn reconcile(
     lines: &LineIndex,
@@ -413,6 +432,7 @@ pub fn reconcile(
     classify: impl Fn(&ParseError) -> ErrorClass,
     synthesize: impl Fn(&Slot) -> ParseError,
     one_statement: impl Fn(usize, usize) -> bool,
+    names: impl Fn(&ParseError, &Slot) -> bool,
 ) -> Vec<ParseError> {
     let owned_line = |line: u32| claims.own_lines.binary_search(&line).is_ok();
     // A diagnostic made for a slot starts on the line the slot is reported
@@ -577,8 +597,9 @@ pub fn reconcile(
             }) {
                 j += 1;
             }
-            // Of the diagnostics on the slot's token, the tightest names it
-            // best (an invalid date over a whole-amount "trailing tokens").
+            // Of the diagnostics on the slot's token, one that `names` it
+            // first, then the tightest (an invalid date over a whole-amount
+            // "trailing tokens").
             // A few at most overlap one token; the window is capped so a
             // pathological line stays linear.
             let best = candidates
@@ -593,10 +614,10 @@ pub fn reconcile(
                 .filter_map(|(k, c)| {
                     c.as_ref()
                         .filter(|(_, e)| overlaps(e.span, &slot.span))
-                        .map(|(_, e)| (e.span.end - e.span.start, k))
+                        .map(|(_, e)| (!names(e, slot), e.span.end - e.span.start, k))
                 })
                 .min()
-                .map(|(_, k)| k);
+                .map(|(_, _, k)| k);
             let hit = best
                 .and_then(|k| candidates.get_mut(k))
                 .and_then(Option::take);
@@ -696,6 +717,7 @@ mod tests {
             },
             |s| err(s.span.start, s.span.end, &s.message),
             |_, _| false,
+            |_, _| false,
         )
         .into_iter()
         .map(|e| format!("{}:{}", lines.line_of(e.span.start), e.message()))
@@ -712,6 +734,7 @@ mod tests {
             discarded: std::iter::once(8..11).collect(),
             rebuilt: Vec::new(),
             statements: vec![],
+            lines: std::cell::OnceCell::new(),
         };
         let errors = vec![
             err(4, 7, "mine"),     // line 1, keeps the second slot
@@ -775,6 +798,7 @@ mod tests {
                 |_| ErrorClass::Syntax,
                 |s| err(s.span.start, s.span.end, &s.message),
                 |_, _| one_statement,
+                |_, _| false,
             )
             .into_iter()
             .map(|e| (lines.line_of(e.span.start), e.span.end, e.message()))
@@ -801,6 +825,7 @@ mod tests {
             discarded: Vec::new(),
             rebuilt: Vec::new(),
             statements: vec![],
+            lines: std::cell::OnceCell::new(),
         };
         let errors = vec![ParseError::new(
             ParseErrorKind::InvalidPoptag("t".to_string()),

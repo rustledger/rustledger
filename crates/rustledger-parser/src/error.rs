@@ -24,6 +24,9 @@ pub struct ParseError {
     /// The check of a read entry that raised this error, or `None` for an
     /// error of the grammar or the lexer. See [`EntryCheck`].
     pub check: Option<EntryCheck>,
+    /// Why a number the grammar read has no value, or `None` for any other
+    /// error. See [`NumberError`].
+    pub number_error: Option<NumberError>,
 }
 
 impl ParseError {
@@ -36,7 +39,16 @@ impl ParseError {
             context: None,
             hint: None,
             check: None,
+            number_error: None,
         }
+    }
+
+    /// Mark this error as rledger's own verdict on a number the grammar
+    /// read: see [`NumberError`].
+    #[must_use]
+    pub const fn with_number_error(mut self, number_error: NumberError) -> Self {
+        self.number_error = Some(number_error);
+        self
     }
 
     /// Mark this error as raised by `check`, a check of an entry the
@@ -238,6 +250,27 @@ pub enum EntryCheck {
     DuplicateMetadata,
     /// More than two strings (payee and narration) on a transaction header.
     TooManyStrings,
+}
+
+/// Why a number the grammar has read has no value.
+///
+/// This is rledger's own verdict, not a syntax error of the format's grammar,
+/// which reads the text. These are reported as parse errors (`P0012`, in
+/// the [`ParseErrorKind::SyntaxError`] wording); [`ParseError::number_error`]
+/// is what tells them apart, so code that treats them differently (the
+/// reference-oracle reconciliation, which keeps them as rledger's own)
+/// matches on a value rather than on a message's wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NumberError {
+    /// An arithmetic expression with no value: a division by zero, an
+    /// overflow, an inexact quotient below `1e-28`. In an amount, a
+    /// malformed expression is worded and marked the same way.
+    UnevaluableExpression,
+    /// A number with more significant digits than rledger's decimal type
+    /// holds (about 28). beancount's decimals are arbitrary precision, so it
+    /// reads the number.
+    BeyondPrecision,
 }
 
 /// The start of the parse error for a cost and price in different currencies.

@@ -428,6 +428,18 @@ impl MetadataBuilder {
         }
     }
 
+    /// An empty builder with room for `capacity` entries, for a caller that
+    /// knows how many it will push: the entries are then one allocation, not
+    /// one per push while the map is small (`Metadata::push_entry` grows it a
+    /// slot at a time) and a trim when it is turned into a directive's
+    /// `MetaMap`.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            map: Metadata::with_capacity(capacity),
+        }
+    }
+
     /// Append an entry. A key pushed before is resolved in [`Self::build`].
     pub fn push(&mut self, key: impl Into<InternedStr>, value: MetaValue) {
         self.map.push_entry(key.into(), value);
@@ -756,6 +768,35 @@ mod tests {
             reference.extend(pairs.iter().cloned());
             assert_eq!(pairs_of(&extended), inserted(&reference), "Extend, n={n}");
         }
+    }
+
+    /// A builder sized up front builds what an unsized one does, both ways
+    /// (`build`, `build_keeping_first`), with room for fewer, as many or more
+    /// entries than are pushed, and holds the entries in one allocation when
+    /// the size was right.
+    #[test]
+    fn test_metadata_builder_with_capacity_builds_as_new() {
+        let pairs = [("a", s("1")), ("b", s("2")), ("a", s("3")), ("c", s("4"))];
+        let fill = |mut b: MetadataBuilder| {
+            for (k, v) in &pairs {
+                b.push(*k, v.clone());
+            }
+            b
+        };
+        for capacity in [0, 2, pairs.len(), 10] {
+            assert_eq!(
+                pairs_of(&fill(MetadataBuilder::with_capacity(capacity)).build()),
+                pairs_of(&fill(MetadataBuilder::new()).build()),
+                "build, capacity {capacity}"
+            );
+            assert_eq!(
+                pairs_of(&fill(MetadataBuilder::with_capacity(capacity)).build_keeping_first()),
+                pairs_of(&fill(MetadataBuilder::new()).build_keeping_first()),
+                "build_keeping_first, capacity {capacity}"
+            );
+        }
+        let sized = fill(MetadataBuilder::with_capacity(pairs.len()));
+        assert_eq!(sized.map.entries.capacity(), pairs.len());
     }
 
     #[test]

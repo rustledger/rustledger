@@ -2,7 +2,7 @@
 //!
 //! Two-path design.
 //!
-//! **Happy path (clean parse).** Runs [`format_document`] — same code
+//! **Happy path (clean parse).** Runs [`format_document`](super::formatting::format_document) — same code
 //! path as `textDocument/formatting` — and clips the resulting edits to
 //! the user's selection. Each emitted edit is a minimal line-or-sub-line
 //! diff produced by `similar::TextDiff::from_lines`, so cursor positions
@@ -12,7 +12,7 @@
 //! produces semantically wrong content. This is the standard LSP
 //! "format only edits fully inside the selection" policy.
 //!
-//! **Fallback path (parse errors).** When [`format_document`] declines
+//! **Fallback path (parse errors).** When [`format_document`](super::formatting::format_document) declines
 //! to format because the file has parse errors, the private
 //! `fallback_cst_snap_edit` helper runs as the second-chance path: it
 //! walks the cached CST root via

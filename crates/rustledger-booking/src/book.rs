@@ -1961,7 +1961,12 @@ impl BookingEngine {
     /// Reductions are a minority of transactions in a real ledger, so this
     /// widens the gate without reopening that regression.
     fn rollback_needed(&self, txn: &Transaction) -> bool {
-        self.overflow_is_possible(txn) || self.has_reduction(txn)
+        // The reduction half first: it reads the postings and, for a
+        // cost-bearing one only, the account's method, where the overflow
+        // half looks up every posting's inventory and asks it for headroom.
+        // Both are pure, so the order changes only what a transaction that
+        // reduces pays: nothing for the overflow half it no longer needs.
+        self.has_reduction(txn) || self.overflow_is_possible(txn)
     }
 
     /// Whether any posting could fail the way a reduction fails.
@@ -1978,8 +1983,13 @@ impl BookingEngine {
                 // exactly the unbookable kind that needs the rollback.
                 return true;
             };
-            let method = self.method_for(&posting.account);
-            if method == BookingMethod::None {
+            // Carrying a cost spec is what makes a posting able to reduce
+            // (below), so a posting without one is answered before the
+            // account's method is looked up: most postings carry none.
+            let Some(spec) = posting.cost.as_deref() else {
+                return false;
+            };
+            if self.method_for(&posting.account) == BookingMethod::None {
                 // NONE accumulates every posting as an augmentation and never
                 // matches a lot, so it cannot fail this way.
                 return false;
@@ -2003,9 +2013,7 @@ impl BookingEngine {
             // that does not depend on state, so it cannot be falsified by the
             // transaction itself. Strictly more conservative: every posting
             // this used to catch carries a cost spec too.
-            let Some(spec) = posting.cost.as_deref() else {
-                return false;
-            };
+            //
             // `{*}` fails in BOTH directions (#2068). It is checked against the
             // pool booking recorded, and a positive-units posting can be a
             // reduction too — closing a short reduces cost-bearing lots while

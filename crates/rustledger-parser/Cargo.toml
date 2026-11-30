@@ -23,6 +23,8 @@ rkyv = ["dep:rkyv", "rustledger-core/rkyv"]
 [dependencies]
 rustledger-core.workspace = true
 logos.workspace = true
+# Stack buffers for the few tokens of a metadata line.
+smallvec.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 # CST migration (#1262).

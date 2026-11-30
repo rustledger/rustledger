@@ -29,6 +29,21 @@
 //! is built every time. Nothing reads the sharing but memory, and memory
 //! stays what it was. `test_tree_builder_shares_as_rowan_does` pins the rule
 //! against `GreenNodeBuilder`.
+//!
+//! **The caches outlive a builder when the caller wants them to.** The table,
+//! the token map with its front and the node map are a [`TreeCache`], which a
+//! builder owns (inline, not behind a reference, which the token path would
+//! read through on every token) and hands back when it finishes
+//! ([`TreeBuilder::finish_keeping_cache`]). A parse builds with a cache of
+//! its own; a caller that
+//! parses many small texts (BQL `PRINT`, one entry at a time) keeps one
+//! cache for all of them, so a token or node an earlier text interned is
+//! found instead of built, and the cache is not allocated and grown from
+//! empty for every text. A cache only decides which equal elements are
+//! shared: every element it holds is kept alive by it, so an identity in the
+//! node map is never reused by another element, and a tree comes out the
+//! same, shared within itself the same way, whatever the cache held before
+//! (`test_tree_cache_carried_over_builds_the_same_trees`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -50,12 +65,18 @@ const SPACES: &str = "                ";
 const MAX_SHARED_CHILDREN: usize = 3;
 
 /// A tree builder with rowan's `GreenNodeBuilder` interface (see the module
-/// docs).
+/// docs), interning into the [`TreeCache`] it owns.
 pub(super) struct TreeBuilder {
     parents: Vec<(SyntaxKind, usize)>,
     /// The current branch's children, each with whether it is shared (rowan:
     /// has a non-zero hash), which decides whether its parent can be.
     children: Vec<(bool, Element)>,
+    cache: TreeCache,
+}
+
+/// The tokens and nodes a [`TreeBuilder`] interns, kept for as long as its
+/// owner wants: one parse, or many (see the module docs).
+pub(super) struct TreeCache {
     /// `" "` to `"                "`, by length.
     spaces: [Option<GreenToken>; MAX_SPACES + 1],
     lf: Option<GreenToken>,
@@ -137,17 +158,32 @@ fn element_id(element: &Element) -> usize {
     }
 }
 
-impl TreeBuilder {
-    pub(super) fn new() -> Self {
+impl Default for TreeCache {
+    fn default() -> Self {
         Self {
-            parents: Vec::new(),
-            children: Vec::new(),
             spaces: Default::default(),
             lf: None,
             crlf: None,
             tokens: HashMap::default(),
             front: Box::new([const { None }; FRONT]),
             nodes: HashMap::default(),
+        }
+    }
+}
+
+impl TreeBuilder {
+    /// A builder with a fresh cache.
+    pub(super) fn new() -> Self {
+        Self::with_cache(TreeCache::default())
+    }
+
+    /// A builder interning into `cache`, which earlier builders may have
+    /// filled; [`Self::finish_keeping_cache`] hands it back.
+    pub(super) const fn with_cache(cache: TreeCache) -> Self {
+        Self {
+            parents: Vec::new(),
+            children: Vec::new(),
+            cache,
         }
     }
 
@@ -163,15 +199,16 @@ impl TreeBuilder {
     /// A blank of spaces or a line ending, from the table.
     #[inline]
     fn trivia(&mut self, kind: SyntaxKind, text: &str) -> Option<GreenToken> {
+        let cache = &mut self.cache;
         let slot = if kind == WHITESPACE {
             if text.len() > MAX_SPACES || !SPACES.starts_with(text) {
                 return None;
             }
-            &mut self.spaces[text.len()]
+            &mut cache.spaces[text.len()]
         } else if kind == NEWLINE {
             match text {
-                "\n" => &mut self.lf,
-                "\r\n" => &mut self.crlf,
+                "\n" => &mut cache.lf,
+                "\r\n" => &mut cache.crlf,
                 _ => return None,
             }
         } else {
@@ -187,9 +224,10 @@ impl TreeBuilder {
     /// shape first (`FRONT`), which a ledger's repeated keys, accounts and
     /// currencies hit, then the map, which holds every token.
     fn cached(&mut self, kind: SyntaxKind, text: &str) -> GreenToken {
+        let cache = &mut self.cache;
         let same = |t: &GreenToken| t.kind() == kind && t.text() == text;
         let slot = front_slot(kind, text);
-        if let Some(t) = &self.front[slot]
+        if let Some(t) = &cache.front[slot]
             && same(t)
         {
             return t.clone();
@@ -197,7 +235,7 @@ impl TreeBuilder {
         let mut h = rustc_hash::FxHasher::default();
         kind.hash(&mut h);
         text.hash(&mut h);
-        let token = match self.tokens.entry(h.finish()) {
+        let token = match cache.tokens.entry(h.finish()) {
             Entry::Occupied(mut entry) => {
                 let bucket = entry.get_mut();
                 match bucket {
@@ -219,7 +257,7 @@ impl TreeBuilder {
                 .insert(Bucket::One(GreenToken::new(kind, text)))
                 .first(),
         };
-        self.front[slot] = Some(token.clone());
+        cache.front[slot] = Some(token.clone());
         token
     }
 
@@ -246,13 +284,13 @@ impl TreeBuilder {
             for (slot, (_, child)) in key.children.iter_mut().zip(children) {
                 *slot = element_id(child);
             }
-            if let Some(node) = self.nodes.get(&key) {
+            if let Some(node) = self.cache.nodes.get(&key) {
                 let node = node.clone();
                 self.children.truncate(first);
                 node
             } else {
                 let node = GreenNode::new(kind, self.children.drain(first..).map(|(_, c)| c));
-                self.nodes.insert(key, node.clone());
+                self.cache.nodes.insert(key, node.clone());
                 node
             }
         } else {
@@ -262,13 +300,18 @@ impl TreeBuilder {
     }
 
     /// The finished tree: the one node left.
-    pub(super) fn finish(mut self) -> GreenNode {
+    pub(super) fn finish(self) -> GreenNode {
+        self.finish_keeping_cache().0
+    }
+
+    /// The finished tree, and the cache, for a later builder.
+    pub(super) fn finish_keeping_cache(mut self) -> (GreenNode, TreeCache) {
         assert!(
             self.parents.is_empty() && self.children.len() == 1,
             "unbalanced start_node / finish_node"
         );
         match self.children.pop() {
-            Some((_, NodeOrToken::Node(node))) => node,
+            Some((_, NodeOrToken::Node(node))) => (node, self.cache),
             _ => unreachable!("the root is a node"),
         }
     }
@@ -278,7 +321,7 @@ impl TreeBuilder {
 mod tests {
     use rowan::{GreenNodeBuilder, NodeOrToken};
 
-    use super::TreeBuilder;
+    use super::{TreeBuilder, TreeCache};
     use crate::cst::parser::parse_structured;
 
     /// The builder operations that build `node`, in order.
@@ -374,6 +417,47 @@ mod tests {
                 sharing(&theirs),
                 "shared differently for {source:?}"
             );
+        }
+    }
+
+    /// A cache carried over from earlier parses builds the trees a fresh
+    /// cache builds: equal, and shared within themselves the same way. The
+    /// texts repeat tokens, three-child nodes (amounts) and blanks across
+    /// one another, in both orders, so later parses find what earlier ones
+    /// interned; each text is also parsed twice in a row. A token taken from
+    /// the cache for the wrong text shows as a tree whose text is not the
+    /// source.
+    #[test]
+    fn test_tree_cache_carried_over_builds_the_same_trees() {
+        use crate::cst::parser::{build_structured_stripped, parse_structured_stripped};
+        let texts = [
+            "",
+            "2020-01-01 open Assets:A USD\n",
+            "2020-01-01 * \"p\" \"n\"\n  Assets:A  1.00 USD\n  Assets:B  -1.00 USD\n",
+            "2020-01-02 * \"p\" \"n\"\n  Assets:A  1.00 USD\n  Assets:B  -1.00 USD\n",
+            "2020-01-01 * \"p\"\n  id: \"x\"\n  n: 1\n  Assets:A                 5 USD {2 EUR} @ 3 EUR\n\
+             \tk: TRUE\n    k: TRUE\n  Assets:B\r\n\r\n; c\n2020-01-02 balance Assets:A 5 USD\n",
+            "2020-01-01 *\n Aa:B 1 USD{,{*",
+            "                                        \n  x\n",
+            "2020-01-03 price HOOL 1.00 USD\n2020-01-03 price HOOL 1.00 USD\n",
+        ];
+        for order in [texts.to_vec(), texts.iter().rev().copied().collect()] {
+            let mut cache: Option<TreeCache> = None;
+            for text in order.iter().flat_map(|t| [*t, *t]) {
+                let fresh = parse_structured_stripped(text);
+                let carried = build_structured_stripped(text, &mut (), Some(&mut cache));
+                assert_eq!(carried.text().to_string(), text, "the tree is the text");
+                assert_eq!(
+                    fresh.green(),
+                    carried.green(),
+                    "different trees for {text:?}"
+                );
+                assert_eq!(
+                    sharing(fresh.green()),
+                    sharing(carried.green()),
+                    "shared differently for {text:?}"
+                );
+            }
         }
     }
 }

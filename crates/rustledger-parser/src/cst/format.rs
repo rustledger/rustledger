@@ -792,9 +792,79 @@ fn try_format(
 /// and wants canonical text — `rledger add`, `rledger extract`,
 /// the FFI `format.entry` / `format.entries` endpoints — should
 /// call this function instead of reinventing the pipeline.
+///
+/// A caller rendering many small batches one after another (BQL `PRINT`,
+/// one call per entry) uses a [`Canonicalizer`] instead: the same
+/// pipeline, with one tree cache kept across the calls.
 pub fn canonicalize_directives<'a, I>(
     directives: I,
     config: &rustledger_core::format::FormatConfig,
+) -> Result<String, CanonicalizeError>
+where
+    I: IntoIterator<Item = &'a rustledger_core::Directive>,
+    I::IntoIter: ExactSizeIterator,
+{
+    Canonicalizer::new().canonicalize(directives, config)
+}
+
+/// [`canonicalize_directives`], for a caller that calls it many times.
+///
+/// BQL `PRINT` renders each entry on its own (one batch would align amounts
+/// across entries), so it canonicalizes thousands of one-entry texts. Each
+/// reparse of such a text built its syntax tree with a tree cache of its own
+/// (the tree builder's blank table, token map and its front, and node map),
+/// allocated and grown from empty only to be dropped after a few dozen
+/// tokens. A `Canonicalizer` keeps one tree cache for all its calls, so an
+/// account, a currency or a posting's amount node seen in an earlier entry is
+/// found there.
+///
+/// Every call is exactly [`canonicalize_directives`]: the same pipeline,
+/// the same checks, the same output; the cache only decides which equal
+/// tree elements are shared. It grows with the distinct tokens of what it
+/// has rendered, and is freed with the `Canonicalizer`.
+#[derive(Default)]
+pub struct Canonicalizer {
+    cache: Option<super::tree_builder::TreeCache>,
+}
+
+impl std::fmt::Debug for Canonicalizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Canonicalizer").finish_non_exhaustive()
+    }
+}
+
+impl Canonicalizer {
+    /// A canonicalizer with an empty cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// [`canonicalize_directives`] of `directives`, with this
+    /// canonicalizer's cache.
+    ///
+    /// # Errors
+    ///
+    /// As [`canonicalize_directives`].
+    pub fn canonicalize<'a, I>(
+        &mut self,
+        directives: I,
+        config: &rustledger_core::format::FormatConfig,
+    ) -> Result<String, CanonicalizeError>
+    where
+        I: IntoIterator<Item = &'a rustledger_core::Directive>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        canonicalize_with(directives, config, &mut self.cache)
+    }
+}
+
+/// The one implementation of [`canonicalize_directives`] and
+/// [`Canonicalizer::canonicalize`].
+fn canonicalize_with<'a, I>(
+    directives: I,
+    config: &rustledger_core::format::FormatConfig,
+    cache: &mut Option<super::tree_builder::TreeCache>,
 ) -> Result<String, CanonicalizeError>
 where
     I: IntoIterator<Item = &'a rustledger_core::Directive>,
@@ -809,7 +879,7 @@ where
     let raw = rustledger_core::format::format_directives(iter, config);
     // Without the LSP's occurrence indices, which nothing here reads: BQL
     // `PRINT` calls this once per entry.
-    let parse_result = crate::parse_without_occurrences(&raw);
+    let parse_result = super::convert::parse_without_occurrences_cached(&raw, cache);
     if !parse_result.errors.is_empty() {
         return Err(CanonicalizeError::ReparseFailed {
             errors: parse_result
@@ -5137,6 +5207,50 @@ mod tests {
              {ROUNDTRIP_KNOWN_ZERO_DIRECTIVE_FIXTURES}). A parser \
              regression or a broken fixture is silently dropping coverage."
         );
+    }
+
+    /// One [`super::Canonicalizer`] kept across many calls (BQL `PRINT`'s
+    /// use: one directive per call, its cache holding every earlier call's
+    /// tokens) gives what a fresh [`super::canonicalize_directives`] gives
+    /// on each, errors included. Every directive of every fixture goes
+    /// through the one canonicalizer, one at a time and then the fixture
+    /// whole, so later calls meet tokens and nodes cached by earlier ones.
+    #[test]
+    fn test_canonicalizer_reused_matches_canonicalize_directives() {
+        use rustledger_core::format::FormatConfig;
+        let cfg = FormatConfig::default();
+        let mut canonicalizer = super::Canonicalizer::new();
+        let mut calls = 0usize;
+        let mut check = |dirs: &[&rustledger_core::Directive], name: &str| {
+            let fresh = super::canonicalize_directives(dirs.iter().copied(), &cfg)
+                .map_err(|e| e.to_string());
+            let reused = canonicalizer
+                .canonicalize(dirs.iter().copied(), &cfg)
+                .map_err(|e| e.to_string());
+            assert_eq!(reused, fresh, "fixture `{name}`");
+            calls += 1;
+        };
+        for (name, src) in IDEMPOTENCE_MATRIX {
+            let parsed = crate::parse(src);
+            let dirs: Vec<&rustledger_core::Directive> =
+                parsed.directives.iter().map(|s| &s.value).collect();
+            for d in &dirs {
+                check(&[*d], name);
+            }
+            check(&dirs, name);
+        }
+        // A directive the parser cannot read back (`ReparseFailed`), through
+        // the same canonicalizer.
+        let unreadable = rustledger_core::Directive::Open(rustledger_core::Open::new(
+            rustledger_core::naive_date(2024, 1, 1).expect("a date"),
+            "not an account",
+        ));
+        check(&[&unreadable], "an unreadable open");
+        assert!(
+            super::canonicalize_directives(std::iter::once(&unreadable), &cfg).is_err(),
+            "the open reads back"
+        );
+        assert!(calls > IDEMPOTENCE_MATRIX.len(), "only {calls} calls made");
     }
 
     /// Regression for Copilot #2 inline review on PR #1284: a

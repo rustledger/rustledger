@@ -345,6 +345,19 @@ fn meta_entry_kv(entry: &rowan::GreenNodeData) -> Option<(InternedStr, MetaValue
     Some((key, meta_value(entry)))
 }
 
+/// How many `META_ENTRY` nodes `rest` holds, for a conversion that has just
+/// met its first one: the map is then sized once, at no cost to a node with no
+/// metadata. Pushed one at a time, a transaction's six entries were five
+/// allocations (`Metadata` grows a slot at a time while small, then doubles)
+/// and a trim to size when the map became the directive's (`MetaMap::from`).
+fn meta_entry_count(rest: rowan::Children<'_>) -> usize {
+    rest.filter(|child| {
+        matches!(child, NodeOrToken::Node(n)
+            if crate::BeancountLanguage::kind_from_raw(n.kind()) == crate::SyntaxKind::META_ENTRY)
+    })
+    .count()
+}
+
 /// Posting flag char. Mirrors `PostingFlag::cast` + `flag_char_from_posting`:
 /// STAR→`*`, PENDING→`!`, HASH→`#`, FLAG/single-char-CURRENCY → first char.
 /// Note: unlike a transaction flag this does NOT accept `txn`.
@@ -416,11 +429,14 @@ pub(super) fn convert_simple_posting(
     let mut cost: Option<CostSpec> = None;
     let mut price: Option<PriceAnnotation> = None;
     let mut meta = MetadataBuilder::new();
+    // Sized at the first metadata line (`meta_entry_count`).
+    let mut meta_sized = false;
     let mut trailing_comments: Vec<String> = Vec::new();
     let mut newline_off: Option<usize> = None;
     let mut amount_seen = false;
     let mut offset = base;
-    for child in node.children() {
+    let mut children = node.children();
+    while let Some(child) = children.next() {
         let len = match &child {
             NodeOrToken::Node(n) => u32::from(n.text_len()) as usize,
             NodeOrToken::Token(t) => u32::from(t.text_len()) as usize,
@@ -454,6 +470,11 @@ pub(super) fn convert_simple_posting(
                     price = Some(convert_price_annotation(n)?);
                 }
                 K::META_ENTRY => {
+                    if !meta_sized {
+                        meta_sized = true;
+                        meta =
+                            MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
+                    }
                     if let Some((k, v)) = meta_entry_kv(n) {
                         meta.push(k, v);
                     }
@@ -536,8 +557,11 @@ pub(super) fn convert_transaction(
         .count();
     let mut postings = Vec::with_capacity(posting_count);
     let mut meta = MetadataBuilder::new();
+    // Sized at the first metadata line (`meta_entry_count`).
+    let mut meta_sized = false;
     let mut offset = base;
-    for child in node.children() {
+    let mut children = node.children();
+    while let Some(child) = children.next() {
         let len = match &child {
             NodeOrToken::Node(n) => u32::from(n.text_len()) as usize,
             NodeOrToken::Token(t) => u32::from(t.text_len()) as usize,
@@ -557,6 +581,11 @@ pub(super) fn convert_transaction(
             NodeOrToken::Node(n) => match crate::BeancountLanguage::kind_from_raw(n.kind()) {
                 K::POSTING => postings.push(convert_simple_posting(n, offset)?),
                 K::META_ENTRY => {
+                    if !meta_sized {
+                        meta_sized = true;
+                        meta =
+                            MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
+                    }
                     if let Some((k, v)) = meta_entry_kv(n) {
                         meta.push(k, v);
                     }

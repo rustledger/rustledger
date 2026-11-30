@@ -4,7 +4,8 @@
 Usage:
 
     instr-bench.py list
-    instr-bench.py run --rledger BIN [--rledger-lsp BIN] --out results.json [--jobs N] [--only REGEX]
+    instr-bench.py run --rledger BIN [--rledger-lsp BIN] [--fuel-bench BIN --wasm-pkg DIR
+                       --ffi-component WASM] --out results.json [--jobs N] [--only REGEX]
     instr-bench.py compare BASE.json HEAD.json [--baseline perf-baseline.json] [--markdown OUT]
     instr-bench.py drift --baseline perf-baseline.json --current results.json [--threshold PCT]
     instr-bench.py table results.json
@@ -14,8 +15,11 @@ Usage:
 
 Every workload runs the real `rledger` binary (or, for the `lsp/` workloads, a
 real `rledger-lsp` session driven by `instr_bench_lsp.py`) under
-`valgrind --tool=cachegrind` and records the total instruction count. The count is a property of the binary
-and its input, not of the runner, so two numbers taken on different nights or
+`valgrind --tool=cachegrind` and records the total instruction count. The
+`wasm/` and `ffi/` workloads count wasmtime FUEL instead (WebAssembly operators
+the guest executed, see "Fuel" below), recorded under its own `fuel` key and
+never compared with an instruction count. Either count is a property of the
+artifact and its input, not of the runner, so two numbers taken on different nights or
 different machines can be compared to a fraction of a percent. Wall clock on a
 shared runner cannot: its noise is about +/-15%, and that let fifteen changes of
 1-5% each compound into +23% on `rledger check` without any benchmark noticing.
@@ -43,6 +47,24 @@ profile):
     editor runs the same pipeline under different code (VFS, debounce,
     LSP formatting, diagnostic conversion), so a regression there would
     otherwise reach us only as a user report (#3104).
+  * the embedding surfaces (`wasm/`, `ffi/`): the `rustledger-wasm` package
+    (wasm-bindgen, what JS embedders load) validating, formatting and
+    querying, and the `rustledger:ledger` WIT component (the rustfava
+    embedder) loading, querying, validating and formatting. They run the
+    pipeline behind wasm-bindgen marshaling and WIT lowering, compiled for
+    a different target (#3104).
+
+Fuel. Cachegrind on wasmtime would count wasmtime's own work and the machine
+code Cranelift emitted for this CPU, which moves with the wasmtime version and
+the host. Fuel counts the guest's WebAssembly operators: exact, the same on
+every machine, and a function of the `.wasm` bytes, the input and the
+wasmtime fuel rules (so a wasmtime bump can move it, like a toolchain bump
+moves instruction counts; the results record the wasmtime version). The
+harness is `fuel-bench` (crates/rustledger-ffi-component-tests/src/bin),
+which runs each workload `--fuel-runs` times (default 3) on fresh instances
+and reports `nondeterministic` unless every run consumed exactly the same
+fuel. Host work is not counted: wasmtime lifting results, the WASI calls, and
+the JS glue the harness plays for the wasm-bindgen module.
 
 Each workload has a timeout, and its input is sized so a regression to
 quadratic behavior shows up as a big number rather than a hung job; a workload
@@ -95,6 +117,22 @@ class Workload:
     # An `instr_bench_lsp.SCRIPTS` name: the workload is an `rledger-lsp`
     # session playing that script against the ledger, and `args` is unused.
     lsp: str = ""
+    # `<surface>:<op>` from FUEL_OPS: the workload is a `fuel-bench` run of
+    # that export, `args` holds its extra string arguments (a BQL query), and
+    # the count is wasmtime fuel, not instructions.
+    fuel: str = ""
+
+    @property
+    def metric(self) -> str:
+        return "fuel" if self.fuel else "instructions"
+
+
+# What `fuel-bench` can drive, per surface (see its main.rs).
+FUEL_OPS = {
+    "wasm": ("validateSource", "format", "query"),
+    "ffi": ("load", "query", "validate", "format"),
+}
+METRICS = ("instructions", "fuel")
 
 
 WORKLOADS: tuple[Workload, ...] = (
@@ -193,6 +231,57 @@ WORKLOADS: tuple[Workload, ...] = (
         lsp="edit",
         why="LSP open, one single-line `didChange`, the debounced re-validation",
     ),
+    # The embedding surfaces, in wasmtime fuel (`fuel-bench`). Each count runs
+    # from instantiation to the end of the call, so it includes the module's
+    # start, which is small and fixed next to a 10k-transaction ledger.
+    *(
+        Workload(
+            f"wasm/validate/{s}",
+            s,
+            (),
+            fuel="wasm:validateSource",
+            why=f"rustledger-wasm `validateSource` of `{s}`",
+        )
+        for s in ("simple", "metadata")
+    ),
+    *(
+        Workload(
+            f"wasm/format/{s}", s, (), fuel="wasm:format", why=f"rustledger-wasm `format` of `{s}`"
+        )
+        for s in ("simple", "metadata")
+    ),
+    Workload(
+        "wasm/query/simple",
+        "simple",
+        (Q_JOURNAL,),
+        fuel="wasm:query",
+        why="rustledger-wasm `query`, BQL journal with running balance",
+    ),
+    *(
+        Workload(
+            f"ffi/load/{s}",
+            s,
+            (),
+            fuel="ffi:load",
+            why=f"WIT component `ledger.load` of `{s}`, every directive lowered",
+        )
+        for s in ("simple", "metadata")
+    ),
+    Workload(
+        "ffi/query/simple",
+        "simple",
+        (Q_JOURNAL,),
+        fuel="ffi:query",
+        why="WIT component `ledger.query`, BQL journal with running balance",
+    ),
+    Workload(
+        "ffi/validate/simple", "simple", (), fuel="ffi:validate",
+        why="WIT component `ledger.validate`",
+    ),
+    Workload(
+        "ffi/format/simple", "simple", (), fuel="ffi:format",
+        why="WIT component `format.format-source`",
+    ),
 )
 
 BY_ID = {w.id: w for w in WORKLOADS}
@@ -219,6 +308,58 @@ IREFS = re.compile(r"I\s+refs:\s+([0-9,]+)")
 def parse_irefs(log_text: str) -> int | None:
     m = IREFS.search(log_text)
     return int(m.group(1).replace(",", "")) if m else None
+
+
+def count(v: dict | None) -> int | None:
+    """The workload's count in its own metric (`instructions` or `fuel`)."""
+    if v is None:
+        return None
+    return v.get(v.get("metric", "instructions"))
+
+
+def wasmtime_version() -> str | None:
+    """The wasmtime `fuel-bench` is built against (fuel rules are per version)."""
+    lock = HERE.parent / "Cargo.lock"
+    if not lock.exists():
+        return None
+    m = re.search(r'\[\[package\]\]\nname = "wasmtime"\nversion = "([^"]+)"', lock.read_text())
+    return m.group(1) if m else None
+
+
+def parse_fuel_report(stdout: str) -> dict:
+    """`fuel-bench`'s one JSON line as a result entry (status, fuel, detail)."""
+    try:
+        rep = json.loads(stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        return {"status": "error", "metric": "fuel", "fuel": None,
+                "detail": f"no JSON report from fuel-bench: {stdout[-200:]!r}"}
+    runs = rep.get("fuel") or []
+    out = {"status": rep.get("status", "error"), "metric": "fuel",
+           "fuel": runs[0] if runs and rep.get("status") != "nondeterministic" else None,
+           "fuel_runs": runs}
+    if rep.get("detail"):
+        out["detail"] = rep["detail"]
+    return out
+
+
+def run_fuel(w: Workload, fuel_bench: pathlib.Path, artifacts: dict[str, pathlib.Path],
+             ledger: pathlib.Path, wd: pathlib.Path, env: dict[str, str], timeout: int,
+             runs: int) -> dict:
+    surface, op = w.fuel.split(":")
+    cmd = [str(fuel_bench), surface, str(artifacts[surface]), op, str(ledger), *w.args,
+           "--runs", str(runs)]
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(cmd, env=env, cwd=wd, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "metric": "fuel", "fuel": None,
+                "seconds": round(time.monotonic() - start, 1),
+                "detail": f"killed after {timeout}s"}
+    (wd / "stderr").write_text(proc.stderr)
+    r = parse_fuel_report(proc.stdout)
+    r["seconds"] = round(time.monotonic() - start, 1)
+    return r
 
 
 def hermetic_env(home: pathlib.Path, warm: bool) -> dict[str, str]:
@@ -257,8 +398,10 @@ def run_one(
     workdir: pathlib.Path,
     cg_dir: pathlib.Path | None,
     timeout: int,
+    fuel: tuple[pathlib.Path, dict[str, pathlib.Path], int] | None = None,
 ) -> dict:
-    """Measure one workload. For an `lsp` workload, `rledger` is `rledger-lsp`."""
+    """Measure one workload. For an `lsp` workload, `rledger` is `rledger-lsp`;
+    a `fuel` workload uses `fuel` = (fuel-bench, {surface: artifact}, runs)."""
     safe = w.id.replace("/", "_")
     wd = workdir / "runs" / safe
     wd.mkdir(parents=True, exist_ok=True)
@@ -270,6 +413,9 @@ def run_one(
     shutil.copyfile(workdir / "inputs" / f"{w.shape}.beancount", ledger)
     args = [str(rledger), *(str(ledger) if a == "{file}" else a for a in w.args)]
     env = hermetic_env(home, w.warm)
+    if w.fuel:
+        fuel_bench, artifacts, runs = fuel
+        return run_fuel(w, fuel_bench, artifacts, ledger, wd, env, timeout, runs)
     log = wd / "cachegrind.log"
     cg_out = (cg_dir / f"{safe}.cachegrind.out") if cg_dir else (wd / "cachegrind.out")
     cmd = [
@@ -324,9 +470,6 @@ def cmd_run(a) -> int:
     if not os.access(rledger, os.X_OK):
         print(f"error: not executable: {rledger}", file=sys.stderr)
         return 2
-    if shutil.which("valgrind") is None:
-        print("error: valgrind not on PATH", file=sys.stderr)
-        return 2
     rledger_lsp = None
     if a.rledger_lsp:
         rledger_lsp = pathlib.Path(a.rledger_lsp).resolve()
@@ -334,6 +477,26 @@ def cmd_run(a) -> int:
             print(f"error: not executable: {rledger_lsp}", file=sys.stderr)
             return 2
     selected = [w for w in WORKLOADS if not a.only or re.search(a.only, w.id)]
+    fuel_bench = None
+    artifacts: dict[str, pathlib.Path] = {}
+    for flag, value in (("--fuel-bench", a.fuel_bench), ("--wasm-pkg", a.wasm_pkg),
+                        ("--ffi-component", a.ffi_component)):
+        if value and not pathlib.Path(value).exists():
+            print(f"error: {flag}: no such file or directory: {value}", file=sys.stderr)
+            return 2
+    if a.fuel_bench:
+        fuel_bench = pathlib.Path(a.fuel_bench).resolve()
+        if a.wasm_pkg:
+            artifacts["wasm"] = pathlib.Path(a.wasm_pkg).resolve()
+        if a.ffi_component:
+            artifacts["ffi"] = pathlib.Path(a.ffi_component).resolve()
+    for surface, flag in (("wasm", "--wasm-pkg"), ("ffi", "--ffi-component")):
+        if surface not in artifacts and any(w.fuel.startswith(surface + ":") for w in selected):
+            # Skipped, not failed, as for the lsp/ workloads: a base commit
+            # whose artifact does not build is reported as `new`.
+            why = "no --fuel-bench given" if fuel_bench is None else f"no {flag} given"
+            print(f"::warning::{why}: skipping the {surface}/ workloads", file=sys.stderr)
+            selected = [w for w in selected if not w.fuel.startswith(surface + ":")]
     if rledger_lsp is None and any(w.lsp for w in selected):
         # Skipped, not failed: bench-pr.yml measures a base commit whose
         # rledger-lsp may not build there, and a workload absent from one
@@ -341,6 +504,10 @@ def cmd_run(a) -> int:
         # passes it.
         print("::warning::no --rledger-lsp given: skipping the lsp/ workloads", file=sys.stderr)
         selected = [w for w in selected if not w.lsp]
+    needs_valgrind = any(not w.fuel for w in selected)
+    if needs_valgrind and shutil.which("valgrind") is None:
+        print("error: valgrind not on PATH", file=sys.stderr)
+        return 2
     workdir = pathlib.Path(a.workdir or tempfile.mkdtemp(prefix="instr-bench-")).resolve()
     (workdir / "inputs").mkdir(parents=True, exist_ok=True)
     for shape in sorted({w.shape for w in selected}):
@@ -350,26 +517,30 @@ def cmd_run(a) -> int:
         cg_dir.mkdir(parents=True, exist_ok=True)
 
     version = subprocess.run([str(rledger), "--version"], capture_output=True, text=True).stdout.strip()
-    vg = subprocess.run(["valgrind", "--version"], capture_output=True, text=True).stdout.strip()
+    vg = (subprocess.run(["valgrind", "--version"], capture_output=True, text=True).stdout.strip()
+          if needs_valgrind else None)
     lsp_version = (subprocess.run([str(rledger_lsp), "--version"], capture_output=True,
                                   text=True).stdout.strip() if rledger_lsp else None)
     results: dict[str, dict] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
         futs = {pool.submit(run_one, w, rledger_lsp if w.lsp else rledger, workdir, cg_dir,
-                            a.timeout): w for w in selected}
+                            a.timeout, (fuel_bench, artifacts, a.fuel_runs)): w
+                for w in selected}
         for fut in concurrent.futures.as_completed(futs):
             w = futs[fut]
             r = fut.result()
             results[w.id] = r
-            n = f"{r['instructions']:,}" if r["instructions"] is not None else "-"
-            print(f"{r['status']:16} {w.id:30} {n:>18}  {r['seconds']}s  {r.get('detail', '')}",
-                  flush=True)
+            n = f"{count(r):,}" if count(r) is not None else "-"
+            unit = " fuel" if w.fuel else ""
+            print(f"{r['status']:16} {w.id:30} {n:>18}{unit}  {r['seconds']}s  "
+                  f"{r.get('detail', '')}", flush=True)
 
     doc = {
         "suite_version": SUITE_VERSION,
         "rledger_version": version,
         "rledger_lsp_version": lsp_version,
         "valgrind": vg,
+        "wasmtime": wasmtime_version() if fuel_bench else None,
         "workloads": {w.id: results[w.id] for w in selected},
     }
     pathlib.Path(a.out).write_text(json.dumps(doc, indent=2) + "\n")
@@ -382,14 +553,28 @@ def cmd_run(a) -> int:
 # ---------------------------------------------------------------- reporting
 
 def _counts(doc: dict) -> dict[str, dict]:
-    """Normalize a results file or a baseline file to {id: {status, instructions}}."""
+    """Normalize a results file or a baseline file to {id: {status, metric, <metric>}}.
+
+    A results file tags each fuel entry with `"metric": "fuel"`. A baseline
+    file stores bare integers, instruction counts under `workloads` and fuel
+    under `fuel`, so the two never share a map.
+    """
     out = {}
     for k, v in doc.get("workloads", {}).items():
         if isinstance(v, dict):
-            out[k] = v
-        else:  # baseline files store bare integers
-            out[k] = {"status": "ok", "instructions": v}
+            out[k] = {"metric": "instructions", **v}
+        else:
+            out[k] = {"status": "ok", "metric": "instructions", "instructions": v}
+    for k, v in doc.get("fuel", {}).items():
+        out[k] = {"status": "ok", "metric": "fuel", "fuel": v}
     return out
+
+
+def metric_of(i: str, *entries: dict | None) -> str:
+    """A workload's metric: from the suite, else from whichever entry has one."""
+    if i in BY_ID:
+        return BY_ID[i].metric
+    return next((e["metric"] for e in entries if e and e.get("metric")), "instructions")
 
 
 def change_pct(base: int | None, head: int | None) -> float | None:
@@ -414,10 +599,13 @@ def verdict(base: dict | None, head: dict | None, notable: float, bad: float) ->
         return "⏱️ timed out", "regression"
     if head["status"] != "ok":
         return f"⚠️ {head['status']}", "regression"
-    if base is None or base.get("instructions") is None:
+    if base is not None and base.get("metric", "instructions") != head.get("metric", "instructions"):
+        # A count in one metric is never compared with the other's.
+        return "metric changed", "ok"
+    if base is None or count(base) is None:
         tag = " (base timed out)" if base and base.get("status") == "timeout" else ""
         return f"new{tag}", "ok"
-    pct = change_pct(base["instructions"], head["instructions"])
+    pct = change_pct(count(base), count(head))
     txt = f"{pct:+.2f}%"
     if pct >= bad:
         return f"{txt} 🔴", "regression"
@@ -434,24 +622,34 @@ def compare_table(base_doc: dict, head_doc: dict, baseline_doc: dict | None,
     pinned = _counts(baseline_doc) if baseline_doc else {}
     ids = [w.id for w in WORKLOADS if w.id in head or w.id in base]
     ids += sorted((set(head) | set(base)) - set(ids))
-    hdr = "| Workload | base | this PR | Change |"
-    sep = "|----------|-----:|--------:|--------|"
-    if baseline_doc:
-        hdr += f" vs {baseline_doc.get('ref', 'baseline')} |"
-        sep += "------:|"
-    rows, regressed = [hdr, sep], []
-    for i in ids:
-        b, h = base.get(i), head.get(i)
-        text, sev = verdict(b, h, notable, bad)
-        if sev == "regression":
-            regressed.append(i)
-        row = f"| `{i}` | {fmt_n(b and b.get('instructions'))} | {fmt_n(h and h.get('instructions'))} | {text} |"
+    tables, regressed = [], []
+    # One table per metric, so a fuel count never sits in an instruction
+    # column (or the reverse).
+    for metric in METRICS:
+        group = [i for i in ids if metric_of(i, head.get(i), base.get(i)) == metric]
+        if not group:
+            continue
+        label = "Workload" if metric == "instructions" else "Workload (wasmtime fuel)"
+        hdr = f"| {label} | base | this PR | Change |"
+        sep = "|----------|-----:|--------:|--------|"
         if baseline_doc:
-            p = pinned.get(i)
-            pct = change_pct(p and p.get("instructions"), h and h.get("instructions"))
-            row += f" {'—' if pct is None else f'{pct:+.1f}%'} |"
-        rows.append(row)
-    return "\n".join(rows), regressed
+            hdr += f" vs {baseline_doc.get('ref', 'baseline')} |"
+            sep += "------:|"
+        rows = [hdr, sep]
+        for i in group:
+            b, h = base.get(i), head.get(i)
+            text, sev = verdict(b, h, notable, bad)
+            if sev == "regression":
+                regressed.append(i)
+            row = f"| `{i}` | {fmt_n(count(b))} | {fmt_n(count(h))} | {text} |"
+            if baseline_doc:
+                p = pinned.get(i)
+                same = p and h and p.get("metric") == h.get("metric", "instructions")
+                pct = change_pct(count(p), count(h)) if same else None
+                row += f" {'—' if pct is None else f'{pct:+.1f}%'} |"
+            rows.append(row)
+        tables.append("\n".join(rows))
+    return "\n\n".join(tables), regressed
 
 
 def cmd_compare(a) -> int:
@@ -460,12 +658,19 @@ def cmd_compare(a) -> int:
     baseline = json.loads(pathlib.Path(a.baseline).read_text()) if a.baseline else None
     table, regressed = compare_table(base, head, baseline, a.notable, a.regression)
     out = [table, ""]
+    has_fuel = any(metric_of(i, e) == "fuel" for d in (base, head) for i, e in _counts(d).items())
     if regressed:
-        out.insert(0, f"> 🔴 **More instructions than base on: {', '.join(f'`{r}`' for r in regressed)}**\n")
+        out.insert(0, f"> 🔴 **More instructions (or fuel) than base on: "
+                      f"{', '.join(f'`{r}`' for r in regressed)}**\n")
     out.append(
         f"<sub>Instruction counts (cachegrind `I refs`) are deterministic: the same binary on the "
         f"same input gives the same count to within ~0.02%, so unlike wall clock a 1% change "
         f"is real. 🟡 ≥ {a.notable:g}%, 🔴 ≥ {a.regression:g}%."
+        + (" The `wasm/` and `ffi/` rows are wasmtime fuel (WebAssembly operators the guest "
+           "executed), which is exact: the same `.wasm` on the same input gives the same "
+           "fuel on any machine. Static data moves the component's heap, so a change to "
+           "embedded strings alone can move `ffi/` by a few hundredths of a percent."
+           if has_fuel else "")
         + (f" The last column is cumulative drift from the pinned `{baseline.get('ref')}` "
            f"baseline (`scripts/perf-baseline.json`)." if baseline else "")
         + "</sub>")
@@ -480,28 +685,33 @@ def drift_report(baseline_doc: dict, current_doc: dict, threshold: float) -> tup
     """Markdown, ids over the threshold, ids not covered by the baseline."""
     pinned, cur = _counts(baseline_doc), _counts(current_doc)
     over, uncovered = [], sorted(set(cur) - set(pinned))
-    rows = [f"| Workload | {baseline_doc.get('ref', 'baseline')} | now | Drift |",
-            "|----------|-----:|----:|------:|"]
-    for w in WORKLOADS:
-        if w.id not in pinned:
+    tables = []
+    for metric in METRICS:
+        group = [w for w in WORKLOADS if w.id in pinned and pinned[w.id]["metric"] == metric]
+        if not group:
             continue
-        p, c = pinned[w.id], cur.get(w.id)
-        if c is None:
-            rows.append(f"| `{w.id}` | {fmt_n(p['instructions'])} | not measured | — |")
-            over.append(w.id)
-            continue
-        if c["status"] == "timeout":
-            rows.append(f"| `{w.id}` | {fmt_n(p['instructions'])} | timed out | ⏱️ |")
-            over.append(w.id)
-            continue
-        pct = change_pct(p["instructions"], c["instructions"])
-        flag = " 🔴" if pct is not None and pct > threshold else ""
-        if flag or c["status"] != "ok":
-            over.append(w.id)
-        status = "" if c["status"] == "ok" else f" ({c['status']})"
-        rows.append(f"| `{w.id}` | {fmt_n(p['instructions'])} | {fmt_n(c['instructions'])}{status} "
-                    f"| {'—' if pct is None else f'{pct:+.1f}%'}{flag} |")
-    return "\n".join(rows), over, uncovered
+        label = "Workload" if metric == "instructions" else "Workload (wasmtime fuel)"
+        rows = [f"| {label} | {baseline_doc.get('ref', 'baseline')} | now | Drift |",
+                "|----------|-----:|----:|------:|"]
+        for w in group:
+            p, c = pinned[w.id], cur.get(w.id)
+            if c is None:
+                rows.append(f"| `{w.id}` | {fmt_n(count(p))} | not measured | — |")
+                over.append(w.id)
+                continue
+            if c["status"] == "timeout":
+                rows.append(f"| `{w.id}` | {fmt_n(count(p))} | timed out | ⏱️ |")
+                over.append(w.id)
+                continue
+            pct = change_pct(count(p), count(c)) if c["metric"] == metric else None
+            flag = " 🔴" if pct is not None and pct > threshold else ""
+            if flag or c["status"] != "ok" or c["metric"] != metric:
+                over.append(w.id)
+            status = "" if c["status"] == "ok" else f" ({c['status']})"
+            rows.append(f"| `{w.id}` | {fmt_n(count(p))} | {fmt_n(count(c))}{status} "
+                        f"| {'—' if pct is None else f'{pct:+.1f}%'}{flag} |")
+        tables.append("\n".join(rows))
+    return "\n\n".join(tables), over, uncovered
 
 
 def cmd_drift(a) -> int:
@@ -529,6 +739,11 @@ def cmd_drift(a) -> int:
     if note and a.toolchain and note != a.toolchain:
         out.append(f"⚠️ The baseline was measured with Rust {note}, this run with {a.toolchain}: "
                    "part of the drift may be the compiler. Re-pin the baseline after a toolchain bump.")
+    wt, now_wt = baseline.get("wasmtime"), current.get("wasmtime")
+    if baseline.get("fuel") and wt and now_wt and wt != now_wt:
+        out.append(f"⚠️ The baseline's fuel was measured with wasmtime {wt}, this run with "
+                   f"{now_wt}: part of the fuel drift may be wasmtime's fuel rules. Re-pin "
+                   "the baseline after a wasmtime bump.")
     text = "\n".join(out) + "\n"
     if a.markdown:
         pathlib.Path(a.markdown).write_text(text)
@@ -543,7 +758,9 @@ def cmd_history_entry(a) -> int:
     dashboard, anyone's jq) still works: `instructions` is still the
     `profile_pipeline` example on the `simple` shape, as since the first
     entry. The new keys are additive: `workloads` maps each suite workload id
-    to its instruction count (null when it timed out or failed).
+    to its instruction count (null when it timed out or failed), and `fuel`
+    maps each fuel workload (`wasm/`, `ffi/`) to its wasmtime fuel, in a map of
+    its own so no reader of `workloads` ever sums or plots the two together.
     """
     res = json.loads(pathlib.Path(a.results).read_text())
     entry = {"date": a.date, "commit": a.commit, "txns": a.txns}
@@ -557,8 +774,14 @@ def cmd_history_entry(a) -> int:
     entry["suite_version"] = res["suite_version"]
     if a.toolchain:
         entry["toolchain"] = a.toolchain
-    entry["workloads"] = {k: v["instructions"] if v["status"] == "ok" else None
-                          for k, v in res["workloads"].items()}
+    counts = _counts(res)
+    for metric, key in (("instructions", "workloads"), ("fuel", "fuel")):
+        group = {k: count(v) if v["status"] == "ok" else None
+                 for k, v in counts.items() if metric_of(k, v) == metric}
+        if group or key == "workloads":
+            entry[key] = group
+    if res.get("wasmtime") and "fuel" in entry:
+        entry["wasmtime"] = res["wasmtime"]
     print(json.dumps(entry, separators=(",", ":")))
     return 0
 
@@ -573,9 +796,13 @@ def cmd_baseline(a) -> int:
         "valgrind": res.get("valgrind"),
         "suite_version": res["suite_version"],
         "measured_by": a.measured_by,
-        "workloads": {k: v["instructions"] for k, v in res["workloads"].items()
-                      if v["status"] == "ok"},
+        "workloads": {},
     }
+    for k, v in _counts(res).items():
+        if v["status"] == "ok":
+            doc.setdefault("fuel" if metric_of(k, v) == "fuel" else "workloads", {})[k] = count(v)
+    if "fuel" in doc:
+        doc["wasmtime"] = res.get("wasmtime")
     print(json.dumps(doc, indent=2))
     return 0
 
@@ -583,17 +810,29 @@ def cmd_baseline(a) -> int:
 def cmd_table(a) -> int:
     """A results file as a Markdown table (for job summaries)."""
     res = _counts(json.loads(pathlib.Path(a.results).read_text()))
-    print("| Workload | Instructions | Status | Seconds under cachegrind |")
-    print("|----------|-------------:|--------|-------------------------:|")
-    for k, v in res.items():
-        n = "—" if v.get("instructions") is None else f"{v['instructions']:,}"
-        print(f"| `{k}` | {n} | {v['status']} | {v.get('seconds', '')} |")
+    heads = {"instructions": ("Instructions", "Seconds under cachegrind"),
+             "fuel": ("Fuel (wasmtime)", "Seconds (all runs)")}
+    first = True
+    for metric in METRICS:
+        group = {k: v for k, v in res.items() if metric_of(k, v) == metric}
+        if not group:
+            continue
+        if not first:
+            print()
+        first = False
+        what, secs = heads[metric]
+        print(f"| Workload | {what} | Status | {secs} |")
+        print("|----------|-------------:|--------|-------------------------:|")
+        for k, v in group.items():
+            n = "—" if count(v) is None else f"{count(v):,}"
+            print(f"| `{k}` | {n} | {v['status']} | {v.get('seconds', '')} |")
     return 0
 
 
 def cmd_list(_a) -> int:
     for w in WORKLOADS:
-        what = f"rledger-lsp: {w.lsp}" if w.lsp else " ".join(w.args)
+        what = (f"rledger-lsp: {w.lsp}" if w.lsp
+                else f"fuel-bench {w.fuel.replace(':', ' ')}" if w.fuel else " ".join(w.args))
         print(f"{w.id:30} {what:40.40} {w.why}")
     return 0
 
@@ -639,15 +878,24 @@ def self_test() -> int:
     # silently outside the drift gate; the gate only lists it.
     pinned = json.loads((HERE / "perf-baseline.json").read_text())
     check("every workload is pinned or excluded (with a reason) in perf-baseline.json",
-          all(w.id in pinned["workloads"] or pinned.get("excluded", {}).get(w.id)
-              for w in WORKLOADS))
+          all(w.id in pinned["workloads"] or w.id in pinned.get("fuel", {})
+              or pinned.get("excluded", {}).get(w.id) for w in WORKLOADS))
+    check("perf-baseline.json pins fuel workloads only under `fuel`, the rest under `workloads`",
+          all(BY_ID[i].metric == "instructions" for i in pinned["workloads"] if i in BY_ID)
+          and all(BY_ID[i].metric == "fuel" for i in pinned.get("fuel", {}) if i in BY_ID))
 
     # Every workload's shape must exist, and every arg list must name the file.
     gen = _load_generator()
     check("every workload's shape is a generator shape",
           all(w.shape in gen.GENERATORS for w in WORKLOADS))
     check("every CLI workload reads its ledger",
-          all("{file}" in w.args for w in WORKLOADS if not w.lsp))
+          all("{file}" in w.args for w in WORKLOADS if not w.lsp and not w.fuel))
+    check("every fuel workload drives a known surface and op, a query with exactly one BQL arg",
+          all(w.fuel.split(":")[0] in FUEL_OPS and w.fuel.split(":")[1] in FUEL_OPS[w.fuel.split(":")[0]]
+              and len(w.args) == (w.fuel.endswith(":query")) and not w.lsp
+              and w.id.startswith(w.fuel.split(":")[0] + "/") for w in WORKLOADS if w.fuel))
+    check("fuel workloads run clean shapes (fuel-bench requires a clean result)",
+          all(w.shape not in gen.ERROR_SHAPES and w.expect_exit == 0 for w in WORKLOADS if w.fuel))
     check("every LSP workload plays a known script and takes no CLI args",
           all(w.lsp in lsp.SCRIPTS and not w.args for w in WORKLOADS if w.lsp))
     check("LSP workloads run clean shapes (they expect zero diagnostics)",
@@ -717,6 +965,55 @@ def self_test() -> int:
           diff == [i] and edited.split("\n")[i] == '2020-01-03 * "Q" "m (edited)"')
     check("error workloads use error shapes and expect failure",
           all((w.shape in gen.ERROR_SHAPES) == (w.expect_exit != 0) for w in WORKLOADS))
+
+    # Fuel (fuel-bench): its own metric, end to end.
+    rep = parse_fuel_report('{"status":"ok","fuel":[12345,12345,12345],"detail":"valid=true"}\n')
+    check("fuel report: ok runs give their count under `fuel`, never `instructions`",
+          rep["status"] == "ok" and rep["fuel"] == 12345 and rep["metric"] == "fuel"
+          and "instructions" not in rep and count(rep) == 12345)
+    rep = parse_fuel_report('{"status":"nondeterministic","fuel":[1,2,1]}')
+    check("fuel report: runs that disagree give no count",
+          rep["status"] == "nondeterministic" and count(rep) is None and rep["fuel_runs"] == [1, 2, 1])
+    check("fuel report: no JSON is an error", parse_fuel_report("panic")["status"] == "error")
+    fu = lambda n: {"status": "ok", "metric": "fuel", "fuel": n}  # noqa: E731
+    check("fuel: equal counts are 0%", verdict(fu(500), fu(500), 1, 5)[0].startswith("+0.00%"))
+    check("fuel: +5% is a regression", verdict(fu(100), fu(105), 1, 5)[1] == "regression")
+    check("fuel vs instructions is never a percentage",
+          verdict(ok(100), fu(100000), 1, 5) == ("metric changed", "ok"))
+    fid, iid = "wasm/validate/simple", "check/simple"
+    b_doc = {"workloads": {fid: fu(1000), iid: ok(2000)}}
+    h_doc = {"workloads": {fid: fu(1000), iid: ok(2000)}}
+    table, reg = compare_table(b_doc, h_doc, None, 1, 5)
+    parts = table.split("\n\n")
+    check("compare: fuel rows are in their own, labelled table",
+          len(parts) == 2 and "wasmtime fuel" in parts[1] and fid in parts[1]
+          and fid not in parts[0] and iid in parts[0] and not reg)
+    pin = {"ref": "v0", "workloads": {iid: 2000}, "fuel": {fid: 1000}}
+    check("baseline: the `fuel` map is read as fuel", _counts(pin)[fid] == fu(1000) | {"status": "ok"})
+    _, over, unc = drift_report(pin, {"workloads": {fid: fu(1200), iid: ok(2000)}}, 10)
+    check("drift: a fuel workload past the threshold trips", over == [fid] and unc == [])
+    _, over, _ = drift_report(pin, {"workloads": {fid: fu(1050), iid: ok(2000)}}, 10)
+    check("drift: fuel within the threshold does not", over == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        res = pathlib.Path(tmp) / "r.json"
+        res.write_text(json.dumps({"suite_version": 1, "wasmtime": "51.0.0",
+                                   "workloads": {fid: fu(7), iid: ok(9)}}))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_history_entry(argparse.Namespace(
+                results=str(res), date="d", commit="c", txns=1, pipeline_instructions=None,
+                heap=None, toolchain=None))
+        e = json.loads(buf.getvalue())
+        check("history: fuel goes to `fuel`, instructions stay alone in `workloads`",
+              e["workloads"] == {iid: 9} and e["fuel"] == {fid: 7} and e["wasmtime"] == "51.0.0")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_baseline(argparse.Namespace(results=str(res), ref="v", commit="c",
+                                            toolchain="t", measured_by="m"))
+        b = json.loads(buf.getvalue())
+        check("baseline: fuel is pinned under `fuel`, with the wasmtime version",
+              b["workloads"] == {iid: 9} and b["fuel"] == {fid: 7} and b["wasmtime"] == "51.0.0")
+    check("the wasmtime version is read from Cargo.lock", bool(wasmtime_version()))
     print(f"{'FAILED' if failures else 'passed'}: {failures} failure(s)")
     return 1 if failures else 0
 
@@ -737,6 +1034,14 @@ def main(argv: list[str]) -> int:
     r.add_argument("--rledger", required=True)
     r.add_argument("--rledger-lsp", help="rledger-lsp binary for the lsp/ workloads "
                    "(skipped without it)")
+    r.add_argument("--fuel-bench", help="the fuel-bench harness binary, for the wasm/ and ffi/ "
+                   "workloads (skipped without it)")
+    r.add_argument("--wasm-pkg", help="`wasm-pack build --target web --release` output "
+                   "directory of rustledger-wasm (the wasm/ workloads)")
+    r.add_argument("--ffi-component", help="the release wasm32-wasip2 "
+                   "rustledger_ffi_component.wasm (the ffi/ workloads)")
+    r.add_argument("--fuel-runs", type=int, default=3,
+                   help="runs per fuel workload; they must agree exactly (default 3)")
     r.add_argument("--out", required=True)
     r.add_argument("--workdir")
     r.add_argument("--cg-dir", help="keep each workload's cachegrind.out here (for cg_annotate)")

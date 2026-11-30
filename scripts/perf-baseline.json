@@ -29,7 +29,17 @@
     "lsp/open-diagnostics/metadata": "added after v0.24.0; pinned at the v0.25.0 re-pin",
     "lsp/format/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
     "lsp/format/metadata": "added after v0.24.0; pinned at the v0.25.0 re-pin",
-    "lsp/edit/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin"
+    "lsp/edit/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "wasm/validate/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "wasm/validate/metadata": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "wasm/format/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "wasm/format/metadata": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "wasm/query/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "ffi/load/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "ffi/load/metadata": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "ffi/query/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "ffi/validate/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
+    "ffi/format/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin"
   },
   "note": "Measured by CI (measured_by) building the ref with the pinned toolchain and the suite of this commit. Re-pin by dispatching profile.yml with baseline_ref=<tag> and committing the perf-baseline-candidate artifact; see docs/development/benchmarking.md."
 }

@@ -3179,6 +3179,7 @@ dependencies = [
  "rustledger-ops",
  "rustledger-query",
  "rustledger-returns",
+ "serde_json",
  "tempfile",
  "wasmtime",
  "wasmtime-wasi",

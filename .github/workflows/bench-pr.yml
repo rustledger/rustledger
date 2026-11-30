@@ -28,6 +28,8 @@ on:
       - 'scripts/instr_bench_lsp.py'
       - 'scripts/gen-profile-workload.py'
       - 'scripts/perf-baseline.json'
+      # The ffi/ workloads' component is generated from the WIT contract.
+      - 'crates/rustledger-ffi-component/wit/**'
 permissions:
   contents: read
   pull-requests: write
@@ -55,9 +57,10 @@ jobs:
       # it back, and a footer describing sampling that did not happen is the
       # exact bug this workflow already shipped once.
       BENCH_WARMUP: 3
-    # Two release builds (PR and base) of rledger and rledger-lsp, plus the
-    # instruction-count suite on each (a few minutes under cachegrind).
-    timeout-minutes: 45
+    # Two release builds (PR and base) of rledger, rledger-lsp, the
+    # rustledger-wasm package and the FFI component, one of the fuel-bench
+    # harness, plus the suite on each (a few minutes under cachegrind).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,10 +70,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+          # The wasm/ (wasm-bindgen package) and ffi/ (wasip2 component)
+          # fuel workloads.
+          targets: wasm32-unknown-unknown, wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
           prefix-key: bench-pr
+      # Builds the rustledger-wasm package as release-build.yml ships it
+      # (`wasm-pack build --target web --release`, wasm-opt included).
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-pack@0.15.1
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -130,6 +141,16 @@ jobs:
           # feature unification cannot change the `rledger` built above.
           cargo build --release -p rustledger-lsp --bin rledger-lsp
           cp target/release/rledger-lsp /tmp/rledger-lsp-pr
+          # The wasm/ and ffi/ workloads (wasmtime fuel): the two artifacts as
+          # released, and the harness that counts them. The harness is the
+          # PR's and measures BOTH sides, like valgrind does: what is compared
+          # is the .wasm, never the instrument.
+          (cd crates/rustledger-wasm && wasm-pack build --target web --release \
+             --out-dir /tmp/wasm-pkg-pr)
+          cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component
+          cp target/wasm32-wasip2/release/rustledger_ffi_component.wasm /tmp/ffi-component-pr.wasm
+          cargo build --release -p rustledger-ffi-component-tests --bin fuel-bench
+          cp target/release/fuel-bench /tmp/fuel-bench
 
           # On a pull_request event actions/checkout leaves HEAD at the
           # merge commit GitHub computed, so the PR side already contains the
@@ -165,7 +186,21 @@ jobs:
           else
             echo "::warning::rledger-lsp does not build at base $BASE_SHA; lsp/ workloads are PR-only"
           fi
-      - name: Instruction counts (PR vs base, cachegrind)
+          # Likewise a base whose wasm package or component does not build:
+          # its wasm/ or ffi/ workloads are reported as `new`.
+          if ! (cd /tmp/base/crates/rustledger-wasm && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+                wasm-pack build --target web --release --out-dir /tmp/wasm-pkg-base); then
+            rm -rf /tmp/wasm-pkg-base
+            echo "::warning::rustledger-wasm does not build at base $BASE_SHA; wasm/ workloads are PR-only"
+          fi
+          if (cd /tmp/base && cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component \
+                --target-dir "$GITHUB_WORKSPACE/target"); then
+            cp "$GITHUB_WORKSPACE/target/wasm32-wasip2/release/rustledger_ffi_component.wasm" \
+              /tmp/ffi-component-base.wasm
+          else
+            echo "::warning::the FFI component does not build at base $BASE_SHA; ffi/ workloads are PR-only"
+          fi
+      - name: Instruction counts and wasm fuel (PR vs base, cachegrind + wasmtime)
         # The same suite the nightly profile records (scripts/instr-bench.py),
         # from the PR's checkout, run on both binaries. The base is the commit
         # this PR merges onto, built here by the same toolchain: an exact
@@ -179,10 +214,18 @@ jobs:
           set -euo pipefail
           BASE_LSP=()
           if [ -x /tmp/rledger-lsp-base ]; then BASE_LSP=(--rledger-lsp /tmp/rledger-lsp-base); fi
+          BASE_FUEL=(--fuel-bench /tmp/fuel-bench)
+          if [ -d /tmp/wasm-pkg-base ]; then BASE_FUEL+=(--wasm-pkg /tmp/wasm-pkg-base); fi
+          if [ -f /tmp/ffi-component-base.wasm ]; then
+            BASE_FUEL+=(--ffi-component /tmp/ffi-component-base.wasm)
+          fi
           python3 scripts/instr-bench.py run --rledger /tmp/rledger-base "${BASE_LSP[@]}" \
+            "${BASE_FUEL[@]}" \
             --out instr-base.json --workdir "$RUNNER_TEMP/ib-base" --jobs "$(nproc)"
           python3 scripts/instr-bench.py run --rledger /tmp/rledger-pr \
             --rledger-lsp /tmp/rledger-lsp-pr \
+            --fuel-bench /tmp/fuel-bench --wasm-pkg /tmp/wasm-pkg-pr \
+            --ffi-component /tmp/ffi-component-pr.wasm \
             --out instr-pr.json --workdir "$RUNNER_TEMP/ib-pr" --jobs "$(nproc)"
           python3 scripts/instr-bench.py compare instr-base.json instr-pr.json \
             --baseline scripts/perf-baseline.json --markdown instr.md
@@ -418,7 +461,7 @@ jobs:
           # Deterministic first: it is the number a reviewer can act on.
           instr = pathlib.Path('instr.md')
           if instr.exists():
-              out += ['### Instruction counts vs base (cachegrind, deterministic)', '',
+              out += ['### Instruction counts and wasm fuel vs base (deterministic)', '',
                       instr.read_text().rstrip(), '',
                       '### Wall clock (hyperfine)', '']
 

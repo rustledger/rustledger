@@ -262,6 +262,8 @@ The suite runs the real `rledger` binary (`--features mimalloc`, as released) ov
 | `lsp/open-diagnostics/{simple,metadata}` | `rledger-lsp`: `didOpen` of the ledger until its `publishDiagnostics` |
 | `lsp/format/{simple,metadata}` | `rledger-lsp`: open, then `textDocument/formatting` |
 | `lsp/edit/simple` | `rledger-lsp`: open, one single-line `didChange` (a narration edit mid-file), and the debounced re-validation it triggers |
+| `wasm/validate/{simple,metadata}`, `wasm/format/{simple,metadata}`, `wasm/query/simple` | the `rustledger-wasm` package: `validateSource`, `format`, `query` (BQL journal), in wasmtime fuel |
+| `ffi/load/{simple,metadata}`, `ffi/query/simple`, `ffi/validate/simple`, `ffi/format/simple` | the FFI component (`rustledger:ledger@4.x`): `ledger.load`, `ledger.query` (BQL journal), `ledger.validate`, `format.format-source`, in wasmtime fuel |
 
 The `lsp/` workloads run `rledger-lsp` (same profile; it is released without an allocator
 feature) under cachegrind and play the editor with `scripts/instr_bench_lsp.py`, a stdlib
@@ -277,6 +279,42 @@ workloads are skipped (with a warning), which is how `bench-pr.yml` handles a ba
 whose `rledger-lsp` does not build. They were added after v0.24.0, so `perf-baseline.json`
 lists them under `excluded` until the v0.25.0 re-pin measures them.
 
+The `wasm/` and `ffi/` workloads count **wasmtime fuel**, not instructions: the number of
+WebAssembly operators the guest executed, from instantiation to the end of the call.
+Cachegrind on `wasmtime` would count wasmtime itself and the machine code Cranelift emitted for
+the host CPU; fuel is a function of the `.wasm` bytes, the input and wasmtime's fuel rules only,
+so it is exact: the same artifact on the same input gives the same fuel on any machine. The
+harness is `fuel-bench` (`crates/rustledger-ffi-component-tests/src/bin/fuel-bench`). It runs
+each workload three times (`--fuel-runs`) on fresh instances and reports `nondeterministic`
+unless all three agree exactly, and it fixes everything else the guest can observe (no
+environment, no files, a constant clock, a constant `wasi:random` stream, which seeds the
+guest's `HashMap`s). Both surfaces measure the artifact as released:
+
+- `ffi/`: the release `wasm32-wasip2` component, through its typed WIT exports.
+- `wasm/`: `rustledger_wasm_bg.wasm` from `wasm-pack build --target web --release` (wasm-opt
+  included), through the raw exports its JS glue calls. The harness plays the glue in Rust: it
+  reads the generated `rustledger_wasm.js`, recognizes each import by its JS body, and keeps the
+  JS values the module builds in a small model, so it can check the result (`valid: true`, no
+  errors, a non-empty `formatted`). An import it does not model traps with its name, so a change
+  that makes an export call into JS in a new way fails the workload instead of being measured
+  against a wrong stub. Building the same functions for `wasip1` instead was rejected: it would
+  measure a different build than the one embedders load.
+
+Host work is not in the count: wasmtime lifting the component's results, the WASI calls, the JS
+glue. Fuel follows the `.wasm` bytes exactly, including bytes that are not code: two component
+builds of one commit whose only difference was the length of the embedded source paths (a
+`rustc` wrapper remapping `~/.cargo/registry`) differed by 0.01–0.03% on the `ffi/` workloads,
+presumably because the static data in front of the component's heap shifts its allocations. CI builds both
+sides of a comparison with the same paths, and two such builds are byte-identical, so they agree
+exactly; a PR that only changes message strings can still show a few hundredths of a percent. Fuel is recorded under its own `fuel` key in the results, in a separate `fuel` map in
+`history.jsonl` and in `perf-baseline.json`, and in its own table in every report, so it is
+never compared with an instruction count. A wasmtime bump can change fuel rules, as a toolchain
+bump changes instruction counts; the results record the wasmtime version (from `Cargo.lock`)
+and `drift` warns when it differs from the baseline's. `run` takes `--fuel-bench`, `--wasm-pkg`
+and `--ffi-component`; a surface whose artifact is not given is skipped with a warning, which
+is how `bench-pr.yml` handles a base that does not build it. The PR's `fuel-bench` measures
+both sides, as valgrind does. These workloads, too, are `excluded` until the v0.25.0 re-pin.
+
 `scripts/instr-bench.py list` prints the current list. Inputs come from
 `scripts/gen-profile-workload.py` and are sized so that a regression to quadratic
 behavior comes out as a large number, not a hung job; each workload also has a timeout, and
@@ -287,8 +325,13 @@ Run it locally (needs valgrind):
 ```bash
 cargo build --profile profiling -p rustledger --no-default-features --features mimalloc --bin rledger
 cargo build --profile profiling -p rustledger-lsp --bin rledger-lsp   # separately: see below
+(cd crates/rustledger-wasm && wasm-pack build --target web --release --out-dir ../../wasm-pkg)
+cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component
+cargo build --release -p rustledger-ffi-component-tests --bin fuel-bench
 python3 scripts/instr-bench.py run --rledger target/profiling/rledger \
-  --rledger-lsp target/profiling/rledger-lsp --out after.json
+  --rledger-lsp target/profiling/rledger-lsp \
+  --fuel-bench target/release/fuel-bench --wasm-pkg wasm-pkg \
+  --ffi-component target/wasm32-wasip2/release/rustledger_ffi_component.wasm --out after.json
 python3 scripts/instr-bench.py compare before.json after.json --baseline scripts/perf-baseline.json
 ```
 
@@ -297,7 +340,8 @@ invocation unifies their features over the shared crates, which can change the `
 measured.
 
 Compare numbers from the same environment only: counts include libc and the CPU features
-detected at run time, so a local build differs from CI's by 1–2% on identical source. Compare
+detected at run time, so a local build differs from CI's by 1–2% on identical source (fuel
+does not depend on the machine, only on the `.wasm` the toolchain produced). Compare
 two local runs with each other, and CI with CI (the baseline is measured by CI for this reason).
 
 **Nightly (`profile.yml`):** the counts go to `history.jsonl` on the `profiling` branch

@@ -137,7 +137,19 @@ pub fn transactions_beancount_drops(source: &str, result: &crate::ParseResult) -
         .enumerate()
         .filter(|(_, d)| matches!(d.value, rustledger_core::Directive::Transaction(_)))
         .filter_map(|(i, d)| {
-            let (start, end) = (d.span.start, d.span.end.min(source.len()));
+            let end = d.span.end.min(source.len());
+            // From the start of its header line: a token before the directive
+            // on that line is part of the statement beancount reads (a second
+            // BOM at the start of the file, which the tree keeps as a token
+            // of its own before line 1's directive, is the start of the
+            // invalid token beancount reads there). A byte-0 BOM is stripped,
+            // as rledger and the error oracle strip it (P1).
+            let file_start = source.len() - crate::bom::strip_leading(source).0.len();
+            let start = source
+                .as_bytes()
+                .get(..d.span.start.min(source.len()))
+                .and_then(|before| before.iter().rposition(|&b| b == b'\n'))
+                .map_or(file_start, |nl| nl + 1);
             // Its own lines: the header, and the indented lines after it.
             // An error on a later column-0 line alone (one that starts with
             // an invalid token) is P7 in `docs/reference/compatibility.md`:

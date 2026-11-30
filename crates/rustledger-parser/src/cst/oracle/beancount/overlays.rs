@@ -598,6 +598,40 @@ mod tests {
         assert_eq!(slot_lines("x\u{feff}\n"), [1]);
     }
 
+    /// A second BOM at byte 3 starts line 1 as a BOM starts any later line,
+    /// and line 1 reports the BOM's `P0026` for the token beancount reads from
+    /// it, as a later line does, with as many errors (bean-check 3.2.3:
+    /// `Invalid token: '<BOM><BOM>*x'`, one error, on either line). Line 1
+    /// named `x` (`unexpected input: invalid token 'x'`).
+    #[test]
+    fn test_byte_zero_bom_then_a_second_reports_line_1_as_a_later_line() {
+        for rest in [
+            "*x",
+            "$x",
+            "x",
+            ";x",
+            "*x y",
+            "* h x",
+            "2024-01-01 open Assets:A",
+        ] {
+            let first = format!("\u{feff}\u{feff}{rest}\n2024-01-01 open Assets:B\n");
+            let later = format!("2024-01-01 open Assets:B\n\u{feff}\u{feff}{rest}\n");
+            let kinds = |src: &str| -> Vec<ParseErrorKind> {
+                crate::parse(src)
+                    .errors
+                    .into_iter()
+                    .map(|e| e.kind)
+                    .collect()
+            };
+            assert_eq!(kinds(&first).len(), kinds(&later).len(), "{rest:?}");
+            assert_eq!(
+                kinds(&first).first(),
+                Some(&ParseErrorKind::BomInDirectiveBody),
+                "{rest:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_eol_error_moves_to_the_failing_line() {
         assert_eq!(slot_lines("\noption \"a\"\n"), [2]);

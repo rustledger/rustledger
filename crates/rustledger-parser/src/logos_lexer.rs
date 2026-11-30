@@ -61,11 +61,42 @@ impl From<Span> for Range<usize> {
 /// reconstruct source byte-for-byte. Both paths share the same Logos
 /// implementation — there is exactly one tokenization pass per file.
 ///
-/// Built with logos's `state_machine_codegen` (workspace `Cargo.toml`): one
-/// looping state machine, because the default tail-calling functions
-/// recursed per character for long tokens and overflowed the stack (#2789).
-/// That one function has a large frame, which is the trade (see the
-/// module-level `expect` at the top of this file).
+/// # No rule may loop through more than one DFA state
+///
+/// logos's default code generation makes each DFA state a function, and a
+/// transition a call to the next state's function. A state that loops onto
+/// itself becomes a plain loop, but a cycle through two or more states is a
+/// recursion: one call for each time round it. In a release wasm32 build
+/// (no tail calls) that overflowed the stack at about 10 KB of
+/// `1,000,000,...` or `Assets:B:B:...`, and in a debug build at a few
+/// thousand repetitions of any such shape (#2789). It was fixed once with
+/// logos's `state_machine_codegen`, at about a third more lexing
+/// instructions; the shapes that needed it are now scanned by hand instead:
+///
+/// * text that can hold non-ASCII characters (a UTF-8 decode is a cycle of
+///   states): strings, accounts, the four comment kinds;
+/// * a string's escapes (`\\.` alternating with `[^"\\]`);
+/// * an account's segments (`(:...)+`);
+/// * a currency that must end with a letter or digit (`[A-Z0-9'._-]*[A-Z0-9]`
+///   alternates between an accepting and a non-accepting state);
+/// * a number's thousands groups (`(,[0-9]{3})*`).
+///
+/// Each of those rules keeps a regex for its common shape that loops only
+/// in single states (ASCII text: `USD`, `Assets:Bank:Checking`, `"Payee"`,
+/// a comment), so the DFA still lexes nearly every token, plus a regex or
+/// literal for the token's first characters, which the DFA falls back to
+/// when the common shape does not finish the token. A callback (`lex_*`
+/// below) then scans the rest with a loop and returns exactly the token,
+/// span and error the old regex gave (its longest match, against every rule
+/// it competed with). Scanning every such token by hand instead cost about
+/// 4% of `rledger check`'s instructions, more than the state machine did:
+/// a callback is a call per token, where the DFA's own loops are inline.
+/// The old regexes are kept, verbatim, as the reference in
+/// `tests/lexer_scanner_drift.rs`, which compares the two lexers on the
+/// corpus and on generated inputs: change a scanner here, change it there.
+/// `tests/lexer_no_recursive_states.rs` runs logos's code generator over
+/// this enum and fails if any state cycle is left, so a new rule that loops
+/// through two states fails there, before any input reaches it.
 #[derive(Logos, Debug, Clone, PartialEq, Eq)]
 pub enum Token<'src> {
     /// Horizontal whitespace (`[ \t]+`). Significant for the CST and
@@ -94,12 +125,23 @@ pub enum Token<'src> {
     /// Unicode digit, so `५` (Devanagari five) lexed as a number here, a
     /// metadata value `kk: ५` was dropped with no error, and `५$५` was
     /// three tokens where beancount reads one invalid token.
-    #[regex(r"([0-9]{1,3}(,[0-9]{3})*|[0-9]+)(\.[0-9]*)?")]
+    ///
+    /// The rule is `([0-9]{1,3}(,[0-9]{3})*|[0-9]+)(\.[0-9]*)?`. Its
+    /// thousands groups loop through four states, so the regex here is the
+    /// `[0-9]+(\.[0-9]*)?` branch and `lex_number` adds the groups (see "No
+    /// rule may loop through more than one DFA state" above).
+    #[regex(r"[0-9]+(\.[0-9]*)?", lex_number)]
     Number(&'src str),
 
     /// A double-quoted string (handles escape sequences).
     /// The slice includes the quotes.
-    #[regex(r#""([^"\\]|\\.)*""#)]
+    ///
+    /// The rule is `"([^"\\]|\\.)*"`. A string of ASCII text without a
+    /// `\\` is matched by the first regex below, which loops in one state;
+    /// any other (an escape, non-ASCII text, no closing quote) makes the DFA
+    /// fall back to the opening quote, which `lex_string` scans from.
+    #[regex(r#""[^"\\\x{80}-\x{10FFFF}]*""#)]
+    #[token("\"", lex_string)]
     String(&'src str),
 
     /// An account name like Assets:Bank:Checking, Капитал:Retained-Earnings,
@@ -157,9 +199,15 @@ pub enum Token<'src> {
     /// parses.
     ///
     /// The account type prefix is validated later against options (`name_assets`, etc.).
-    #[regex(
-        r"([A-Z]|[\x{80}-\x{FEFE}\x{FF00}-\x{10FFFF}])([A-Za-z0-9\-]|[\x{80}-\x{10FFFF}])*(:([A-Z0-9]|[\x{80}-\x{10FFFF}])([A-Za-z0-9\-]|[\x{80}-\x{10FFFF}])*)+"
-    )]
+    ///
+    /// The rule is
+    /// `([A-Z]|[\x{80}-\x{FEFE}\x{FF00}-\x{10FFFF}])([A-Za-z0-9\-]|[\x{80}-\x{10FFFF}])*(:([A-Z0-9]|[\x{80}-\x{10FFFF}])([A-Za-z0-9\-]|[\x{80}-\x{10FFFF}])*)+`,
+    /// An account of one to four segments of ASCII text is matched by the
+    /// regex below (each bounded repetition is states of its own, each
+    /// looping on itself), and `lex_account` scans on when non-ASCII text or a
+    /// fifth segment follows. Any other account (non-ASCII text before its
+    /// first `:`) is found by `lex_word` (see [`Token::True`]).
+    #[regex(r"[A-Z][A-Za-z0-9\-]*(:[A-Z0-9][A-Za-z0-9\-]*){1,4}", lex_account)]
     Account(&'src str),
 
     /// A currency/commodity code like USD, EUR, AAPL, BTC, or single-char tickers like T, V, F.
@@ -178,11 +226,12 @@ pub enum Token<'src> {
     /// futures symbol beancount's own comment uses) is a currency. Longest
     /// match decides between it and `Slash`, as in flex: `10 /6J` is an amount
     /// in `/6J`, `10/6` a division.
-    /// Priority 3 ensures Currency wins over Flag for single uppercase letters.
-    #[regex(
-        r"/[A-Z0-9'._-]*[A-Z]([A-Z0-9'._-]*[A-Z0-9])?|[A-Z]([A-Z0-9'._-]*[A-Z0-9])?",
-        priority = 3
-    )]
+    ///
+    /// The rule is
+    /// `/[A-Z0-9'._-]*[A-Z]([A-Z0-9'._-]*[A-Z0-9])?|[A-Z]([A-Z0-9'._-]*[A-Z0-9])?`,
+    /// with priority 3 over `Flag` for a single uppercase letter. The `/` form
+    /// is scanned by `lex_slash` (the rule of [`Token::Slash`]), the other by
+    /// `lex_word` (the rule of [`Token::True`]).
     Currency(&'src str),
 
     /// A tag like #tag-name.
@@ -255,13 +304,26 @@ pub enum Token<'src> {
     /// The `TRUE` boolean literal. Only the upper-case spelling, as in
     /// beancount (`TRUE` is its only rule): `True` and `true` are its
     /// `Invalid token`, and were read as booleans here (#2813).
-    #[token("TRUE")]
+    ///
+    /// This variant carries the lexer's rules for every other word that
+    /// starts with an uppercase letter or a non-ASCII character (a BOM
+    /// aside): the [`Token::Currency`], `TRUE`, `FALSE` or `NULL` that the
+    /// longest match of those rules gave, an account that the
+    /// [`Token::Account`] regex does not match, or the error. A run of
+    /// uppercase letters and digits that nothing a word may hold follows
+    /// (`USD`, `TRUE`) is decided by `lex_upper` from its text; any other
+    /// word by `lex_word`, which scans it whole. One rule for all of them,
+    /// because which of them a word is is only known at its end (`TRUEX` is a
+    /// currency, `TRUE:A` an account), and it is on a unit variant because
+    /// only a unit variant's callback may return any token. Priority 3, as
+    /// `Currency` had, over `Flag` for a single uppercase letter.
+    #[regex(r"[A-Z][A-Z0-9]*", lex_upper, priority = 3)]
+    #[regex(r"[\x{80}-\x{FEFE}\x{FF00}-\x{10FFFF}]", lex_word)]
     True,
     /// The `FALSE` boolean literal, upper case only, as `TRUE` (#2813).
-    #[token("FALSE")]
+    /// Lexed by `lex_upper` (see [`Token::True`]).
     False,
-    /// The `NULL` literal.
-    #[token("NULL")]
+    /// The `NULL` literal. Lexed by `lex_upper` (see [`Token::True`]).
     Null,
 
     // ===== Punctuation =====
@@ -314,8 +376,10 @@ pub enum Token<'src> {
     /// Star `*` for cleared transactions and multiplication.
     #[token("*")]
     Star,
-    /// Slash `/` for division.
-    #[token("/")]
+    /// Slash `/` for division. Its rule is also the `/` form of
+    /// [`Token::Currency`] (`/ESM24`): `lex_slash` returns the currency when
+    /// one follows, as the longest match did.
+    #[token("/", lex_slash)]
     Slash,
 
     // ===== Transaction Flags =====
@@ -335,7 +399,11 @@ pub enum Token<'src> {
 
     /// A comment starting with semicolon.
     /// The slice includes the semicolon.
-    #[regex(r";[^\n\r]*", allow_greedy = true)]
+    ///
+    /// This and the three comment kinds below are `<start>[^\n\r]*`. Their
+    /// regexes take ASCII text only (non-ASCII text loops through the states
+    /// of a UTF-8 decode), and `lex_to_line_end` scans the rest of the line.
+    #[regex(r";[^\n\r\x{80}-\x{10FFFF}]*", lex_to_line_end, allow_greedy = true)]
     Comment(&'src str),
 
     /// Hash token `#` used as separator in cost specs: `{per_unit # total currency}`
@@ -347,17 +415,17 @@ pub enum Token<'src> {
 
     /// A percent comment (ledger-style).
     /// Python beancount accepts % as a comment character for ledger compatibility.
-    #[regex(r"%[^\n\r]*", allow_greedy = true)]
+    #[regex(r"%[^\n\r\x{80}-\x{10FFFF}]*", lex_to_line_end, allow_greedy = true)]
     PercentComment(&'src str),
 
     /// Shebang line at start of file (e.g., #!/usr/bin/env bean-web).
     /// Treated as a comment-like directive to skip.
-    #[regex(r"#![^\n\r]*", allow_greedy = true)]
+    #[regex(r"#![^\n\r\x{80}-\x{10FFFF}]*", lex_to_line_end, allow_greedy = true)]
     Shebang(&'src str),
 
     /// Emacs org-mode directive (e.g., "#+STARTUP: showall").
     /// These are Emacs configuration lines that should be skipped.
-    #[regex(r"#\+[^\n\r]*", allow_greedy = true)]
+    #[regex(r"#\+[^\n\r\x{80}-\x{10FFFF}]*", lex_to_line_end, allow_greedy = true)]
     EmacsDirective(&'src str),
 
     /// A metadata key (identifier followed by colon).
@@ -388,6 +456,361 @@ pub enum Token<'src> {
     /// Error token for unrecognized input.
     /// Contains the invalid source text for better error messages.
     Error(&'src str),
+}
+
+// ===== Hand-written scanners =====
+//
+// The rules whose regexes looped through two or more DFA states (see "No rule
+// may loop through more than one DFA state" on `Token`). Each is called with
+// the lexer standing after what the rule's own regex matched (the token's
+// common shape, or its first characters), and extends the token to the end
+// the old regex's longest match had, or fails where the old DFA failed. The
+// small ones (`lex_upper`, `lex_account`, `lex_number`, `lex_to_line_end`)
+// run for every token of their rule, so they test one byte before doing
+// more; the scans of the rare shapes (`lex_word`, `lex_string`,
+// `account_rest_end`) are out of line.
+//
+// They read bytes, not chars: the source is a `&str`, every byte of a
+// non-ASCII character is `>= 0x80` and none of an ASCII one is, so a run of
+// "ASCII class or any non-ASCII character" is a run of bytes in the class or
+// `>= 0x80`, and it always ends on a char boundary.
+//
+// DELIBERATE COPY: these are a second implementation of the regexes quoted
+// on each variant. `tests/lexer_scanner_drift.rs` keeps those regexes,
+// verbatim, as a logos enum of its own and compares the two lexers token for
+// token (kind, span, error) on every tracked ledger, the fuzz regressions,
+// the fuzz corpus when it is extracted, and generated inputs. A change to a
+// scanner here must be made to the reference rule there.
+
+type Lex<'s> = logos::Lexer<'s, Token<'s>>;
+
+/// `[A-Za-z0-9\-]|[\x{80}-\x{10FFFF}]`: an account component's characters.
+const ACCOUNT: u8 = 1;
+/// `[A-Z0-9]|[\x{80}-\x{10FFFF}]`: a sub-component's first character.
+const SEGMENT_START: u8 = 2;
+/// `[A-Z0-9'._-]`: a currency's characters.
+const CURRENCY: u8 = 4;
+/// `[A-Z0-9]`: the characters a currency may end with.
+const CURRENCY_END: u8 = 8;
+
+/// The classes above of every byte, so a scan tests one table entry.
+static WORD_CLASS: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut byte: u8 = 0;
+    loop {
+        let (upper, digit) = (byte.is_ascii_uppercase(), byte.is_ascii_digit());
+        let mut class = 0;
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte >= 0x80 {
+            class |= ACCOUNT;
+        }
+        if upper || digit || byte >= 0x80 {
+            class |= SEGMENT_START;
+        }
+        if upper || digit || matches!(byte, b'\'' | b'.' | b'_' | b'-') {
+            class |= CURRENCY;
+        }
+        if upper || digit {
+            class |= CURRENCY_END;
+        }
+        table[byte as usize] = class;
+        if byte == u8::MAX {
+            break table;
+        }
+        byte += 1;
+    }
+};
+
+#[inline]
+fn class_at(bytes: &[u8], at: usize) -> u8 {
+    bytes.get(at).map_or(0, |&b| WORD_CLASS[b as usize])
+}
+
+/// The end of the run of bytes from `from` whose class has a bit of `class`.
+#[inline]
+fn skip_class(bytes: &[u8], from: usize, class: u8) -> usize {
+    let rest = bytes.get(from..).unwrap_or_default();
+    from + rest
+        .iter()
+        .position(|&b| WORD_CLASS[b as usize] & class == 0)
+        .unwrap_or(rest.len())
+}
+
+/// Extend the lexer's token to end at `end`.
+#[inline]
+fn bump_to(lex: &mut Lex<'_>, end: usize) {
+    let at = lex.span().end;
+    lex.bump(end - at);
+}
+
+/// The first byte at or after `from` that is `a` or `b`, eight bytes at a
+/// time (a word with neither has no zero byte after XOR with either).
+#[inline]
+fn find_either(bytes: &[u8], from: usize, a: u8, b: u8) -> Option<usize> {
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+    let zero_bytes = |x: u64| x.wrapping_sub(ONES) & !x & HIGHS;
+    let (wa, wb) = (ONES * u64::from(a), ONES * u64::from(b));
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..).and_then(<[u8]>::first_chunk::<8>) {
+        let word = u64::from_le_bytes(*chunk);
+        // The lowest flagged byte is exact: a false flag only ever sits
+        // above a true one.
+        let hits = zero_bytes(word ^ wa) | zero_bytes(word ^ wb);
+        if hits != 0 {
+            return Some(at + (hits.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    bytes
+        .get(at..)?
+        .iter()
+        .position(|&c| c == a || c == b)
+        .map(|n| at + n)
+}
+
+/// `Number`'s rule after its `[0-9]+(\.[0-9]*)?` branch: the
+/// `[0-9]{1,3}(,[0-9]{3})*(\.[0-9]*)?` branch, when it is longer. It is only
+/// longer with at least one group, so only after a run of one to three digits
+/// (the whole match so far) followed by `,ddd`; each group is then `,` and
+/// exactly three digits, taken while they follow, and the decimals after the
+/// last one.
+#[inline]
+fn lex_number<'s>(lex: &mut Lex<'s>) -> &'s str {
+    let bytes = lex.source().as_bytes();
+    let span = lex.span();
+    let is_group = |at: usize| {
+        bytes.get(at) == Some(&b',')
+            && bytes
+                .get(at + 1..at + 4)
+                .is_some_and(|g| g.iter().all(u8::is_ascii_digit))
+    };
+    if span.end - span.start <= 3
+        && is_group(span.end)
+        && lex.slice().bytes().all(|b| b.is_ascii_digit())
+    {
+        let mut end = span.end + 4;
+        while is_group(end) {
+            end += 4;
+        }
+        if bytes.get(end) == Some(&b'.') {
+            end += 1;
+            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+        }
+        bump_to(lex, end);
+    }
+    lex.slice()
+}
+
+/// `String`'s rule, `"([^"\\]|\\.)*"`, after its opening quote: up to the
+/// first unescaped `"`. An escape is `\` and any character but `\n` (`.`).
+/// With no closing quote, the error runs to where the old DFA stopped: the
+/// `\n` after a `\`, or the end of the input.
+// Out of line: only the shapes the DFA's own rules leave (see the variants'
+// docs) reach it.
+#[inline(never)]
+fn lex_string<'s>(lex: &mut Lex<'s>) -> Result<&'s str, ()> {
+    let bytes = lex.source().as_bytes();
+    let mut at = lex.span().end;
+    let failed_at = loop {
+        match find_either(bytes, at, b'"', b'\\') {
+            None => break bytes.len(),
+            Some(quote) if bytes[quote] == b'"' => {
+                bump_to(lex, quote + 1);
+                return Ok(lex.slice());
+            }
+            // A `\`: the escaped character's first byte is skipped; any
+            // further bytes of it are `>= 0x80`, neither `"` nor `\`.
+            Some(backslash) => match bytes.get(backslash + 1) {
+                None | Some(b'\n') => break backslash + 1,
+                Some(_) => at = backslash + 2,
+            },
+        }
+    };
+    bump_to(lex, failed_at);
+    Err(())
+}
+
+/// The comment rules, `<start>[^\n\r]*`: to the line's end.
+#[inline]
+fn lex_to_line_end<'s>(lex: &mut Lex<'s>) -> &'s str {
+    let bytes = lex.source().as_bytes();
+    let end = find_either(bytes, lex.span().end, b'\n', b'\r').unwrap_or(bytes.len());
+    bump_to(lex, end);
+    lex.slice()
+}
+
+/// The end of the longest `[A-Z0-9'._-]*[A-Z0-9]` from `from`, or `from` when
+/// there is none: the end of the last letter or digit in the run.
+#[inline]
+fn currency_tail_end(bytes: &[u8], from: usize) -> usize {
+    let (mut at, mut end) = (from, from);
+    loop {
+        let class = class_at(bytes, at);
+        if class & CURRENCY == 0 {
+            return end;
+        }
+        at += 1;
+        if class & CURRENCY_END != 0 {
+            end = at;
+        }
+    }
+}
+
+/// `Slash`'s rule and `Currency`'s `/` form,
+/// `/[A-Z0-9'._-]*[A-Z]([A-Z0-9'._-]*[A-Z0-9])?`, after the `/`: a currency
+/// when the run of currency characters after it holds an uppercase letter,
+/// ending after the run's last letter or digit (which that letter is, or
+/// follows); otherwise the slash alone.
+#[inline]
+fn lex_slash<'s>(lex: &mut Lex<'s>) -> Token<'s> {
+    let bytes = lex.source().as_bytes();
+    let from = lex.span().end;
+    let mut at = from;
+    while class_at(bytes, at) & CURRENCY != 0 {
+        if bytes[at].is_ascii_uppercase() {
+            bump_to(lex, currency_tail_end(bytes, from));
+            return Token::Currency(lex.slice());
+        }
+        at += 1;
+    }
+    Token::Slash
+}
+
+/// `[A-Z][A-Z0-9]*`, the common start of a currency, a literal and an
+/// account. When the byte after it can go on any of them (a letter, a
+/// digit, `-`, `'`, `.`, `_`, `:` or a non-ASCII character), `lex_word`
+/// decides the word; otherwise it is the currency or literal it spells.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn lex_upper<'s>(lex: &mut Lex<'s>) -> Result<Token<'s>, ()> {
+    let bytes = lex.source().as_bytes();
+    let end = lex.span().end;
+    if class_at(bytes, end) & (ACCOUNT | CURRENCY) != 0 || bytes.get(end) == Some(&b':') {
+        return lex_word(lex);
+    }
+    Ok(currency_or_literal(lex.slice()))
+}
+
+/// The literal `word` spells (a literal outranks a currency of the same
+/// length), or the currency.
+#[inline]
+const fn currency_or_literal(word: &str) -> Token<'_> {
+    match word.as_bytes() {
+        b"TRUE" => Token::True,
+        b"FALSE" => Token::False,
+        b"NULL" => Token::Null,
+        _ => Token::Currency(word),
+    }
+}
+
+/// `Account`'s regex after its match: the account goes on when non-ASCII
+/// text continues its last component, or a `:` and a sub-component's first
+/// character follow (a fifth segment, or one that starts non-ASCII).
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn lex_account<'s>(lex: &mut Lex<'s>) -> &'s str {
+    let bytes = lex.source().as_bytes();
+    let end = lex.span().end;
+    let goes_on = match bytes.get(end) {
+        Some(&b) if b >= 0x80 => true,
+        Some(b':') => class_at(bytes, end + 1) & SEGMENT_START != 0,
+        _ => false,
+    };
+    if goes_on {
+        bump_to(lex, account_rest_end(bytes, end));
+    }
+    lex.slice()
+}
+
+/// The end of the account whose component goes on at `at`: the rest of that
+/// component, then each `:` that a sub-component's first character follows,
+/// with that component.
+#[inline(never)]
+fn account_rest_end(bytes: &[u8], at: usize) -> usize {
+    let mut at = skip_class(bytes, at, ACCOUNT);
+    while bytes.get(at) == Some(&b':') && class_at(bytes, at + 1) & SEGMENT_START != 0 {
+        at = skip_class(bytes, at + 2, ACCOUNT);
+    }
+    at
+}
+
+/// Every word that starts with `[A-Z]` or a non-ASCII character other than a
+/// BOM and that the DFA's rules do not decide (see [`Token::True`]), from
+/// the start of the word whatever the lexer has matched of it: the longest match of `Account`, `Currency` (its `[A-Z]`
+/// form) and the `TRUE`, `FALSE` and `NULL` literals, as logos chose it.
+///
+/// * An account is the first character, the run of component characters
+///   after it, and then each `:` that a sub-component's first character
+///   follows, with that component's run. It is a match with at least one
+///   sub-component, and then always the longest: a currency or literal stops
+///   at the first `:`, lowercase letter or non-ASCII character.
+/// * Otherwise, after an uppercase letter, the currency
+///   `[A-Z]([A-Z0-9'._-]*[A-Z0-9])?`, or the literal it spells (a literal
+///   outranks a currency of the same length).
+/// * Otherwise, after a non-ASCII character, no rule matched: the error runs
+///   to where the old DFA stopped, the end of the component run, or the
+///   character after it when that is a `:` (read, then nothing follows it).
+///
+/// One pass over the first component serves both the account and the
+/// currency: it ends where the account's run does, and records where the
+/// currency's run would end while that run lasts. The common shapes are
+/// runs of one class (`USD`, `Assets`, `Bank`), each skipped by a plain
+/// loop over the class table.
+// Out of line: only the shapes the DFA's own rules leave (see the variants'
+// docs) reach it.
+#[inline(never)]
+fn lex_word<'s>(lex: &mut Lex<'s>) -> Result<Token<'s>, ()> {
+    let bytes = lex.source().as_bytes();
+    let start = lex.span().start;
+    let first_end = lex.span().end;
+    // `[A-Z0-9]`: in both runs, and the currency may end after any of them.
+    let mut at = skip_class(bytes, first_end, CURRENCY_END);
+    let mut in_currency = bytes[start].is_ascii_uppercase();
+    let mut currency_end = at;
+    loop {
+        let class = class_at(bytes, at);
+        if class & ACCOUNT == 0 {
+            break;
+        }
+        if class & CURRENCY == 0 {
+            // A lowercase letter or a non-ASCII character: the currency's
+            // run ends here, the account's goes on.
+            in_currency = false;
+            at = skip_class(bytes, at + 1, ACCOUNT);
+            break;
+        }
+        // `-`, or a letter or digit after one: still in both runs.
+        at += 1;
+        if class & CURRENCY_END != 0 {
+            currency_end = at;
+        }
+    }
+    let root_end = at;
+    let mut account_end = None;
+    while bytes.get(at) == Some(&b':') && class_at(bytes, at + 1) & SEGMENT_START != 0 {
+        at = skip_class(bytes, at + 2, ACCOUNT);
+        account_end = Some(at);
+    }
+    if let Some(end) = account_end {
+        bump_to(lex, end);
+        return Ok(Token::Account(lex.slice()));
+    }
+    if !bytes[start].is_ascii_uppercase() {
+        let failed_at = root_end + usize::from(bytes.get(root_end) == Some(&b':'));
+        bump_to(lex, failed_at);
+        return Err(());
+    }
+    if in_currency {
+        // The run goes on past the component with `'`, `.` or `_`.
+        let tail_end = currency_tail_end(bytes, root_end);
+        if tail_end > root_end {
+            currency_end = tail_end;
+        }
+    }
+    bump_to(lex, currency_end);
+    Ok(currency_or_literal(lex.slice()))
 }
 
 impl Token<'_> {

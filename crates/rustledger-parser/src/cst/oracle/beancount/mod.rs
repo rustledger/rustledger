@@ -27,8 +27,7 @@ use self::lexer::{Lexeme, Lexer};
 use self::lr::Event;
 use self::tables::Tok;
 use super::{
-    Claims, DeviationOverlay, ErrorClass, LineIndex, Reference, ReferenceOracle, Slot, SlotKind,
-    Statement,
+    Claims, DeviationOverlay, ErrorClass, Reference, ReferenceOracle, Slot, SlotKind, Statement,
 };
 use crate::{ParseError, ParseErrorKind, Span};
 
@@ -118,6 +117,7 @@ impl ReferenceOracle for BeancountOracle {
                     built: s.built,
                 })
                 .collect(),
+            lines: std::cell::OnceCell::new(),
         };
         for o in overlays {
             o.transform_reference(text, &mut reference);
@@ -599,9 +599,8 @@ pub fn reconcile_errors_with(
     }
     claims.own_lines.sort_unstable();
     claims.own_lines.dedup();
-    let lines = LineIndex::new(source);
     let mut out = super::reconcile(
-        &lines,
+        reference.line_index(source),
         errors,
         reference,
         &claims,

@@ -154,9 +154,22 @@ pub struct Reference {
     /// The reduction trace: every dropped statement, and the built ones when
     /// the oracle was asked for them.
     pub statements: Vec<Statement>,
+    /// The line index of the source these offsets are in, built on first use
+    /// ([`Self::line_index`]) and shared by every overlay and the
+    /// reconciler, which each built their own. Cleared when the offsets move
+    /// to another frame ([`Self::shift`]).
+    pub lines: std::cell::OnceCell<LineIndex>,
 }
 
 impl Reference {
+    /// The [`LineIndex`] of `src`, the text this reference's offsets are in,
+    /// built once and then shared.
+    pub fn line_index(&self, src: &str) -> &LineIndex {
+        let lines = self.lines.get_or_init(|| LineIndex::new(src));
+        debug_assert_eq!(lines.len, src.len(), "a line index of another text");
+        lines
+    }
+
     /// The sorted lines (of `lines`' source) the reference's recovery
     /// consumed something on, or that a statement it rebuilt holds: where
     /// rledger's syntax diagnostics yield to the reference.
@@ -230,6 +243,9 @@ impl Reference {
     /// Moves every offset `by` bytes later: from the frame of a text the
     /// reference read to that of a source it is a suffix of.
     pub fn shift(&mut self, by: usize) {
+        if by > 0 {
+            self.lines = std::cell::OnceCell::new();
+        }
         let mv = |r: &mut Range<usize>| *r = r.start + by..r.end + by;
         for s in &mut self.slots {
             mv(&mut s.span);
@@ -349,19 +365,20 @@ pub enum ErrorClass {
 }
 
 /// Line numbers of byte offsets in one source text.
+#[derive(Clone, Debug)]
 pub struct LineIndex {
     /// Offsets of every `\n`.
     newlines: Vec<usize>,
+    /// The length of the text, to tell it from another one.
+    len: usize,
 }
 
 impl LineIndex {
     pub fn new(src: &str) -> Self {
         Self {
-            newlines: src
-                .bytes()
-                .enumerate()
-                .filter_map(|(i, b)| (b == b'\n').then_some(i))
-                .collect(),
+            // `match_indices` finds each `\n` with `memchr`, not byte by byte.
+            newlines: src.match_indices('\n').map(|(i, _)| i).collect(),
+            len: src.len(),
         }
     }
 
@@ -717,6 +734,7 @@ mod tests {
             discarded: std::iter::once(8..11).collect(),
             rebuilt: Vec::new(),
             statements: vec![],
+            lines: std::cell::OnceCell::new(),
         };
         let errors = vec![
             err(4, 7, "mine"),     // line 1, keeps the second slot
@@ -807,6 +825,7 @@ mod tests {
             discarded: Vec::new(),
             rebuilt: Vec::new(),
             statements: vec![],
+            lines: std::cell::OnceCell::new(),
         };
         let errors = vec![ParseError::new(
             ParseErrorKind::InvalidPoptag("t".to_string()),

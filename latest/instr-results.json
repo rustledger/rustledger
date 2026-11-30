@@ -1,92 +1,123 @@
 {
   "suite_version": 1,
   "rledger_version": "rledger 0.24.0",
+  "rledger_lsp_version": "rledger-lsp 0.24.0",
   "valgrind": "valgrind-3.26.0",
   "workloads": {
     "check/simple": {
       "status": "ok",
-      "instructions": 418615392,
-      "seconds": 3.5
+      "instructions": 289582281,
+      "seconds": 3.1
     },
     "check/investment": {
       "status": "ok",
-      "instructions": 621811695,
-      "seconds": 4.9
+      "instructions": 448548462,
+      "seconds": 4.4
     },
     "check/tagged": {
       "status": "ok",
-      "instructions": 646735227,
-      "seconds": 4.5
+      "instructions": 421336175,
+      "seconds": 3.8
     },
     "check/multicurrency": {
       "status": "ok",
-      "instructions": 584480011,
-      "seconds": 4.5
+      "instructions": 434312928,
+      "seconds": 3.9
     },
     "check/fifo": {
       "status": "ok",
-      "instructions": 599426199,
-      "seconds": 5.0
+      "instructions": 438019998,
+      "seconds": 4.3
     },
     "check/metadata": {
       "status": "ok",
-      "instructions": 1020560171,
-      "seconds": 5.6
+      "instructions": 614910460,
+      "seconds": 4.2
     },
     "check-warm/simple": {
       "status": "ok",
-      "instructions": 163363002,
-      "seconds": 2.7
+      "instructions": 129032429,
+      "seconds": 2.4
     },
     "format/simple": {
       "status": "ok",
-      "instructions": 1068681878,
-      "seconds": 5.2
+      "instructions": 607090908,
+      "seconds": 4.0
     },
     "format/metadata": {
       "status": "ok",
-      "instructions": 2727596141,
-      "seconds": 10.0
+      "instructions": 1497219250,
+      "seconds": 6.8
     },
     "format/errors": {
       "status": "ok",
-      "instructions": 121180574,
-      "seconds": 2.7
+      "instructions": 105318197,
+      "seconds": 2.3
     },
     "check/errors": {
       "status": "ok",
-      "instructions": 304038425,
-      "seconds": 3.6
+      "instructions": 282577595,
+      "seconds": 3.9
     },
     "check-json/errors": {
       "status": "ok",
-      "instructions": 184318905,
-      "seconds": 3.1
+      "instructions": 162885149,
+      "seconds": 2.9
     },
     "check/junkline": {
       "status": "ok",
-      "instructions": 33160734,
-      "seconds": 2.3
+      "instructions": 30477059,
+      "seconds": 2.0
     },
     "check-json/junkline": {
       "status": "ok",
-      "instructions": 47175788,
-      "seconds": 2.2
+      "instructions": 44428806,
+      "seconds": 2.0
     },
     "query/journal/simple": {
       "status": "ok",
-      "instructions": 647436377,
-      "seconds": 9.2
+      "instructions": 456768336,
+      "seconds": 8.7
     },
     "query/groupby/simple": {
       "status": "ok",
-      "instructions": 513768711,
-      "seconds": 8.5
+      "instructions": 338951347,
+      "seconds": 10.1
     },
     "query/groupby/investment": {
       "status": "ok",
-      "instructions": 806866775,
-      "seconds": 9.3
+      "instructions": 554980654,
+      "seconds": 11.3
+    },
+    "lsp/open-diagnostics/simple": {
+      "status": "ok",
+      "instructions": 335829312,
+      "seconds": 2.2,
+      "detail": ""
+    },
+    "lsp/open-diagnostics/metadata": {
+      "status": "ok",
+      "instructions": 894961541,
+      "seconds": 3.7,
+      "detail": ""
+    },
+    "lsp/format/simple": {
+      "status": "ok",
+      "instructions": 1244369886,
+      "seconds": 5.0,
+      "detail": "9792 edit(s)"
+    },
+    "lsp/format/metadata": {
+      "status": "ok",
+      "instructions": 2971145335,
+      "seconds": 7.8,
+      "detail": "17604 edit(s)"
+    },
+    "lsp/edit/simple": {
+      "status": "ok",
+      "instructions": 667918048,
+      "seconds": 2.9,
+      "detail": "edited line 15007"
     }
   }
 }

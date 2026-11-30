@@ -223,16 +223,34 @@ const ALLOWED: &[Allowed] = &[
                  on disk, and a missing one is `file not found in virtual filesystem`, \
                  not the operating system's error.",
     },
-    // OPEN, not a decision: found by the upstream-check case ledgers. A
-    // balance assertion `check_closing` synthesizes is located at
-    // `<check_closing>`, 0 by `check` (as beancount places it), and in the
-    // ledger file, at line 0, by every other surface.
+    // A decision, found by the upstream-check case ledgers. A balance
+    // assertion `check_closing` synthesizes has no place in the text: `check`
+    // reports its finding at the plugin's placeholder, `<check_closing>`, line
+    // 0, as bean-check 3.2.3 does, and so do the file-based FFI surfaces
+    // (`load-file`, `validate-file`; not listed here, as they agree). The
+    // surfaces below cannot, by contract:
+    //
+    // - the single-source WASM and FFI calls are given one text and no file,
+    //   so they have no file vocabulary to name a placeholder in: the WIT
+    //   contract documents such a finding's `filename`, `line` and `column` as
+    //   `none` for `load` and `validate` (`record error` in
+    //   `crates/rustledger-ffi-component/wit/world.wit`), and this test
+    //   normalizes a single-source surface's location to the entry file;
+    // - the LSP publishes diagnostics on a document the client has open, and
+    //   `<check_closing>` is none: a diagnostic whose location the source map
+    //   does not name goes on the edited document
+    //   (`ledger_error_file_id` in `rustledger-lsp/src/handlers/diagnostics.rs`).
+    //
+    // So the code, the line and the message agree everywhere; only the file
+    // differs, and it cannot be made to agree without inventing a file.
     Allowed {
         surfaces: &[SINGLE_SOURCE, &["lsp"]],
         check: &[(UC_CHECK_CLOSING, "E2001", 0)],
         surface: &[(UC_CHECK_CLOSING, "E2001", 0)],
-        reason: "OPEN: `check` names a plugin-synthesized balance's placeholder file \
-                 (`<check_closing>`), the other surfaces the ledger file.",
+        reason: "By contract: a plugin-synthesized balance has no place in the text, \
+                 and `check` names the plugin's placeholder (`<check_closing>`) as \
+                 bean-check does, while a single-source call has no file to name \
+                 (its `filename` is none) and the LSP publishes on a real document.",
     },
 ];
 

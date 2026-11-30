@@ -45,8 +45,8 @@ use crate::uri_to_path;
 use crate::vfs::Vfs;
 use crossbeam_channel::{Receiver, Sender};
 use lsp_types::notification::{
-    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
-    Notification, PublishDiagnostics,
+    DidChangeTextDocument, DidChangeWatchedFiles, DidChangeWorkspaceFolders, DidCloseTextDocument,
+    DidOpenTextDocument, Notification, PublishDiagnostics,
 };
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
@@ -249,6 +249,18 @@ pub struct MainLoopState {
     probed_roots: HashMap<PathBuf, Option<std::collections::HashSet<PathBuf>>>,
     /// Path to the journal file (if configured).
     pub journal_file: Option<PathBuf>,
+    /// The client's workspace folders, from `initialize` and kept current by
+    /// `workspace/didChangeWorkspaceFolders`.
+    ///
+    /// They bound the root search a `didOpen` runs when no journal is
+    /// configured: it never looks above the folder that contains the file
+    /// (see [`rustledger_loader::root_search_ceiling`]). Empty is
+    /// single-file mode, which searches far less.
+    pub workspace_roots: Vec<PathBuf>,
+    /// `$HOME`, which no root search passes. Read once from the environment;
+    /// a field so tests can say what it is instead of depending on the
+    /// machine's.
+    pub home_dir: Option<PathBuf>,
     /// Channel for receiving results from background tasks.
     pub task_sender: Sender<TaskResult>,
     /// Receiver end of the task channel (used by run_main_loop).
@@ -379,6 +391,8 @@ impl MainLoopState {
             ledger_state,
             probed_roots: HashMap::new(),
             journal_file,
+            workspace_roots: Vec::new(),
+            home_dir: std::env::home_dir(),
             task_sender,
             task_receiver,
             job_sender,
@@ -418,6 +432,14 @@ impl MainLoopState {
         F: FnOnce(i32) + Send + 'static,
     {
         self.exit_action = Some(Box::new(action));
+        self
+    }
+
+    /// Set the client's workspace folders, which bound the root search (see
+    /// [`Self::workspace_roots`]). Returns `self` for chaining.
+    #[must_use]
+    pub fn with_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.workspace_roots = roots;
         self
     }
 
@@ -1800,6 +1822,14 @@ impl MainLoopState {
                     self.on_did_change_watched_files(params);
                 }
             }
+            DidChangeWorkspaceFolders::METHOD => {
+                if let Ok(params) = serde_json::from_value::<
+                    lsp_types::DidChangeWorkspaceFoldersParams,
+                >(notif.params)
+                {
+                    self.on_did_change_workspace_folders(&params);
+                }
+            }
             "initialized" => {
                 tracing::info!("Client initialized");
                 // Register for file watching after initialization
@@ -1824,6 +1854,38 @@ impl MainLoopState {
                 tracing::debug!("Unhandled notification: {}", notif.method);
             }
         }
+    }
+
+    /// Handle workspace/didChangeWorkspaceFolders: keep the folders that
+    /// bound the root search current. The server advertises
+    /// `changeNotifications`, so a client adding a folder expects files in it
+    /// to be treated as workspace files from then on.
+    ///
+    /// An already adopted root is kept: adoption is sticky (see
+    /// [`Self::adopt_as_journal_if_it_has_includes`]).
+    fn on_did_change_workspace_folders(
+        &mut self,
+        params: &lsp_types::DidChangeWorkspaceFoldersParams,
+    ) {
+        let to_path = |f: &lsp_types::WorkspaceFolder| {
+            uri_to_path(&f.uri)
+                .map_err(|e| {
+                    tracing::warn!(
+                        "workspace folder {} is not a local path: {e}",
+                        f.uri.as_str()
+                    );
+                })
+                .ok()
+                .map(AbsPathBuf::into_path_buf)
+        };
+        let removed: Vec<PathBuf> = params.event.removed.iter().filter_map(to_path).collect();
+        self.workspace_roots.retain(|r| !removed.contains(r));
+        for added in params.event.added.iter().filter_map(to_path) {
+            if !self.workspace_roots.contains(&added) {
+                self.workspace_roots.push(added);
+            }
+        }
+        tracing::info!("Workspace folders now {:?}", self.workspace_roots);
     }
 
     /// Handle textDocument/didOpen notification.
@@ -1948,30 +2010,52 @@ impl MainLoopState {
         // deliberately does not extend `discover_journal_upward`'s
         // "nearest wins" across sources; nearest and most-complete point in
         // opposite directions here.
+        //
+        // All three are bounded by the same ceiling, so opening a file never
+        // reads a ledger outside the project it belongs to: the workspace
+        // folder that contains it, or with none, its VCS root below `$HOME`,
+        // or else only its own directory. Unbounded, opening
+        // `~/notes/x.beancount` read every ledger in the eight directories
+        // above it and loaded any `main.beancount` up to `/`. A root above
+        // the workspace is reached by configuring `journalFile` instead.
         let (_text, parsed) = self.get_document_data(uri);
         let mut candidates: Vec<PathBuf> = Vec::new();
         if !parsed.includes.is_empty() {
             candidates.push(path.clone());
         }
-        if let Some(dir) = path.parent()
-            && let Some(found) = rustledger_loader::discover_journal_upward(dir)
+        let Some(dir) = path.parent() else {
+            return false;
+        };
+        let ceiling = rustledger_loader::root_search_ceiling(
+            dir,
+            &self.workspace_roots,
+            self.home_dir.as_deref(),
+        );
+        tracing::debug!(
+            "root search for {} is bounded by {}",
+            path.display(),
+            ceiling.display()
+        );
+        if let Some(found) = rustledger_loader::discover_journal_upward_within(dir, &ceiling)
             && !candidates.contains(&found)
         {
             candidates.push(found);
         }
-        let by_include = rustledger_loader::discover_include_roots_upward(&path);
-        if by_include.len() == rustledger_loader::MAX_CANDIDATES {
+        let by_include = rustledger_loader::discover_include_roots_within(&path, &ceiling);
+        if by_include.truncated {
             // Saying so, because the alternative is a wrong diagnostic that
-            // looks ordinary: if the real root was the one dropped, this file
+            // looks ordinary: if the real root was not looked at, this file
             // is validated alone and reports its accounts as never opened.
             tracing::warn!(
-                "root search for {} hit the {}-candidate cap; if its root is missing, \
-                 set `rustledger.journalFile`",
+                "root search for {} hit a cap ({} candidates, {} files or {} bytes read); \
+                 if its root is missing, set `rustledger.journalFile`",
                 path.display(),
-                rustledger_loader::MAX_CANDIDATES
+                rustledger_loader::MAX_CANDIDATES,
+                rustledger_loader::MAX_SCANNED_FILES,
+                rustledger_loader::MAX_SCANNED_BYTES
             );
         }
-        for found in by_include {
+        for found in by_include.candidates {
             if !candidates.contains(&found) {
                 candidates.push(found);
             }
@@ -2864,6 +2948,8 @@ impl MainLoopState {
 /// * `receiver` - Channel to receive LSP messages from the client
 /// * `sender` - Channel to send LSP messages to the client
 /// * `journal_file` - Optional path to the root journal file for multi-file support
+/// * `workspace_roots` - The client's workspace folders; they bound the root
+///   search when no journal file is configured (empty is single-file mode)
 ///
 /// # Returns
 ///
@@ -2880,6 +2966,7 @@ pub fn run_main_loop(
     receiver: Receiver<lsp_server::Message>,
     sender: Sender<lsp_server::Message>,
     journal_file: Option<PathBuf>,
+    workspace_roots: Vec<PathBuf>,
     position_encoding: crate::handlers::utils::PositionEncoding,
 ) -> i32 {
     // No-op exit_action: the actual process termination (if any) is
@@ -2890,6 +2977,7 @@ pub fn run_main_loop(
         receiver,
         sender,
         journal_file,
+        workspace_roots,
         position_encoding,
         |_code| {},
     )
@@ -2920,6 +3008,7 @@ pub fn run_main_loop(
 ///         server.receiver,
 ///         server.sender,
 ///         None,
+///         Vec::new(),
 ///         PositionEncoding::Utf8,
 ///         |_code| {}, // test harness: don't terminate the process
 ///     );
@@ -2932,13 +3021,16 @@ pub fn run_main_loop_with_exit_action<F>(
     receiver: Receiver<lsp_server::Message>,
     sender: Sender<lsp_server::Message>,
     journal_file: Option<PathBuf>,
+    workspace_roots: Vec<PathBuf>,
     position_encoding: crate::handlers::utils::PositionEncoding,
     exit_action: F,
 ) -> i32
 where
     F: FnOnce(i32) + Send + 'static,
 {
-    let mut state = MainLoopState::new(sender, journal_file).with_exit_action(exit_action);
+    let mut state = MainLoopState::new(sender, journal_file)
+        .with_workspace_roots(workspace_roots)
+        .with_exit_action(exit_action);
     state.position_encoding = position_encoding;
     let task_receiver = state.task_receiver.clone();
 
@@ -3083,13 +3175,22 @@ mod tests {
     /// of three) rather than asserted here.
     #[test]
     fn an_unrelated_root_is_probed_once_not_once_per_file() {
-        let (sender, _receiver) = crossbeam_channel::unbounded();
-        let mut state = MainLoopState::new(sender, None);
-
-        let dir = std::env::temp_dir().join(format!("rl-reject-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("ws");
         let work = dir.join("work");
         std::fs::create_dir_all(&work).expect("mkdir");
+        // A workspace, so the search reaches `dir` at all, and only `dir`:
+        // the count below would otherwise include whatever ledgers the
+        // machine's TMPDIR holds.
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let mut state = MainLoopState::new(sender, None).with_workspace_roots(vec![dir.clone()]);
+        state.home_dir = None;
+        // And a stray above the workspace, which must not be probed.
+        std::fs::write(
+            tmp.path().join("main.beancount"),
+            "include \"ws/leaf.beancount\"\n",
+        )
+        .expect("write stray");
 
         // An unrelated ledger with the conventional name, above the files.
         std::fs::write(
@@ -3162,8 +3263,131 @@ mod tests {
             "a watched-file change must retire the cache: {:?}",
             state.probed_roots.keys().collect::<Vec<_>>()
         );
+    }
 
-        let _ = std::fs::remove_dir_all(&dir);
+    /// Open `path` (written with `text`) in `state`.
+    fn open_file(state: &mut MainLoopState, path: &std::path::Path, text: &str) {
+        std::fs::write(path, text).expect("write file");
+        state.on_did_open(lsp_types::DidOpenTextDocumentParams {
+            text_document: lsp_types::TextDocumentItem {
+                uri: crate::path_to_uri(path).expect("file URI"),
+                language_id: "beancount".to_string(),
+                version: 1,
+                text: text.to_string(),
+            },
+        });
+    }
+
+    /// A tree whose real root is one level above the opened file, plus a
+    /// stray two levels above it that would be adopted if it were read.
+    /// Returns `(tmp, project, sub-file, root)`.
+    fn root_one_level_up() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project = tmp.path().join("project");
+        let sub = project.join("ledger");
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        std::fs::write(
+            project.join("accounts.beancount"),
+            "2025-01-01 open Assets:Cash EUR\n",
+        )
+        .expect("write accounts");
+        let root = project.join("m1.beancount");
+        std::fs::write(
+            &root,
+            "include \"accounts.beancount\"\ninclude \"ledger/txns.beancount\"\n",
+        )
+        .expect("write root");
+        std::fs::write(
+            tmp.path().join("main.beancount"),
+            "include \"project/ledger/txns.beancount\"\n",
+        )
+        .expect("write stray");
+        let file = sub.join("txns.beancount");
+        (tmp, project, file, root)
+    }
+
+    /// Single-file mode with no VCS root searches only the file's own
+    /// directory: neither the real root one level up nor the stray above it
+    /// is even probed. `home_dir` is the tempdir, so the VCS search ends
+    /// there whatever the machine's TMPDIR sits in.
+    #[test]
+    fn test_adopt_single_file_mode_reads_only_the_files_directory() {
+        let (tmp, _project, file, _root) = root_one_level_up();
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let mut state = MainLoopState::new(sender, None);
+        state.home_dir = Some(tmp.path().to_path_buf());
+
+        open_file(
+            &mut state,
+            &file,
+            "2026-01-01 balance Assets:Cash 0.00 EUR\n",
+        );
+
+        assert!(
+            state.probed_roots.is_empty(),
+            "single-file mode read ledgers above the file: {:?}",
+            state.probed_roots.keys().collect::<Vec<_>>()
+        );
+        assert!(state.journal_file.is_none());
+    }
+
+    /// The same tree as a workspace: the root inside it is adopted, the stray
+    /// above it is never probed.
+    #[test]
+    fn test_adopt_finds_the_root_inside_the_workspace_only() {
+        let (tmp, project, file, root) = root_one_level_up();
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let mut state = MainLoopState::new(sender, None).with_workspace_roots(vec![project]);
+        state.home_dir = Some(tmp.path().to_path_buf());
+
+        open_file(
+            &mut state,
+            &file,
+            "2026-01-01 balance Assets:Cash 0.00 EUR\n",
+        );
+
+        assert_eq!(state.journal_file.as_ref(), Some(&root));
+        assert!(
+            !state
+                .probed_roots
+                .contains_key(&tmp.path().join("main.beancount")),
+            "the stray above the workspace was read"
+        );
+    }
+
+    /// A folder added after `initialize` widens the search for later opens.
+    #[test]
+    fn test_did_change_workspace_folders_updates_the_search_bound() {
+        let (tmp, project, file, root) = root_one_level_up();
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let mut state = MainLoopState::new(sender, None);
+        state.home_dir = Some(tmp.path().to_path_buf());
+        let folder = |p: &std::path::Path| lsp_types::WorkspaceFolder {
+            uri: crate::path_to_uri(p).expect("uri"),
+            name: "ws".to_string(),
+        };
+
+        state.on_did_change_workspace_folders(&lsp_types::DidChangeWorkspaceFoldersParams {
+            event: lsp_types::WorkspaceFoldersChangeEvent {
+                added: vec![folder(&project)],
+                removed: vec![],
+            },
+        });
+        assert_eq!(state.workspace_roots, vec![project.clone()]);
+        open_file(
+            &mut state,
+            &file,
+            "2026-01-01 balance Assets:Cash 0.00 EUR\n",
+        );
+        assert_eq!(state.journal_file.as_ref(), Some(&root));
+
+        state.on_did_change_workspace_folders(&lsp_types::DidChangeWorkspaceFoldersParams {
+            event: lsp_types::WorkspaceFoldersChangeEvent {
+                added: vec![],
+                removed: vec![folder(&project)],
+            },
+        });
+        assert!(state.workspace_roots.is_empty());
     }
 
     /// Opening a cross-published file hands its diagnostics to the buffer.

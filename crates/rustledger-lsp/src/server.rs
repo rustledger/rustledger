@@ -75,7 +75,13 @@ impl Server {
         // and the negotiated position encoding (so handlers emit
         // positions in the encoding the client expects).
         let (sender, receiver) = (self.connection.sender, self.connection.receiver);
-        let code = run_main_loop(receiver, sender, journal_file, self.position_encoding);
+        let code = run_main_loop(
+            receiver,
+            sender,
+            journal_file,
+            workspace_roots(&self.init_params),
+            self.position_encoding,
+        );
 
         tracing::info!("Server shutdown complete (exit code {code})");
         code
@@ -119,31 +125,10 @@ impl Server {
         workspace_root.or_else(cwd)
     }
 
-    /// Get the workspace root path from init params.
+    /// Get the workspace root path from init params: the first of
+    /// [`workspace_roots`].
     fn get_workspace_root(&self) -> Option<std::path::PathBuf> {
-        // `uri_to_path` yields an `AbsPathBuf`; the loader API here wants a
-        // plain `PathBuf`, so the invariant is dropped deliberately at this
-        // one boundary rather than silently.
-        self.init_params
-            .workspace_folders
-            .as_ref()
-            .and_then(|folders| folders.first())
-            .and_then(|folder| {
-                uri_to_path(&folder.uri)
-                    .map_err(|e| {
-                        // The one converted site that kept a bare `.ok()`. A
-                        // client whose workspace folder is `vscode-remote://`,
-                        // a WSL UNC share, or `untitled:` silently gets NO
-                        // workspace root, so the ledger never loads and every
-                        // feature returns empty with nothing in the log.
-                        tracing::warn!(
-                            "workspace root {} is not a local path: {e}",
-                            folder.uri.as_str()
-                        );
-                    })
-                    .ok()
-            })
-            .map(crate::AbsPathBuf::into_path_buf)
+        workspace_roots(&self.init_params).into_iter().next()
     }
 
     /// Resolve an explicitly configured journal path.
@@ -180,6 +165,40 @@ impl Server {
 
         resolved
     }
+}
+
+/// The client's workspace folders as local paths, from `initialize`.
+///
+/// `workspaceFolders` when the client sends them, otherwise the deprecated
+/// `rootUri`, which older clients send alone. Both name the project the user
+/// opened, and they bound the server's root search (see
+/// [`rustledger_loader::root_search_ceiling`]), so a client that sent only
+/// `rootUri` would otherwise be treated as having no workspace and get a
+/// narrower search than its user expects.
+///
+/// A folder that is not a local path (`vscode-remote://`, a WSL UNC share,
+/// `untitled:`) is skipped with a warning rather than silently: without it the
+/// ledger may never load and every feature returns empty with nothing in the
+/// log.
+#[must_use]
+pub fn workspace_roots(params: &InitializeParams) -> Vec<std::path::PathBuf> {
+    let to_path = |uri: &lsp_types::Uri| {
+        // `uri_to_path` yields an `AbsPathBuf`; the loader API wants a plain
+        // `PathBuf`, so the invariant is dropped deliberately at this one
+        // boundary rather than silently.
+        uri_to_path(uri)
+            .map_err(|e| {
+                tracing::warn!("workspace root {} is not a local path: {e}", uri.as_str());
+            })
+            .ok()
+            .map(crate::AbsPathBuf::into_path_buf)
+    };
+    if let Some(folders) = params.workspace_folders.as_ref().filter(|f| !f.is_empty()) {
+        return folders.iter().filter_map(|f| to_path(&f.uri)).collect();
+    }
+    #[allow(deprecated)] // the fallback for clients that send nothing newer
+    let root_uri = params.root_uri.as_ref();
+    root_uri.and_then(to_path).into_iter().collect()
 }
 
 /// Start the LSP server using stdio transport.
@@ -373,8 +392,42 @@ pub fn start_stdio() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Server;
+    use super::{Server, workspace_roots};
     use std::path::PathBuf;
+
+    fn init_params(json: serde_json::Value) -> lsp_types::InitializeParams {
+        serde_json::from_value(json).expect("valid InitializeParams")
+    }
+
+    /// Every workspace folder bounds the root search, not just the first,
+    /// and `rootUri` is the fallback for clients that send nothing newer.
+    #[test]
+    fn test_workspace_roots_from_folders_then_root_uri() {
+        let a = crate::test_abs("ws/a");
+        let b = crate::test_abs("ws/b");
+        let ua = crate::path_to_uri(&a).expect("uri");
+        let ub = crate::path_to_uri(&b).expect("uri");
+
+        let both = init_params(serde_json::json!({
+            "capabilities": {},
+            "rootUri": ub.as_str(),
+            "workspaceFolders": [
+                {"uri": ua.as_str(), "name": "a"},
+                {"uri": ub.as_str(), "name": "b"},
+            ],
+        }));
+        assert_eq!(workspace_roots(&both), vec![a.clone(), b.clone()]);
+
+        let root_only = init_params(serde_json::json!({
+            "capabilities": {},
+            "rootUri": ua.as_str(),
+            "workspaceFolders": [],
+        }));
+        assert_eq!(workspace_roots(&root_only), vec![a]);
+
+        let none = init_params(serde_json::json!({"capabilities": {}, "rootUri": null}));
+        assert!(workspace_roots(&none).is_empty());
+    }
 
     #[test]
     fn discovery_dir_prefers_workspace_and_ignores_cwd() {

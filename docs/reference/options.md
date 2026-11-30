@@ -143,8 +143,11 @@ $ rledger format postings.beancount
 
 It looks for the nearest root journal at or above the file — `main.beancount`,
 `ledger.beancount`, `journal.beancount`, `index.beancount` and their `.bean`
-spellings, nearest first — which is the same rule the language server uses. A
-file therefore formats the same on save as it does in a pre-commit hook. This
+spellings, nearest first — the same names the language server looks for. A
+file therefore formats the same on save as it does in a pre-commit hook. (The
+language server searches only inside the editor's workspace folder, so for a
+root above the workspace it needs `rustledger.journalFile`; see the
+[LSP README](https://github.com/rustledger/rustledger/tree/main/crates/rustledger-lsp#root-journal).) This
 matters because `format` is otherwise a per-file text transform: it cannot see
 an `option` or `commodity` directive that sits in the root while the postings
 sit in an `include`d file.

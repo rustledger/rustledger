@@ -77,7 +77,7 @@
         "rustledger.journalFile": {
           "type": "string",
           "default": "",
-          "description": "Path to the root journal file. Relative paths resolve against the workspace folder, so each folder in a multi-root workspace can point at its own ledger from its .vscode/settings.json. Leave empty to auto-discover.",
+          "description": "Path to the root journal file. Relative paths resolve against the workspace folder, so each folder in a multi-root workspace can point at its own ledger from its .vscode/settings.json. Leave empty to auto-discover inside the workspace folder; set it for a root journal above the workspace.",
           "scope": "resource"
         },
         "rustledger.checkForUpdates": {

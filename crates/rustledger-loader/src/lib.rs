@@ -64,8 +64,9 @@ pub use cache::{
 };
 pub use dedup::{reintern_directives, reintern_plain_directives};
 pub use discover::{
-    COMMON_ROOT_NAMES, MAX_CANDIDATES, discover_include_roots_upward, discover_journal_file,
-    discover_journal_upward,
+    COMMON_ROOT_NAMES, MAX_CANDIDATES, MAX_SCANNED_BYTES, MAX_SCANNED_FILES, RootCandidates,
+    VCS_MARKERS, discover_include_roots_within, discover_journal_file, discover_journal_upward,
+    discover_journal_upward_within, root_search_ceiling,
 };
 pub use options::{
     DEFAULT_CURRENT_CONVERSIONS, OptionSite, OptionWarning, Options, RejectedOption,

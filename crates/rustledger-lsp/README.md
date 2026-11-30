@@ -197,6 +197,67 @@ Install the LSP package, then add to LSP settings:
 }
 ```
 
+## Root journal
+
+Cross-file features (an account opened in an `include`d file, balances, the
+ledger's options) need the ledger's root journal, the file that `include`s the
+others. The server finds it in this order:
+
+1. **`journalFile`**, if configured (`rustledger.journalFile` in VS Code, or
+   `journalFile` in `initializationOptions`). An absolute path, or one
+   relative to the workspace folder. It is loaded wherever it is, and nothing
+   is searched.
+1. Otherwise, at startup, a conventionally named root (`main.beancount`,
+   `ledger.beancount`, `journal.beancount`, `index.beancount`, or their
+   `.bean` spellings) directly in the workspace folder. With no workspace
+   folder nothing is looked for at startup; the directory the editor was
+   launched in plays no part.
+1. Otherwise, when a file is opened: the file itself if it `include`s
+   anything; then the nearest conventionally named root at or above it; then
+   any nearby file that declares an `include`. A candidate is adopted only if
+   it actually includes the opened file.
+
+The search in step 3 never looks above:
+
+- the **workspace folder** that contains the file (`workspaceFolders`, or
+  `rootUri` for clients that send only that), and never above `$HOME` even if
+  the workspace folder is;
+- with no workspace folder (or for a file outside all of them), the nearest
+  **`.git`, `.hg` or `.jj`** directory strictly below `$HOME`;
+- failing both, the **file's own directory**.
+
+This is the same bound `rledger format` uses for a file (it has no
+workspace, so the last two rules), so a file formats the same on save as in a
+pre-commit hook.
+
+Within that bound the include scan looks at most 8 directories up and reads at
+most `rootSearchMaxFiles` files and `rootSearchMaxBytes` bytes (below); the
+server logs a warning when a cap is hit.
+
+So opening `~/notes/x.beancount` does not read the ledgers that happen to sit
+in `~`. If your root journal is **above** your workspace folder (or above the
+file's repository, or its directory, with no workspace folder), it will not be
+found automatically. **`journalFile` is the only way to use such a root**:
+there is deliberately no setting that widens the search.
+
+### Settings
+
+Sent in `initializationOptions` (VS Code: `rustledger.<name>`). The two
+`rootSearch*` caps are also read from `workspace/didChangeConfiguration`, so
+changing them needs no restart; either the flat keys or a `rustledger`
+section are accepted. camelCase and snake_case are both accepted.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `journalFile` | unset | Root journal to load. Absolute, or relative to the workspace folder. Turns the search off. |
+| `amountColors` | `true` | Advertise color swatches for amount signs. |
+| `rootSearchMaxFiles` | `512` | Most files the include scan opens per search. 1 to 100,000. |
+| `rootSearchMaxBytes` | `67108864` (64 MiB) | Most bytes it reads per search, across all files. 1 to 1,073,741,824 (1 GiB). |
+
+A cap outside its range, or not a whole number, is ignored with a warning in
+the server log and the previous value stays. The caps change how much the
+search reads, never how far up it looks.
+
 ## Troubleshooting
 
 **LSP not starting?**

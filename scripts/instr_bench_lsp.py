@@ -25,11 +25,15 @@ Determinism, which is the whole point of the suite:
     the server's process group. It is not in the measured process and the
     script never waits on it.
   * `didOpen` searches upward from the file for a root journal
-    (`discover_journal_upward`, `discover_include_roots_upward`) and reads
-    `.beancount`/`.bean` files it finds on the way. A stray ledger in a
-    directory ABOVE the workdir would be read and counted, so the number would
-    describe the machine: two generated ledgers a few levels up added 25M
-    instructions (2%) while developing this. `foreign_ledgers` refuses that.
+    (`discover_journal_upward_within`, `discover_include_roots_within`) and
+    reads `.beancount`/`.bean` files it finds on the way, up to the workspace
+    folder that contains the file. The session declares the workdir as that
+    folder, so only ledgers inside the workdir can be read; another ledger
+    there would be read and counted, and the number would describe the
+    machine. `foreign_ledgers` refuses that. (Before the search was bounded
+    by the workspace, it read up to 8 directories ABOVE the workdir and
+    looked for conventional root names all the way to `/`: two generated
+    ledgers a few levels up added 25M instructions, 2%.)
 
 What still varies is glibc malloc's heap layout. `rledger-lsp` ships on the
 system allocator, and its reader, writer and main threads allocate and free
@@ -162,35 +166,38 @@ class Client:
 
 
 # The server's root search, from `rustledger_loader::discover`: every
-# `.beancount`/`.bean` in the opened file's directory and the next
-# `MAX_LEVELS - 1` above it is read (`discover_include_roots_upward`), and the
-# `COMMON_ROOT_NAMES` are looked for all the way up (`discover_journal_upward`).
-# Mirrored, not called, because this side is Python; if either constant
-# changes there, change it here, or the guard below checks the wrong set.
+# `.beancount`/`.bean` in the opened file's directory and the ones above it, up
+# to `MAX_LEVELS` directories but never above the workspace folder that holds
+# the file (`root_search_ceiling`), is read (`discover_include_roots_within`),
+# and `COMMON_ROOT_NAMES` are looked for within the same bound
+# (`discover_journal_upward_within`). `drive` declares `wd` as the workspace.
+# Mirrored, not called, because this side is Python; if the bound changes
+# there, change it here, or the guard below checks the wrong set.
 DISCOVER_MAX_LEVELS = 8
-COMMON_ROOT_NAMES = frozenset({
-    "main.bean", "main.beancount", "ledger.bean", "ledger.beancount",
-    "journal.bean", "journal.beancount", "index.bean", "index.beancount",
-})
 
 
 def foreign_ledgers(wd: pathlib.Path, ledger: pathlib.Path) -> list[pathlib.Path]:
-    """Ledger files the server's root search would read besides `ledger` (in `wd`).
+    """Ledger files the server's root search would read besides `ledger`.
 
-    Anything it finds is input to the measured process, so the count would
-    describe the machine rather than the workload.
+    `wd` is the workspace folder the session declares, and `ledger` lies
+    inside it. Anything found is input to the measured process, so the count
+    would describe the machine rather than the workload. Nothing above `wd`
+    can be read, so nothing above it is looked at here.
     """
+    if wd not in (ledger.parent, *ledger.parent.parents):
+        raise ValueError(f"{ledger} is not inside the workspace {wd}")
     found = []
-    for level, d in enumerate((wd, *wd.parents)):
+    d = ledger.parent
+    for _ in range(DISCOVER_MAX_LEVELS):
         try:
             entries = list(d.iterdir())
         except OSError:
-            continue
-        for e in entries:
-            if e == ledger or e.suffix not in (".beancount", ".bean"):
-                continue
-            if level < DISCOVER_MAX_LEVELS or e.name in COMMON_ROOT_NAMES:
-                found.append(e)
+            entries = []
+        found.extend(e for e in entries
+                     if e != ledger and e.suffix in (".beancount", ".bean"))
+        if d == wd:
+            break
+        d = d.parent
     return sorted(found)
 
 
@@ -233,8 +240,8 @@ def drive(
     stray = foreign_ledgers(wd, ledger)
     if stray:
         return {"status": "error", "instructions": None, "seconds": 0.0,
-                "detail": "the server's root search would read ledgers outside the workload "
-                          "(use a --workdir with none in the 8 directories above it): "
+                "detail": "the server's root search would read ledgers besides the workload "
+                          "(the workdir must hold no other ledger): "
                           f"{', '.join(map(str, stray[:3]))}"}
     text = ledger.read_text(encoding="utf-8")
     uri = ledger.as_uri()

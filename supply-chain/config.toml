@@ -301,7 +301,7 @@ version = "1.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.format_num_pattern]]
-version = "0.9.6"
+version = "0.9.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.generic-array]]

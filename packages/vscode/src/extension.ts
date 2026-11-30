@@ -380,6 +380,8 @@ async function startClientForRootUncontended(
   const extraArgs = config.get<string[]>("server.extraArgs", []);
   const journalFile = config.get<string>("journalFile", "");
   const amountColors = config.get<boolean>("amountColors", true);
+  const rootSearchMaxFiles = config.get<number>("rootSearchMaxFiles", 512);
+  const rootSearchMaxBytes = config.get<number>("rootSearchMaxBytes", 67108864);
 
   if (!(await ensureBinary(command))) {
     return;
@@ -387,7 +389,7 @@ async function startClientForRootUncontended(
 
   const serverOptions: ServerOptions = { command, args: extraArgs };
 
-  const initializationOptions: Record<string, string | boolean> = {};
+  const initializationOptions: Record<string, string | boolean | number> = {};
   if (journalFile) {
     // Left RELATIVE on purpose when the user wrote it that way. The server
     // resolves a relative journal against its workspace root
@@ -408,6 +410,13 @@ async function startClientForRootUncontended(
   if (!amountColors) {
     initializationOptions.amountColors = false;
   }
+
+  // How much the server's root search may read when no journalFile is set.
+  // Always sent: the server validates them (out-of-range values are ignored
+  // with a warning in its log) and the `rustledger` section is also synced
+  // below, so a change takes effect without a restart.
+  initializationOptions.rootSearchMaxFiles = rootSearchMaxFiles;
+  initializationOptions.rootSearchMaxBytes = rootSearchMaxBytes;
 
   // Scope the selector to this root so exactly one client claims each file.
   //
@@ -444,6 +453,9 @@ async function startClientForRootUncontended(
     ],
     synchronize: {
       fileEvents: vscode.workspace.createFileSystemWatcher(watcherPattern),
+      // Sends `workspace/didChangeConfiguration` with the `rustledger`
+      // section when it changes; the server reads the root-search caps from it.
+      configurationSection: "rustledger",
     },
     initializationOptions,
     outputChannel,

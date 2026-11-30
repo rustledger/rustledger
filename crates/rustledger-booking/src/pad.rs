@@ -1062,9 +1062,21 @@ where
 /// instead, through [`process_pads_at`], so it answers as the validator
 /// does.
 pub fn process_pads(directives: &[Directive], tolerance_multiplier: Decimal) -> PadResult {
+    process_pads_by_ref(directives.iter(), tolerance_multiplier)
+}
+
+/// [`process_pads`] over borrowed directives, each one's place in the
+/// iteration standing for its position, as there.
+///
+/// For a caller whose directives are not a `&[Directive]`, such as
+/// [`merge_with_padding_spanned`], so it need not copy each one into a
+/// slice to compute the padding.
+fn process_pads_by_ref<'a>(
+    directives: impl Iterator<Item = &'a Directive>,
+    tolerance_multiplier: Decimal,
+) -> PadResult {
     process_entries(
         directives
-            .iter()
             .enumerate()
             .map(|(i, d)| (i, d, SourcePosition::at_index(i)))
             .collect(),
@@ -1476,9 +1488,11 @@ pub fn merge_with_padding_spanned(
     );
 
     // Padding only (this merge discards errors), which never depends on the
-    // input order, so the plain computation serves.
-    let plain: Vec<Directive> = directives.iter().map(|s| s.value.clone()).collect();
-    let result = process_pads(&plain, tolerance_multiplier);
+    // input order, so the plain computation serves. It reads the directives
+    // where they are: copying each one into a `Vec<Directive>` first, only to
+    // drop the copy here, was a second copy of the whole ledger beside the
+    // merged output's.
+    let result = process_pads_by_ref(directives.iter().map(|s| &s.value), tolerance_multiplier);
 
     // Placement via the shared [`merge_padding_into_sorted`]; located at the
     // pad and the balance it came from, as beancount locates them.

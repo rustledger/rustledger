@@ -74,7 +74,30 @@ pub fn parse_via_cst(source: &str) -> ParseResult {
 /// collected unconditionally (the processing path needs them).
 #[must_use]
 pub fn parse_via_cst_opts(source: &str, collect_occurrences: bool) -> ParseResult {
-    parse_via_cst_inner(source, collect_occurrences, /* use_green = */ true)
+    parse_via_cst_inner(
+        source,
+        collect_occurrences,
+        /* use_green = */ true,
+        None,
+    )
+}
+
+/// [`crate::parse_without_occurrences`], with the tree's tokens and nodes
+/// interned in `cache`, which the caller keeps across many parses of small
+/// texts: a fresh cache is built, grown and dropped per parse otherwise,
+/// and every token of each one is allocated anew. The result is the same
+/// (the cache only decides which equal elements are shared; see
+/// `tree_builder`).
+pub(super) fn parse_without_occurrences_cached(
+    source: &str,
+    cache: &mut Option<super::tree_builder::TreeCache>,
+) -> ParseResult {
+    parse_via_cst_inner(
+        source,
+        /* collect_occurrences = */ false,
+        /* use_green = */ true,
+        Some(cache),
+    )
 }
 
 /// Test/fuzz hook: parse like [`crate::parse`] but force the **red** conversion
@@ -84,11 +107,16 @@ pub fn parse_via_cst_opts(source: &str, collect_occurrences: bool) -> ParseResul
 #[must_use]
 pub fn parse_red_only(source: &str) -> ParseResult {
     parse_via_cst_inner(
-        source, /* collect_occurrences = */ true, /* use_green = */ false,
+        source, /* collect_occurrences = */ true, /* use_green = */ false, None,
     )
 }
 
-fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool) -> ParseResult {
+fn parse_via_cst_inner(
+    source: &str,
+    collect_occurrences: bool,
+    use_green: bool,
+    cache: Option<&mut Option<super::tree_builder::TreeCache>>,
+) -> ParseResult {
     // Only the outermost parse consults the reference oracle: the
     // reconciler's own sub-parses (of the entries beancount's recovery
     // rebuilds) are inputs to the errors it reconciles.
@@ -105,7 +133,7 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // records nothing and runs every check, which keeps the green/red parity
     // tests comparing the two.
     let (source_file, line_checks) = if use_green {
-        let (file, checks) = SourceFile::parse_stripped_with_checks(stripped);
+        let (file, checks) = SourceFile::parse_stripped_with_checks(stripped, cache);
         (file, Some(checks))
     } else {
         (SourceFile::parse_stripped(stripped), None)

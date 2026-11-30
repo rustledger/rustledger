@@ -648,12 +648,14 @@ impl SourceFile {
     }
 
     /// [`Self::parse_stripped`], recording which lines the converter's defect
-    /// checks have to read (`cst::line_checks`).
+    /// checks have to read (`cst::line_checks`), with the tree's tokens and
+    /// nodes interned in `cache` when given one.
     pub(super) fn parse_stripped_with_checks(
         stripped: &str,
+        cache: Option<&mut Option<super::tree_builder::TreeCache>>,
     ) -> (Self, super::line_checks::LineChecks) {
         let mut recorder = super::line_checks::Recorder::new(stripped);
-        let node = crate::cst::parser::build_structured_stripped(stripped, &mut recorder);
+        let node = crate::cst::parser::build_structured_stripped(stripped, &mut recorder, cache);
         // As in `parse`: the builder always produces a SOURCE_FILE root.
         #[allow(clippy::expect_used)]
         let source_file = Self::cast(node).expect("build_structured always returns a SOURCE_FILE");

@@ -59,7 +59,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::cst::tree_builder::TreeBuilder;
+use crate::cst::tree_builder::{TreeBuilder, TreeCache};
 
 use crate::cst::lossless_tokens::{KindTokenIter, lossless_kind_tokens};
 use crate::cst::syntax_kind::{SyntaxKind, SyntaxNode};
@@ -94,7 +94,7 @@ pub fn parse_flat(source: &str) -> SyntaxNode {
 /// behavior. Round-trip byte-identical for every UTF-8 input.
 #[must_use]
 pub fn parse_structured(source: &str) -> SyntaxNode {
-    parse_structured_from(source, KindTokenIter::new(source), &mut ())
+    parse_structured_from(source, KindTokenIter::new(source), &mut (), None)
 }
 
 /// [`parse_structured`] of a source whose leading BOM the caller has
@@ -104,16 +104,30 @@ pub fn parse_structured(source: &str) -> SyntaxNode {
 /// BOM (after which `;x` was a comment line and reported nothing).
 #[must_use]
 pub fn parse_structured_stripped(stripped: &str) -> SyntaxNode {
-    parse_structured_from(stripped, KindTokenIter::new_stripped(stripped), &mut ())
+    parse_structured_from(
+        stripped,
+        KindTokenIter::new_stripped(stripped),
+        &mut (),
+        None,
+    )
 }
 
 /// [`parse_structured_stripped`], telling `observer` about each line as it
-/// builds.
+/// builds, and interning the tree's tokens and nodes in the cache `cache`
+/// holds when given one (a cache of its own otherwise; see `tree_builder`).
+/// The cache is moved into the builder and back, and an empty slot gets a
+/// fresh one.
 pub(super) fn build_structured_stripped<O: BuildObserver>(
     stripped: &str,
     observer: &mut O,
+    cache: Option<&mut Option<TreeCache>>,
 ) -> SyntaxNode {
-    parse_structured_from(stripped, KindTokenIter::new_stripped(stripped), observer)
+    parse_structured_from(
+        stripped,
+        KindTokenIter::new_stripped(stripped),
+        observer,
+        cache,
+    )
 }
 
 type Token = (SyntaxKind, Range<usize>);
@@ -153,12 +167,26 @@ pub(super) trait BuildObserver {
 
 impl BuildObserver for () {}
 
+// Inlined into each of its three callers, as it was before it took a cache:
+// with the cache parameter the compiler stopped inlining it into the
+// converter's parse, which moved the lexer out of that loop and cost every
+// load about 0.9% (the parse of the simple and investment profiling
+// ledgers).
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn parse_structured_from<O: BuildObserver>(
     source: &str,
     mut stream: KindTokenIter<'_>,
     observer: &mut O,
+    cache: Option<&mut Option<TreeCache>>,
 ) -> SyntaxNode {
-    let mut builder = TreeBuilder::new();
+    let (mut builder, keep) = match cache {
+        Some(slot) => (
+            TreeBuilder::with_cache(slot.take().unwrap_or_default()),
+            Some(slot),
+        ),
+        None => (TreeBuilder::new(), None),
+    };
     builder.start_node(SyntaxKind::SOURCE_FILE.into());
 
     let mut pending_leading: Vec<(SyntaxKind, Range<usize>)> = Vec::new();
@@ -315,7 +343,11 @@ fn parse_structured_from<O: BuildObserver>(
     emit_tokens(&mut builder, source, std::mem::take(&mut pending_leading));
 
     builder.finish_node();
-    SyntaxNode::new_root(builder.finish())
+    let (root, cache) = builder.finish_keeping_cache();
+    if let Some(slot) = keep {
+        *slot = Some(cache);
+    }
+    SyntaxNode::new_root(root)
 }
 
 /// Test-only instrumentation for [`parse_structured`]'s token window.

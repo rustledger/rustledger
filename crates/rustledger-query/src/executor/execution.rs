@@ -1959,6 +1959,9 @@ impl Executor<'_> {
             .collect();
 
         let config = rustledger_core::format::FormatConfig::default();
+        // One entry per call (a batch would align amounts across entries),
+        // with one tree cache for all of them.
+        let mut canonicalizer = rustledger_parser::format::Canonicalizer::new();
         let mut previous: Option<std::mem::Discriminant<Directive>> = None;
         for (index, entry) in self.window_entries(from, self.resolved_directives().enumerate())? {
             let synthesized;
@@ -1999,17 +2002,15 @@ impl Executor<'_> {
             // `rustledger_core::format` directly printed that emitter's
             // intermediate text, which `rledger format` then rewrote:
             // `price X  110 USD` for `price X 110 USD`.
-            let formatted = rustledger_parser::format::canonicalize_directives(
-                std::iter::once(directive),
-                &config,
-            )
-            .map_err(|e| {
-                QueryError::Evaluation(format!(
-                    "cannot print the {} of {}: {e}",
-                    directive.type_name(),
-                    directive.date()
-                ))
-            })?;
+            let formatted = canonicalizer
+                .canonicalize(std::iter::once(directive), &config)
+                .map_err(|e| {
+                    QueryError::Evaluation(format!(
+                        "cannot print the {} of {}: {e}",
+                        directive.type_name(),
+                        directive.date()
+                    ))
+                })?;
             text.push_str(&formatted);
             result.add_row(vec![Value::String(text)]);
         }

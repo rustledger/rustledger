@@ -51,7 +51,7 @@ pub mod logos_lexer;
 /// `format_source_with_parsed`, `try_format_source`, `format_node`,
 /// `format_node_range`, `format_node_with_alignment`,
 /// `format_node_range_with_alignment`, `format_parsed_range`, `PostingAlignment`,
-/// `compute_alignment`, `canonicalize_directives`,
+/// `compute_alignment`, `canonicalize_directives`, `Canonicalizer`,
 /// `CanonicalizeError`, `FormatOptions`, `LineEnding`. The
 /// flat crate-root re-exports were removed in round-5 and the
 /// duplicate `crate::cst::format` path was sealed in round-6 of
@@ -63,8 +63,8 @@ pub mod format {
     #[doc(hidden)]
     pub use crate::cst::format::{__format_source_report, __try_format_source_grouped_at_exit};
     pub use crate::cst::format::{
-        CanonicalizeError, FormatOptions, GroupingStyle, LineEnding, PostingAlignment,
-        canonicalize_directives, compute_alignment, display_width, format_node,
+        CanonicalizeError, Canonicalizer, FormatOptions, GroupingStyle, LineEnding,
+        PostingAlignment, canonicalize_directives, compute_alignment, display_width, format_node,
         format_node_grouped, format_node_range, format_node_range_grouped,
         format_node_range_with_alignment, format_node_with_alignment, format_parsed_range,
         format_parsed_range_with_options, format_parsed_with_options, format_source,

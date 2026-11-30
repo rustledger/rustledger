@@ -235,7 +235,7 @@ pub struct RootCandidates {
 ///
 /// Cheap on purpose. Directory listings plus a substring check, no parsing: a
 /// file with no `include` anywhere in it cannot be the root of anything. And
-/// bounded three ways besides the ceiling: [`MAX_LEVELS`] directories,
+/// bounded three ways besides the ceiling: `MAX_LEVELS` (8) directories,
 /// [`MAX_SCANNED_FILES`] files and [`MAX_SCANNED_BYTES`] bytes read.
 #[must_use]
 pub fn discover_include_roots_within(target: &Path, ceiling: &Path) -> RootCandidates {

@@ -45,8 +45,9 @@ use crate::uri_to_path;
 use crate::vfs::Vfs;
 use crossbeam_channel::{Receiver, Sender};
 use lsp_types::notification::{
-    DidChangeTextDocument, DidChangeWatchedFiles, DidChangeWorkspaceFolders, DidCloseTextDocument,
-    DidOpenTextDocument, Notification, PublishDiagnostics,
+    DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles,
+    DidChangeWorkspaceFolders, DidCloseTextDocument, DidOpenTextDocument, Notification,
+    PublishDiagnostics,
 };
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
@@ -261,6 +262,11 @@ pub struct MainLoopState {
     /// a field so tests can say what it is instead of depending on the
     /// machine's.
     pub home_dir: Option<PathBuf>,
+    /// How much the root search's include scan may read
+    /// (`rootSearchMaxFiles`, `rootSearchMaxBytes`). From
+    /// `initializationOptions`, and updated by
+    /// `workspace/didChangeConfiguration`.
+    pub root_scan_limits: rustledger_loader::RootScanLimits,
     /// Channel for receiving results from background tasks.
     pub task_sender: Sender<TaskResult>,
     /// Receiver end of the task channel (used by run_main_loop).
@@ -393,6 +399,7 @@ impl MainLoopState {
             journal_file,
             workspace_roots: Vec::new(),
             home_dir: std::env::home_dir(),
+            root_scan_limits: rustledger_loader::RootScanLimits::default(),
             task_sender,
             task_receiver,
             job_sender,
@@ -440,6 +447,14 @@ impl MainLoopState {
     #[must_use]
     pub fn with_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.workspace_roots = roots;
+        self
+    }
+
+    /// Set the root search's scan limits (see [`Self::root_scan_limits`]).
+    /// Returns `self` for chaining.
+    #[must_use]
+    pub fn with_root_scan_limits(mut self, limits: rustledger_loader::RootScanLimits) -> Self {
+        self.root_scan_limits = limits;
         self
     }
 
@@ -1822,6 +1837,13 @@ impl MainLoopState {
                     self.on_did_change_watched_files(params);
                 }
             }
+            DidChangeConfiguration::METHOD => {
+                if let Ok(params) =
+                    serde_json::from_value::<lsp_types::DidChangeConfigurationParams>(notif.params)
+                {
+                    self.on_did_change_configuration(&params);
+                }
+            }
             DidChangeWorkspaceFolders::METHOD => {
                 if let Ok(params) = serde_json::from_value::<
                     lsp_types::DidChangeWorkspaceFoldersParams,
@@ -1853,6 +1875,27 @@ impl MainLoopState {
             _ => {
                 tracing::debug!("Unhandled notification: {}", notif.method);
             }
+        }
+    }
+
+    /// Handle workspace/didChangeConfiguration: pick up new root-search caps.
+    ///
+    /// Clients shape `settings` differently: VS Code, syncing the
+    /// `rustledger` section, sends `{"rustledger": {...}}`, others send the
+    /// keys flat. Both are read, with the same parser as
+    /// `initializationOptions` ([`crate::ledger_state::apply_root_scan_limits`]).
+    /// Only the caps are live; `journalFile` and `amountColors` still take
+    /// effect on restart.
+    fn on_did_change_configuration(&mut self, params: &lsp_types::DidChangeConfigurationParams) {
+        let section = params
+            .settings
+            .get("rustledger")
+            .filter(|v| v.is_object())
+            .unwrap_or(&params.settings);
+        let limits = crate::ledger_state::apply_root_scan_limits(section, self.root_scan_limits);
+        if limits != self.root_scan_limits {
+            tracing::info!("Root search limits now {limits:?}");
+            self.root_scan_limits = limits;
         }
     }
 
@@ -2007,7 +2050,7 @@ impl MainLoopState {
         // the better answer even though the sub-ledger's own root is nearer:
         // the master gives complete cross-file validation, while the inner one
         // reports accounts the master opens as never opened. So this
-        // deliberately does not extend `discover_journal_upward`'s
+        // deliberately does not extend `discover_journal_upward_within`'s
         // "nearest wins" across sources; nearest and most-complete point in
         // opposite directions here.
         //
@@ -2041,18 +2084,23 @@ impl MainLoopState {
         {
             candidates.push(found);
         }
-        let by_include = rustledger_loader::discover_include_roots_within(&path, &ceiling);
+        let by_include = rustledger_loader::discover_include_roots_within(
+            &path,
+            &ceiling,
+            self.root_scan_limits,
+        );
         if by_include.truncated {
             // Saying so, because the alternative is a wrong diagnostic that
             // looks ordinary: if the real root was not looked at, this file
             // is validated alone and reports its accounts as never opened.
             tracing::warn!(
                 "root search for {} hit a cap ({} candidates, {} files or {} bytes read); \
-                 if its root is missing, set `rustledger.journalFile`",
+                 if its root is missing, set `rustledger.journalFile`, or raise \
+                 `rootSearchMaxFiles` / `rootSearchMaxBytes`",
                 path.display(),
                 rustledger_loader::MAX_CANDIDATES,
-                rustledger_loader::MAX_SCANNED_FILES,
-                rustledger_loader::MAX_SCANNED_BYTES
+                self.root_scan_limits.max_files(),
+                self.root_scan_limits.max_bytes()
             );
         }
         for found in by_include.candidates {
@@ -2965,6 +3013,7 @@ fn ok_response(id: lsp_server::RequestId, result: serde_json::Value) -> lsp_serv
 /// * `journal_file` - Optional path to the root journal file for multi-file support
 /// * `workspace_roots` - The client's workspace folders; they bound the root
 ///   search when no journal file is configured (empty is single-file mode)
+/// * `root_scan_limits` - How much that search's include scan may read
 ///
 /// # Returns
 ///
@@ -2982,6 +3031,7 @@ pub fn run_main_loop(
     sender: Sender<lsp_server::Message>,
     journal_file: Option<PathBuf>,
     workspace_roots: Vec<PathBuf>,
+    root_scan_limits: rustledger_loader::RootScanLimits,
     position_encoding: crate::handlers::utils::PositionEncoding,
 ) -> i32 {
     // No-op exit_action: the actual process termination (if any) is
@@ -2993,6 +3043,7 @@ pub fn run_main_loop(
         sender,
         journal_file,
         workspace_roots,
+        root_scan_limits,
         position_encoding,
         |_code| {},
     )
@@ -3024,6 +3075,7 @@ pub fn run_main_loop(
 ///         server.sender,
 ///         None,
 ///         Vec::new(),
+///         rustledger_loader::RootScanLimits::default(),
 ///         PositionEncoding::Utf8,
 ///         |_code| {}, // test harness: don't terminate the process
 ///     );
@@ -3037,6 +3089,7 @@ pub fn run_main_loop_with_exit_action<F>(
     sender: Sender<lsp_server::Message>,
     journal_file: Option<PathBuf>,
     workspace_roots: Vec<PathBuf>,
+    root_scan_limits: rustledger_loader::RootScanLimits,
     position_encoding: crate::handlers::utils::PositionEncoding,
     exit_action: F,
 ) -> i32
@@ -3045,6 +3098,7 @@ where
 {
     let mut state = MainLoopState::new(sender, journal_file)
         .with_workspace_roots(workspace_roots)
+        .with_root_scan_limits(root_scan_limits)
         .with_exit_action(exit_action);
     state.position_encoding = position_encoding;
     let task_receiver = state.task_receiver.clone();
@@ -3425,6 +3479,72 @@ mod tests {
                 .contains_key(&tmp.path().join("main.beancount")),
             "the stray above the workspace was read"
         );
+    }
+
+    /// A custom file cap reaches the search, and `didChangeConfiguration`
+    /// changes it: with one file allowed, the root (the second file in its
+    /// directory) is never looked at; raised to the default, it is adopted.
+    #[test]
+    fn test_root_scan_limits_are_respected_and_live() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir");
+        std::fs::write(
+            ws.join("accounts.beancount"),
+            "2025-01-01 open Assets:Cash EUR\n",
+        )
+        .expect("write accounts");
+        let root = ws.join("m1.beancount");
+        std::fs::write(
+            &root,
+            "include \"accounts.beancount\"\ninclude \"txns.beancount\"\n",
+        )
+        .expect("write root");
+        let file = ws.join("txns.beancount");
+
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let one = rustledger_loader::RootScanLimits::default()
+            .with_max_files(1)
+            .expect("valid");
+        let mut state = MainLoopState::new(sender, None)
+            .with_workspace_roots(vec![ws.clone()])
+            .with_root_scan_limits(one);
+        state.home_dir = Some(tmp.path().to_path_buf());
+
+        open_file(
+            &mut state,
+            &file,
+            "2026-01-01 balance Assets:Cash 0.00 EUR\n",
+        );
+        assert!(
+            state.journal_file.is_none(),
+            "a one-file cap read past `accounts.beancount` to the root"
+        );
+
+        // VS Code's shape: the synced section under its name. An invalid
+        // sibling is ignored without blocking the valid one.
+        state.on_did_change_configuration(&lsp_types::DidChangeConfigurationParams {
+            settings: serde_json::json!({
+                "rustledger": {"rootSearchMaxFiles": 512, "rootSearchMaxBytes": 0}
+            }),
+        });
+        assert_eq!(state.root_scan_limits.max_files(), 512);
+        assert_eq!(
+            state.root_scan_limits.max_bytes(),
+            rustledger_loader::MAX_SCANNED_BYTES
+        );
+        open_file(
+            &mut state,
+            &file,
+            "2026-01-01 balance Assets:Cash 0.00 EUR\n",
+        );
+        assert_eq!(state.journal_file.as_ref(), Some(&root));
+
+        // The flat shape other clients send.
+        state.on_did_change_configuration(&lsp_types::DidChangeConfigurationParams {
+            settings: serde_json::json!({"rootSearchMaxFiles": 9}),
+        });
+        assert_eq!(state.root_scan_limits.max_files(), 9);
     }
 
     /// A folder added after `initialize` widens the search for later opens.

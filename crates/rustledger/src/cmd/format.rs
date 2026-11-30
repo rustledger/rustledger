@@ -62,8 +62,9 @@ pub struct Args {
     /// Do not look for a ledger root; format as a standalone text transform.
     ///
     /// Without this, `format` finds the nearest root journal at or above each
-    /// file and honors its declarations, matching what the editor does on
-    /// save. Pass this where output must depend only on the file's own bytes —
+    /// file, within the file's repository (`.git`/`.hg`/`.jj` below `$HOME`)
+    /// or else its own directory, and honors its declarations, matching what
+    /// the editor does on save. Pass this where output must depend only on the file's own bytes —
     /// a hook that must behave identically whatever surrounds a checkout.
     #[arg(long)]
     pub no_ledger: bool,
@@ -208,9 +209,13 @@ fn canonical(path: &Path) -> Option<PathBuf> {
 /// Which ledger root, if any, should supply `file`'s display declarations.
 ///
 /// `--ledger` wins outright; `--no-ledger` disables the search. Otherwise the
-/// nearest root journal at or above the file, which is the same rule the
-/// language server uses — so a file formats the same on save as it does in a
-/// pre-commit hook.
+/// nearest root journal at or above the file, looking no higher than its
+/// project: the nearest `.git`/`.hg`/`.jj` strictly below `$HOME`, or else the
+/// file's own directory, and never above `$HOME`
+/// ([`rustledger_loader::root_search_ceiling`] with no workspace). That is the
+/// language server's rule for a file outside every workspace folder, so a
+/// file formats the same on save as it does in a pre-commit hook. A root
+/// above that is used only when named with `--ledger`.
 fn resolve_root(file: &Path, args: &Args) -> Option<PathBuf> {
     if args.no_ledger {
         return None;
@@ -223,7 +228,12 @@ fn resolve_root(file: &Path, args: &Args) -> Option<PathBuf> {
         Some(d) => d.to_path_buf(),
         None => std::env::current_dir().ok()?,
     };
-    rustledger_loader::discover_journal_upward(&start)
+    // Absolute, so the walk and the `$HOME` comparison see real ancestors
+    // rather than stopping at the end of a relative path.
+    let start = std::path::absolute(&start).ok()?;
+    let home = std::env::home_dir();
+    let ceiling = rustledger_loader::root_search_ceiling(&start, &[], home.as_deref());
+    rustledger_loader::discover_journal_upward_within(&start, &ceiling)
 }
 
 /// Load `root` purely to obtain its resolved display declarations.

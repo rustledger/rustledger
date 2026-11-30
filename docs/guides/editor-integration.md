@@ -51,7 +51,9 @@ Add to your `.vscode/settings.json`:
 |---------|---------|-------------|
 | `rustledger.server.path` | `rledger-lsp` | Path to the rledger-lsp binary |
 | `rustledger.server.extraArgs` | `[]` | Extra arguments passed to rledger-lsp |
-| `rustledger.journalFile` | `""` | Root journal file (auto-discovered inside the workspace folder if empty; set it for a root above the workspace) |
+| `rustledger.journalFile` | `""` | Root journal file (auto-discovered inside the workspace folder if empty; the only way to use a root above the workspace) |
+| `rustledger.rootSearchMaxFiles` | `512` | Most files auto-discovery reads (1 to 100,000) |
+| `rustledger.rootSearchMaxBytes` | `67108864` | Most bytes auto-discovery reads, 64 MiB (1 to 1 GiB) |
 | `rustledger.checkForUpdates` | `true` | Check for extension updates on startup |
 
 ### Auto-Update

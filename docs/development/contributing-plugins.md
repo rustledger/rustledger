@@ -356,7 +356,12 @@ Keep every input index and append `PluginOp::Insert(wrapper)` for each
 synthesized directive. An inserted directive gets the location its
 wrapper's `filename` and `lineno` name: a line of a loaded file, or else a
 placeholder location such as beancount's `<check_closing>`, line 0, where
-its errors are reported (#2713). With no `filename` and `lineno` it gets
+its errors are reported (#2713). That is where `rledger check` and the file-based
+FFI calls report them; a surface given one text and no file (WASM
+`validateSource`, FFI `load` and `validate`) has no file to name and reports
+them with none, and the LSP publishes them on the edited document. The
+`surface_parity` test allowlists that difference, by contract, with its
+reason. With no `filename` and `lineno` it gets
 `SYNTHESIZED_FILE_ID` and a zero span, and its errors have no location.
 If your plugin synthesizes `Open` or `Document`
 directives that the loader's pre-booking Early validation depends on,

@@ -167,6 +167,7 @@ On tag push, the release workflow automatically:
 1. **Publishes to npm**:
    - `@rustledger/wasm` - WASM bindings
    - `@rustledger/mcp-server` - MCP server
+1. **Republishes the docs site**: [rustledger.github.io](https://rustledger.github.io/) serves the new release's `docs/` at `/`; `main`'s docs stay at `/next/`
 
 ## Code Style
 

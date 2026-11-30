@@ -7,6 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+# The fuel counter for scripts/instr-bench.py (#3104). It has no tests of its
+# own (instr-bench.py --self-test covers its report), and `test = false` keeps
+# an empty test binary out of the Component Parity job, which requires every
+# test binary of this package to run something.
+[[bin]]
+name = "fuel-bench"
+path = "src/bin/fuel-bench/main.rs"
+test = false
+
 [dependencies]
 # The compiled component the test files share (`compiled_component`).
 # Track the workspace wasmtime version (adds the component-model feature on top)

@@ -330,15 +330,16 @@ fn meta_value(entry: &rowan::GreenNodeData) -> MetaValue {
 /// `META_KEY` token with the trailing `:` stripped), or `None` if it has no key.
 /// Folded directly into the posting/transaction conversion loops so the parent's
 /// children are walked only once — no separate metadata pass over them.
-fn meta_entry_kv(entry: &rowan::GreenNodeData) -> Option<(InternedStr, MetaValue)> {
+fn meta_entry_kv(
+    entry: &rowan::GreenNodeData,
+    keys: &mut MetaKeys,
+) -> Option<(InternedStr, MetaValue)> {
     use crate::SyntaxKind as K;
     let key = entry.children().find_map(|c| match c {
         NodeOrToken::Token(t)
             if crate::BeancountLanguage::kind_from_raw(t.kind()) == K::META_KEY =>
         {
-            Some(InternedStr::from(
-                t.text().strip_suffix(':').unwrap_or(t.text()),
-            ))
+            Some(keys.key(t.text().strip_suffix(':').unwrap_or(t.text())))
         }
         _ => None,
     })?;
@@ -356,6 +357,39 @@ fn meta_entry_count(rest: rowan::Children<'_>) -> usize {
             if crate::BeancountLanguage::kind_from_raw(n.kind()) == crate::SyntaxKind::META_ENTRY)
     })
     .count()
+}
+
+/// The metadata keys of one parse, shared: a ledger writes the same few keys
+/// on every entry (`id`, `source`, `category`, ...), and each was its own
+/// allocation, which the loader's re-interning walk then freed for the
+/// interned copy (`StringInterner::intern_in_place`). The key of the last
+/// entry of each shape (length, first and last byte) is kept in a slot and
+/// handed out again for an equal key, so the slots are bounded and a ledger
+/// of unique keys pays one comparison per key.
+pub(super) struct MetaKeys {
+    slots: [Option<InternedStr>; Self::SLOTS],
+}
+
+impl MetaKeys {
+    const SLOTS: usize = 64;
+
+    pub(super) const fn new() -> Self {
+        Self {
+            slots: [const { None }; Self::SLOTS],
+        }
+    }
+
+    fn key(&mut self, text: &str) -> InternedStr {
+        let bytes = text.as_bytes();
+        let shape = bytes.len().wrapping_mul(31)
+            + usize::from(bytes.first().copied().unwrap_or(0)).wrapping_mul(7)
+            + usize::from(bytes.last().copied().unwrap_or(0));
+        let slot = &mut self.slots[shape % Self::SLOTS];
+        match slot {
+            Some(key) if key.as_str() == text => key.clone(),
+            _ => slot.insert(InternedStr::from(text)).clone(),
+        }
+    }
 }
 
 /// Posting flag char. Mirrors `PostingFlag::cast` + `flag_char_from_posting`:
@@ -420,6 +454,7 @@ fn green_has_orphaned_amount_prefix(node: &rowan::GreenNodeData) -> bool {
 pub(super) fn convert_simple_posting(
     node: &rowan::GreenNodeData,
     base: usize,
+    keys: &mut MetaKeys,
 ) -> Option<Spanned<Posting>> {
     use crate::SyntaxKind as K;
     let mut flag: Option<char> = None;
@@ -475,7 +510,7 @@ pub(super) fn convert_simple_posting(
                         meta =
                             MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
                     }
-                    if let Some((k, v)) = meta_entry_kv(n) {
+                    if let Some((k, v)) = meta_entry_kv(n, keys) {
                         meta.push(k, v);
                     }
                 }
@@ -528,6 +563,7 @@ pub(super) fn convert_simple_posting(
 pub(super) fn convert_transaction(
     node: &rowan::GreenNodeData,
     base: usize,
+    keys: &mut MetaKeys,
 ) -> Option<Spanned<rustledger_core::Directive>> {
     use crate::SyntaxKind as K;
     let (mut txn, span) = convert_transaction_header(node, base)?;
@@ -579,14 +615,14 @@ pub(super) fn convert_transaction(
             // One pass: postings and transaction-level metadata (posting
             // metadata lives inside the POSTING nodes, handled per-posting).
             NodeOrToken::Node(n) => match crate::BeancountLanguage::kind_from_raw(n.kind()) {
-                K::POSTING => postings.push(convert_simple_posting(n, offset)?),
+                K::POSTING => postings.push(convert_simple_posting(n, offset, keys)?),
                 K::META_ENTRY => {
                     if !meta_sized {
                         meta_sized = true;
                         meta =
                             MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
                     }
-                    if let Some((k, v)) = meta_entry_kv(n) {
+                    if let Some((k, v)) = meta_entry_kv(n, keys) {
                         meta.push(k, v);
                     }
                 }
@@ -1703,7 +1739,7 @@ mod tests {
                 if let NodeOrToken::Node(n) = child
                     && crate::BeancountLanguage::kind_from_raw(n.kind()) == SyntaxKind::TRANSACTION
                 {
-                    txn = Some(convert_transaction(n, offset));
+                    txn = Some(convert_transaction(n, offset, &mut MetaKeys::new()));
                     break;
                 }
                 offset += len;
@@ -1781,7 +1817,8 @@ mod tests {
                 if let NodeOrToken::Node(n) = child
                     && crate::BeancountLanguage::kind_from_raw(n.kind()) == SyntaxKind::POSTING
                 {
-                    let gp = convert_simple_posting(n, poff).expect("simple posting");
+                    let gp = convert_simple_posting(n, poff, &mut MetaKeys::new())
+                        .expect("simple posting");
                     let rp = &rtxn.postings[gi];
                     assert_eq!(gp.value, rp.value, "posting {gi} value {src:?}");
                     assert_eq!(gp.span, rp.span, "posting {gi} span {src:?}");
@@ -2064,6 +2101,65 @@ mod child_tokens_offsets {
                 (K::R_BRACE, "}".to_string(), 8, 9),
             ],
             "the child AMOUNT node's 7 bytes must be counted",
+        );
+    }
+}
+
+#[cfg(test)]
+mod meta_keys_tests {
+    use super::MetaKeys;
+
+    /// An equal key is the same allocation; a different key of the same
+    /// shape (length, first and last byte) is its own text, and takes the
+    /// slot over without disturbing a key of another shape.
+    #[test]
+    fn test_meta_keys_shares_equal_keys_only() {
+        let mut keys = MetaKeys::new();
+        let id = keys.key("id");
+        let source = keys.key("source");
+        assert!(keys.key("id").ptr_eq(&id));
+        // Same shape as `source`: six bytes, `s` ... `e`.
+        let sxxxxe = keys.key("sxxxxe");
+        assert_eq!(sxxxxe.as_str(), "sxxxxe");
+        assert_eq!(keys.key("source").as_str(), "source");
+        assert!(!keys.key("source").ptr_eq(&sxxxxe));
+        assert!(keys.key("id").ptr_eq(&id));
+        assert_eq!(source.as_str(), "source");
+        assert_eq!(keys.key("").as_str(), "");
+    }
+
+    /// The parse hands every transaction and posting the same `Arc` for one
+    /// key, and the values stay their own.
+    #[test]
+    fn test_parse_shares_metadata_keys_across_entries() {
+        let src = "2020-01-01 * \"a\"\n  id: \"1\"\n  A:B  1 USD\n    id: \"p1\"\n  A:C\n\
+                   2020-01-02 * \"b\"\n  id: \"2\"\n  A:B  1 USD\n  A:C\n";
+        let result = crate::parse(src);
+        let keys: Vec<_> = result
+            .directives
+            .iter()
+            .flat_map(|d| match &d.value {
+                rustledger_core::Directive::Transaction(t) => t
+                    .meta
+                    .iter()
+                    .chain(t.postings.iter().flat_map(|p| p.value.meta.iter()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(keys.len(), 3);
+        assert!(
+            keys.iter()
+                .all(|(k, _)| k.ptr_eq(&keys[0].0) && k.as_str() == "id")
+        );
+        let values: Vec<String> = keys.iter().map(|(_, v)| format!("{v:?}")).collect();
+        assert_eq!(values.len(), 3);
+        assert!(
+            values[0].contains("\"1\"")
+                && values[1].contains("\"p1\"")
+                && values[2].contains("\"2\""),
+            "{values:?}"
         );
     }
 }

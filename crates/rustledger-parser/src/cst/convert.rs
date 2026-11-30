@@ -288,6 +288,8 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // `usize::MAX` when the header grammar finds no defect.
     let mut grammar_failures: Vec<(usize, usize, usize)> = Vec::new();
 
+    // The green converter's metadata keys, shared across the file.
+    let mut meta_keys = super::green::MetaKeys::new();
     for directive in source_file.directives() {
         // Helper to push a successfully-converted directive
         // alongside its CST node so the post-pass span fixup
@@ -339,7 +341,7 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 let base =
                     u32::from(node.syntax().text_range().start()) as usize + bom_offset as usize;
                 let green_dir = if use_green {
-                    super::green::convert_transaction(green, base)
+                    super::green::convert_transaction(green, base, &mut meta_keys)
                 } else {
                     None
                 };

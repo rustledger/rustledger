@@ -110,7 +110,7 @@ The project is a Cargo workspace with 20 crates plus editor extensions:
 | `rustledger-wasm` | WebAssembly library target |
 | `rustledger-lsp` | Language Server Protocol implementation |
 | `rustledger-ffi-wasi` | Slimmed FFI-support helpers crate reused by `rustledger-ffi-component` (loader orchestration + WIT-input construction + `compute_directive_hash`). Phase 5 (#1419) is complete: the wasip1 JSON-RPC surface AND the Directive→JSON DTO are removed; the crate is deliberately retained (its survivors are FFI glue kept out of core `rustledger-loader`). |
-| `rustledger-ffi-component` | FFI via WASI Preview 2 / Component Model (typed WIT contract, `rustledger:ledger@4.x`; the exact version is the `package` line of `wit/world.wit`): primary embedding surface, default in the rustfava embedder (#1384 Phase 4) |
+| `rustledger-ffi-component` | FFI via WASI Preview 2 / Component Model (typed WIT contract, `rustledger:ledger@5.x`; the exact version is the `package` line of `wit/world.wit`): primary embedding surface, default in the rustfava embedder (#1384 Phase 4) |
 | `rustledger-ffi-component-tests` | Parity tests for the WIT component surface (#1384) |
 | `rustledger-surface-parity-tests` | Cross-surface drift guard: every ledger of the corpus through `rledger check`, WASM, the FFI component and the LSP, diagnostics compared exactly (allowlist with reasons in the test) |
 

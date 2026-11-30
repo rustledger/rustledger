@@ -3176,6 +3176,7 @@ dependencies = [
  "rustledger-core",
  "rustledger-ffi-wasi",
  "rustledger-importer",
+ "rustledger-loader",
  "rustledger-ops",
  "rustledger-query",
  "rustledger-returns",

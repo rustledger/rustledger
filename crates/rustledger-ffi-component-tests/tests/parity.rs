@@ -220,6 +220,7 @@ fn clamp_runs_and_summarizes_pre_range() -> Result<()> {
         &loaded.entries,
         "2024-01-01",
         "2024-12-31",
+        false,
     )?;
     // Produces output, and no surviving directive predates the clamp window.
     assert!(!clamped.is_empty(), "clamp returned nothing");
@@ -952,9 +953,12 @@ fn query_entries_matches_source_query() -> Result<()> {
     let loaded = inst
         .rustledger_ledger_ledger()
         .call_load(&mut store, LEDGER, "<stdin>", false)?;
-    let via_entries =
-        inst.rustledger_ledger_builder()
-            .call_query_entries(&mut store, &loaded.entries, q)?;
+    let via_entries = inst.rustledger_ledger_builder().call_query_entries(
+        &mut store,
+        &loaded.entries,
+        q,
+        false,
+    )?;
     let via_source = inst
         .rustledger_ledger_ledger()
         .call_query(&mut store, LEDGER, q)?;
@@ -1344,7 +1348,7 @@ fn importer_extract_matches_native_engine() -> Result<()> {
     // host can write into the ledger — closing the extract/review/save loop.
     let text = inst
         .rustledger_ledger_format()
-        .call_format_loaded(&mut store, &result.entries)?
+        .call_format_loaded(&mut store, &result.entries, false)?
         .expect("renders");
     assert!(text.contains("Assets:Bank"), "{text}");
     Ok(())
@@ -1787,6 +1791,554 @@ fn long_tokens_load_in_the_component() -> Result<()> {
         );
         if shape.starts_with("account") {
             assert_eq!(result.entries.len(), 1, "{shape}");
+        }
+    }
+    Ok(())
+}
+
+// ---- `use_total_cost_lot_matching` over the boundary (WIT 5.0.0, #3008) ----
+//
+// A ledger that sets the experimental option (beancount#1055) sells one share
+// at the statement's rounded total. Booked, the sale's cost is the lot's
+// per-unit `100.0405186…` beside the total as written, `100.04`: consistent
+// only at the total's precision, so only the option's ingress accepts it.
+// Each entry point that takes directives back is run with the option on (the
+// sale is accepted) and off (it is refused or dropped, as before 5.0.0).
+
+const STATED_TOTAL_BODY: &str = "\
+2015-01-01 open Assets:Account1
+2015-01-01 open Assets:Other
+
+2015-10-01 * \"Dividend reinvestment\"
+  Assets:Account1      1.234 HOOL {{123.45 USD}}
+  Assets:Other       -123.45 USD
+
+2015-10-02 * \"Sell one share\"
+  Assets:Account1         -1 HOOL {{100.04 USD}}
+  Assets:Other        100.04 USD
+";
+
+/// The lot's per-unit cost, `123.45 / 1.234`, which the sale keeps.
+const STATED_PER_UNIT: &str = "100.0405186385737439222042139";
+
+fn stated_total_ledger(option: &str) -> String {
+    format!("{option}{STATED_TOTAL_BODY}")
+}
+
+const OPTION_ON: &str = "option \"use_total_cost_lot_matching\" \"TRUE\"\n";
+const OPTION_OFF: &str = "option \"use_total_cost_lot_matching\" \"FALSE\"\n";
+
+type Wit = rustledger::ledger::types::Directive;
+
+fn is_sale(d: &Wit) -> bool {
+    matches!(d, Wit::Transaction(t) if t.narration.as_deref() == Some("Sell one share"))
+}
+
+/// A cost number as a comparable key: its kind and its numbers.
+type CostKey = (&'static str, Vec<String>);
+
+fn cost_key(number: Option<&rustledger::ledger::types::CostNumber>) -> CostKey {
+    use rustledger::ledger::types::CostNumber as W;
+    match number.cloned() {
+        Some(W::PerUnit(v)) => ("per-unit", vec![v]),
+        Some(W::Total(v)) => ("total", vec![v]),
+        Some(W::PerUnitFromTotal((a, b))) => ("per-unit-from-total", vec![a, b]),
+        Some(W::Compound((a, b))) => ("compound", vec![a, b]),
+        None => ("none", vec![]),
+    }
+}
+
+/// The sale's `Assets:Account1` posting cost number, if `d` is the sale.
+fn sale_cost(d: &Wit) -> Option<CostKey> {
+    let Wit::Transaction(t) = d else { return None };
+    if !is_sale(d) {
+        return None;
+    }
+    t.postings
+        .iter()
+        .find(|p| p.account == "Assets:Account1")
+        .and_then(|p| p.cost.as_ref())
+        .map(|c| cost_key(c.number.as_ref()))
+}
+
+fn stated_cost() -> CostKey {
+    (
+        "per-unit-from-total",
+        vec![STATED_PER_UNIT.to_string(), "100.04".to_string()],
+    )
+}
+
+/// The option-on ledger loaded through the component: clean, its options
+/// reporting the ledger's own option, the sale booked at its stated total.
+fn load_stated_total(
+    store: &mut Store<Host>,
+    inst: &Rustledger,
+) -> Result<exports::rustledger::ledger::ledger::LoadResult> {
+    let loaded = inst.rustledger_ledger_ledger().call_load(
+        &mut *store,
+        &stated_total_ledger(OPTION_ON),
+        "main.beancount",
+        false,
+    )?;
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    assert!(loaded.options.use_total_cost_lot_matching);
+    let sale: Vec<_> = loaded.entries.iter().filter_map(sale_cost).collect();
+    assert_eq!(sale, vec![stated_cost()], "the booked sale");
+    Ok(loaded)
+}
+
+/// The sale as `builder.create` input: the loaded transaction's shape, with
+/// no loader metadata.
+fn sale_as_input(entries: &[Wit]) -> rustledger::ledger::types::InputDirective {
+    use rustledger::ledger::types::{InputCost, InputDirective, InputPosting, InputTransaction};
+    let Some(Wit::Transaction(t)) = entries.iter().find(|d| is_sale(d)) else {
+        panic!("no sale among the entries");
+    };
+    InputDirective::Transaction(InputTransaction {
+        date: t.date.clone(),
+        flag: t.flag.clone(),
+        payee: t.payee.clone(),
+        narration: t.narration.clone(),
+        tags: t.tags.clone(),
+        links: t.links.clone(),
+        postings: t
+            .postings
+            .iter()
+            .map(|p| InputPosting {
+                account: p.account.clone(),
+                units: p.units.clone(),
+                cost: p.cost.as_ref().map(|c| InputCost {
+                    number: c.number.clone(),
+                    currency: c.currency.clone(),
+                    date: c.date.clone(),
+                    label: c.label.clone(),
+                    merge: false,
+                }),
+                price: p.price.clone(),
+                meta: Vec::new(),
+            })
+            .collect(),
+        meta: Vec::new(),
+    })
+}
+
+/// The options record a load reports carries the ledger's own option: on,
+/// off, and unset (off).
+#[test]
+fn ledger_options_report_use_total_cost_lot_matching() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let ledger = inst.rustledger_ledger_ledger();
+    for (option, on) in [(OPTION_ON, true), (OPTION_OFF, false), ("", false)] {
+        let loaded = ledger.call_load(&mut store, &stated_total_ledger(option), "m", false)?;
+        assert_eq!(loaded.options.use_total_cost_lot_matching, on, "{option:?}");
+        let session = ledger.session();
+        let handle = session.call_constructor(&mut store, &stated_total_ledger(option))?;
+        let info = session.call_info(&mut store, handle)?;
+        assert_eq!(
+            info.options.use_total_cost_lot_matching, on,
+            "session {option:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `builder.create` / `create-batch` and `format.format-entry` /
+/// `format-entries`: on, the stated-total sale is accepted and keeps its
+/// cost; off, the call fails with the strict check's message, as before.
+#[test]
+fn create_and_format_entry_accept_a_stated_total_only_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let loaded = load_stated_total(&mut store, &inst)?;
+    let input = sale_as_input(&loaded.entries);
+    let builder = inst.rustledger_ledger_builder();
+    let format = inst.rustledger_ledger_format();
+
+    let created = builder
+        .call_create(&mut store, &input, true)?
+        .expect("on: create accepts the stated total");
+    assert_eq!(sale_cost(&created), Some(stated_cost()));
+    let batch = builder
+        .call_create_batch(&mut store, std::slice::from_ref(&input), true)?
+        .expect("on: create-batch accepts it");
+    assert_eq!(
+        batch.iter().filter_map(sale_cost).collect::<Vec<_>>(),
+        vec![stated_cost()]
+    );
+    let text = format
+        .call_format_entry(&mut store, &input, true)?
+        .expect("on: format-entry renders it");
+    assert!(text.contains("Sell one share"), "{text}");
+    assert_eq!(
+        format.call_format_entries(&mut store, std::slice::from_ref(&input), true)?,
+        Ok(text)
+    );
+
+    for err in [
+        builder.call_create(&mut store, &input, false)?.map(|_| ()),
+        builder
+            .call_create_batch(&mut store, std::slice::from_ref(&input), false)?
+            .map(|_| ()),
+        format
+            .call_format_entry(&mut store, &input, false)?
+            .map(|_| ()),
+        format
+            .call_format_entries(&mut store, std::slice::from_ref(&input), false)?
+            .map(|_| ()),
+    ] {
+        let err = err.expect_err("off: refused, as before 5.0.0");
+        assert!(err.contains("BookedCost invariant violated"), "{err}");
+    }
+    Ok(())
+}
+
+/// `format.format-loaded`: on, the loaded ledger renders, the sale with it;
+/// off, the call fails on the sale, as before.
+#[test]
+fn format_loaded_accepts_a_stated_total_only_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let loaded = load_stated_total(&mut store, &inst)?;
+    let format = inst.rustledger_ledger_format();
+    let text = format
+        .call_format_loaded(&mut store, &loaded.entries, true)?
+        .expect("on: renders");
+    assert!(text.contains("Sell one share"), "{text}");
+    let err = format
+        .call_format_loaded(&mut store, &loaded.entries, false)?
+        .expect_err("off: refused");
+    assert!(err.contains("BookedCost invariant violated"), "{err}");
+    Ok(())
+}
+
+/// `session.from-entries-with-options` honors the field it is given, so
+/// the options `info()` reported carry the sale into the held ledger; with
+/// the field off, and through `from-entries` (default options), the sale is
+/// dropped, as before.
+#[test]
+fn session_from_entries_holds_a_stated_total_only_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let loaded = load_stated_total(&mut store, &inst)?;
+    let session = inst.rustledger_ledger_ledger().session();
+    let held_sales = |store: &mut Store<Host>, handle| -> Result<Vec<_>> {
+        let info = session.call_info(store, handle)?;
+        Ok(info.entries.iter().filter_map(sale_cost).collect())
+    };
+
+    let on =
+        session.call_from_entries_with_options(&mut store, &loaded.entries, &loaded.options)?;
+    assert_eq!(held_sales(&mut store, on)?, vec![stated_cost()], "on");
+    let info = session.call_info(&mut store, on)?;
+    assert!(
+        info.options.use_total_cost_lot_matching,
+        "info() echoes the field"
+    );
+
+    let mut off_options = loaded.options.clone();
+    off_options.use_total_cost_lot_matching = false;
+    let off = session.call_from_entries_with_options(&mut store, &loaded.entries, &off_options)?;
+    assert!(held_sales(&mut store, off)?.is_empty(), "off: dropped");
+    let defaulted = session.call_from_entries(&mut store, &loaded.entries)?;
+    assert!(
+        held_sales(&mut store, defaulted)?.is_empty(),
+        "default: dropped"
+    );
+    Ok(())
+}
+
+/// `builder.query-entries`: on, the sale's postings are queried; off, the
+/// sale is dropped before the query, as before.
+#[test]
+fn query_entries_sees_a_stated_total_only_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let loaded = load_stated_total(&mut store, &inst)?;
+    let builder = inst.rustledger_ledger_builder();
+    let q = "SELECT account, number WHERE narration = 'Sell one share'";
+    let on = builder.call_query_entries(&mut store, &loaded.entries, q, true)?;
+    assert!(on.errors.is_empty(), "{:?}", on.errors);
+    assert_eq!(on.rows.len(), 2, "on: both legs of the sale");
+    let off = builder.call_query_entries(&mut store, &loaded.entries, q, false)?;
+    assert!(off.errors.is_empty(), "{:?}", off.errors);
+    assert!(off.rows.is_empty(), "off: the sale is dropped");
+    Ok(())
+}
+
+/// `builder.clamp`: on, the sale inside the window comes back; off, it is
+/// dropped with the other unconvertible entries, as before.
+#[test]
+fn clamp_keeps_a_stated_total_only_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let loaded = load_stated_total(&mut store, &inst)?;
+    let builder = inst.rustledger_ledger_builder();
+    let clamp = |store: &mut Store<Host>, on: bool| {
+        builder.call_clamp(store, &loaded.entries, "2015-01-01", "2016-01-01", on)
+    };
+    let on = clamp(&mut store, true)?;
+    assert_eq!(
+        on.iter().filter_map(sale_cost).collect::<Vec<_>>(),
+        vec![stated_cost()]
+    );
+    let off = clamp(&mut store, false)?;
+    assert!(!off.iter().any(is_sale), "off: dropped");
+    Ok(())
+}
+
+/// `session.dedup` converts its candidates by the held options: a session
+/// loaded from the option-on ledger flags the same sale handed back; one
+/// holding the entries with the option off cannot convert it and does not.
+#[test]
+fn dedup_flags_a_stated_total_only_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let loaded = load_stated_total(&mut store, &inst)?;
+    let sale: Vec<Wit> = loaded
+        .entries
+        .iter()
+        .filter(|d| is_sale(d))
+        .cloned()
+        .collect();
+    let session = inst.rustledger_ledger_ledger().session();
+
+    let on = session.call_constructor(&mut store, &stated_total_ledger(OPTION_ON))?;
+    assert_eq!(session.call_dedup(&mut store, on, &sale)?, vec![true], "on");
+
+    let mut off_options = loaded.options.clone();
+    off_options.use_total_cost_lot_matching = false;
+    let off = session.call_from_entries_with_options(&mut store, &loaded.entries, &off_options)?;
+    assert_eq!(
+        session.call_dedup(&mut store, off, &sale)?,
+        vec![false],
+        "off"
+    );
+    Ok(())
+}
+
+/// The plugin runner (`load-file`'s `plugins`, a session from a file's)
+/// converts the plugins' output by the ledger's option: the sale survives
+/// `implicit_prices` with no "invariant violated" warning. Before 5.0.0 the
+/// runner converted strictly and dropped it. (The option-off direction is
+/// `rustledger-ffi-wasi`'s `test_apply_plugins_converts_a_stated_total_by_the_option`:
+/// a ledger without the option cannot book this sale at all.)
+#[test]
+fn plugin_runner_keeps_a_stated_total_with_the_option() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("main.beancount"),
+        stated_total_ledger(OPTION_ON),
+    )?;
+    let (mut store, inst) = instantiate_in(dir.path())?;
+    let ledger = inst.rustledger_ledger_ledger();
+    let plugins = ["implicit_prices".to_string()];
+
+    let loaded =
+        ledger.call_load_file(&mut store, "/work/main.beancount", false, &plugins, false)?;
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    assert_eq!(
+        loaded
+            .entries
+            .iter()
+            .filter_map(sale_cost)
+            .collect::<Vec<_>>(),
+        vec![stated_cost()]
+    );
+    assert!(
+        loaded.entries.iter().any(|d| matches!(d, Wit::Price(_))),
+        "the plugin ran"
+    );
+
+    let session = ledger.session();
+    let handle = session.call_from_file(&mut store, "/work/main.beancount", false, &plugins)?;
+    let info = session.call_info(&mut store, handle)?;
+    assert!(info.errors.is_empty(), "{:?}", info.errors);
+    assert_eq!(
+        info.entries
+            .iter()
+            .filter_map(sale_cost)
+            .collect::<Vec<_>>(),
+        vec![stated_cost()]
+    );
+    Ok(())
+}
+
+/// One posting, as both sides can spell it: account, units, and cost (its
+/// kind and numbers, currency, date).
+type BookedPosting = (
+    String,
+    Option<(String, String)>,
+    Option<(CostKey, Option<String>, Option<String>)>,
+);
+
+/// The component books a stated-total sale as `rledger check` does: for the
+/// option on, off and unset, `load-file` reports the diagnostics (code,
+/// line) the loader's validating pipeline, which `rledger check` runs,
+/// reports, and books every posting to the same cost.
+#[test]
+fn stated_total_booking_matches_rledger_check() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    use rustledger_core::CostNumber as N;
+
+    fn wit_postings(entries: &[Wit]) -> Vec<BookedPosting> {
+        entries
+            .iter()
+            .filter_map(|d| match d {
+                Wit::Transaction(t) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| &t.postings)
+            .map(|p| {
+                let cost = p.cost.as_ref().map(|c| {
+                    (
+                        cost_key(c.number.as_ref()),
+                        c.currency.clone(),
+                        c.date.clone(),
+                    )
+                });
+                (
+                    p.account.clone(),
+                    p.units
+                        .as_ref()
+                        .map(|u| (u.number.clone(), u.currency.clone())),
+                    cost,
+                )
+            })
+            .collect()
+    }
+
+    fn native_postings(ledger: &rustledger_loader::Ledger) -> Vec<BookedPosting> {
+        ledger
+            .directives
+            .iter()
+            .filter_map(|d| match &**d {
+                rustledger_core::Directive::Transaction(t) => Some(t.clone()),
+                _ => None,
+            })
+            .flat_map(|t| t.postings.into_iter())
+            .map(|p| {
+                let units = match &p.units {
+                    Some(rustledger_core::IncompleteAmount::Complete(a)) => {
+                        Some((a.number.to_string(), a.currency.to_string()))
+                    }
+                    other => panic!("a booked posting has complete units: {other:?}"),
+                };
+                let cost = p.cost.as_ref().map(|c| {
+                    let (kind, numbers) = match &c.number {
+                        Some(N::PerUnit { value }) => ("per-unit", vec![value.to_string()]),
+                        Some(N::Total { value }) => ("total", vec![value.to_string()]),
+                        Some(N::PerUnitFromTotal(b)) => (
+                            "per-unit-from-total",
+                            vec![b.per_unit.to_string(), b.total.to_string()],
+                        ),
+                        Some(N::Compound { per_unit, total }) => {
+                            ("compound", vec![per_unit.to_string(), total.to_string()])
+                        }
+                        None => ("none", vec![]),
+                    };
+                    (
+                        (kind, numbers),
+                        c.currency.as_ref().map(ToString::to_string),
+                        c.date.map(|d| d.to_string()),
+                    )
+                });
+                (p.account.to_string(), units, cost)
+            })
+            .collect()
+    }
+
+    for option in [OPTION_ON, OPTION_OFF, ""] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("main.beancount");
+        std::fs::write(&path, stated_total_ledger(option))?;
+
+        let native = rustledger_loader::load(
+            &path,
+            &rustledger_loader::LoadOptions {
+                run_plugins: true,
+                validate: true,
+                ..Default::default()
+            },
+        )?;
+        let mut native_errors: Vec<(String, Option<u32>)> = native
+            .errors
+            .iter()
+            .map(|e| {
+                (
+                    e.code.clone(),
+                    e.location
+                        .as_ref()
+                        .map(|l| u32::try_from(l.line).expect("a line")),
+                )
+            })
+            .collect();
+        native_errors.sort();
+
+        let (mut store, inst) = instantiate_in(dir.path())?;
+        let loaded = inst.rustledger_ledger_ledger().call_load_file(
+            &mut store,
+            "/work/main.beancount",
+            false,
+            &[],
+            false,
+        )?;
+        let mut component_errors: Vec<(String, Option<u32>)> = loaded
+            .errors
+            .iter()
+            .map(|e| (e.code.clone().unwrap_or_default(), e.line))
+            .collect();
+        component_errors.sort();
+
+        assert_eq!(component_errors, native_errors, "diagnostics, {option:?}");
+        assert_eq!(
+            wit_postings(&loaded.entries),
+            native_postings(&native),
+            "booked postings, {option:?}"
+        );
+        // The exact observable, not only agreement: on, the sale is booked at
+        // its stated total and nothing is reported; otherwise the sale is
+        // refused with "No matching lot" on its reducing posting and left
+        // unbooked, as before.
+        let sale: Vec<_> = loaded.entries.iter().filter_map(sale_cost).collect();
+        if option == OPTION_ON {
+            assert!(native_errors.is_empty(), "{native_errors:?}");
+            assert_eq!(sale, vec![stated_cost()]);
+        } else {
+            let sale_line = stated_total_ledger(option)
+                .lines()
+                .position(|l| l.contains("-1 HOOL {{100.04 USD}}"))
+                .map(|i| u32::try_from(i + 1).expect("a line"));
+            assert_eq!(
+                native_errors,
+                vec![("E4001".to_string(), sale_line)],
+                "{option:?}"
+            );
+            // Kept unbooked, its cost as written, on both sides.
+            assert_eq!(
+                sale,
+                vec![("total", vec!["100.04".to_string()])],
+                "{option:?}"
+            );
         }
     }
     Ok(())

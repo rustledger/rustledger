@@ -317,6 +317,7 @@ fn options(o: ffi::LedgerOptions) -> wit::LedgerOptions {
         account_current_conversions: o.account_current_conversions,
         account_unrealized_gains: o.account_unrealized_gains,
         conversion_currency: o.conversion_currency,
+        use_total_cost_lot_matching: o.use_total_cost_lot_matching,
     }
 }
 
@@ -1547,14 +1548,21 @@ fn input_entry(d: &wit::InputDirective) -> ffi::InputEntry {
 }
 
 /// `entry.create` — build one directive from typed input.
-pub fn create(entry: &wit::InputDirective) -> Result<wit::Directive, String> {
-    let core = ffi::input_entry_to_directive(&input_entry(entry))?;
+///
+/// `stated_totals` is the ledger's `use_total_cost_lot_matching` (WIT 5.0.0):
+/// a booked cost whose total is the one the author stated converts only with
+/// it ([`ffi::input_entry_to_directive_with`]).
+pub fn create(entry: &wit::InputDirective, stated_totals: bool) -> Result<wit::Directive, String> {
+    let core = ffi::input_entry_to_directive_with(&input_entry(entry), stated_totals)?;
     Ok(directive_from_core(&core, 0, "<created>"))
 }
 
 /// `entry.createBatch` — all-or-nothing (first failure fails the call).
-pub fn create_batch(entries: &[wit::InputDirective]) -> Result<Vec<wit::Directive>, String> {
-    entries.iter().map(create).collect()
+pub fn create_batch(
+    entries: &[wit::InputDirective],
+    stated_totals: bool,
+) -> Result<Vec<wit::Directive>, String> {
+    entries.iter().map(|e| create(e, stated_totals)).collect()
 }
 
 fn directive_date(d: &wit::Directive) -> &str {
@@ -1684,16 +1692,24 @@ fn format_directives(dirs: &[rustledger_core::Directive]) -> Result<String, Stri
 }
 
 /// `format.entry` — render one constructed directive to canonical text.
-pub fn format_entry(entry: &wit::InputDirective) -> Result<String, String> {
-    let dir = ffi::input_entry_to_directive(&input_entry(entry))?;
+/// `stated_totals` as on [`create`].
+pub fn format_entry(entry: &wit::InputDirective, stated_totals: bool) -> Result<String, String> {
+    let dir = ffi::input_entry_to_directive_with(&input_entry(entry), stated_totals)?;
     format_directives(std::slice::from_ref(&dir))
 }
 
 /// `format.entries` — render constructed directives to canonical text.
-pub fn format_entries(entries: &[wit::InputDirective]) -> Result<String, String> {
+/// `stated_totals` as on [`create`].
+pub fn format_entries(
+    entries: &[wit::InputDirective],
+    stated_totals: bool,
+) -> Result<String, String> {
     let mut dirs = Vec::with_capacity(entries.len());
     for e in entries {
-        dirs.push(ffi::input_entry_to_directive(&input_entry(e))?);
+        dirs.push(ffi::input_entry_to_directive_with(
+            &input_entry(e),
+            stated_totals,
+        )?);
     }
     format_directives(&dirs)
 }
@@ -1701,15 +1717,29 @@ pub fn format_entries(entries: &[wit::InputDirective]) -> Result<String, String>
 /// Render LOADED directives to canonical beancount text (3.6.0). The
 /// loaded->input down-conversion is the same one `session.from-entries` and
 /// `builder.query-entries` use, so an entry that round-trips there renders
-/// here.
-pub fn format_loaded(entries: &[wit::Directive]) -> Result<String, String> {
+/// here. `stated_totals` as on [`create`].
+pub fn format_loaded(entries: &[wit::Directive], stated_totals: bool) -> Result<String, String> {
     let mut dirs = Vec::with_capacity(entries.len());
     for e in entries {
-        dirs.push(ffi::input_entry_to_directive(&loaded_directive_to_input(
-            e,
-        ))?);
+        dirs.push(loaded_to_core(e, stated_totals)?);
     }
     format_directives(&dirs)
+}
+
+/// A loaded WIT `directive` back to a core one: the one ingress every surface
+/// that takes loaded directives back shares (`format-loaded`, `clamp`,
+/// `query-entries`, a session from entries, `dedup`).
+///
+/// `stated_totals` is the ledger's `use_total_cost_lot_matching` (WIT 5.0.0):
+/// with it, a sale's `per-unit-from-total` cost whose total is the one the
+/// author stated (beancount#1055) converts, as the loader converts it for
+/// that ledger's plugins; without it the cost check is the strict one, as on
+/// every ledger without the option.
+fn loaded_to_core(
+    d: &wit::Directive,
+    stated_totals: bool,
+) -> Result<rustledger_core::Directive, String> {
+    ffi::input_entry_to_directive_with(&loaded_directive_to_input(d), stated_totals)
 }
 
 // ---- builder: clamp (WIT loaded directives -> core -> ops::clamp -> WIT) ----
@@ -1844,7 +1874,15 @@ fn loaded_directive_to_input(d: &wit::Directive) -> ffi::InputEntry {
 /// (with the `<clamped>` sentinel). This matches `SessionState::clamp` so the
 /// stateless and session clamp paths produce the same result — the divergence
 /// that the JSON `clamp_entries` workaround left open (#1425).
-pub fn clamp(entries: Vec<wit::Directive>, begin: &str, end: &str) -> Vec<wit::Directive> {
+///
+/// `stated_totals` as on [`create`]: off, an entry carrying a stated-total
+/// cost fails conversion and is dropped like any other.
+pub fn clamp(
+    entries: Vec<wit::Directive>,
+    begin: &str,
+    end: &str,
+    stated_totals: bool,
+) -> Vec<wit::Directive> {
     let (Ok(begin_date), Ok(end_date)) = (
         begin.parse::<rustledger_core::NaiveDate>(),
         end.parse::<rustledger_core::NaiveDate>(),
@@ -1870,7 +1908,7 @@ pub fn clamp(entries: Vec<wit::Directive>, begin: &str, end: &str) -> Vec<wit::D
     let mut core: Vec<rustledger_core::Directive> = Vec::with_capacity(entries.len());
     let mut orig_index: Vec<usize> = Vec::with_capacity(entries.len());
     for (i, d) in entries.iter().enumerate() {
-        if let Ok(c) = ffi::input_entry_to_directive(&loaded_directive_to_input(d)) {
+        if let Ok(c) = loaded_to_core(d, stated_totals) {
             core.push(c);
             orig_index.push(i);
         }
@@ -1912,12 +1950,18 @@ pub fn clamp(entries: Vec<wit::Directive>, begin: &str, end: &str) -> Vec<wit::D
 /// Like `clamp`, a held directive that fails conversion is silently dropped
 /// (`filter_map(..ok())`) — since the account-name ingress gate this includes
 /// directives with un-lexable account names; see the note in [`clamp`].
-pub fn query_entries(entries: &[wit::Directive], query_str: &str) -> out::QueryResult {
+///
+/// `stated_totals` as on [`clamp`].
+pub fn query_entries(
+    entries: &[wit::Directive],
+    query_str: &str,
+    stated_totals: bool,
+) -> out::QueryResult {
     // Entries the host hands in carry no source, so their source columns
     // read NULL, and with no source to validate there are no discrepancies.
     let spanned: Vec<_> = entries
         .iter()
-        .filter_map(|d| ffi::input_entry_to_directive(&loaded_directive_to_input(d)).ok())
+        .filter_map(|d| loaded_to_core(d, stated_totals).ok())
         .map(rustledger_core::Spanned::synthesized)
         .collect();
     // The `query-entries` WIT contract carries no ledger options, so the
@@ -2242,6 +2286,9 @@ impl SessionState {
     ) -> Self {
         let mut options = sanitize_options(options);
         let (tolerance_multiplier, multiplier_error) = held_tolerance_multiplier(&mut options);
+        // A sale the ledger booked at its stated total converts only when the
+        // options say the ledger sets `use_total_cost_lot_matching` (WIT 5.0.0).
+        let stated_totals = options.use_total_cost_lot_matching;
         let booking_method_error = held_booking_method(&mut options);
         // The one-time conversion is this API's whole reason to exist —
         // reserve up front so a large ledger doesn't reallocate through
@@ -2251,7 +2298,7 @@ impl SessionState {
         directives.extend(
             entries
                 .iter()
-                .filter_map(|d| ffi::input_entry_to_directive(&loaded_directive_to_input(d)).ok()),
+                .filter_map(|d| loaded_to_core(d, stated_totals).ok()),
         );
         let n = directives.len();
         Self {
@@ -2563,7 +2610,7 @@ impl SessionState {
         // flags out of alignment with the input order. `None` marks it.
         let cores: Vec<Option<rustledger_core::Directive>> = candidates
             .iter()
-            .map(|d| ffi::input_entry_to_directive(&loaded_directive_to_input(d)).ok())
+            .map(|d| loaded_to_core(d, self.options.use_total_cost_lot_matching).ok())
             .collect();
         let convertible: Vec<rustledger_core::Directive> =
             cores.iter().flatten().cloned().collect();
@@ -3930,7 +3977,7 @@ mod importer_tests {
 
         // The extracted entries render to canonical text a host can write
         // into the ledger file.
-        let text = format_loaded(&first.entries).expect("renders");
+        let text = format_loaded(&first.entries, false).expect("renders");
         assert!(text.contains("Assets:Bank"), "{text}");
         assert!(text.contains("2026-07-01"), "{text}");
     }
@@ -4680,9 +4727,9 @@ mod query_sources_tests {
             .iter()
             .map(|d| super::directive_from_core(d, 0, "<entries>"))
             .collect();
-        let got = rows(&super::query_entries(&entries, QUERIES[0]));
+        let got = rows(&super::query_entries(&entries, QUERIES[0], false));
         assert_eq!(got, vec![vec!["NULL", "NULL", "NULL"]]);
-        let got = rows(&super::query_entries(&entries, QUERIES[2]));
+        let got = rows(&super::query_entries(&entries, QUERIES[2], false));
         assert_eq!(got, vec![vec!["Assets:Bank", "NULL"]]);
     }
 

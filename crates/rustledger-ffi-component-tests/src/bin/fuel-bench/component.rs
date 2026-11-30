@@ -1,4 +1,4 @@
-//! The FFI component (`rustledger:ledger@4.x`) through its typed WIT exports.
+//! The FFI component (`rustledger:ledger@5.x`) through its typed WIT exports.
 
 // `bindgen!` generates an undocumented host-bindings module; quiet its lints,
 // as tests/parity.rs does.

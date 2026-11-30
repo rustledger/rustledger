@@ -270,7 +270,7 @@ ledger.free();
 
 Instead of a hand-rolled JSON-RPC wire shape, this surface exposes a generated
 **WIT contract** (`crates/rustledger-ffi-component/wit/world.wit`, versioned
-package `rustledger:ledger@4.x`; the `package` line of `world.wit` gives the exact
+package `rustledger:ledger@5.x`; the `package` line of `world.wit` gives the exact
 version). The same operations — `load` / `validate` /
 `query` / `batch` (+ `-file` variants), entry `create` / `filter` / `clamp`,
 `util`, and `format` — are strongly-typed component functions with no JSON
@@ -296,7 +296,16 @@ The world exports four interfaces — `ledger`, `builder`, `util`, and `format`:
   already-loaded directive set (the embedder passes the directives it holds, so
   there is no re-parse and no re-render to beancount text).
 - **`util`** — `types` / `is-encrypted` / `get-account-type`.
-- **`format`** — `format-source` / `-file` / `-entry` / `-entries`.
+- **`format`** — `format-source` / `-file` / `-entry` / `-entries` /
+  `-loaded`.
+
+The functions that take directives back from the host (`builder.create`,
+`create-batch`, `clamp`, `query-entries`, `format-entry`, `-entries`, `-loaded`)
+take a `use-total-cost-lot-matching` flag (5.0): pass the
+`ledger-options.use-total-cost-lot-matching` the load reported, so a sale a ledger
+with that [option](../reference/options.md#use_total_cost_lot_matching) booked at
+its stated total converts. `session.from-entries-with-options` reads it from the
+options it is given.
 
 `clamp` is provenance-preserving: in-window directives keep their original
 `filename`/`lineno`, and only the *synthesized* opening-balance / summary

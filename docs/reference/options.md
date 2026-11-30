@@ -125,11 +125,17 @@ from the top-level file only. It is off by default, and then booking is exactly
 what it was without the option.
 
 Plugins (`implicit_prices`, `sell_gains`, and any plugin that rewrites the sale)
-see and return such a sale's booked cost under the option. The FFI component's
-entry functions that take directives back from the host (`builder.create`,
-`format.format-loaded`, `session.from-entries`, `builder.query-entries`, …) carry no
-ledger options, so they check a booked cost as strictly as without the option:
-they refuse or skip a sale booked this way.
+see and return such a sale's booked cost under the option, and so do the
+plugins the FFI component runs for a host (`load-file`'s and `session.from-file`'s
+`plugins`). The component reports the option as `ledger-options.use-total-cost-lot-matching`
+(contract `rustledger:ledger@5.x`). Its functions that take directives back from
+the host accept such a sale when told the ledger sets it: `session.from-entries-with-options`
+and that session's `dedup` read the field of the options they hold (a session
+loaded from source or a file holds the ledger's own), and `builder.create`,
+`create-batch`, `clamp`, `query-entries` and `format.format-entry`, `format-entries`
+and `format-loaded` take a `use-total-cost-lot-matching` parameter. Pass the value
+the load reported. Without it they check a booked cost as strictly as a ledger
+without the option, and refuse or skip a sale booked this way.
 
 ### Account-name options
 

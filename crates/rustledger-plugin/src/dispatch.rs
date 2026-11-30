@@ -218,6 +218,64 @@ pub fn classify_external_plugin(name: &str, force_python: bool) -> ExternalPlugi
     }
 }
 
+/// Where system Python finds the modules a load's plugin references name:
+/// the `suggested_file` of a [`PluginResolveError::PythonModuleName`] or
+/// [`PluginResolveError::NotFound`].
+///
+/// The lookup runs host `python3` (`python::suggest_module_path`), whose
+/// startup costs far more than the rest of a small ledger's check, so it is
+/// made only when a reference needs the hint, and then once, in one child,
+/// for every reference the hints were made with: a ledger naming several
+/// unsupported plugins starts Python once, not once per plugin, and a ledger
+/// naming none never starts it. Each answer is the one the name's own lookup
+/// gives (`python::suggest_module_paths`). A name the hints were not made
+/// with is looked up on its own.
+#[derive(Debug, Default)]
+#[cfg_attr(not(feature = "python-plugins"), allow(dead_code))]
+pub struct ModuleHints {
+    names: Vec<String>,
+    found: std::cell::OnceCell<Vec<Option<String>>>,
+}
+
+impl ModuleHints {
+    /// Hints for `names`, the references of one load; nothing is looked up
+    /// until a hint is asked for.
+    #[must_use]
+    pub fn new<I, S>(names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            names: names.into_iter().map(Into::into).collect(),
+            found: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Where system Python finds module `name`, if it does.
+    #[cfg(feature = "python-plugins")]
+    pub(crate) fn suggest(&self, name: &str) -> Option<String> {
+        let Some(i) = self.names.iter().position(|n| n == name) else {
+            return crate::python::suggest_module_path(name);
+        };
+        self.found
+            .get_or_init(|| {
+                let names: Vec<&str> = self.names.iter().map(String::as_str).collect();
+                crate::python::suggest_module_paths(&names)
+            })
+            .get(i)
+            .cloned()
+            .flatten()
+    }
+
+    /// Without the Python runtime nothing is looked up.
+    #[cfg(not(feature = "python-plugins"))]
+    #[allow(clippy::unused_self)]
+    const fn suggest(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
 /// Classify a plugin invocation into a runnable [`ResolvedPlugin`].
 ///
 /// Native plugins resolve through the typed registry keyed on `pass`; everything
@@ -229,7 +287,8 @@ pub fn classify_external_plugin(name: &str, force_python: bool) -> ExternalPlugi
 ///
 /// Returns a [`PluginResolveError`] when the reference can't run: a path-security
 /// violation, a bare module name (#1432), an unknown name, or a runtime whose
-/// feature is disabled.
+/// feature is disabled. The module path such an error suggests comes from
+/// `hints` ([`ModuleHints`]).
 #[cfg_attr(
     not(any(feature = "wasm-runtime", feature = "python-plugins")),
     allow(unused_variables)
@@ -241,6 +300,7 @@ pub fn resolve_plugin<'a>(
     registry: &'a NativePluginRegistry,
     base_dir: &Path,
     path_security: bool,
+    hints: &ModuleHints,
 ) -> Result<ResolvedPlugin<'a>, PluginResolveError> {
     if let Some(plugin) = find_native_plugin(name, force_python, pass, registry) {
         return Ok(ResolvedPlugin::Native(plugin));
@@ -280,7 +340,7 @@ pub fn resolve_plugin<'a>(
             {
                 return Err(PluginResolveError::PythonModuleName {
                     name: name.to_string(),
-                    suggested_file: crate::python::suggest_module_path(name),
+                    suggested_file: hints.suggest(name),
                 });
             }
             return Ok(ResolvedPlugin::Python {
@@ -300,13 +360,13 @@ pub fn resolve_plugin<'a>(
     {
         Err(PluginResolveError::NotFound {
             name: name.to_string(),
-            suggested_file: crate::python::suggest_module_path(name),
+            suggested_file: hints.suggest(name),
         })
     }
     #[cfg(not(feature = "python-plugins"))]
     Err(PluginResolveError::NotFound {
         name: name.to_string(),
-        suggested_file: None,
+        suggested_file: hints.suggest(name),
     })
 }
 

@@ -1002,44 +1002,135 @@ pub fn suggest_module_path(module_name: &str) -> Option<String> {
     suggest_module_path_from(module_name, None)
 }
 
-/// Locates each component of a dotted module name on disk without
-/// importing it. Run under `python3 -I`; see [`suggest_module_path`].
+/// [`suggest_module_path`] of each of `module_names`, in order, from one
+/// `python3` child.
+///
+/// The child's startup (about 70M instructions, most of a small ledger's
+/// `rledger check`) is paid once for all of them. Each answer
+/// is the one [`suggest_module_path`] gives that name alone: the lookup is
+/// the same, a name the lookup cannot take is answered `None` without
+/// Python, and if the child fails or answers the wrong number of names,
+/// each name is looked up on its own.
+#[must_use]
+pub fn suggest_module_paths(module_names: &[&str]) -> Vec<Option<String>> {
+    suggest_module_paths_from(module_names, None)
+}
+
+/// Locates each component of each dotted module name in `argv[1:]` on disk
+/// without importing it, and writes each answer (a `.py` origin, or nothing)
+/// followed by a NUL. A name whose lookup or whose answer's encoding fails
+/// is answered with nothing, as the lone lookup this replaced answered it by
+/// failing. Run under `python3 -I`; see [`suggest_module_path`].
 const LOCATE_MODULE_PY: &str = r"import sys
 from importlib.machinery import PathFinder
-parts = sys.argv[1].split('.')
-spec, search = None, None
-if all(parts):
-    for i in range(len(parts)):
-        spec = PathFinder.find_spec('.'.join(parts[:i + 1]), search)
-        if spec is None:
-            break
-        search = spec.submodule_search_locations
-        if search is None:
-            if i < len(parts) - 1:
-                spec = None
+def locate(name):
+    parts = name.split('.')
+    spec, search = None, None
+    if all(parts):
+        for i in range(len(parts)):
+            spec = PathFinder.find_spec('.'.join(parts[:i + 1]), search)
+            if spec is None:
                 break
-        else:
-            search = list(search)
-o = spec.origin if spec else None
-print(o if o and o.endswith('.py') else '')";
+            search = spec.submodule_search_locations
+            if search is None:
+                if i < len(parts) - 1:
+                    spec = None
+                    break
+            else:
+                search = list(search)
+    o = spec.origin if spec else None
+    return o if o and o.endswith('.py') else ''
+out = sys.stdout
+for name in sys.argv[1:]:
+    try:
+        o = locate(name)
+        o.encode(out.encoding, out.errors)
+    except Exception:
+        o = ''
+    out.write(o + '\0')";
+
+/// Whether the lookup answers `module_name` with nothing without looking: a
+/// name with an empty dotted part (`a..b`, `.a`; the script's `all(parts)`,
+/// with Python's `split('.')`, which Rust's `split('.')` matches), or one a
+/// process argument cannot hold (a NUL), which the child never ran for.
+fn lookup_cannot_find(module_name: &str) -> bool {
+    module_name.contains('\0') || module_name.split('.').any(str::is_empty)
+}
 
 /// [`suggest_module_path`] with an explicit working directory for the
 /// `python3` child, so a test can plant a hostile package where Python
 /// starts without changing the test process's own cwd.
 fn suggest_module_path_from(module_name: &str, cwd: Option<&std::path::Path>) -> Option<String> {
+    suggest_module_paths_from(&[module_name], cwd)
+        .into_iter()
+        .next()
+        .flatten()
+}
+
+/// [`suggest_module_paths`], with the child's working directory (see
+/// [`suggest_module_path_from`]).
+fn suggest_module_paths_from(
+    module_names: &[&str],
+    cwd: Option<&std::path::Path>,
+) -> Vec<Option<String>> {
+    let asked: Vec<&str> = module_names
+        .iter()
+        .copied()
+        .filter(|n| !lookup_cannot_find(n))
+        .collect();
+    let mut answers = if asked.is_empty() {
+        Vec::new().into_iter()
+    } else {
+        match locate_module_paths(&asked, cwd) {
+            Some(found) => found,
+            // One answer per name, each from a child of its own, as before
+            // a batch existed (a batch that dies takes every name with it).
+            None if asked.len() > 1 => asked
+                .iter()
+                .map(|n| locate_module_paths(&[n], cwd).and_then(|mut a| a.pop().flatten()))
+                .collect(),
+            None => vec![None],
+        }
+        .into_iter()
+    };
+    module_names
+        .iter()
+        .map(|n| {
+            if lookup_cannot_find(n) {
+                None
+            } else {
+                answers.next().flatten()
+            }
+        })
+        .collect()
+}
+
+/// One `python3 -I` child running [`LOCATE_MODULE_PY`] over `names`: an
+/// answer per name, or `None` if the child could not run, failed, or did not
+/// answer every name.
+fn locate_module_paths(
+    names: &[&str],
+    cwd: Option<&std::path::Path>,
+) -> Option<Vec<Option<String>>> {
     let mut cmd = std::process::Command::new("python3");
-    cmd.args(["-I", "-c", LOCATE_MODULE_PY, module_name]);
+    cmd.args(["-I", "-c", LOCATE_MODULE_PY]).args(names);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     let output = cmd.output().ok()?;
-
     if !output.status.success() {
         return None;
     }
-
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() { None } else { Some(path) }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let answers: Vec<Option<String>> = stdout
+        .strip_suffix('\0')?
+        .split('\0')
+        .map(|path| {
+            let path = path.trim();
+            (!path.is_empty()).then(|| path.to_string())
+        })
+        .collect();
+    (answers.len() == names.len()).then_some(answers)
 }
 
 /// Check if Python 3 is available on the system.
@@ -1691,6 +1782,105 @@ mod tests {
         // Isolated mode keeps the cwd off sys.path, so the planted package
         // is not even suggested.
         assert_eq!(hint, None);
+    }
+
+    /// The one-name lookup the batched one replaced, kept verbatim: a child
+    /// per name, the answer on one line.
+    const ONE_NAME_LOCATE_PY: &str = r"import sys
+from importlib.machinery import PathFinder
+parts = sys.argv[1].split('.')
+spec, search = None, None
+if all(parts):
+    for i in range(len(parts)):
+        spec = PathFinder.find_spec('.'.join(parts[:i + 1]), search)
+        if spec is None:
+            break
+        search = spec.submodule_search_locations
+        if search is None:
+            if i < len(parts) - 1:
+                spec = None
+                break
+        else:
+            search = list(search)
+o = spec.origin if spec else None
+print(o if o and o.endswith('.py') else '')";
+
+    /// What the one-name lookup answered for `name`, run as it was run.
+    fn one_name_lookup(name: &str) -> Option<String> {
+        let output = std::process::Command::new("python3")
+            .args(["-I", "-c", ONE_NAME_LOCATE_PY, name])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() { None } else { Some(path) }
+    }
+
+    /// One child for many names answers each as the one-name lookup it
+    /// replaced answers it alone: found modules (a package, a dotted
+    /// submodule, a plain module), missing ones, a repeat, and the names
+    /// answered without Python (an empty dotted part, an empty name, a NUL,
+    /// which the one-name child could not even be started with).
+    #[test]
+    fn test_suggest_module_paths_answers_each_name_as_its_own_lookup() {
+        if !is_python_available() {
+            eprintln!("Skipping: python3 not available for suggest_module_path");
+            return;
+        }
+        let names = [
+            "json.decoder",
+            "nonexistent_module_xyz123",
+            "string",
+            "a..b",
+            "email.mime.text",
+            "json.decoder.nope",
+            ".json",
+            "json.",
+            "",
+            "x\0y",
+            "os",
+            "json.decoder",
+        ];
+        let batch = suggest_module_paths(&names);
+        let alone: Vec<Option<String>> = names.iter().map(|n| one_name_lookup(n)).collect();
+        assert_eq!(batch, alone);
+        assert!(
+            batch[0]
+                .as_deref()
+                .is_some_and(|p| p.ends_with("decoder.py")),
+            "json.decoder is found: {batch:?}"
+        );
+        assert_eq!(
+            names
+                .iter()
+                .map(|n| suggest_module_path(n))
+                .collect::<Vec<_>>(),
+            alone,
+            "the one-name entry point"
+        );
+    }
+
+    /// [`crate::ModuleHints`] answers each name, among its names or not, as
+    /// `suggest_module_path` answers it.
+    #[test]
+    fn test_module_hints_answer_as_suggest_module_path() {
+        if !is_python_available() {
+            eprintln!("Skipping: python3 not available for suggest_module_path");
+            return;
+        }
+        let hints = crate::ModuleHints::new(["json.decoder", "nonexistent_module_xyz123", "a..b"]);
+        for name in [
+            "a..b",
+            "json.decoder",
+            "nonexistent_module_xyz123",
+            "email.mime.text",
+            "json.decoder",
+        ] {
+            assert_eq!(hints.suggest(name), suggest_module_path(name), "{name}");
+        }
+        assert!(hints.suggest("json.decoder").is_some());
     }
 
     /// The non-importing lookup still resolves a dotted stdlib module to

@@ -60,11 +60,23 @@ impl ReferenceOracle for BeancountOracle {
         };
         let rewriters: Vec<&&dyn DeviationOverlay<Lexeme>> =
             overlays.iter().filter(|o| o.rewrites_tokens()).collect();
-        let lexer = Lexer::new(text.as_bytes());
+        // One lexer for the parser and the overlays that read tokens: an
+        // overlay lexing the text again cost as much as the parse's own lex.
+        let observers: Vec<&&dyn DeviationOverlay<Lexeme>> = overlays
+            .iter()
+            .filter(|o| o.observes_tokens(text))
+            .collect();
+        let observe = |l: &Lexeme| {
+            for o in &observers {
+                o.observe_token(text, l);
+            }
+        };
+        let mut lexer = Lexer::new(text.as_bytes());
+        let lexed = lexer.by_ref().inspect(observe);
         let outcome = if rewriters.is_empty() {
-            lr::run(lexer, len, full_trace)
+            lr::run(lexed, len, full_trace)
         } else {
-            let tokens = lexer.filter_map(|mut l| {
+            let tokens = lexed.filter_map(|mut l| {
                 rewriters
                     .iter()
                     .all(|o| o.rewrite_token(text, &mut l))
@@ -72,6 +84,11 @@ impl ReferenceOracle for BeancountOracle {
             });
             lr::run(tokens, len, full_trace)
         };
+        // The parser may stop before the end of the input (a fatal error):
+        // the observers still see the rest of the stream.
+        if !observers.is_empty() {
+            lexer.for_each(|l| observe(&l));
+        }
         let recovery: Vec<std::ops::Range<usize>> = outcome
             .recovery
             .iter()

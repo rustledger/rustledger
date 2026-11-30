@@ -504,7 +504,7 @@ impl MainLoopState {
                     )
                 } else {
                     match task_result.result {
-                        Ok(value) => lsp_server::Response::new_ok(task_result.request_id, value),
+                        Ok(value) => ok_response(task_result.request_id, value),
                         Err(msg) => lsp_server::Response::new_err(
                             task_result.request_id,
                             lsp_server::ErrorCode::InternalError as i32,
@@ -710,7 +710,7 @@ impl MainLoopState {
         // (see the enum's rustdoc for the rationale - round-20
         // replaces the prior error-message-prefix routing).
         let response = match self.dispatch_sync(req) {
-            Ok(value) => lsp_server::Response::new_ok(id, value),
+            Ok(value) => ok_response(id, value),
             Err(err) => lsp_server::Response::new_err(id, err.error_code() as i32, err.to_string()),
         };
 
@@ -2853,6 +2853,21 @@ impl MainLoopState {
     }
 }
 
+/// A success response carrying `result`, the JSON a handler already built.
+///
+/// Not `lsp_server::Response::new_ok`: that takes any `Serialize` and runs it
+/// through `serde_json::to_value`, which for a `Value` rebuilds the whole tree
+/// and then drops the original. On a formatting response of ten thousand
+/// edits that was about 70M instructions, 8% of the request. The `Value` it
+/// would have built is equal to `result`, so the bytes on the wire are the
+/// same (pinned by `ok_response_writes_what_new_ok_wrote`).
+fn ok_response(id: lsp_server::RequestId, result: serde_json::Value) -> lsp_server::Response {
+    lsp_server::Response {
+        id,
+        response_result: Ok(result),
+    }
+}
+
 /// Run the main event loop.
 ///
 /// Uses `crossbeam_channel::select!` to multiplex between incoming LSP
@@ -3022,6 +3037,63 @@ impl MainLoopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any JSON value: scalars at the leaves (integers at both ends of
+    /// their range, fractions, non-ASCII strings), arrays and objects
+    /// above them.
+    fn json_value() -> impl proptest::strategy::Strategy<Value = serde_json::Value> {
+        use proptest::prelude::*;
+        use serde_json::Value;
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::from),
+            any::<u64>().prop_map(Value::from),
+            any::<f64>()
+                .prop_filter("JSON has no NaN or infinity", |f| f.is_finite())
+                .prop_map(Value::from),
+            "[a-z\\u{e9}\\u{1F355}\"\\\\\n]{0,8}".prop_map(Value::from),
+        ];
+        leaf.prop_recursive(4, 64, 8, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..8).prop_map(Value::from),
+                prop::collection::vec(("[a-zA-Z]{1,6}", inner), 0..8)
+                    .prop_map(|kv| Value::Object(kv.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest::proptest! {
+        /// A response built by `ok_response` serializes to exactly the
+        /// bytes `Response::new_ok` produced for the same result.
+        #[test]
+        fn ok_response_writes_what_new_ok_wrote(result in json_value(), id in proptest::prelude::any::<i32>()) {
+            let ours = serde_json::to_string(&ok_response(id.into(), result.clone()));
+            let theirs = serde_json::to_string(&lsp_server::Response::new_ok(id.into(), result));
+            proptest::prop_assert_eq!(ours.ok(), theirs.ok());
+        }
+    }
+
+    /// The same for a real formatting response, `TextEdit`s with UTF-16
+    /// positions and non-ASCII text.
+    #[test]
+    fn ok_response_writes_a_formatting_response_as_new_ok_did() {
+        let edits: Vec<lsp_types::TextEdit> = (0..50u32)
+            .map(|i| lsp_types::TextEdit {
+                range: lsp_types::Range {
+                    start: lsp_types::Position::new(i, i % 7),
+                    end: lsp_types::Position::new(i, 2 * i),
+                },
+                new_text: format!("  Expenses:Café{i}  🍕 -1.00 USD\r\n"),
+            })
+            .collect();
+        let result = serde_json::to_value(edits).expect("edits serialize");
+        let id = lsp_server::RequestId::from("format-1".to_string());
+        assert_eq!(
+            serde_json::to_string(&ok_response(id.clone(), result.clone())).expect("ours"),
+            serde_json::to_string(&lsp_server::Response::new_ok(id, result)).expect("theirs"),
+        );
+    }
 
     /// Pin the structural error-code mapping. Round-20 introduced
     /// `DispatchError` to replace the prior `msg.starts_with("...")`

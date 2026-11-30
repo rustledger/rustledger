@@ -1962,6 +1962,20 @@ fn dispatch_plugins(
         (_, Some(_)) | (PluginPass::PostBooking, None) => rustledger_plugin::PluginPass::Regular,
         (PluginPass::PreBookingSynth, None) => rustledger_plugin::PluginPass::Synth,
     };
+    // The module paths E8001 / E8004 suggest come from host Python, started
+    // once for all of this pass's references that are neither native nor
+    // WASM, and only if one of them needs it.
+    let hints = rustledger_plugin::ModuleHints::new(
+        entries
+            .iter()
+            .filter(|e| {
+                rustledger_plugin::find_native_plugin(&e.name, e.force_python, pass_kind, registry)
+                    .is_none()
+                    && rustledger_plugin::classify_external_plugin(&e.name, e.force_python)
+                        != rustledger_plugin::ExternalPluginKind::Wasm
+            })
+            .map(|e| e.name.as_str()),
+    );
     for invocation in &entries {
         // A native-only host skips WASM and Python references BEFORE
         // resolution, so the result cannot depend on which runtimes were
@@ -2005,6 +2019,7 @@ fn dispatch_plugins(
             registry,
             base_dir,
             options.path_security,
+            &hints,
         ) {
             Ok(resolved) => resolved,
             Err(e) => {

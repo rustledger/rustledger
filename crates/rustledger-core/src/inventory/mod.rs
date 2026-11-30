@@ -14,6 +14,7 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::{Account, Amount, CostSpec, Currency, Position, is_subaccount_or_equal};
 
@@ -694,7 +695,16 @@ enum PositionStore {
     /// Structurally shared — BQL's snapshot representation, and dense: BQL
     /// clones snapshots but never books against them, so it has no removals to
     /// keep indices stable across.
-    Shared(Vector<Position>),
+    ///
+    /// Each lot sits behind its own `Arc`, so a copy-on-write node is 64
+    /// pointers rather than 64 positions. BQL clones the running balance once
+    /// per row and the next row's `add` writes to it, which copies the node it
+    /// writes through: with positions stored inline that was a ~6 KB node per
+    /// row (most of `add`'s cost on a 20k-row journal, and the RSS of every
+    /// row's snapshot), even for a balance of one position. Now it is the
+    /// pointer node plus the one lot the add changes; the lots it does not
+    /// touch stay shared with the earlier snapshots.
+    Shared(Vector<Arc<Position>>),
 }
 
 /// Iterator over [`PositionStore`], as a stack-allocated enum.
@@ -705,8 +715,15 @@ enum PositionStore {
 /// make cheaper. Copilot's catch on #2056.
 enum PositionStoreIter<'a> {
     Owned(std::iter::Flatten<std::slice::Iter<'a, Option<Position>>>),
-    Shared(imbl::vector::Iter<'a, Position, imbl::shared_ptr::DefaultSharedPtr>),
+    Shared(SharedIter<'a>),
 }
+
+/// The `Shared` backing's iterator: each element is a lot behind its own
+/// `Arc` (see [`PositionStore::Shared`]), read through it.
+type SharedIter<'a> = std::iter::Map<
+    imbl::vector::Iter<'a, Arc<Position>, imbl::shared_ptr::DefaultSharedPtr>,
+    fn(&'a Arc<Position>) -> &'a Position,
+>;
 
 impl<'a> Iterator for PositionStoreIter<'a> {
     type Item = &'a Position;
@@ -837,16 +854,19 @@ impl Slots {
 /// runs inside every reduction and must not box.
 enum SlotIter<'a> {
     Owned(std::iter::Enumerate<std::slice::Iter<'a, Option<Position>>>),
-    Shared(
-        std::iter::Enumerate<imbl::vector::Iter<'a, Position, imbl::shared_ptr::DefaultSharedPtr>>,
-    ),
+    Shared(std::iter::Enumerate<SharedIter<'a>>),
+}
+
+/// [`PositionStore::iter`] over the `Shared` backing.
+fn shared_iter(v: &Vector<Arc<Position>>) -> SharedIter<'_> {
+    v.iter().map(|p| &**p)
 }
 
 impl<'a> SlotIter<'a> {
     fn new(store: &'a PositionStore) -> Self {
         match store {
             PositionStore::Owned(v) => Self::Owned(v.entries.iter().enumerate()),
-            PositionStore::Shared(v) => Self::Shared(v.iter().enumerate()),
+            PositionStore::Shared(v) => Self::Shared(shared_iter(v).enumerate()),
         }
     }
 }
@@ -903,7 +923,7 @@ impl PositionStore {
     fn iter(&self) -> PositionStoreIter<'_> {
         match self {
             Self::Owned(v) => PositionStoreIter::Owned(v.entries.iter().flatten()),
-            Self::Shared(v) => PositionStoreIter::Shared(v.iter()),
+            Self::Shared(v) => PositionStoreIter::Shared(shared_iter(v)),
         }
     }
 
@@ -939,7 +959,7 @@ impl PositionStore {
     fn get(&self, i: usize) -> Option<&Position> {
         match self {
             Self::Owned(v) => v.entries.get(i).and_then(Option::as_ref),
-            Self::Shared(v) => v.get(i),
+            Self::Shared(v) => v.get(i).map(|p| &**p),
         }
     }
 
@@ -980,7 +1000,7 @@ impl PositionStore {
                 v.totals.push(None);
                 v.live += 1;
             }
-            Self::Shared(v) => v.push_back(p),
+            Self::Shared(v) => v.push_back(Arc::new(p)),
         }
         slot
     }
@@ -1007,7 +1027,7 @@ impl PositionStore {
                     }
                 }
             }
-            Self::Shared(v) => v.retain(f),
+            Self::Shared(v) => v.retain(|p| f(p)),
         }
     }
 
@@ -1164,7 +1184,7 @@ impl PositionStore {
     /// then contiguous instead of an RRB walk.
     fn make_owned(&mut self) {
         if let Self::Shared(v) = self {
-            let slots: Vec<Option<Position>> = v.iter().cloned().map(Some).collect();
+            let slots: Vec<Option<Position>> = v.iter().map(|p| Some(Position::clone(p))).collect();
             let live = slots.len();
             *self = Self::Owned(Slots {
                 entries: slots,
@@ -1212,7 +1232,8 @@ impl std::ops::IndexMut<usize> for PositionStore {
                     .as_mut()
                     .expect("slot index names a live position, not a tombstone")
             }
-            Self::Shared(v) => &mut v[i],
+            // The lot is copied only when a snapshot still holds it.
+            Self::Shared(v) => Arc::make_mut(&mut v[i]),
         }
     }
 }
@@ -2621,11 +2642,20 @@ impl Inventory {
         cached_after: Decimal,
         delta: impl FnOnce() -> bigdecimal::BigDecimal,
     ) -> bool {
-        if !Self::is_near_ceiling(cached_after) {
-            return true;
-        }
-        let exact: bigdecimal::BigDecimal = self
-            .positions
+        !Self::is_near_ceiling(cached_after)
+            || Self::lots_total_in_range(&self.positions, currency, delta)
+    }
+
+    /// The slow half of [`Self::exact_total_in_range_near_ceiling`]: sum the
+    /// lots of `currency` in `positions` exactly, plus `delta`, and compare
+    /// with `Decimal::MAX`. Takes the store rather than `&self` so `add`
+    /// can ask it while it holds the currency's cache entry.
+    fn lots_total_in_range(
+        positions: &PositionStore,
+        currency: &str,
+        delta: impl FnOnce() -> bigdecimal::BigDecimal,
+    ) -> bool {
+        let exact: bigdecimal::BigDecimal = positions
             .iter()
             .filter(|p| p.units.currency == currency)
             .map(|p| crate::to_bigdecimal(p.units.number))
@@ -2691,13 +2721,17 @@ impl Inventory {
             currency: position.units.currency.clone(),
         };
 
+        // The currency's cache entry, looked up ONCE and held for the whole
+        // add: the running total, the cost-less merge target and the counts
+        // below all live in it. This was a `get` for the total, a second `get`
+        // for the merge target and a `get_mut` to write them back, three
+        // hashes of the same interned string per posting (an `add` runs for
+        // every posting, twice: in booking and in the validator).
+        let stats = self.units_cache.get_mut(&position.units.currency);
+
         // Compute both running totals BEFORE mutating anything, so an overflow
         // leaves the inventory untouched rather than half-updated.
-        let cached = self
-            .units_cache
-            .get(&position.units.currency)
-            .map(|s| s.total)
-            .unwrap_or_default();
+        let cached = stats.as_ref().map(|s| s.total).unwrap_or_default();
         // Python `decimal` scale semantics, not raw `checked_add` — see
         // `crate::decimal::add_python_scale`. `rust_decimal` returns the other
         // operand untouched when one side is zero, so a running total that
@@ -2724,11 +2758,7 @@ impl Inventory {
         // the first member agreeing on date and label is the one to join.
         // Buckets are a `SmallVec<[usize; 2]>`.
         let merge_idx = position.cost.as_ref().map_or_else(
-            || {
-                self.units_cache
-                    .get(&position.units.currency)
-                    .and_then(|s| s.simple_slot)
-            },
+            || stats.as_ref().and_then(|s| s.simple_slot),
             |cost| {
                 if self.indexless {
                     // No index to consult: the same test, over every lot.
@@ -2767,15 +2797,19 @@ impl Inventory {
         // review, `fuzz_booking`). Near the ceiling, check the exact total --
         // with the merged lot as it will actually be stored, since that sum
         // rounds too.
-        if !self.exact_total_in_range_near_ceiling(&position.units.currency, new_cached, || {
-            match merge_idx.zip(merged_units) {
-                Some((idx, merged)) => {
-                    crate::to_bigdecimal(merged)
-                        - crate::to_bigdecimal(self.positions[idx].units.number)
+        // (`exact_total_in_range_near_ceiling`, asked through its parts
+        // because `stats` still borrows the cache.)
+        if Self::is_near_ceiling(new_cached)
+            && !Self::lots_total_in_range(&self.positions, &position.units.currency, || {
+                match merge_idx.zip(merged_units) {
+                    Some((idx, merged)) => {
+                        crate::to_bigdecimal(merged)
+                            - crate::to_bigdecimal(self.positions[idx].units.number)
+                    }
+                    None => crate::to_bigdecimal(position.units.number),
                 }
-                None => crate::to_bigdecimal(position.units.number),
-            }
-        }) {
+            })
+        {
             return Err(overflow());
         }
 
@@ -2798,14 +2832,15 @@ impl Inventory {
         // `Hash` walks its bytes — this used to be a `get` plus an `insert`,
         // and hanging the counts off a second map made it three hashes per
         // posting, which measured as a regression on ledgers that book no
-        // cost specs. `get_mut` first so only a currency's first lot pays for
-        // an owned key.
-        if let Some(stats) = self.units_cache.get_mut(&position.units.currency) {
+        // cost specs. The entry looked up above, so only a currency's first
+        // lot pays for a second hash and an owned key.
+        let stats = if let Some(stats) = stats {
             stats.total = new_cached;
             if let Some((had_cost, had_units)) = vacated {
                 stats.counts.bump(had_cost, had_units, -1);
             }
             stats.counts.bump(occupied.0, occupied.1, 1);
+            Some(stats)
         } else {
             // No entry yet means no lot of this currency has ever been added,
             // so there is nothing to vacate: `merge_idx` came from
@@ -2825,7 +2860,8 @@ impl Inventory {
                     simple_slot: None,
                 },
             );
-        }
+            None
+        };
 
         // For positions without cost, use index for O(1) lookup
         // Apply the merge, for a cost-bearing lot as much as a cost-less one.
@@ -2879,11 +2915,16 @@ impl Inventory {
             // `push_slot`, not `len()`: with tombstones present the live
             // count is not the slot the lot lands in, and `simple_index`
             // stores slots.
-            let currency = position.units.currency.clone();
-            let idx = self.positions.push_slot(position);
             // The stats entry exists: the totals above were written before
-            // this point for every currency that reaches here.
-            self.units_cache.entry(currency).or_default().simple_slot = Some(idx);
+            // this point for every currency that reaches here, into `stats`
+            // when it was found and by the `insert` when it was not.
+            if let Some(stats) = stats {
+                stats.simple_slot = Some(self.positions.push_slot(position));
+            } else {
+                let currency = position.units.currency.clone();
+                let idx = self.positions.push_slot(position);
+                self.units_cache.entry(currency).or_default().simple_slot = Some(idx);
+            }
             return Ok(());
         }
 
@@ -3801,6 +3842,65 @@ mod tests {
             "a round-trip lands in the contiguous backing",
         );
         assert_eq!(back.units("USD"), dec!(5), "and preserves the positions");
+    }
+
+    /// A snapshot of a shared inventory keeps its lots when the original is
+    /// added to afterwards, and the lots the add does not touch stay one
+    /// allocation between the two: the copy-on-write copies the lot it
+    /// writes, not every lot of the node (the BQL running balance).
+    #[test]
+    fn test_shared_add_after_a_snapshot_copies_only_the_lot_it_writes() {
+        let lot = |n: i64, cost: i64| {
+            Position::with_cost(
+                Amount::new(Decimal::from(n), "X"),
+                Cost::new(Decimal::from(cost), "USD"),
+            )
+        };
+        let mut running = Inventory::new_shared();
+        running.add(lot(1, 10)).expect("fits");
+        running.add(lot(1, 20)).expect("fits");
+        running
+            .add(Position::simple(Amount::new(dec!(5), "USD")))
+            .expect("fits");
+        let snapshot = running.clone();
+
+        // Merges into the 10 USD lot and the USD position, in place.
+        running.add(lot(2, 10)).expect("fits");
+        running
+            .add(Position::simple(Amount::new(dec!(1), "USD")))
+            .expect("fits");
+
+        let shown = |inv: &Inventory| -> Vec<String> {
+            inv.positions.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(shown(&snapshot).len(), 3);
+        assert_eq!(snapshot.units("X"), dec!(2));
+        assert_eq!(snapshot.units("USD"), dec!(5));
+        assert_eq!(running.units("X"), dec!(4));
+        assert_eq!(running.units("USD"), dec!(6));
+        assert_eq!(
+            shown(&running)[1],
+            shown(&snapshot)[1],
+            "the 20 USD lot is unchanged"
+        );
+
+        let (PositionStore::Shared(before), PositionStore::Shared(after)) =
+            (&snapshot.positions, &running.positions)
+        else {
+            panic!("both keep the shared backing");
+        };
+        assert!(
+            !Arc::ptr_eq(&before[0], &after[0]),
+            "the written lot is copied"
+        );
+        assert!(
+            Arc::ptr_eq(&before[1], &after[1]),
+            "an untouched lot is shared"
+        );
+        assert!(
+            !Arc::ptr_eq(&before[2], &after[2]),
+            "the written position is copied"
+        );
     }
 
     #[test]

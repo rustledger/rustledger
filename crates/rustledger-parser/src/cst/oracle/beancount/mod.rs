@@ -582,7 +582,8 @@ pub fn reconcile_errors_with(
         // the parity corpora: `scripts/compat-beancount-oracle-drift.py`
         // checks that on each of them, so a clean file pays nothing for the
         // oracle. Only beancount's lexer can disagree there (a capital at the
-        // end of the input), on 20 fuzz inputs, which the check counts.
+        // end of the input, P13 in `docs/reference/compatibility.md`), on 20
+        // fuzz inputs, which the check counts.
         return errors;
     }
     let set = overlays::Overlays::new();

@@ -1128,11 +1128,12 @@ pub fn all_diagnostics(
         // itself (#2654).
         let full_directives_raw = ledger_state.and_then(LedgerState::raw_directives);
 
-        // The buffer's directives as the loader loads them: a transaction
+        // The buffer's directives as the loader loads them: a directive
         // beancount's grammar discards is none of the ledger's
-        // (`rustledger_parser::transactions_beancount_drops`, the loader's
-        // rule), so it books nothing and nothing checks it, as in `check`.
-        let dropped = rustledger_parser::transactions_beancount_drops(source, result);
+        // (`rustledger_parser::directives_beancount_drops`, the loader's
+        // rule), so it books or opens nothing and nothing checks it, as in
+        // `check`. Its parse error is still published.
+        let dropped = rustledger_parser::directives_beancount_drops(source, result);
         let buffer_directives: std::borrow::Cow<'_, [Spanned<Directive>]> = if dropped.is_empty() {
             std::borrow::Cow::Borrowed(&result.directives)
         } else {
@@ -1731,6 +1732,37 @@ mod tests {
             .filter(|d| get_code(d) == "E1001" && d.message.contains("Expenses:NeverOpened"))
             .count();
         assert_eq!(never_opened, 1, "{diagnostics:?}");
+    }
+
+    /// An `open` beancount's grammar discards (a second currency list) opens
+    /// nothing in the editor either, as in `rledger check`: the posting to its
+    /// account is `E1001`, and the syntax error still stands on the broken
+    /// line itself (bean-check 3.2.3: lines 1 and 4).
+    #[test]
+    fn a_discarded_open_keeps_its_syntax_error_and_opens_nothing() {
+        let source = "2024-01-01 open Expenses:Tech NZD NZD GBP\n\
+                      2024-01-01 open Assets:Cash\n\
+                      2024-01-02 * \"x\"\n  Expenses:Tech  1 NZD\n  Assets:Cash\n";
+        let result = parse(source);
+        assert!(!result.errors.is_empty());
+        let diagnostics = all_diagnostics(
+            &result,
+            source,
+            None,
+            None,
+            None,
+            &[],
+            PositionEncoding::Utf16,
+        );
+        let on = |code: &str| -> Vec<u32> {
+            diagnostics
+                .iter()
+                .filter(|d| get_code(d) == code)
+                .map(|d| d.range.start.line)
+                .collect()
+        };
+        assert_eq!(on("P0012"), [0], "{diagnostics:?}");
+        assert_eq!(on("E1001"), [2], "{diagnostics:?}");
     }
 
     /// #2650: a standalone buffer's E8001 resolves next to the buffer and

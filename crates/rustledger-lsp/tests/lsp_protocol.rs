@@ -1489,7 +1489,7 @@ fn a_master_ledger_beats_a_nested_sub_ledger() {
     // The master opens BOTH accounts.
     std::fs::write(
         tmp.path().join("main.beancount"),
-        "2025-01-01 open Expenses:Food EUR\n         include \"accounts.beancount\"\ninclude \"sub/txns.beancount\"\n",
+        "2025-01-01 open Expenses:Food EUR\ninclude \"accounts.beancount\"\ninclude \"sub/txns.beancount\"\n",
     )
     .expect("write master");
     // The nested root opens only one, so adopting it leaves the other

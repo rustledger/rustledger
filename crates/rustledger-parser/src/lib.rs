@@ -79,8 +79,8 @@ pub mod format {
 
 pub use cst::{
     BeancountLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken,
-    beancount_drops_directive, lossless_kind_tokens, parse_flat, parse_structured, parse_via_cst,
-    parse_via_cst_opts, transaction_holds_invalid_token, transactions_beancount_drops,
+    beancount_drops_directive, directives_beancount_drops, lossless_kind_tokens, parse_flat,
+    parse_structured, parse_via_cst, parse_via_cst_opts, transaction_holds_invalid_token,
 };
 
 // Rowan types CST consumers need. Flat re-exports at the crate

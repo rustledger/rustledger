@@ -580,7 +580,7 @@ pub struct Loader {
     enforce_path_security: bool,
     /// Filesystem abstraction for reading files.
     fs: Box<dyn FileSystem>,
-    /// The transactions beancount's grammar discards, as (file id, span
+    /// The directives beancount's grammar discards, as (file id, span
     /// start), left out of the loaded directives once the display context
     /// has sampled their numbers (see `load`).
     dropped: HashSet<(u16, usize)>,
@@ -753,8 +753,9 @@ impl Loader {
         // Build display context from directives and options
         let display_context = build_display_context(&directives, &options);
 
-        // A transaction beancount's grammar discards is none of its entries:
-        // it moves no balance, and nothing checks it. The parser keeps it
+        // A directive beancount's grammar discards is none of its entries: a
+        // transaction moves no balance, an `open` opens nothing, and nothing
+        // checks it. The parser keeps it
         // under error recovery (for the editor); the loaded ledger leaves it
         // out, so every report and check agrees with beancount's. Its parse
         // error stays. After the display context: beancount's samples the
@@ -848,9 +849,9 @@ impl Loader {
         // file count; reject it here (collected into `LoadResult::errors` by the
         // caller) so an over-large include/glob set fails loudly without a panic.
         let fid_u16 = file_id_to_u16(source_map.files().len())?;
-        // The transactions beancount discards, left out after the display
+        // The directives beancount discards, left out after the display
         // context is built (`load`); read while the text is at hand.
-        for i in rustledger_parser::transactions_beancount_drops(&source, &result) {
+        for i in rustledger_parser::directives_beancount_drops(&source, &result) {
             if let Some(d) = result.directives.get(i) {
                 self.dropped.insert((fid_u16, d.span.start));
             }

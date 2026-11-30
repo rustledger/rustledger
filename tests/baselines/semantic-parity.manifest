@@ -16,7 +16,6 @@
 #@inputs gen 10000
 @ categories
 5	options|display_precision|display_precision|-|-
-1	errors|impl-fewer|oracle:account-inactive|transaction|-|elided
 1	errors|impl-more|impl:E1005|open|-|-
 @ deviations
 813	average-booking
@@ -500,7 +499,7 @@ compat	8898cd396737	errors|impl-more|impl:E1005|open|-|-	tests/compatibility/fil
 compat	a927056aea3c	deviation:custom-display-precision	tests/compatibility/files/parser-lima/examples_data_custom.beancount
 compat	f20b677a05fc	match	tests/compatibility/files/parser-lima/examples_data_error-account-types.beancount
 compat	1b70c43ec348	match	tests/compatibility/files/parser-lima/examples_data_error-duplicate-options.beancount
-compat	7b8725c6943b	errors|impl-fewer|oracle:account-inactive|transaction|-|elided	tests/compatibility/files/parser-lima/examples_data_error-duplicates.beancount
+compat	7b8725c6943b	match	tests/compatibility/files/parser-lima/examples_data_error-duplicates.beancount
 compat	c9768d423226	match	tests/compatibility/files/parser-lima/examples_data_error-include-cycle.beancount
 compat	407e2349cb8b	match	tests/compatibility/files/parser-lima/examples_data_error-include-cycle_included.beancount
 compat	c1a0fb4c9fcd	match	tests/compatibility/files/parser-lima/examples_data_error-include-duplicate.beancount

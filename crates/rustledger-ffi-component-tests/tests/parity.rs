@@ -1733,3 +1733,61 @@ fn check_parity_through_the_component() -> Result<()> {
     }
     Ok(())
 }
+
+/// Long tokens of every shape whose lexer rule once recursed per character
+/// or repetition (#2789) load in the component on wasmtime's default stack:
+/// wasm32 has no tail calls, so there a recursion of that kind trapped at
+/// about 10 KB of `Assets:B:B:...` (release) or far sooner (this job's debug
+/// build). Each source is about 200 KB; `rustledger-parser`'s
+/// `lexer_no_recursive_states` test proves no such rule is left, and this
+/// shows it on the target that trapped.
+#[test]
+fn long_tokens_load_in_the_component() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    const BYTES: usize = 200_000;
+    let rep = |unit: &str| unit.repeat(BYTES / unit.len());
+    let (mut store, inst) = instantiate()?;
+    let shapes = [
+        ("string of escapes", format!("\"{}\"\n", rep("\\\""))),
+        ("string of multi-byte text", format!("\"{}\"\n", rep("é"))),
+        ("unterminated string", format!("\"{}\n", rep("é\\\""))),
+        (
+            "number with thousands groups",
+            format!("1{}\n", rep(",000")),
+        ),
+        (
+            "account segments",
+            format!("2024-01-01 open Assets{}\n", rep(":B")),
+        ),
+        (
+            "account of multi-byte text",
+            format!("2024-01-01 open Assets:B{}\n", rep("é")),
+        ),
+        ("word of multi-byte text", format!("A{}\n", rep("é"))),
+        ("currency with dashes", format!("A{}\n", rep("-A"))),
+        ("currency with dots", format!("/A{}\n", rep(".A"))),
+        ("`;` comment", format!(";{}\n", rep("aé"))),
+        ("`%` comment", format!("%{}\n", rep("aé"))),
+        ("`#!` comment", format!("#!{}\n", rep("aé"))),
+        ("`#+` comment", format!("#+{}\n", rep("aé"))),
+    ];
+    for (shape, source) in &shapes {
+        let result = inst
+            .rustledger_ledger_ledger()
+            .call_load(&mut store, source, "<stdin>", false)
+            .map_err(|e| anyhow::anyhow!("{shape}: the component trapped: {e:?}"))?;
+        let clean = shape.starts_with("account") || shape.ends_with("comment");
+        assert_eq!(
+            result.errors.is_empty(),
+            clean,
+            "{shape}: {:?}",
+            result.errors.first()
+        );
+        if shape.starts_with("account") {
+            assert_eq!(result.entries.len(), 1, "{shape}");
+        }
+    }
+    Ok(())
+}

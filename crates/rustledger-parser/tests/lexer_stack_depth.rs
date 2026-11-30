@@ -1,24 +1,25 @@
 //! Long tokens must not overflow the stack (#2789).
 //!
-//! logos's default codegen emits tail-calling state functions, and several of
-//! the lexer's patterns recursed once per character or per repetition: escape
-//! pairs and multi-byte characters inside strings, multi-byte text in
-//! accounts and comments, account segments, and thousands groups in numbers.
-//! A long enough token overflowed the stack in debug builds, and in release
-//! wasm32 (no tail calls) at about 10 KB of `1,000,000,...` or
-//! `Assets:B:B:...`. The workspace now enables logos's
-//! `state_machine_codegen`, which emits one looping state machine.
+//! logos's default codegen makes each DFA state a function and each
+//! transition a call, so a rule that loops through two or more states
+//! recursed once per character or per repetition: escape pairs and
+//! multi-byte characters inside strings, multi-byte text in accounts and
+//! comments, account segments, thousands groups in numbers, and currencies
+//! with punctuation (`A.A.A...`, `/A.A...`). A long enough token overflowed
+//! the stack in debug builds, and in release wasm32 (no tail calls) at about
+//! 10 KB of `1,000,000,...` or `Assets:B:B:...`. Those shapes are now
+//! scanned by hand with loops (see `Token`'s docs), and
+//! `lexer_no_recursive_states.rs` proves no state cycle is left.
 //!
-//! Each test lexes and parses one such shape on a thread with a 1 MB stack:
-//! enough for the state machine's single large debug frame, far too little
-//! for one frame per character. With the recursion back, the test's process
-//! aborts (CI runs each test in its own process, so the failing shape is
-//! named).
+//! Each test lexes and parses one such shape on a thread with a 256 KB
+//! stack, far too little for one frame per character. With the recursion
+//! back, the test's process aborts (CI runs each test in its own process,
+//! so the failing shape is named).
 
 use rustledger_parser::logos_lexer::{Token, tokenize_lossless};
 use rustledger_parser::parse;
 
-const STACK: usize = 1024 * 1024;
+const STACK: usize = 256 * 1024;
 const N: usize = 200_000;
 
 /// Lex and parse `src` on a small-stack thread; return the token kinds'
@@ -107,6 +108,46 @@ fn test_parse_comments_with_multibyte_text_on_a_small_stack() {
         );
         assert_eq!((errors, directives), (0, 1), "{prefix}");
     }
+}
+
+/// An unterminated string of multi-byte text and escapes: one error token
+/// to the end of the input, as the regex's scan failed there.
+#[test]
+fn test_tokenize_lossless_unterminated_string_on_a_small_stack() {
+    let src = format!("\"{}", "é\\\"".repeat(N));
+    let (first, count, _) = run(src);
+    assert!(first.starts_with("Error("), "{first}");
+    assert_eq!(count, 1);
+}
+
+/// A currency with punctuation between its letters: its rule alternated
+/// between an accepting and a non-accepting state per character.
+#[test]
+fn test_tokenize_lossless_currencies_with_punctuation_on_a_small_stack() {
+    for src in [
+        format!("A{}", ".A".repeat(N)),
+        format!("A{}", "-A".repeat(N)),
+        format!("/A{}", "._A".repeat(N)),
+    ] {
+        let (first, count, _) = run(src);
+        assert!(first.starts_with("Currency("), "{first}");
+        assert_eq!(count, 1);
+    }
+}
+
+/// A word that never reaches a `:` (the account rule's root alone, which
+/// looped through the states of a UTF-8 decode): one invalid token, as in
+/// beancount. After an uppercase letter the lexer makes the one-letter
+/// currency and an error, which the lone-capital rule joins; after a
+/// non-ASCII character the lexer's error is the whole run.
+#[test]
+fn test_tokenize_lossless_multibyte_words_without_a_colon_on_a_small_stack() {
+    let (first, count, _) = run(format!("A{}", "é".repeat(N)));
+    assert!(first.starts_with("Error("), "{first}");
+    assert_eq!(count, 1);
+    let (first, count, _) = run("é".repeat(N));
+    assert!(first.starts_with("Error("), "{first}");
+    assert_eq!(count, 1);
 }
 
 /// The token kinds above come from `Debug`; keep the type in use so the

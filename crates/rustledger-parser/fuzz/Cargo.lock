@@ -821,9 +821,11 @@ dependencies = [
  "rkyv",
  "rowan",
  "rust_decimal",
+ "rustc-hash 2.1.3",
  "rustledger-core",
  "serde",
  "serde_json",
+ "smallvec",
  "unicode-width",
 ]
 

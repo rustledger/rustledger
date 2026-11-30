@@ -42,6 +42,7 @@ use rustledger_core::{
     Account, Amount, Currency, Directive, IncompleteAmount, InternedStr, Link, LinkSet, MetaValue,
     Metadata, MetadataBuilder, NaiveDate, Posting, Span, Spanned, Tag, TagSet, naive_date,
 };
+use smallvec::SmallVec;
 
 use crate::ParseResult;
 use crate::cst::ast::{
@@ -287,6 +288,8 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
     // `usize::MAX` when the header grammar finds no defect.
     let mut grammar_failures: Vec<(usize, usize, usize)> = Vec::new();
 
+    // The green converter's metadata keys, shared across the file.
+    let mut meta_keys = super::green::MetaKeys::new();
     for directive in source_file.directives() {
         // Helper to push a successfully-converted directive
         // alongside its CST node so the post-pass span fixup
@@ -338,7 +341,7 @@ fn parse_via_cst_inner(source: &str, collect_occurrences: bool, use_green: bool)
                 let base =
                     u32::from(node.syntax().text_range().start()) as usize + bom_offset as usize;
                 let green_dir = if use_green {
-                    super::green::convert_transaction(green, base)
+                    super::green::convert_transaction(green, base, &mut meta_keys)
                 } else {
                     None
                 };
@@ -2444,6 +2447,15 @@ fn cost_region_value<T: TokenView>(seg: &[T]) -> Option<Decimal> {
     }
 }
 
+/// An operator or a parenthesis: what makes [`cost_region_read`] read a
+/// region as an expression. A region without one is not an expression, so a
+/// caller that sees none in the tokens it would hand over knows the answer
+/// (`None`) without building the region.
+pub(super) const fn is_value_operator(kind: crate::SyntaxKind) -> bool {
+    use crate::SyntaxKind as K;
+    matches!(kind, K::PLUS | K::MINUS | K::STAR | K::SLASH | K::L_PAREN)
+}
+
 /// [`cost_region_value`] with the three outcomes kept apart: `None` when the
 /// region is not an expression at all (a bare `NUMBER`, which keeps its
 /// single-token latch), otherwise how the expression reads. Trailing tokens
@@ -2452,7 +2464,6 @@ fn cost_region_value<T: TokenView>(seg: &[T]) -> Option<Decimal> {
 /// The metadata converter needs the difference: a well-formed expression with
 /// no value (`kk: 1/0`) must not fall back to the latched first number (`1`).
 fn cost_region_read<T: TokenView>(seg: &[T]) -> Option<ArithRead> {
-    use crate::SyntaxKind as K;
     // Trivia first. `cost_spec_from_tokens` is handed EVERY child token,
     // whitespace included, and the evaluator refuses any token it does not
     // recognize — so without this the region is `10.00 WS * WS 3` and every
@@ -2462,12 +2473,7 @@ fn cost_region_read<T: TokenView>(seg: &[T]) -> Option<ArithRead> {
     // both filter trivia for the same reason.
     let kept: Vec<&T> = seg.iter().filter(|t| !is_trivia_kind(t.kind())).collect();
     let region = cost_number_region(&kept);
-    if !region.iter().any(|t| {
-        matches!(
-            t.kind(),
-            K::PLUS | K::MINUS | K::STAR | K::SLASH | K::L_PAREN
-        )
-    }) {
+    if !region.iter().any(|t| is_value_operator(t.kind())) {
         return None;
     }
     let mut cursor = 0usize;
@@ -3196,10 +3202,7 @@ pub(super) fn unevaluable_meta_value(
     // parenthesis stands, and answers `None` anywhere else: decided here
     // first, before the two buffers below, for the plain values nearly every
     // line has (`kk: 0`, `kk: 5 USD`).
-    if !tokens[key + 1..]
-        .iter()
-        .any(|(k, _)| matches!(k, K::PLUS | K::MINUS | K::STAR | K::SLASH | K::L_PAREN))
-    {
+    if !tokens[key + 1..].iter().any(|(k, _)| is_value_operator(*k)) {
         return None;
     }
     let value: Vec<(crate::SyntaxKind, std::ops::Range<usize>)> = tokens[key + 1..]
@@ -3251,28 +3254,34 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
     // Materialized so the arithmetic evaluator can look at the value region as
     // a slice. `key: 2 * 3` is 6 in beancount and was 2 here — the same
     // first-NUMBER truncation as the cost spec in #1939, in a third place
-    // (#1944).
-    let toks: Vec<_> = tokens.collect();
-    let mut string_t: Option<String> = None;
-    let mut number_t: Option<String> = None;
-    let mut currency_t: Option<String> = None;
-    let mut date_t: Option<String> = None;
-    let mut account_t: Option<String> = None;
+    // (#1944). On the stack: a metadata line is its indent, key, value and
+    // terminator, a handful of tokens, and this runs once per line.
+    let toks: SmallVec<[_; 8]> = tokens.collect();
+    // The first token of each kind, borrowed from `toks`: only the chosen
+    // one is ever turned into the value.
+    let mut string_t: Option<&str> = None;
+    let mut number_t: Option<&str> = None;
+    let mut currency_t: Option<&str> = None;
+    let mut date_t: Option<&str> = None;
+    let mut account_t: Option<&str> = None;
     let mut bool_v: Option<bool> = None;
     let mut tag_link: Option<MetaValue> = None;
     let mut past_key = false;
     let mut minus = false;
     let mut minus_decided = false;
+    // An operator or a parenthesis after the key: the one shape the
+    // expression reader below reads as an expression.
+    let mut operator = false;
 
     for t in &toks {
         let kind = t.kind();
         // First-of-kind value tokens (the `first_token` accessor semantics).
         match kind {
-            K::STRING if string_t.is_none() => string_t = Some(t.text().to_string()),
-            K::NUMBER if number_t.is_none() => number_t = Some(t.text().to_string()),
-            K::CURRENCY if currency_t.is_none() => currency_t = Some(t.text().to_string()),
-            K::DATE if date_t.is_none() => date_t = Some(t.text().to_string()),
-            K::ACCOUNT if account_t.is_none() => account_t = Some(t.text().to_string()),
+            K::STRING if string_t.is_none() => string_t = Some(t.text()),
+            K::NUMBER if number_t.is_none() => number_t = Some(t.text()),
+            K::CURRENCY if currency_t.is_none() => currency_t = Some(t.text()),
+            K::DATE if date_t.is_none() => date_t = Some(t.text()),
+            K::ACCOUNT if account_t.is_none() => account_t = Some(t.text()),
             K::BOOL_TRUE if bool_v.is_none() => bool_v = Some(true),
             K::BOOL_FALSE if bool_v.is_none() => bool_v = Some(false),
             K::TAG if tag_link.is_none() => {
@@ -3293,6 +3302,7 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
                 _ => {}
             }
         }
+        operator |= past_key && is_value_operator(kind);
         // Gates the sign machine so a MINUS in or before the key position is
         // not read as a value's sign. No input reachable through the parser
         // exercises it: the key is always the first meaningful token, and the
@@ -3308,7 +3318,7 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
     }
 
     if let Some(s) = string_t
-        && let Some(decoded) = decode_string_token(&s)
+        && let Some(decoded) = decode_string_token(s)
     {
         return MetaValue::String(decoded);
     }
@@ -3319,12 +3329,21 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
     //
     // The sign is NOT reapplied on this path: a leading MINUS is part of the
     // expression the evaluator already consumed, so `minus` would double it.
-    let value_region: Vec<&_> = toks
-        .iter()
-        .skip_while(|t| t.kind() != K::META_KEY)
-        .filter(|t| !is_trivia_kind(t.kind()) && t.kind() != K::META_KEY)
-        .collect();
-    let read = cost_region_read(&value_region);
+    //
+    // `cost_region_read` reads an expression only where an operator or a
+    // parenthesis stands in the value region (the tokens after the key), and
+    // answers `None` anywhere else: decided in the loop above, before the two
+    // buffers it takes, for the plain values nearly every line has.
+    let read = if operator {
+        let value_region: Vec<&_> = toks
+            .iter()
+            .skip_while(|t| t.kind() != K::META_KEY)
+            .filter(|t| !is_trivia_kind(t.kind()) && t.kind() != K::META_KEY)
+            .collect();
+        cost_region_read(&value_region)
+    } else {
+        None
+    };
     // A well-formed expression with no value (`kk: 1/0`, an overflow) has no
     // value at all, not the first number of the expression, which is what it
     // used to load as. The error is raised by `unevaluable_meta_value`, from
@@ -3334,7 +3353,7 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
     }
     if let Some(ArithRead::Value(dec)) = read {
         if let Some(c) = currency_t {
-            return MetaValue::Amount(Amount::new(dec, Currency::new(&c)));
+            return MetaValue::Amount(Amount::new(dec, Currency::new(c)));
         }
         // Render the RESULT to decide Int vs Number, so `2 * 3` is Int(6) —
         // what beancount reports — rather than inheriting the first operand's
@@ -3342,26 +3361,26 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
         return number_meta_value(&dec.to_string(), dec);
     }
     if let Some(nt) = number_t
-        && let Some(mut dec) = parse_decimal_token(&nt)
+        && let Some(mut dec) = parse_decimal_token(nt)
     {
         if minus {
             dec = -dec;
         }
         if let Some(c) = currency_t {
-            return MetaValue::Amount(Amount::new(dec, Currency::new(&c)));
+            return MetaValue::Amount(Amount::new(dec, Currency::new(c)));
         }
-        return number_meta_value(&nt, dec);
+        return number_meta_value(nt, dec);
     }
     if let Some(dt) = date_t
-        && let Some(date) = parse_date_token(&dt)
+        && let Some(date) = parse_date_token(dt)
     {
         return MetaValue::Date(date);
     }
     if let Some(a) = account_t {
-        return MetaValue::Account(Account::new(&a));
+        return MetaValue::Account(Account::new(a));
     }
     if let Some(c) = currency_t {
-        return MetaValue::Currency(Currency::new(&c));
+        return MetaValue::Currency(Currency::new(c));
     }
     if let Some(b) = bool_v {
         return MetaValue::Bool(b);

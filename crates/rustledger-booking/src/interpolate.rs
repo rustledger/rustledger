@@ -277,9 +277,14 @@ impl Residuals {
         self.0.iter().map(|(c, v)| (c, v))
     }
 
-    /// The public `InterpolationResult::residuals` shape. Allocates only when
-    /// something is left over, which for a transaction that balanced is
-    /// nothing.
+    /// The public `InterpolationResult::residuals` shape.
+    ///
+    /// Allocates for every currency the transaction weighed in, a balanced
+    /// one included (its residual is a zero entry, not a missing one), so it
+    /// is called only by the entry points that hand the map out: the booking
+    /// hot path ([`interpolate_in_place_undoable_with`]) reads no residuals,
+    /// and building the map it then dropped was 700 instructions a
+    /// transaction (a `RandomState` hash map, `SipHash` and an allocation).
     fn into_map(self) -> HashMap<Currency, Decimal> {
         self.0.into_iter().collect()
     }
@@ -1454,7 +1459,8 @@ pub fn interpolate_in_place<S: std::hash::BuildHasher>(
     transaction: &mut Transaction,
     tolerances: &std::collections::HashMap<Currency, Decimal, S>,
 ) -> Result<(Vec<usize>, HashMap<Currency, Decimal>), InterpolationError> {
-    interpolate_capturing(transaction, tolerances).map(|(found, _)| found)
+    interpolate_capturing(transaction, tolerances)
+        .map(|((filled, residuals), _)| (filled, residuals.into_map()))
 }
 
 /// [`interpolate_in_place`] with booking's grid and bound (#2582), handing
@@ -1479,7 +1485,7 @@ pub fn interpolate_with_interpolation_tolerances(
     Ok(InterpolationResult {
         transaction: owned,
         filled_indices,
-        residuals,
+        residuals: residuals.into_map(),
     })
 }
 
@@ -1487,7 +1493,7 @@ pub fn interpolate_with_interpolation_tolerances(
 fn interpolate_capturing(
     transaction: &mut Transaction,
     tolerances: &impl ToleranceLookup,
-) -> Result<((Vec<usize>, HashMap<Currency, Decimal>), Rollback), InterpolationError> {
+) -> Result<((Vec<usize>, Residuals), Rollback), InterpolationError> {
     let mut rollback = Rollback::default();
     match interpolate_inner(transaction, tolerances, &mut rollback) {
         Ok(found) => Ok((found, rollback)),
@@ -1521,7 +1527,7 @@ fn interpolate_inner(
     transaction: &mut Transaction,
     tolerances: &impl ToleranceLookup,
     rollback: &mut Rollback,
-) -> Result<(Vec<usize>, HashMap<Currency, Decimal>), InterpolationError> {
+) -> Result<(Vec<usize>, Residuals), InterpolationError> {
     let mut filled_indices = Vec::new();
     // Fills whose RESIDUAL was already exactly zero, as opposed to fills that
     // merely quantized to zero. Beancount treats the two differently and so
@@ -2564,7 +2570,7 @@ fn interpolate_inner(
 
     // Return the residuals we've been tracking incrementally
     // (no need to recalculate - we've updated residuals as we filled amounts)
-    Ok((final_filled_indices, residuals.into_map()))
+    Ok((final_filled_indices, residuals))
 }
 
 /// Give a price written without a currency (`@ 7`, `@@ 14`) on a posting at

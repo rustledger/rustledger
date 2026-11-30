@@ -80,6 +80,7 @@ impl Server {
             sender,
             journal_file,
             workspace_roots(&self.init_params),
+            self.config.root_scan_limits,
             self.position_encoding,
         );
 
@@ -98,31 +99,26 @@ impl Server {
             return self.resolve_explicit_journal(journal, workspace_root.as_deref());
         }
 
-        // No explicit config - auto-discover, but only in the right directory:
-        // a set workspace folder is authoritative; the process cwd is used ONLY
-        // when there is no workspace folder. Otherwise a stray journal in the
-        // editor's launch directory silently contaminates an unrelated
-        // workspace's state.
-        let discovered = Self::discovery_dir(workspace_root, || std::env::current_dir().ok())
-            .and_then(|dir| discover_journal_file(&dir));
+        let discovered = Self::discover_at_startup(workspace_root.as_deref());
         if discovered.is_none() {
             tracing::debug!("No journal file configured or discovered");
         }
         discovered
     }
 
-    /// Directory to search for a journal during auto-discovery: the workspace
-    /// folder when set, otherwise the process cwd. The cwd is deliberately
-    /// *not* consulted when a workspace folder exists, so a journal that
-    /// happens to sit in the editor's launch directory cannot leak into an
-    /// unrelated workspace. `cwd` is computed lazily so the `current_dir`
-    /// syscall is skipped entirely (and its failure ignored) when a workspace
-    /// folder is set.
-    fn discovery_dir(
-        workspace_root: Option<std::path::PathBuf>,
-        cwd: impl FnOnce() -> Option<std::path::PathBuf>,
-    ) -> Option<std::path::PathBuf> {
-        workspace_root.or_else(cwd)
+    /// The root journal found at startup, with no `journalFile` configured: a
+    /// conventionally named root directly in the workspace folder, and
+    /// nothing at all without one.
+    ///
+    /// Without a workspace folder this used to look in the process cwd (#2290),
+    /// which is wherever the editor happened to be launched, often `$HOME`, so
+    /// a `~/main.beancount` was loaded for a file in an unrelated directory.
+    /// Single-file mode now follows the same rule as every other search
+    /// ([`rustledger_loader::root_search_ceiling`]): when a file is opened,
+    /// its VCS root below `$HOME`, or else its own directory. The cwd is not
+    /// an input here at all, so it cannot leak back in.
+    fn discover_at_startup(workspace_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+        workspace_root.and_then(discover_journal_file)
     }
 
     /// Get the workspace root path from init params: the first of
@@ -393,7 +389,6 @@ pub fn start_stdio() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
 #[cfg(test)]
 mod tests {
     use super::{Server, workspace_roots};
-    use std::path::PathBuf;
 
     fn init_params(json: serde_json::Value) -> lsp_types::InitializeParams {
         serde_json::from_value(json).expect("valid InitializeParams")
@@ -429,25 +424,15 @@ mod tests {
         assert!(workspace_roots(&none).is_empty());
     }
 
+    /// Startup discovery looks in the workspace folder and nowhere else: with
+    /// no workspace folder it finds nothing, whatever the launch directory
+    /// holds (the file-open search then applies the single-file rule).
     #[test]
-    fn discovery_dir_prefers_workspace_and_ignores_cwd() {
-        let ws = PathBuf::from("/work/space");
-        let cwd = PathBuf::from("/tmp/launch");
-        // Workspace set → search the workspace, never the cwd (no contamination).
-        // The cwd closure must not even be invoked in this case.
-        let mut cwd_called = false;
-        let got = Server::discovery_dir(Some(ws.clone()), || {
-            cwd_called = true;
-            Some(cwd.clone())
-        });
-        assert_eq!(got, Some(ws));
-        assert!(
-            !cwd_called,
-            "cwd must not be consulted when a workspace is set"
-        );
-        // No workspace → fall back to the cwd.
-        assert_eq!(Server::discovery_dir(None, || Some(cwd.clone())), Some(cwd));
-        // Neither → nothing to discover.
-        assert_eq!(Server::discovery_dir(None, || None), None);
+    fn test_discover_at_startup_uses_only_the_workspace_folder() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("main.beancount");
+        std::fs::write(&root, "").expect("write root");
+        assert_eq!(Server::discover_at_startup(Some(tmp.path())), Some(root));
+        assert_eq!(Server::discover_at_startup(None), None);
     }
 }

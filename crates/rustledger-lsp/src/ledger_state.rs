@@ -59,6 +59,15 @@ pub struct LspConfig {
     /// is still conveyed by the `negative` semantic-token modifier, which
     /// costs no layout, so turning this off loses nothing but the swatch.
     pub amount_colors: bool,
+    /// How much the root search's include scan may read when no journal is
+    /// configured (`rootSearchMaxFiles`, `rootSearchMaxBytes`). Defaults to
+    /// [`rustledger_loader::MAX_SCANNED_FILES`] files and
+    /// [`rustledger_loader::MAX_SCANNED_BYTES`] bytes.
+    ///
+    /// Only the size of the search, never its reach: nothing here lets the
+    /// search look above the workspace folder (or, without one, the file's VCS
+    /// root or directory). A root up there is named with `journalFile`.
+    pub root_scan_limits: rustledger_loader::RootScanLimits,
 }
 
 impl Default for LspConfig {
@@ -68,8 +77,43 @@ impl Default for LspConfig {
             // On by default: this preserves the behavior every existing
             // client already sees, so the setting is an opt-OUT.
             amount_colors: true,
+            root_scan_limits: rustledger_loader::RootScanLimits::default(),
         }
     }
+}
+
+/// Apply the root-search caps in `opts` (`rootSearchMaxFiles` /
+/// `root_search_max_files`, `rootSearchMaxBytes` / `root_search_max_bytes`)
+/// to `limits`.
+///
+/// Shared by `initializationOptions` and `workspace/didChangeConfiguration`,
+/// so the two cannot accept different values. A missing key leaves its limit
+/// alone. A value that is not a whole number, or is outside the accepted range
+/// ([`rustledger_loader::RootScanLimits::with_max_files`] /
+/// [`with_max_bytes`](rustledger_loader::RootScanLimits::with_max_bytes)),
+/// is ignored with a warning: silently clamping it would make the setting
+/// mean something other than what the user wrote.
+pub fn apply_root_scan_limits(
+    opts: &serde_json::Value,
+    limits: rustledger_loader::RootScanLimits,
+) -> rustledger_loader::RootScanLimits {
+    let get = |camel: &str, snake: &str| opts.get(camel).or_else(|| opts.get(snake));
+    let mut limits = limits;
+    if let Some(v) = get("rootSearchMaxFiles", "root_search_max_files") {
+        match v.as_u64().map(|n| limits.with_max_files(n)) {
+            Some(Ok(l)) => limits = l,
+            Some(Err(e)) => tracing::warn!("ignoring rootSearchMaxFiles: {e}"),
+            None => tracing::warn!("ignoring rootSearchMaxFiles: {v} is not a whole number"),
+        }
+    }
+    if let Some(v) = get("rootSearchMaxBytes", "root_search_max_bytes") {
+        match v.as_u64().map(|n| limits.with_max_bytes(n)) {
+            Some(Ok(l)) => limits = l,
+            Some(Err(e)) => tracing::warn!("ignoring rootSearchMaxBytes: {e}"),
+            None => tracing::warn!("ignoring rootSearchMaxBytes: {v} is not a whole number"),
+        }
+    }
+    limits
 }
 
 impl LspConfig {
@@ -97,9 +141,66 @@ impl LspConfig {
             {
                 config.amount_colors = on;
             }
+
+            config.root_scan_limits = apply_root_scan_limits(opts, config.root_scan_limits);
         }
 
         config
+    }
+}
+
+#[cfg(test)]
+mod root_scan_limits_config {
+    use super::LspConfig;
+
+    fn cfg(json: &str) -> LspConfig {
+        let v: serde_json::Value = serde_json::from_str(json).expect("valid json");
+        LspConfig::from_init_options(Some(&v))
+    }
+
+    #[test]
+    fn test_root_scan_limits_default_and_custom() {
+        let d = LspConfig::default().root_scan_limits;
+        assert_eq!(d.max_files(), rustledger_loader::MAX_SCANNED_FILES);
+        assert_eq!(d.max_bytes(), rustledger_loader::MAX_SCANNED_BYTES);
+
+        let c = cfg(r#"{"rootSearchMaxFiles": 40, "rootSearchMaxBytes": 1048576}"#);
+        assert_eq!(c.root_scan_limits.max_files(), 40);
+        assert_eq!(c.root_scan_limits.max_bytes(), 1_048_576);
+
+        let snake = cfg(r#"{"root_search_max_files": 7}"#);
+        assert_eq!(snake.root_scan_limits.max_files(), 7, "snake_case too");
+    }
+
+    /// Out-of-range and non-integer values are ignored, each on its own, and
+    /// leave the default in place.
+    #[test]
+    fn test_root_scan_limits_invalid_values_keep_the_default() {
+        for bad in [
+            r#"{"rootSearchMaxFiles": 0}"#,
+            r#"{"rootSearchMaxFiles": -5}"#,
+            r#"{"rootSearchMaxFiles": 2.5}"#,
+            r#"{"rootSearchMaxFiles": "100"}"#,
+            r#"{"rootSearchMaxFiles": 100001}"#,
+            r#"{"rootSearchMaxBytes": 0}"#,
+            r#"{"rootSearchMaxBytes": 1073741825}"#,
+        ] {
+            assert_eq!(
+                cfg(bad).root_scan_limits,
+                rustledger_loader::RootScanLimits::default(),
+                "{bad} must be ignored"
+            );
+        }
+        let mixed = cfg(r#"{"rootSearchMaxFiles": 0, "rootSearchMaxBytes": 2048}"#);
+        assert_eq!(
+            mixed.root_scan_limits.max_files(),
+            rustledger_loader::MAX_SCANNED_FILES
+        );
+        assert_eq!(
+            mixed.root_scan_limits.max_bytes(),
+            2048,
+            "a valid sibling still applies"
+        );
     }
 }
 

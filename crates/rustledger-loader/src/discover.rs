@@ -9,16 +9,16 @@
 //!
 //! # How far up a search may look
 //!
-//! The two callers differ on purpose. `rledger format` is pointed at a file
-//! by the user and walks to the filesystem root looking for a conventionally
-//! named root ([`discover_journal_upward`]); it only ever stats names, and
-//! `--ledger` / `--no-ledger` override it. The language server searches every
-//! time a file is merely OPENED, and its fallback reads the contents of the
-//! files it passes, so it is bounded by [`root_search_ceiling`]: the
-//! workspace folder that contains the file, or, with no workspace, the
-//! nearest version-control root below `$HOME`, or else only the file's own
-//! directory. Opening `~/notes/x.beancount` must not read whatever ledgers
-//! happen to sit in `~` or `/`.
+//! Both callers are bounded by [`root_search_ceiling`], so they agree on
+//! where a root may be as well as on what it is called. The language server
+//! passes the client's workspace folders: the folder that contains the file
+//! is the bound. `rledger format` has no workspace, so it gets the rule the
+//! server uses for a file outside every workspace folder: the nearest
+//! version-control root strictly below `$HOME`, or else only the file's own
+//! directory. Opening or formatting `~/notes/x.beancount` must not read
+//! whatever ledgers happen to sit in `~` or `/`. A root above the bound is
+//! reached only by naming it: `journalFile` in the server, `--ledger` in
+//! `format`.
 
 use std::path::{Path, PathBuf};
 
@@ -42,7 +42,7 @@ pub const VCS_MARKERS: &[&str] = &[".git", ".hg", ".jj"];
 ///
 /// Checks [`COMMON_ROOT_NAMES`] in order and returns the first that exists
 /// as a file. Does not recurse and does not walk upward — see
-/// [`discover_journal_upward`] for that.
+/// [`discover_journal_upward_within`] for that.
 #[must_use]
 pub fn discover_journal_file(dir: &Path) -> Option<PathBuf> {
     for name in COMMON_ROOT_NAMES {
@@ -54,32 +54,13 @@ pub fn discover_journal_file(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The nearest root journal at or above `start`, with no upper bound.
-///
-/// Walks toward the filesystem root and returns the first directory that
-/// holds one. Nearest wins, so a nested sub-ledger with its own root beats
-/// an outer one — the same "most specific enclosing scope" rule an editor
-/// or a version-control tool uses.
-///
-/// Unbounded because its caller, `rledger format`, is run on a file the user
-/// named and has `--ledger` / `--no-ledger` to override it. The language
-/// server does NOT use this: it searches on every file open, so it uses
-/// [`discover_journal_upward_within`] under a [`root_search_ceiling`]. The two
-/// therefore disagree only about a root above the editor's workspace, which
-/// the server reaches through an explicit `journalFile` instead. Revisit if
-/// `format` gains a notion of a project root.
-///
-/// `start` is a DIRECTORY. Callers with a file path should pass its parent.
-#[must_use]
-pub fn discover_journal_upward(start: &Path) -> Option<PathBuf> {
-    start.ancestors().find_map(discover_journal_file)
-}
-
 /// The nearest root journal at or above `start`, looking no higher than
 /// `ceiling`.
 ///
-/// Same name rule and "nearest wins" order as [`discover_journal_upward`].
-/// `ceiling` itself is searched. A `start` that is not inside `ceiling`
+/// Walks toward `ceiling` and returns the first directory that holds one.
+/// Nearest wins, so a nested sub-ledger with its own root beats an outer one
+/// — the same "most specific enclosing scope" rule an editor or a
+/// version-control tool uses. `ceiling` itself is searched. A `start` that is not inside `ceiling`
 /// searches nothing, so a caller that computed the ceiling for a different
 /// file cannot widen the search by mistake.
 ///
@@ -192,25 +173,126 @@ const MAX_LEVELS: usize = 8;
 /// long stall. Nearest first, so the cap drops the least likely candidates.
 pub const MAX_CANDIDATES: usize = 16;
 
-/// How many files [`discover_include_roots_within`] opens to look for an
-/// `include`, across all levels.
+/// The default number of files [`discover_include_roots_within`] opens to
+/// look for an `include`, across all levels ([`RootScanLimits::max_files`]).
 pub const MAX_SCANNED_FILES: usize = 512;
 
-/// How many bytes [`discover_include_roots_within`] reads in total, across all
-/// the files it scans.
+/// The default number of bytes [`discover_include_roots_within`] reads in
+/// total, across all the files it scans ([`RootScanLimits::max_bytes`]).
 ///
 /// The scan's answer is usually NO, and a no costs a full read of the file,
 /// so a workspace holding a few very large unrelated ledgers would otherwise
 /// cost a read of all of them on every open that finds no root.
 pub const MAX_SCANNED_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How much [`discover_include_roots_within`] may read: a budget of files and
+/// of bytes, shared across every directory it looks in.
+///
+/// Configurable because the right size depends on the layout: a directory of
+/// more statement files than the default next to an unconventionally named
+/// root in its parent needs more, and a user who wants the search to read
+/// almost nothing can ask for less. Built through [`Self::with_max_files`]
+/// and [`Self::with_max_bytes`], which refuse zero and anything above
+/// [`Self::FILES_UPPER_BOUND`] / [`Self::BYTES_UPPER_BOUND`]: zero would
+/// silently turn the search off (use `journalFile` to name a root instead),
+/// and an unbounded value would bring back the reads the caps exist to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootScanLimits {
+    /// Files opened at most. Defaults to [`MAX_SCANNED_FILES`].
+    max_files: usize,
+    /// Bytes read at most. Defaults to [`MAX_SCANNED_BYTES`].
+    max_bytes: u64,
+}
+
+impl Default for RootScanLimits {
+    fn default() -> Self {
+        Self {
+            max_files: MAX_SCANNED_FILES,
+            max_bytes: MAX_SCANNED_BYTES,
+        }
+    }
+}
+
+/// A [`RootScanLimits`] value outside the accepted range.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{name} must be between 1 and {max}, got {value}")]
+pub struct RootScanLimitError {
+    /// Which limit: `max_files` or `max_bytes`.
+    pub name: &'static str,
+    /// The value that was refused.
+    pub value: u64,
+    /// The largest value accepted.
+    pub max: u64,
+}
+
+impl RootScanLimits {
+    /// The largest file budget accepted.
+    pub const FILES_UPPER_BOUND: usize = 100_000;
+    /// The largest byte budget accepted (1 GiB).
+    pub const BYTES_UPPER_BOUND: u64 = 1024 * 1024 * 1024;
+
+    /// Files opened at most.
+    #[must_use]
+    pub const fn max_files(&self) -> usize {
+        self.max_files
+    }
+
+    /// Bytes read at most.
+    #[must_use]
+    pub const fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    /// These limits with a file budget of `n`.
+    ///
+    /// # Errors
+    ///
+    /// [`RootScanLimitError`] when `n` is zero or above
+    /// [`Self::FILES_UPPER_BOUND`].
+    pub fn with_max_files(self, n: u64) -> Result<Self, RootScanLimitError> {
+        let max = Self::FILES_UPPER_BOUND as u64;
+        if n == 0 || n > max {
+            return Err(RootScanLimitError {
+                name: "max_files",
+                value: n,
+                max,
+            });
+        }
+        // In range, so it fits a usize on every platform (100,000 < 2^32).
+        Ok(Self {
+            max_files: usize::try_from(n).unwrap_or(Self::FILES_UPPER_BOUND),
+            ..self
+        })
+    }
+
+    /// These limits with a byte budget of `n`.
+    ///
+    /// # Errors
+    ///
+    /// [`RootScanLimitError`] when `n` is zero or above
+    /// [`Self::BYTES_UPPER_BOUND`].
+    pub const fn with_max_bytes(self, n: u64) -> Result<Self, RootScanLimitError> {
+        if n == 0 || n > Self::BYTES_UPPER_BOUND {
+            return Err(RootScanLimitError {
+                name: "max_bytes",
+                value: n,
+                max: Self::BYTES_UPPER_BOUND,
+            });
+        }
+        Ok(Self {
+            max_bytes: n,
+            ..self
+        })
+    }
+}
+
 /// What [`discover_include_roots_within`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RootCandidates {
     /// Files that declare an `include`, nearest first.
     pub candidates: Vec<PathBuf>,
-    /// Whether a cap ([`MAX_CANDIDATES`], [`MAX_SCANNED_FILES`],
-    /// [`MAX_SCANNED_BYTES`]) cut the search short.
+    /// Whether a cap ([`MAX_CANDIDATES`], or the [`RootScanLimits`] budget)
+    /// cut the search short.
     ///
     /// A truncated search can only end in a wrong answer that looks like an
     /// ordinary one: the file's real root was not looked at and it is
@@ -236,15 +318,19 @@ pub struct RootCandidates {
 /// Cheap on purpose. Directory listings plus a substring check, no parsing: a
 /// file with no `include` anywhere in it cannot be the root of anything. And
 /// bounded three ways besides the ceiling: `MAX_LEVELS` (8) directories,
-/// [`MAX_SCANNED_FILES`] files and [`MAX_SCANNED_BYTES`] bytes read.
+/// and the files and bytes `limits` allows.
 #[must_use]
-pub fn discover_include_roots_within(target: &Path, ceiling: &Path) -> RootCandidates {
+pub fn discover_include_roots_within(
+    target: &Path,
+    ceiling: &Path,
+    limits: RootScanLimits,
+) -> RootCandidates {
     let mut out = RootCandidates::default();
     let Some(start) = target.parent() else {
         return out;
     };
-    let mut files_left = MAX_SCANNED_FILES;
-    let mut bytes_left = MAX_SCANNED_BYTES;
+    let mut files_left = limits.max_files;
+    let mut bytes_left = limits.max_bytes;
     for current in dirs_within(start, ceiling).take(MAX_LEVELS) {
         // An unreadable directory holds no candidates, which is not the same
         // as there being none above it. Stopping here would let one directory
@@ -279,6 +365,11 @@ pub fn discover_include_roots_within(target: &Path, ceiling: &Path) -> RootCandi
                     out.truncated = true;
                     return out;
                 }
+            } else if bytes_left == 0 {
+                // The budget ran out, possibly inside this file, so a "no"
+                // here may be an `include` that was never reached.
+                out.truncated = true;
+                return out;
             }
         }
     }
@@ -613,7 +704,7 @@ mod tests {
 
         std::fs::write(outer.join("main.beancount"), "").expect("write outer");
         assert_eq!(
-            discover_journal_upward(&inner),
+            discover_journal_upward_within(&inner, outer),
             Some(outer.join("main.beancount")),
             "walks up when nothing is nearer"
         );
@@ -621,7 +712,7 @@ mod tests {
         let nested = outer.join("sub").join("ledger.beancount");
         std::fs::write(&nested, "").expect("write inner");
         assert_eq!(
-            discover_journal_upward(&inner),
+            discover_journal_upward_within(&inner, outer),
             Some(nested),
             "a nearer root wins over an outer one"
         );
@@ -645,7 +736,7 @@ mod tests {
 
     /// Candidates for `target` under `ceiling`, the shape most tests assert on.
     fn roots(target: &Path, ceiling: &Path) -> Vec<PathBuf> {
-        discover_include_roots_within(target, ceiling).candidates
+        discover_include_roots_within(target, ceiling, RootScanLimits::default()).candidates
     }
 
     /// A ledger that WOULD be a candidate if the search reached it: it
@@ -716,14 +807,14 @@ mod tests {
     fn test_discover_within_does_not_read_above_the_ceiling() {
         let l = layout();
         assert_eq!(discover_journal_upward_within(&l.sub, &l.ws), None);
-        let found = discover_include_roots_within(&l.target, &l.ws);
+        let found = discover_include_roots_within(&l.target, &l.ws, RootScanLimits::default());
         assert_eq!(found, RootCandidates::default(), "strays: {:?}", l.strays);
 
-        // The unbounded walk `rledger format` uses does still see them, which
-        // is what proves the strays are real candidates and the bound is what
-        // excluded them.
+        // A ceiling above them does see them, which is what proves the strays
+        // are real candidates and the bound is what excluded them.
+        let tmp = l.ws.parent().and_then(Path::parent).expect("tmp");
         assert_eq!(
-            discover_journal_upward(&l.sub),
+            discover_journal_upward_within(&l.sub, tmp),
             Some(l.ws.parent().expect("above").join("ledger.bean"))
         );
     }
@@ -850,9 +941,77 @@ mod tests {
             "include \"txns.beancount\"\n",
         )
         .expect("write root");
-        let found = discover_include_roots_within(&target, dir.path());
+        let found = discover_include_roots_within(&target, dir.path(), RootScanLimits::default());
         assert!(found.candidates.is_empty(), "{:?}", found.candidates);
         assert!(found.truncated, "a capped search must say so");
+    }
+
+    /// A custom file budget is respected exactly: with room for the root it
+    /// is found, one file short it is not, and the search says so.
+    #[test]
+    fn test_discover_include_roots_within_respects_a_custom_file_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("txns.beancount");
+        fs::write(&target, "\n").expect("write target");
+        for name in ["a", "b"] {
+            fs::write(dir.path().join(format!("{name}.beancount")), "\n").expect("write");
+        }
+        let root = dir.path().join("c.beancount");
+        fs::write(&root, "include \"txns.beancount\"\n").expect("write root");
+
+        let three = RootScanLimits::default().with_max_files(3).expect("valid");
+        let found = discover_include_roots_within(&target, dir.path(), three);
+        assert_eq!(found.candidates, vec![root]);
+        assert!(!found.truncated);
+
+        let two = RootScanLimits::default().with_max_files(2).expect("valid");
+        let found = discover_include_roots_within(&target, dir.path(), two);
+        assert!(found.candidates.is_empty(), "{:?}", found.candidates);
+        assert!(found.truncated, "a capped search must say so");
+    }
+
+    /// A custom byte budget is respected: a root whose `include` lies past
+    /// the budget is not found.
+    #[test]
+    fn test_discover_include_roots_within_respects_a_custom_byte_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("txns.beancount");
+        fs::write(&target, "\n").expect("write target");
+        let root = dir.path().join("root.beancount");
+        let mut body = ";".repeat(4096);
+        body.push_str("include \"txns.beancount\"\n");
+        fs::write(&root, &body).expect("write root");
+
+        let small = RootScanLimits::default()
+            .with_max_bytes(1024)
+            .expect("valid");
+        let found = discover_include_roots_within(&target, dir.path(), small);
+        assert!(found.candidates.is_empty() && found.truncated, "{found:?}");
+
+        let enough = RootScanLimits::default()
+            .with_max_bytes(8192)
+            .expect("valid");
+        let found = discover_include_roots_within(&target, dir.path(), enough);
+        assert_eq!(found.candidates, vec![root]);
+    }
+
+    /// Zero and values above the upper bounds are refused; the bounds
+    /// themselves are accepted.
+    #[test]
+    fn test_root_scan_limits_validate_their_range() {
+        let d = RootScanLimits::default();
+        assert_eq!(d.max_files(), MAX_SCANNED_FILES);
+        assert_eq!(d.max_bytes(), MAX_SCANNED_BYTES);
+        assert!(d.with_max_files(0).is_err());
+        assert!(d.with_max_bytes(0).is_err());
+        let files_max = RootScanLimits::FILES_UPPER_BOUND as u64;
+        assert!(d.with_max_files(files_max).is_ok());
+        assert!(d.with_max_files(files_max + 1).is_err());
+        assert!(d.with_max_bytes(RootScanLimits::BYTES_UPPER_BOUND).is_ok());
+        let err = d
+            .with_max_bytes(RootScanLimits::BYTES_UPPER_BOUND + 1)
+            .expect_err("above the bound");
+        assert_eq!(err.name, "max_bytes");
     }
 
     /// The byte budget stops a scan inside a file and is reported.

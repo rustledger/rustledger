@@ -139,9 +139,17 @@ impl LspTestClient {
             // The workspace folders the client sent, read by the server's
             // own function, so a test that opens a workspace exercises the
             // same extraction production does. They bound the root search.
-            let workspace_roots = serde_json::from_value::<lsp_types::InitializeParams>(params)
-                .map(|p| rustledger_lsp::workspace_roots(&p))
+            let init: Option<lsp_types::InitializeParams> = serde_json::from_value(params).ok();
+            let workspace_roots = init
+                .as_ref()
+                .map(rustledger_lsp::workspace_roots)
                 .unwrap_or_default();
+            // The client's options, parsed as production parses them, for the
+            // settings the main loop takes directly (the root-search caps).
+            let config = rustledger_lsp::LspConfig::from_init_options(
+                init.as_ref()
+                    .and_then(|p| p.initialization_options.as_ref()),
+            );
 
             // No-op exit action: the `exit` notification will not
             // terminate the test process. The loop breaks cleanly via
@@ -153,6 +161,7 @@ impl LspTestClient {
                 server.sender,
                 journal_file,
                 workspace_roots,
+                config.root_scan_limits,
                 PositionEncoding::Utf8,
                 |_code| {},
             );

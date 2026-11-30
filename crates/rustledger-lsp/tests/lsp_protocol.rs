@@ -1356,7 +1356,7 @@ fn issue_2285_adoption_corrects_documents_already_open() {
 
 /// A sub-file whose root is not conventionally named still finds it.
 ///
-/// `discover_journal_upward` only knows `main.bean`, `ledger.beancount` and
+/// `discover_journal_upward_within` only knows `main.bean`, `ledger.beancount` and
 /// the rest, so the reporter's own root, `m1.beancount`, was invisible to it.
 /// Opening `ledger/2025-01.beancount` under such a ledger kept reporting
 /// accounts as never opened: the same #2285 error, for everyone whose root
@@ -1464,7 +1464,7 @@ fn a_root_probed_for_one_file_is_still_adoptable_for_another() {
 /// opens as never opened, which is #2285 again by another route.
 ///
 /// The ordering that produces this is by source, conventional names before
-/// include-declaring files, rather than by distance. `discover_journal_upward`
+/// include-declaring files, rather than by distance. `discover_journal_upward_within`
 /// documents "nearest wins" for its own search and this deliberately does not
 /// extend that across sources, because nearest and most-complete point in
 /// opposite directions here.

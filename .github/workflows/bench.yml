@@ -576,6 +576,12 @@ jobs:
 
           # Copy results and commit
           cp -r /tmp/badges/* .github/badges/
+          # Leftovers of an earlier single-number badge that nothing writes
+          # or links any more ("pending first run" since); drop them so the
+          # branch only holds what the README and website show.
+          git rm -q --ignore-unmatch .github/badges/benchmark.json \
+            .github/badges/benchmark-chart.svg .github/badges/benchmark-chart.png \
+            .github/badges/benchmark-history.json
           git add .github/badges/
           git diff --staged --quiet || git commit -m "chore: update benchmark results"
           git push origin benchmarks

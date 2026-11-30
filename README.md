@@ -25,7 +25,7 @@ ______________________________________________________________________
 
 | | |
 |---|---|
-| **10-30x faster** | Parse and validate large ledgers in milliseconds ([see benchmarks](#performance)) |
+| **More than 10x faster** | Parse and validate large ledgers in milliseconds ([see benchmarks](#performance)) |
 | **No dependencies** | No Python runtime, no libraries to install |
 | **Drop-in replacement** | Compatible `bean-*` CLI commands for easy migration |
 | **Full compatibility** | Parses any valid beancount file |
@@ -450,7 +450,7 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
   <img alt="Balance Report Benchmark" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.png" width="100%">
 </picture>
 
-<sub>Benchmarks run nightly on 10K transaction ledgers. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
+<sub>Benchmarks run nightly on 10K-transaction ledgers, built from `main` with caches off, so every run parses the whole file. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
 
 <details>
 <summary><strong>Benchmark details</strong></summary>
@@ -461,7 +461,7 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
 - **Balance Report**: Parse + compute all account balances
 
 **Memory efficiency:**
-rustledger typically uses 3-5x less memory than Python beancount thanks to Rust's zero-cost abstractions and efficient data structures.
+rustledger uses about half the memory of Python beancount: 22.7 MB against 51.7 MB peak RSS checking the 10K-transaction ledger (ledger 35.8 MB, hledger 95.1 MB) in the nightly run.
 
 **Run locally:**
 

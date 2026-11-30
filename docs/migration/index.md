@@ -20,7 +20,7 @@ Guides for migrating to rustledger from other plain-text accounting tools.
 |---------|------------|-----------|------------|---------|
 | Language | Rust | Python | C++ | Haskell |
 | Syntax | Beancount | Beancount | Ledger | Ledger-compatible |
-| Speed | Fast (10-30x) | Baseline | Fast | Medium |
+| Speed | Fast (10x+) | Baseline | Fast | Medium |
 | Double-entry | Required | Required | Optional | Optional |
 | Plugins | Native + WASM | Python | None | None |
 | LSP | Yes | No | No | Yes |
@@ -35,7 +35,7 @@ If you're using Python beancount, rustledger is a drop-in replacement:
 - Same file format
 - Same syntax
 - Same plugins (most)
-- 10-30x faster
+- More than 10x faster
 
 [Start migration →](from-beancount.md)
 

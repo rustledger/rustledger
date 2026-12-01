@@ -53,6 +53,9 @@ declare -A REQUIRED=(
     # Priced postings among the price directives: the cost-annotation half of
     # hledger's benchmark shape, which the price directives alone would not be.
     [hledger]=' @@ [0-9.]+ USD$'
+    # The point of `native` is all of these together; a balance assertion is
+    # the one feature no other shape carries.
+    [native]='^[0-9-]+ balance Assets:'
 )
 
 # Error shapes: name -> minimum number of error diagnostics `check -f json`
@@ -68,7 +71,7 @@ declare -A MIN_ERRORS=(
 failed=0
 # `fifo` was absent from this list for as long as it has existed, so the shape
 # added because ordered selection was unprofiled was itself unchecked.
-for shape in simple investment tagged multicurrency fifo metadata hledger; do
+for shape in simple investment tagged multicurrency fifo metadata hledger native; do
     file="$TMP/$shape.beancount"
     if ! python3 "$GEN" "$shape" "$TXNS" > "$file" 2>"$TMP/$shape.gen.err"; then
         echo "FAIL $shape: generator failed"
@@ -126,7 +129,7 @@ done
 # hid a real divergence. Optional, so this script still runs without a Python
 # beancount installed.
 if command -v bean-check >/dev/null 2>&1; then
-    for shape in simple investment tagged multicurrency fifo metadata hledger; do
+    for shape in simple investment tagged multicurrency fifo metadata hledger native; do
         file="$TMP/$shape.beancount"
         [ -f "$file" ] || continue
         if bean-check "$file" > "$TMP/$shape.bean.out" 2>&1; then

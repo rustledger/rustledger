@@ -450,15 +450,15 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
   <img alt="Balance report benchmark: parse + compute time per tool on a 10K-transaction ledger, cold (caches off) and warm (each tool's own cache on)" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.png" width="100%">
 </picture>
 
-<sub>Benchmarks run nightly on 10K-transaction ledgers, built from `main`. Cold: caches off, every run parses the whole file. Warm: each tool's own load cache on, as in everyday use (ledger and hledger have none). Speedups compare against beancount in the same mode. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
+<sub>Benchmarks run nightly, built from `main`, on hledger's synthetic 10K-transaction journal (the one hledger's own [comparison](https://hledger.org/PERFORMANCE.html#other-apps) uses), converted for the beancount-syntax tools. Cold: caches off, every run parses the whole file. Warm: each tool's own load cache on, as in everyday use (ledger, hledger and Tackler have none). Speedups compare against beancount 3 in the same mode. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
 
 <details>
 <summary><strong>Benchmark details</strong></summary>
 
 **What's measured:**
 
-- **Validation**: Parse ledger + validate (balance assertions, account opens, etc.)
-- **Balance Report**: Parse + compute all account balances
+- **Validation**: Parse ledger + validate (`rledger check`, `bean-check`, `hledger check`, Tackler with no reports; ledger has no validating command)
+- **Balance Report**: Parse + compute each account's flat balance
 
 **Memory efficiency:**
 rustledger uses about half the memory of Python beancount: 22.7 MB against 51.7 MB peak RSS checking the 10K-transaction ledger (ledger 35.8 MB, hledger 95.1 MB) in the nightly run.

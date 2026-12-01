@@ -134,10 +134,11 @@ that wants another value.
 
 ## Consequences
 
-- The loader's peak memory no longer holds the file's tree: about 40% less
-  peak RSS on the hledger and simple shapes and 50% less on the
-  metadata-heavy one, at 100k and 1M transactions, with the instruction count
-  unchanged within a percent (numbers in #3185).
+- The loader's peak memory no longer holds the file's tree: peak RSS of
+  `rledger check` is about half (hledger shape: 179 to 92 MB at 100k, 1,687
+  to 815 MB at 1M; metadata-heavy: 3,713 to 1,815 MB at 1M), and it runs
+  1.7% to 3.3% fewer instructions on the `check` workloads (numbers in
+  #3185).
 - `SyntaxKind` has a `PAD` variant that only the converter sees.
 - The converter has one more contract: a pass that reads across items says
   how the boundary carries it (above), and the parity guards fail when it

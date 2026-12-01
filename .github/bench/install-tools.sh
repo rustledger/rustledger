@@ -63,8 +63,10 @@ echo "::group::ledger $LEDGER_VERSION"
 fetch "https://github.com/ledger/ledger/archive/refs/tags/v$LEDGER_VERSION.tar.gz" \
   "$LEDGER_SHA256" "$scratch/ledger.tar.gz"
 tar xzf "$scratch/ledger.tar.gz" -C "$scratch"
+# BUILD_LIBRARY=OFF links ledger's code into the binary: by default it is a
+# thin executable over libledger.so, which would not be in the cache.
 cmake -S "$scratch/ledger-$LEDGER_VERSION" -B "$scratch/ledger-build" -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_DOCS=OFF -DBUILD_WEB_DOCS=OFF -DUSE_PYTHON=OFF >/dev/null
+  -DBUILD_LIBRARY=OFF -DBUILD_DOCS=OFF -DBUILD_WEB_DOCS=OFF -DUSE_PYTHON=OFF >/dev/null
 cmake --build "$scratch/ledger-build" --parallel "$(nproc)" --target ledger >/dev/null
 install -m 755 "$scratch/ledger-build/ledger" "$PREFIX/bin/ledger"
 echo "::endgroup::"
@@ -84,7 +86,8 @@ python3 -m venv "$PREFIX/venvs/beancount2"
 echo "::endgroup::"
 
 "$PREFIX/bin/hledger" --version
-"$PREFIX/bin/ledger" --version | head -1
+# Fails here, not in the benchmark, if the binary still needs a library.
+"$PREFIX/bin/ledger" --version | sed -n 1p
 "$PREFIX/bin/tackler" --version
 "$PREFIX/bin/hyperfine" --version
 "$PREFIX/venvs/beancount3/bin/bean-check" --version

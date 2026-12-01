@@ -50,3 +50,11 @@ runs:
           echo "BC3_BIN=$HOME/bench-tools/venvs/beancount3/bin"
           echo "BC2_BIN=$HOME/bench-tools/venvs/beancount2/bin"
         } >> "$GITHUB_ENV"
+        # Every tool must run from the cache, not only after a fresh install.
+        t="$HOME/bench-tools"
+        "$t/bin/hledger" --version
+        "$t/bin/ledger" --version | sed -n 1p
+        "$t/bin/tackler" --version
+        "$t/bin/hyperfine" --version
+        "$t/venvs/beancount3/bin/bean-check" --version
+        "$t/venvs/beancount2/bin/bean-check" --version

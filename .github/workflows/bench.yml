@@ -284,6 +284,16 @@ jobs:
 
           # Copy results and commit
           cp -r "$RUNNER_TEMP"/badges/* .github/badges/
+          # Leftovers of an earlier single-number badge that main still tracks
+          # (so the copy above brings them back) and nothing writes or links;
+          # drop them so the branch only holds what the README and website show.
+          git rm -q --ignore-unmatch .github/badges/benchmark.json \
+            .github/badges/benchmark-chart.svg .github/badges/benchmark-chart.png \
+            .github/badges/benchmark-history.json
+          # The chart template lives in this repo (.github/bench/); these copies
+          # of it on the branch are no longer read.
+          git rm -q --ignore-unmatch .github/badges/validation-spec.json \
+            .github/badges/balance-spec.json
           git add .github/badges/
           git diff --staged --quiet || git commit -m "chore: update benchmark results"
           git push origin benchmarks

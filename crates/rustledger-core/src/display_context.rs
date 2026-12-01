@@ -94,6 +94,72 @@ impl Distribution {
     }
 }
 
+/// The per-currency [`Distribution`]s of a [`DisplayContext`], with the one
+/// last sampled kept at hand.
+///
+/// A load samples its numbers in ledger order, and consecutive numbers are
+/// mostly in one currency (a transaction's postings, a run of prices), so
+/// [`Self::entry`] first compares the currency with the last one sampled and
+/// only on a change looks it up in the map. On hledger's benchmark journal the
+/// lookup, a hash of the currency for every posting, price and balance of the
+/// load, was most of the cost of building the context.
+///
+/// Only the lookup is cached: every sample still lands in its currency's one
+/// distribution, so the histograms are exactly what the map alone builds.
+#[derive(Debug, Clone, Default)]
+struct Distributions {
+    /// Each currency's distribution, in the order of its first sample.
+    entries: Vec<(String, Distribution)>,
+    /// Where each currency's entry is in [`Self::entries`].
+    index: rustc_hash::FxHashMap<String, usize>,
+    /// The entry last sampled ([`Self::entry`]); stale (past the end) only
+    /// while there are no entries.
+    last: usize,
+}
+
+impl Distributions {
+    /// `currency`'s distribution, if it has one.
+    fn get(&self, currency: &str) -> Option<&Distribution> {
+        self.index
+            .get(currency)
+            .and_then(|&i| self.entries.get(i))
+            .map(|(_, dist)| dist)
+    }
+
+    /// `currency`'s distribution, created empty on its first sample.
+    fn entry(&mut self, currency: &str) -> &mut Distribution {
+        let at = match self.entries.get(self.last) {
+            Some((last, _)) if last == currency => self.last,
+            // Looked up by `&str` first: inserting needs an owned key, and
+            // building it for every sample would allocate a `String` that is
+            // dropped again on all but the currency's first sample.
+            _ => {
+                if let Some(&at) = self.index.get(currency) {
+                    at
+                } else {
+                    self.entries
+                        .push((currency.to_string(), Distribution::default()));
+                    self.index
+                        .insert(currency.to_string(), self.entries.len() - 1);
+                    self.entries.len() - 1
+                }
+            }
+        };
+        self.last = at;
+        &mut self.entries[at].1
+    }
+
+    /// The currencies with a distribution.
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().map(|(currency, _)| currency)
+    }
+
+    /// Each currency with its distribution.
+    fn iter(&self) -> impl Iterator<Item = (&String, &Distribution)> {
+        self.entries.iter().map(|(currency, dist)| (currency, dist))
+    }
+}
+
 /// Policy for resolving the per-currency display precision from the
 /// observed distribution.
 ///
@@ -183,7 +249,7 @@ impl OutputSurface {
 #[derive(Debug, Clone, Default)]
 pub struct DisplayContext {
     /// Per-currency observed decimal-place distributions.
-    distributions: HashMap<String, Distribution>,
+    distributions: Distributions,
 
     /// Whether to render commas in numbers (from `option "render_commas"`).
     ///
@@ -224,18 +290,7 @@ impl DisplayContext {
     /// [`Precision`] policy.
     pub fn update(&mut self, number: Decimal, currency: &str) {
         let dp = Self::decimal_precision(number);
-        // Look the currency up by `&str` first: `entry` needs an owned key,
-        // and the `String` it built for every sampled number (every posting,
-        // cost, price and balance of a load) was dropped again on all but a
-        // currency's first sample.
-        if let Some(dist) = self.distributions.get_mut(currency) {
-            dist.update(dp);
-        } else {
-            self.distributions
-                .entry(currency.to_string())
-                .or_default()
-                .update(dp);
-        }
+        self.distributions.entry(currency).update(dp);
     }
 
     /// Update the display context from another display context.
@@ -259,11 +314,8 @@ impl DisplayContext {
     /// without it, the ledger's display options would silently fail to apply
     /// to naked-decimal columns. See PR #961 follow-up.
     pub fn update_from(&mut self, other: &Self) {
-        for (currency, dist) in &other.distributions {
-            self.distributions
-                .entry(currency.clone())
-                .or_default()
-                .merge(dist);
+        for (currency, dist) in other.distributions.iter() {
+            self.distributions.entry(currency).merge(dist);
         }
         for (currency, precision) in &other.fixed_precisions {
             self.fixed_precisions
@@ -1138,6 +1190,55 @@ fn written_cost_numbers(number: crate::CostNumber) -> impl Iterator<Item = Decim
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    /// Samples land in their own currency's histogram however they
+    /// interleave: runs of one currency (served by the last-currency
+    /// shortcut), alternation, a currency coming back after others, and a
+    /// merge (`update_from`) in between.
+    #[test]
+    fn test_update_histograms_independent_of_sample_order() {
+        let samples = [
+            (dec!(1.00), "USD"),
+            (dec!(2.00), "USD"),
+            (dec!(3.5), "EUR"),
+            (dec!(4.000), "USD"),
+            (dec!(5), "EUR"),
+            (dec!(6.25), "JPY"),
+            (dec!(7.1), "EUR"),
+            (dec!(8.00), "USD"),
+            (dec!(9.00), "USD"),
+        ];
+        let mut ctx = DisplayContext::new();
+        for (number, currency) in samples {
+            ctx.update(number, currency);
+        }
+        assert_eq!(ctx.histogram("USD"), [(2, 4), (3, 1)]);
+        assert_eq!(ctx.histogram("EUR"), [(0, 1), (1, 2)]);
+        assert_eq!(ctx.histogram("JPY"), [(2, 1)]);
+        assert_eq!(ctx.histogram("GBP"), []);
+        assert_eq!(ctx.currencies().collect::<Vec<_>>(), ["EUR", "JPY", "USD"]);
+
+        // The same samples, sorted by currency, give the same histograms.
+        let mut sorted = samples;
+        sorted.sort_by_key(|(_, currency)| *currency);
+        let mut by_currency = DisplayContext::new();
+        for (number, currency) in sorted {
+            by_currency.update(number, currency);
+        }
+        assert_eq!(by_currency.resolved_precisions(), ctx.resolved_precisions());
+        for currency in ["USD", "EUR", "JPY"] {
+            assert_eq!(by_currency.histogram(currency), ctx.histogram(currency));
+        }
+
+        // A merge, then more samples in the last currency sampled before it.
+        let mut merged = DisplayContext::new();
+        merged.update(dec!(1.0), "JPY");
+        merged.update_from(&ctx);
+        merged.update(dec!(1.0), "JPY");
+        merged.update(dec!(1.00), "USD");
+        assert_eq!(merged.histogram("JPY"), [(1, 2), (2, 1)]);
+        assert_eq!(merged.histogram("USD"), [(2, 5), (3, 1)]);
+    }
 
     #[test]
     fn test_update_and_get_precision_most_common_default() {

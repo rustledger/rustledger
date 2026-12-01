@@ -31,6 +31,12 @@ use rustledger_loader::{
 /// emits, written to `err` (the process's stderr for `rledger`, a buffer
 /// for `ag-rledger`'s envelope).
 ///
+/// `display_context` says whether the result's display context is built
+/// (`Loader::with_display_context`): a command that renders no amount
+/// (`check`) passes `false` and skips sampling every number of the ledger.
+/// A cache hit decides it afresh, as the cache archives no display context,
+/// so an entry `check` saved gives `query` its full context.
+///
 /// # Errors
 ///
 /// Propagates loader errors from a fresh parse (cache misses fall
@@ -40,6 +46,7 @@ pub fn load_result_cached(
     file: &Path,
     no_cache: bool,
     verbose: bool,
+    display_context: bool,
     err: &mut dyn std::io::Write,
 ) -> Result<(LoadResult, bool)> {
     let cache_disabled = no_cache || cache_disabled_by_env();
@@ -74,14 +81,17 @@ pub fn load_result_cached(
 
         // Reconstruct an equivalent `LoadResult` (source map, plugins,
         // and a rebuilt display context) - see `CacheEntry::into_load_result`.
-        return Ok((entry.into_load_result(), true));
+        return Ok((
+            entry.into_load_result_with_display_context(display_context),
+            true,
+        ));
     }
 
     // Cache miss (or disabled): parse fresh.
     if verbose {
         let _ = writeln!(err, "Loading {}...", file.display());
     }
-    let mut loader = Loader::new();
+    let mut loader = Loader::new().with_display_context(display_context);
     let result = loader
         .load(file)
         .with_context(|| format!("failed to load {}", file.display()))?;

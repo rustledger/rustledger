@@ -229,3 +229,71 @@ fn query_no_cache_flag_skips_cache() {
         cache_file.display()
     );
 }
+
+/// `check` loads without a display context (it renders no amount), and its
+/// cache entry must still give a later `query` the full one: the cache
+/// archives no display context, so a hit builds it for the command that
+/// asks. The ledger's precision is 2 dp by majority while the sum carries
+/// 3, so an empty context would print the sum unrounded.
+const PRECISION_SRC: &str = r#"2024-01-01 open Assets:Bank
+2024-01-01 open Expenses:Food
+
+2024-01-15 * "Coffee"
+  Expenses:Food  5.00 USD
+  Assets:Bank   -5.00 USD
+
+2024-01-20 * "Lunch"
+  Expenses:Food  12.50 USD
+  Assets:Bank   -12.50 USD
+
+2024-01-21 * "Tea"
+  Expenses:Food  0.125 USD
+  Assets:Bank   -0.125 USD
+"#;
+
+#[test]
+fn query_after_check_cache_keeps_display_context() {
+    let bin = require_rledger!();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("ledger.beancount");
+    std::fs::write(&file, PRECISION_SRC).expect("write ledger");
+
+    let rledger = |args: &[&str], disable_cache: bool| {
+        let mut cmd = Command::new(&bin);
+        cmd.args(args)
+            .env_remove("BEANCOUNT_DISABLE_LOAD_CACHE")
+            .env_remove("BEANCOUNT_LOAD_CACHE_FILENAME");
+        if disable_cache {
+            cmd.env("BEANCOUNT_DISABLE_LOAD_CACHE", "1");
+        }
+        let out = cmd.output().expect("run rledger");
+        assert!(
+            out.status.success(),
+            "rledger {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    let path = file.to_str().expect("utf-8 path");
+    let query = "SELECT sum(position) WHERE account ~ 'Expenses'";
+
+    let uncached = rledger(&["query", path, query], true);
+    let uncached = String::from_utf8_lossy(&uncached.stdout).into_owned();
+    assert!(
+        uncached.contains("17.62 USD") && !uncached.contains("17.625"),
+        "the sum is rendered at the ledger's 2 dp; got:\n{uncached}"
+    );
+
+    rledger(&["check", path], false);
+    assert!(
+        dir.path().join(".ledger.beancount.cache").exists(),
+        "check should have written the parse cache"
+    );
+    let warm = rledger(&["query", "--verbose", path, query], false);
+    assert!(
+        String::from_utf8_lossy(&warm.stderr).contains("from cache"),
+        "the query should hit the cache check wrote"
+    );
+    assert_eq!(String::from_utf8_lossy(&warm.stdout), uncached);
+}

@@ -31,7 +31,7 @@
 use crate::Options;
 use blake3::Hasher;
 use rust_decimal::Decimal;
-use rustledger_core::Directive;
+use rustledger_core::{Directive, DisplayContext};
 use rustledger_parser::Spanned;
 use std::fs;
 use std::io::{Read, Write};
@@ -366,6 +366,18 @@ impl CacheEntry {
     /// `self.directives` first (it needs `&mut`).
     #[must_use]
     pub fn into_load_result(self) -> crate::LoadResult {
+        self.into_load_result_with_display_context(true)
+    }
+
+    /// [`Self::into_load_result`], building the display context only when
+    /// `display_context` is set, as [`crate::Loader::with_display_context`]
+    /// does for a fresh load; otherwise it is empty.
+    ///
+    /// The cache never archives a display context, so a hit decides afresh:
+    /// an entry saved by a load that skipped it (`rledger check`) serves the
+    /// full context to a later load that asks for one (`rledger query`).
+    #[must_use]
+    pub fn into_load_result_with_display_context(self, display_context: bool) -> crate::LoadResult {
         let mut source_map = crate::SourceMap::new();
         // Each cached file's id in the rebuilt map: a file that can no longer
         // be read is left out, and the includes to and from it with it.
@@ -429,7 +441,11 @@ impl CacheEntry {
         let post_load =
             crate::post_load_option_warnings(&options, base_dir, &crate::DiskFileSystem);
         options.warnings.extend(post_load);
-        let display_context = crate::build_display_context(&self.directives, &options);
+        let display_context = if display_context {
+            crate::build_display_context(&self.directives, &options)
+        } else {
+            DisplayContext::default()
+        };
 
         crate::LoadResult {
             directives: self.directives,
@@ -2424,6 +2440,44 @@ mod tests {
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0], PathBuf::from("/path/to/ledger.beancount"));
         assert_eq!(paths[1], PathBuf::from("/path/to/include.beancount"));
+    }
+
+    /// A hit builds the display context only when asked to, from the cached
+    /// directives, and the context it builds is the fresh load's.
+    #[test]
+    fn test_into_load_result_with_display_context_builds_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.beancount");
+        std::fs::write(
+            &file,
+            "2024-01-01 price EUR 1.0850 USD\n2024-01-02 price EUR 1.09 USD\n\
+             2024-01-03 price EUR 1.10 USD\n",
+        )
+        .unwrap();
+        let fresh = crate::Loader::new().load(&file).unwrap();
+        let entry = || CacheEntry {
+            directives: fresh.directives.clone(),
+            options: CachedOptions::from(&fresh.options),
+            plugins: vec![],
+            files: vec![file.to_string_lossy().into_owned()],
+            includes: Vec::new(),
+        };
+        let built = entry().into_load_result_with_display_context(true);
+        let skipped = entry().into_load_result_with_display_context(false);
+        assert_eq!(built.display_context.histogram("USD"), [(2, 2), (4, 1)]);
+        assert_eq!(
+            built.display_context.resolved_precisions(),
+            fresh.display_context.resolved_precisions()
+        );
+        assert_eq!(
+            entry()
+                .into_load_result()
+                .display_context
+                .resolved_precisions(),
+            fresh.display_context.resolved_precisions()
+        );
+        assert!(skipped.display_context.resolved_precisions().is_empty());
+        assert_eq!(skipped.directives.len(), built.directives.len());
     }
 
     /// A cache hit rebuilds each file as the loader built it (#2635): the

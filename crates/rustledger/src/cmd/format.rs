@@ -261,7 +261,7 @@ fn load_ledger_declarations(
     verbose: bool,
     err_out: &mut dyn Write,
 ) -> Result<Option<Ledger>> {
-    match crate::cmd::loadcache::load_result_cached(root, false, verbose, err_out) {
+    match crate::cmd::loadcache::load_result_cached(root, false, verbose, true, err_out) {
         Ok((raw, _from_cache)) => {
             let files = raw
                 .source_map

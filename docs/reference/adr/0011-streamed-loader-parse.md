@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted and implemented (#3185). Amends [ADR-0005](0005-cst-conversion-performance.md)
+Accepted and implemented (#3185); parallel regions (#3191). Amends [ADR-0005](0005-cst-conversion-performance.md)
 (what the loader's parse keeps in memory) and
 [ADR-0010](0010-line-checks-recorded-by-the-tree-builder.md) (the recorder's
 verdicts are split by chunk).
@@ -131,6 +131,95 @@ that wants another value.
   per chunk.
 - `RLEDGER_STREAMING_PARSE=0` makes the loader build the whole tree, a
   debugging escape hatch for bisecting a suspected divergence, not a setting.
+
+### Parallel regions (#3191)
+
+A large file's regions are parsed on several threads, on by default for a
+file of two regions (1 MiB) or more.
+
+**Regions.** `parse_streamed_parallel` (`cst/convert/parallel.rs`) cuts the
+stripped text into regions of `PARALLEL_REGION_BYTES` (512 KiB). A byte scan
+(`region_starts`) puts each cut at a likely item boundary: right after a
+transaction's last indented line, with only blank and column-0 comment lines
+before the next dated line. Such a boundary carries nothing: it is not after
+an `open`, nor after a directive whose next line
+`report_no_metadata_continuations` reads. Each region runs the streamed parse
+above unchanged: the same builder, recorder and `Conversion::chunk`, started
+at the region's start (the lexer at a line start, `seen_first_content` set,
+the first chunk padded to the start) and stopped at the first item boundary at
+or past the next region's start (`ChunkSink::stop_at`). The regions' results
+are appended in order and `finish` runs once, as for one region. No converter
+is copied.
+
+**Speculation, validated by the merge.** A region's parse assumes that its
+start is an item boundary of the whole parse and that nothing is carried into
+it. The merge checks both against the region before: the previous region
+must have stopped exactly at this one's start, and left `dates_carry` and
+`no_meta_carried` empty (`Conversion::carries_nothing`). When either fails,
+the region's result is dropped and the region is parsed again from where the
+previous one really stopped, with what it really carries, on the merging
+thread. The scan therefore decides only how much runs in parallel, never the
+result. A region also never stops right after an `open` (the chunk rule), nor
+where a lexer line-at-a-time span (a stray quote's failed string scan, #2784)
+crosses the boundary (`KindTokenIter::restartable_at`), nor at the end of the
+text, whose trailing trivia and last chunk are the last region's. The
+recorder's lookahead past a region's end is dropped with the region; the
+next region records it again. On every clean profile workload no region is
+re-parsed; the fuzz and compat corpora at one region per boundary re-parse
+about 1% of them.
+
+The cross-item rules above, at a region boundary:
+
+| Rule | Across a region boundary |
+|------|--------------------------|
+| `open_body_holds_a_failed_line` | a region never stops right after an `open` |
+| `report_no_metadata_continuations` | `no_meta_carried` must be empty, else the next region is re-parsed with it |
+| `report_invalid_dates` | the same for `dates_carry` |
+| the recorder's lookahead | dropped with the region, recorded again by the next |
+| push/pop, error order, reconciliation, span fixup | in `finish`, once |
+
+**Four threads at most.** At most `PARALLEL_PARSE_THREADS` (4) regions of a
+file are parsed at once, and never more than the rayon pool has: the regions
+are taken from a shared counter by that many pool tasks, in waves of two
+regions per thread, each wave appended and dropped before the next (keeping
+every region's result until the end cost +15% peak RSS on a 1M-transaction
+journal). Past four threads the wall time hardly moves, because what is left
+of it is the sequential rest of the load (booking, validation): on hledger's
+1M-transaction journal `check` took 3.53 s sequential, 2.45 s on 4 threads and
+2.16 s on 16, for +17% and +80% CPU time. The tasks run on the global pool,
+so a file parsed inside the loader's parallel include parse shares the same
+threads and adds none. One thread (a one-core pool, or the cap set to 1), a
+file under two regions, the parser built without its `parallel` feature, and
+wasm targets all take the sequential streamed parse, which is unchanged in
+instruction count: the region stop test is a const generic
+(`ChunkSink::STOPS`) compiled out of it. `RLEDGER_PARALLEL_PARSE=0` turns the
+parallel parse off; `RLEDGER_PARSE_THREADS=N` changes the cap.
+
+**The nesting guard and work stealing.** Only the outermost parse on a thread
+reconciles its errors with the oracle (`oracle::NestingGuard`, a thread-local
+depth): the reconciler's own sub-parses must not. A rayon thread waiting for
+regions can take up any other task of the pool meanwhile, a whole parse of
+another included file among them. Holding the guard across the regions made
+that parse see a depth of two and skip its reconciliation, so its errors came
+out unreconciled (the parity test caught it, with two tests sharing a pool).
+The parallel parse now decides whether it is outermost first, releases the
+guard while the regions run, and enters it again only around `finish`. Any
+thread-local state a parse reads must be treated the same way.
+
+**Rule for future passes, extended.** A pass that reads across top-level
+items must be checked against region boundaries as well as chunk
+boundaries: what it carries from chunk to chunk must be part of what
+`Conversion::carries_nothing` checks and what a re-parsed region is given,
+or a speculative region starts without it. The parity guards run a region at
+every boundary the scan finds, on pools of 1, 2, 4 and 16 threads, so such a
+pass fails them.
+
+**Guards.** `tests/streamed_parse_parity.rs` compares the parallel parse with
+the whole-tree parse at four settings (regions of one byte, so one at every
+boundary the scan finds, with the cap of 4 and without), on pools of 1, 2, 4
+and 16 threads; the `parse-error-parity` job runs it with
+`--features parallel` on the fuzz and compat corpora and asserts that regions
+ran. `fuzz_streamed_eq_whole` fuzzes it beside the streamed parse.
 
 ## Consequences
 

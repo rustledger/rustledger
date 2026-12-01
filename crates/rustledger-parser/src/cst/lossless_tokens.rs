@@ -81,6 +81,33 @@ impl<'src> KindTokenIter<'src> {
     }
 }
 
+impl<'src> KindTokenIter<'src> {
+    /// [`Self::new_stripped`] from `from`, the start of a line of
+    /// `stripped`: the parallel parse starts a region there. At 0 it is
+    /// [`Self::new_stripped`] (a BOM can start only the source).
+    pub(crate) fn new_stripped_at(stripped: &'src str, from: usize) -> Self {
+        if from == 0 {
+            return Self::new_stripped(stripped);
+        }
+        Self {
+            inner: TokenIter::new_at_line_start(stripped, /* keep_whitespace = */ true, from),
+            bom: None,
+            offset: 0,
+            second_bom: false,
+            pending: None,
+            at_bom: false,
+        }
+    }
+
+    /// Whether a stream started at `at` with [`Self::new_stripped_at`]
+    /// emits what this one emits from there (see
+    /// `TokenIter::lexes_whole_from`); `at` is a line start it has lexed
+    /// past, outside any BOM token.
+    pub(crate) const fn restartable_at(&self, at: usize) -> bool {
+        !self.at_bom && self.inner.lexes_whole_from(at)
+    }
+}
+
 impl Iterator for KindTokenIter<'_> {
     type Item = (SyntaxKind, Range<usize>);
 

@@ -542,6 +542,31 @@ fn whole_tree_parse() -> bool {
     *WHOLE.get_or_init(|| std::env::var("RLEDGER_STREAMING_PARSE").is_ok_and(|v| v == "0"))
 }
 
+/// How many regions of one large file the load path parses at once on the
+/// rayon pool (`parse_streamed_parallel`, same result; ADR-0011, "Parallel
+/// regions"): [`rustledger_parser::PARALLEL_PARSE_THREADS`] by default,
+/// `RLEDGER_PARSE_THREADS=N` for another cap, and 1 (the sequential
+/// streamed parse) under `RLEDGER_PARALLEL_PARSE=0`. Read once per process.
+fn parse_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        parse_threads_from(
+            std::env::var("RLEDGER_PARALLEL_PARSE").ok().as_deref(),
+            std::env::var("RLEDGER_PARSE_THREADS").ok().as_deref(),
+        )
+    })
+}
+
+/// [`parse_threads`] from the two variables' values.
+fn parse_threads_from(parallel: Option<&str>, threads: Option<&str>) -> usize {
+    if parallel.is_some_and(|v| v.trim() == "0") {
+        return 1;
+    }
+    threads
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(rustledger_parser::PARALLEL_PARSE_THREADS, |n| n.max(1))
+}
+
 /// Parse a file's text as the load path does: streamed (ADR-0011), without
 /// the LSP-only occurrences, and with its invalid UTF-8 reported
 /// (`invalid_utf8`).
@@ -549,7 +574,8 @@ fn parse_source(source: &SourceText) -> rustledger_parser::ParseResult {
     let mut parsed = if whole_tree_parse() {
         rustledger_parser::parse_without_occurrences(source)
     } else {
-        rustledger_parser::parse_streamed_without_occurrences(source)
+        // One thread is the sequential streamed parse, as is a small file.
+        rustledger_parser::parse_streamed_parallel(source, parse_threads())
     };
     let invalid = invalid_utf8::invalid_utf8_errors(source);
     parsed.errors.extend(invalid);
@@ -1320,6 +1346,20 @@ pub fn recompute_balance_discrepancies(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_parse_threads_from_defaults_and_overrides() {
+        use super::parse_threads_from;
+        let default = rustledger_parser::PARALLEL_PARSE_THREADS;
+        assert_eq!(parse_threads_from(None, None), default);
+        assert_eq!(parse_threads_from(Some("1"), None), default);
+        assert_eq!(parse_threads_from(Some("0"), None), 1);
+        assert_eq!(parse_threads_from(Some("0"), Some("8")), 1);
+        assert_eq!(parse_threads_from(None, Some("8")), 8);
+        assert_eq!(parse_threads_from(None, Some(" 2 ")), 2);
+        assert_eq!(parse_threads_from(None, Some("0")), 1);
+        assert_eq!(parse_threads_from(None, Some("lots")), default);
+    }
+
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;

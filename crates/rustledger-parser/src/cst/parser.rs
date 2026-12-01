@@ -190,6 +190,17 @@ pub(super) trait ChunkSink<O> {
     }
     /// The next chunk: `root` covers the stripped text up to `end`.
     fn chunk(&mut self, _root: SyntaxNode, _end: usize, _observer: &mut O) {}
+    /// Parallel parse (`convert::parallel`): stop at the first item boundary
+    /// at or past this offset where a parse started there goes on as this
+    /// one does (not after an `open`, and with nothing the lexer carries
+    /// across it), instead of at the end of the text. The last chunk then
+    /// ends at that boundary, and the trivia after it is the next region's.
+    fn stop_at(&self) -> usize {
+        usize::MAX
+    }
+    /// Whether [`Self::stop_at`] is ever before the end: false compiles the
+    /// test out of the sequential parse.
+    const STOPS: bool = false;
 }
 
 impl<O> ChunkSink<O> for () {}
@@ -241,17 +252,24 @@ impl Padding {
 
 /// Streamed parse (ADR-0011): [`build_structured_stripped`], handing the tree to
 /// `sink` a chunk at a time (see [`ChunkSink`]).
+///
+/// `start` is where the parse starts: 0, or (parallel parse) an item
+/// boundary of the whole text's parse, a line start no lexer state crosses.
+/// The first chunk is then padded to `start`, and the items from there are
+/// built as the whole parse builds them.
 pub(super) fn build_structured_stripped_chunked<O: BuildObserver, S: ChunkSink<O>>(
     stripped: &str,
     observer: &mut O,
     sink: &mut S,
+    start: usize,
 ) -> SyntaxNode {
     parse_structured_from_sink(
         stripped,
-        KindTokenIter::new_stripped(stripped),
+        KindTokenIter::new_stripped_at(stripped, start),
         observer,
         None,
         sink,
+        start,
     )
 }
 
@@ -268,7 +286,7 @@ fn parse_structured_from<O: BuildObserver>(
     observer: &mut O,
     cache: Option<&mut Option<TreeCache>>,
 ) -> SyntaxNode {
-    parse_structured_from_sink(source, stream, observer, cache, &mut ())
+    parse_structured_from_sink(source, stream, observer, cache, &mut (), 0)
 }
 
 #[allow(clippy::inline_always)]
@@ -279,6 +297,7 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
     observer: &mut O,
     cache: Option<&mut Option<TreeCache>>,
     sink: &mut S,
+    start: usize,
 ) -> SyntaxNode {
     // Streamed parse (ADR-0011): the text handed over in chunks so far, and the
     // padding that stands in for it in the next chunk.
@@ -300,8 +319,10 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
         sink.chunk(SyntaxNode::new_root(root), *flushed, observer);
         builder.trim_cache(sink.max_cached_tokens());
     }
-    let mut flushed = 0usize;
+    let mut flushed = start;
     let mut padding = Padding::new();
+    // Whether the parse stopped at `sink.stop_at()` (parallel parse).
+    let mut stopped = false;
     let (mut builder, keep) = match cache {
         Some(slot) => (
             TreeBuilder::with_cache(slot.take().unwrap_or_default()),
@@ -312,7 +333,8 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
     builder.start_node(SyntaxKind::SOURCE_FILE.into());
 
     let mut pending_leading: Vec<(SyntaxKind, Range<usize>)> = Vec::new();
-    let mut seen_first_content = false;
+    // A parse that starts past 0 starts at an item boundary, after content.
+    let mut seen_first_content = start > 0;
 
     // Streaming token window. Tokens are pulled from the lexer lazily,
     // one top-level item at a time: every emit helper below terminates
@@ -466,9 +488,20 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
             // Everything before `i` is built: the item ends where the next
             // token starts.
             let end = tokens.get(i).map_or(source.len(), |(_, r)| r.start);
-            if end - flushed >= sink.chunk_bytes().max(1) {
+            // Parallel parse: the region ends here. Never at the end of the
+            // text, whose trailing trivia and last chunk are the loop's
+            // below, as in a whole parse.
+            let stop = S::STOPS
+                && end >= sink.stop_at()
+                && end < source.len()
+                && stream.restartable_at(end);
+            if stop || end - flushed >= sink.chunk_bytes().max(1) {
                 flush(&mut builder, observer, sink, &mut flushed, &mut padding);
                 debug_assert_eq!(flushed, end, "a chunk covers its text exactly");
+            }
+            if stop {
+                stopped = true;
+                break;
             }
         }
     }
@@ -476,7 +509,7 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
     // File-trailing trivia: drain any pending under SOURCE_FILE.
     emit_tokens(&mut builder, source, std::mem::take(&mut pending_leading));
 
-    if S::ACTIVE {
+    if S::ACTIVE && !stopped {
         flush(&mut builder, observer, sink, &mut flushed, &mut padding);
         debug_assert_eq!(flushed, source.len(), "the chunks cover the text");
     }

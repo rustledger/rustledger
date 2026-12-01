@@ -78,10 +78,11 @@ pub mod format {
 }
 
 pub use cst::{
-    BeancountLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken,
-    beancount_drops_directive, directives_beancount_drops, lossless_kind_tokens, parse_flat,
-    parse_streamed_with, parse_streamed_without_occurrences, parse_structured, parse_via_cst,
-    parse_via_cst_opts, transaction_holds_invalid_token,
+    BeancountLanguage, PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES, SyntaxElement, SyntaxKind,
+    SyntaxNode, SyntaxToken, beancount_drops_directive, directives_beancount_drops,
+    lossless_kind_tokens, parallel_parse_stats, parse_flat, parse_streamed_parallel,
+    parse_streamed_parallel_with, parse_streamed_with, parse_streamed_without_occurrences,
+    parse_structured, parse_via_cst, parse_via_cst_opts, transaction_holds_invalid_token,
 };
 
 // Rowan types CST consumers need. Flat re-exports at the crate

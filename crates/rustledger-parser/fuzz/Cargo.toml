@@ -14,6 +14,8 @@ arbitrary = { version = "1", features = ["derive"] }
 
 [dependencies.rustledger-parser]
 path = ".."
+# `fuzz_streamed_eq_whole` runs the parallel streamed parse on rayon's pool.
+features = ["parallel"]
 
 # Prevent this from interfering with workspaces
 [workspace]

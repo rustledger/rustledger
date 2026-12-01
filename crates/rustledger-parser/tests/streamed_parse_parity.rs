@@ -13,9 +13,20 @@
 //! sets it in the `parse-error-parity` job (`compat.yml`), over the pinned
 //! fuzz corpus and the compat corpus. The generated-ledger property test
 //! runs in every `cargo test`; `STREAMED_PARITY_CASES` raises its count.
+//!
+//! The parallel streamed parse (`parse_streamed_parallel_with`, a file's
+//! regions on the rayon pool) is held to the same result, on pools of 1, 2,
+//! 4 and 16 threads, with the loader's cap of 4 regions in flight and with
+//! none, and at several region sizes, the smallest a region per item
+//! boundary the region scan finds. It needs the crate's `parallel` feature
+//! (without it every region runs on the calling thread, and a one-thread
+//! pool takes the sequential parse); the CI job that sets
+//! `STREAMED_PARITY_DIRS` builds with it and asserts that regions ran.
 
 use proptest::prelude::*;
-use rustledger_parser::{ParseResult, parse_streamed_with, parse_without_occurrences};
+use rustledger_parser::{
+    ParseResult, parse_streamed_parallel_with, parse_streamed_with, parse_without_occurrences,
+};
 
 /// `(chunk_bytes, max_cached_tokens)`: one item per chunk with and without
 /// trimming the cache, small chunks, and the loader's default.
@@ -35,19 +46,70 @@ fn observables(r: &ParseResult) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The parallel parse's settings: `(chunk_bytes, max_cached_tokens,
+/// region_bytes, max_threads)`. Regions of 1 byte start at every boundary
+/// the region scan finds; one item per chunk with the cache trimmed, small
+/// chunks, and the loader's chunk settings and thread cap.
+const PARALLEL_CONFIGS: [(usize, usize, usize, usize); 4] = [
+    (0, 0, 1, usize::MAX),
+    (2_048, 16_384, 1, rustledger_parser::PARALLEL_PARSE_THREADS),
+    (100, 8, 300, usize::MAX),
+    (
+        2_048,
+        16_384,
+        4_096,
+        rustledger_parser::PARALLEL_PARSE_THREADS,
+    ),
+];
+
+/// Thread pools of 1, 2, 4 and 16 threads, with the big stacks
+/// [`compare_on_big_stack`] explains.
+fn pools() -> &'static [rayon::ThreadPool] {
+    static POOLS: std::sync::OnceLock<Vec<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOLS.get_or_init(|| {
+        [1, 2, 4, 16]
+            .into_iter()
+            .map(|n| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(n)
+                    .stack_size(64 << 20)
+                    .build()
+                    .expect("build a thread pool")
+            })
+            .collect()
+    })
+}
+
 /// The first field the streamed parse reports differently, per config.
 fn differences(source: &str) -> Vec<String> {
     let whole = observables(&parse_without_occurrences(source));
     let mut out = Vec::new();
-    for (chunk, max_tokens) in CONFIGS {
-        let streamed = observables(&parse_streamed_with(source, chunk, max_tokens));
-        for ((name, a), (_, b)) in whole.iter().zip(&streamed) {
+    let mut compare = |config: String, other: &ParseResult| {
+        for ((name, a), (_, b)) in whole.iter().zip(&observables(other)) {
             if a != b {
                 out.push(format!(
-                    "chunk={chunk} max_tokens={max_tokens}: {name} differs\n whole:    {a}\n streamed: {b}"
+                    "{config}: {name} differs\n whole:    {a}\n streamed: {b}"
                 ));
                 break;
             }
+        }
+    };
+    for (chunk, max_tokens) in CONFIGS {
+        let streamed = parse_streamed_with(source, chunk, max_tokens);
+        compare(format!("chunk={chunk} max_tokens={max_tokens}"), &streamed);
+    }
+    for pool in pools() {
+        for (chunk, max_tokens, region, max_threads) in PARALLEL_CONFIGS {
+            let parallel = pool.install(|| {
+                parse_streamed_parallel_with(source, chunk, max_tokens, region, max_threads)
+            });
+            compare(
+                format!(
+                    "parallel pool={} max_threads={max_threads} chunk={chunk} max_tokens={max_tokens} region={region}",
+                    pool.current_num_threads()
+                ),
+                &parallel,
+            );
         }
     }
     out
@@ -73,6 +135,15 @@ fn test_streamed_parse_simple_cases() {
         "include \"other.beancount\"\nplugin \"p\" \"cfg\"\n",
         "2024-01-01 open Assets:A\n\u{feff}2024-01-02 open Assets:B\n",
         "garbage\n  more garbage\n* org heading\n2024-01-01 open Assets:A",
+        // Region boundaries after a transaction, with state carried over them.
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "pushtag #t\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n  ; c\n\n  ; d\n2024-02-30 * \"y\"\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"x\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n\"\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n  Assets:B \\\"\n2024-01-03 * \"z\"\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"x\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n\r\n2024-01-02 * \"y\"\r\n  Assets:A 1 USD\r\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n\u{feff}2024-01-02 * \"y\"\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B $x\n\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n",
     ];
     for source in cases {
         let diffs = differences(source);
@@ -96,6 +167,8 @@ fn item() -> impl Strategy<Value = String> {
             Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 HOOL {{{n} USD}}\n  Assets:Other\n")),
             Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 HOOL {{{n} USD\n  Assets:Other\n")),
             Just(format!("2024-01-{d:02} * \"n\"\n  k: 1\n  k: 2\n  {acct}  1 USD\n    m: ^l\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  {n} USD\n  Assets:Other\n\n; between\n")),
+            Just(format!("2024-01-{d:02} txn \"n\"\n  {acct}  {n} USD\n  ; body comment\n\n")),
             Just(format!("2024-01-{d:02} open {acct} USD\n")),
             Just(format!("2024-01-{d:02} open {acct} USD \"BAD\"\n")),
             Just("  $x\n".to_owned()),
@@ -187,6 +260,7 @@ fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, ledge
 #[test]
 fn test_streamed_parse_equals_whole_on_files() {
     let mut files = Vec::new();
+    let corpus_run = std::env::var("STREAMED_PARITY_DIRS").is_ok();
     if let Ok(dirs) = std::env::var("STREAMED_PARITY_DIRS") {
         for dir in dirs.split(':').filter(|d| !d.is_empty()) {
             collect_files(std::path::Path::new(dir), &mut files, false);
@@ -199,10 +273,18 @@ fn test_streamed_parse_equals_whole_on_files() {
     files.sort();
     assert!(!files.is_empty(), "no files to compare");
     let failures = compare_on_big_stack(files.clone());
+    let (regions, reruns) = rustledger_parser::parallel_parse_stats();
     eprintln!(
-        "streamed parity: {} files, {} differ",
+        "streamed parity: {} files, {} differ; parallel parse: {regions} regions, {reruns} re-run",
         files.len(),
         failures.len()
+    );
+    // The CI corpus run builds with `parallel`: a parallel parse that never
+    // cut a file into regions would compare the sequential parse with
+    // itself.
+    assert!(
+        !corpus_run || regions > 0,
+        "the parallel parse ran no regions: build with `--features parallel`"
     );
     assert!(
         failures.is_empty(),

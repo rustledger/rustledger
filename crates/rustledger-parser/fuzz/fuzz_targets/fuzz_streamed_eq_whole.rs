@@ -6,11 +6,18 @@
 //! and without trimming the tree builder's token cache, and at a few bytes,
 //! so every item boundary of a fuzz input is a chunk boundary.
 //!
+//! The parallel streamed parse (ADR-0011, "Parallel regions") is held to the
+//! same result, with a region at every boundary its scan finds (regions of
+//! one byte) and at a few dozen bytes, at the loader's cap of 4 threads and
+//! with no cap, on the global rayon pool.
+//!
 //! A divergence means a pass reads across top-level items without the
-//! streaming boundary carrying what it reads (see ADR-0011, "Cross-item
-//! rules").
+//! streaming boundary (or the region merge) carrying what it reads (see
+//! ADR-0011, "Cross-item rules").
 use libfuzzer_sys::fuzz_target;
-use rustledger_parser::{parse_streamed_with, parse_without_occurrences};
+use rustledger_parser::{
+    parse_streamed_parallel_with, parse_streamed_with, parse_without_occurrences,
+};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(src) = std::str::from_utf8(data) else {
@@ -31,9 +38,30 @@ fuzz_target!(|data: &[u8]| {
         ]
     };
     let expected = observe(&whole);
-    for (chunk_bytes, max_cached_tokens) in [(0, 0), (0, usize::MAX), (64, 4)] {
-        let streamed = parse_streamed_with(src, chunk_bytes, max_cached_tokens);
-        let got = observe(&streamed);
+    let streamed = [(0, 0), (0, usize::MAX), (64, 4)].map(|(chunk_bytes, max_cached_tokens)| {
+        (
+            format!("streamed (chunk={chunk_bytes}, max_tokens={max_cached_tokens})"),
+            parse_streamed_with(src, chunk_bytes, max_cached_tokens),
+        )
+    });
+    let parallel = [(0, 0, 1, 4), (2_048, 16_384, 1, usize::MAX), (64, 4, 48, 4)].map(
+        |(chunk_bytes, max_cached_tokens, region_bytes, max_threads)| {
+            (
+                format!(
+                    "parallel (chunk={chunk_bytes}, max_tokens={max_cached_tokens}, region={region_bytes}, threads={max_threads})"
+                ),
+                parse_streamed_parallel_with(
+                    src,
+                    chunk_bytes,
+                    max_cached_tokens,
+                    region_bytes,
+                    max_threads,
+                ),
+            )
+        },
+    );
+    for (config, result) in streamed.iter().chain(&parallel) {
+        let got = observe(result);
         for (field, (a, b)) in [
             "directives",
             "errors",
@@ -48,10 +76,7 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .zip(expected.iter().zip(&got))
         {
-            assert_eq!(
-                a, b,
-                "streamed (chunk={chunk_bytes}, max_tokens={max_cached_tokens}) vs whole: {field} diverged"
-            );
+            assert_eq!(a, b, "{config} vs whole: {field} diverged");
         }
     }
 });

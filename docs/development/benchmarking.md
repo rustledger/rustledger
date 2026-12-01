@@ -10,8 +10,7 @@ rustledger uses multiple benchmarking systems for different purposes:
 |--------|---------|-------------|
 | **Criterion** | Micro-benchmarks for components | Local development, PR validation |
 | **PR Benchmarks** | Quick comparison on pull requests | Automatic on PRs touching Rust code |
-| **CI Comparison** | Compare against beancount/ledger/hledger | Nightly tracking, release validation |
-| **Scaling Benchmarks** | Test performance across input sizes | Manual trigger for scaling analysis |
+| **CI Comparison** | Compare against ledger, hledger, Tackler and beancount 2/3 on hledger's journals | Nightly (10K, 100K), weekly (1M), release validation |
 | **Instruction counts** | Deterministic regression signal (cachegrind) | Nightly, on PRs, and locally via `scripts/instr-bench.py` |
 | **Local Script** | Quick full-tool comparison | Before submitting performance PRs |
 
@@ -105,58 +104,78 @@ Located in `crates/*/benches/`. Each crate has focused benchmarks:
 
 ### 2. CI Comparison Benchmarks
 
-**Workflow:** `.github/workflows/bench.yml`
+**Workflow:** `.github/workflows/bench.yml`. Runner: `.github/bench/run_bench.py` (its header documents
+every step). Tools and pinned versions: `.github/bench/install-tools.sh`. Method, tables and caveats
+for readers: [Performance](../reference/performance.md).
+
+Modeled on hledger's [comparison of plain text accounting apps](https://hledger.org/PERFORMANCE.html#other-apps),
+so the numbers can be set beside it.
 
 **Triggers:**
 
-- Nightly at 10:07 UTC (the quietest hour for PR CI, so the job does not queue behind it)
-- On release publication
-- Manual via `workflow_dispatch`
+- Nightly at 10:07 UTC (the quietest hour for PR CI): 10K and 100K transactions, plus the
+  beancount-native shape at 10K
+- Weekly, Saturday 04:37 UTC (job `large`, own 180-minute timeout): 1M transactions, plus the
+  native shape at 100K
+- On release publication (the nightly job)
+- Manual via `workflow_dispatch`; `large: true` adds the large job, and `large_txns` shrinks it for
+  a dry run. Only `main` and releases publish to the `benchmarks` branch.
 
-**What it measures:**
+**Tools compared** (each version pinned, cached, and recorded in every history entry):
+rustledger (this commit), Tackler, ledger, hledger, Beancount 3 (with beanquery) and Beancount 2.
 
-1. **Validation benchmark** - Parse + check a ledger
-1. **Balance benchmark** - Parse + compute balances
+**Test data:**
 
-**Tools compared:**
+- hledger's synthetic journals, `generatejournal N 1000 10` (hledger's
+  `examples/*txns-1kaccts.journal`): two-posting transactions over 1000 accounts and 26
+  commodities, a cost on two postings in three, and one `P` price per transaction.
+  `.github/bench/generatejournal.py` is a byte-for-byte port of hledger's
+  `tools/generatejournal.hs`; every run regenerates `examples/1ktxns-100accts.journal` and fails
+  unless it matches the copy at the pinned hledger commit (`HLEDGER_COMMIT`).
+- ledger and hledger read the journal. rledger and beancount read
+  `hledger --alias '/^/=Assets:' print --export -O beancount` of it; Tackler reads
+  `hledger --alias '/^/=Assets:' print` with each description quoted (`'`), `@@` written as `=`,
+  and no price directives. The alias is needed because the generated root accounts are hex
+  numbers, which neither beancount nor Tackler accept.
+- The `native` shape of `scripts/gen-profile-workload.py` (lots, metadata, balance assertions,
+  prices), for rledger and beancount only.
 
-- rustledger (Rust)
-- beancount (Python)
-- ledger (C++)
-- hledger (Haskell)
+**Commands** (where the tool has one): flat balance (`rledger report FILE balances`,
+`bean-query FILE 'select account, sum(position) group by account'`, `ledger balance --flat`,
+`hledger balance`, `tackler --reports balance` with `type = "flat"`), print (`rledger report FILE journal`, `bean-query FILE print`, `ledger print`, `hledger print`, Tackler's `identity` export),
+register (`rledger report FILE register`, `bean-query FILE journal`, `ledger register`,
+`hledger register`, `tackler --reports register`) and check (`rledger check`, `bean-check`,
+`hledger check`, Tackler with no reports). ledger has no validating command, so it has no check row.
 
-**Test data:** 10,000 synthetic transactions generated deterministically (seed=42)
+**Cold and warm:** every command is timed in both modes.
 
-**Cold and warm:** every tool is timed twice in each benchmark, with the same commands, file and
-hyperfine settings; only the load-cache state differs.
+- **Cold**: `BEANCOUNT_DISABLE_LOAD_CACHE=1` turns off both rledger's and beancount's on-disk load
+  caches and any cache file is deleted first, so every run parses the whole file. With the caches
+  on, every run is a cache hit that never parses, so a parser regression only shows here.
+- **Warm**: each tool's own cache on and written before the timed runs, then proven hit. beancount
+  writes its pickle cache only for loads over 1 s, so `.github/bench/beancount_cache.py seed` writes
+  it through beancount's own loader first, and `verify` fails the job unless the timed runs hit it.
+  ledger, hledger and Tackler have no load cache: their warm run at 10K is a second measurement
+  (kept so the README's 10K bars keep every tool), and above 10K they are not run warm.
 
-- **Cold** (`<tool>_ms` in the history): `BEANCOUNT_DISABLE_LOAD_CACHE=1` turns off both
-  rledger's and beancount's on-disk load caches and any cache file is deleted first, so every
-  run parses the whole file. With the caches on, every run is a cache hit that never parses
-  (`rledger check` on this workload is ~535M instructions cold, ~172M warm), so a parser
-  regression only shows here.
-- **Warm** (`<tool>_warm_ms`): each tool's own cache on and written before the timed runs, so
-  every rledger and beancount run is a cache hit. beancount writes its pickle cache only for
-  loads over 1 s, which this ledger is not, so `.github/bench/beancount_cache.py seed` writes it
-  through beancount's own loader first, and `verify` fails the job unless the timed runs hit it.
-  ledger and hledger have no load cache, so their warm run is a second measurement;
-  `warm_load_cache` in each entry lists the tools that have one.
+**Timing and memory:** each cell runs once under a watchdog that kills it past 5 minutes or 10 GB of
+resident memory (recorded as `killed`, not a failure); that run's GNU time peak RSS is the cell's
+memory. Then hyperfine times it again as many times as fit in 15 seconds, up to 10 at 10K and 2 at
+100K; a cell that fits fewer than two (and every cell at 1M) is timed by that single run.
 
-The charts show both bars per tool; speedups compare against beancount in the same mode.
-Entries carry `"cache": "cold"` from #3103 on (earlier `*_ms` fields timed a cache hit and are
-not comparable); `*_warm_ms` for every tool exists from the cold/warm charts on, with only
-`rustledger_warm_ms` (validation) before that.
+**Cross-check:** each tool's flat balance is normalized to (account, commodity) → amount and
+compared exactly with hledger's, at 10K and 100K. A disagreement fails the job (allowlist with
+reasons: `KNOWN_GAPS` in `run_bench.py`).
 
-**Results location:**
+**Results location** (branch `benchmarks`, `.github/badges/`):
 
-- Branch: `benchmarks`
-- History: `.github/badges/validation-history.json`, `.github/badges/balance-history.json`
-- Charts: `.github/badges/*.svg`
-
-**Commands used:**
-
-- Validation: `rledger check` (rustledger), `bean-check` (beancount), `ledger accounts` (ledger), `hledger check` (hledger)
-- Balance: `rledger report <file> balances` (rustledger), `bean-query BALANCES` (beancount), `ledger balance` (ledger), `hledger balance` (hledger)
+- `bench-history.json`: every cell of every run (per family, size, command, tool and mode), with
+  the versions, runner, cross-check and load errors
+- `validation-history.json`, `balance-history.json`: the README charts' series in their original
+  flat shape (`<tool>_ms` cold, `<tool>_warm_ms` warm). Entries with `dataset` time hledger's 10K
+  journal; entries without it the old generated ledger; entries without `"cache": "cold"` timed a
+  cache hit (before #3103)
+- `*-chart.svg`, `performance-tables.md`
 
 ### 3. PR Benchmarks
 
@@ -192,48 +211,15 @@ not comparable); `*_warm_ms` for every tool exists from the cold/warm charts on,
 
 ### 4. Scaling Benchmarks
 
-**Workflow:** `.github/workflows/bench.yml` (scaling job)
-
-**Trigger:** Manual via `workflow_dispatch` with `scaling: true`
-
-**What it measures:**
-
-- Performance across multiple input sizes: 1K, 5K, 10K, 50K transactions
-- Helps identify algorithmic complexity issues (O(n) vs O(n²))
-
-**Tools compared:**
-
-- rustledger, beancount, hledger (ledger omitted for build time)
-
-**Output:**
-
-- Separate job per size (matrix strategy)
-- Results uploaded as artifacts
-- Summary table in workflow run
-
-**When to use:**
-
-- Before merging significant algorithmic changes
-- Investigating performance scaling behavior
-- Comparing against hledger's similar scaling benchmarks
+Folded into the CI comparison above: 10K and 100K nightly, 1M weekly. The throughput chart
+(`throughput-chart.svg`: transactions per second against size, log scale, cold flat balance, one
+line per tool) is drawn from the latest run at each size. The old opt-in 1K-50K `scaling` dispatch
+input is gone.
 
 ### 5. Memory Profiling
 
-The CI comparison benchmark includes memory profiling using `/usr/bin/time -v`:
-
-**Metric:** Peak RSS (Resident Set Size) in MB
-
-**Method:**
-
-- Runs each tool 3 times
-- Takes median of "Maximum resident set size" values
-- Reports in workflow summary
-
-**Interpreting results:**
-
-- Lower is better
-- rustledger typically uses significantly less memory than Python beancount
-- Memory usage scales with ledger size
+Also part of the CI comparison: the peak RSS (GNU time) of every tool, size, command and mode, from
+each cell's first run. `memory-chart.svg` draws the cold flat balance across sizes.
 
 ### 6. Local Comparison Script
 
@@ -477,19 +463,22 @@ my_benchmark/1000       time:   [1.2345 ms 1.2456 ms 1.2567 ms]
 
 View the benchmark charts on the `benchmarks` branch:
 
-- `validation-chart.svg` - Validation performance comparison
-- `balance-chart.svg` - Balance computation comparison
-- `validation-chart.vega.json` - rendered Vega spec
-- `balance-chart.vega.json` - rendered Vega spec
+- `validation-chart.svg`, `balance-chart.svg` - the README's 10K cold/warm bars (Vega specs
+  `*-chart.vega.json`, filled from the template `.github/bench/chart-spec.json`)
+- `throughput-chart.svg`, `memory-chart.svg` - every size, one line per tool (Vega-Lite specs
+  `*-chart.vl.json`)
+- `performance-tables.md` - the tables of [Performance](../reference/performance.md)
 
-The template both charts are filled from is `.github/bench/chart-spec.json` in this repo, filled
-by `.github/bench/render_charts.py` and rendered with `vg2svg` (the `vega`/`vega-cli` npm
-packages). To try a chart change locally, render a history entry:
+`.github/bench/render_charts.py` writes all of them; `vg2svg` and `vl2svg` (the `vega`,
+`vega-lite` and `vega-cli` npm packages) render them. To try a chart change locally, run it on a
+run's `results-*` artifacts (or render one legacy history entry):
 
 ```bash
+python3 .github/bench/render_charts.py update --badges badges results-nightly.json results-large.json
+vg2svg badges/validation-chart.vega.json validation-chart.svg
+vl2svg badges/throughput-chart.vl.json throughput-chart.svg
 python3 .github/bench/render_charts.py render --history validation-history.json \
   --kind validation --out validation-chart.vega.json
-vg2svg validation-chart.vega.json validation-chart.svg
 ```
 
 ## Performance Regression Detection

@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Plugins Reference description: Plugin architecture, built-in plugins, and custom plugin development
+---
+title: Plugins Reference
+description: Plugin architecture, built-in plugins, and custom plugin development
+---
 
 # Plugins Reference
 

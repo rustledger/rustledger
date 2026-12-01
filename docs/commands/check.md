@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger check description: Validate beancount ledger files
+---
+title: rledger check
+description: Validate beancount ledger files
+---
 
 # rledger check
 

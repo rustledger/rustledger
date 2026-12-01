@@ -49,10 +49,26 @@ def problems(path: pathlib.Path):
             yield lineno, line.strip()
 
 
+# A YAML header that a frontmatter-unaware markdown formatter flattened: the
+# opening `---` becomes a `____` rule and the keys a `## title: ...` heading,
+# which the site renders as text and which loses the page's title and
+# description. 42 pages shipped like this; the flake's mdformat now carries
+# the frontmatter plugin, and this keeps a flattened header from coming back.
+FLATTENED_FRONTMATTER = re.compile(r"\A_{3,}\n\n#+ title: ")
+
+
 def main() -> int:
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "docs")
     found = 0
     for path in sorted(root.rglob("*.md")):
+        if FLATTENED_FRONTMATTER.match(path.read_text(encoding="utf-8")):
+            found += 1
+            print(
+                f"::error file={path},line=1::the YAML frontmatter was "
+                f"flattened into a rule and a `title:` heading (mdformat "
+                f"without its frontmatter plugin); restore the `---` header.\n"
+                f"    {path}:1"
+            )
         for lineno, text in problems(path):
             found += 1
             print(
@@ -62,7 +78,7 @@ def main() -> int:
                 f"    {path}:{lineno}: {text}"
             )
     if found:
-        print(f"{found} line(s) would be compiled as Vue.", file=sys.stderr)
+        print(f"{found} problem(s) found.", file=sys.stderr)
         return 1
     return 0
 

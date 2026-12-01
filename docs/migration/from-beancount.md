@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Migrating from Python Beancount description: Switch from Python beancount to rustledger
+---
+title: Migrating from Python Beancount
+description: Switch from Python beancount to rustledger
+---
 
 # Migrating from Python Beancount
 

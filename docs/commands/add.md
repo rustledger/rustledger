@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger add description: Add transactions interactively
+---
+title: rledger add
+description: Add transactions interactively
+---
 
 # rledger add
 

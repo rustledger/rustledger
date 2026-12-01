@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Development description: Contributing to rustledger
+---
+title: Development
+description: Contributing to rustledger
+---
 
 # Development
 

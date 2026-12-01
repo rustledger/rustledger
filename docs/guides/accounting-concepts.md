@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Accounting Concepts description: Introduction to double-entry bookkeeping
+---
+title: Accounting Concepts
+description: Introduction to double-entry bookkeeping
+---
 
 # Accounting Concepts
 

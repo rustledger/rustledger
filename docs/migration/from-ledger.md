@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Migrating from Ledger-CLI description: Switch from ledger-cli to rustledger
+---
+title: Migrating from Ledger-CLI
+description: Switch from ledger-cli to rustledger
+---
 
 # Migrating from Ledger-CLI
 

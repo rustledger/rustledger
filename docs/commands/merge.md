@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger merge description: Inline a ledger's includes back into one file
+---
+title: rledger merge
+description: "Inline a ledger's includes back into one file"
+---
 
 # rledger merge
 

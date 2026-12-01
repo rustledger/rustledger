@@ -343,8 +343,13 @@
               # TOML
               taplo.enable = true;
 
-              # Markdown
-              mdformat.enable = true;
+              # Markdown. With the frontmatter plugin: plain mdformat turns a
+              # page's YAML header into a `____` rule and a `## title: ...`
+              # heading, which is how 42 docs pages lost theirs.
+              mdformat = {
+                enable = true;
+                package = pkgs.mdformat.withPlugins (p: [ p.mdformat-frontmatter ]);
+              };
 
               # Shell
               shfmt.enable = true;
@@ -352,8 +357,8 @@
               # YAML
               yamlfmt.enable = true;
             };
-            # mdformat has no frontmatter support and would flatten an agent
-            # skill's YAML header into a heading (#3009).
+            # SKILL.md stays excluded: its header must stay byte-exact for the
+            # agent loader (#3009), whatever the frontmatter plugin normalizes.
             settings.formatter.mdformat.excludes = [ "skills/*/SKILL.md" ];
           };
 

@@ -126,7 +126,8 @@ fn parse_via_cst_inner(
     // record its presence in the result. Spans index the original
     // source frame INCLUDING the BOM offset.
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
-    let bom_offset: u32 = if has_leading_bom { 3 } else { 0 };
+    let mut conversion =
+        Conversion::new(source, stripped, has_leading_bom, collect_occurrences, use_green);
 
     // The green path builds with the line-check recorder, so its defect
     // checks read only the items it flags (`cst::line_checks`). The red path
@@ -138,501 +139,8 @@ fn parse_via_cst_inner(
     } else {
         (SourceFile::parse_stripped(stripped), None)
     };
-    let checks = line_checks.as_ref();
-
-    // Count first, allocate once: both vecs grow 1:1 with producing
-    // directives, and doubling a `Vec<Spanned<Directive>>` on the way to
-    // 2M entries re-copied 2^21 × 192 B of entries (402,653,184 B total,
-    // DHAT `profile_pipeline` on `1M.beancount`). The count is a walk of
-    // the root's green children (a slice, no allocation, no red nodes),
-    // the same pattern `green.rs` uses for `posting_count` (measured
-    // 81.0 -> 71.2 ms there). It is an upper bound: the loop below emits
-    // only the producing kinds, not the state-only ones (option /
-    // include / plugin / push* / pop*).
-    let directive_capacity = directive_child_count(&source_file);
-    let mut directives: Vec<Spanned<Directive>> = Vec::with_capacity(directive_capacity);
-    let mut directive_nodes: Vec<crate::SyntaxNode> = Vec::with_capacity(directive_capacity);
-    let mut options: Vec<(String, String, Span)> = Vec::new();
-    let mut includes: Vec<(String, Span)> = Vec::new();
-    let mut plugins: Vec<(String, Option<String>, Span)> = Vec::new();
-    // Single-pass descendants walk that yields inline errors,
-    // top-level comments, and currency occurrences (replaces three
-    // separate `descendants_with_tokens` walks at 3·O(N) → 1·O(N)).
-    let DescendantsWalkResult {
-        inline_errors,
-        top_level_comments,
-        currency_occurrences,
-        account_occurrences,
-        cost_brace_errors,
-        link_meta_errors,
-        custom_pushmeta_errors,
-    } = if use_green {
-        // Without occurrences to collect, a file whose tree builder found
-        // nothing the walk reports on (no invalid token, cost-spec defect, link
-        // value, `custom` or `pushmeta`) needs no walk: the recorder collected
-        // its column-0 comments, the walk's one other product. Debug builds
-        // walk anyway and assert the two agree.
-        let walk_free = checks
-            .filter(|_| !collect_occurrences)
-            .and_then(|c| c.walk_free_comments(stripped, bom_offset as usize));
-        match walk_free {
-            Some(top_level_comments) => {
-                let skipped = DescendantsWalkResult {
-                    inline_errors: Vec::new(),
-                    top_level_comments,
-                    currency_occurrences: Vec::new(),
-                    account_occurrences: Vec::new(),
-                    cost_brace_errors: Vec::new(),
-                    link_meta_errors: Vec::new(),
-                    custom_pushmeta_errors: Vec::new(),
-                };
-                #[cfg(debug_assertions)]
-                {
-                    let walked = super::green::walk_descendants(
-                        source_file.syntax(),
-                        stripped,
-                        bom_offset,
-                        false,
-                    );
-                    debug_assert_eq!(
-                        (
-                            &walked.inline_errors,
-                            &walked.top_level_comments,
-                            &walked.cost_brace_errors,
-                            &walked.link_meta_errors,
-                            &walked.custom_pushmeta_errors,
-                        ),
-                        (
-                            &skipped.inline_errors,
-                            &skipped.top_level_comments,
-                            &skipped.cost_brace_errors,
-                            &skipped.link_meta_errors,
-                            &skipped.custom_pushmeta_errors,
-                        ),
-                        "the line-check recorder disagrees with the descendants walk"
-                    );
-                }
-                skipped
-            }
-            // Green-tree walk (no per-node red allocation); byte-identical to red.
-            None => super::green::walk_descendants(
-                source_file.syntax(),
-                stripped,
-                bom_offset,
-                collect_occurrences,
-            ),
-        }
-    } else {
-        walk_descendants_once(&source_file, bom_offset, collect_occurrences)
-    };
-
-    // Fused single pass over the top-level children replaces the
-    // five former per-child traversals (error-node, transaction-body,
-    // indented-directive, custom-value diagnostics + section-marker
-    // comments). See `walk_top_level_once`.
-    let TopLevelWalkResult {
-        errors: top_level_errors,
-        section_marker_comments,
-    } = if use_green {
-        super::green::walk_top_level(source_file.syntax(), stripped, bom_offset, checks)
-    } else {
-        walk_top_level_once(&source_file, stripped, bom_offset)
-    };
-
-    let mut comments: Vec<Spanned<String>> = top_level_comments;
-    comments.extend(section_marker_comments);
-    // Merge in source order; the two helpers' classifiers are
-    // disjoint today (STAR-first vs COMMENT-kind-first) but
-    // dedup-by-start keeps the invariant local.
-    comments.sort_by_key(|s| s.span.start);
-    comments.dedup_by_key(|s| s.span.start);
-    let mut errors = top_level_errors;
-    // Three per-node shape rules — unclosed cost braces, links as metadata
-    // values, tags/links as custom/pushmeta values — in a FIXED order that
-    // both paths below reproduce.
-    //
-    // Green folds them into `walk_descendants`, which already visits every
-    // node, so they cost a `match` per node and nothing else. Red still runs
-    // them as three standalone whole-tree `descendants()` scans, each behind a
-    // byte-scan guard (`contains('{')` and friends) that skips the scan when
-    // the source cannot contain the construct at all.
-    //
-    // The guards are what made this cost invisible for so long: they are free
-    // on a ledger with no '{', '^' or '#', which is exactly the `simple`
-    // profiling shape. Real ledgers have tags and cost specs, and there the
-    // three red scans measured 7.46% of all instructions on `tagged` and
-    // 2.15% on `investment` (cachegrind ablation, 10k txns). Green — the path
-    // every caller but the parity test takes — no longer pays any of it.
-    //
-    // The green path needs no guards: no '{' in the source means the parser
-    // built no COST_SPEC node, so the folded rule finds nothing to report.
-    if use_green {
-        errors.extend(cost_brace_errors);
-        errors.extend(link_meta_errors);
-        errors.extend(custom_pushmeta_errors);
-    } else {
-        if stripped.contains('{') {
-            errors.extend(extract_unclosed_cost_brace_errors(
-                &source_file,
-                stripped,
-                bom_offset,
-            ));
-        }
-        if stripped.contains('^') {
-            errors.extend(extract_link_metadata_value_errors(&source_file, bom_offset));
-        }
-        if stripped.contains('^') || stripped.contains('#') {
-            errors.extend(extract_custom_pushmeta_taglink_errors(
-                &source_file,
-                bom_offset,
-            ));
-        }
-    }
-    errors.extend(
-        inline_errors
-            .into_iter()
-            .map(|e| name_a_currency_tail(e, stripped, bom_offset)),
-    );
-    let warnings = Vec::new();
-
-    // The pushtag/poptag/pushmeta/popmeta directives, in source order, and
-    // where each converted directive starts (parallel to `directives`): the
-    // tag and metadata stacks are replayed over them once every error is
-    // known (`replay_push_pop_state`), as which of them take effect depends
-    // on where beancount's grammar fails.
-    let mut state_nodes: Vec<ast::Directive> = Vec::new();
-    let mut directive_starts: Vec<usize> = Vec::with_capacity(directive_capacity);
-
-    // Starts of the errors the walks above already reported, for the header
-    // check below: a header that already has an error is not checked again
-    // (one error per problem, as beancount reports the first one on a line).
-    let mut prior_error_starts: Vec<usize> = errors.iter().map(|e| e.span.start).collect();
-    prior_error_starts.sort_unstable();
-    let mut header_tokens = Vec::new();
-    // `(error start, header start, grammar failure point)` for each directive
-    // the converter dropped with a whole-node error, in order, BOM frame. The
-    // node's span takes in leading blank and comment lines, so the header
-    // start is what places the error on its line; the failure point is
-    // `usize::MAX` when the header grammar finds no defect.
-    let mut grammar_failures: Vec<(usize, usize, usize)> = Vec::new();
-
-    // The metadata keys, accounts and currencies of the file, shared by
-    // every converter, green and red (`green::ParseStrings`).
-    let mut parse_strings = super::green::ParseStrings::new();
-    for directive in source_file.directives() {
-        // Helper to push a successfully-converted directive
-        // alongside its CST node so the post-pass span fixup
-        // can index them in parallel.
-        let cst_node = directive.syntax().clone();
-        let node_start = usize::from(cst_node.text_range().start());
-        // `is_directive_producing` tracks whether THIS arm is
-        // expected to emit a `Spanned<Directive>` (the 12
-        // directive types). The catch-all below uses it to
-        // surface a `SyntaxError` when a producing converter
-        // returned `None` without emitting a more specific
-        // diagnostic - the silent-drop class of bug the integ
-        // tests caught for `2024-01-01 open` (no account),
-        // `balance Assets:X` (no amount), etc.
-        let is_directive_producing = matches!(
-            directive,
-            ast::Directive::Open(_)
-                | ast::Directive::Close(_)
-                | ast::Directive::Commodity(_)
-                | ast::Directive::Note(_)
-                | ast::Directive::Document(_)
-                | ast::Directive::Event(_)
-                | ast::Directive::Query(_)
-                | ast::Directive::Price(_)
-                | ast::Directive::Balance(_)
-                | ast::Directive::Pad(_)
-                | ast::Directive::Custom(_)
-                | ast::Directive::Transaction(_)
-        );
-        let errors_before = errors.len();
-        let pushed_directive = match directive {
-            ast::Directive::Open(node) => {
-                convert_open(&node, bom_offset, &mut errors, &mut parse_strings)
-            }
-            ast::Directive::Close(node) => {
-                convert_close(&node, bom_offset, &mut errors, &mut parse_strings)
-            }
-            ast::Directive::Commodity(node) => {
-                convert_commodity(&node, bom_offset, &mut errors, &mut parse_strings)
-            }
-            ast::Directive::Note(node) => {
-                convert_note(&node, bom_offset, &mut errors, &mut parse_strings)
-            }
-            ast::Directive::Document(node) => {
-                convert_document(&node, bom_offset, &mut errors, &mut parse_strings)
-            }
-            ast::Directive::Event(node) => convert_event(&node, bom_offset, &mut errors),
-            ast::Directive::Query(node) => convert_query(&node, bom_offset, &mut errors),
-            // Green for the plain shape, red for everything else, as for
-            // transactions below (`green::plain_value_directive`).
-            ast::Directive::Price(node) => use_green
-                .then(|| {
-                    let base = u32::from(node.syntax().text_range().start()) as usize
-                        + bom_offset as usize;
-                    super::green::convert_price(node.syntax().green(), base, &mut parse_strings)
-                })
-                .flatten()
-                .or_else(|| convert_price(&node, bom_offset, &mut errors, &mut parse_strings)),
-            ast::Directive::Balance(node) => use_green
-                .then(|| {
-                    let base = u32::from(node.syntax().text_range().start()) as usize
-                        + bom_offset as usize;
-                    super::green::convert_balance(node.syntax().green(), base, &mut parse_strings)
-                })
-                .flatten()
-                .or_else(|| convert_balance(&node, bom_offset, &mut errors, &mut parse_strings)),
-            ast::Directive::Pad(node) => {
-                convert_pad(&node, bom_offset, &mut errors, &mut parse_strings)
-            }
-            ast::Directive::Custom(node) => convert_custom(&node, bom_offset, &mut errors),
-            ast::Directive::Transaction(node) => {
-                // Green-tree conversion (no red-node allocation) with a red
-                // fallback for transactions it doesn't yet handle exactly. The
-                // green path returns `Some` only when its output is identical to
-                // red's, so the hybrid is output-equivalent to the pure-red path.
-                let green = node.syntax().green();
-                let base =
-                    u32::from(node.syntax().text_range().start()) as usize + bom_offset as usize;
-                let green_dir = if use_green {
-                    super::green::convert_transaction(green, base, &mut parse_strings)
-                } else {
-                    None
-                };
-                match green_dir {
-                    Some(d) => Some(d),
-                    None => convert_transaction(&node, bom_offset, &mut errors, &mut parse_strings),
-                }
-            }
-            ast::Directive::Option(node) => {
-                if let Some(triple) = convert_option(&node, bom_offset) {
-                    options.push(triple);
-                }
-                None
-            }
-            ast::Directive::Include(node) => {
-                if let Some(pair) = convert_include(&node, bom_offset) {
-                    includes.push(pair);
-                }
-                None
-            }
-            ast::Directive::Plugin(node) => {
-                if let Some(triple) = convert_plugin(&node, bom_offset) {
-                    plugins.push(triple);
-                }
-                None
-            }
-            // State-only: the tag and metadata stacks are replayed after the
-            // walk (`replay_push_pop_state`).
-            ast::Directive::Pushtag(_)
-            | ast::Directive::Poptag(_)
-            | ast::Directive::Pushmeta(_)
-            | ast::Directive::Popmeta(_) => {
-                state_nodes.push(directive);
-                None
-            }
-        };
-        // A header line beancount's grammar refuses (#2802). Checked only when
-        // nothing else has reported an error on this directive yet, and it
-        // REPORTS BUT DOES NOT DROP, for the same reason as
-        // `reject_tags_and_links`: the directive still loads, so one stray
-        // character does not cascade into unopened-account errors.
-        //
-        // A tag or link the directive does not take (`reject_tags_and_links`)
-        // is no reason to skip it: beancount reports the first defect on the
-        // line, so one before the tag (`close Assets:A TRUE #t`, at the
-        // `TRUE`) is reported in the tag's place. Otherwise an invalid token
-        // between the two (`TRUE $x #t`) left the line with the token's error
-        // alone, as the tag's was dropped after it, and the defect was never
-        // looked for (#2968).
-        let converted_or_stateful = pushed_directive.is_some() || !is_directive_producing;
-        let only_tag_rejections = errors.len() > errors_before
-            && errors[errors_before..].iter().all(is_tag_or_link_rejection);
-        // Each line check runs where the tree builder's recorder found a line
-        // it reports on (`line_checks::must_check`); debug builds run it on
-        // every other item too and assert it reports nothing.
-        let header_check = line_checks::must_check(checks, node_start, line_checks::HEADER);
-        if converted_or_stateful
-            && (errors.len() == errors_before || only_tag_rejections)
-            && (header_check || cfg!(debug_assertions))
-            && let Some(err) = directive_header_check(
-                &cst_node,
-                stripped,
-                bom_offset,
-                &prior_error_starts,
-                &mut header_tokens,
-            )
-        {
-            debug_assert!(
-                header_check,
-                "the line-check recorder missed a header defect: {err:?}"
-            );
-            if !only_tag_rejections {
-                errors.push(err);
-            } else if err.span.start < errors[errors_before].span.start {
-                errors.truncate(errors_before);
-                errors.push(err);
-            }
-        }
-        let posting_check = line_checks::must_check(checks, node_start, line_checks::POSTING);
-        if pushed_directive.is_some()
-            && cst_node.kind() == crate::SyntaxKind::TRANSACTION
-            && (posting_check || cfg!(debug_assertions))
-        {
-            let before = errors.len();
-            posting_line_check(
-                &cst_node,
-                stripped,
-                bom_offset,
-                &prior_error_starts,
-                errors_before,
-                &mut errors,
-                &mut header_tokens,
-            );
-            debug_assert!(
-                posting_check || errors.len() == before,
-                "the line-check recorder missed a posting defect: {:?}",
-                &errors[before..]
-            );
-        }
-        let meta_check = line_checks::must_check(checks, node_start, line_checks::META);
-        if converted_or_stateful && (meta_check || cfg!(debug_assertions)) {
-            let before = errors.len();
-            meta_entry_check(
-                &cst_node,
-                stripped,
-                bom_offset,
-                &prior_error_starts,
-                errors_before,
-                &mut errors,
-                &mut header_tokens,
-            );
-            debug_assert!(
-                meta_check || errors.len() == before,
-                "the line-check recorder missed a metadata defect: {:?}",
-                &errors[before..]
-            );
-        }
-        if let Some(spanned) = pushed_directive {
-            directive_starts.push(node_content_span(&cst_node, bom_offset).start);
-            directives.push(spanned);
-            directive_nodes.push(cst_node);
-        } else if is_directive_producing && errors.len() == errors_before {
-            // Producing converter silently dropped the directive
-            // (typically: a required field like an account on
-            // `open`, an amount on `balance`, or a source account
-            // on `pad` was missing). Mirror the legacy parser's
-            // top-level error-recovery path which emits a
-            // `SyntaxError("unexpected input")` for the failed
-            // span so downstream tooling sees the same shape.
-            // The node's span takes in the blank and comment lines before it;
-            // the error starts at the header, where beancount reports it.
-            let mut span = node_span(&cst_node, bom_offset);
-            // Where beancount's grammar fails on the header line, so a bad
-            // date after that point does not swallow this error
-            // (`report_invalid_dates`).
-            if super::directive_header::directive_keyword(cst_node.kind()).is_some() {
-                let off = bom_offset as usize;
-                let end = header_line_tokens(&cst_node, &mut header_tokens);
-                let header_start = header_tokens
-                    .first()
-                    .map_or(span.start, |(_, r)| r.start + off);
-                let failed_at = super::directive_header::first_header_defect(
-                    cst_node.kind(),
-                    &header_tokens,
-                    end,
-                    stripped,
-                )
-                .map_or(usize::MAX, |defect| defect.range.start + off);
-                span = Span::new(header_start.min(span.end), span.end);
-                grammar_failures.push((span.start, header_start, failed_at));
-            }
-            errors.push(crate::ParseError::new(
-                crate::ParseErrorKind::SyntaxError("unexpected input".to_string()),
-                span,
-            ));
-        }
-    }
-
-    // Only a `DATE` token that is no calendar date gives this pass anything
-    // to report, and the recorder saw every token.
-    let dates_check = checks.is_none_or(line_checks::LineChecks::has_bad_date);
-    if dates_check || cfg!(debug_assertions) {
-        let before = errors.len();
-        report_invalid_dates(
-            source_file.syntax(),
-            stripped,
-            bom_offset,
-            &grammar_failures,
-            &mut errors,
-        );
-        debug_assert!(
-            dates_check || errors.len() == before,
-            "the line-check recorder missed an invalid date: {:?}",
-            &errors[before..]
-        );
-    }
-    // After `report_invalid_dates`, so an invalid date on a header is among
-    // the errors that swallow the indented line after it.
-    report_no_metadata_continuations(source_file.syntax(), stripped, bom_offset, &mut errors);
-    // After `report_invalid_dates` too: a metadata line with an error of its
-    // own (an invalid date included) is no repeat.
-    report_duplicate_metadata(source_file.syntax(), bom_offset, checks, &mut errors);
-    // Which push and pop directives take effect is beancount's grammar's
-    // call (a push on a line it fails pushes nothing; one its recovery
-    // builds in the middle of a line pushes), so where rledger reports
-    // errors, it is read from the error oracle's record of what beancount
-    // builds, the reference the reconciliation below uses too. A file with
-    // no error is one beancount's grammar reads whole, so every push and
-    // pop in the tree takes effect, and the oracle is not run for it.
-    let oracle_on = nesting.is_outermost() && super::oracle::enabled();
-    let reference =
-        (oracle_on && !errors.is_empty()).then(|| super::oracle::beancount::full_reference(source));
-    let state = push_pop_directives(&state_nodes, reference.as_ref(), source, bom_offset);
-    replay_push_pop_state(&state, &directive_starts, &mut directives, &mut errors);
-    errors.sort_by_key(|e| e.span.start);
-    // Before any pass quiets an error: the formatter copies a directive
-    // holding a quieted one verbatim too (`ParseResult::defect_spans`).
-    let defect_spans: Vec<crate::Span> = errors.iter().map(|e| e.span).collect();
-    // Both only rename errors already found, and a clean file has none: the
-    // second would scan the whole source for `#!` and `#+` to learn that.
-    if !errors.is_empty() {
-        name_misspelled_booleans(&mut errors, stripped, bom_offset);
-        name_mid_line_hash_comments(&mut errors, stripped, bom_offset);
-    }
-    // Make the errors agree with beancount's, computed from its grammar (the
-    // error oracle): the passes above find rledger's own diagnostics, and the
-    // reconciler decides which of them stand on each line, and adds the ones
-    // beancount reports that they miss. It always runs (only drift tooling
-    // turns it off, `oracle::without_reconciliation`).
-    if oracle_on {
-        errors = match &reference {
-            Some(r) => super::oracle::beancount::reconcile_errors_with(source, errors, r),
-            None => super::oracle::beancount::reconcile_errors(source, errors),
-        };
-    }
-
-    // Post-pass: align directive spans with the legacy parser's
-    // convention (skip leading trivia, extend through inter-
-    // directive trivia to the next directive's start).
-    fixup_directive_spans(&source_file, bom_offset, &directive_nodes, &mut directives);
-
-    // Pre-compute the file-wide formatter alignment from the
-    // same `source_file` we just walked, so the formatter (and
-    // every LSP handler that calls it) can skip the O(N_postings)
-    // re-walk on every format request. See
-    // `ParseResult::alignment` rustdoc for the cache contract;
-    // the equivalence with a fresh `compute_alignment` call is
-    // pinned by `parse_result_alignment_cache::*` (lib.rs tests).
-    // NOT computed here: `compute_alignment` walks the tree through the red
-    // ast accessors, and rowan allocates a `Box<NodeData>` per red node with
-    // no recycling. Doing it eagerly charged every parse for a formatter pass
-    // it usually never reads — 5.7%-12.3% of instructions by workload. See
-    // `ParseResult::alignment`, which computes on first use and caches.
-    let alignment = std::sync::OnceLock::new();
+    // The whole tree is one chunk.
+    conversion.chunk(&source_file, line_checks.as_ref());
 
     // Capture the green root before we drop `source_file`. `.green()`
     // borrows (`&GreenNodeData`), so promote to an owned `GreenNode`; it is
@@ -643,21 +151,719 @@ fn parse_via_cst_inner(
     // returning `Cow<GreenNodeData>` to returning `&GreenNodeData`, so the
     // promotion now goes through `ToOwned` instead of `Cow::into_owned`.
     let syntax_root = source_file.syntax().green().to_owned();
+    conversion.finish(nesting.is_outermost(), syntax_root)
+}
 
-    ParseResult {
-        directives,
-        options,
-        includes,
-        plugins,
-        comments,
-        errors,
-        warnings,
-        currency_occurrences,
-        account_occurrences,
+/// Spike (streamed parse, `perf/streaming-parse-spike`): [`crate::parse_without_occurrences`],
+/// converting the tree a chunk of top-level items at a time as the builder
+/// finishes it and dropping each chunk's tree after, instead of building
+/// the whole file's tree and converting it afterwards. The result is the
+/// same but for `syntax_root`, which is an empty `SOURCE_FILE` (so the
+/// formatter's `alignment` is not available): for the loader, which reads
+/// neither.
+///
+/// `chunk_bytes` is the smallest chunk in bytes of source (0: every item is
+/// a chunk); `max_cached_tokens` bounds the tree builder's token cache,
+/// which otherwise keeps every distinct token of the file alive.
+#[doc(hidden)]
+#[must_use]
+pub fn parse_streamed_without_occurrences(
+    source: &str,
+    chunk_bytes: usize,
+    max_cached_tokens: usize,
+) -> ParseResult {
+    struct Sink<'c, 's> {
+        conversion: &'c mut Conversion<'s>,
+        chunk_bytes: usize,
+        max_cached_tokens: usize,
+    }
+    impl<'s> super::parser::ChunkSink<line_checks::Recorder<'s>> for Sink<'_, 's> {
+        const ACTIVE: bool = true;
+        fn chunk_bytes(&self) -> usize {
+            self.chunk_bytes
+        }
+        fn max_cached_tokens(&self) -> usize {
+            self.max_cached_tokens
+        }
+        fn chunk(
+            &mut self,
+            root: crate::SyntaxNode,
+            end: usize,
+            recorder: &mut line_checks::Recorder<'s>,
+        ) {
+            let checks = recorder.take_chunk(end);
+            #[allow(clippy::expect_used)]
+            let source_file =
+                SourceFile::cast(root).expect("a chunk's root is a SOURCE_FILE");
+            self.conversion.chunk(&source_file, Some(&checks));
+        }
+    }
+    let nesting = super::oracle::NestingGuard::enter();
+    let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
+    let mut conversion = Conversion::new(
+        source,
+        stripped,
         has_leading_bom,
-        syntax_root,
-        alignment,
-        defect_spans,
+        /* collect_occurrences = */ false,
+        /* use_green = */ true,
+    );
+    let mut recorder = line_checks::Recorder::new(stripped);
+    let root = super::parser::build_structured_stripped_chunked(
+        stripped,
+        &mut recorder,
+        &mut Sink {
+            conversion: &mut conversion,
+            chunk_bytes,
+            max_cached_tokens,
+        },
+    );
+    debug_assert!(
+        recorder.finish().is_empty(),
+        "every recorded line belongs to a chunk"
+    );
+    conversion.finish(nesting.is_outermost(), root.green().to_owned())
+}
+
+/// What a parse has converted so far: the whole tree's, or (streamed) the
+/// chunks' handed over so far. [`Self::chunk`] converts a tree, or a chunk
+/// of one; [`Self::finish`] runs what needs every directive and error.
+struct Conversion<'s> {
+    source: &'s str,
+    stripped: &'s str,
+    has_leading_bom: bool,
+    bom_offset: u32,
+    collect_occurrences: bool,
+    use_green: bool,
+    directives: Vec<Spanned<Directive>>,
+    /// Per converted directive (parallel to `directives`): its node's start,
+    /// its content's start and its node's end, BOM frame, for the span
+    /// fixup (`fixup_directive_spans`).
+    converted: Vec<(usize, usize, usize)>,
+    /// Every directive-castable top-level node's start and content start,
+    /// BOM frame (`fixup_directive_spans`).
+    all_starts: Vec<(usize, usize)>,
+    options: Vec<(String, String, Span)>,
+    includes: Vec<(String, Span)>,
+    plugins: Vec<(String, Option<String>, Span)>,
+    comments: Vec<Spanned<String>>,
+    errors: Vec<crate::ParseError>,
+    currency_occurrences: Vec<Spanned<Currency>>,
+    account_occurrences: Vec<Spanned<rustledger_core::Account>>,
+    /// The pushtag/poptag/pushmeta/popmeta directives, in source order, each
+    /// with its span (`node_content_span`); the node is detached from its
+    /// tree, so a streamed chunk is not kept alive by one.
+    state_nodes: Vec<(ast::Directive, Span)>,
+    /// Where each converted directive starts (parallel to `directives`).
+    directive_starts: Vec<usize>,
+    /// The metadata keys, accounts and currencies of the file, shared by
+    /// every converter, green and red, across every chunk of a streamed
+    /// parse (`green::ParseStrings`).
+    strings: super::green::ParseStrings,
+    header_tokens: Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
+    /// The previous chunk's errors that swallow the next line
+    /// (`report_invalid_dates`), and the lines after its last item it left
+    /// to this one (`report_no_metadata_continuations`): what a streamed
+    /// parse carries from chunk to chunk.
+    dates_carry: Vec<usize>,
+    no_meta_carried: Vec<(usize, usize, &'static str)>,
+}
+
+impl<'s> Conversion<'s> {
+    fn new(
+        source: &'s str,
+        stripped: &'s str,
+        has_leading_bom: bool,
+        collect_occurrences: bool,
+        use_green: bool,
+    ) -> Self {
+        Self {
+            source,
+            stripped,
+            has_leading_bom,
+            bom_offset: if has_leading_bom { 3 } else { 0 },
+            collect_occurrences,
+            use_green,
+            directives: Vec::new(),
+            converted: Vec::new(),
+            all_starts: Vec::new(),
+            options: Vec::new(),
+            includes: Vec::new(),
+            plugins: Vec::new(),
+            comments: Vec::new(),
+            errors: Vec::new(),
+            currency_occurrences: Vec::new(),
+            account_occurrences: Vec::new(),
+            state_nodes: Vec::new(),
+            directive_starts: Vec::new(),
+            strings: super::green::ParseStrings::new(),
+            header_tokens: Vec::new(),
+            dates_carry: Vec::new(),
+            no_meta_carried: Vec::new(),
+        }
+    }
+
+    /// Converts `source_file`: the whole tree, or a streamed chunk of it
+    /// (whose `PAD` child stands for the text before it, so its nodes have
+    /// their offsets in the whole tree). `checks` is what the recorder found
+    /// in this tree's items.
+    ///
+    /// Every pass here reads only the items of `source_file` and the errors
+    /// they produce: a chunk's errors are collected apart and appended, so a
+    /// streamed parse produces, chunk by chunk, what the whole tree produces
+    /// pass by pass, and the stable sort in [`Self::finish`] orders both the
+    /// same (an error lies in its own item's text).
+    #[allow(clippy::too_many_lines)]
+    fn chunk(&mut self, source_file: &SourceFile, checks: Option<&line_checks::LineChecks>) {
+        let stripped = self.stripped;
+        let bom_offset = self.bom_offset;
+        let collect_occurrences = self.collect_occurrences;
+        let use_green = self.use_green;
+        // Count first, allocate once: both vecs grow 1:1 with producing
+        // directives, and doubling a `Vec<Spanned<Directive>>` on the way to
+        // 2M entries re-copied 2^21 × 192 B of entries (402,653,184 B total,
+        // DHAT `profile_pipeline` on `1M.beancount`). The count is a walk of
+        // the root's green children (a slice, no allocation, no red nodes),
+        // the same pattern `green.rs` uses for `posting_count` (measured
+        // 81.0 -> 71.2 ms there). It is an upper bound: the loop below emits
+        // only the producing kinds, not the state-only ones (option /
+        // include / plugin / push* / pop*).
+        let directive_capacity = directive_child_count(source_file);
+        self.directives.reserve(directive_capacity);
+        self.converted.reserve(directive_capacity);
+        self.directive_starts.reserve(directive_capacity);
+        // Single-pass descendants walk that yields inline errors,
+        // top-level comments, and currency occurrences (replaces three
+        // separate `descendants_with_tokens` walks at 3·O(N) → 1·O(N)).
+        let DescendantsWalkResult {
+            inline_errors,
+            top_level_comments,
+            currency_occurrences,
+            account_occurrences,
+            cost_brace_errors,
+            link_meta_errors,
+            custom_pushmeta_errors,
+        } = if use_green {
+            // Without occurrences to collect, a file whose tree builder found
+            // nothing the walk reports on (no invalid token, cost-spec defect, link
+            // value, `custom` or `pushmeta`) needs no walk: the recorder collected
+            // its column-0 comments, the walk's one other product. Debug builds
+            // walk anyway and assert the two agree.
+            let walk_free = checks
+                .filter(|_| !collect_occurrences)
+                .and_then(|c| c.walk_free_comments(stripped, bom_offset as usize));
+            match walk_free {
+                Some(top_level_comments) => {
+                    let skipped = DescendantsWalkResult {
+                        inline_errors: Vec::new(),
+                        top_level_comments,
+                        currency_occurrences: Vec::new(),
+                        account_occurrences: Vec::new(),
+                        cost_brace_errors: Vec::new(),
+                        link_meta_errors: Vec::new(),
+                        custom_pushmeta_errors: Vec::new(),
+                    };
+                    #[cfg(debug_assertions)]
+                    {
+                        let walked = super::green::walk_descendants(
+                            source_file.syntax(),
+                            stripped,
+                            bom_offset,
+                            false,
+                        );
+                        debug_assert_eq!(
+                            (
+                                &walked.inline_errors,
+                                &walked.top_level_comments,
+                                &walked.cost_brace_errors,
+                                &walked.link_meta_errors,
+                                &walked.custom_pushmeta_errors,
+                            ),
+                            (
+                                &skipped.inline_errors,
+                                &skipped.top_level_comments,
+                                &skipped.cost_brace_errors,
+                                &skipped.link_meta_errors,
+                                &skipped.custom_pushmeta_errors,
+                            ),
+                            "the line-check recorder disagrees with the descendants walk"
+                        );
+                    }
+                    skipped
+                }
+                // Green-tree walk (no per-node red allocation); byte-identical to red.
+                None => super::green::walk_descendants(
+                    source_file.syntax(),
+                    stripped,
+                    bom_offset,
+                    collect_occurrences,
+                ),
+            }
+        } else {
+            walk_descendants_once(source_file, bom_offset, collect_occurrences)
+        };
+        self.currency_occurrences.extend(currency_occurrences);
+        self.account_occurrences.extend(account_occurrences);
+
+        // Fused single pass over the top-level children replaces the
+        // five former per-child traversals (error-node, transaction-body,
+        // indented-directive, custom-value diagnostics + section-marker
+        // comments). See `walk_top_level_once`.
+        let TopLevelWalkResult {
+            errors: top_level_errors,
+            section_marker_comments,
+        } = if use_green {
+            super::green::walk_top_level(source_file.syntax(), stripped, bom_offset, checks)
+        } else {
+            walk_top_level_once(source_file, stripped, bom_offset)
+        };
+
+        // Sorted and deduplicated by start in `finish`.
+        self.comments.extend(top_level_comments);
+        self.comments.extend(section_marker_comments);
+        let mut errors = top_level_errors;
+        // Three per-node shape rules — unclosed cost braces, links as metadata
+        // values, tags/links as custom/pushmeta values — in a FIXED order that
+        // both paths below reproduce.
+        //
+        // Green folds them into `walk_descendants`, which already visits every
+        // node, so they cost a `match` per node and nothing else. Red still runs
+        // them as three standalone whole-tree `descendants()` scans, each behind a
+        // byte-scan guard (`contains('{')` and friends) that skips the scan when
+        // the source cannot contain the construct at all.
+        //
+        // The guards are what made this cost invisible for so long: they are free
+        // on a ledger with no '{', '^' or '#', which is exactly the `simple`
+        // profiling shape. Real ledgers have tags and cost specs, and there the
+        // three red scans measured 7.46% of all instructions on `tagged` and
+        // 2.15% on `investment` (cachegrind ablation, 10k txns). Green — the path
+        // every caller but the parity test takes — no longer pays any of it.
+        //
+        // The green path needs no guards: no '{' in the source means the parser
+        // built no COST_SPEC node, so the folded rule finds nothing to report.
+        if use_green {
+            errors.extend(cost_brace_errors);
+            errors.extend(link_meta_errors);
+            errors.extend(custom_pushmeta_errors);
+        } else {
+            if stripped.contains('{') {
+                errors.extend(extract_unclosed_cost_brace_errors(
+                    source_file,
+                    stripped,
+                    bom_offset,
+                ));
+            }
+            if stripped.contains('^') {
+                errors.extend(extract_link_metadata_value_errors(source_file, bom_offset));
+            }
+            if stripped.contains('^') || stripped.contains('#') {
+                errors.extend(extract_custom_pushmeta_taglink_errors(
+                    source_file,
+                    bom_offset,
+                ));
+            }
+        }
+        errors.extend(
+            inline_errors
+                .into_iter()
+                .map(|e| name_a_currency_tail(e, stripped, bom_offset)),
+        );
+
+        // Every directive-castable top-level node's start (`fixup_directive_spans`).
+        self.all_starts.extend(
+            source_file
+                .syntax()
+                .children()
+                .filter(|n| ast::Directive::can_cast(n.kind()))
+                .map(|n| {
+                    let raw_start: u32 = n.text_range().start().into();
+                    let content_start = node_content_span(&n, bom_offset).start;
+                    ((raw_start + bom_offset) as usize, content_start)
+                }),
+        );
+
+        // Starts of the errors the walks above already reported, for the header
+        // check below: a header that already has an error is not checked again
+        // (one error per problem, as beancount reports the first one on a line).
+        let mut prior_error_starts: Vec<usize> = errors.iter().map(|e| e.span.start).collect();
+        prior_error_starts.sort_unstable();
+        let header_tokens = &mut self.header_tokens;
+        // `(error start, header start, grammar failure point)` for each directive
+        // the converter dropped with a whole-node error, in order, BOM frame. The
+        // node's span takes in leading blank and comment lines, so the header
+        // start is what places the error on its line; the failure point is
+        // `usize::MAX` when the header grammar finds no defect.
+        let mut grammar_failures: Vec<(usize, usize, usize)> = Vec::new();
+
+        for directive in source_file.directives() {
+            // Helper to push a successfully-converted directive
+            // alongside its CST node so the post-pass span fixup
+            // can index them in parallel.
+            let cst_node = directive.syntax().clone();
+            let node_start = usize::from(cst_node.text_range().start());
+            // `is_directive_producing` tracks whether THIS arm is
+            // expected to emit a `Spanned<Directive>` (the 12
+            // directive types). The catch-all below uses it to
+            // surface a `SyntaxError` when a producing converter
+            // returned `None` without emitting a more specific
+            // diagnostic - the silent-drop class of bug the integ
+            // tests caught for `2024-01-01 open` (no account),
+            // `balance Assets:X` (no amount), etc.
+            let is_directive_producing = matches!(
+                directive,
+                ast::Directive::Open(_)
+                    | ast::Directive::Close(_)
+                    | ast::Directive::Commodity(_)
+                    | ast::Directive::Note(_)
+                    | ast::Directive::Document(_)
+                    | ast::Directive::Event(_)
+                    | ast::Directive::Query(_)
+                    | ast::Directive::Price(_)
+                    | ast::Directive::Balance(_)
+                    | ast::Directive::Pad(_)
+                    | ast::Directive::Custom(_)
+                    | ast::Directive::Transaction(_)
+            );
+            let errors_before = errors.len();
+            let pushed_directive = match directive {
+                ast::Directive::Open(node) => convert_open(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Close(node) => convert_close(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Commodity(node) => {
+                    convert_commodity(&node, bom_offset, &mut errors, &mut self.strings)
+                }
+                ast::Directive::Note(node) => convert_note(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Document(node) => {
+                    convert_document(&node, bom_offset, &mut errors, &mut self.strings)
+                }
+                ast::Directive::Event(node) => convert_event(&node, bom_offset, &mut errors),
+                ast::Directive::Query(node) => convert_query(&node, bom_offset, &mut errors),
+                // Green for the plain shape, red for everything else, as for
+                // transactions below (`green::plain_value_directive`).
+                ast::Directive::Price(node) => use_green
+                    .then(|| {
+                        let base = u32::from(node.syntax().text_range().start()) as usize
+                            + bom_offset as usize;
+                        super::green::convert_price(node.syntax().green(), base, &mut self.strings)
+                    })
+                    .flatten()
+                    .or_else(|| convert_price(&node, bom_offset, &mut errors, &mut self.strings)),
+                ast::Directive::Balance(node) => use_green
+                    .then(|| {
+                        let base = u32::from(node.syntax().text_range().start()) as usize
+                            + bom_offset as usize;
+                        super::green::convert_balance(node.syntax().green(), base, &mut self.strings)
+                    })
+                    .flatten()
+                    .or_else(|| convert_balance(&node, bom_offset, &mut errors, &mut self.strings)),
+                ast::Directive::Pad(node) => convert_pad(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Custom(node) => convert_custom(&node, bom_offset, &mut errors),
+                ast::Directive::Transaction(node) => {
+                    // Green-tree conversion (no red-node allocation) with a red
+                    // fallback for transactions it doesn't yet handle exactly. The
+                    // green path returns `Some` only when its output is identical to
+                    // red's, so the hybrid is output-equivalent to the pure-red path.
+                    let green = node.syntax().green();
+                    let base = u32::from(node.syntax().text_range().start()) as usize
+                        + bom_offset as usize;
+                    let green_dir = if use_green {
+                        super::green::convert_transaction(green, base, &mut self.strings)
+                    } else {
+                        None
+                    };
+                    match green_dir {
+                        Some(d) => Some(d),
+                        None => convert_transaction(&node, bom_offset, &mut errors, &mut self.strings),
+                    }
+                }
+                ast::Directive::Option(node) => {
+                    if let Some(triple) = convert_option(&node, bom_offset) {
+                        self.options.push(triple);
+                    }
+                    None
+                }
+                ast::Directive::Include(node) => {
+                    if let Some(pair) = convert_include(&node, bom_offset) {
+                        self.includes.push(pair);
+                    }
+                    None
+                }
+                ast::Directive::Plugin(node) => {
+                    if let Some(triple) = convert_plugin(&node, bom_offset) {
+                        self.plugins.push(triple);
+                    }
+                    None
+                }
+                // State-only: the tag and metadata stacks are replayed after the
+                // walk (`replay_push_pop_state`). Kept detached from the tree
+                // (`SyntaxNode::new_root` of its own green node), with the span
+                // it has in it: the replay reads only its tokens' text.
+                ast::Directive::Pushtag(_)
+                | ast::Directive::Poptag(_)
+                | ast::Directive::Pushmeta(_)
+                | ast::Directive::Popmeta(_) => {
+                    let span = node_content_span(directive.syntax(), bom_offset);
+                    let detached = crate::SyntaxNode::new_root(directive.syntax().green().to_owned());
+                    if let Some(detached) = ast::Directive::cast(detached) {
+                        self.state_nodes.push((detached, span));
+                    }
+                    None
+                }
+            };
+            // A header line beancount's grammar refuses (#2802). Checked only when
+            // nothing else has reported an error on this directive yet, and it
+            // REPORTS BUT DOES NOT DROP, for the same reason as
+            // `reject_tags_and_links`: the directive still loads, so one stray
+            // character does not cascade into unopened-account errors.
+            //
+            // A tag or link the directive does not take (`reject_tags_and_links`)
+            // is no reason to skip it: beancount reports the first defect on the
+            // line, so one before the tag (`close Assets:A TRUE #t`, at the
+            // `TRUE`) is reported in the tag's place. Otherwise an invalid token
+            // between the two (`TRUE $x #t`) left the line with the token's error
+            // alone, as the tag's was dropped after it, and the defect was never
+            // looked for (#2968).
+            let converted_or_stateful = pushed_directive.is_some() || !is_directive_producing;
+            let only_tag_rejections = errors.len() > errors_before
+                && errors[errors_before..].iter().all(is_tag_or_link_rejection);
+            // Each line check runs where the tree builder's recorder found a line
+            // it reports on (`line_checks::must_check`); debug builds run it on
+            // every other item too and assert it reports nothing.
+            let header_check = line_checks::must_check(checks, node_start, line_checks::HEADER);
+            if converted_or_stateful
+                && (errors.len() == errors_before || only_tag_rejections)
+                && (header_check || cfg!(debug_assertions))
+                && let Some(err) = directive_header_check(
+                    &cst_node,
+                    stripped,
+                    bom_offset,
+                    &prior_error_starts,
+                    header_tokens,
+                )
+            {
+                debug_assert!(
+                    header_check,
+                    "the line-check recorder missed a header defect: {err:?}"
+                );
+                if !only_tag_rejections {
+                    errors.push(err);
+                } else if err.span.start < errors[errors_before].span.start {
+                    errors.truncate(errors_before);
+                    errors.push(err);
+                }
+            }
+            let posting_check = line_checks::must_check(checks, node_start, line_checks::POSTING);
+            if pushed_directive.is_some()
+                && cst_node.kind() == crate::SyntaxKind::TRANSACTION
+                && (posting_check || cfg!(debug_assertions))
+            {
+                let before = errors.len();
+                posting_line_check(
+                    &cst_node,
+                    stripped,
+                    bom_offset,
+                    &prior_error_starts,
+                    errors_before,
+                    &mut errors,
+                    header_tokens,
+                );
+                debug_assert!(
+                    posting_check || errors.len() == before,
+                    "the line-check recorder missed a posting defect: {:?}",
+                    &errors[before..]
+                );
+            }
+            let meta_check = line_checks::must_check(checks, node_start, line_checks::META);
+            if converted_or_stateful && (meta_check || cfg!(debug_assertions)) {
+                let before = errors.len();
+                meta_entry_check(
+                    &cst_node,
+                    stripped,
+                    bom_offset,
+                    &prior_error_starts,
+                    errors_before,
+                    &mut errors,
+                    header_tokens,
+                );
+                debug_assert!(
+                    meta_check || errors.len() == before,
+                    "the line-check recorder missed a metadata defect: {:?}",
+                    &errors[before..]
+                );
+            }
+            if let Some(spanned) = pushed_directive {
+                let content_start = node_content_span(&cst_node, bom_offset).start;
+                let range = cst_node.text_range();
+                self.directive_starts.push(content_start);
+                self.directives.push(spanned);
+                self.converted.push((
+                    (u32::from(range.start()) + bom_offset) as usize,
+                    content_start,
+                    (u32::from(range.end()) + bom_offset) as usize,
+                ));
+            } else if is_directive_producing && errors.len() == errors_before {
+                // Producing converter silently dropped the directive
+                // (typically: a required field like an account on
+                // `open`, an amount on `balance`, or a source account
+                // on `pad` was missing). Mirror the legacy parser's
+                // top-level error-recovery path which emits a
+                // `SyntaxError("unexpected input")` for the failed
+                // span so downstream tooling sees the same shape.
+                // The node's span takes in the blank and comment lines before it;
+                // the error starts at the header, where beancount reports it.
+                let mut span = node_span(&cst_node, bom_offset);
+                // Where beancount's grammar fails on the header line, so a bad
+                // date after that point does not swallow this error
+                // (`report_invalid_dates`).
+                if super::directive_header::directive_keyword(cst_node.kind()).is_some() {
+                    let off = bom_offset as usize;
+                    let end = header_line_tokens(&cst_node, header_tokens);
+                    let header_start = header_tokens
+                        .first()
+                        .map_or(span.start, |(_, r)| r.start + off);
+                    let failed_at = super::directive_header::first_header_defect(
+                        cst_node.kind(),
+                        header_tokens,
+                        end,
+                        stripped,
+                    )
+                    .map_or(usize::MAX, |defect| defect.range.start + off);
+                    span = Span::new(header_start.min(span.end), span.end);
+                    grammar_failures.push((span.start, header_start, failed_at));
+                }
+                errors.push(crate::ParseError::new(
+                    crate::ParseErrorKind::SyntaxError("unexpected input".to_string()),
+                    span,
+                ));
+            }
+        }
+
+        // Only a `DATE` token that is no calendar date gives this pass anything
+        // to report, and the recorder saw every token.
+        let dates_check = checks.is_none_or(line_checks::LineChecks::has_bad_date);
+        if dates_check || cfg!(debug_assertions) {
+            let before = errors.len();
+            report_invalid_dates(
+                source_file.syntax(),
+                stripped,
+                bom_offset,
+                &grammar_failures,
+                &mut errors,
+                &mut self.dates_carry,
+            );
+            debug_assert!(
+                dates_check || errors.len() == before,
+                "the line-check recorder missed an invalid date: {:?}",
+                &errors[before..]
+            );
+        } else {
+            // What the pass hands the next chunk when it has nothing to report.
+            self.dates_carry = swallowing_error_starts(&errors, bom_offset as usize);
+        }
+        // After `report_invalid_dates`, so an invalid date on a header is among
+        // the errors that swallow the indented line after it.
+        report_no_metadata_continuations(
+            source_file.syntax(),
+            stripped,
+            bom_offset,
+            &mut errors,
+            &mut self.no_meta_carried,
+        );
+        // After `report_invalid_dates` too: a metadata line with an error of its
+        // own (an invalid date included) is no repeat.
+        report_duplicate_metadata(source_file.syntax(), bom_offset, checks, &mut errors);
+        self.errors.append(&mut errors);
+    }
+
+    /// What needs every directive and error: the push/pop replay, the error
+    /// order and the reconciliation with beancount's errors, and the
+    /// directives' spans.
+    fn finish(self, outermost: bool, syntax_root: rowan::GreenNode) -> ParseResult {
+        let Self {
+            source,
+            stripped,
+            has_leading_bom,
+            bom_offset,
+            mut directives,
+            converted,
+            all_starts,
+            options,
+            includes,
+            plugins,
+            mut comments,
+            mut errors,
+            currency_occurrences,
+            account_occurrences,
+            state_nodes,
+            directive_starts,
+            ..
+        } = self;
+        // Merge in source order; the two helpers' classifiers are
+        // disjoint today (STAR-first vs COMMENT-kind-first) but
+        // dedup-by-start keeps the invariant local.
+        comments.sort_by_key(|s| s.span.start);
+        comments.dedup_by_key(|s| s.span.start);
+        let warnings = Vec::new();
+        // Which push and pop directives take effect is beancount's grammar's
+        // call (a push on a line it fails pushes nothing; one its recovery
+        // builds in the middle of a line pushes), so where rledger reports
+        // errors, it is read from the error oracle's record of what beancount
+        // builds, the reference the reconciliation below uses too. A file with
+        // no error is one beancount's grammar reads whole, so every push and
+        // pop in the tree takes effect, and the oracle is not run for it.
+        let oracle_on = outermost && super::oracle::enabled();
+        let reference = (oracle_on && !errors.is_empty())
+            .then(|| super::oracle::beancount::full_reference(source));
+        let state = push_pop_directives(state_nodes, reference.as_ref(), source);
+        replay_push_pop_state(&state, &directive_starts, &mut directives, &mut errors);
+        errors.sort_by_key(|e| e.span.start);
+        // Before any pass quiets an error: the formatter copies a directive
+        // holding a quieted one verbatim too (`ParseResult::defect_spans`).
+        let defect_spans: Vec<crate::Span> = errors.iter().map(|e| e.span).collect();
+        // Both only rename errors already found, and a clean file has none: the
+        // second would scan the whole source for `#!` and `#+` to learn that.
+        if !errors.is_empty() {
+            name_misspelled_booleans(&mut errors, stripped, bom_offset);
+            name_mid_line_hash_comments(&mut errors, stripped, bom_offset);
+        }
+        // Make the errors agree with beancount's, computed from its grammar (the
+        // error oracle): the passes above find rledger's own diagnostics, and the
+        // reconciler decides which of them stand on each line, and adds the ones
+        // beancount reports that they miss. It always runs (only drift tooling
+        // turns it off, `oracle::without_reconciliation`).
+        if oracle_on {
+            errors = match &reference {
+                Some(r) => super::oracle::beancount::reconcile_errors_with(source, errors, r),
+                None => super::oracle::beancount::reconcile_errors(source, errors),
+            };
+        }
+
+        // Post-pass: align directive spans with the legacy parser's
+        // convention (skip leading trivia, extend through inter-
+        // directive trivia to the next directive's start).
+        let source_end = stripped.len() + bom_offset as usize;
+        fixup_directive_spans(&all_starts, source_end, &converted, &mut directives);
+
+        // NOT computed here: `compute_alignment` walks the tree through the red
+        // ast accessors, and rowan allocates a `Box<NodeData>` per red node with
+        // no recycling. Doing it eagerly charged every parse for a formatter pass
+        // it usually never reads — 5.7%-12.3% of instructions by workload. See
+        // `ParseResult::alignment`, which computes on first use and caches.
+        let alignment = std::sync::OnceLock::new();
+
+        ParseResult {
+            directives,
+            options,
+            includes,
+            plugins,
+            comments,
+            errors,
+            warnings,
+            currency_occurrences,
+            account_occurrences,
+            has_leading_bom,
+            syntax_root,
+            alignment,
+            defect_spans,
+        }
     }
 }
 
@@ -831,6 +1037,9 @@ fn convert_open(
 /// name when it reads the token, before the statement fails, so it reports it
 /// either way. Walks the tokens after the node's last content token only up to
 /// the first line that is not an indented comment.
+///
+/// Reads past the node, into the next top-level item: a streamed parse
+/// (`cst::parser::ChunkSink`) never ends a chunk after an `open` for it.
 fn open_body_holds_a_failed_line(node: &crate::SyntaxNode) -> bool {
     use crate::SyntaxKind as K;
     let mut last_content = None;
@@ -4355,14 +4564,11 @@ fn transaction_header_check(
 /// "b"pushtag #t`), though rledger's tree holds it inside another node, or in
 /// none: its text is read on its own then.
 fn push_pop_directives(
-    state_nodes: &[ast::Directive],
+    state_nodes: Vec<(ast::Directive, Span)>,
     reference: Option<&super::oracle::Reference>,
     source: &str,
-    bom_offset: u32,
 ) -> Vec<(ast::Directive, Span)> {
-    let in_tree = state_nodes
-        .iter()
-        .map(|d| (d.clone(), node_content_span(d.syntax(), bom_offset)));
+    let in_tree = state_nodes.into_iter();
     let Some(reference) = reference else {
         return in_tree.collect();
     };
@@ -5903,6 +6109,18 @@ pub fn parse_date_token(text: &str) -> Option<NaiveDate> {
     naive_date(year, month.parse().ok()?, day.parse().ok()?)
 }
 
+/// Where each error that swallows the next line (`swallows_the_next_line`)
+/// starts, sorted, stripped frame: what `previous_line_is_a_gap` reads.
+fn swallowing_error_starts(errors: &[crate::ParseError], off: usize) -> Vec<usize> {
+    let mut starts: Vec<usize> = errors
+        .iter()
+        .filter(|e| swallows_the_next_line(&e.kind))
+        .map(|e| e.span.start.saturating_sub(off))
+        .collect();
+    starts.sort_unstable();
+    starts
+}
+
 /// Report every `DATE` token that is not a real calendar date, wherever it
 /// stands, and let that error stand for its line's grammar errors, as
 /// beancount does (#2856).
@@ -5942,6 +6160,7 @@ fn report_invalid_dates(
     bom_offset: u32,
     grammar_failures: &[(usize, usize, usize)],
     errors: &mut Vec<crate::ParseError>,
+    carry: &mut Vec<usize>,
 ) {
     use crate::SyntaxKind as K;
     let off = bom_offset as usize;
@@ -5960,7 +6179,12 @@ fn report_invalid_dates(
             match child {
                 rowan::NodeOrToken::Node(n) => {
                     let len = usize::from(n.text_len());
-                    stack.push((n.to_owned(), at));
+                    // A streamed chunk's stand-in for the text before it.
+                    if <crate::BeancountLanguage as rowan::Language>::kind_from_raw(n.kind())
+                        != K::PAD
+                    {
+                        stack.push((n.to_owned(), at));
+                    }
                     at += len;
                 }
                 rowan::NodeOrToken::Token(t) => {
@@ -5981,6 +6205,7 @@ fn report_invalid_dates(
         }
     }
     if bad.is_empty() {
+        *carry = swallowing_error_starts(errors, off);
         return;
     }
     bad.sort_unstable_by_key(|r| r.start);
@@ -6084,12 +6309,11 @@ fn report_invalid_dates(
     // Where every error starts, sorted, stripped frame.
     // Only an error that swallows the next line keeps a directive that takes
     // no metadata from leaving a gap (`swallows_the_next_line`).
-    let mut error_starts: Vec<usize> = errors
-        .iter()
-        .filter(|e| swallows_the_next_line(&e.kind))
-        .map(|e| e.span.start.saturating_sub(off))
-        .collect();
-    error_starts.sort_unstable();
+    let own = swallowing_error_starts(errors, off);
+    // The previous chunk's too, in a streamed parse: the line before a
+    // chunk's first line is the previous chunk's (`previous_line_is_a_gap`).
+    let mut error_starts = std::mem::replace(carry, own.clone());
+    error_starts.extend(own);
     let reaches_a_bad_date = |span: &Span| {
         let j = grammar_failures.partition_point(|&(start, _, _)| start < span.start);
         let (anchor, failed_at) = match grammar_failures.get(j) {
@@ -6586,40 +6810,26 @@ fn directive_child_count(source_file: &SourceFile) -> usize {
 /// inter-directive trivia up to where the NEXT directive begins.
 /// Computed in a post-pass since each directive's end depends on
 /// the next one's start.
+///
+/// `all_starts` holds `(node start, content start)` of EVERY top-level
+/// Directive-castable node (including pushtag/poptag/pushmeta/popmeta that
+/// we filter out of the `ParseResult`) so the "next directive's start"
+/// boundary used for span end-fixup matches the legacy parser: there, each
+/// visible directive's span ends at the next /input/ directive's start,
+/// regardless of whether that next directive is preserved. `converted` holds
+/// `(node start, content start, node end)` per converted directive, parallel
+/// to `directives`. Both BOM frame; collected by `Conversion::chunk`, chunk
+/// by chunk in a streamed parse.
 fn fixup_directive_spans(
-    source_file: &SourceFile,
-    bom_offset: u32,
-    converted_nodes: &[crate::SyntaxNode],
+    all_starts: &[(usize, usize)],
+    source_end: usize,
+    converted: &[(usize, usize, usize)],
     directives: &mut [Spanned<Directive>],
 ) {
     debug_assert_eq!(
-        converted_nodes.len(),
+        converted.len(),
         directives.len(),
-        "converted_nodes and directives must be parallel arrays"
-    );
-
-    // Walk EVERY top-level Directive-castable child (including
-    // pushtag/poptag/pushmeta/popmeta that we filter out of the
-    // ParseResult) so the "next directive's start" boundary used
-    // for span end-fixup matches the legacy parser: there, each
-    // visible directive's span ends at the next /input/
-    // directive's start, regardless of whether that next
-    // directive is preserved.
-    // Same green count as the conversion loop's capacity hint: this walk
-    // produces one entry per Directive-castable child, so it is exact here
-    // rather than an upper bound.
-    let mut all_starts: Vec<(usize, usize)> =
-        Vec::with_capacity(directive_child_count(source_file));
-    all_starts.extend(
-        source_file
-            .syntax()
-            .children()
-            .filter(|n| ast::Directive::can_cast(n.kind()))
-            .map(|n| {
-                let raw_start: u32 = n.text_range().start().into();
-                let content_start = node_content_span(&n, bom_offset).start;
-                ((raw_start + bom_offset) as usize, content_start)
-            }),
+        "converted and directives must be parallel arrays"
     );
 
     // `all_starts` is built from `children()`, i.e. siblings in document
@@ -6633,26 +6843,20 @@ fn fixup_directive_spans(
          failure here means the enumeration is no longer document-ordered",
     );
 
-    let source_end: usize =
-        (u32::from(source_file.syntax().text_range().end()) + bom_offset) as usize;
-
     // For each converted directive, find its position in the all
     // list by raw_start (which is unique per CST node), then use
     // the NEXT all_starts content_start as its span end.
     //
-    // INVARIANT: every node in `converted_nodes` was yielded by
+    // INVARIANT: every converted node was yielded by
     // `source_file.directives()`, which is the same iteration
-    // `all_starts` filters from. So `position` always succeeds in
+    // `all_starts` filters from. So the search always succeeds in
     // well-formed input. Falling back to the node's own
-    // `text_range` rather than panicking keeps the parser usable
+    // extent rather than panicking keeps the parser usable
     // when a future change to the typed-AST surface ever de-syncs
     // those two enumerations - a `panic!()` reachable from user
     // input is a `#![forbid(unsafe_code)]`-class regression for an
     // LSP/WASM consumer.
-    for (i, spanned) in directives.iter_mut().enumerate() {
-        let node = &converted_nodes[i];
-        let raw_start: usize = (u32::from(node.text_range().start()) + bom_offset) as usize;
-        let node_end: usize = (u32::from(node.text_range().end()) + bom_offset) as usize;
+    for (spanned, &(raw_start, content_start, node_end)) in directives.iter_mut().zip(converted) {
         // Binary search, NOT a linear `position()` scan. This loop runs once
         // per directive over an `all_starts` that has one entry per
         // directive, so a linear probe made span fixup O(N^2) in the
@@ -6679,13 +6883,6 @@ fn fixup_directive_spans(
             // lines / column-0 comments above the directive when
             // LSP/miette renders the diagnostic, even though the
             // directive itself starts further down.
-            let content_start = node
-                .descendants_with_tokens()
-                .filter_map(rowan::NodeOrToken::into_token)
-                .find(|t| !is_trivia_kind(t.kind()))
-                .map_or(raw_start, |t| {
-                    (u32::from(t.text_range().start()) + bom_offset) as usize
-                });
             spanned.span = Span::new(content_start, node_end);
         }
     }
@@ -9951,17 +10148,27 @@ pub(super) fn invalid_token_name(text: &str) -> String {
 /// indented line, which `previous_line_is_a_gap` relies on too. Walks the
 /// green root's children and only these directives' tokens, so it costs no
 /// red nodes.
+///
+/// The indented line after the header can be the next top-level item (a
+/// directive that takes no metadata takes in no indented line): in a
+/// streamed parse that item can be in the next chunk, whose errors are not
+/// known yet. Such a line, once its header passed the swallowing test here,
+/// is left in `carried` (its start, end and keyword, stripped frame), and
+/// the next chunk's call decides it against that chunk's errors, which hold
+/// the line's. `root` covers the text up to `chunk_end`.
 fn report_no_metadata_continuations(
     root: &crate::SyntaxNode,
     stripped: &str,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    carried: &mut Vec<(usize, usize, &'static str)>,
 ) {
     use crate::SyntaxKind as K;
     use rowan::Language as _;
     use rowan::NodeOrToken;
     let bom = bom_offset as usize;
-    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    let chunk_end = usize::from(root.text_range().end());
+    let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
     let mut offset = 0usize;
     for child in root.green().children() {
         let len = match child {
@@ -10002,7 +10209,7 @@ fn report_no_metadata_continuations(
         }
         offset += len;
     }
-    if found.is_empty() {
+    if found.is_empty() && carried.is_empty() {
         return;
     }
     // Sorted starts (BOM frame) of the errors on a header that swallow the
@@ -10025,6 +10232,8 @@ fn report_no_metadata_continuations(
         let i = starts.partition_point(|&s| s < from + bom);
         starts.get(i).is_some_and(|&s| s < to + bom)
     };
+    // The lines the previous chunk left, which come first in the text.
+    let mut lines = std::mem::take(carried);
     for (header_start, line_start, keyword) in found {
         let rest = &stripped[line_start..];
         let line = &rest[..rest.find('\n').map_or(rest.len(), |i| i + 1)];
@@ -10034,11 +10243,17 @@ fn report_no_metadata_continuations(
         let indented = body.len() < line.len();
         let blank = body.trim_start_matches([' ', '\t', '\r', '\n']).is_empty();
         let line_end = line_start + line.len();
-        if !indented
-            || blank
-            || error_in(&swallowing, header_start, line_start)
-            || error_in(&syntax, line_start, line_end)
-        {
+        if !indented || blank || error_in(&swallowing, header_start, line_start) {
+            continue;
+        }
+        lines.push((line_start, line_end, keyword));
+    }
+    for (line_start, line_end, keyword) in lines {
+        if line_start >= chunk_end {
+            carried.push((line_start, line_end, keyword));
+            continue;
+        }
+        if error_in(&syntax, line_start, line_end) {
             continue;
         }
         errors.push(crate::ParseError::new(

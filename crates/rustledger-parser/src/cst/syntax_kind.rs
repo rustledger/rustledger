@@ -312,6 +312,12 @@ pub enum SyntaxKind {
     /// started at column 0. Every rule that reads a leading `WHITESPACE` as
     /// an indent leaves it alone.
     CR_BLANK,
+
+    /// Spike (streamed parse): stands in, as one node of shared leaves, for
+    /// the text before a chunk of a streamed parse, so the chunk's tree keeps
+    /// its absolute offsets (`cst::parser::Padding`). Never in a tree a
+    /// caller sees; the whole-tree walks skip it.
+    PAD,
 }
 
 impl SyntaxKind {
@@ -565,6 +571,7 @@ mod tests {
             SyntaxKind::AMOUNT,
             SyntaxKind::COST_SPEC,
             SyntaxKind::PRICE_ANNOTATION,
+            SyntaxKind::PAD,
         ];
         let observed_nodes: Vec<SyntaxKind> = all_kinds
             .iter()

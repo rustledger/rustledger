@@ -167,6 +167,94 @@ pub(super) trait BuildObserver {
 
 impl BuildObserver for () {}
 
+/// Spike (streamed parse): takes the tree a chunk at a time instead of
+/// whole. Between top-level items, once the items built since the last
+/// chunk span at least [`Self::chunk_bytes`], the builder hands them over as
+/// a tree of their own ([`Self::chunk`]) and drops them; the tree it returns
+/// at the end is then an empty `SOURCE_FILE`.
+///
+/// A chunk's root is a `SOURCE_FILE` whose first child is a [`Padding`]
+/// node as long as all the text before the chunk, so every node in it has
+/// the offset it has in the whole tree, and every converter and check reads
+/// it as it reads the whole tree. `()` takes nothing: the whole tree.
+pub(super) trait ChunkSink<O> {
+    /// Whether the tree is handed over in chunks at all.
+    const ACTIVE: bool = false;
+    /// The smallest chunk, in bytes of source (0: every item).
+    fn chunk_bytes(&self) -> usize {
+        0
+    }
+    /// Forget interned tokens past this many (see `TreeBuilder::trim_cache`).
+    fn max_cached_tokens(&self) -> usize {
+        usize::MAX
+    }
+    /// The next chunk: `root` covers the stripped text up to `end`.
+    fn chunk(&mut self, _root: SyntaxNode, _end: usize, _observer: &mut O) {}
+}
+
+impl<O> ChunkSink<O> for () {}
+
+/// Spike (streamed parse): `PAD` nodes of any length, built from shared
+/// leaves, so a chunk's padding costs a few dozen children whatever its
+/// length rather than its length in bytes.
+pub(super) struct Padding {
+    /// `levels[k]` is `2^k` bytes long.
+    levels: Vec<rowan::NodeOrToken<rowan::GreenNode, rowan::GreenToken>>,
+}
+
+impl Padding {
+    /// Leaves up to `2^LEAF_BITS` bytes are tokens of spaces; longer ones
+    /// are nodes of two copies of the level below.
+    const LEAF_BITS: usize = 12;
+
+    pub(super) const fn new() -> Self {
+        Self { levels: Vec::new() }
+    }
+
+    fn level(&mut self, k: usize) -> rowan::NodeOrToken<rowan::GreenNode, rowan::GreenToken> {
+        let kind: rowan::SyntaxKind = SyntaxKind::PAD.into();
+        while self.levels.len() <= k {
+            let next = self.levels.len();
+            let element = if next <= Self::LEAF_BITS {
+                rowan::NodeOrToken::Token(rowan::GreenToken::new(kind, &" ".repeat(1 << next)))
+            } else {
+                let below = self.levels[next - 1].clone();
+                rowan::NodeOrToken::Node(rowan::GreenNode::new(kind, [below.clone(), below]))
+            };
+            self.levels.push(element);
+        }
+        self.levels[k].clone()
+    }
+
+    /// A `PAD` node `len` bytes long.
+    pub(super) fn node(&mut self, len: usize) -> rowan::GreenNode {
+        let kind: rowan::SyntaxKind = SyntaxKind::PAD.into();
+        let mut children = Vec::new();
+        for k in (0..usize::BITS as usize).rev() {
+            if len & (1 << k) != 0 {
+                children.push(self.level(k));
+            }
+        }
+        rowan::GreenNode::new(kind, children)
+    }
+}
+
+/// Spike (streamed parse): [`build_structured_stripped`], handing the tree to
+/// `sink` a chunk at a time (see [`ChunkSink`]).
+pub(super) fn build_structured_stripped_chunked<O: BuildObserver, S: ChunkSink<O>>(
+    stripped: &str,
+    observer: &mut O,
+    sink: &mut S,
+) -> SyntaxNode {
+    parse_structured_from_sink(
+        stripped,
+        KindTokenIter::new_stripped(stripped),
+        observer,
+        None,
+        sink,
+    )
+}
+
 // Inlined into each of its three callers, as it was before it took a cache:
 // with the cache parameter the compiler stopped inlining it into the
 // converter's parse, which moved the lexer out of that loop and cost every
@@ -176,10 +264,44 @@ impl BuildObserver for () {}
 #[inline(always)]
 fn parse_structured_from<O: BuildObserver>(
     source: &str,
-    mut stream: KindTokenIter<'_>,
+    stream: KindTokenIter<'_>,
     observer: &mut O,
     cache: Option<&mut Option<TreeCache>>,
 ) -> SyntaxNode {
+    parse_structured_from_sink(source, stream, observer, cache, &mut ())
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
+    source: &str,
+    mut stream: KindTokenIter<'_>,
+    observer: &mut O,
+    cache: Option<&mut Option<TreeCache>>,
+    sink: &mut S,
+) -> SyntaxNode {
+    // Spike (streamed parse): the text handed over in chunks so far, and the
+    // padding that stands in for it in the next chunk.
+    fn flush<O, S: ChunkSink<O>>(
+        builder: &mut TreeBuilder,
+        observer: &mut O,
+        sink: &mut S,
+        flushed: &mut usize,
+        padding: &mut Padding,
+    ) {
+        let (kids, len) = builder.take_top_level();
+        let mut children = Vec::with_capacity(kids.len() + 1);
+        if *flushed > 0 {
+            children.push(rowan::NodeOrToken::Node(padding.node(*flushed)));
+        }
+        children.extend(kids);
+        let root = rowan::GreenNode::new(SyntaxKind::SOURCE_FILE.into(), children);
+        *flushed += len;
+        sink.chunk(SyntaxNode::new_root(root), *flushed, observer);
+        builder.trim_cache(sink.max_cached_tokens());
+    }
+    let mut flushed = 0usize;
+    let mut padding = Padding::new();
     let (mut builder, keep) = match cache {
         Some(slot) => (
             TreeBuilder::with_cache(slot.take().unwrap_or_default()),
@@ -337,11 +459,27 @@ fn parse_structured_from<O: BuildObserver>(
         builder.finish_node();
         observer.item_end();
         pending_leading.clear();
+        // Never after an `open`: `convert::open_body_holds_a_failed_line`
+        // reads the tokens after it, into the next item, so that item must
+        // be in the same chunk.
+        if S::ACTIVE && node_kind != SyntaxKind::OPEN_DIRECTIVE {
+            // Everything before `i` is built: the item ends where the next
+            // token starts.
+            let end = tokens.get(i).map_or(source.len(), |(_, r)| r.start);
+            if end - flushed >= sink.chunk_bytes().max(1) {
+                flush(&mut builder, observer, sink, &mut flushed, &mut padding);
+                debug_assert_eq!(flushed, end, "a chunk covers its text exactly");
+            }
+        }
     }
 
     // File-trailing trivia: drain any pending under SOURCE_FILE.
     emit_tokens(&mut builder, source, std::mem::take(&mut pending_leading));
 
+    if S::ACTIVE {
+        flush(&mut builder, observer, sink, &mut flushed, &mut padding);
+        debug_assert_eq!(flushed, source.len(), "the chunks cover the text");
+    }
     builder.finish_node();
     let (root, cache) = builder.finish_keeping_cache();
     if let Some(slot) = keep {

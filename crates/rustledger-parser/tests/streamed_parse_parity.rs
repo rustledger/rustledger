@@ -1,0 +1,213 @@
+//! Spike (`perf/streaming-parse-spike`): the streamed parse
+//! (`parse_streamed_without_occurrences`, which converts the tree a chunk of
+//! top-level items at a time and drops each chunk's tree) reports exactly
+//! what the whole-tree lean parse (`parse_without_occurrences`) reports:
+//! directives with their spans, errors in order, options, includes, plugins,
+//! comments, warnings, the BOM flag and the defect spans. Every comparison
+//! runs at several chunk sizes, the smallest one item per chunk, and with the
+//! tree builder's token cache trimmed after every chunk.
+//!
+//! `STREAMED_PARITY_DIRS` (colon-separated) adds every file under those
+//! directories to `streamed_equals_whole_on_files` (the fuzz and compat
+//! corpora); without it the test reads the ledgers tracked in the repo.
+
+use proptest::prelude::*;
+use rustledger_parser::{ParseResult, parse_streamed_without_occurrences, parse_without_occurrences};
+
+/// `(chunk_bytes, max_cached_tokens)`: one item per chunk with and without
+/// trimming the cache, small chunks, and the loader's default.
+const CONFIGS: [(usize, usize); 4] = [(0, usize::MAX), (0, 0), (100, 8), (65_536, 65_536)];
+
+fn observables(r: &ParseResult) -> Vec<(&'static str, String)> {
+    vec![
+        ("directives", format!("{:?}", r.directives)),
+        ("errors", format!("{:?}", r.errors)),
+        ("options", format!("{:?}", r.options)),
+        ("includes", format!("{:?}", r.includes)),
+        ("plugins", format!("{:?}", r.plugins)),
+        ("comments", format!("{:?}", r.comments)),
+        ("warnings", format!("{:?}", r.warnings)),
+        ("has_leading_bom", format!("{:?}", r.has_leading_bom)),
+        ("defect_spans", format!("{:?}", r.__defect_spans())),
+    ]
+}
+
+/// The first field the streamed parse reports differently, per config.
+fn differences(source: &str) -> Vec<String> {
+    let whole = observables(&parse_without_occurrences(source));
+    let mut out = Vec::new();
+    for (chunk, max_tokens) in CONFIGS {
+        let streamed = observables(&parse_streamed_without_occurrences(source, chunk, max_tokens));
+        for ((name, a), (_, b)) in whole.iter().zip(&streamed) {
+            if a != b {
+                out.push(format!(
+                    "chunk={chunk} max_tokens={max_tokens}: {name} differs\n whole:    {a}\n streamed: {b}"
+                ));
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn test_streamed_parse_simple_cases() {
+    let cases = [
+        "",
+        "\n",
+        "; only a comment",
+        "\u{feff}2024-01-01 open Assets:A\n",
+        "  2024-01-01 open Assets:A\n2024-01-02 open Assets:B\n",
+        "pushtag #t\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\npoptag #t\n",
+        "pushmeta k: 1\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "pushtag #t\n2024-01-01 open Assets:A\n",
+        "poptag #t\n",
+        "option \"title\" \"t\"\n  kk: 1\n2024-01-01 open Assets:A\n",
+        "2024-01-01 open Assets:A\n\n\n; c\n\n2024-01-02 close Assets:A\n; tail\n",
+        "2024-13-01 open Assets:A\n2024-01-01 open Assets:B $x\n",
+        "2024-01-01 * \"x\"\n  k: 1\n  k: 2\n  Assets:A 1 USD {\n  Assets:B\n",
+        "2024-01-01 open Assets:A\r\n2024-01-02 open Assets:B\r\n",
+        "include \"other.beancount\"\nplugin \"p\" \"cfg\"\n",
+        "2024-01-01 open Assets:A\n\u{feff}2024-01-02 open Assets:B\n",
+        "garbage\n  more garbage\n* org heading\n2024-01-01 open Assets:A",
+    ];
+    for source in cases {
+        let diffs = differences(source);
+        assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
+    }
+}
+
+const ACCOUNTS: &[&str] = &["Assets:Bank", "Expenses:Food", "Income:Job", "Assets:A"];
+
+/// One top-level item, of every kind the parser reads and many it rejects,
+/// with the cross-item state (push/pop, comments, blank lines) and the
+/// constructs the recorder flags (bad dates, invalid tokens, BOMs, repeated
+/// keys, links as values, custom values, unclosed cost braces).
+fn item() -> impl Strategy<Value = String> {
+    (1u32..29, 0usize..ACCOUNTS.len(), 0u32..200).prop_flat_map(|(d, a, n)| {
+        let acct = ACCOUNTS[a];
+        prop_oneof![
+            Just(format!(
+                "2024-01-{d:02} * \"p\" \"n\" #t ^l\n  id: \"{n}\"\n  {acct}  {n}.00 USD\n  Assets:Other\n"
+            )),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 HOOL {{{n} USD}}\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 HOOL {{{n} USD\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  k: 1\n  k: 2\n  {acct}  1 USD\n    m: ^l\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} open {acct} USD\n")),
+            Just(format!("2024-01-{d:02} open {acct} USD \"BAD\"\n")),
+            Just("  $x\n".to_owned()),
+            Just("  2024-02-30 5\n".to_owned()),
+            Just(format!("2024-01-{d:02} close {acct} #t\n")),
+            Just(format!("2024-01-{d:02} balance {acct} {n} USD\n")),
+            Just(format!("2024-01-{d:02} custom \"budget\" {acct} USD #t\n")),
+            Just(format!("2024-02-30 open {acct}\n")),
+            Just(format!("2024-01-{d:02} open {acct} $bad\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct} 1 USD\n  junk line here\n")),
+            Just(format!("pushtag #t{}\n", n % 3)),
+            Just(format!("poptag #t{}\n", n % 3)),
+            Just(format!("pushmeta k{}: \"v\"\n", n % 2)),
+            Just(format!("popmeta k{}:\n", n % 2)),
+            Just("option \"operating_currency\" \"USD\"\n".to_owned()),
+            Just("option \"title\" \"t\"\n  kk: 1\n".to_owned()),
+            Just("include \"x.beancount\"\n".to_owned()),
+            Just("plugin \"beancount.plugins.auto\"\n".to_owned()),
+            Just("; a comment\n".to_owned()),
+            Just("  ; an indented comment\n".to_owned()),
+            Just("\n".to_owned()),
+            Just("* org heading\n".to_owned()),
+            Just("garbage line\n".to_owned()),
+            Just(format!("  2024-01-{d:02} open {acct}\n")),
+            Just(format!("\u{feff}2024-01-{d:02} open {acct}\n")),
+            Just(format!("2024-01-{d:02} open {acct}\r\n")),
+            Just(format!("2024-01-{d:02} open {acct}\r \n")),
+            Just(format!("2024-01-{d:02} note {acct} \"multi\nline\"\n")),
+            Just(format!("2024-01-{d:02} * \"unterminated\n")),
+        ]
+    })
+}
+
+fn ledger() -> impl Strategy<Value = String> {
+    (
+        any::<bool>(),
+        prop::collection::vec(item(), 1..24),
+        any::<bool>(),
+    )
+        .prop_map(|(bom, items, cut_last_newline)| {
+            let mut s = if bom { "\u{feff}".to_owned() } else { String::new() };
+            s.push_str(&items.concat());
+            if cut_last_newline && s.ends_with('\n') {
+                s.pop();
+            }
+            s
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(
+        std::env::var("STREAMED_PARITY_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
+    ))]
+
+    #[test]
+    fn test_streamed_parse_equals_whole_on_generated_ledgers(source in ledger()) {
+        let diffs = differences(&source);
+        prop_assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
+    }
+}
+
+fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, ledgers_only: bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !path.ends_with("target") && !path.ends_with("node_modules") && !path.ends_with(".git") {
+                collect_files(&path, out, ledgers_only);
+            }
+        } else if !ledgers_only
+            || path
+                .extension()
+                .is_some_and(|e| e == "beancount" || e == "bean")
+        {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn test_streamed_parse_equals_whole_on_files() {
+    let mut files = Vec::new();
+    match std::env::var("STREAMED_PARITY_DIRS") {
+        Ok(dirs) => {
+            for dir in dirs.split(':').filter(|d| !d.is_empty()) {
+                collect_files(std::path::Path::new(dir), &mut files, false);
+            }
+        }
+        Err(_) => {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            collect_files(&root.join("tests"), &mut files, true);
+            collect_files(&root.join("crates"), &mut files, true);
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "no files to compare");
+    let mut failures = Vec::new();
+    for path in &files {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let source = String::from_utf8_lossy(&bytes);
+        let diffs = differences(&source);
+        if !diffs.is_empty() {
+            failures.push(format!("{}:\n{}", path.display(), diffs.join("\n")));
+        }
+    }
+    eprintln!("streamed parity: {} files, {} differ", files.len(), failures.len());
+    assert!(
+        failures.is_empty(),
+        "{} of {} files differ:\n{}",
+        failures.len(),
+        files.len(),
+        failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n\n")
+    );
+}

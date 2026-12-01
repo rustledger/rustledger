@@ -432,6 +432,9 @@ pub struct LoadResult {
     /// All errors encountered during loading.
     pub errors: Vec<LoadError>,
     /// Display context for formatting numbers (tracks precision per currency).
+    ///
+    /// Empty (`DisplayContext::default()`) when the load was asked not to
+    /// build it ([`Loader::with_display_context`]).
     pub display_context: DisplayContext,
 }
 
@@ -584,6 +587,9 @@ pub struct Loader {
     /// start), left out of the loaded directives once the display context
     /// has sampled their numbers (see `load`).
     dropped: HashSet<(u16, usize)>,
+    /// Whether `load` builds [`LoadResult::display_context`]
+    /// ([`Self::with_display_context`]).
+    display_context: bool,
 }
 
 impl Default for Loader {
@@ -596,6 +602,7 @@ impl Default for Loader {
             enforce_path_security: false,
             fs: Box::new(DiskFileSystem),
             dropped: HashSet::new(),
+            display_context: true,
         }
     }
 }
@@ -655,6 +662,41 @@ impl Loader {
     #[must_use]
     pub fn with_filesystem(mut self, fs: Box<dyn FileSystem>) -> Self {
         self.fs = fs;
+        self
+    }
+
+    /// Whether to build [`LoadResult::display_context`] (default: yes).
+    ///
+    /// The display context samples every number of the ledger to learn each
+    /// currency's precision, which only rendering reads: queries, reports,
+    /// the formatter, the editor. A caller that renders no amount, such as
+    /// `rledger check`, turns it off and gets an empty context; nothing else
+    /// about the load changes.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use rustledger_loader::{Loader, VirtualFileSystem};
+    ///
+    /// let mut vfs = VirtualFileSystem::new();
+    /// vfs.add_file("main.beancount", "2024-01-01 price EUR 1.0850 USD\n");
+    ///
+    /// let built = Loader::new()
+    ///     .with_filesystem(Box::new(vfs.clone()))
+    ///     .load("main.beancount".as_ref())
+    ///     .unwrap();
+    /// assert_eq!(built.display_context.get_precision("USD"), Some(4));
+    ///
+    /// let skipped = Loader::new()
+    ///     .with_filesystem(Box::new(vfs))
+    ///     .with_display_context(false)
+    ///     .load("main.beancount".as_ref())
+    ///     .unwrap();
+    /// assert_eq!(skipped.display_context.get_precision("USD"), None);
+    /// ```
+    #[must_use]
+    pub const fn with_display_context(mut self, build: bool) -> Self {
+        self.display_context = build;
         self
     }
 
@@ -750,8 +792,13 @@ impl Loader {
         // `display_precision`, and before the cache archives the options.
         options.merge_across_files(&source_map.parse_ranks());
 
-        // Build display context from directives and options
-        let display_context = build_display_context(&directives, &options);
+        // Build display context from directives and options, unless the
+        // caller renders nothing with it (`with_display_context`).
+        let display_context = if self.display_context {
+            build_display_context(&directives, &options)
+        } else {
+            DisplayContext::default()
+        };
 
         // A directive beancount's grammar discards is none of its entries: a
         // transaction moves no balance, an `open` opens nothing, and nothing

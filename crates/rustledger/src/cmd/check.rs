@@ -311,6 +311,8 @@ pub fn run_with_writer<W: Write>(
         file,
         args.no_cache,
         args.verbose && !args.quiet,
+        // `check` renders no amount, so the display context goes unbuilt.
+        false,
         err,
     )?;
 

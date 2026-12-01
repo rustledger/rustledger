@@ -13,6 +13,8 @@
 //! when it exactly replicates red, bailing on transaction metadata, direct-child
 //! comments, deprecated `|`, unparsable amounts, and posting flag/metadata/
 //! arithmetic (those layer on next). Measured −16% load on a 10k-txn workload.
+//! A `price` directive of the plain shape takes the same route
+//! (`convert_price`), with the same red fallback for every other shape.
 //! Pinned by field-level oracles + the `parse_green_eq_red_corpus` differential
 //! test + the `fuzz_green_eq_red` fuzz target.
 
@@ -638,6 +640,72 @@ pub(super) fn convert_transaction(
         rustledger_core::Directive::Transaction(txn),
         span,
     ))
+}
+
+/// Convert a `PRICE_DIRECTIVE` green node of the plain shape
+/// `DATE price CURRENCY NUMBER CURRENCY` (spaces between, an optional final
+/// newline) into a `Price`, or return `None` to fall back to red
+/// `convert_price`. `base` is the node start, as for [`convert_transaction`].
+///
+/// Red runs six walks of the node's red children for every price
+/// (`reject_tags_and_links`, `has_top_level_tilde`,
+/// `directive_arithmetic_value`, `directive_value_beyond_precision`,
+/// `malformed_directive_value`, `node_has_minus_before_number`) plus the
+/// typed accessors, each allocating a `NodeData` per child touched. On a
+/// ledger with one price per transaction that was a fifth of the whole load.
+/// On the plain shape every one of those walks finds nothing, so this reads
+/// the same tokens once and builds the same `Price`.
+///
+/// Anything else bails, so red keeps every diagnostic and every value rule:
+/// a sign or any other operator (red evaluates the expression), a second
+/// number, a comma, a `~`, a tag or link, a comment, metadata (a child
+/// node), an unparsable date or number, or any token out of place. The
+/// `parse_green_eq_red_corpus` test and the `fuzz_green_eq_red` target
+/// compare this hybrid against the pure-red path.
+pub(super) fn convert_price(
+    node: &rowan::GreenNodeData,
+    base: usize,
+) -> Option<Spanned<rustledger_core::Directive>> {
+    use crate::SyntaxKind as K;
+    let mut date: Option<NaiveDate> = None;
+    let mut currency: Option<&str> = None;
+    let mut number: Option<rust_decimal::Decimal> = None;
+    let mut quote: Option<&str> = None;
+    // Which token comes next: 0 date, 1 `price`, 2 base currency, 3 number,
+    // 4 quote currency, 5 the end of the line, 6 nothing more.
+    let mut next = 0u8;
+    for child in node.children() {
+        // A child node is a metadata line.
+        let NodeOrToken::Token(t) = child else {
+            return None;
+        };
+        let text = t.text();
+        match (next, crate::BeancountLanguage::kind_from_raw(t.kind())) {
+            (0..=5, K::WHITESPACE) => continue,
+            // An invalid date is red's to report.
+            (0, K::DATE) => date = Some(parse_date_token(text)?),
+            (1, K::PRICE_KW) => {}
+            (2, K::CURRENCY) => currency = Some(text),
+            // A number beyond `Decimal`'s precision does not parse: red
+            // reports it (`directive_value_beyond_precision`).
+            (3, K::NUMBER) => number = Some(parse_decimal_token(text)?),
+            (4, K::CURRENCY) => quote = Some(text),
+            (5, K::NEWLINE) => {}
+            _ => return None,
+        }
+        next += 1;
+    }
+    if next < 5 {
+        return None;
+    }
+    let price = rustledger_core::directive::Price {
+        date: date?,
+        currency: Currency::new(currency?),
+        amount: Amount::new(number?, Currency::new(quote?)),
+        meta: Default::default(),
+    };
+    let span = Span::new(base, base + u32::from(node.text_len()) as usize);
+    Some(Spanned::new(rustledger_core::Directive::Price(price), span))
 }
 
 /// Green-tree re-implementation of `walk_descendants_once` — the #1 allocation
@@ -1627,6 +1695,58 @@ mod tests {
         }
     }
 
+    /// `convert_price` takes the plain shape, builds exactly the directive red
+    /// builds, and bails on everything else; so the corpus test below compares
+    /// a real green conversion, not red against itself.
+    #[test]
+    fn test_convert_price_plain_shape_matches_red_and_bails_otherwise() {
+        let green_cases = [
+            "2020-01-01 price CA 0.70 USD\n",
+            "2020-01-01 price CA 0.70 USD",
+            "2020-01-01   price\tHOOL  1,000.50   USD  \n",
+            "2020-01-01 price CA 0.70 USD\r\n",
+        ];
+        let red_cases = [
+            "2020-01-01 price CA -0.70 USD\n",
+            "2020-01-01 price CA +1 USD\n",
+            "2020-01-01 price CA 1 + 2 USD\n",
+            "2020-01-01 price CA 1 2 USD\n",
+            "2020-01-01 price HOOL 1,23,4.50 USD\n",
+            "2020-01-01 price CA 1 ~ 0.1 USD\n",
+            "2020-01-01 price CA 1 USD #t\n",
+            "2020-01-01 price CA 1 USD ^l\n",
+            "2020-01-01 price CA 1 USD ; comment\n",
+            "2020-01-01 price CA 1 USD\n  source: \"x\"\n",
+            "2020-01-01 price CA 1 USD EUR\n",
+            "2020-01-01 price CA 1\n",
+            "2020-01-01 price CA USD\n",
+            "2020-13-45 price CA 1 USD\n",
+            "2020-01-01 price CA 12345678901234567890123456789012345 USD\n",
+        ];
+        let price_node = |root: &crate::SyntaxNode| {
+            root.children()
+                .find(|n| n.kind() == SyntaxKind::PRICE_DIRECTIVE)
+                .expect("a PRICE_DIRECTIVE node")
+        };
+        for src in green_cases {
+            let root = parse_structured(src);
+            let node = price_node(&root);
+            let start = u32::from(node.text_range().start()) as usize;
+            let green = convert_price(node.green(), start)
+                .unwrap_or_else(|| panic!("green bailed on {src:?}"));
+            let red = crate::cst::parse_red_only(src).directives;
+            assert_eq!(format!("{:?}", [green]), format!("{red:?}"), "{src:?}");
+        }
+        for src in red_cases {
+            let root = parse_structured(src);
+            let node = price_node(&root);
+            assert!(
+                convert_price(node.green(), 0).is_none(),
+                "green must bail on {src:?}"
+            );
+        }
+    }
+
     /// Field-level oracle: green transaction-header fields must equal the red
     /// path's. (No BOM in these cases, so absolute offset == stripped offset.)
     #[test]
@@ -1981,6 +2101,29 @@ mod tests {
             // #2774: stray `\r` before the line ending is trivia, on a header
             // (with its tags), a posting, metadata and at EOF.
             "2020-01-01 * \"p\" #t\r\r\n  m: \"x\"\r\r\n  A 1 USD \r\r\n  B\r\n2020-01-02 open A\r",
+            // `green::convert_price`: the plain shape (green), at EOF, after
+            // leading trivia, with CRLF, and every shape that bails to red.
+            "2020-01-01 price CA 0.70 USD\n2020-01-02 price CB 1,000.5 USD",
+            "2020-01-01 open A\n\n; c\n2020-01-02 price CA 0.70 USD\r\n",
+            "\u{feff}2020-01-01 price HOOL 600 USD\n", // BOM shifts the span
+            "2020-01-01 price CA -0.70 USD\n",         // sign: red evaluates
+            "2020-01-01 price CA -0.00 USD\n",
+            "2020-01-01 price CA +1 USD\n",
+            "2020-01-01 price CA 1 + 2 USD\n", // arithmetic
+            "2020-01-01 price CA (1 + 2) / 3 USD\n",
+            "2020-01-01 price CA 1 2 USD\n",         // two numbers
+            "2020-01-01 price HOOL 1,23,4.50 USD\n", // split number
+            "2020-01-01 price CA 1 ~ 0.1 USD\n",     // no tolerance on a price
+            "2020-01-01 price CA 1 USD #t ^l\n",     // tags and links
+            "2020-01-01 price CA 1 USD ; comment\n",
+            "2020-01-01 price CA 1 USD\n  source: \"x\"\n", // metadata
+            "2020-01-01 price CA 1 USD EUR\n",              // extra currency
+            "2020-01-01 price CA 1\n",                      // no quote currency
+            "2020-01-01 price CA USD\n",                    // no number
+            "2020-01-01 price CA\n",
+            "2020-13-45 price CA 1 USD\n", // invalid date
+            "2020-01-01 price CA 12345678901234567890123456789012345 USD\n", // beyond precision
+            "2020-01-01 price CA 1 USD junk\n",
         ];
         for src in corpus {
             let g = crate::parse(src);

@@ -460,8 +460,7 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
 - **Validation**: Parse ledger + validate (`rledger check`, `bean-check`, `hledger check`, Tackler with no reports; ledger has no validating command)
 - **Balance Report**: Parse + compute each account's flat balance
 
-**Memory efficiency:**
-rustledger uses about half the memory of Python beancount: 22.7 MB against 51.7 MB peak RSS checking the 10K-transaction ledger (ledger 35.8 MB, hledger 95.1 MB) in the nightly run.
+**Full comparison:** [Performance](docs/reference/performance.md) has the method, the tables at 10K, 100K and 1M transactions (flat balance, print, register and check, first run and cached, with peak memory), and the caveats, modeled on [hledger's comparison](https://hledger.org/PERFORMANCE.html#other-apps).
 
 **Run locally:**
 

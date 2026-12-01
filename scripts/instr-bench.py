@@ -141,6 +141,13 @@ WORKLOADS: tuple[Workload, ...] = (
         for s in ("simple", "investment", "tagged", "multicurrency", "fifo", "metadata")
     ),
     Workload(
+        "check/hledger",
+        "hledger",
+        ("check", "{file}"),
+        why="`rledger check`, cold, on hledger's 100k-transaction benchmark journal "
+        "(many commodities, a price per transaction, priced postings)",
+    ),
+    Workload(
         "check-warm/simple",
         "simple",
         ("check", "{file}"),

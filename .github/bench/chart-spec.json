@@ -14,6 +14,7 @@
     {"name": "max_ms", "value": 880},
     {"name": "bench_date", "value": "1970-01-01"},
     {"name": "footnote", "value": ""},
+    {"name": "versions", "value": ""},
     {"name": "smallBarThreshold", "value": 120}
   ],
   "data": [
@@ -288,6 +289,20 @@
           "text": {"signal": "footnote"},
           "fill": {"value": "#6e7681"},
           "fontSize": {"value": 12},
+          "baseline": {"value": "middle"},
+          "align": {"value": "right"}
+        }
+      }
+    },
+    {
+      "type": "text",
+      "encode": {
+        "enter": {
+          "x": {"signal": "width"},
+          "y": {"signal": "height + 44"},
+          "text": {"signal": "versions"},
+          "fill": {"value": "#6e7681"},
+          "fontSize": {"value": 11},
           "baseline": {"value": "middle"},
           "align": {"value": "right"}
         }

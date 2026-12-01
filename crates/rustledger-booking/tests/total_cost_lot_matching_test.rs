@@ -5,17 +5,21 @@
 //! over fractional units gives a per-unit value no lot was booked at, so a
 //! sale written `{{100.04 USD}}` finds no lot under exact matching, or finds
 //! two when two lots round to it. With the option, a total-only reduction
-//! matches the lots whose per-unit cost times the units sold rounds to the
-//! total at the total's precision, keeps the one closest to `total / |units|`,
-//! and leaves a tie to the booking method. A sale that takes one lot keeps
-//! that lot's per-unit cost (its identity) and weighs the total as written.
+//! matches the lots whose per-unit cost times the units sold comes to the
+//! total within one unit in the total's last place (the purchase and the sale
+//! were each rounded, by up to half a unit apiece), keeps the one closest to
+//! `total / |units|`, and leaves a tie to the booking method. A sale that
+//! takes one lot keeps that lot's per-unit cost (its identity) and weighs the
+//! total as written.
 //!
 //! The first four tests are upstream's own, from beancount#1055's
-//! `booking_full_test.py`, expressed on this engine with the same ledgers and
-//! the same expectations. The rest are synthetic cases in the same HOOL style
-//! for what upstream describes but does not test. No ledger here was run
-//! through the contributor's patched beancount, which is not available; the
-//! expectations are upstream's tests and its description.
+//! `booking_full_test.py` (the proposer's `tjm/total_cost` branch), expressed
+//! on this engine with the same ledgers and the same expectations; the
+//! tolerance and two-lot tests after them are the proposer's, from #3008.
+//! The rest are synthetic cases in the same HOOL style for what upstream
+//! describes but does not test. Upstream's tests that load a whole ledger
+//! (the option itself, weights, the product's rounding) are in
+//! rustledger-loader's `total_cost_lot_matching_option_test.rs`.
 
 use rust_decimal_macros::dec;
 use rustledger_booking::{BookingEngine, BookingError, cost_number_weight};
@@ -292,6 +296,165 @@ fn test_total_cost_lot_matching_equidistant_lots_fifo_selects_oldest() {
     );
 }
 
+// ===== The proposer's tests from #3008 =====
+
+/// `test_total_cost_matching_tolerance_is_bounded_and_opt_in`: two shares
+/// bought for `{{200.00 USD, 2015-09-29}}`, one sold. The purchase and the
+/// sale were each rounded to the cent, so together they may be a whole cent
+/// apart: 100.01 matches the 100.00 lot, 100.02 does not, and 100.010, a
+/// total stated to the tenth of a cent, allows only that much. Off, the sale
+/// matches exactly, and 100.01 is no lot's cost.
+#[test]
+fn test_total_cost_lot_matching_tolerance_is_bounded_and_opt_in() {
+    for (on, stated, accepted) in [
+        (true, dec!(100.01), true),
+        (true, dec!(100.02), false),
+        (true, dec!(100.010), false),
+        (false, dec!(100.01), false),
+    ] {
+        let ledger = [
+            txn(
+                day(2015, 9, 29),
+                dec!(2),
+                CostSpec {
+                    date: Some(day(2015, 9, 29)),
+                    ..total(dec!(200.00))
+                },
+                dec!(-200.00),
+            ),
+            txn(
+                day(2015, 10, 14),
+                dec!(-1),
+                CostSpec {
+                    date: Some(day(2015, 9, 29)),
+                    ..total(stated)
+                },
+                stated,
+            ),
+        ];
+        let mut engine = engine(BookingMethod::Strict, on);
+        match run(&mut engine, &ledger) {
+            Ok(booked) => {
+                assert!(accepted, "{on} {stated}: accepted");
+                let sold = booked_number(&booked[1], 0);
+                assert_eq!(sold.per_unit(), Some(dec!(100.00)), "{on} {stated}");
+                assert_eq!(sold.total(), Some(stated), "{on} {stated}");
+                assert_eq!(weight(&booked[1], 0), -stated, "{on} {stated}");
+                assert_eq!(
+                    lots(&engine),
+                    vec![(dec!(1), dec!(100.00), Some(day(2015, 9, 29)))]
+                );
+            }
+            Err(err) => {
+                assert!(!accepted, "{on} {stated}: {err:?}");
+                // A reduction error, as upstream's `ReductionError`.
+                assert!(
+                    matches!(
+                        inventory_error(&err),
+                        rustledger_core::BookingError::NoMatchingLot { .. }
+                    ),
+                    "{on} {stated}: {err:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The window's edge, on both sides of the product: exactly one unit in the
+/// total's last place away matches, and 1e-28 further does not. Three shares
+/// at 0.34 come to 1.02, a cent from 1.01 and from 1.03. Three at
+/// `0.3366666666666666666666666667` come to `1.0100000000000000000000000001`,
+/// a hair over a cent from 1.00 and a hair under it from 1.02; three at
+/// `0.3333333333333333333333333333` to `0.9999999999999999999999999999`, a
+/// hair over a cent from 1.01 and a hair under it from 0.99.
+#[test]
+fn test_total_cost_lot_matching_tolerance_edge_is_inclusive_and_exact() {
+    for (lot_cost, stated, matches) in [
+        (dec!(0.34), dec!(1.01), true),
+        (dec!(0.34), dec!(1.03), true),
+        (dec!(0.34), dec!(1.00), false),
+        (dec!(0.34), dec!(1.04), false),
+        (dec!(0.3366666666666666666666666667), dec!(1.00), false),
+        (dec!(0.3366666666666666666666666667), dec!(1.02), true),
+        (dec!(0.3333333333333333333333333333), dec!(1.01), false),
+        (dec!(0.3333333333333333333333333333), dec!(0.99), true),
+    ] {
+        let ledger = [
+            txn(
+                day(2015, 6, 25),
+                dec!(3),
+                per_unit(lot_cost),
+                -(lot_cost * dec!(3)),
+            ),
+            txn(day(2015, 10, 2), dec!(-3), total(stated), stated),
+        ];
+        let result = run(&mut engine(BookingMethod::Strict, true), &ledger);
+        assert_eq!(
+            result.is_ok(),
+            matches,
+            "{lot_cost} -> {stated}: {result:?}"
+        );
+    }
+}
+
+/// The proposer's two-lot example from #3008: two lots bought the same day,
+/// and a sale of 0.1485 shares stated as 1.88 USD. The first lot's per-unit
+/// cost, `2.10 / 0.1650 = 12.72727272727272727272727273`, comes to
+/// `1.890000000000000000000000000405` for those shares: a hair more than a
+/// cent from 1.88, so exactly it does not match. Rounded to 28 significant
+/// digits first it would be exactly a cent off, and match. Only the second
+/// lot, bought as those very shares for 1.88, matches; the sale takes it,
+/// weighs 1.88, and leaves the first lot whole.
+#[test]
+fn test_total_cost_lot_matching_exact_product_excludes_the_lot_a_cent_and_a_hair_away() {
+    let ledger = [
+        buy(day(2013, 2, 1), dec!(0.1650), dec!(2.10)),
+        buy(day(2013, 2, 1), dec!(0.1485), dec!(1.88)),
+        txn(
+            day(2015, 7, 27),
+            dec!(-0.1485),
+            CostSpec {
+                date: Some(day(2013, 2, 1)),
+                ..total(dec!(1.88))
+            },
+            dec!(1.88),
+        ),
+    ];
+    let first = share(dec!(2.10), dec!(0.1650));
+    let second = share(dec!(1.88), dec!(0.1485));
+    assert_eq!(first, dec!(12.72727272727272727272727273));
+    assert_eq!(second, dec!(12.65993265993265993265993266));
+    let big = |d: Decimal| rustledger_core::to_bigdecimal(d);
+    let exact = big(first) * big(dec!(0.1485));
+    assert_eq!(
+        exact,
+        "1.890000000000000000000000000405"
+            .parse::<bigdecimal::BigDecimal>()
+            .expect("a number")
+    );
+    // Exactly, a hair more than a cent from 1.88. Rounded to 28 significant
+    // digits first (beancount's context), exactly a cent, which would match.
+    assert!((&exact - big(dec!(1.88))) > big(dec!(0.01)));
+    assert_eq!(exact.with_prec(28) - big(dec!(1.88)), big(dec!(0.01)));
+
+    let mut on = engine(BookingMethod::Strict, true);
+    let booked = run(&mut on, &ledger).expect("only the second lot matches");
+    let sold = booked_number(&booked[2], 0);
+    assert_eq!(sold.per_unit(), Some(second));
+    assert_eq!(sold.total(), Some(dec!(1.88)));
+    assert_eq!(weight(&booked[2], 0), dec!(-1.88));
+    // The cash leg, 1.88, balances the 1.88 the sale weighs: no gain, since
+    // the second lot's basis for those shares is the 1.88 it was bought for.
+    assert_eq!(
+        lots(&on),
+        vec![(dec!(0.1650), first, Some(day(2013, 2, 1)))]
+    );
+    // FIFO too: one lot matches, so there is no tie for the method to break.
+    let mut fifo = engine(BookingMethod::Fifo, true);
+    let booked = run(&mut fifo, &ledger).expect("only the second lot matches");
+    assert_eq!(booked_number(&booked[2], 0).per_unit(), Some(second));
+}
+
 // ===== Synthetic cases in the same style =====
 
 /// The other ordered methods break the same tie their own way: LIFO takes the
@@ -331,22 +494,22 @@ fn test_total_cost_lot_matching_tie_drained_whole_splits_without_a_stated_total(
     assert!(lots(&on).is_empty());
 }
 
-/// Nothing rounds to the stated total: the sale finds no lot, as it would
-/// without the option.
+/// Nothing comes to within a cent of the stated total: the sale finds no lot,
+/// as it would without the option.
 #[test]
-fn test_total_cost_lot_matching_no_lot_rounds_to_the_total() {
+fn test_total_cost_lot_matching_no_lot_within_a_unit_of_the_total() {
     let ledger = [
         buy(day(2015, 10, 1), dec!(1.234), dec!(123.45)),
-        // The lot's share comes to 100.04; 100.05 is a cent off.
+        // The lot's share comes to 100.0405…; 100.06 is nearly two cents off.
         txn(
             day(2015, 10, 2),
             dec!(-1),
-            total(dec!(100.05)),
-            dec!(100.05),
+            total(dec!(100.06)),
+            dec!(100.06),
         ),
     ];
     let mut on = engine(BookingMethod::Strict, true);
-    let err = run(&mut on, &ledger).expect_err("no lot rounds to 100.05");
+    let err = run(&mut on, &ledger).expect_err("no lot within a cent of 100.06");
     assert!(matches!(
         inventory_error(&err),
         rustledger_core::BookingError::NoMatchingLot { .. }
@@ -355,19 +518,27 @@ fn test_total_cost_lot_matching_no_lot_rounds_to_the_total() {
 }
 
 /// The precision is the total's own, never assumed: the 100.0405186… share
-/// rounds to 100 at the dollar, 100.0 at the dime, 100.04 at the cent, 100.041
-/// at three places and 100.0405 at four, and to nothing else.
+/// is within a unit of 100 or 101 at the dollar, 100.0 at the dime, 100.04 or
+/// 100.05 at the cent, 100.040 or 100.041 at three places and 100.0405 or
+/// 100.0406 at four, and of nothing a unit further.
 #[test]
 fn test_total_cost_lot_matching_reads_the_precision_from_the_total() {
     for (stated, matches) in [
         (dec!(100), true),
+        (dec!(101), true),
+        (dec!(102), false),
         (dec!(100.0), true),
+        (dec!(100.2), false),
         (dec!(100.04), true),
+        (dec!(100.05), true),
+        (dec!(100.06), false),
         (dec!(100.041), true),
-        (dec!(100.040), false),
+        (dec!(100.040), true),
+        (dec!(100.039), false),
         (dec!(100.0405), true),
-        (dec!(100.0406), false),
-        (dec!(101), false),
+        (dec!(100.0406), true),
+        (dec!(100.0404), false),
+        (dec!(100.0407), false),
     ] {
         let ledger = [
             buy(day(2015, 10, 1), dec!(1.234), dec!(123.45)),

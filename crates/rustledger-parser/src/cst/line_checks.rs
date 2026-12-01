@@ -53,13 +53,16 @@ pub(super) const BODY: u8 = 1 << 3;
 /// A transaction or posting repeats a metadata key.
 pub(super) const DUP_META: u8 = 1 << 4;
 
-/// What the descendants walk (`green::walk_descendants`) could report on,
-/// for a caller that wants no occurrences: an invalid token or a second
-/// BOM (its inline error), a cost spec with a shape defect or no closing brace, a link as a
-/// metadata value, a `custom` or `pushmeta` directive (tag and link values).
-/// The walk's one other product, the column-0 comments, the recorder
-/// collects as the tokens go by, by the walk's own rule.
-const WALK: u8 = 1;
+// What the descendants walk (`green::walk_descendants`) could report on,
+// for a caller that wants no occurrences: an invalid token or a second
+// BOM (its inline error), a cost spec with a shape defect or no closing brace, a link as a
+// metadata value, a `custom` or `pushmeta` directive (tag and link values).
+// The walk's one other product, the column-0 comments, the recorder
+// collects as the tokens go by, by the walk's own rule.
+//
+// Recorded as positions (`LineChecks::walk_at`), not a flag, as the bad
+// dates are: the builder reads the next item's tokens before an item ends,
+// so a streamed parse splits them by chunk at the chunk's end.
 
 /// What [`Recorder`] found, for the converter's checks.
 #[derive(Debug, Default)]
@@ -68,16 +71,41 @@ pub(super) struct LineChecks {
     /// order. The start is the item node's own (its leading trivia
     /// included), stripped frame: what every tree walk has at hand.
     flagged: Vec<(usize, u8)>,
-    /// Some `DATE` token is not a calendar date (`report_invalid_dates`).
-    bad_date: bool,
-    /// [`WALK`] if anything in the file needs the descendants walk.
-    walk: u8,
+    /// Where a `DATE` token is not a calendar date (`report_invalid_dates`).
+    bad_dates: Vec<usize>,
+    /// Where something needs the descendants walk.
+    walk_at: Vec<usize>,
     /// The column-0 comments (`DescendantsWalker::token`'s rule), in order,
     /// stripped frame.
     comments: Vec<Range<usize>>,
 }
 
 impl LineChecks {
+    /// Streamed parse (ADR-0011): takes out what was recorded before `end`
+    /// (stripped frame), the chunk that ends there, leaving what the builder
+    /// already read past it.
+    pub(super) fn split_before(&mut self, end: usize) -> Self {
+        fn split<T>(items: &mut Vec<T>, before: impl Fn(&T) -> bool) -> Vec<T> {
+            let (taken, kept): (Vec<T>, Vec<T>) = items.drain(..).partition(|t| before(t));
+            *items = kept;
+            taken
+        }
+        Self {
+            flagged: split(&mut self.flagged, |&(start, _)| start < end),
+            bad_dates: split(&mut self.bad_dates, |&at| at < end),
+            walk_at: split(&mut self.walk_at, |&at| at < end),
+            comments: split(&mut self.comments, |r| r.start < end),
+        }
+    }
+
+    /// Streamed parse (ADR-0011): nothing recorded.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.flagged.is_empty()
+            && self.bad_dates.is_empty()
+            && self.walk_at.is_empty()
+            && self.comments.is_empty()
+    }
+
     /// The flags of the top-level item whose node starts at `node_start`.
     pub(super) fn flags(&self, node_start: usize) -> u8 {
         self.flagged
@@ -92,7 +120,7 @@ impl LineChecks {
 
     /// Whether some `DATE` token is not a calendar date.
     pub(super) const fn has_bad_date(&self) -> bool {
-        self.bad_date
+        !self.bad_dates.is_empty()
     }
 
     /// The column-0 comments, as the descendants walk collects them, when
@@ -103,7 +131,7 @@ impl LineChecks {
         src: &str,
         bom_offset: usize,
     ) -> Option<Vec<rustledger_core::Spanned<String>>> {
-        (self.walk & WALK == 0).then(|| {
+        self.walk_at.is_empty().then(|| {
             self.comments
                 .iter()
                 .map(|range| {
@@ -194,8 +222,8 @@ impl<'s> Recorder<'s> {
             src,
             checks: LineChecks {
                 flagged: Vec::new(),
-                bad_date: false,
-                walk: 0,
+                bad_dates: Vec::new(),
+                walk_at: Vec::new(),
                 comments: Vec::new(),
             },
             kind: K::ERROR_NODE,
@@ -211,10 +239,17 @@ impl<'s> Recorder<'s> {
     pub(super) fn finish(self) -> LineChecks {
         self.checks
     }
+
+    /// Streamed parse (ADR-0011): what was recorded for the chunk that ends at
+    /// `end` (see [`LineChecks::split_before`]).
+    pub(super) fn take_chunk(&mut self, end: usize) -> LineChecks {
+        self.checks.split_before(end)
+    }
 }
 
 impl BuildObserver for Recorder<'_> {
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn token(&mut self, kind: K, range: &Range<usize>) {
         // The column-0 comment rule of `DescendantsWalker::token`: a comment
         // no blank leads. The walk applies it in tree order, which is the
@@ -233,23 +268,22 @@ impl BuildObserver for Recorder<'_> {
             // the leading BOM is stripped before the build, so one in the
             // tree is a second BOM (`DescendantsWalker::token`, #3101).
             K::ERROR_TOKEN | K::BOM => {
-                self.checks.walk |= WALK;
+                self.checks.walk_at.push(range.start);
                 self.after_blank = false;
             }
             _ => self.after_blank = false,
         }
         if kind == K::DATE
-            && !self.checks.bad_date
             && super::convert::parse_date_token(self.src.get(range.clone()).unwrap_or_default())
                 .is_none()
         {
-            self.checks.bad_date = true;
+            self.checks.bad_dates.push(range.start);
         }
     }
 
     fn item(&mut self, kind: K, node_start: usize) {
         if matches!(kind, K::CUSTOM_DIRECTIVE | K::PUSHMETA_DIRECTIVE) {
-            self.checks.walk |= WALK;
+            self.checks.walk_at.push(node_start);
         }
         self.kind = kind;
         self.start = node_start;
@@ -325,7 +359,7 @@ impl BuildObserver for Recorder<'_> {
                 self.flags |= META;
             }
             if line.iter().any(|(k, _)| *k == K::LINK) {
-                self.checks.walk |= WALK;
+                self.checks.walk_at.push(self.start);
             }
         }
         if self.kind != K::TRANSACTION {
@@ -381,7 +415,7 @@ impl BuildObserver for Recorder<'_> {
                     )
             })
         {
-            self.checks.walk |= WALK;
+            self.checks.walk_at.push(self.start);
         }
     }
 

@@ -1,0 +1,145 @@
+# ADR-0011: The loader parses a file a chunk of items at a time
+
+## Status
+
+Accepted and implemented (#3185). Amends [ADR-0005](0005-cst-conversion-performance.md)
+(what the loader's parse keeps in memory) and
+[ADR-0010](0010-line-checks-recorded-by-the-tree-builder.md) (the recorder's
+verdicts are split by chunk).
+
+## Context
+
+The loader parsed each file the way every other caller does: the tree builder
+built the whole file's lossless tree, then the converter walked it into the
+`ParseResult`. At the end of conversion the whole green tree and every
+converted directive were alive together, and that was the heap peak of
+`rledger check`. On the 100,000-transaction journal of hledger's benchmark
+shape (`check/hledger` in `scripts/instr-bench.py`) the peak was 194 MB, of
+which the tree was 79 MB (about 790 bytes a transaction, 0.8 GB at a million),
+and freeing the tree at the end cost 77M instructions.
+
+Only the formatter (ADR-0009) and the LSP need a file's whole tree. `check`,
+`query`, `report` and the other loader users read the directives, errors,
+options, includes and plugins, never the tree. ADR-0005 declined to rewrite
+the converters for CPU time; this ADR is about memory, and rewrites none of
+them.
+
+## Decision
+
+The loader's parse (`rustledger_parser::parse_streamed_without_occurrences`)
+converts the tree a **chunk** of top-level items at a time, as the tree builder
+finishes them, and drops each chunk's tree after it is converted. Every other
+caller (`parse`, `parse_without_occurrences`, `parse_structured`, the
+formatter, the LSP, WASM and FFI formatting) still builds the whole tree.
+
+### Design
+
+- **The builder hands chunks to a sink.** `cst::parser::ChunkSink` is a
+  parameter of the builder with a no-op implementation, `()`, which every
+  whole-tree caller passes (its code is compiled out). Between two top-level
+  items, once the items built since the last chunk span at least the chunk
+  size, the builder takes the root's finished children out
+  (`TreeBuilder::take_top_level`) and hands them over as a tree of their own.
+- **A chunk keeps its offsets.** A chunk's root is a `SOURCE_FILE` whose
+  first child is a `PAD` node (`SyntaxKind::PAD`) as long as all the text
+  before the chunk, built from shared leaves (`cst::parser::Padding`, a few
+  dozen children whatever its length). Every node in the chunk therefore has
+  its offset in the whole file, and every converter and check reads a chunk
+  exactly as it reads the whole tree. No conversion logic is duplicated: the
+  whole-tree parse is the same code run on one chunk.
+- **Conversion is split in two.** `convert::Conversion::chunk` runs every
+  pass that reads a tree (the descendants and top-level walks, the directive
+  converters and their line checks, the invalid-date, no-metadata and
+  repeated-metadata passes) and appends its results; `Conversion::finish`
+  runs what needs the whole file's directives and errors (the push/pop
+  replay, the error order, the reconciliation with beancount's errors, the
+  span fixup). A chunk's errors are collected apart and appended, so the
+  stable sort by position in `finish` orders a streamed parse's errors as it
+  orders the whole tree's.
+- **The recorder's verdicts are split by chunk** (amends ADR-0010). The
+  builder reads the next item's tokens before an item ends, so the recorder
+  records the walk triggers and the invalid dates as positions, not flags,
+  and `Recorder::take_chunk(end)` takes out what lies before the chunk's end.
+- **State that outlives a chunk is detached from it.** The push and pop
+  directives are kept as nodes of their own (`SyntaxNode::new_root` of their
+  green node) with their span; the span fixup keeps each directive's start,
+  content start and end instead of its node. Nothing holds a chunk's tree
+  once it is converted.
+- **The builder's token cache is bounded.** The cache that shares equal
+  tokens and small nodes (`tree_builder::TreeCache`) keeps every distinct
+  token it has seen alive, which in a streamed parse would be most of the
+  tree's text again. It is emptied between chunks once it holds more than the
+  bound. Sharing decides memory only, never output.
+
+The streamed `ParseResult::syntax_root` is an empty `SOURCE_FILE`, so the
+tree-reading `ParseResult` methods (`alignment`, `is_currency_flag_at`,
+`is_stray_bom_at`) have nothing to read. The loader calls none of them, and no
+`ParseResult` leaves the loader.
+
+### Cross-item rules
+
+Most passes read one top-level item. Four read past it, and each is carried
+across the chunk boundary:
+
+| Rule | Reads | How the boundary preserves it |
+|------|-------|-------------------------------|
+| `open_body_holds_a_failed_line` (an `open` with an invalid booking method) | the tokens after the `open`, into the next item (`next_token()`) | a chunk never ends right after an `open` (comments at both sites) |
+| `report_no_metadata_continuations` | the line after an `option`, `pushtag`, ... header, which can be the next item | a line past the chunk's end is carried to the next chunk and decided against its errors (the header's errors are judged in its own chunk) |
+| `report_invalid_dates` / `previous_line_is_a_gap` | errors on the line before an indented line, which can be the previous item | each chunk hands the next the starts of its errors that swallow the next line, as the pass would have seen them |
+| the line-check recorder (ADR-0010) | the next item's tokens, read ahead by the builder | positions, split at the chunk's end (above) |
+
+The tag and metadata stacks (`pushtag`/`pushmeta`), the oracle's
+reconciliation and `directives_beancount_drops` need no carrying: they run in
+`finish` or on the source text.
+
+**Rule for future passes.** A pass that reads anything outside the top-level
+item it is converting (a sibling node, `next_token`/`prev_token` across a
+node's end, an error on another item's line, a whole-file flag) must be
+checked against the streaming boundary: either it runs in `finish`, or what it
+reads is carried from chunk to chunk like the rules above. The guards below
+run every item boundary as a chunk boundary, so such a pass fails them unless
+it is carried.
+
+### Defaults
+
+Chosen from a sweep on the 100k hledger and metadata journals (peak RSS,
+instructions under cachegrind):
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| Smallest chunk (`STREAMED_CHUNK_BYTES`) | 2 KiB of source | Peak RSS is flat from 1 KiB to 64 KiB chunks (116 to 121 MB on hledger 100k). Instructions are lowest at 1 to 2 KiB (most likely because a small chunk is converted while its tree is still in cache): on hledger 100k at the 16k bound, 4.26G at 2 KiB, 4.30G at 4 KiB, 4.33G at 64 KiB. One item per chunk costs about 8% more (each chunk pays for its root, padding and recorder split). |
+| Token-cache bound (`STREAMED_MAX_CACHED_TOKENS`) | 16,384 tokens | Peak RSS falls with the bound down to 16k (hledger 100k: 134 MB unbounded, 121 MB at 64k, 116 MB at 16k; metadata 100k: 241, 204, 201 MB) and no further at 4k, which re-creates more tokens (+0.8% instructions). |
+
+Both are constants of the parser, not settings: the sweep found no workload
+that wants another value.
+
+### Guards
+
+- `tests/streamed_parse_parity.rs` compares every observable of the
+  `ParseResult` (directives with spans, errors in order, options, includes,
+  plugins, comments, warnings, the BOM flag, the defect spans) between the
+  streamed and the whole-tree parse at four settings, the smallest one item
+  per chunk with the token cache emptied after each: on generated ledgers
+  rich in the cross-item constructs (a property test, every `cargo test`),
+  on the repository's ledgers, and in CI on the pinned fuzz corpus and the
+  compat corpus (`STREAMED_PARITY_DIRS`, the `parse-error-parity` job in
+  `compat.yml`).
+- `fuzz_streamed_eq_whole` (cargo-fuzz, `fuzz.yml`) does the same on fuzz
+  input at every item boundary; its corpus starts from the parser fuzz
+  corpora and the in-tree seeds of the divergences the spike found.
+- Debug builds still replay every check the recorder skipped (ADR-0010), now
+  per chunk.
+- `RLEDGER_STREAMING_PARSE=0` makes the loader build the whole tree, a
+  debugging escape hatch for bisecting a suspected divergence, not a setting.
+
+## Consequences
+
+- The loader's peak memory no longer holds the file's tree: peak RSS of
+  `rledger check` is about half (hledger shape: 179 to 92 MB at 100k, 1,687
+  to 815 MB at 1M; metadata-heavy: 3,713 to 1,815 MB at 1M), and it runs
+  1.7% to 3.3% fewer instructions on the `check` workloads (numbers in
+  #3185).
+- `SyntaxKind` has a `PAD` variant that only the converter sees.
+- The converter has one more contract: a pass that reads across items says
+  how the boundary carries it (above), and the parity guards fail when it
+  does not.

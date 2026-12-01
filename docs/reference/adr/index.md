@@ -20,6 +20,7 @@ ADRs document significant architectural decisions made during rustledger develop
 | [ADR-0008](0008-presentation-is-ledger-declared.md) | Presentation is declared by the ledger, resolved per surface | Accepted |
 | [ADR-0009](0009-certified-formatter.md) | The formatter certifies its own output | Accepted |
 | [ADR-0010](0010-line-checks-recorded-by-the-tree-builder.md) | The tree builder records which lines the defect checks read | Accepted |
+| [ADR-0011](0011-streamed-loader-parse.md) | The loader parses a file a chunk of items at a time | Accepted |
 
 ## About ADRs
 

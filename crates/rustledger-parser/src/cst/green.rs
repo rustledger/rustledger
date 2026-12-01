@@ -1001,6 +1001,11 @@ impl DescendantsWalker<'_> {
                     // `parse`'s in every other respect — errors included. Gating
                     // these here would silently strip diagnostics from the loader
                     // and CLI, which take that path.
+                    if kind == K::PAD {
+                        // A streamed chunk's stand-in for the text before it.
+                        self.offset += usize::from(n.text_len());
+                        continue;
+                    }
                     self.node_shape_errors(n, kind);
                     let flag_child = if self.collect_occurrences {
                         flag_child_index(n, kind)

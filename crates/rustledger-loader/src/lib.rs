@@ -530,10 +530,27 @@ pub fn plugins_in_run_order<'a>(plugins: &'a [Plugin], source_map: &SourceMap) -
     ordered
 }
 
-/// Parse a file's text as the load path does: without the LSP-only
-/// occurrences, and with its invalid UTF-8 reported (`invalid_utf8`).
+/// Whether the load path builds each file's whole lossless tree before
+/// converting it, instead of streaming it (ADR-0011). A debugging escape
+/// hatch only, for bisecting a suspected streaming divergence:
+/// `RLEDGER_STREAMING_PARSE=0`. Both parses report the same result (the
+/// `streamed_parse_parity` tests and the `fuzz_streamed_eq_whole` target
+/// hold them to it); the streamed one does it without the tree in memory.
+/// Read once per process.
+fn whole_tree_parse() -> bool {
+    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WHOLE.get_or_init(|| std::env::var("RLEDGER_STREAMING_PARSE").is_ok_and(|v| v == "0"))
+}
+
+/// Parse a file's text as the load path does: streamed (ADR-0011), without
+/// the LSP-only occurrences, and with its invalid UTF-8 reported
+/// (`invalid_utf8`).
 fn parse_source(source: &SourceText) -> rustledger_parser::ParseResult {
-    let mut parsed = rustledger_parser::parse_without_occurrences(source);
+    let mut parsed = if whole_tree_parse() {
+        rustledger_parser::parse_without_occurrences(source)
+    } else {
+        rustledger_parser::parse_streamed_without_occurrences(source)
+    };
     let invalid = invalid_utf8::invalid_utf8_errors(source);
     parsed.errors.extend(invalid);
     parsed

@@ -312,6 +312,23 @@ pub enum SyntaxKind {
     /// started at column 0. Every rule that reads a leading `WHITESPACE` as
     /// an indent leaves it alone.
     CR_BLANK,
+
+    /// The loader's streamed parse (ADR-0011) converts a file a chunk of
+    /// top-level items at a time. Each chunk's tree is a `SOURCE_FILE`
+    /// whose first child is a `PAD` node standing for all the text before
+    /// the chunk (as spaces, in shared leaves: a few dozen children
+    /// whatever its length, `cst::parser::Padding`), so every node in the
+    /// chunk has the offset it has in the whole file and the converters
+    /// read it unchanged. Both the node and its leaves are `PAD`.
+    ///
+    /// Only the converter ever sees one: the chunk trees are dropped after
+    /// conversion, and a streamed `ParseResult::syntax_root` is an empty
+    /// `SOURCE_FILE`. `parse`, `parse_structured`, the formatter and the LSP
+    /// build whole trees, which hold none. The whole-tree passes that would
+    /// descend into it (`green::walk_descendants`, `report_invalid_dates`)
+    /// skip it; the others only match the kinds they want, which `PAD` is
+    /// not. Appended last, so no other discriminant moved.
+    PAD,
 }
 
 impl SyntaxKind {
@@ -565,6 +582,7 @@ mod tests {
             SyntaxKind::AMOUNT,
             SyntaxKind::COST_SPEC,
             SyntaxKind::PRICE_ANNOTATION,
+            SyntaxKind::PAD,
         ];
         let observed_nodes: Vec<SyntaxKind> = all_kinds
             .iter()

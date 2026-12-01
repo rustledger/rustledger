@@ -47,6 +47,7 @@ on:
           - fuzz_parse
           - fuzz_parse_line
           - fuzz_green_eq_red
+          - fuzz_streamed_eq_whole
           - fuzz_format_roundtrip
           - fuzz_query_parse
           - fuzz_query_execute
@@ -101,6 +102,11 @@ jobs:
             crate: rustledger-parser
           - target: fuzz_green_eq_red
             crate: rustledger-parser
+          # The streamed parse against the whole-tree one (ADR-0011). Seeded
+          # from the two parser corpora until the nightly run has built its own.
+          - target: fuzz_streamed_eq_whole
+            crate: rustledger-parser
+            seed_from: fuzz_parse fuzz_green_eq_red
           - target: fuzz_format_roundtrip
             crate: rustledger-parser
             seed_from: fuzz_parse

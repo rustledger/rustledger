@@ -299,6 +299,40 @@ impl TreeBuilder {
         self.children.push((shared, NodeOrToken::Node(node)));
     }
 
+    /// Streamed parse (ADR-0011): takes the root's finished children out of the
+    /// builder, with their total length, leaving the root open and empty.
+    /// Only between top-level items, where the root is the one open node.
+    pub(super) fn take_top_level(&mut self) -> (Vec<Element>, usize) {
+        debug_assert_eq!(self.parents.len(), 1, "only between top-level items");
+        let mut len = 0usize;
+        let kids: Vec<Element> = self
+            .children
+            .drain(..)
+            .map(|(_, element)| {
+                len += match &element {
+                    NodeOrToken::Node(n) => usize::from(n.text_len()),
+                    NodeOrToken::Token(t) => usize::from(t.text_len()),
+                };
+                element
+            })
+            .collect();
+        (kids, len)
+    }
+
+    /// Streamed parse (ADR-0011): forgets the interned tokens and nodes once
+    /// the cache holds more than `max` tokens, so a streamed parse does not
+    /// keep every distinct token of the file alive. Sharing decides memory
+    /// only, never output (see the module docs).
+    pub(super) fn trim_cache(&mut self, max: usize) {
+        if self.cache.tokens.len() > max {
+            self.cache.tokens.clear();
+            self.cache.nodes.clear();
+            for slot in &mut *self.cache.front {
+                *slot = None;
+            }
+        }
+    }
+
     /// The finished tree: the one node left.
     pub(super) fn finish(self) -> GreenNode {
         self.finish_keeping_cache().0

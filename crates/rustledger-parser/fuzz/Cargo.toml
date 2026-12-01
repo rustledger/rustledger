@@ -41,6 +41,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fuzz_streamed_eq_whole"
+path = "fuzz_targets/fuzz_streamed_eq_whole.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fuzz_format_roundtrip"
 path = "fuzz_targets/fuzz_format_roundtrip.rs"
 test = false

@@ -204,7 +204,10 @@ pub(super) fn convert_transaction_header(
 /// Convert a non-arithmetic `AMOUNT` green node into an `IncompleteAmount`.
 /// Returns `None` for arithmetic-expression amounts (`5 + 3 USD`) — those are a
 /// later increment; the simple oracle corpus excludes them.
-fn simple_amount(node: &rowan::GreenNodeData) -> Option<IncompleteAmount> {
+fn simple_amount(
+    node: &rowan::GreenNodeData,
+    strings: &mut ParseStrings,
+) -> Option<IncompleteAmount> {
     use crate::SyntaxKind as K;
     let mut sign_minus = false;
     let mut signs = 0usize;
@@ -236,7 +239,7 @@ fn simple_amount(node: &rowan::GreenNodeData) -> Option<IncompleteAmount> {
                     complex = true;
                 }
             }
-            K::CURRENCY if currency.is_none() => currency = Some(Currency::new(t.text())),
+            K::CURRENCY if currency.is_none() => currency = Some(strings.currency(t.text())),
             K::WHITESPACE => {}
             // Operator, second number, or extra currency => arithmetic/complex.
             K::NUMBER
@@ -279,15 +282,21 @@ fn simple_amount(node: &rowan::GreenNodeData) -> Option<IncompleteAmount> {
 /// rules (#1700/#1704), and the positional `{*}` merge flag cannot drift
 /// between the walkers again. Red emits no diagnostic for unparsable cost
 /// numbers, so this needs no bail and always returns a `CostSpec`.
-fn convert_cost_spec(node: &rowan::GreenNodeData) -> CostSpec {
-    cost_spec_from_tokens(node.children().filter_map(NodeOrToken::into_token))
+fn convert_cost_spec(node: &rowan::GreenNodeData, strings: &mut ParseStrings) -> CostSpec {
+    cost_spec_from_tokens(
+        node.children().filter_map(NodeOrToken::into_token),
+        |text| strings.currency(text),
+    )
 }
 
 /// Convert a `PRICE_ANNOTATION` green node into a `PriceAnnotation`: `@@`→Total,
 /// `@`→Unit, with the (non-arithmetic) amount. Returns `None` when the amount is
 /// present but arithmetic/malformed, signaling the caller to bail (later
 /// increment evaluates those).
-fn convert_price_annotation(node: &rowan::GreenNodeData) -> Option<PriceAnnotation> {
+fn convert_price_annotation(
+    node: &rowan::GreenNodeData,
+    strings: &mut ParseStrings,
+) -> Option<PriceAnnotation> {
     use crate::SyntaxKind as K;
     let mut is_total = false;
     let mut amount_present = false;
@@ -303,7 +312,7 @@ fn convert_price_annotation(node: &rowan::GreenNodeData) -> Option<PriceAnnotati
                 if crate::BeancountLanguage::kind_from_raw(n.kind()) == K::AMOUNT && !amount_present
                 {
                     amount_present = true;
-                    amount = simple_amount(n);
+                    amount = simple_amount(n, strings);
                 }
             }
         }
@@ -395,6 +404,97 @@ impl MetaKeys {
     }
 }
 
+/// The strings one parse shares: metadata keys ([`MetaKeys`], green
+/// converter only) and the account and currency names of every entry, from
+/// the green converter and the red one alike.
+///
+/// A ledger names the same few accounts and commodities on every entry, and
+/// each mention was its own `Arc<str>` allocation, which the loader's
+/// re-interning walk (`reintern_directives`) then hashed into its interner and
+/// freed for the interned copy: on hledger's 100,000-transaction benchmark
+/// journal, 667,000 allocations for about 1,000 accounts and 27 commodities.
+/// Handed out from one table here, equal names already share one allocation
+/// when the loader sees them, and its walk takes its pointer fast path.
+///
+/// A proper map rather than [`MetaKeys`]' bounded slots: a ledger's accounts
+/// number in the thousands. The table lives for one parse only; the parser
+/// keeps no state between calls.
+pub(super) struct ParseStrings {
+    pub(super) keys: MetaKeys,
+    /// The name last handed out for each shape ([`Self::shape`]), checked
+    /// before [`Self::names`]: empty until the first name.
+    recent: Box<[Option<InternedStr>]>,
+    /// Every name handed out so far.
+    names: rustledger_core::StringInterner,
+}
+
+impl ParseStrings {
+    /// Sized for a small ledger's accounts and commodities; a larger one
+    /// grows the table a few times, once per doubling, and no more.
+    const NAMES: usize = 256;
+    /// `log2` of the number of [`Self::recent`] slots.
+    const RECENT_BITS: u32 = 12;
+
+    pub(super) fn new() -> Self {
+        Self {
+            keys: MetaKeys::new(),
+            recent: Box::default(),
+            names: rustledger_core::StringInterner::with_capacity(Self::NAMES),
+        }
+    }
+
+    /// The parse's shared [`Account`] named `text`.
+    pub(super) fn account(&mut self, text: &str) -> Account {
+        Account::from(self.name(text))
+    }
+
+    /// The parse's shared [`Currency`] named `text`.
+    pub(super) fn currency(&mut self, text: &str) -> Currency {
+        Currency::from(self.name(text))
+    }
+
+    /// The parse's shared copy of `text`.
+    ///
+    /// The name last handed out with `text`'s shape is compared first: a
+    /// ledger names a few hundred accounts over and over, and comparing with
+    /// one candidate is cheaper than hashing the whole name to probe the
+    /// table, which cost about as much as the allocation it saved. A
+    /// different name of the same shape takes the slot over, so the answer is
+    /// the table's either way.
+    fn name(&mut self, text: &str) -> InternedStr {
+        if self.recent.is_empty() {
+            self.recent = vec![None; 1 << Self::RECENT_BITS].into_boxed_slice();
+        }
+        let at = Self::shape(text.as_bytes());
+        if let Some(Some(name)) = self.recent.get(at)
+            && name.as_str() == text
+        {
+            return name.clone();
+        }
+        let name = self.names.intern(text);
+        if let Some(slot) = self.recent.get_mut(at) {
+            *slot = Some(name.clone());
+        }
+        name
+    }
+
+    /// A slot of [`Self::recent`] for `bytes`, from its length and its last
+    /// eight bytes, which is where the names of one ledger differ (the leaf
+    /// of an account; the whole of a commodity).
+    fn shape(bytes: &[u8]) -> usize {
+        // One load for a name of eight bytes or more, a byte at a time below.
+        let tail = match bytes.len().checked_sub(8) {
+            Some(start) => bytes[start..].try_into().map_or(0, u64::from_le_bytes),
+            None => bytes
+                .iter()
+                .fold(0u64, |tail, &byte| tail << 8 | u64::from(byte)),
+        };
+        let x = tail ^ (bytes.len() as u64).rotate_left(56);
+        // Fibonacci hashing: the top bits of the product mix every input bit.
+        (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - Self::RECENT_BITS)) as usize
+    }
+}
+
 /// Posting flag char. Mirrors `PostingFlag::cast` + `flag_char_from_posting`:
 /// STAR→`*`, PENDING→`!`, HASH→`#`, FLAG/single-char-CURRENCY → first char.
 /// Note: unlike a transaction flag this does NOT accept `txn`.
@@ -457,7 +557,7 @@ fn green_has_orphaned_amount_prefix(node: &rowan::GreenNodeData) -> bool {
 pub(super) fn convert_simple_posting(
     node: &rowan::GreenNodeData,
     base: usize,
-    keys: &mut MetaKeys,
+    strings: &mut ParseStrings,
 ) -> Option<Spanned<Posting>> {
     use crate::SyntaxKind as K;
     let mut flag: Option<char> = None;
@@ -484,7 +584,7 @@ pub(super) fn convert_simple_posting(
                 let kind = crate::BeancountLanguage::kind_from_raw(t.kind());
                 if kind == K::ACCOUNT && account.is_none() {
                     flag_decided = true; // account reached; flag decision is settled
-                    account = Some(Account::new(t.text()));
+                    account = Some(strings.account(t.text()));
                 } else if kind == K::NEWLINE && newline_off.is_none() {
                     newline_off = Some(offset);
                 } else if newline_off.is_none() && is_comment_kind(kind) {
@@ -500,12 +600,12 @@ pub(super) fn convert_simple_posting(
                 K::AMOUNT if !amount_seen => {
                     amount_seen = true;
                     // `?` bails on an arithmetic/malformed amount (later increment).
-                    units = Some(simple_amount(n)?);
+                    units = Some(simple_amount(n, strings)?);
                 }
-                K::COST_SPEC if cost.is_none() => cost = Some(convert_cost_spec(n)),
+                K::COST_SPEC if cost.is_none() => cost = Some(convert_cost_spec(n, strings)),
                 // `?` bails if the price amount is arithmetic/malformed.
                 K::PRICE_ANNOTATION if price.is_none() => {
-                    price = Some(convert_price_annotation(n)?);
+                    price = Some(convert_price_annotation(n, strings)?);
                 }
                 K::META_ENTRY => {
                     if !meta_sized {
@@ -513,7 +613,7 @@ pub(super) fn convert_simple_posting(
                         meta =
                             MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
                     }
-                    if let Some((k, v)) = meta_entry_kv(n, keys) {
+                    if let Some((k, v)) = meta_entry_kv(n, &mut strings.keys) {
                         meta.push(k, v);
                     }
                 }
@@ -566,7 +666,7 @@ pub(super) fn convert_simple_posting(
 pub(super) fn convert_transaction(
     node: &rowan::GreenNodeData,
     base: usize,
-    keys: &mut MetaKeys,
+    strings: &mut ParseStrings,
 ) -> Option<Spanned<rustledger_core::Directive>> {
     use crate::SyntaxKind as K;
     let (mut txn, span) = convert_transaction_header(node, base)?;
@@ -618,14 +718,14 @@ pub(super) fn convert_transaction(
             // One pass: postings and transaction-level metadata (posting
             // metadata lives inside the POSTING nodes, handled per-posting).
             NodeOrToken::Node(n) => match crate::BeancountLanguage::kind_from_raw(n.kind()) {
-                K::POSTING => postings.push(convert_simple_posting(n, offset, keys)?),
+                K::POSTING => postings.push(convert_simple_posting(n, offset, strings)?),
                 K::META_ENTRY => {
                     if !meta_sized {
                         meta_sized = true;
                         meta =
                             MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
                     }
-                    if let Some((k, v)) = meta_entry_kv(n, keys) {
+                    if let Some((k, v)) = meta_entry_kv(n, &mut strings.keys) {
                         meta.push(k, v);
                     }
                 }
@@ -712,13 +812,14 @@ fn plain_value_directive(
 pub(super) fn convert_price(
     node: &rowan::GreenNodeData,
     base: usize,
+    strings: &mut ParseStrings,
 ) -> Option<Spanned<rustledger_core::Directive>> {
     use crate::SyntaxKind as K;
     let (date, currency, number, quote) = plain_value_directive(node, K::PRICE_KW, K::CURRENCY)?;
     let price = rustledger_core::directive::Price {
         date,
-        currency: Currency::new(currency),
-        amount: Amount::new(number, Currency::new(quote)),
+        currency: strings.currency(currency),
+        amount: Amount::new(number, strings.currency(quote)),
         meta: Default::default(),
     };
     let span = Span::new(base, base + u32::from(node.text_len()) as usize);
@@ -732,13 +833,14 @@ pub(super) fn convert_price(
 pub(super) fn convert_balance(
     node: &rowan::GreenNodeData,
     base: usize,
+    strings: &mut ParseStrings,
 ) -> Option<Spanned<rustledger_core::Directive>> {
     use crate::SyntaxKind as K;
     let (date, account, number, currency) = plain_value_directive(node, K::BALANCE_KW, K::ACCOUNT)?;
     let balance = rustledger_core::directive::Balance {
         date,
-        account: Account::new(account),
-        amount: Amount::new(number, Currency::new(currency)),
+        account: strings.account(account),
+        amount: Amount::new(number, strings.currency(currency)),
         tolerance: None,
         meta: Default::default(),
     };
@@ -1773,7 +1875,7 @@ mod tests {
             let root = parse_structured(src);
             let node = price_node(&root);
             let start = u32::from(node.text_range().start()) as usize;
-            let green = convert_price(node.green(), start)
+            let green = convert_price(node.green(), start, &mut ParseStrings::new())
                 .unwrap_or_else(|| panic!("green bailed on {src:?}"));
             let red = crate::cst::parse_red_only(src).directives;
             assert_eq!(format!("{:?}", [green]), format!("{red:?}"), "{src:?}");
@@ -1782,7 +1884,7 @@ mod tests {
             let root = parse_structured(src);
             let node = price_node(&root);
             assert!(
-                convert_price(node.green(), 0).is_none(),
+                convert_price(node.green(), 0, &mut ParseStrings::new()).is_none(),
                 "green must bail on {src:?}"
             );
         }
@@ -1822,7 +1924,7 @@ mod tests {
             let root = parse_structured(src);
             let node = balance_node(&root);
             let start = u32::from(node.text_range().start()) as usize;
-            let green = convert_balance(node.green(), start)
+            let green = convert_balance(node.green(), start, &mut ParseStrings::new())
                 .unwrap_or_else(|| panic!("green bailed on {src:?}"));
             let red = crate::cst::parse_red_only(src).directives;
             assert_eq!(format!("{:?}", [green]), format!("{red:?}"), "{src:?}");
@@ -1831,7 +1933,7 @@ mod tests {
             let root = parse_structured(src);
             let node = balance_node(&root);
             assert!(
-                convert_balance(node.green(), 0).is_none(),
+                convert_balance(node.green(), 0, &mut ParseStrings::new()).is_none(),
                 "green must bail on {src:?}"
             );
         }
@@ -1979,7 +2081,7 @@ mod tests {
                 if let NodeOrToken::Node(n) = child
                     && crate::BeancountLanguage::kind_from_raw(n.kind()) == SyntaxKind::TRANSACTION
                 {
-                    txn = Some(convert_transaction(n, offset, &mut MetaKeys::new()));
+                    txn = Some(convert_transaction(n, offset, &mut ParseStrings::new()));
                     break;
                 }
                 offset += len;
@@ -2057,7 +2159,7 @@ mod tests {
                 if let NodeOrToken::Node(n) = child
                     && crate::BeancountLanguage::kind_from_raw(n.kind()) == SyntaxKind::POSTING
                 {
-                    let gp = convert_simple_posting(n, poff, &mut MetaKeys::new())
+                    let gp = convert_simple_posting(n, poff, &mut ParseStrings::new())
                         .expect("simple posting");
                     let rp = &rtxn.postings[gi];
                     assert_eq!(gp.value, rp.value, "posting {gi} value {src:?}");
@@ -2443,5 +2545,75 @@ mod meta_keys_tests {
                 && values[2].contains("\"2\""),
             "{values:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod parse_strings_tests {
+    use rustledger_core::{Directive, IncompleteAmount};
+
+    /// The address of a name's allocation.
+    fn address(s: &str) -> *const u8 {
+        s.as_ptr()
+    }
+
+    /// Within one parse, every mention of an account in a posting and of a
+    /// currency in units, cost and price is the same allocation, and a
+    /// different name is its own text.
+    #[test]
+    fn test_parse_shares_accounts_and_currencies_within_a_parse() {
+        let src = "2020-01-01 * \"a\"\n  Assets:A  1 STOCK {2 USD} @ 3 USD\n  Assets:B  -6 USD\n\
+                   2020-01-02 * \"b\"\n  Assets:A  -1 STOCK {2 USD} @@ 3 USD\n  Assets:B  1 USD\n";
+        let result = crate::parse(src);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let mut accounts: Vec<(String, *const u8)> = Vec::new();
+        let mut currencies: Vec<(String, *const u8)> = Vec::new();
+        for d in &result.directives {
+            let Directive::Transaction(t) = &d.value else {
+                panic!("only transactions here");
+            };
+            for p in &t.postings {
+                accounts.push((p.account.to_string(), address(p.account.as_str())));
+                if let Some(IncompleteAmount::Complete(a)) = &p.units {
+                    currencies.push((a.currency.to_string(), address(a.currency.as_str())));
+                }
+                if let Some(c) = p.cost.as_ref().and_then(|c| c.currency.as_ref()) {
+                    currencies.push((c.to_string(), address(c.as_str())));
+                }
+                if let Some(IncompleteAmount::Complete(a)) =
+                    p.price.as_ref().and_then(|p| p.amount.as_ref())
+                {
+                    currencies.push((a.currency.to_string(), address(a.currency.as_str())));
+                }
+            }
+        }
+        assert_eq!(accounts.len(), 4);
+        assert_eq!(currencies.len(), 8);
+        for names in [&accounts, &currencies] {
+            for (text, ptr) in names {
+                let first = names.iter().find(|(t, _)| t == text).map(|(_, p)| *p);
+                assert_eq!(
+                    first,
+                    Some(*ptr),
+                    "{text} shares the first one's allocation"
+                );
+            }
+        }
+        assert_ne!(accounts[0].1, accounts[1].1);
+        assert_ne!(currencies[0].1, currencies[1].1);
+    }
+
+    /// The table is one parse's: a second parse of the same text hands out
+    /// allocations of its own, so the parser keeps no state between calls.
+    #[test]
+    fn test_parse_strings_are_not_shared_across_parses() {
+        let src = "2020-01-01 * \"a\"\n  Assets:A  1 USD\n  Assets:B  -1 USD\n";
+        let account = |r: &crate::ParseResult| match &r.directives[0].value {
+            Directive::Transaction(t) => t.postings[0].account.clone(),
+            _ => panic!("a transaction"),
+        };
+        let (a, b) = (crate::parse(src), crate::parse(src));
+        assert_eq!(account(&a), account(&b));
+        assert_ne!(address(account(&a).as_str()), address(account(&b).as_str()));
     }
 }

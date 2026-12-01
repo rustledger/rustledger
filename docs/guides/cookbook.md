@@ -132,7 +132,7 @@ statement's total, the sale below finds no lot:
 
 The experimental
 [`use_total_cost_lot_matching`](../reference/options.md#use-total-cost-lot-matching)
-option matches it at the cent instead, to the closest lot, and weighs the sale
+option matches it within a cent instead, to the closest lot, and weighs the sale
 at the 100.04 USD written. It comes from an unmerged beancount pull request,
 so `bean-check` rejects a ledger that sets it. Read the reference before you
 turn it on.

@@ -105,9 +105,16 @@ lots round to it:
 
 Without the option this sale fails with "No matching lot" (`E4001`). With it:
 
-- **Matching.** A lot matches when its per-unit cost times the units sold rounds
-  to the stated total at the total's own precision (half to even). `100.04` is
-  read to the cent and `100` to the unit; no precision is assumed.
+- **Matching.** A lot matches when its per-unit cost times the units sold comes
+  to within one unit in the last decimal place of the stated total, edge
+  included: `|per-unit × units − T| ≤ 10^−(T's decimal places)`. The purchase's
+  total and the sale's were each rounded to the statement's precision, by up to
+  half a unit apiece, so together they can be a whole unit apart: two shares
+  bought for <span v-pre>`{{200.00 USD}}`</span> can sell one as <span v-pre>`{{100.01 USD}}`</span>, but not as
+  <span v-pre>`{{100.02 USD}}`</span>. `100.04` is read to the cent, `100` to the unit and `100.010` to
+  the tenth of a cent; no precision is assumed. The product is computed
+  exactly, not rounded to 28 significant digits first, so a lot a hair more
+  than one unit away does not match.
 - **The closest lot.** When several lots match, only those whose per-unit cost
   is closest to the total divided by the units are kept. A tie, two lots equally
   far on either side, goes to the booking method: `STRICT` reports an ambiguous

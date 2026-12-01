@@ -140,7 +140,9 @@ fn find_source<'a>(
 /// Fails if `path` cannot be loaded at all (it does not exist, or cannot be
 /// read).
 pub fn load_source(path: &Path) -> Result<LoadResult> {
+    // No lint renders an amount, so the display context goes unbuilt.
     Loader::new()
+        .with_display_context(false)
         .load(path)
         .with_context(|| format!("failed to load {}", path.display()))
 }

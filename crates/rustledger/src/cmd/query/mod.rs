@@ -203,7 +203,7 @@ pub fn run_with_writer<W: io::Write>(
     // identical to the uncached path. Disable with `--no-cache` or
     // `BEANCOUNT_DISABLE_LOAD_CACHE`.
     let (raw, _from_cache) =
-        crate::cmd::loadcache::load_result_cached(file, args.no_cache, args.verbose, err)?;
+        crate::cmd::loadcache::load_result_cached(file, args.no_cache, args.verbose, true, err)?;
     // Deliberate deviation from bean-query (#1908): see `bail_on_load_errors`.
     crate::cmd::loadcache::bail_on_load_errors(&raw, file)?;
     let ledger = rustledger_loader::process(raw, &options)

@@ -510,8 +510,8 @@ impl Inventory {
     /// `{{total}}` states. A lot is a candidate when it could take the
     /// reduction (same commodity, opposite sign, held at cost), `spec` matches
     /// it on everything but the number (currency, date, label: `spec`'s number
-    /// is ignored), and its per-unit cost times `|units|` rounds to `total` at
-    /// the total's precision ([`crate::rounds_to_stated_total`]).
+    /// is ignored), and its per-unit cost times `|units|` comes to `total`
+    /// within one unit in the total's last place ([`crate::matches_stated_total`]).
     ///
     /// A rounded total can admit several nearby lots, so only those whose
     /// per-unit cost is closest to the per-unit value the total implies are
@@ -551,7 +551,7 @@ impl Inventory {
                 || p.is_empty()
                 || !p.can_reduce(units)
                 || !others.matches(cost)
-                || !crate::rounds_to_stated_total(cost.number, units.number, total)
+                || !crate::matches_stated_total(cost.number, units.number, total)
             {
                 continue;
             }

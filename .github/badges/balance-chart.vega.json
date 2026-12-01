@@ -1,7 +1,8 @@
 {
   "$schema": "https://vega.github.io/schema/vega/v5.json",
+  "description": "Template for the nightly wall-clock charts (validation-chart, balance-chart). bench.yml / render_charts.py fill in the title, signals and the `benchmarks` values; every other property is rendered as written here.",
   "width": 550,
-  "height": 150,
+  "height": 300,
   "padding": {
     "left": 10,
     "right": 10,
@@ -16,20 +17,20 @@
   },
   "signals": [
     {
-      "name": "rustledger_ms",
-      "value": 36.8
-    },
-    {
       "name": "max_ms",
-      "value": 881.2
+      "value": 1185.0
     },
     {
       "name": "bench_date",
-      "value": "2026-11-30"
+      "value": "2026-12-01"
+    },
+    {
+      "name": "footnote",
+      "value": "ledger and hledger have no load cache: their warm bar is a second run"
     },
     {
       "name": "smallBarThreshold",
-      "value": 200
+      "value": 120
     }
   ],
   "data": [
@@ -39,42 +40,91 @@
         {
           "tool": "rustledger",
           "label": "rustledger",
-          "time_ms": 36.8,
-          "baseline_ms": 881.2,
-          "color": "#00d4aa"
+          "mode": "cold",
+          "time_ms": 44.5,
+          "baseline_ms": 1185.0,
+          "color": "#00d4aa",
+          "cached": true
+        },
+        {
+          "tool": "rustledger",
+          "label": "rustledger",
+          "mode": "warm",
+          "time_ms": 19.8,
+          "baseline_ms": 528.3,
+          "color": "#00d4aa",
+          "cached": true
         },
         {
           "tool": "ledger",
           "label": "ledger (C++)",
-          "time_ms": 63.8,
-          "baseline_ms": 881.2,
-          "color": "#9b59b6"
+          "mode": "cold",
+          "time_ms": 65.1,
+          "baseline_ms": 1185.0,
+          "color": "#9b59b6",
+          "cached": true
+        },
+        {
+          "tool": "ledger",
+          "label": "ledger (C++)",
+          "mode": "warm",
+          "time_ms": 70.5,
+          "baseline_ms": 528.3,
+          "color": "#9b59b6",
+          "cached": false
         },
         {
           "tool": "hledger",
           "label": "hledger (Haskell)",
-          "time_ms": 459.0,
-          "baseline_ms": 881.2,
-          "color": "#e74c3c"
+          "mode": "cold",
+          "time_ms": 638.5,
+          "baseline_ms": 1185.0,
+          "color": "#e74c3c",
+          "cached": true
+        },
+        {
+          "tool": "hledger",
+          "label": "hledger (Haskell)",
+          "mode": "warm",
+          "time_ms": 650.4,
+          "baseline_ms": 528.3,
+          "color": "#e74c3c",
+          "cached": false
         },
         {
           "tool": "beancount",
           "label": "beancount (Python)",
-          "time_ms": 881.2,
-          "baseline_ms": 881.2,
-          "color": "#f4b942"
+          "mode": "cold",
+          "time_ms": 1185.0,
+          "baseline_ms": 1185.0,
+          "color": "#f4b942",
+          "cached": true
+        },
+        {
+          "tool": "beancount",
+          "label": "beancount (Python)",
+          "mode": "warm",
+          "time_ms": 528.3,
+          "baseline_ms": 528.3,
+          "color": "#f4b942",
+          "cached": true
         }
       ],
       "transform": [
         {
           "type": "formula",
-          "as": "slower_factor",
-          "expr": "datum.time_ms / rustledger_ms"
+          "as": "faster_factor",
+          "expr": "datum.baseline_ms > 0 ? datum.baseline_ms / datum.time_ms : 0"
         },
         {
           "type": "formula",
-          "as": "faster_factor",
-          "expr": "datum.baseline_ms / datum.time_ms"
+          "as": "speed",
+          "expr": "datum.tool == 'beancount' ? 'baseline' : (datum.faster_factor == 0 ? '' : (datum.faster_factor >= 1 ? format(datum.faster_factor, '.1f') + 'x faster' : format(1 / datum.faster_factor, '.1f') + 'x slower'))"
+        },
+        {
+          "type": "formula",
+          "as": "suffix",
+          "expr": "datum.cached ? '' : ' \u00b7 no cache'"
         },
         {
           "type": "formula",
@@ -84,7 +134,20 @@
         {
           "type": "formula",
           "as": "is_small",
-          "expr": "datum.bar_px < smallBarThreshold"
+          "expr": "datum.bar_px < max(smallBarThreshold, (length(datum.speed + datum.suffix) + 7) * 8.6 + 24)"
+        }
+      ]
+    },
+    {
+      "name": "tools",
+      "source": "benchmarks",
+      "transform": [
+        {
+          "type": "aggregate",
+          "groupby": [
+            "label",
+            "tool"
+          ]
         }
       ]
     }
@@ -98,7 +161,7 @@
         "field": "label"
       },
       "range": "height",
-      "padding": 0.3
+      "padding": 0.22
     },
     {
       "name": "x",
@@ -119,9 +182,16 @@
   ],
   "marks": [
     {
-      "type": "rect",
+      "type": "group",
       "from": {
-        "data": "benchmarks"
+        "facet": {
+          "data": "benchmarks",
+          "name": "bars",
+          "groupby": [
+            "label",
+            "tool"
+          ]
+        }
       },
       "encode": {
         "enter": {
@@ -133,69 +203,221 @@
             "scale": "y",
             "band": 1
           },
-          "x": {
-            "value": 0
-          },
-          "x2": {
-            "scale": "x",
-            "field": "time_ms"
-          },
-          "cornerRadiusTopRight": {
-            "value": 5
-          },
-          "cornerRadiusBottomRight": {
-            "value": 5
-          },
-          "fill": {
-            "field": "color"
-          },
-          "fillOpacity": {
-            "signal": "datum.tool == 'rustledger' ? 1 : 0.85"
+          "width": {
+            "signal": "width"
           }
         }
-      }
-    },
-    {
-      "type": "rect",
-      "from": {
-        "data": "benchmarks"
       },
-      "encode": {
-        "enter": {
-          "y": {
-            "scale": "y",
-            "field": "label",
-            "offset": -2
+      "signals": [
+        {
+          "name": "height",
+          "update": "bandwidth('y')"
+        }
+      ],
+      "scales": [
+        {
+          "name": "mode",
+          "type": "band",
+          "domain": [
+            "cold",
+            "warm"
+          ],
+          "range": "height",
+          "paddingInner": 0.14
+        }
+      ],
+      "marks": [
+        {
+          "type": "rect",
+          "from": {
+            "data": "bars"
           },
-          "height": {
-            "scale": "y",
-            "band": 1,
-            "offset": 4
+          "encode": {
+            "enter": {
+              "y": {
+                "scale": "mode",
+                "field": "mode",
+                "offset": -2
+              },
+              "height": {
+                "scale": "mode",
+                "band": 1,
+                "offset": 4
+              },
+              "x": {
+                "value": -2
+              },
+              "x2": {
+                "scale": "x",
+                "field": "time_ms",
+                "offset": 2
+              },
+              "cornerRadius": {
+                "value": 6
+              },
+              "fill": {
+                "signal": "datum.tool == 'rustledger' ? datum.color : 'transparent'"
+              },
+              "fillOpacity": {
+                "value": 0.12
+              }
+            }
+          }
+        },
+        {
+          "type": "rect",
+          "from": {
+            "data": "bars"
           },
-          "x": {
-            "value": -2
+          "encode": {
+            "enter": {
+              "y": {
+                "scale": "mode",
+                "field": "mode"
+              },
+              "height": {
+                "scale": "mode",
+                "band": 1
+              },
+              "x": {
+                "value": 0
+              },
+              "x2": {
+                "scale": "x",
+                "field": "time_ms"
+              },
+              "cornerRadiusTopRight": {
+                "value": 5
+              },
+              "cornerRadiusBottomRight": {
+                "value": 5
+              },
+              "fill": {
+                "field": "color"
+              },
+              "fillOpacity": {
+                "signal": "datum.mode == 'warm' ? 0.38 : (datum.tool == 'rustledger' ? 1 : 0.85)"
+              },
+              "stroke": {
+                "field": "color"
+              },
+              "strokeWidth": {
+                "signal": "datum.mode == 'warm' ? 1.5 : 0"
+              }
+            }
+          }
+        },
+        {
+          "type": "text",
+          "from": {
+            "data": "bars"
           },
-          "x2": {
-            "scale": "x",
-            "field": "time_ms",
-            "offset": 2
+          "encode": {
+            "enter": {
+              "y": {
+                "scale": "mode",
+                "field": "mode",
+                "band": 0.5
+              },
+              "x": {
+                "value": -6
+              },
+              "text": {
+                "field": "mode"
+              },
+              "fill": {
+                "value": "#8b949e"
+              },
+              "fontSize": {
+                "value": 11
+              },
+              "baseline": {
+                "value": "middle"
+              },
+              "align": {
+                "value": "right"
+              }
+            }
+          }
+        },
+        {
+          "type": "text",
+          "from": {
+            "data": "bars"
           },
-          "cornerRadius": {
-            "value": 6
+          "encode": {
+            "enter": {
+              "y": {
+                "scale": "mode",
+                "field": "mode",
+                "band": 0.5
+              },
+              "x": {
+                "signal": "datum.is_small ? scale('x', datum.time_ms) + 8 : 8"
+              },
+              "text": {
+                "signal": "datum.is_small ? datum.speed + (datum.speed ? ' \u00b7 ' : '') + format(datum.time_ms, '.0f') + ' ms' + datum.suffix : datum.speed + datum.suffix"
+              },
+              "fill": {
+                "signal": "datum.is_small ? (datum.tool == 'rustledger' ? '#f74c00' : '#e6edf3') : (datum.mode == 'warm' ? '#e6edf3' : '#000000')"
+              },
+              "fontSize": {
+                "value": 14
+              },
+              "fontWeight": {
+                "value": 700
+              },
+              "baseline": {
+                "value": "middle"
+              },
+              "align": {
+                "value": "left"
+              }
+            }
+          }
+        },
+        {
+          "type": "text",
+          "from": {
+            "data": "bars"
           },
-          "fill": {
-            "signal": "datum.tool == 'rustledger' ? datum.color : 'transparent'"
-          },
-          "fillOpacity": {
-            "value": 0.12
+          "encode": {
+            "enter": {
+              "y": {
+                "scale": "mode",
+                "field": "mode",
+                "band": 0.5
+              },
+              "x": {
+                "signal": "scale('x', datum.time_ms) - 8"
+              },
+              "text": {
+                "signal": "datum.is_small ? '' : format(datum.time_ms, '.0f') + ' ms'"
+              },
+              "fill": {
+                "signal": "datum.mode == 'warm' ? '#e6edf3' : '#000000'"
+              },
+              "fontSize": {
+                "value": 14
+              },
+              "fontWeight": {
+                "value": 700
+              },
+              "baseline": {
+                "value": "middle"
+              },
+              "align": {
+                "value": "right"
+              }
+            }
           }
         }
-      }
+      ]
     },
     {
       "type": "text",
       "from": {
-        "data": "benchmarks"
+        "data": "tools"
       },
       "encode": {
         "enter": {
@@ -205,7 +427,7 @@
             "band": 0.5
           },
           "x": {
-            "value": -14
+            "value": -50
           },
           "text": {
             "signal": "datum.tool == 'rustledger' ? '' : datum.label"
@@ -231,7 +453,7 @@
     {
       "type": "text",
       "from": {
-        "data": "benchmarks"
+        "data": "tools"
       },
       "encode": {
         "enter": {
@@ -241,7 +463,7 @@
             "band": 0.5
           },
           "x": {
-            "value": -18
+            "value": -54
           },
           "text": {
             "signal": "datum.tool == 'rustledger' ? 'ledger' : ''"
@@ -267,7 +489,7 @@
     {
       "type": "text",
       "from": {
-        "data": "benchmarks"
+        "data": "tools"
       },
       "encode": {
         "enter": {
@@ -277,7 +499,7 @@
             "band": 0.5
           },
           "x": {
-            "value": -72
+            "value": -108
           },
           "text": {
             "signal": "datum.tool == 'rustledger' ? 'rust' : ''"
@@ -301,67 +523,141 @@
       }
     },
     {
-      "type": "text",
-      "from": {
-        "data": "benchmarks"
-      },
+      "type": "rect",
       "encode": {
         "enter": {
-          "y": {
-            "scale": "y",
-            "field": "label",
-            "band": 0.5
-          },
           "x": {
-            "signal": "datum.is_small ? scale('x', datum.time_ms) + 10 : 8"
+            "value": 0
           },
-          "text": {
-            "signal": "datum.is_small ? (datum.tool == 'beancount' ? 'baseline \u00b7 ' + format(datum.time_ms, '.0f') + ' ms' : format(datum.faster_factor, '.1f') + 'x faster \u00b7 ' + format(datum.time_ms, '.0f') + ' ms') : (datum.tool == 'beancount' ? 'baseline' : format(datum.faster_factor, '.1f') + 'x faster')"
+          "width": {
+            "value": 14
+          },
+          "y": {
+            "signal": "height + 6"
+          },
+          "height": {
+            "value": 12
+          },
+          "cornerRadius": {
+            "value": 2
           },
           "fill": {
-            "signal": "datum.is_small ? (datum.tool == 'rustledger' ? '#f74c00' : '#e6edf3') : '#000000'"
+            "value": "#8b949e"
           },
-          "fontSize": {
-            "value": 18
-          },
-          "fontWeight": {
-            "value": 700
-          },
-          "baseline": {
-            "value": "middle"
-          },
-          "align": {
-            "value": "left"
+          "fillOpacity": {
+            "value": 0.9
           }
         }
       }
     },
     {
       "type": "text",
-      "from": {
-        "data": "benchmarks"
-      },
       "encode": {
         "enter": {
-          "y": {
-            "scale": "y",
-            "field": "label",
-            "band": 0.5
-          },
           "x": {
-            "signal": "scale('x', datum.time_ms) - 8"
+            "value": 20
+          },
+          "y": {
+            "signal": "height + 12"
           },
           "text": {
-            "signal": "datum.is_small ? '' : format(datum.time_ms, '.0f') + ' ms'"
+            "value": "cold"
           },
           "fill": {
-            "value": "#000000"
+            "value": "#e6edf3"
           },
           "fontSize": {
-            "value": 18
+            "value": 12
           },
           "fontWeight": {
-            "value": 700
+            "value": 600
+          },
+          "baseline": {
+            "value": "middle"
+          }
+        }
+      }
+    },
+    {
+      "type": "rect",
+      "encode": {
+        "enter": {
+          "x": {
+            "value": 70
+          },
+          "width": {
+            "value": 14
+          },
+          "y": {
+            "signal": "height + 6"
+          },
+          "height": {
+            "value": 12
+          },
+          "cornerRadius": {
+            "value": 2
+          },
+          "fill": {
+            "value": "#8b949e"
+          },
+          "fillOpacity": {
+            "value": 0.38
+          },
+          "stroke": {
+            "value": "#8b949e"
+          },
+          "strokeWidth": {
+            "value": 1.5
+          }
+        }
+      }
+    },
+    {
+      "type": "text",
+      "encode": {
+        "enter": {
+          "x": {
+            "value": 90
+          },
+          "y": {
+            "signal": "height + 12"
+          },
+          "text": {
+            "value": "warm"
+          },
+          "fill": {
+            "value": "#e6edf3"
+          },
+          "fontSize": {
+            "value": 12
+          },
+          "fontWeight": {
+            "value": 600
+          },
+          "baseline": {
+            "value": "middle"
+          }
+        }
+      }
+    },
+    {
+      "type": "text",
+      "encode": {
+        "enter": {
+          "x": {
+            "signal": "width"
+          },
+          "y": {
+            "signal": "height + 12"
+          },
+          "text": {
+            "signal": "'measured ' + bench_date + ' \u00b7 hyperfine'"
+          },
+          "fill": {
+            "value": "#6e7681"
+          },
+          "fontSize": {
+            "value": 12
           },
           "baseline": {
             "value": "middle"
@@ -380,10 +676,10 @@
             "signal": "width"
           },
           "y": {
-            "signal": "height + 2"
+            "signal": "height + 28"
           },
           "text": {
-            "signal": "'measured ' + bench_date + ' \u00b7 hyperfine'"
+            "signal": "footnote"
           },
           "fill": {
             "value": "#6e7681"
@@ -392,7 +688,7 @@
             "value": 12
           },
           "baseline": {
-            "value": "top"
+            "value": "middle"
           },
           "align": {
             "value": "right"
@@ -403,14 +699,14 @@
   ],
   "title": {
     "text": "Balance Report: Parse + Compute (10K transactions)",
-    "subtitle": "rustledger vs other plain-text accounting tools",
+    "subtitle": "cold: caches off, every run parses the whole file \u00b7 warm: each tool's own cache on",
     "font": "JetBrains Mono, Fira Code, SF Mono, Menlo, monospace",
     "color": "#e6edf3",
-    "subtitleColor": "#6e7681",
+    "subtitleColor": "#8b949e",
     "fontSize": 16,
-    "subtitleFontSize": 16,
+    "subtitleFontSize": 12,
     "fontWeight": 600,
     "subtitleFontWeight": "normal",
-    "subtitlePadding": 4
+    "subtitlePadding": 6
   }
 }

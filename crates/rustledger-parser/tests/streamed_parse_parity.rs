@@ -15,9 +15,7 @@
 //! runs in every `cargo test`; `STREAMED_PARITY_CASES` raises its count.
 
 use proptest::prelude::*;
-use rustledger_parser::{
-    ParseResult, parse_streamed_with, parse_without_occurrences,
-};
+use rustledger_parser::{ParseResult, parse_streamed_with, parse_without_occurrences};
 
 /// `(chunk_bytes, max_cached_tokens)`: one item per chunk with and without
 /// trimming the cache, small chunks, and the loader's default.
@@ -42,9 +40,7 @@ fn differences(source: &str) -> Vec<String> {
     let whole = observables(&parse_without_occurrences(source));
     let mut out = Vec::new();
     for (chunk, max_tokens) in CONFIGS {
-        let streamed = observables(&parse_streamed_with(
-            source, chunk, max_tokens,
-        ));
+        let streamed = observables(&parse_streamed_with(source, chunk, max_tokens));
         for ((name, a), (_, b)) in whole.iter().zip(&streamed) {
             if a != b {
                 out.push(format!(
@@ -202,17 +198,7 @@ fn test_streamed_parse_equals_whole_on_files() {
     }
     files.sort();
     assert!(!files.is_empty(), "no files to compare");
-    let mut failures = Vec::new();
-    for path in &files {
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        let source = String::from_utf8_lossy(&bytes);
-        let diffs = differences(&source);
-        if !diffs.is_empty() {
-            failures.push(format!("{}:\n{}", path.display(), diffs.join("\n")));
-        }
-    }
+    let failures = compare_on_big_stack(files.clone());
     eprintln!(
         "streamed parity: {} files, {} differ",
         files.len(),
@@ -230,4 +216,34 @@ fn test_streamed_parse_equals_whole_on_files() {
             .collect::<Vec<_>>()
             .join("\n\n")
     );
+}
+
+/// [`differences`] for each of `files`, on a thread with a 64 MB stack.
+///
+/// libtest's threads have 2 MB. The fuzz corpus holds amounts of a few
+/// thousand nested parentheses, and the parser's arithmetic reader
+/// (`read_arith_primary`/`read_arith_sum`/`read_arith_term` in
+/// `cst/convert.rs`) recurses once per parenthesis, so the whole-tree parse
+/// itself needs more than 2 MB there, on `main` as here: this test compares
+/// the two parses, it does not size the parser's stack.
+fn compare_on_big_stack(files: Vec<std::path::PathBuf>) -> Vec<String> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut failures = Vec::new();
+            for path in &files {
+                let Ok(bytes) = std::fs::read(path) else {
+                    continue;
+                };
+                let source = String::from_utf8_lossy(&bytes);
+                let diffs = differences(&source);
+                if !diffs.is_empty() {
+                    failures.push(format!("{}:\n{}", path.display(), diffs.join("\n")));
+                }
+            }
+            failures
+        })
+        .expect("spawn the comparison thread")
+        .join()
+        .expect("the comparison thread did not panic")
 }

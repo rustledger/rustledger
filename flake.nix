@@ -150,7 +150,7 @@
             pname = "rustledger-vscode-vsix";
             version = vscodeVersion;
             src = ./packages/vscode;
-            npmDepsHash = "sha256-c4us8s13J3pFkWAuUJXf7WVZh5r82qZCejS8CCJ53AY=";
+            npmDepsHash = "sha256-kMeqWckd7EZ3m3WiUBVjsniMLxsH/hCnG03l4tbhAzw=";
 
             # esbuild's npm postinstall downloads a prebuilt binary for the host
             # platform, and the build sandbox has no network. Skip install scripts

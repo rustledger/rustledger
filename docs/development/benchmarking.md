@@ -106,7 +106,7 @@ Located in `crates/*/benches/`. Each crate has focused benchmarks:
 
 **Workflow:** `.github/workflows/bench.yml`. Runner: `.github/bench/run_bench.py` (its header documents
 every step). Tools and pinned versions: `.github/bench/install-tools.sh`. Method, tables and caveats
-for readers: [Performance](../reference/performance.md).
+for readers: `docs/reference/performance.md`.
 
 Modeled on hledger's [comparison of plain text accounting apps](https://hledger.org/PERFORMANCE.html#other-apps),
 so the numbers can be set beside it.
@@ -467,7 +467,7 @@ View the benchmark charts on the `benchmarks` branch:
   `*-chart.vega.json`, filled from the template `.github/bench/chart-spec.json`)
 - `throughput-chart.svg`, `memory-chart.svg` - every size, one line per tool (Vega-Lite specs
   `*-chart.vl.json`)
-- `performance-tables.md` - the tables of [Performance](../reference/performance.md)
+- `performance-tables.md` - the result tables (also in each run's job summary)
 
 `.github/bench/render_charts.py` writes all of them; `vg2svg` and `vl2svg` (the `vega`,
 `vega-lite` and `vega-cli` npm packages) render them. To try a chart change locally, run it on a

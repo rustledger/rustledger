@@ -397,6 +397,7 @@ pub fn build_ledger_options(
         ),
         account_unrealized_gains: options.account_unrealized_gains.clone(),
         conversion_currency: options.conversion_currency.clone(),
+        use_total_cost_lot_matching: options.use_total_cost_lot_matching,
     }
 }
 
@@ -792,7 +793,7 @@ pub fn apply_plugins(
 ) -> (Vec<Directive>, Vec<u32>, Vec<String>) {
     use rustledger_plugin::{
         NativePluginRegistry, PluginInput, PluginOptions, directive_to_wrapper,
-        wrapper_to_directive,
+        wrapper_to_directive_with,
     };
 
     if plugin_names.is_empty() || errors.iter().any(Error::is_error) {
@@ -855,10 +856,11 @@ pub fn apply_plugins(
                 },
                 tolerance_multiplier: options.inferred_tolerance_multiplier.clone(),
                 infer_tolerance_from_cost: options.infer_tolerance_from_cost,
-                // Not carried by the FFI's `LedgerOptions` (nor the WIT record it
-                // mirrors), so booked costs convert as strictly as on every
-                // ledger without `use_total_cost_lot_matching`.
-                use_total_cost_lot_matching: false,
+                // The ledger's own option, as the loader hands it to its
+                // plugins: a sale booked at its stated total converts in
+                // `implicit_prices` / `sell_gains` only for a ledger that
+                // sets it, strictly otherwise.
+                use_total_cost_lot_matching: options.use_total_cost_lot_matching,
             },
             config: None,
         };
@@ -894,7 +896,8 @@ pub fn apply_plugins(
                 rustledger_plugin::PluginOp::Delete(_) => None,
             };
             if let Some(wrapper) = wrapper
-                && let Ok(directive) = wrapper_to_directive(&wrapper)
+                && let Ok(directive) =
+                    wrapper_to_directive_with(&wrapper, options.use_total_cost_lot_matching)
             {
                 new_directives.push(directive);
                 new_lines.push(wrapper.lineno.unwrap_or(0));
@@ -1263,6 +1266,98 @@ mod plugin_options_tests {
         assert!(
             !run(Error::new("a parse error")),
             "an error must still stop them"
+        );
+    }
+}
+
+#[cfg(test)]
+mod stated_total_tests {
+    use super::*;
+
+    fn messages(errors: &[Error]) -> Vec<&str> {
+        errors.iter().map(|e| e.message.as_str()).collect()
+    }
+
+    /// A ledger that sets `use_total_cost_lot_matching` (beancount#1055) and
+    /// sells one share at the statement's rounded total: booked, the sale's
+    /// cost is the lot's per-unit `100.0405186…` beside the total as written,
+    /// `100.04`, a pair only that option's ingress accepts.
+    const STATED_TOTAL_LEDGER: &str = "\
+option \"use_total_cost_lot_matching\" \"TRUE\"
+
+2015-01-01 open Assets:Account1
+2015-01-01 open Assets:Other
+
+2015-10-01 * \"Dividend reinvestment\"
+  Assets:Account1      1.234 HOOL {{123.45 USD}}
+  Assets:Other       -123.45 USD
+
+2015-10-02 * \"Sell one share\"
+  Assets:Account1         -1 HOOL {{100.04 USD}}
+  Assets:Other        100.04 USD
+";
+
+    /// The options a load reports carry the ledger's option.
+    #[test]
+    fn test_build_ledger_options_carries_use_total_cost_lot_matching() {
+        let loaded = load_source(STATED_TOTAL_LEDGER);
+        assert!(
+            loaded.errors.is_empty(),
+            "{:?}",
+            loaded.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+        assert!(loaded.options.use_total_cost_lot_matching);
+        let unset = load_source("2015-01-01 open Assets:Account1\n");
+        assert!(!unset.options.use_total_cost_lot_matching);
+        assert!(!LedgerOptions::default().use_total_cost_lot_matching);
+    }
+
+    /// The plugin runner converts the plugins' output by the ledger's
+    /// option, as the loader does for a ledger's own plugins: with it the
+    /// stated-total sale comes back, and `implicit_prices` reports nothing;
+    /// without it the sale fails the strict check and is dropped, with the
+    /// invariant warning, exactly as before the option reached this surface.
+    #[test]
+    fn test_apply_plugins_converts_a_stated_total_by_the_option() {
+        let loaded = load_source(STATED_TOTAL_LEDGER);
+        assert!(
+            loaded.errors.is_empty(),
+            "{:?}",
+            loaded.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+        let is_sale = |d: &Directive| matches!(d, Directive::Transaction(t) if t.narration.as_str() == "Sell one share");
+        assert!(loaded.directives.iter().any(is_sale));
+        let run = |use_total_cost_lot_matching: bool| {
+            let n = loaded.directives.len();
+            let mut errors = Vec::new();
+            let options = LedgerOptions {
+                use_total_cost_lot_matching,
+                ..LedgerOptions::default()
+            };
+            let (out, _, _) = apply_plugins(
+                &["implicit_prices"],
+                loaded.directives.clone(),
+                vec![0; n],
+                vec!["<test>".to_string(); n],
+                &mut errors,
+                &options,
+                &rustledger_loader::SourceMap::new(),
+            );
+            (out.iter().any(is_sale), errors)
+        };
+
+        let (kept, errors) = run(true);
+        assert!(kept, "on: the sale must survive the plugin");
+        assert!(errors.is_empty(), "on: {:?}", messages(&errors));
+
+        let (kept, errors) = run(false);
+        assert!(!kept, "off: the strict check drops the sale, as on main");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("BookedCost invariant violated")),
+            "off: {:?}",
+            messages(&errors)
         );
     }
 }

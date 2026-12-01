@@ -263,7 +263,7 @@ The suite runs the real `rledger` binary (`--features mimalloc`, as released) ov
 | `lsp/format/{simple,metadata}` | `rledger-lsp`: open, then `textDocument/formatting` |
 | `lsp/edit/simple` | `rledger-lsp`: open, one single-line `didChange` (a narration edit mid-file), and the debounced re-validation it triggers |
 | `wasm/validate/{simple,metadata}`, `wasm/format/{simple,metadata}`, `wasm/query/simple` | the `rustledger-wasm` package: `validateSource`, `format`, `query` (BQL journal), in wasmtime fuel |
-| `ffi/load/{simple,metadata}`, `ffi/query/simple`, `ffi/validate/simple`, `ffi/format/simple` | the FFI component (`rustledger:ledger@4.x`): `ledger.load`, `ledger.query` (BQL journal), `ledger.validate`, `format.format-source`, in wasmtime fuel |
+| `ffi/load/{simple,metadata}`, `ffi/query/simple`, `ffi/validate/simple`, `ffi/format/simple` | the FFI component (`rustledger:ledger@5.x`): `ledger.load`, `ledger.query` (BQL journal), `ledger.validate`, `format.format-source`, in wasmtime fuel |
 
 The `lsp/` workloads run `rledger-lsp` (same profile; it is released without an allocator
 feature) under cachegrind and play the editor with `scripts/instr_bench_lsp.py`, a stdlib

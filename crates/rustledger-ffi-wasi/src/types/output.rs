@@ -116,6 +116,12 @@ pub struct LedgerOptions {
     /// Currency for conversion (if specified).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversion_currency: Option<String>,
+    /// The ledger's experimental `use_total_cost_lot_matching` option
+    /// (beancount#1055). Booking has already honored it; a boundary that
+    /// takes booked directives back (the plugin runner,
+    /// [`crate::input_entry_to_directive_with`]) reads it, so a sale booked
+    /// at its stated total converts there as the loader converts it.
+    pub use_total_cost_lot_matching: bool,
 }
 
 impl Default for LedgerOptions {
@@ -145,6 +151,7 @@ impl Default for LedgerOptions {
             account_current_conversions: Some("Conversions:Current".to_string()),
             account_unrealized_gains: None,
             conversion_currency: None,
+            use_total_cost_lot_matching: false,
         }
     }
 }

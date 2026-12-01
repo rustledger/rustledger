@@ -45,7 +45,12 @@ use exports::rustledger::ledger::ledger::{
 };
 use exports::rustledger::ledger::util::{Guest as UtilGuest, TypesInfo};
 
-/// The Component-Model api-version this build implements. 4.0: the `error`
+/// The Component-Model api-version this build implements. 5.0: `ledger-options`
+/// gains `use-total-cost-lot-matching`, the ledger's experimental option of that
+/// name (beancount#1055), and the free `builder` / `format` functions that take
+/// directives back gain a parameter of the same name, so a sale booked at its
+/// stated total converts on every surface for a ledger that sets it (both
+/// breaking shape changes; #3008); 4.0: the `error`
 /// record gains `code` and `filename` (a breaking record change), `load`,
 /// `load-file`, `validate` and `validate-file` report the ledger's option
 /// diagnostics, `valid` and the `load-file` plugin gate go by severity, and
@@ -83,7 +88,7 @@ use exports::rustledger::ledger::util::{Guest as UtilGuest, TypesInfo};
 /// encrypted (`.gpg`/`.asc`) ledgers can be decrypted by the host (#1667);
 /// 3.1 added the `diff` field on `balance-dir` (#1663); 3.0 was the breaking
 /// `expand-pads` parameter on `load`/`load-file` (#1628).
-const API_VERSION: &str = "4.0";
+const API_VERSION: &str = "5.0";
 
 struct Component;
 
@@ -208,20 +213,35 @@ impl GuestSession for LedgerSession {
 }
 
 impl BuilderGuest for Component {
-    fn create(entry: InputDirective) -> Result<Directive, String> {
-        convert::create(&entry)
+    fn create(
+        entry: InputDirective,
+        use_total_cost_lot_matching: bool,
+    ) -> Result<Directive, String> {
+        convert::create(&entry, use_total_cost_lot_matching)
     }
-    fn create_batch(entries: Vec<InputDirective>) -> Result<Vec<Directive>, String> {
-        convert::create_batch(&entries)
+    fn create_batch(
+        entries: Vec<InputDirective>,
+        use_total_cost_lot_matching: bool,
+    ) -> Result<Vec<Directive>, String> {
+        convert::create_batch(&entries, use_total_cost_lot_matching)
     }
     fn filter(entries: Vec<Directive>, begin_date: String, end_date: String) -> Vec<Directive> {
         convert::filter(entries, &begin_date, &end_date)
     }
-    fn clamp(entries: Vec<Directive>, begin_date: String, end_date: String) -> Vec<Directive> {
-        convert::clamp(entries, &begin_date, &end_date)
+    fn clamp(
+        entries: Vec<Directive>,
+        begin_date: String,
+        end_date: String,
+        use_total_cost_lot_matching: bool,
+    ) -> Vec<Directive> {
+        convert::clamp(entries, &begin_date, &end_date, use_total_cost_lot_matching)
     }
-    fn query_entries(entries: Vec<Directive>, query: String) -> QueryResult {
-        convert::query_entries(&entries, &query)
+    fn query_entries(
+        entries: Vec<Directive>,
+        query: String,
+        use_total_cost_lot_matching: bool,
+    ) -> QueryResult {
+        convert::query_entries(&entries, &query, use_total_cost_lot_matching)
     }
 }
 
@@ -260,14 +280,23 @@ impl FormatGuest for Component {
     fn format_file(path: String) -> String {
         convert::format_file(&path)
     }
-    fn format_entry(entry: InputDirective) -> Result<String, String> {
-        convert::format_entry(&entry)
+    fn format_entry(
+        entry: InputDirective,
+        use_total_cost_lot_matching: bool,
+    ) -> Result<String, String> {
+        convert::format_entry(&entry, use_total_cost_lot_matching)
     }
-    fn format_entries(entries: Vec<InputDirective>) -> Result<String, String> {
-        convert::format_entries(&entries)
+    fn format_entries(
+        entries: Vec<InputDirective>,
+        use_total_cost_lot_matching: bool,
+    ) -> Result<String, String> {
+        convert::format_entries(&entries, use_total_cost_lot_matching)
     }
-    fn format_loaded(entries: Vec<Directive>) -> Result<String, String> {
-        convert::format_loaded(&entries)
+    fn format_loaded(
+        entries: Vec<Directive>,
+        use_total_cost_lot_matching: bool,
+    ) -> Result<String, String> {
+        convert::format_loaded(&entries, use_total_cost_lot_matching)
     }
 }
 

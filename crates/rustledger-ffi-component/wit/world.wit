@@ -14,7 +14,7 @@
 // `format` (source / file / entry / entries). All exports are implemented in
 // `crates/rustledger-ffi-component`.
 
-package rustledger:ledger@4.0.0;
+package rustledger:ledger@5.0.0;
 
 /// Shared data types, translated 1:1 from `types/output.rs`.
 interface types {
@@ -269,6 +269,19 @@ interface types {
     account-current-conversions: option<string>,
     account-unrealized-gains: option<string>,
     conversion-currency: option<string>,
+    // 5.0.0: the ledger's experimental `use_total_cost_lot_matching` option
+    // (beancount#1055), `false` when the ledger does not set it. On a load
+    // (`load`, `load-file`, a session from source or a file) it is the
+    // ledger's own `option`, read from its top-level file, and booking has
+    // already honored it; the record only reports it. Where the component
+    // takes back directives that a ledger with the option booked (a
+    // `per-unit-from-total` cost whose total is the one the author stated,
+    // consistent with the lot's per-unit cost only at that total's
+    // precision), this field, or the `use-total-cost-lot-matching`
+    // parameter of the free `builder` / `format` functions, is the only
+    // source: entries carry no `option` lines. Pass the value `info()`
+    // reported. With it off such a cost is refused, as before 5.0.0.
+    use-total-cost-lot-matching: bool,
   }
 
   /// A booked inventory position: units + optional realized cost (#1399).
@@ -545,7 +558,7 @@ interface ledger {
     queries: list<query-result>,
   }
 
-  /// The api-version string this component implements (e.g. "4.0"). The WIT
+  /// The api-version string this component implements (e.g. "5.0"). The WIT
   /// contract is itself the versioned wire shape; this exists for runtime
   /// negotiation, replacing the `api_version` field formerly stamped onto every
   /// JSON-RPC response.
@@ -693,7 +706,9 @@ interface ledger {
     /// The held ledger runs with DEFAULT ledger options (the entries
     /// carry none) — renamed account roots will not classify, so
     /// embedders that hold the original load's options should use
-    /// `from-entries-with-options` instead (#1766).
+    /// `from-entries-with-options` instead (#1766). With the default
+    /// options `use-total-cost-lot-matching` is off, so an entry whose
+    /// `per-unit-from-total` cost is a stated total (5.0.0) is dropped.
     from-entries: static func(entries: list<directive>) -> session;
     /// `from-entries` carrying the ledger's options (added in 3.7.0,
     /// #1766). What the held options do TODAY: `query` classifies
@@ -706,7 +721,9 @@ interface ledger {
     /// hardcoded summary accounts are #1806). Pass the options from the original
     /// load's `info()`; empty `name-*` fields fall back to the
     /// defaults (an empty root can never classify), and classification
-    /// matches roots exactly. New entry-consuming capability should go
+    /// matches roots exactly. `use-total-cost-lot-matching` (5.0.0) decides
+    /// whether an entry carrying a sale's stated total converts, here and
+    /// in this session's `dedup`. New entry-consuming capability should go
     /// resource-first so it can consume these held options as it
     /// grows support.
     from-entries-with-options: static func(entries: list<directive>, options: ledger-options) -> session;
@@ -765,7 +782,9 @@ interface ledger {
     /// re-marshaling the full ledger per import, and the session's
     /// documented conversion-drop policy (see `from-entries`) covers the
     /// comparison set. Candidates that fail conversion, and
-    /// non-transaction candidates, are never flagged.
+    /// non-transaction candidates, are never flagged. A candidate converts
+    /// by the held options' `use-total-cost-lot-matching` (5.0.0): the
+    /// ledger's own option for a session from source or a file.
     dedup: func(candidates: list<directive>) -> list<bool>;
     /// Render the HELD directives to canonical beancount text honoring
     /// the ledger's display precision (added in 3.8.0, #1766) — the
@@ -849,15 +868,24 @@ interface builder {
   use ledger.{query-result};
 
   /// Construct one directive. `err` carries the validation message.
-  create: func(entry: input-directive) -> result<directive, string>;
+  ///
+  /// `use-total-cost-lot-matching` (5.0.0) is the ledger's option of that
+  /// name (`ledger-options.use-total-cost-lot-matching`): set it for an entry
+  /// a ledger with the option booked, so a sale's `per-unit-from-total` cost
+  /// whose total is the one the author stated is accepted. Off, such a cost
+  /// fails the call, as before 5.0.0. The same parameter on the other free
+  /// `builder` and `format` functions means the same.
+  create: func(entry: input-directive, use-total-cost-lot-matching: bool) -> result<directive, string>;
   /// Construct many; the first failure fails the whole call.
-  create-batch: func(entries: list<input-directive>) -> result<list<directive>, string>;
+  create-batch: func(entries: list<input-directive>, use-total-cost-lot-matching: bool) -> result<list<directive>, string>;
 
   /// Keep only directives within [begin, end).
   filter: func(entries: list<directive>, begin-date: string, end-date: string) -> list<directive>;
   /// Clamp directives to [begin, end), synthesizing opening-balance and
   /// summary directives at the boundaries.
-  clamp: func(entries: list<directive>, begin-date: string, end-date: string) -> list<directive>;
+  /// An entry that fails conversion is dropped (see `session.from-entries`);
+  /// `use-total-cost-lot-matching` as on `create` (5.0.0).
+  clamp: func(entries: list<directive>, begin-date: string, end-date: string, use-total-cost-lot-matching: bool) -> list<directive>;
 
   /// Run a BQL query directly against an already-loaded directive set
   /// (#1423). The typed counterpart to `filter`/`clamp`: the embedder
@@ -869,7 +897,10 @@ interface builder {
   /// carries the ledger's own account roots — this function and its
   /// `filter`/`clamp` siblings duplicate session methods and are
   /// retained for compatibility.
-  query-entries: func(entries: list<directive>, query: string) -> query-result;
+  ///
+  /// `use-total-cost-lot-matching` as on `create` (5.0.0): off, an entry
+  /// carrying a stated-total cost fails conversion and is dropped.
+  query-entries: func(entries: list<directive>, query: string, use-total-cost-lot-matching: bool) -> query-result;
 }
 
 /// Utility helpers — replaces `util.types` / `util.isEncrypted` /
@@ -913,10 +944,12 @@ interface format {
   /// Canonically reformat the beancount file at `path`.
   format-file: func(path: string) -> string;
   /// Render one constructed directive to canonical beancount text. Fallible.
-  format-entry: func(entry: input-directive) -> result<string, string>;
+  /// `use-total-cost-lot-matching` as on `builder.create` (5.0.0), here and
+  /// on `format-entries` and `format-loaded`.
+  format-entry: func(entry: input-directive, use-total-cost-lot-matching: bool) -> result<string, string>;
   /// Render constructed directives to canonical beancount text. Fallible: an
   /// invalid input entry fails the call.
-  format-entries: func(entries: list<input-directive>) -> result<string, string>;
+  format-entries: func(entries: list<input-directive>, use-total-cost-lot-matching: bool) -> result<string, string>;
   /// Render LOADED directives (e.g. `importer.extract` output or session
   /// entries) to canonical beancount text; the loaded->input
   /// down-conversion (dropping loader-assigned source locations) happens
@@ -928,7 +961,7 @@ interface format {
   /// list carries no ledger options to honor. Options-aware rendering
   /// (per-currency `display-precision`, #1766) lives on `session.format`
   /// (3.8.0), where the held options and entries supply the precision.
-  format-loaded: func(entries: list<directive>) -> result<string, string>;
+  format-loaded: func(entries: list<directive>, use-total-cost-lot-matching: bool) -> result<string, string>;
 }
 
 /// Bank-statement import — the `rledger extract` engine over the component

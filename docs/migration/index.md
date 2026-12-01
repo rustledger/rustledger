@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Migration Guides description: Migrating from other accounting tools
+---
+title: Migration Guides
+description: Migrating from other accounting tools
+---
 
 # Migration Guides
 

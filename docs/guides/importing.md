@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Importing Data description: Import transactions from bank statements
+---
+title: Importing Data
+description: Import transactions from bank statements
+---
 
 # Importing Data
 

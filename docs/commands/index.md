@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Commands Reference description: Complete CLI reference for rustledger
+---
+title: Commands Reference
+description: Complete CLI reference for rustledger
+---
 
 # Commands Reference
 

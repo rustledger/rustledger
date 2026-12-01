@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger format description: Auto-format beancount files
+---
+title: rledger format
+description: Auto-format beancount files
+---
 
 # rledger format
 

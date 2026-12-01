@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger doctor description: Debugging and diagnostic tools
+---
+title: rledger doctor
+description: Debugging and diagnostic tools
+---
 
 # rledger doctor
 

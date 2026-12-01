@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Common Queries description: Useful BQL queries for everyday reporting
+---
+title: Common Queries
+description: Useful BQL queries for everyday reporting
+---
 
 # Common Queries
 

@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Configuration description: Configure rustledger with profiles and options
+---
+title: Configuration
+description: Configure rustledger with profiles and options
+---
 
 # Configuration
 

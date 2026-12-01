@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Contributing Plugins description: How to add native Rust plugins to rustledger
+---
+title: Contributing Plugins
+description: How to add native Rust plugins to rustledger
+---
 
 # Contributing Native Plugins
 

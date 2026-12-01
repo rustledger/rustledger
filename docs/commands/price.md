@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger price description: Fetch commodity prices
+---
+title: rledger price
+description: Fetch commodity prices
+---
 
 # rledger price
 

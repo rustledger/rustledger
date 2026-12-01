@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger query description: Run BQL queries on your ledger
+---
+title: rledger query
+description: Run BQL queries on your ledger
+---
 
 # rledger query
 

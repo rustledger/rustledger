@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Editor Integration description: VS Code, Vim, Neovim, and Emacs setup
+---
+title: Editor Integration
+description: VS Code, Vim, Neovim, and Emacs setup
+---
 
 # Editor Integration
 

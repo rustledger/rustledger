@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Custom Plugins Guide description: How to write custom WASM plugins for rustledger
+---
+title: Custom Plugins Guide
+description: How to write custom WASM plugins for rustledger
+---
 
 # Custom Plugins Guide
 

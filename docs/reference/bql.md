@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: BQL Reference description: Beancount Query Language syntax reference
+---
+title: BQL Reference
+description: Beancount Query Language syntax reference
+---
 
 # BQL Reference
 

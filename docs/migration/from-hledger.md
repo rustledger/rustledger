@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Migrating from hledger description: Switch from hledger to rustledger
+---
+title: Migrating from hledger
+description: Switch from hledger to rustledger
+---
 
 # Migrating from hledger
 

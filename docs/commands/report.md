@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger report description: Generate financial reports
+---
+title: rledger report
+description: Generate financial reports
+---
 
 # rledger report
 

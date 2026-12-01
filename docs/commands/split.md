@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger split description: Split a ledger file into one file per year or month
+---
+title: rledger split
+description: Split a ledger file into one file per year or month
+---
 
 # rledger split
 

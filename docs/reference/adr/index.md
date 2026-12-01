@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Architecture Decision Records description: Key design decisions and rationale
+---
+title: Architecture Decision Records
+description: Key design decisions and rationale
+---
 
 # Architecture Decision Records
 

@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Error Codes Reference description: Validation errors and how to fix them
+---
+title: Error Codes Reference
+description: Validation errors and how to fix them
+---
 
 # Error Codes Reference
 

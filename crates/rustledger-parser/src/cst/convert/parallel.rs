@@ -214,8 +214,10 @@ fn map_in_order<T: Send>(
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let first = range.start;
-    let slots: Vec<std::sync::Mutex<Option<T>>> =
-        range.clone().map(|_| std::sync::Mutex::new(None)).collect();
+    let slots: Vec<parking_lot::Mutex<Option<T>>> = range
+        .clone()
+        .map(|_| parking_lot::Mutex::new(None))
+        .collect();
     let next = AtomicUsize::new(first);
     (0..threads.min(range.len())).into_par_iter().for_each(|_| {
         loop {
@@ -224,19 +226,14 @@ fn map_in_order<T: Send>(
                 break;
             }
             let value = run(k);
-            if let Ok(mut slot) = slots[k - first].lock() {
-                *slot = Some(value);
-            }
+            *slots[k - first].lock() = Some(value);
         }
     });
     slots
         .into_iter()
         .map(|slot| {
             #[allow(clippy::expect_used)]
-            slot.into_inner()
-                .ok()
-                .flatten()
-                .expect("every index of the range was run")
+            slot.into_inner().expect("every index of the range was run")
         })
         .collect()
 }

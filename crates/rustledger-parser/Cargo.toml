@@ -21,7 +21,7 @@ default = ["rkyv"]
 rkyv = ["dep:rkyv", "rustledger-core/rkyv"]
 # `parse_streamed_parallel` runs its regions on the rayon pool (without it,
 # one after another on the calling thread).
-parallel = ["dep:rayon"]
+parallel = ["dep:rayon", "dep:parking_lot"]
 
 [dependencies]
 rustledger-core.workspace = true
@@ -46,6 +46,7 @@ num_enum.workspace = true
 serde_json.workspace = true
 rkyv = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The parallel parse's parity tests run it on pools of several sizes.

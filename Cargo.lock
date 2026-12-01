@@ -3314,6 +3314,7 @@ dependencies = [
  "logos",
  "logos-codegen",
  "num_enum",
+ "parking_lot 0.13.0",
  "proc-macro2",
  "proptest",
  "rayon",

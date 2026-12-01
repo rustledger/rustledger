@@ -844,10 +844,22 @@ impl<'s> Conversion<'s> {
         // errors, it is read from the error oracle's record of what beancount
         // builds, the reference the reconciliation below uses too. A file with
         // no error is one beancount's grammar reads whole, so every push and
-        // pop in the tree takes effect, and the oracle is not run for it.
+        // pop in the tree takes effect, and the oracle is not run for it, unless
+        // a line is long enough to hold an expression nested too deep for
+        // beancount's parser, which gives up on the whole file there and which
+        // rledger reads whole (#3188): the oracle says whether this file holds
+        // one, and its reference is used only if it does.
         let oracle_on = outermost && super::oracle::enabled();
-        let reference = (oracle_on && !errors.is_empty())
-            .then(|| super::oracle::beancount::full_reference(source));
+        let reference = if !oracle_on {
+            None
+        } else if !errors.is_empty() {
+            Some(super::oracle::beancount::full_reference(source))
+        } else if super::oracle::beancount::may_exhaust_the_stack(source) {
+            Some(super::oracle::beancount::full_reference(source))
+                .filter(super::oracle::Reference::exhausted)
+        } else {
+            None
+        };
         let state = push_pop_directives(state_nodes, reference.as_ref(), source);
         replay_push_pop_state(&state, &directive_starts, &mut directives, &mut errors);
         errors.sort_by_key(|e| e.span.start);
@@ -2652,103 +2664,137 @@ pub(super) enum ArithRead {
     Value(Decimal),
 }
 
-/// The error side of the steps behind [`read_arith_expr`], so they can use `?`.
+/// The error side of [`read_arith_steps`], so it can use `?`.
 struct Malformed;
-
-/// One step of [`read_arith_expr`]. `Ok(None)` is a well-formed step with no
-/// value.
-type ArithStep = Result<Option<Decimal>, Malformed>;
 
 /// The canonical expression reader behind [`parse_arith_expr`]. It keeps
 /// reading after a step fails to evaluate, so the cursor always ends where
 /// the expression does, which is what a caller needs to report it (#2806).
 fn read_arith_expr<T: TokenView>(tokens: &[T], cursor: &mut usize) -> ArithRead {
-    match read_arith_sum(tokens, cursor) {
+    match read_arith_steps(tokens, cursor) {
         Err(Malformed) => ArithRead::Malformed,
         Ok(None) => ArithRead::NoValue,
         Ok(Some(value)) => ArithRead::Value(value),
     }
 }
 
-/// `expr := term (('+' | '-') term)*`, the step behind [`read_arith_expr`].
-fn read_arith_sum<T: TokenView>(tokens: &[T], cursor: &mut usize) -> ArithStep {
-    let mut result = read_arith_term(tokens, cursor)?;
-    while let Some(op) = tokens.get(*cursor).map(TokenView::kind) {
-        match op {
-            crate::SyntaxKind::PLUS => {
-                *cursor += 1;
-                let rhs = read_arith_term(tokens, cursor)?;
-                result = result.zip(rhs).and_then(|(a, b)| a.checked_add(b));
-            }
-            crate::SyntaxKind::MINUS => {
-                *cursor += 1;
-                let rhs = read_arith_term(tokens, cursor)?;
-                result = result.zip(rhs).and_then(|(a, b)| a.checked_sub(b));
-            }
-            _ => break,
-        }
-    }
-    Ok(result)
+/// One nesting level of [`read_arith_steps`]: the top level, or one
+/// parenthesized group. `Option<Decimal>` is a well-formed operand with no
+/// value (`None`: division by zero, overflow), which absorbs every operation
+/// it takes part in.
+#[derive(Default)]
+struct ArithLevel {
+    /// The left operand and operator of a `+` / `-` still waiting for its
+    /// right-hand term.
+    sum: Option<(Option<Decimal>, crate::SyntaxKind)>,
+    /// The left operand and operator of a `*` / `/` still waiting for its
+    /// right-hand primary.
+    term: Option<(Option<Decimal>, crate::SyntaxKind)>,
 }
 
-/// `term := primary (('*' | '/') primary)*` - left-associative.
-fn read_arith_term<T: TokenView>(tokens: &[T], cursor: &mut usize) -> ArithStep {
-    let mut result = read_arith_primary(tokens, cursor)?;
-    while let Some(op) = tokens.get(*cursor).map(TokenView::kind) {
-        match op {
-            crate::SyntaxKind::STAR => {
-                *cursor += 1;
-                let rhs = read_arith_primary(tokens, cursor)?;
-                result = result.zip(rhs).and_then(|(a, b)| a.checked_mul(b));
+/// An open parenthesized group of [`read_arith_steps`]: the level it
+/// interrupted, and whether the group's value is negated (an odd number of
+/// `-` signs stood before its `(`).
+struct ArithGroup {
+    outer: ArithLevel,
+    negate: bool,
+}
+
+/// Negates `value` when `negate` is set. One negation per `-` sign, applied
+/// in turn, is the same as negating once per odd count: `Decimal`'s negation
+/// flips its sign bit and nothing else.
+fn negated_if(value: Option<Decimal>, negate: bool) -> Option<Decimal> {
+    if negate { value.map(|v| -v) } else { value }
+}
+
+/// Reads the grammar
+///
+/// ```text
+/// expr    := term (('+' | '-') term)*          left-associative
+/// term    := primary (('*' | '/') primary)*    left-associative
+/// primary := '(' expr ')' | '-' primary | '+' primary | NUMBER
+/// ```
+///
+/// with an explicit stack of open groups instead of recursion, so a deeply
+/// nested expression (#3188: 50,000 `(` on one posting) costs heap, never call
+/// stack. It computes what the recursive descent it replaces did, in the same
+/// order: each operator applies as soon as its right operand is read, a sign
+/// applies to its primary, and a malformed expression stops the cursor on the
+/// token where it breaks off (an unclosed `(` at the end of the tokens, a
+/// dangling operator, a stray token).
+fn read_arith_steps<T: TokenView>(
+    tokens: &[T],
+    cursor: &mut usize,
+) -> Result<Option<Decimal>, Malformed> {
+    use crate::SyntaxKind as K;
+    let mut groups: Vec<ArithGroup> = Vec::new();
+    let mut level = ArithLevel::default();
+    loop {
+        // A primary: its signs and `(`s, down to a NUMBER.
+        let mut negate = false;
+        let number = loop {
+            let t = tokens.get(*cursor).ok_or(Malformed)?;
+            match t.kind() {
+                K::MINUS => negate = !negate,
+                K::PLUS => {}
+                K::L_PAREN => {
+                    groups.push(ArithGroup {
+                        outer: std::mem::take(&mut level),
+                        negate,
+                    });
+                    negate = false;
+                }
+                K::NUMBER => break parse_decimal_token(t.text()),
+                _ => return Err(Malformed),
             }
-            crate::SyntaxKind::SLASH => {
-                *cursor += 1;
-                let rhs = read_arith_primary(tokens, cursor)?;
+            *cursor += 1;
+        };
+        *cursor += 1;
+        let mut primary = negated_if(number, negate);
+        // Fold the primary into its term and sum, closing every group that
+        // ends after it, until an operator asks for another primary.
+        loop {
+            let term = match level.term.take() {
+                None => primary,
+                Some((lhs, K::STAR)) => lhs.zip(primary).and_then(|(a, b)| a.checked_mul(b)),
                 // Python's division, as beancount's grammar computes it:
                 // the ideal exponent on an exact quotient (`10/4` is `2.5`,
                 // where `checked_div` gave `2.50`), 28 significant digits on
                 // an inexact one (#2813). `None` on a zero divisor.
-                result = result
-                    .zip(rhs)
-                    .and_then(|(a, b)| rustledger_core::py_div(a, b));
+                Some((lhs, _)) => lhs
+                    .zip(primary)
+                    .and_then(|(a, b)| rustledger_core::py_div(a, b)),
+            };
+            let next = tokens.get(*cursor).map(TokenView::kind);
+            if let Some(op @ (K::STAR | K::SLASH)) = next {
+                *cursor += 1;
+                level.term = Some((term, op));
+                break;
             }
-            _ => break,
-        }
-    }
-    Ok(result)
-}
-
-/// `primary := '(' expr ')' | '-' primary | '+' primary | NUMBER`.
-fn read_arith_primary<T: TokenView>(tokens: &[T], cursor: &mut usize) -> ArithStep {
-    let t = tokens.get(*cursor).ok_or(Malformed)?;
-    match t.kind() {
-        crate::SyntaxKind::L_PAREN => {
-            *cursor += 1;
-            let inner = read_arith_sum(tokens, cursor)?;
+            let sum = match level.sum.take() {
+                None => term,
+                Some((lhs, K::PLUS)) => lhs.zip(term).and_then(|(a, b)| a.checked_add(b)),
+                Some((lhs, _)) => lhs.zip(term).and_then(|(a, b)| a.checked_sub(b)),
+            };
+            if let Some(op @ (K::PLUS | K::MINUS)) = next {
+                *cursor += 1;
+                level.sum = Some((sum, op));
+                break;
+            }
+            let Some(group) = groups.pop() else {
+                return Ok(sum);
+            };
             // Mandatory closer; an unbalanced parenthesis is malformed
             // - `Amount::currency()` already refuses to surface a
             // currency for unbalanced parens, so the amount as a
             // whole degrades cleanly to `NumberOnly`/`None`.
-            let close = tokens.get(*cursor).ok_or(Malformed)?;
-            if close.kind() != crate::SyntaxKind::R_PAREN {
+            if next != Some(K::R_PAREN) {
                 return Err(Malformed);
             }
             *cursor += 1;
-            Ok(inner)
+            level = group.outer;
+            primary = negated_if(sum, group.negate);
         }
-        crate::SyntaxKind::MINUS => {
-            *cursor += 1;
-            Ok(read_arith_primary(tokens, cursor)?.map(|inner| -inner))
-        }
-        crate::SyntaxKind::PLUS => {
-            *cursor += 1;
-            read_arith_primary(tokens, cursor)
-        }
-        crate::SyntaxKind::NUMBER => {
-            *cursor += 1;
-            Ok(parse_decimal_token(t.text()))
-        }
-        _ => Err(Malformed),
     }
 }
 
@@ -9770,6 +9816,165 @@ mod tests {
             panic!("expected Transaction");
         };
         assert_eq!(txn.meta.get("kk"), Some(&MetaValue::None));
+    }
+
+    /// The recursive descent the expression reader was before #3188, kept as
+    /// the reference the iterative [`read_arith_expr`] is held to.
+    fn read_arith_expr_recursive(tokens: &[TextToken<'_>], cursor: &mut usize) -> ArithRead {
+        type Step = Result<Option<Decimal>, Malformed>;
+        fn sum(tokens: &[TextToken<'_>], cursor: &mut usize) -> Step {
+            let mut result = term(tokens, cursor)?;
+            while let Some(op) = tokens.get(*cursor).map(TokenView::kind) {
+                match op {
+                    crate::SyntaxKind::PLUS => {
+                        *cursor += 1;
+                        let rhs = term(tokens, cursor)?;
+                        result = result.zip(rhs).and_then(|(a, b)| a.checked_add(b));
+                    }
+                    crate::SyntaxKind::MINUS => {
+                        *cursor += 1;
+                        let rhs = term(tokens, cursor)?;
+                        result = result.zip(rhs).and_then(|(a, b)| a.checked_sub(b));
+                    }
+                    _ => break,
+                }
+            }
+            Ok(result)
+        }
+        fn term(tokens: &[TextToken<'_>], cursor: &mut usize) -> Step {
+            let mut result = primary(tokens, cursor)?;
+            while let Some(op) = tokens.get(*cursor).map(TokenView::kind) {
+                match op {
+                    crate::SyntaxKind::STAR => {
+                        *cursor += 1;
+                        let rhs = primary(tokens, cursor)?;
+                        result = result.zip(rhs).and_then(|(a, b)| a.checked_mul(b));
+                    }
+                    crate::SyntaxKind::SLASH => {
+                        *cursor += 1;
+                        let rhs = primary(tokens, cursor)?;
+                        result = result
+                            .zip(rhs)
+                            .and_then(|(a, b)| rustledger_core::py_div(a, b));
+                    }
+                    _ => break,
+                }
+            }
+            Ok(result)
+        }
+        fn primary(tokens: &[TextToken<'_>], cursor: &mut usize) -> Step {
+            let t = tokens.get(*cursor).ok_or(Malformed)?;
+            match t.kind() {
+                crate::SyntaxKind::L_PAREN => {
+                    *cursor += 1;
+                    let inner = sum(tokens, cursor)?;
+                    let close = tokens.get(*cursor).ok_or(Malformed)?;
+                    if close.kind() != crate::SyntaxKind::R_PAREN {
+                        return Err(Malformed);
+                    }
+                    *cursor += 1;
+                    Ok(inner)
+                }
+                crate::SyntaxKind::MINUS => {
+                    *cursor += 1;
+                    Ok(primary(tokens, cursor)?.map(|inner| -inner))
+                }
+                crate::SyntaxKind::PLUS => {
+                    *cursor += 1;
+                    primary(tokens, cursor)
+                }
+                crate::SyntaxKind::NUMBER => {
+                    *cursor += 1;
+                    Ok(parse_decimal_token(t.text()))
+                }
+                _ => Err(Malformed),
+            }
+        }
+        match sum(tokens, cursor) {
+            Err(Malformed) => ArithRead::Malformed,
+            Ok(None) => ArithRead::NoValue,
+            Ok(Some(value)) => ArithRead::Value(value),
+        }
+    }
+
+    /// The iterative expression reader (#3188) computes exactly what the
+    /// recursive descent did: the same value or verdict, to the bit (a
+    /// `Decimal`'s scale and the sign of a zero included), with the cursor in
+    /// the same place, on every token sequence up to six long over the
+    /// expression alphabet, numbers that overflow, divide by zero, carry a
+    /// scale or are zero among them, and a stray currency.
+    #[test]
+    fn test_read_arith_expr_matches_the_recursive_descent() {
+        use crate::SyntaxKind as K;
+        let alphabet = [
+            (K::NUMBER, "2"),
+            (K::NUMBER, "0"),
+            (K::NUMBER, "1.50"),
+            (K::NUMBER, "79228162514264337593543950335"),
+            (K::PLUS, "+"),
+            (K::MINUS, "-"),
+            (K::STAR, "*"),
+            (K::SLASH, "/"),
+            (K::L_PAREN, "("),
+            (K::R_PAREN, ")"),
+            (K::CURRENCY, "USD"),
+        ];
+        // The bits of a read: `Decimal`'s `==` ignores the scale and the
+        // sign of a zero.
+        let bits = |read: ArithRead| match read {
+            ArithRead::Value(v) => Some(v.serialize()),
+            ArithRead::Malformed | ArithRead::NoValue => None,
+        };
+        let mut tokens = Vec::new();
+        let mut checked = 0usize;
+        for len in 0..=6u32 {
+            for mut code in 0..alphabet.len().pow(len) {
+                tokens.clear();
+                for _ in 0..len {
+                    let (kind, text) = alphabet[code % alphabet.len()];
+                    tokens.push(TextToken { kind, text });
+                    code /= alphabet.len();
+                }
+                let (mut at, mut at_recursive) = (0, 0);
+                let read = read_arith_expr(&tokens, &mut at);
+                let reference = read_arith_expr_recursive(&tokens, &mut at_recursive);
+                let texts: Vec<&str> = tokens.iter().map(|t| t.text).collect();
+                assert_eq!((read, at), (reference, at_recursive), "{texts:?}");
+                assert_eq!(bits(read), bits(reference), "{texts:?}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, (0..=6).map(|l| 11usize.pow(l)).sum::<usize>());
+    }
+
+    /// A deeply nested expression is read without recursion (#3188): on a
+    /// test thread's stack, the recursive descent overflowed at about 3,900
+    /// open groups. Signs and groups alternate, so both kinds of nesting are
+    /// deep.
+    #[test]
+    fn test_read_arith_expr_reads_deep_nesting_without_recursion() {
+        use crate::SyntaxKind as K;
+        const DEPTH: usize = 100_000;
+        let token = |kind, text| TextToken { kind, text };
+        let mut tokens = Vec::with_capacity(3 * DEPTH + 1);
+        for _ in 0..DEPTH {
+            tokens.push(token(K::MINUS, "-"));
+            tokens.push(token(K::L_PAREN, "("));
+        }
+        tokens.push(token(K::NUMBER, "1.5"));
+        tokens.extend((0..DEPTH).map(|_| token(K::R_PAREN, ")")));
+        let mut cursor = 0;
+        // An even number of signs: the value is the number's.
+        let read = read_arith_expr(&tokens, &mut cursor);
+        assert_eq!(
+            (read, cursor),
+            (ArithRead::Value(Decimal::new(15, 1)), tokens.len())
+        );
+        // One closer short: malformed at the end of the tokens.
+        let mut cursor = 0;
+        let short = &tokens[..tokens.len() - 1];
+        assert_eq!(read_arith_expr(short, &mut cursor), ArithRead::Malformed);
+        assert_eq!(cursor, short.len());
     }
 }
 

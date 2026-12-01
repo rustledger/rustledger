@@ -993,13 +993,19 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     option) it raised then. `rustledger-wasm` archives no `CachedOptions`,
 ///     but a `Ledger` it caches holds booked directives, which move for such
 ///     a file, so it bumps its own version too.
+/// v90: PARSER OUTPUT moved (#3188). An arithmetic expression nested too deep
+///     for beancount's parser (about 10,000 levels) is a parse error (`P0012`)
+///     in an otherwise clean file, which loaded clean before, so an older
+///     entry for such a file replays no error. Such a file has a parse error
+///     and is never cached now. The layout is unchanged. `rustledger-wasm`
+///     bumps its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 89;
+pub const CACHE_VERSION: u32 = 90;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1913,7 +1919,9 @@ mod tests {
         // only); no archived encoding moves.
         // v89 adds `CachedOptions::use_total_cost_lot_matching`; no
         // `CostNumber` encoding moves, so the arrays still hold.
-        const FIXTURE_VERSION: u32 = 89;
+        // v90 reports an expression nested past beancount's parser stack
+        // (parser output only); no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 90;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2097,7 +2105,9 @@ mod tests {
         // only); no archived encoding moves.
         // v89 adds `CachedOptions::use_total_cost_lot_matching`; the
         // `MetaValue` layout does not move, so the hash is unchanged.
-        const FIXTURE_VERSION: u32 = 89;
+        // v90 reports an expression nested past beancount's parser stack
+        // (parser output only); the hash is unchanged.
+        const FIXTURE_VERSION: u32 = 90;
         const META_VALUE_LAYOUT_HASH: &str =
             "43e3c258fe376cede6a6c2c975100bcf67ddda0ab84b21566b123c01e0a54b25";
         assert_eq!(

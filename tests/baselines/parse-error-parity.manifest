@@ -579,6 +579,7 @@ tracked	f07681451281	match	crates/rustledger-loader/tests/fixtures/with_plugin.b
 tracked	213fa8574e66	match	crates/rustledger-loader/tests/fixtures/with_wasm_plugin.beancount
 tracked	629db4ee7985	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/crlf-hash-comment-2769
 tracked	38848933d29b	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/currency-tail-multibyte-2802
+tracked	ea6b61d34b56	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/deep-paren-nesting-3188
 tracked	7bb7106396b3	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/hash-comment-quote-2775
 tracked	7c05b78cfd08	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/org-heading-quote-2778
 tracked	1627e7207edf	match	crates/rustledger-parser/tests/format_compat/cases/balance_assertion_with_metadata/expected.bean

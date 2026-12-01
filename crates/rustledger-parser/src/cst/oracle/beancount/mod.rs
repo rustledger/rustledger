@@ -569,6 +569,31 @@ pub fn full_reference(source: &str) -> Reference {
     reference(source, true)
 }
 
+/// The shortest line on which beancount's parser could exhaust its stack:
+/// half of `YYMAXDEPTH`, well below what it takes.
+///
+/// Only an arithmetic expression nests in beancount's grammar (every list
+/// in it, of postings, metadata, tags, values or currencies, is read
+/// left-recursively and keeps the stack flat, as 20,000 of each confirm), and
+/// an expression is one line. Each state an expression adds to the stack
+/// holds at least one of its tokens, and each token at least one byte, so a
+/// stack of `YYMAXDEPTH` states needs a line nearly that long; beancount
+/// 3.2.3 first runs out at 9,984 to 9,992 nested `(` or signs, by where the
+/// expression stands (#3188).
+const SHORTEST_EXHAUSTING_LINE: usize = lr::YYMAXDEPTH / 2;
+
+/// Whether beancount's parser could exhaust its stack on `source`, which
+/// rledger's own parse never reports: some line is at least
+/// `SHORTEST_EXHAUSTING_LINE` bytes long. A cheap, conservative test (one
+/// scan for line ends) for a file rledger finds no error in, where the oracle
+/// is not otherwise run: on such a file, [`full_reference`] then says whether
+/// the stack really runs out ([`Reference::exhausted`]).
+pub fn may_exhaust_the_stack(source: &str) -> bool {
+    source
+        .split('\n')
+        .any(|line| line.len() >= SHORTEST_EXHAUSTING_LINE)
+}
+
 /// [`reconcile_errors`], with `reference` ([`full_reference`] of `source`)
 /// already computed.
 pub fn reconcile_errors_with(
@@ -576,14 +601,18 @@ pub fn reconcile_errors_with(
     errors: Vec<ParseError>,
     reference: &Reference,
 ) -> Vec<ParseError> {
-    if errors.is_empty() {
+    if errors.is_empty() && !reference.exhausted() {
         // Where rledger reports nothing, beancount's grammar rejects nothing
         // either (its overlaid reference has no syntax slot) on every input of
         // the parity corpora: `scripts/compat-beancount-oracle-drift.py`
         // checks that on each of them, so a clean file pays nothing for the
         // oracle. Only beancount's lexer can disagree there (a capital at the
         // end of the input, P13 in `docs/reference/compatibility.md`), on 20
-        // fuzz inputs, which the check counts.
+        // fuzz inputs, which the check counts. And beancount's parser can run
+        // out of stack on an expression nested about 10,000 deep, which
+        // rledger reads whole: the caller runs the oracle where that can
+        // happen ([`may_exhaust_the_stack`]), and the reconciliation below
+        // reports it (#3188).
         return errors;
     }
     let set = overlays::Overlays::new();

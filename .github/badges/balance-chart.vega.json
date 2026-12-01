@@ -18,7 +18,7 @@
   "signals": [
     {
       "name": "max_ms",
-      "value": 1185.0
+      "value": 828.1
     },
     {
       "name": "bench_date",
@@ -41,8 +41,8 @@
           "tool": "rustledger",
           "label": "rustledger",
           "mode": "cold",
-          "time_ms": 44.5,
-          "baseline_ms": 1185.0,
+          "time_ms": 34.8,
+          "baseline_ms": 828.1,
           "color": "#00d4aa",
           "cached": true
         },
@@ -50,8 +50,8 @@
           "tool": "rustledger",
           "label": "rustledger",
           "mode": "warm",
-          "time_ms": 19.8,
-          "baseline_ms": 528.3,
+          "time_ms": 16.8,
+          "baseline_ms": 453.3,
           "color": "#00d4aa",
           "cached": true
         },
@@ -59,8 +59,8 @@
           "tool": "ledger",
           "label": "ledger (C++)",
           "mode": "cold",
-          "time_ms": 65.1,
-          "baseline_ms": 1185.0,
+          "time_ms": 55.5,
+          "baseline_ms": 828.1,
           "color": "#9b59b6",
           "cached": true
         },
@@ -68,8 +68,8 @@
           "tool": "ledger",
           "label": "ledger (C++)",
           "mode": "warm",
-          "time_ms": 70.5,
-          "baseline_ms": 528.3,
+          "time_ms": 55.7,
+          "baseline_ms": 453.3,
           "color": "#9b59b6",
           "cached": false
         },
@@ -77,8 +77,8 @@
           "tool": "hledger",
           "label": "hledger (Haskell)",
           "mode": "cold",
-          "time_ms": 638.5,
-          "baseline_ms": 1185.0,
+          "time_ms": 449.8,
+          "baseline_ms": 828.1,
           "color": "#e74c3c",
           "cached": true
         },
@@ -86,8 +86,8 @@
           "tool": "hledger",
           "label": "hledger (Haskell)",
           "mode": "warm",
-          "time_ms": 650.4,
-          "baseline_ms": 528.3,
+          "time_ms": 442.6,
+          "baseline_ms": 453.3,
           "color": "#e74c3c",
           "cached": false
         },
@@ -95,8 +95,8 @@
           "tool": "beancount",
           "label": "beancount (Python)",
           "mode": "cold",
-          "time_ms": 1185.0,
-          "baseline_ms": 1185.0,
+          "time_ms": 828.1,
+          "baseline_ms": 828.1,
           "color": "#f4b942",
           "cached": true
         },
@@ -104,8 +104,8 @@
           "tool": "beancount",
           "label": "beancount (Python)",
           "mode": "warm",
-          "time_ms": 528.3,
-          "baseline_ms": 528.3,
+          "time_ms": 453.3,
+          "baseline_ms": 453.3,
           "color": "#f4b942",
           "cached": true
         }

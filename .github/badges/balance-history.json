@@ -1,13 +1,5 @@
 [
   {
-    "date": "2026-09-05",
-    "timestamp": "2026-09-05T06:30:04Z",
-    "rustledger_ms": 25.1,
-    "beancount_ms": 1216.4,
-    "ledger_ms": 75.5,
-    "hledger_ms": 649.5
-  },
-  {
     "date": "2026-09-06",
     "timestamp": "2026-09-06T06:39:45Z",
     "rustledger_ms": 25.7,
@@ -725,6 +717,23 @@
     "ledger_warm_ms": 70.5,
     "hledger_warm_ms": 650.4,
     "beancount_warm_ms": 528.3,
+    "warm_load_cache": [
+      "rustledger",
+      "beancount"
+    ]
+  },
+  {
+    "date": "2026-12-01",
+    "timestamp": "2026-12-01T10:26:32Z",
+    "rustledger_ms": 34.8,
+    "ledger_ms": 55.5,
+    "hledger_ms": 449.8,
+    "beancount_ms": 828.1,
+    "cache": "cold",
+    "rustledger_warm_ms": 16.8,
+    "ledger_warm_ms": 55.7,
+    "hledger_warm_ms": 442.6,
+    "beancount_warm_ms": 453.3,
     "warm_load_cache": [
       "rustledger",
       "beancount"

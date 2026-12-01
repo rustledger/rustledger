@@ -2379,3 +2379,124 @@ fn an_unreadable_effective_date_config_is_a_diagnostic_not_a_crash() {
         );
     }
 }
+
+/// #3188: an amount nested 50,000 parentheses deep, opened in the editor.
+/// The parser read it with one recursive call per `(` and overflowed the
+/// server's threads, which run on the default stack (2 MB), long before
+/// that depth, taking the whole server down. Now the document is parsed
+/// and every request on it answered; the depth is reported as beancount's
+/// parser reports it (its stack holds 10,000 states), on the amount's line.
+#[test]
+fn deeply_nested_amount_is_parsed_and_served() {
+    const DEPTH: usize = 50_000;
+    let mut client = LspTestClient::spawn();
+    client.initialize();
+    let uri = test_uri("deep-nesting-3188.beancount");
+    let source = format!(
+        "2024-01-01 open Assets:A\n2024-01-01 open Assets:B\n\n\
+         2024-01-02 * \"deep\"\n  Assets:A  {}1{} USD\n  Assets:B\n",
+        "(".repeat(DEPTH),
+        ")".repeat(DEPTH)
+    );
+    client.open_document(&uri, &source);
+
+    let document = || TextDocumentIdentifier {
+        uri: uri.parse().unwrap(),
+    };
+    let requests = [
+        (
+            <SemanticTokensFullRequest as lsp_types::request::Request>::METHOD,
+            serde_json::to_value(SemanticTokensParams {
+                text_document: document(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            }),
+        ),
+        (
+            <lsp_types::request::DocumentSymbolRequest as lsp_types::request::Request>::METHOD,
+            serde_json::to_value(lsp_types::DocumentSymbolParams {
+                text_document: document(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            }),
+        ),
+        (
+            <lsp_types::request::FoldingRangeRequest as lsp_types::request::Request>::METHOD,
+            serde_json::to_value(lsp_types::FoldingRangeParams {
+                text_document: document(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            }),
+        ),
+        (
+            <lsp_types::request::Formatting as lsp_types::request::Request>::METHOD,
+            serde_json::to_value(lsp_types::DocumentFormattingParams {
+                text_document: document(),
+                options: lsp_types::FormattingOptions {
+                    tab_size: 2,
+                    insert_spaces: true,
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+            }),
+        ),
+        (
+            <CodeLensRequest as lsp_types::request::Request>::METHOD,
+            serde_json::to_value(CodeLensParams {
+                text_document: document(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            }),
+        ),
+    ];
+    let mut pending = Vec::new();
+    for (method, params) in requests {
+        let id = client.next_request_id();
+        pending.push((id.clone(), method));
+        client
+            .raw_send_request(lsp_server::Request {
+                id,
+                method: method.to_string(),
+                params: params.expect("params serialize"),
+            })
+            .expect("send request");
+    }
+
+    let mut diagnostics: Option<Vec<lsp_types::Diagnostic>> = None;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !pending.is_empty() || diagnostics.is_none() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let msg = client.recv_with_timeout(remaining).unwrap_or_else(|| {
+            panic!("the server stopped answering; still waiting for {pending:?}")
+        });
+        match msg {
+            lsp_server::Message::Response(r) => {
+                let Some(at) = pending.iter().position(|(id, _)| *id == r.id) else {
+                    continue;
+                };
+                let (_, method) = pending.remove(at);
+                assert!(
+                    r.response_result.is_ok(),
+                    "{method} failed: {:?}",
+                    r.response_result
+                );
+            }
+            lsp_server::Message::Notification(n)
+                if n.method == "textDocument/publishDiagnostics" =>
+            {
+                let p: lsp_types::PublishDiagnosticsParams =
+                    serde_json::from_value(n.params).unwrap();
+                if same_file(&p.uri, &uri) {
+                    diagnostics = Some(p.diagnostics);
+                }
+            }
+            _ => {}
+        }
+    }
+    let diagnostics = diagnostics.expect("diagnostics published");
+    let found: Vec<(u32, bool)> = diagnostics
+        .iter()
+        .map(|d| (d.range.start.line, d.message.contains("nests too deeply")))
+        .collect();
+    assert_eq!(found, [(4, true)], "{diagnostics:?}");
+}

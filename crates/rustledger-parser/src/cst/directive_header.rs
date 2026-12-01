@@ -187,32 +187,43 @@ const fn starts_number_expr(kind: Option<K>) -> bool {
 }
 
 /// `number_expr`. The left-recursive binary rules and the prefix sign rules
-/// accept exactly the strings `unary (op unary)*`, which is what this reads;
+/// accept exactly the strings `unary (op unary)*`, where
+/// `unary := sign* (NUMBER | '(' number_expr ')')`, which is what this reads;
 /// precedence decides the VALUE, never which strings parse.
+///
+/// The open `(`s are a count, not recursion, so a deeply nested expression
+/// costs no call stack (#3188).
 fn number_expr<I: Iterator<Item = (K, Range<usize>)>>(c: &mut Cursor<I>) -> Step {
-    unary(c)?;
-    while matches!(c.peek(), Some(K::PLUS | K::MINUS | K::STAR | K::SLASH)) {
-        c.bump();
-        unary(c)?;
-    }
-    Ok(())
-}
-
-fn unary<I: Iterator<Item = (K, Range<usize>)>>(c: &mut Cursor<I>) -> Step {
-    while matches!(c.peek(), Some(K::PLUS | K::MINUS)) {
-        c.bump();
-    }
-    match c.peek() {
-        Some(K::NUMBER) => {
-            c.bump();
-            Ok(())
+    let mut open_parens = 0usize;
+    loop {
+        // `unary`: its signs and `(`s, down to a NUMBER.
+        loop {
+            match c.peek() {
+                Some(K::PLUS | K::MINUS) => c.bump(),
+                Some(K::L_PAREN) => {
+                    c.bump();
+                    open_parens += 1;
+                }
+                Some(K::NUMBER) => {
+                    c.bump();
+                    break;
+                }
+                _ => return Err(c.defect("a number")),
+            }
         }
-        Some(K::L_PAREN) => {
-            c.bump();
-            number_expr(c)?;
-            c.expect(K::R_PAREN, "`)`")
+        // An operator asks for the next `unary`; otherwise each open group
+        // must close here, the expression ending with the outermost.
+        loop {
+            if matches!(c.peek(), Some(K::PLUS | K::MINUS | K::STAR | K::SLASH)) {
+                c.bump();
+                break;
+            }
+            if open_parens == 0 {
+                return Ok(());
+            }
+            c.expect(K::R_PAREN, "`)`")?;
+            open_parens -= 1;
         }
-        _ => Err(c.defect("a number")),
     }
 }
 
@@ -1059,5 +1070,111 @@ mod tests {
     #[test]
     fn test_first_header_defect_ignores_transactions() {
         assert_eq!(first_header_defect(K::TRANSACTION, &[], 0, ""), None);
+    }
+
+    /// The recursive descent `number_expr` was before #3188, kept as the
+    /// reference the iterative one is held to.
+    fn number_expr_recursive<I: Iterator<Item = (K, Range<usize>)>>(c: &mut Cursor<I>) -> Step {
+        fn unary<I: Iterator<Item = (K, Range<usize>)>>(c: &mut Cursor<I>) -> Step {
+            while matches!(c.peek(), Some(K::PLUS | K::MINUS)) {
+                c.bump();
+            }
+            match c.peek() {
+                Some(K::NUMBER) => {
+                    c.bump();
+                    Ok(())
+                }
+                Some(K::L_PAREN) => {
+                    c.bump();
+                    number_expr_recursive(c)?;
+                    c.expect(K::R_PAREN, "`)`")
+                }
+                _ => Err(c.defect("a number")),
+            }
+        }
+        unary(c)?;
+        while matches!(c.peek(), Some(K::PLUS | K::MINUS | K::STAR | K::SLASH)) {
+            c.bump();
+            unary(c)?;
+        }
+        Ok(())
+    }
+
+    /// The iterative `number_expr` (#3188) accepts and rejects exactly what
+    /// the recursive descent did, at the same token, and stops at the same
+    /// place: every token sequence up to six long over the expression
+    /// alphabet and a stray currency.
+    #[test]
+    fn test_number_expr_matches_the_recursive_descent() {
+        const ALPHABET: [K; 8] = [
+            K::NUMBER,
+            K::PLUS,
+            K::MINUS,
+            K::STAR,
+            K::SLASH,
+            K::L_PAREN,
+            K::R_PAREN,
+            K::CURRENCY,
+        ];
+        let run =
+            |kinds: &[K], f: fn(&mut Cursor<std::vec::IntoIter<(K, Range<usize>)>>) -> Step| {
+                // A `Vec`'s iterator, so both readers take one nameable type.
+                #[expect(clippy::needless_collect, reason = "names the iterator type")]
+                let tokens: Vec<(K, Range<usize>)> = kinds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &k)| (k, i..i + 1))
+                    .collect();
+                let mut c = Cursor {
+                    tokens: tokens.into_iter().peekable(),
+                    last: 0..0,
+                };
+                let step = f(&mut c);
+                (step, c.last.clone(), c.peek())
+            };
+        let mut kinds = Vec::new();
+        let mut checked = 0usize;
+        for len in 0..=6u32 {
+            for mut code in 0..ALPHABET.len().pow(len) {
+                kinds.clear();
+                for _ in 0..len {
+                    kinds.push(ALPHABET[code % ALPHABET.len()]);
+                    code /= ALPHABET.len();
+                }
+                assert_eq!(
+                    run(&kinds, number_expr),
+                    run(&kinds, number_expr_recursive),
+                    "{kinds:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, (0..=6).map(|l| 8usize.pow(l)).sum::<usize>());
+    }
+
+    /// A deeply nested `number_expr` is read without recursion (#3188): on
+    /// a test thread's stack, the recursive descent overflowed long before
+    /// 100,000 open groups.
+    #[test]
+    fn test_number_expr_reads_deep_nesting_without_recursion() {
+        const DEPTH: usize = 100_000;
+        let mut kinds = vec![K::L_PAREN; DEPTH];
+        kinds.push(K::MINUS);
+        kinds.push(K::NUMBER);
+        kinds.extend(std::iter::repeat_n(K::R_PAREN, DEPTH));
+        let tokens = kinds.iter().enumerate().map(|(i, &k)| (k, i..i + 1));
+        let mut c = Cursor {
+            tokens: tokens.clone().peekable(),
+            last: 0..0,
+        };
+        assert_eq!(number_expr(&mut c), Ok(()));
+        assert_eq!(c.peek(), None);
+        // One closer short: the defect is at the end of the line.
+        let mut c = Cursor {
+            tokens: tokens.take(kinds.len() - 1).peekable(),
+            last: 0..0,
+        };
+        let defect = number_expr(&mut c).expect_err("one `)` short");
+        assert_eq!((defect.expected, defect.found), ("`)`", None));
     }
 }

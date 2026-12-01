@@ -868,6 +868,25 @@ every parse more than it is worth. No overlay: the parity harnesses count such
 an input as it comes out (`scripts/compat-beancount-oracle-drift.py` counts
 the clean ones as a known gap).
 
+### P14. An Expression Nested Past beancount's Parser Stack
+
+beancount's parser holds at most 10,000 states, and an arithmetic expression
+is the one construct of its grammar that nests (every list in it keeps the
+stack flat). An expression nested about 10,000 deep runs it out: at 9,986
+`(` in a posting amount bean-check 3.2.3 accepts the file, at 9,987 it fails
+the whole file with `MemoryError: Parser ran out of memory`, loading nothing
+and naming no line. The depth at which this happens varies by a few with
+where the expression stands, and a sign or a `(1+` counts toward it too.
+rledger reads any depth (#3188), and reports the error where beancount's
+parser would run out, from its emulation of that parser: one `P0012` ("the
+input nests too deeply for beancount's parser") on the expression's line,
+whatever else the file holds, with every other directive loaded and checked
+as usual. Where the expression is also malformed (an unclosed `(`), rledger's
+own error on that line stands for it. The emulation runs on a clean file
+only if some line is at least 5,000 bytes long, which an expression that
+deep needs. No overlay: the harnesses count beancount's side of such a file
+as a crash, with no verdict to compare.
+
 ## BQL Query Compatibility
 
 BQL (Beancount Query Language) compatibility was tested with 11 standard queries on 50 files:

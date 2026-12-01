@@ -75,6 +75,11 @@ SHAPES: dict[str, str] = {
     "many commodities, many prices and many priced postings at once; on this "
     "one, converting `price` on the red tree took a quarter of `rledger "
     "check` (#3178).",
+    "native": "Beancount-native mix: lots bought and sold at dated costs, "
+    "metadata of every type, monthly balance assertions and price directives "
+    "together, as a real investment ledger has them. The cross-tool benchmark "
+    "(`.github/bench/`) runs it on rledger and beancount only, next to "
+    "hledger's synthetic journals, which have none of these features.",
     "errors": "A clean ledger with ~10% of lines replaced by junk: invalid "
     "tokens, bad dates, unterminated strings, a mid-file BOM, stray CRs. "
     "Profiles the error-recovery and diagnostic paths. Deliberately does NOT "
@@ -385,6 +390,93 @@ def gen_hledger(n: int) -> None:
     mod.main([str(n)])
 
 
+def gen_native(n: int) -> None:
+    """Every beancount-native feature at once: lots, metadata, assertions, prices.
+
+    The other shapes each isolate one feature, which is what a profile wants.
+    The cross-tool wall-clock benchmark wants the opposite: one ledger shaped
+    like a real investment ledger, to set beside hledger's synthetic journals
+    (two-posting transfers with `@`/`@@` costs, nothing else) that every tool
+    can read. Per day, about one transaction in three is a lot buy or a sell
+    that names its lot by cost AND date (unambiguous under STRICT, as in
+    `investment`), the rest are imported-style transfers with transaction and
+    posting metadata of several value types (as in `metadata`). Every 30 days
+    each ticker gets a price and both cash accounts get a balance assertion,
+    computed here from the exact amounts written, so every assertion holds.
+    """
+    from decimal import Decimal
+
+    rng = random.Random(48)
+    tickers = ["HOOL", "CORP", "ACME", "GLOB"]
+    bank = ["Assets:Bank:Checking", "Assets:Bank:Savings", "Liabilities:CreditCard"]
+    spend = ["Expenses:Food", "Expenses:Rent", "Expenses:Travel"]
+    accounts = [
+        *[f"{a} USD" for a in bank + spend],
+        "Income:Salary USD",
+        "Assets:Broker:Cash USD",
+        "Income:Gains USD",
+        *[f"Assets:Broker:{t} {t}" for t in tickers],
+    ]
+    _header("Profiling Workload — native", accounts, tickers)
+    asserted = ["Assets:Bank:Checking", "Assets:Broker:Cash"]
+    balance = {a: Decimal(0) for a in asserted}
+    held: dict[str, list[tuple[int, str, str]]] = {t: [] for t in tickers}
+    d = datetime.date(2020, 1, 2)
+    for i in range(n):
+        d += datetime.timedelta(days=1)
+        if i % 30 == 0:
+            for t in tickers:
+                print(f"{d.isoformat()} price {t} {rng.uniform(5, 400):.2f} USD")
+            # Asserted at the start of `d`, before today's transaction.
+            for a in asserted:
+                print(f"{d.isoformat()} balance {a} {balance[a]} USD")
+        if rng.random() < 0.33:
+            t = rng.choice(tickers)
+            if held[t] and rng.random() < 0.4:
+                units, cost, acquired = held[t].pop(rng.randrange(len(held[t])))
+                price = f"{float(cost) * rng.uniform(0.8, 1.3):.2f}"
+                cash = f"{units * float(price):.2f}"
+                balance["Assets:Broker:Cash"] += Decimal(cash)
+                print(f'{d.isoformat()} * "Broker" "Sell {t}" #trade ^lot-{acquired}')
+                print(f'  order-id: "S-{i}"')
+                print(f"  Assets:Broker:{t}  -{units} {t} {{{cost} USD, {acquired}}} @ {price} USD")
+                print(f"  Assets:Broker:Cash  {cash} USD")
+                print("  Income:Gains")
+            else:
+                units = rng.randint(1, 50)
+                cost = f"{rng.uniform(5, 400):.2f}"
+                cash = f"{units * float(cost):.2f}"
+                held[t].append((units, cost, d.isoformat()))
+                balance["Assets:Broker:Cash"] -= Decimal(cash)
+                print(f'{d.isoformat()} * "Broker" "Buy {t}" #trade ^lot-{d.isoformat()}')
+                print(f'  order-id: "B-{i}"')
+                print(f"  Assets:Broker:{t}   {units} {t} {{{cost} USD}}")
+                print(f"    settled: {d.isoformat()}")
+                print(f"  Assets:Broker:Cash  -{cash} USD")
+        else:
+            if i % 15 == 0:
+                src, dst = "Income:Salary", "Assets:Bank:Checking"
+                amt = f"{rng.uniform(2000, 4000):.2f}"
+            elif i % 7 == 0:
+                src, dst = "Assets:Bank:Checking", "Assets:Broker:Cash"
+                amt = f"{rng.uniform(100, 1500):.2f}"
+            else:
+                src, dst = rng.choice(bank), rng.choice(spend)
+                amt = f"{rng.uniform(1, 300):.2f}"
+            for a, sign in ((src, -1), (dst, 1)):
+                if a in balance:
+                    balance[a] += sign * Decimal(amt)
+            print(f'{d.isoformat()} * "Payee {i % 211}" "memo {i}"')
+            print(f'  id: "txn-{i + 1}"')
+            print(f"  imported: {'TRUE' if i % 3 else 'FALSE'}")
+            print(f"  import-date: {d.isoformat()}")
+            print(f"  counterparty: {dst}")
+            print(f"  {src}  -{amt} USD")
+            print('    category: "auto"')
+            print(f"  {dst}   {amt} USD")
+            print(f"    original: {amt} USD")
+
+
 GENERATORS = {
     "simple": gen_simple,
     "investment": gen_investment,
@@ -392,6 +484,7 @@ GENERATORS = {
     "multicurrency": gen_multicurrency,
     "fifo": gen_fifo,
     "metadata": gen_metadata,
+    "native": gen_native,
     "errors": gen_errors,
     "junkline": gen_junkline,
     "hledger": gen_hledger,

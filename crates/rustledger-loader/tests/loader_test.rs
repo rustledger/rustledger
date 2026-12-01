@@ -4030,3 +4030,56 @@ fn test_strict_total_sale_books_lots_in_purchase_order() {
         assert_eq!(units, ["-14 VTI", "-4 VTI"], "{method}");
     }
 }
+
+/// Each file's directives, and every posting in them, carry that file's id,
+/// in load order, whether the loader takes the parse's vector whole (nothing
+/// loaded before it: the include-only root's first include, and a root whose
+/// includes are empty) or appends it (a root after its includes).
+#[test]
+fn test_load_raw_file_ids_on_directives_and_postings() {
+    let dir = tempfile::tempdir().unwrap();
+    let txn = |n: u32| format!("2020-01-0{n} * \"t{n}\"\n  Assets:A  1 USD\n  Assets:B  -1 USD\n");
+    std::fs::write(dir.path().join("a.beancount"), txn(1)).unwrap();
+    std::fs::write(dir.path().join("empty.beancount"), "").unwrap();
+    let root = dir.path().join("root.beancount");
+    std::fs::write(
+        &root,
+        format!(
+            "include \"empty.beancount\"\ninclude \"a.beancount\"\n{}",
+            txn(2)
+        ),
+    )
+    .unwrap();
+
+    let result = load_raw(&root).expect("should load");
+    let files: Vec<String> = result
+        .source_map
+        .files()
+        .iter()
+        .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let seen: Vec<(String, String, Vec<String>)> = result
+        .directives
+        .iter()
+        .map(|d| {
+            let rustledger_core::Directive::Transaction(t) = &d.value else {
+                panic!("expected only transactions: {:?}", d.value);
+            };
+            let file = |id: u16| files[usize::from(id)].clone();
+            (
+                t.narration.to_string(),
+                file(d.file_id),
+                t.postings.iter().map(|p| file(p.file_id)).collect(),
+            )
+        })
+        .collect();
+    let a = "a.beancount".to_string();
+    let r = "root.beancount".to_string();
+    assert_eq!(
+        seen,
+        vec![
+            ("t1".to_string(), a.clone(), vec![a.clone(), a]),
+            ("t2".to_string(), r.clone(), vec![r.clone(), r]),
+        ]
+    );
+}

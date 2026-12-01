@@ -1,0 +1,52 @@
+# Put the benchmark's pinned tools on PATH: hledger, ledger, Tackler,
+# hyperfine, and beancount 3 / beancount 2 venvs (BC3_BIN, BC2_BIN). They are
+# built or downloaded by ../install-tools.sh, which holds every version pin,
+# and cached under a key that hashes it, so a pin bump rebuilds and nothing
+# else does. Needs a Rust toolchain on PATH first (Tackler is `cargo install`ed
+# on a cache miss).
+name: Benchmark tools
+description: Install the pinned tools the cross-tool benchmark compares, from cache when possible.
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      id: python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        # beancount 2.3.6 publishes wheels up to CPython 3.12.
+        python-version: '3.11'
+    - name: ledger's libraries
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The build dependencies, which bring the shared libraries the cached
+        # ledger binary links against.
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq build-essential cmake libboost-system-dev libboost-dev \
+          libboost-date-time-dev libboost-filesystem-dev libboost-iostreams-dev \
+          libboost-regex-dev libboost-test-dev libedit-dev libgmp3-dev libmpfr-dev >/dev/null
+    - name: Runner image
+      id: image
+      shell: bash
+      # The OS release, not ImageVersion: that changes weekly, and ledger's
+      # libraries only change with the release.
+      run: echo "os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+    - name: Restore tools
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/bench-tools
+        key: bench-tools-${{ runner.os }}-${{ steps.image.outputs.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('.github/bench/install-tools.sh') }}
+    - name: Install tools (cache miss)
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: .github/bench/install-tools.sh "$HOME/bench-tools"
+    - name: Put tools on PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "$HOME/bench-tools/bin" >> "$GITHUB_PATH"
+        {
+          echo "BC3_BIN=$HOME/bench-tools/venvs/beancount3/bin"
+          echo "BC2_BIN=$HOME/bench-tools/venvs/beancount2/bin"
+        } >> "$GITHUB_ENV"

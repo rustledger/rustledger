@@ -1,73 +1,82 @@
-# Benchmark workflow - fair comparisons across plain-text accounting tools
+# Cross-tool wall-clock benchmark: rustledger against Ledger, hledger, Tackler,
+# Beancount 3 and Beancount 2, on hledger's own synthetic journals.
 #
-# Two benchmark groups (all 4 tools in each):
-# 1. Validation: Parse + check/validate
-# 2. Balance report: Parse + compute balances
+# Modeled on hledger's comparison of plain text accounting apps
+# (https://hledger.org/PERFORMANCE.html#other-apps); the method, data, tools,
+# caveats and latest tables are on docs/reference/performance.md. The runner is
+# .github/bench/run_bench.py (its header documents every step: the journals and
+# their conversions, the commands, cold and warm, the caps, the cross-check);
+# the tools and their pinned versions are .github/bench/install-tools.sh.
 #
-# Note: rustledger & beancount use .beancount format; ledger & hledger use .ledger format
+# Jobs:
 #
-# Every tool is timed twice, in both benchmarks, with the same binaries, file
-# and hyperfine settings; only the load-cache state differs:
+# - nightly: 10K and 100K transactions, every command, cold and warm, plus the
+#   beancount-native shape at 10K. Budget: about 45 minutes.
+# - large (weekly, and on dispatch with `large`): 1M transactions, and the
+#   native shape at 100K, in its own job with its own timeout. A run over the
+#   time or memory cap is killed and recorded as "killed" (hledger's page kills
+#   Ledger at 100K print), never failing the job.
+# - publish: appends the runs to the history on the `benchmarks` branch and
+#   renders the charts and tables. It runs on every event so a dispatch on a
+#   branch shows what it would publish (summary + artifact), but only main and
+#   releases push.
 #
-# - COLD (`*_ms` in the history, the chart's solid bars):
-#   `BEANCOUNT_DISABLE_LOAD_CACHE=1` (Python beancount's own variable, which
-#   rledger honors to match) turns off both tools' on-disk load caches, and
-#   any cache file is deleted first, so every run parses the whole file. Before
-#   #3103 the warmup wrote the caches and every "measured" run was a cache hit
-#   that never parsed: `rledger check` on the 10K workload is ~535M
-#   instructions cold against ~172M warm, so a parser regression was invisible.
-# - WARM (`*_warm_ms`, the faded bars): each tool's own cache on and written
-#   before the timed runs, so every timed rledger and beancount run is a cache
-#   hit, as when re-running on an unchanged ledger. rledger's warmup writes
-#   `.benchmark.beancount.cache`; beancount only writes its
-#   `.benchmark.beancount.picklecache` for loads over 1 s, which this ledger is
-#   not, so `.github/bench/beancount_cache.py seed` writes it through
-#   beancount's own loader first, and `verify` fails the job unless the timed
-#   runs really hit it. ledger and hledger have no load cache: their warm run
-#   is a plain second measurement (`warm_load_cache` in the history lists the
-#   tools that have one; the chart footnotes it).
-#
-# Speedups are against beancount in the same mode (cold vs cold, warm vs warm).
-# The chart template and renderer live in `.github/bench/`.
+# COLD (`*_ms` in the history, solid bars): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
+# turns off rledger's and beancount's load caches and any cache file is deleted
+# first, so every run parses (before #3103 every "measured" run was a cache hit).
+# WARM (`*_warm_ms`, faded bars): each tool's own cache written first and
+# proven hit afterwards (beancount only writes its pickle for loads over 1 s,
+# so .github/bench/beancount_cache.py seeds and verifies it). Ledger, hledger
+# and Tackler have no load cache: their warm run at 10K is a plain second
+# measurement, kept for the README's 10K bars, and above 10K is not run.
 #
 # Wall-clock numbers here are for the cross-tool comparison and the published
-# charts, NOT for regression gating: shared-runner noise is about +/-15%,
-# as large as any threshold worth setting, so the old 15% night-over-night
-# check could neither fire reliably nor be trusted when it did. Regressions
-# are caught on deterministic instruction counts (`profile.yml`).
+# charts, NOT for regression gating: shared-runner noise is about +/-15%.
+# Regressions are caught on deterministic instruction counts (`profile.yml`,
+# scripts/instr-bench.py).
 name: Benchmarks
 on:
   schedule:
-    # 10:07 UTC, the quietest hour for PR CI: over 21 days of run history
-    # (2026-11) hour 10 had the fewest pull_request runs, on 3 days of 21.
-    # At 02:00 this job queued up to 13 min behind PR bursts; the odd minute
-    # avoids the top-of-the-hour rush of scheduled jobs.
+    # Nightly, 10:07 UTC, the quietest hour for PR CI: over 21 days of run
+    # history (2026-11) hour 10 had the fewest pull_request runs, on 3 days of
+    # 21. The odd minute avoids the top-of-the-hour rush of scheduled jobs.
     - cron: '7 10 * * *'
+    # Weekly 1M run, Saturday 04:37 UTC: done hours before the nightly, which
+    # shares the `benchmarks` concurrency group and would otherwise queue.
+    - cron: '37 4 * * 6'
   release:
     types: [published]
   workflow_dispatch:
     inputs:
-      scaling:
-        description: 'Run scaling benchmarks (1K, 5K, 10K, 50K transactions)'
+      large:
+        description: 'Also run the large (weekly 1M) job'
         required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'false'
-          - 'true'
+        default: false
+        type: boolean
+      large_txns:
+        description: 'Transactions in the large job (1000000; smaller for a dry run)'
+        required: false
+        default: '1000000'
+        type: string
 # Prevent concurrent benchmark runs from racing on the benchmarks branch
 concurrency:
   group: benchmarks
   cancel-in-progress: false
 permissions:
-  contents: write
+  contents: read
 env:
   CARGO_TERM_COLOR: always
+  # The hledger commit the journals come from: the 1.99.6 release tag.
+  # generatejournal.py must reproduce its examples/1ktxns-100accts.journal byte
+  # for byte (run_bench.py --hledger-example), or the job fails.
+  HLEDGER_COMMIT: c3a608c2b4b95afdc1fcb0658b85bfb2de37c8e0
 jobs:
-  benchmark-comparison:
-    name: Run benchmarks
+  nightly:
+    name: Benchmarks (10K, 100K)
+    # The cron string must match the nightly schedule above.
+    if: github.event_name != 'schedule' || github.event.schedule == '7 10 * * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
@@ -77,249 +86,134 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: bench
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Benchmark tools
+        uses: ./.github/bench/setup-tools
+      - name: Build rustledger
+        run: cargo build --release -p rustledger --no-default-features
+      - name: Fetch hledger's sample journal
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hledger"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/hledger/1ktxns-100accts.journal" \
+            "https://raw.githubusercontent.com/simonmichael/hledger/${HLEDGER_COMMIT}/examples/1ktxns-100accts.journal"
+      - name: Run benchmarks
+        run: |
+          set -euo pipefail
+          python3 .github/bench/run_bench.py \
+            --work "$RUNNER_TEMP/bench" --out results-nightly.json \
+            --sizes 10000,100000 --native-sizes 10000 \
+            --runs-by-size 10000:10,100000:2 --warm-all-max 10000 --xcheck-max 100000 \
+            --hledger-example "$RUNNER_TEMP/hledger/1ktxns-100accts.journal" \
+            --rledger ./target/release/rledger
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          python-version: '3.11'
+          name: results-nightly
+          path: results-nightly.json
+          if-no-files-found: ignore
+  large:
+    name: Benchmarks (large)
+    # The cron string must match the weekly schedule above.
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '37 4 * * 6') || (github.event_name == 'workflow_dispatch' && inputs.large)
+    runs-on: ubuntu-latest
+    # 1M: Beancount needs minutes a run, and each run killed at the cap
+    # (Ledger's reports, Beancount's register) up to 5 more.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
+          prefix-key: bench
+      - name: Benchmark tools
+        uses: ./.github/bench/setup-tools
+      - name: Build rustledger
+        run: cargo build --release -p rustledger --no-default-features
+      - name: Run benchmarks
+        env:
+          LARGE_TXNS: ${{ inputs.large_txns || '1000000' }}
+        run: |
+          set -euo pipefail
+          case "$LARGE_TXNS" in ''|*[!0-9]*) echo "::error::large_txns must be a number" >&2; exit 1 ;; esac
+          # One run per cell at 1M, as on hledger's page, and not cross-checked:
+          # the nightly checks 10K and 100K, and at 1M the extra runs would cost
+          # Beancount minutes each.
+          python3 .github/bench/run_bench.py \
+            --work "$RUNNER_TEMP/bench" --out results-large.json \
+            --sizes "$LARGE_TXNS" --native-sizes 100000 \
+            --runs-by-size 100000:2 --warm-all-max 0 --xcheck-max 100000 \
+            --rledger ./target/release/rledger
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-large
+          path: results-large.json
+          if-no-files-found: ignore
+  publish:
+    name: Charts and history
+    needs: [nightly, large]
+    if: always() && (needs.nightly.result == 'success' || needs.large.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
-      - name: Install dependencies
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # Python beancount + beanquery (for BQL)
-          pip install beancount beanquery
-
-          # Vega CLI for chart generation
-          npm install -g vega vega-lite vega-cli
-
-          # Build dependencies for ledger (C++)
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake libboost-system-dev libboost-dev \
-            libboost-date-time-dev libboost-filesystem-dev libboost-iostreams-dev \
-            libboost-regex-dev libboost-test-dev libedit-dev libgmp3-dev libmpfr-dev
-
-          # hledger (Haskell) — `curl -f` so a 404 fails loudly instead
-          # of piping HTML into tar.
-          curl -sSfL https://github.com/simonmichael/hledger/releases/latest/download/hledger-linux-x64.tar.gz | tar xz -C /tmp
-          sudo mv /tmp/hledger /usr/local/bin/
-
-          # Hyperfine — authenticated `gh api` (5000/hr vs 60/hr) and
-          # `curl -f` so download errors don't cascade into "not in
-          # gzip format" (see issue surfaced in PR #1015 CI).
-          # Pinned: hyperfine v2.0.0 (2026-10-07) moved `mean`/`stddev` under
-          # `summary.time_wall_clock` and `memory_usage_byte` to
-          # `summary.memory_peak_resident` in --export-json, which the parsers
-          # below read as `entry['mean']` (KeyError on v2). Bump deliberately,
-          # with the parsers, rather than tracking `latest`.
-          HYPERFINE_VERSION=v1.21.0
-          # sha256 of the x86_64-unknown-linux-gnu tarball; matches the digest
-          # GitHub publishes for the release asset. Update it with the version.
-          HYPERFINE_SHA256=60b70eb01e1a4dce1bf56a38393e1e2c2e79ed95a4ba711feb5c993f382604ab
-          if [ -z "${HYPERFINE_VERSION:-}" ] || [ "$HYPERFINE_VERSION" = "null" ]; then
-            echo "::error::HYPERFINE_VERSION is not set" >&2
-            exit 1
-          fi
-          curl -sSfL -o /tmp/hyperfine.tar.gz "https://github.com/sharkdp/hyperfine/releases/download/${HYPERFINE_VERSION}/hyperfine-${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${HYPERFINE_SHA256}  /tmp/hyperfine.tar.gz" | sha256sum -c -
-          tar xzf /tmp/hyperfine.tar.gz -C /tmp
-          sudo mv "/tmp/hyperfine-${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu/hyperfine" /usr/local/bin/
-      - name: Build ledger from source
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # Get latest release tag from GitHub API (authenticated).
-          LEDGER_VERSION=$(gh api repos/ledger/ledger/releases/latest --jq '.tag_name')
-          if [ -z "${LEDGER_VERSION:-}" ] || [ "$LEDGER_VERSION" = "null" ]; then
-            echo "::error::Failed to fetch ledger latest release tag" >&2
-            exit 1
-          fi
-          echo "Building ledger ${LEDGER_VERSION}"
-
-          cd /tmp
-          curl -sSfL "https://github.com/ledger/ledger/archive/refs/tags/${LEDGER_VERSION}.tar.gz" | tar xz
-          cd "ledger-${LEDGER_VERSION#v}"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DBUILD_WEB_DOCS=OFF
-          cmake --build build --parallel $(nproc)
-          sudo cp build/ledger /usr/local/bin/
-      - name: Verify tool installations
-        run: |
-          echo "=== Installed versions ==="
-          ledger --version | head -1
-          hledger --version
-          hyperfine --version
-          bean-check --version
-          bean-query --version
-      - name: Build rustledger
-        run: |
-          cargo build --release -p rustledger --no-default-features
-      - name: Generate test ledgers
-        run: |
-          python3 << 'EOF'
-          import random
-          from datetime import date, timedelta
-
-          random.seed(42)  # Reproducible
-
-          # Beancount accounts (need open directives)
-          bean_accounts = [
-              "Assets:Bank:Checking",
-              "Assets:Bank:Savings",
-              "Assets:Investments:Stocks",
-              "Liabilities:CreditCard",
-              "Expenses:Food:Groceries",
-              "Expenses:Food:Restaurant",
-              "Expenses:Transport:Gas",
-              "Expenses:Transport:PublicTransit",
-              "Expenses:Utilities:Electric",
-              "Expenses:Utilities:Internet",
-              "Expenses:Shopping:Clothing",
-              "Expenses:Shopping:Electronics",
-              "Income:Salary",
-              "Income:Interest",
-              "Equity:Opening-Balances",
-          ]
-
-          # Generate transactions
-          transactions = []
-          start_date = date(2020, 1, 1)
-          for i in range(10000):
-              d = start_date + timedelta(days=i // 10)
-              amount = round(random.uniform(5, 500), 2)
-              expense = random.choice([a for a in bean_accounts if a.startswith("Expenses:")])
-              source = random.choice(["Assets:Bank:Checking", "Liabilities:CreditCard"])
-              payee = f"Payee {i % 100}"
-              narration = f"Transaction {i}"
-              transactions.append((d, payee, narration, expense, source, amount))
-
-          # Write Beancount format
-          with open("benchmark.beancount", "w") as f:
-              f.write('option "operating_currency" "USD"\n\n')
-              for acc in bean_accounts:
-                  f.write(f"2020-01-01 open {acc}\n")
-              f.write("\n")
-              for d, payee, narration, expense, source, amount in transactions:
-                  f.write(f'{d} * "{payee}" "{narration}"\n')
-                  f.write(f"  {expense}  {amount} USD\n")
-                  f.write(f"  {source}\n\n")
-
-          # Write Ledger/hledger format (they share the same format)
-          with open("benchmark.ledger", "w") as f:
-              for d, payee, narration, expense, source, amount in transactions:
-                  f.write(f"{d} {payee} | {narration}\n")
-                  f.write(f"    {expense}  ${amount:.2f}\n")
-                  f.write(f"    {source}\n\n")
-
-          print("Generated benchmark.beancount and benchmark.ledger (10K transactions each)")
-          EOF
-      - name: Run validation benchmarks
-        id: bench_validation
-        env:
-          BENCH: validation
-          OUT_INFIX: val
-        run: |
-          set -euo pipefail
-          # Cold and warm runs share these exact commands and settings.
-          cmds=(
-            --command-name 'rustledger' './target/release/rledger check benchmark.beancount'
-            --command-name 'beancount' 'bean-check benchmark.beancount'
-            --command-name 'ledger' 'ledger -f benchmark.ledger accounts'
-            --command-name 'hledger' 'hledger check -f benchmark.ledger'
-          )
-          source .github/bench/cold-warm.sh
-      - name: Run balance benchmarks
-        id: bench_balance
-        env:
-          BENCH: balance
-          OUT_INFIX: bal
-        run: |
-          set -euo pipefail
-          cmds=(
-            --command-name 'rustledger' './target/release/rledger report benchmark.beancount balances > /dev/null'
-            --command-name 'beancount' 'bean-query -q benchmark.beancount BALANCES > /dev/null'
-            --command-name 'ledger' 'ledger -f benchmark.ledger balance > /dev/null'
-            --command-name 'hledger' 'hledger -f benchmark.ledger balance > /dev/null'
-          )
-          source .github/bench/cold-warm.sh
-      - name: Run memory profiling
-        id: bench_memory
-        env:
-          # The runs the timings describe: a cache hit's peak RSS is not a
-          # parse's.
-          BEANCOUNT_DISABLE_LOAD_CACHE: 1
-        run: |
-          echo "=== Memory Usage (Peak RSS in MB) ==="
-
-          # Function to extract peak RSS from /usr/bin/time output
-          measure_memory() {
-            local name=$1
-            local cmd=$2
-            # Run 3 times and take median
-            local measurements=()
-            for i in 1 2 3; do
-              # /usr/bin/time -v outputs to stderr, capture "Maximum resident set size"
-              local output=$(/usr/bin/time -v sh -c "$cmd" 2>&1 >/dev/null)
-              local rss_kb=$(echo "$output" | grep "Maximum resident set size" | awk '{print $6}')
-              measurements+=($rss_kb)
-            done
-            # Sort and take median
-            local sorted=($(printf '%s\n' "${measurements[@]}" | sort -n))
-            local median_kb=${sorted[1]}
-            local median_mb=$(echo "scale=1; $median_kb / 1024" | bc)
-            echo "$name: ${median_mb} MB (${median_kb} KB)"
-            echo "${name}_mem_mb=${median_mb}" >> $GITHUB_OUTPUT
-          }
-
-          measure_memory "rustledger" "./target/release/rledger check benchmark.beancount"
-          measure_memory "beancount" "bean-check benchmark.beancount"
-          measure_memory "ledger" "ledger -f benchmark.ledger accounts"
-          measure_memory "hledger" "hledger check -f benchmark.ledger"
+      - name: Install Vega
+        run: npm install -g vega@6 vega-lite@6 vega-cli@6
+      - name: Download results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
       - name: Fetch existing history from benchmarks branch
         run: |
           mkdir -p .github/badges
           BASE_URL="https://raw.githubusercontent.com/${{ github.repository }}/benchmarks/.github/badges"
-          curl -sSf "$BASE_URL/validation-history.json" -o .github/badges/validation-history.json 2>/dev/null || echo "[]" > .github/badges/validation-history.json
-          curl -sSf "$BASE_URL/balance-history.json" -o .github/badges/balance-history.json 2>/dev/null || echo "[]" > .github/badges/balance-history.json
-      - name: Update history and chart specs
-        # Appends tonight's cold + warm timings to both history files and
-        # fills `.github/bench/chart-spec.json` (the chart template, kept in
-        # this repo so a chart change is reviewed with the PR that makes it).
-        run: python3 .github/bench/render_charts.py update --badges .github/badges
+          for f in validation-history.json balance-history.json bench-history.json; do
+            curl -sSf "$BASE_URL/$f" -o ".github/badges/$f" 2>/dev/null || echo "[]" > ".github/badges/$f"
+          done
+      - name: Update history, chart specs and tables
         env:
-          RUSTLEDGER_VAL_MS: ${{ steps.bench_validation.outputs.rustledger_val_ms }}
-          RUSTLEDGER_WARM_VAL_MS: ${{ steps.bench_validation.outputs.rustledger_warm_val_ms }}
-          BEANCOUNT_VAL_MS: ${{ steps.bench_validation.outputs.beancount_val_ms }}
-          BEANCOUNT_WARM_VAL_MS: ${{ steps.bench_validation.outputs.beancount_warm_val_ms }}
-          LEDGER_VAL_MS: ${{ steps.bench_validation.outputs.ledger_val_ms }}
-          LEDGER_WARM_VAL_MS: ${{ steps.bench_validation.outputs.ledger_warm_val_ms }}
-          HLEDGER_VAL_MS: ${{ steps.bench_validation.outputs.hledger_val_ms }}
-          HLEDGER_WARM_VAL_MS: ${{ steps.bench_validation.outputs.hledger_warm_val_ms }}
-          RUSTLEDGER_BAL_MS: ${{ steps.bench_balance.outputs.rustledger_bal_ms }}
-          RUSTLEDGER_WARM_BAL_MS: ${{ steps.bench_balance.outputs.rustledger_warm_bal_ms }}
-          BEANCOUNT_BAL_MS: ${{ steps.bench_balance.outputs.beancount_bal_ms }}
-          BEANCOUNT_WARM_BAL_MS: ${{ steps.bench_balance.outputs.beancount_warm_bal_ms }}
-          LEDGER_BAL_MS: ${{ steps.bench_balance.outputs.ledger_bal_ms }}
-          LEDGER_WARM_BAL_MS: ${{ steps.bench_balance.outputs.ledger_warm_bal_ms }}
-          HLEDGER_BAL_MS: ${{ steps.bench_balance.outputs.hledger_bal_ms }}
-          HLEDGER_WARM_BAL_MS: ${{ steps.bench_balance.outputs.hledger_warm_bal_ms }}
-      - name: Render Vega charts to SVG
+          NIGHTLY_OK: ${{ needs.nightly.result == 'success' }}
+          LARGE_OK: ${{ needs.large.result == 'success' }}
         run: |
+          set -euo pipefail
+          # Only the runs of jobs that passed: a failed cross-check or cache
+          # check must not enter the series.
+          files=()
+          if [ "$NIGHTLY_OK" = true ]; then files+=(results/results-nightly.json); fi
+          if [ "$LARGE_OK" = true ]; then files+=(results/results-large.json); fi
+          python3 .github/bench/render_charts.py update --badges .github/badges "${files[@]}"
+      - name: Render charts to SVG
+        run: |
+          set -euo pipefail
           cd .github/badges
           vg2svg validation-chart.vega.json validation-chart.svg
           vg2svg balance-chart.vega.json balance-chart.svg
-          echo "Rendered Vega specs to SVG"
+          vl2svg throughput-chart.vl.json throughput-chart.svg
+          vl2svg memory-chart.vl.json memory-chart.svg
+      - name: Upload charts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: charts
+          path: .github/badges/
       - name: Night-over-night change (informational, not a gate)
         id: change
-        # Reported, never gated. The 15% check this replaces compared one
-        # 10-run wall-clock mean against the previous night's, on a different
-        # shared runner, where the noise alone is about +/-15%: it could not
-        # tell a regression from a busy neighbor, and its failure was
-        # commented out for that reason. Regressions are gated on
-        # deterministic instruction counts in `profile.yml` instead.
+        # Reported, never gated: one wall-clock mean against the previous
+        # night's, on a different shared runner, cannot tell a regression from
+        # a busy neighbor. Regressions are gated in `profile.yml` instead.
         run: |
           python3 << 'EOF'
           import json
@@ -329,13 +223,13 @@ jobs:
           lines = []
           for label, name in (('Validation', 'validation'), ('Balance', 'balance')):
               hist = json.loads(Path(f'.github/badges/{name}-history.json').read_text())
-              # Only cold entries are comparable with tonight's; older ones
-              # timed a cache hit (see the header).
-              cold = [h for h in hist if h.get('cache') == 'cold']
-              if len(cold) < 2:
-                  lines.append(f'{label}: first cold-cache data point, nothing to compare yet')
+              # Only entries on the same data and cache mode are comparable.
+              same = [h for h in hist if h.get('cache') == 'cold'
+                      and h.get('dataset') == 'hledger-10ktxns-1kaccts']
+              if len(same) < 2:
+                  lines.append(f"{label}: first data point on hledger's 10K journal, nothing to compare yet")
                   continue
-              prev, cur = cold[-2]['rustledger_ms'], cold[-1]['rustledger_ms']
+              prev, cur = same[-2]['rustledger_ms'], same[-1]['rustledger_ms']
               if prev > 0 and cur > 0:
                   lines.append(f'{label}: {prev}ms -> {cur}ms ({(cur - prev) / prev * 100:+.1f}%, '
                                'wall clock, within runner noise below ~15%)')
@@ -344,56 +238,33 @@ jobs:
               f.write('summary<<CHANGE_EOF\n' + '\n'.join(f'- {l}' for l in lines) + '\nCHANGE_EOF\n')
           EOF
       - name: Update summary
+        env:
+          CHANGE: ${{ steps.change.outputs.summary }}
         run: |
-          cat >> $GITHUB_STEP_SUMMARY << EOF
-          ## Benchmark Results (10K transactions)
-
-          ### Validation (parse + check)
-          | Tool | Cold (caches off) | Warm (own cache on) |
-          |------|------|------|
-          | **rustledger** | ${{ steps.bench_validation.outputs.rustledger_val_ms }}ms | ${{ steps.bench_validation.outputs.rustledger_warm_val_ms }}ms |
-          | ledger (C++) | ${{ steps.bench_validation.outputs.ledger_val_ms }}ms | ${{ steps.bench_validation.outputs.ledger_warm_val_ms }}ms (no cache) |
-          | hledger (Haskell) | ${{ steps.bench_validation.outputs.hledger_val_ms }}ms | ${{ steps.bench_validation.outputs.hledger_warm_val_ms }}ms (no cache) |
-          | beancount (Python) | ${{ steps.bench_validation.outputs.beancount_val_ms }}ms | ${{ steps.bench_validation.outputs.beancount_warm_val_ms }}ms |
-
-          ### Balance Report (parse + compute)
-          | Tool | Cold (caches off) | Warm (own cache on) |
-          |------|------|------|
-          | **rustledger** | ${{ steps.bench_balance.outputs.rustledger_bal_ms }}ms | ${{ steps.bench_balance.outputs.rustledger_warm_bal_ms }}ms |
-          | ledger (C++) | ${{ steps.bench_balance.outputs.ledger_bal_ms }}ms | ${{ steps.bench_balance.outputs.ledger_warm_bal_ms }}ms (no cache) |
-          | hledger (Haskell) | ${{ steps.bench_balance.outputs.hledger_bal_ms }}ms | ${{ steps.bench_balance.outputs.hledger_warm_bal_ms }}ms (no cache) |
-          | beancount (Python) | ${{ steps.bench_balance.outputs.beancount_bal_ms }}ms | ${{ steps.bench_balance.outputs.beancount_warm_bal_ms }}ms |
-
-          ### Memory Usage (Peak RSS)
-          | Tool | Memory |
-          |------|--------|
-          | **rustledger** | ${{ steps.bench_memory.outputs.rustledger_mem_mb }}MB |
-          | ledger (C++) | ${{ steps.bench_memory.outputs.ledger_mem_mb }}MB |
-          | hledger (Haskell) | ${{ steps.bench_memory.outputs.hledger_mem_mb }}MB |
-          | beancount (Python) | ${{ steps.bench_memory.outputs.beancount_mem_mb }}MB |
-
-          *Measured with [hyperfine](https://github.com/sharkdp/hyperfine) (10 runs, 3 warmup). Cold: load caches disabled (\`BEANCOUNT_DISABLE_LOAD_CACHE=1\`), every run parses. Warm: rledger's and beancount's own load caches written first, every timed run a cache hit; ledger and hledger have no cache, so their warm column is a second run. Memory is the cold run.*
-
-          Note: rustledger & beancount use .beancount format; ledger & hledger use .ledger format
-
-          ---
-          **Night-over-night (wall clock, informational):**
-
-          ${{ steps.change.outputs.summary }}
-
-          Regressions are gated on deterministic instruction counts in the Profile workflow, not here.
-          EOF
+          {
+            echo "## Cross-tool benchmarks"
+            echo
+            cat .github/badges/performance-tables.md
+            echo
+            echo "---"
+            echo "**Night-over-night (rustledger, 10K, wall clock, informational):**"
+            echo
+            echo "$CHANGE"
+            echo
+            echo "Regressions are gated on deterministic instruction counts in the Profile workflow, not here."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Commit results to benchmarks branch
-        # Only main (nightly or dispatched) and releases publish. A dispatch on
-        # a feature branch, which is how a change to this workflow is tried
-        # out, measures that branch and must not enter main's series.
+        # Only main (nightly, weekly or dispatched) and releases publish. A
+        # dispatch on a feature branch, which is how a change to this workflow
+        # is tried out, measures that branch and must not enter main's series.
         if: github.ref == 'refs/heads/main' || github.event_name == 'release'
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
           # Save the generated files
-          cp -r .github/badges /tmp/badges
+          cp -r .github/badges "$RUNNER_TEMP/badges"
 
           # Discard local changes and untracked files before switching branches
           git checkout -- .
@@ -412,176 +283,7 @@ jobs:
           fi
 
           # Copy results and commit
-          cp -r /tmp/badges/* .github/badges/
-          # Leftovers of an earlier single-number badge that nothing writes
-          # or links any more ("pending first run" since); drop them so the
-          # branch only holds what the README and website show.
-          git rm -q --ignore-unmatch .github/badges/benchmark.json \
-            .github/badges/benchmark-chart.svg .github/badges/benchmark-chart.png \
-            .github/badges/benchmark-history.json
-          # The chart template now lives in this repo (.github/bench/); these
-          # copies of it on the branch are no longer read.
-          git rm -q --ignore-unmatch .github/badges/validation-spec.json \
-            .github/badges/balance-spec.json
+          cp -r "$RUNNER_TEMP"/badges/* .github/badges/
           git add .github/badges/
           git diff --staged --quiet || git commit -m "chore: update benchmark results"
           git push origin benchmarks
-  # Scaling benchmark - test performance across different input sizes
-  # Only runs when manually triggered with scaling=true
-  scaling-benchmark:
-    name: Scaling Benchmarks (${{ matrix.size }} transactions)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    if: ${{ github.event.inputs.scaling == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        size: [1000, 5000, 10000, 50000]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-          prefix-key: bench-scaling
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          pip install beancount beanquery
-
-          # hledger binary — `curl -f` so HTTP errors fail the step.
-          curl -sSfL https://github.com/simonmichael/hledger/releases/latest/download/hledger-linux-x64.tar.gz | tar xz -C /tmp
-          sudo mv /tmp/hledger /usr/local/bin/
-
-          # Hyperfine — authenticated lookup + hard-fail on download.
-          # Pinned: hyperfine v2.0.0 (2026-10-07) moved `mean`/`stddev` under
-          # `summary.time_wall_clock` and `memory_usage_byte` to
-          # `summary.memory_peak_resident` in --export-json, which the parsers
-          # below read as `entry['mean']` (KeyError on v2). Bump deliberately,
-          # with the parsers, rather than tracking `latest`.
-          HYPERFINE_VERSION=v1.21.0
-          # sha256 of the x86_64-unknown-linux-gnu tarball; matches the digest
-          # GitHub publishes for the release asset. Update it with the version.
-          HYPERFINE_SHA256=60b70eb01e1a4dce1bf56a38393e1e2c2e79ed95a4ba711feb5c993f382604ab
-          if [ -z "${HYPERFINE_VERSION:-}" ] || [ "$HYPERFINE_VERSION" = "null" ]; then
-            echo "::error::HYPERFINE_VERSION is not set" >&2
-            exit 1
-          fi
-          curl -sSfL -o /tmp/hyperfine.tar.gz "https://github.com/sharkdp/hyperfine/releases/download/${HYPERFINE_VERSION}/hyperfine-${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${HYPERFINE_SHA256}  /tmp/hyperfine.tar.gz" | sha256sum -c -
-          tar xzf /tmp/hyperfine.tar.gz -C /tmp
-          sudo mv "/tmp/hyperfine-${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu/hyperfine" /usr/local/bin/
-      - name: Build rustledger
-        run: cargo build --release -p rustledger --no-default-features
-      - name: Generate test ledger (${{ matrix.size }} transactions)
-        run: |
-          python3 << EOF
-          import random
-          from datetime import date, timedelta
-
-          random.seed(42)
-          SIZE = ${{ matrix.size }}
-
-          accounts = [
-              "Assets:Bank:Checking", "Assets:Bank:Savings",
-              "Expenses:Food:Groceries", "Expenses:Transport:Gas",
-              "Income:Salary", "Equity:Opening-Balances",
-          ]
-
-          transactions = []
-          start_date = date(2020, 1, 1)
-          for i in range(SIZE):
-              d = start_date + timedelta(days=i // 10)
-              amount = round(random.uniform(5, 500), 2)
-              expense = random.choice([a for a in accounts if a.startswith("Expenses:")])
-              transactions.append((d, f"Payee {i % 100}", expense, amount))
-
-          # Beancount format
-          with open("benchmark.beancount", "w") as f:
-              f.write('option "operating_currency" "USD"\n\n')
-              for acc in accounts:
-                  f.write(f"2020-01-01 open {acc}\n")
-              f.write("\n")
-              for d, payee, expense, amount in transactions:
-                  f.write(f'{d} * "{payee}" "Transaction"\n')
-                  f.write(f"  {expense}  {amount} USD\n")
-                  f.write(f"  Assets:Bank:Checking\n\n")
-
-          # Ledger format
-          with open("benchmark.ledger", "w") as f:
-              for d, payee, expense, amount in transactions:
-                  f.write(f"{d} {payee}\n")
-                  f.write(f"    {expense}  \${amount:.2f}\n")
-                  f.write(f"    Assets:Bank:Checking\n\n")
-
-          print(f"Generated {SIZE} transactions")
-          EOF
-      - name: Run scaling benchmark
-        env:
-          # Cold, as the nightly comparison: a warm parse cache measures a
-          # cache hit, which hides exactly the scaling this job looks for.
-          BEANCOUNT_DISABLE_LOAD_CACHE: 1
-        run: |
-          echo "=== Scaling Benchmark: ${{ matrix.size }} transactions ==="
-          hyperfine \
-            --warmup 2 \
-            --runs 5 \
-            --export-json "bench-scaling-${{ matrix.size }}.json" \
-            --command-name 'rustledger' './target/release/rledger check benchmark.beancount' \
-            --command-name 'beancount' 'bean-check benchmark.beancount' \
-            --command-name 'hledger' 'hledger check -f benchmark.ledger'
-      - name: Report results
-        run: |
-          python3 << 'EOF'
-          import json
-
-          with open('bench-scaling-${{ matrix.size }}.json') as f:
-              results = json.load(f)
-
-          print(f"\n## Scaling Results: ${{ matrix.size }} transactions\n")
-          print("| Tool | Mean (ms) | Min (ms) | Max (ms) |")
-          print("|------|-----------|----------|----------|")
-
-          for r in sorted(results['results'], key=lambda x: x['mean']):
-              name = r['command']
-              mean_ms = r['mean'] * 1000
-              min_ms = r['min'] * 1000
-              max_ms = r['max'] * 1000
-              print(f"| {name} | {mean_ms:.1f} | {min_ms:.1f} | {max_ms:.1f} |")
-          EOF
-      - name: Update summary
-        run: |
-          python3 << 'EOF'
-          import json
-          import os
-
-          with open('bench-scaling-${{ matrix.size }}.json') as f:
-              results = json.load(f)
-
-          summary = f"### Scaling: ${{ matrix.size }} transactions\n\n"
-          summary += "| Tool | Mean | Min | Max |\n"
-          summary += "|------|------|-----|-----|\n"
-
-          for r in sorted(results['results'], key=lambda x: x['mean']):
-              name = r['command']
-              mean = f"{r['mean'] * 1000:.1f}ms"
-              min_t = f"{r['min'] * 1000:.1f}ms"
-              max_t = f"{r['max'] * 1000:.1f}ms"
-              summary += f"| {name} | {mean} | {min_t} | {max_t} |\n"
-
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
-              f.write(summary)
-          EOF
-      - name: Upload results artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: scaling-${{ matrix.size }}
-          path: bench-scaling-${{ matrix.size }}.json

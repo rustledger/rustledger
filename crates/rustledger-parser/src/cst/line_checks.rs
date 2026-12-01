@@ -248,7 +248,8 @@ impl<'s> Recorder<'s> {
 }
 
 impl BuildObserver for Recorder<'_> {
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn token(&mut self, kind: K, range: &Range<usize>) {
         // The column-0 comment rule of `DescendantsWalker::token`: a comment
         // no blank leads. The walk applies it in tree order, which is the

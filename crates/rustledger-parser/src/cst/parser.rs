@@ -721,6 +721,10 @@ fn emit_directive_body<O: BuildObserver>(
 /// Termination: a blank line (NEWLINE alone, or WHITESPACE then
 /// NEWLINE), any non-indented top-level token, or EOF. Any open
 /// POSTING is closed before returning.
+// Spike: forced, as the chunked builder (`parse_structured_from_sink`) tipped
+// the inliner into an out-of-line call per transaction (+2% on `check/simple`).
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn emit_transaction_body<O: BuildObserver>(
     builder: &mut TreeBuilder,
     source: &str,

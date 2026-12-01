@@ -618,9 +618,84 @@ fn py_to_decimal(q: &PyNum, a: &PyNum, b: &PyNum) -> Option<Decimal> {
 /// `None` on division by zero.
 #[must_use]
 pub fn py_div(a: Decimal, b: Decimal) -> Option<Decimal> {
+    py_div_u128(a, b).or_else(|| py_div_big(a, b))
+}
+
+/// [`py_div`] on `BigUint` coefficients: every case, including the ones
+/// [`py_div_u128`] leaves to it.
+fn py_div_big(a: Decimal, b: Decimal) -> Option<Decimal> {
     let (a, b) = (PyNum::from_decimal(a), PyNum::from_decimal(b));
     let q = py_div_num(&a, &b)?;
     py_to_decimal(&q, &a, &b)
+}
+
+/// [`py_div`] in `u128`, for the common case: the same steps as
+/// [`py_div_num`], [`py_fix`] and [`py_to_decimal`], each written for a
+/// coefficient that fits a `u128`, so a quotient costs a few hundred
+/// instructions instead of the `BigUint` arithmetic's few thousand (beancount's
+/// `@@` total price is divided like this for every posting that writes one).
+///
+/// `None` hands the division to [`py_div_big`]: a zero operand, a scaled
+/// dividend past `u128` (possible once the divisor has 10 digits), and the result
+/// shapes [`py_to_decimal`] treats specially (a positive exponent, a scale
+/// past [`Decimal::MAX_SCALE`]). It never answers differently from
+/// [`py_div_big`], which `test_py_div_u128_matches_big` checks digit for digit.
+fn py_div_u128(a: Decimal, b: Decimal) -> Option<Decimal> {
+    fn digits(n: u128) -> u32 {
+        n.checked_ilog10().map_or(1, |d| d + 1)
+    }
+    let (ac, bc) = (a.mantissa().unsigned_abs(), b.mantissa().unsigned_abs());
+    if ac == 0 || bc == 0 {
+        return None;
+    }
+    let prec = PY_PREC as u32;
+    let ideal_exp = i64::from(b.scale()) - i64::from(a.scale());
+    // `py_div_num`'s shift. A `Decimal` coefficient has at most 29 digits and
+    // a nonzero one at least 1, so the shift is at least 1.
+    let shift = (digits(bc) + prec + 1).checked_sub(digits(ac))?;
+    let num = ac.checked_mul(10u128.checked_pow(shift)?)?;
+    let mut exp = ideal_exp - i64::from(shift);
+    let mut coeff = num / bc;
+    if num % bc == 0 {
+        while exp < ideal_exp && coeff % 10 == 0 {
+            coeff /= 10;
+            exp += 1;
+        }
+    } else if coeff % 5 == 0 {
+        coeff += 1;
+    }
+    // `py_fix`.
+    let len = digits(coeff);
+    if len > prec {
+        let drop = len - prec;
+        let unit = 10u128.pow(drop);
+        let mut kept = coeff / unit;
+        let rest = coeff % unit;
+        let half = unit / 2;
+        if rest > half || (rest == half && kept % 2 == 1) {
+            kept += 1;
+        }
+        exp += i64::from(drop);
+        if digits(kept) > prec {
+            kept /= 10;
+            exp += 1;
+        }
+        coeff = kept;
+    }
+    // `py_to_decimal`'s ordinary case.
+    let scale = u32::try_from(-exp).ok()?;
+    if scale > Decimal::MAX_SCALE {
+        return None;
+    }
+    let magnitude = i128::try_from(coeff).ok()?;
+    let neg = a.is_sign_negative() != b.is_sign_negative();
+    let signed = if neg { -magnitude } else { magnitude };
+    let quotient = Decimal::try_from_i128_with_scale(signed, scale).ok()?;
+    Some(if quotient.is_zero() {
+        quotient.abs()
+    } else {
+        quotient
+    })
 }
 
 /// The per-unit number of a compound cost `{per # total}` over `units`, as
@@ -718,6 +793,102 @@ mod tests {
     }
 
     use super::*;
+
+    /// The `u128` fast path gives exactly the `BigUint` path's answer, digit
+    /// for digit (mantissa and scale, not only the value), wherever it
+    /// answers; and it answers for the divisions ledgers make.
+    #[test]
+    fn test_py_div_u128_matches_big() {
+        let lit = |text: &str| Decimal::from_str_exact(text).expect("literal");
+        let repr = |q: Option<Decimal>| q.map(|q| (q.mantissa(), q.scale()));
+        let check = |a: Decimal, b: Decimal| -> bool {
+            let fast = py_div_u128(a, b);
+            if fast.is_some() {
+                assert_eq!(repr(fast), repr(py_div_big(a, b)), "{a} / {b}");
+            }
+            assert_eq!(repr(py_div(a, b)), repr(py_div_big(a, b)), "{a} / {b}");
+            fast.is_some()
+        };
+        // Python's own examples (see `py_div`), ties, carries, signs, zeros,
+        // the extremes, and the shapes left to the `BigUint` path.
+        let fixed = [
+            ("10", "4"),
+            ("10.00", "4"),
+            ("7.5", "3"),
+            ("10", "3"),
+            ("2", "3"),
+            ("1", "7"),
+            ("-1", "7"),
+            ("1", "-7"),
+            ("0.72", "1"),
+            ("1604500", "66"),
+            ("100.00", "3"),
+            ("9.999999999999999999999999999", "1"),
+            ("9999999999999999999999999995", "10"),
+            ("29999999999999999999999999995", "3"),
+            ("1", "30000000000"),
+            ("10", "0.5"),
+            ("0.00", "-4"),
+            ("0", "1"),
+            ("1", "0"),
+            ("79228162514264337593543950335", "1"),
+            (
+                "79228162514264337593543950335",
+                "0.0000000000000000000000000001",
+            ),
+            (
+                "0.0000000000000000000000000001",
+                "79228162514264337593543950335",
+            ),
+            ("0.0000000000000000000000000001", "3"),
+            ("123456789", "123456789"),
+            ("1.5", "1.50"),
+        ];
+        for (a, b) in fixed {
+            check(lit(a), lit(b));
+        }
+        // A deterministic sweep (xorshift) over coefficients of every digit
+        // count, every scale and both signs, with small divisors weighted
+        // in, as ledgers write them.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut draw = |small: bool| {
+            let digits = if small {
+                1 + next() % 6
+            } else {
+                1 + next() % 29
+            };
+            let mantissa = u128::from(next()) << 64 | u128::from(next());
+            let mantissa =
+                mantissa % 10u128.pow(u32::try_from(digits).expect("small")) % (1u128 << 96);
+            let scale = u32::try_from(next() % 29).expect("small");
+            let neg = next() % 2 == 0;
+            #[allow(clippy::cast_possible_truncation)]
+            Decimal::from_parts(
+                mantissa as u32,
+                (mantissa >> 32) as u32,
+                (mantissa >> 64) as u32,
+                neg,
+                scale,
+            )
+        };
+        let mut answered = 0;
+        let cases = 60_000;
+        for i in 0..cases {
+            if check(draw(false), draw(i % 2 == 0)) {
+                answered += 1;
+            }
+        }
+        assert!(
+            answered > cases / 3,
+            "the fast path answered only {answered} of {cases}"
+        );
+    }
     use rust_decimal_macros::dec;
     use std::str::FromStr;
 

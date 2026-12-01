@@ -68,6 +68,13 @@ SHAPES: dict[str, str] = {
     "metadata": "Imported-ledger shape: several metadata keys of every value "
     "type on each transaction and posting. The largest regression since "
     "v0.24.0 (+38.6% instructions) was on this shape, which no profile ran.",
+    "hledger": "The journal of hledger's cross-app benchmark (hledger.org/"
+    "PERFORMANCE.html, `scripts/gen-hledger-perf-journal.py`) at 100,000 "
+    "transactions: 1,000 accounts, 27 commodities, one `price` directive per "
+    "transaction and an `@`/`@@` price on two in three. No shape above holds "
+    "many commodities, many prices and many priced postings at once; on this "
+    "one, converting `price` on the red tree took a quarter of `rledger "
+    "check` (#3178).",
     "errors": "A clean ledger with ~10% of lines replaced by junk: invalid "
     "tokens, bad dates, unterminated strings, a mid-file BOM, stray CRs. "
     "Profiles the error-recovery and diagnostic paths. Deliberately does NOT "
@@ -88,8 +95,10 @@ ERROR_SHAPES = frozenset({"errors", "junkline"})
 # costs several times more per line than a clean parse, and a regression to
 # superlinear behavior there must come out as a big number, not a job that
 # never finishes: v0.24.0 spent 439 billion instructions on 10k transactions of
-# this shape. `junkline` is a byte count.
-DEFAULT_SIZE = {"errors": 2000, "junkline": 8000}
+# this shape. `junkline` is a byte count. `hledger` is the size of the
+# external comparison it reproduces, where per-transaction overhead in the
+# price and cost paths shows at scale.
+DEFAULT_SIZE = {"errors": 2000, "junkline": 8000, "hledger": 100_000}
 
 
 def _header(title: str, accounts: list[str], commodities: Sequence[str] = ()) -> None:
@@ -364,6 +373,18 @@ def gen_multicurrency(n: int) -> None:
         print(f"  Assets:Bank:USD  -{amt * rate:.2f} USD")
 
 
+def gen_hledger(n: int) -> None:
+    # The #2742 generator, not a copy of it: one definition of the shape.
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parent / "gen-hledger-perf-journal.py"
+    spec = importlib.util.spec_from_file_location("genhledger", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.main([str(n)])
+
+
 GENERATORS = {
     "simple": gen_simple,
     "investment": gen_investment,
@@ -373,6 +394,7 @@ GENERATORS = {
     "metadata": gen_metadata,
     "errors": gen_errors,
     "junkline": gen_junkline,
+    "hledger": gen_hledger,
 }
 
 

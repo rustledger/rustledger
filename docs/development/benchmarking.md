@@ -267,6 +267,7 @@ The suite runs the real `rledger` binary (`--features mimalloc`, as released) ov
 | Workloads | What they cover |
 |-----------|-----------------|
 | `check/<shape>` for simple, investment, tagged, multicurrency, fifo, metadata | `rledger check` with the parse cache disabled |
+| `check/hledger` | `rledger check`, cold, on hledger's benchmark journal at 100,000 transactions (`scripts/gen-hledger-perf-journal.py`): 27 commodities, a `price` directive per transaction, `@`/`@@` prices on two in three. Added after v0.24.0, so `perf-baseline.json` lists it under `excluded` until the v0.25.0 re-pin |
 | `check-warm/simple` | the cache-hit path, separately |
 | `format/simple`, `format/metadata`, `format/errors` | the formatter |
 | `check/errors`, `check-json/errors` | error recovery and diagnostics (~10% junk lines, BOMs, stray CRs), text and JSON |

@@ -70,7 +70,7 @@ mod kani_proofs;
 pub use amount::{Amount, AmountParseError, AmountParseErrorReason, IncompleteAmount};
 pub use calendar::{CalendarPeriod, quarter_index0};
 pub use cost::{
-    BookedCost, BookedCostInvariantError, Cost, CostNumber, CostSpec, rounds_to_stated_total,
+    BookedCost, BookedCostInvariantError, Cost, CostNumber, CostSpec, matches_stated_total,
 };
 pub use decimal::{
     add_python_scale, checked_add_exact, checked_add_exact_python_scale, checked_add_python_scale,

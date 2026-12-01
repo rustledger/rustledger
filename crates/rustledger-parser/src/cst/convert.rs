@@ -290,7 +290,7 @@ struct Conversion<'s> {
 }
 
 impl<'s> Conversion<'s> {
-    const fn new(
+    fn new(
         source: &'s str,
         stripped: &'s str,
         has_leading_bom: bool,
@@ -546,12 +546,18 @@ impl<'s> Conversion<'s> {
             );
             let errors_before = errors.len();
             let pushed_directive = match directive {
-                ast::Directive::Open(node) => convert_open(&node, bom_offset, &mut errors, &mut self.strings),
-                ast::Directive::Close(node) => convert_close(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Open(node) => {
+                    convert_open(&node, bom_offset, &mut errors, &mut self.strings)
+                }
+                ast::Directive::Close(node) => {
+                    convert_close(&node, bom_offset, &mut errors, &mut self.strings)
+                }
                 ast::Directive::Commodity(node) => {
                     convert_commodity(&node, bom_offset, &mut errors, &mut self.strings)
                 }
-                ast::Directive::Note(node) => convert_note(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Note(node) => {
+                    convert_note(&node, bom_offset, &mut errors, &mut self.strings)
+                }
                 ast::Directive::Document(node) => {
                     convert_document(&node, bom_offset, &mut errors, &mut self.strings)
                 }
@@ -571,11 +577,17 @@ impl<'s> Conversion<'s> {
                     .then(|| {
                         let base = u32::from(node.syntax().text_range().start()) as usize
                             + bom_offset as usize;
-                        super::green::convert_balance(node.syntax().green(), base, &mut self.strings)
+                        super::green::convert_balance(
+                            node.syntax().green(),
+                            base,
+                            &mut self.strings,
+                        )
                     })
                     .flatten()
                     .or_else(|| convert_balance(&node, bom_offset, &mut errors, &mut self.strings)),
-                ast::Directive::Pad(node) => convert_pad(&node, bom_offset, &mut errors, &mut self.strings),
+                ast::Directive::Pad(node) => {
+                    convert_pad(&node, bom_offset, &mut errors, &mut self.strings)
+                }
                 ast::Directive::Custom(node) => convert_custom(&node, bom_offset, &mut errors),
                 ast::Directive::Transaction(node) => {
                     // Green-tree conversion (no red-node allocation) with a red
@@ -592,7 +604,9 @@ impl<'s> Conversion<'s> {
                     };
                     match green_dir {
                         Some(d) => Some(d),
-                        None => convert_transaction(&node, bom_offset, &mut errors, &mut self.strings),
+                        None => {
+                            convert_transaction(&node, bom_offset, &mut errors, &mut self.strings)
+                        }
                     }
                 }
                 ast::Directive::Option(node) => {

@@ -13,8 +13,9 @@
 //! when it exactly replicates red, bailing on transaction metadata, direct-child
 //! comments, deprecated `|`, unparsable amounts, and posting flag/metadata/
 //! arithmetic (those layer on next). Measured −16% load on a 10k-txn workload.
-//! A `price` directive of the plain shape takes the same route
-//! (`convert_price`), with the same red fallback for every other shape.
+//! A `price` or `balance` directive of the plain shape takes the same route
+//! (`convert_price`, `convert_balance`), with the same red fallback for every
+//! other shape.
 //! Pinned by field-level oracles + the `parse_green_eq_red_corpus` differential
 //! test + the `fuzz_green_eq_red` fuzz target.
 
@@ -642,37 +643,40 @@ pub(super) fn convert_transaction(
     ))
 }
 
-/// Convert a `PRICE_DIRECTIVE` green node of the plain shape
-/// `DATE price CURRENCY NUMBER CURRENCY` (spaces between, an optional final
-/// newline) into a `Price`, or return `None` to fall back to red
-/// `convert_price`. `base` is the node start, as for [`convert_transaction`].
+/// The fields of a `price` or `balance` green node of the plain shape
+/// `DATE keyword SUBJECT NUMBER CURRENCY` (spaces between, an optional final
+/// newline), or `None` for any other shape. `keyword` is `PRICE_KW` or
+/// `BALANCE_KW`; `subject` is the token kind after it (the base `CURRENCY` of
+/// a price, the `ACCOUNT` of a balance). Returns the date, the subject's text,
+/// the number and the currency's text.
 ///
-/// Red runs six walks of the node's red children for every price
-/// (`reject_tags_and_links`, `has_top_level_tilde`,
-/// `directive_arithmetic_value`, `directive_value_beyond_precision`,
-/// `malformed_directive_value`, `node_has_minus_before_number`) plus the
-/// typed accessors, each allocating a `NodeData` per child touched. On a
-/// ledger with one price per transaction that was a fifth of the whole load.
-/// On the plain shape every one of those walks finds nothing, so this reads
-/// the same tokens once and builds the same `Price`.
+/// Red converts both directives on the red tree (`convert_price`,
+/// `convert_balance`), with six walks of the node's red children each
+/// (`reject_tags_and_links`, the `~` check, `directive_arithmetic_value`,
+/// `directive_value_beyond_precision`, `malformed_directive_value`,
+/// `node_has_minus_before_number`) plus the typed accessors, every walk
+/// allocating a `NodeData` per child it touches. On a ledger with one price
+/// per transaction that was a quarter of `rledger check`. On the plain shape
+/// every one of those walks finds nothing, so this reads the same tokens once.
 ///
-/// Anything else bails, so red keeps every diagnostic and every value rule:
-/// a sign or any other operator (red evaluates the expression), a second
-/// number, a comma, a `~`, a tag or link, a comment, metadata (a child
-/// node), an unparsable date or number, or any token out of place. The
-/// `parse_green_eq_red_corpus` test and the `fuzz_green_eq_red` target
-/// compare this hybrid against the pure-red path.
-pub(super) fn convert_price(
+/// Anything else is `None`, so red keeps every diagnostic and every value
+/// rule: a sign or any other operator (red evaluates the expression), a second
+/// number, a comma, a `~` (a tolerance, or a price's error), a tag or link, a
+/// comment, metadata (a child node), an unparsable date or number, or any
+/// token out of place. The `parse_green_eq_red_corpus` test and the
+/// `fuzz_green_eq_red` target compare the hybrid against the pure-red path.
+fn plain_value_directive(
     node: &rowan::GreenNodeData,
-    base: usize,
-) -> Option<Spanned<rustledger_core::Directive>> {
+    keyword: crate::SyntaxKind,
+    subject: crate::SyntaxKind,
+) -> Option<(NaiveDate, &str, rust_decimal::Decimal, &str)> {
     use crate::SyntaxKind as K;
     let mut date: Option<NaiveDate> = None;
-    let mut currency: Option<&str> = None;
+    let mut subject_text: Option<&str> = None;
     let mut number: Option<rust_decimal::Decimal> = None;
-    let mut quote: Option<&str> = None;
-    // Which token comes next: 0 date, 1 `price`, 2 base currency, 3 number,
-    // 4 quote currency, 5 the end of the line, 6 nothing more.
+    let mut currency: Option<&str> = None;
+    // Which token comes next: 0 date, 1 keyword, 2 subject, 3 number,
+    // 4 currency, 5 the end of the line, 6 nothing more.
     let mut next = 0u8;
     for child in node.children() {
         // A child node is a metadata line.
@@ -684,12 +688,12 @@ pub(super) fn convert_price(
             (0..=5, K::WHITESPACE) => continue,
             // An invalid date is red's to report.
             (0, K::DATE) => date = Some(parse_date_token(text)?),
-            (1, K::PRICE_KW) => {}
-            (2, K::CURRENCY) => currency = Some(text),
+            (1, k) if k == keyword => {}
+            (2, k) if k == subject => subject_text = Some(text),
             // A number beyond `Decimal`'s precision does not parse: red
             // reports it (`directive_value_beyond_precision`).
             (3, K::NUMBER) => number = Some(parse_decimal_token(text)?),
-            (4, K::CURRENCY) => quote = Some(text),
+            (4, K::CURRENCY) => currency = Some(text),
             (5, K::NEWLINE) => {}
             _ => return None,
         }
@@ -698,14 +702,51 @@ pub(super) fn convert_price(
     if next < 5 {
         return None;
     }
+    Some((date?, subject_text?, number?, currency?))
+}
+
+/// Convert a `PRICE_DIRECTIVE` green node of the plain shape
+/// `DATE price CURRENCY NUMBER CURRENCY` into a `Price`, or return `None` to
+/// fall back to red `convert_price` (see [`plain_value_directive`]). `base`
+/// is the node start, as for [`convert_transaction`].
+pub(super) fn convert_price(
+    node: &rowan::GreenNodeData,
+    base: usize,
+) -> Option<Spanned<rustledger_core::Directive>> {
+    use crate::SyntaxKind as K;
+    let (date, currency, number, quote) = plain_value_directive(node, K::PRICE_KW, K::CURRENCY)?;
     let price = rustledger_core::directive::Price {
-        date: date?,
-        currency: Currency::new(currency?),
-        amount: Amount::new(number?, Currency::new(quote?)),
+        date,
+        currency: Currency::new(currency),
+        amount: Amount::new(number, Currency::new(quote)),
         meta: Default::default(),
     };
     let span = Span::new(base, base + u32::from(node.text_len()) as usize);
     Some(Spanned::new(rustledger_core::Directive::Price(price), span))
+}
+
+/// Convert a `BALANCE_DIRECTIVE` green node of the plain shape
+/// `DATE balance ACCOUNT NUMBER CURRENCY` (no tolerance) into a `Balance`, or
+/// return `None` to fall back to red `convert_balance` (see
+/// [`plain_value_directive`]). `base` is the node start.
+pub(super) fn convert_balance(
+    node: &rowan::GreenNodeData,
+    base: usize,
+) -> Option<Spanned<rustledger_core::Directive>> {
+    use crate::SyntaxKind as K;
+    let (date, account, number, currency) = plain_value_directive(node, K::BALANCE_KW, K::ACCOUNT)?;
+    let balance = rustledger_core::directive::Balance {
+        date,
+        account: Account::new(account),
+        amount: Amount::new(number, Currency::new(currency)),
+        tolerance: None,
+        meta: Default::default(),
+    };
+    let span = Span::new(base, base + u32::from(node.text_len()) as usize);
+    Some(Spanned::new(
+        rustledger_core::Directive::Balance(balance),
+        span,
+    ))
 }
 
 /// Green-tree re-implementation of `walk_descendants_once` — the #1 allocation
@@ -1747,6 +1788,55 @@ mod tests {
         }
     }
 
+    /// `convert_balance`, as `convert_price` above: the plain shape matches
+    /// red, every other shape bails.
+    #[test]
+    fn test_convert_balance_plain_shape_matches_red_and_bails_otherwise() {
+        let green_cases = [
+            "2020-01-01 balance Assets:Cash 10.00 USD\n",
+            "2020-01-01 balance Assets:Cash 10.00 USD",
+            "2020-01-01  balance\tAssets:Bank:Chk   1,000.50  USD \n",
+            "2020-01-01 balance Assets:Cash 0 USD\r\n",
+        ];
+        let red_cases = [
+            "2020-01-01 balance Assets:Cash -10.00 USD\n",
+            "2020-01-01 balance Assets:Cash 0.25 + 0.75 USD\n",
+            "2020-01-01 balance Assets:Cash 10.00 ~ 0.01 USD\n",
+            "2020-01-01 balance Assets:Cash 10.00 USD ~ 0.01 USD\n",
+            "2020-01-01 balance Assets:Cash 1 2 USD\n",
+            "2020-01-01 balance Assets:Cash 1,23,4.50 USD\n",
+            "2020-01-01 balance Assets:Cash 1 USD #t\n",
+            "2020-01-01 balance Assets:Cash 1 USD ; comment\n",
+            "2020-01-01 balance Assets:Cash 1 USD\n  source: \"x\"\n",
+            "2020-01-01 balance Assets:Cash 1\n",
+            "2020-01-01 balance Assets:Cash USD\n",
+            "2020-13-45 balance Assets:Cash 1 USD\n",
+            "2020-01-01 balance Assets:Cash 12345678901234567890123456789012345 USD\n",
+        ];
+        let balance_node = |root: &crate::SyntaxNode| {
+            root.children()
+                .find(|n| n.kind() == SyntaxKind::BALANCE_DIRECTIVE)
+                .expect("a BALANCE_DIRECTIVE node")
+        };
+        for src in green_cases {
+            let root = parse_structured(src);
+            let node = balance_node(&root);
+            let start = u32::from(node.text_range().start()) as usize;
+            let green = convert_balance(node.green(), start)
+                .unwrap_or_else(|| panic!("green bailed on {src:?}"));
+            let red = crate::cst::parse_red_only(src).directives;
+            assert_eq!(format!("{:?}", [green]), format!("{red:?}"), "{src:?}");
+        }
+        for src in red_cases {
+            let root = parse_structured(src);
+            let node = balance_node(&root);
+            assert!(
+                convert_balance(node.green(), 0).is_none(),
+                "green must bail on {src:?}"
+            );
+        }
+    }
+
     /// Field-level oracle: green transaction-header fields must equal the red
     /// path's. (No BOM in these cases, so absolute offset == stripped offset.)
     #[test]
@@ -2124,6 +2214,25 @@ mod tests {
             "2020-13-45 price CA 1 USD\n", // invalid date
             "2020-01-01 price CA 12345678901234567890123456789012345 USD\n", // beyond precision
             "2020-01-01 price CA 1 USD junk\n",
+            // `green::convert_balance`: the plain shape and the bail shapes.
+            "2020-01-01 balance Assets:A 1.00 USD\n2020-01-02 balance Assets:B 0 EUR",
+            "2020-01-01 open A\n\n; c\n2020-01-02 balance Assets:A 1,000.5 USD\r\n",
+            "\u{feff}2020-01-01 balance Assets:A 1 USD\n",
+            "2020-01-01 balance Assets:A -1.00 USD\n",
+            "2020-01-01 balance Assets:A -0.00 USD\n",
+            "2020-01-01 balance Assets:A 0.25 + 0.75 USD\n",
+            "2020-01-01 balance Assets:A 1.00 ~ 0.01 USD\n",
+            "2020-01-01 balance Assets:A 1.00 USD ~ 0.01 USD\n",
+            "2020-01-01 balance Assets:A 1.00 USD ~ 0.01 EUR\n",
+            "2020-01-01 balance Assets:A 1 2 USD\n",
+            "2020-01-01 balance Assets:A 1 USD #t ^l\n",
+            "2020-01-01 balance Assets:A 1 USD ; c\n",
+            "2020-01-01 balance Assets:A 1 USD\n  source: \"x\"\n",
+            "2020-01-01 balance Assets:A 1\n",
+            "2020-01-01 balance Assets:A USD\n",
+            "2020-01-01 balance 1 USD\n",
+            "2020-13-45 balance Assets:A 1 USD\n",
+            "2020-01-01 balance Assets:A 12345678901234567890123456789012345 USD\n",
         ];
         for src in corpus {
             let g = crate::parse(src);

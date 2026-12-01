@@ -357,7 +357,7 @@ fn parse_via_cst_inner(
             ast::Directive::Event(node) => convert_event(&node, bom_offset, &mut errors),
             ast::Directive::Query(node) => convert_query(&node, bom_offset, &mut errors),
             // Green for the plain shape, red for everything else, as for
-            // transactions below (`green::convert_price`).
+            // transactions below (`green::plain_value_directive`).
             ast::Directive::Price(node) => use_green
                 .then(|| {
                     let base = u32::from(node.syntax().text_range().start()) as usize
@@ -366,7 +366,14 @@ fn parse_via_cst_inner(
                 })
                 .flatten()
                 .or_else(|| convert_price(&node, bom_offset, &mut errors)),
-            ast::Directive::Balance(node) => convert_balance(&node, bom_offset, &mut errors),
+            ast::Directive::Balance(node) => use_green
+                .then(|| {
+                    let base = u32::from(node.syntax().text_range().start()) as usize
+                        + bom_offset as usize;
+                    super::green::convert_balance(node.syntax().green(), base)
+                })
+                .flatten()
+                .or_else(|| convert_balance(&node, bom_offset, &mut errors)),
             ast::Directive::Pad(node) => convert_pad(&node, bom_offset, &mut errors),
             ast::Directive::Custom(node) => convert_custom(&node, bom_offset, &mut errors),
             ast::Directive::Transaction(node) => {

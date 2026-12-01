@@ -444,12 +444,12 @@ impl BookingEngine {
     /// A reduction written with a total and nothing per unit (`{{T}}`, or
     /// `{# T}`) on an account booked STRICT, `STRICT_WITH_SIZE`, FIFO, LIFO or
     /// HIFO then names its lot at the precision `T` is written to: a lot
-    /// matches when its per-unit cost times the units sold rounds to `T`
-    /// ([`rustledger_core::rounds_to_stated_total`]), and of several, the one
-    /// closest to `T / |units|` is kept, a tie going to the booking method
-    /// ([`Inventory::stated_total_lot_costs`]). A reduction that takes a single
-    /// lot keeps `T` as its weight, beside the lot's per-unit cost, which stays
-    /// its identity.
+    /// matches when its per-unit cost times the units sold comes to `T` within
+    /// one unit in `T`'s last place ([`rustledger_core::matches_stated_total`]),
+    /// and of several, the one closest to `T / |units|` is kept, a tie going
+    /// to the booking method ([`Inventory::stated_total_lot_costs`]). A
+    /// reduction that takes a single lot keeps `T` as its weight, beside the
+    /// lot's per-unit cost, which stays its identity.
     ///
     /// Off by default, and then booking is exactly what it was without the
     /// option: a `{{T}}` reduction matches the lot booked at `T / |units|` per

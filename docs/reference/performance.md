@@ -1,0 +1,335 @@
+______________________________________________________________________
+
+## title: Performance description: How fast rustledger is next to Ledger, hledger, Tackler and Beancount, and how that is measured
+
+# Performance
+
+How long rustledger takes, and how much memory it uses, next to the other plain text accounting
+apps, on the same data. The method follows hledger's
+[comparison of other apps](https://hledger.org/PERFORMANCE.html#other-apps), so the two can be set
+side by side: the same synthetic journals, at 10K, 100K and 1M transactions, the same flat
+balance, print and register reports, and the same 5-minute / 10 GB cap.
+
+The numbers are wall-clock times on GitHub's shared CI runners, measured nightly (10K, 100K) and
+weekly (1M) by the [Benchmarks workflow](https://github.com/rustledger/rustledger/actions/workflows/bench.yml).
+They are a rough sketch of where each app stands, not a regression gate: see
+[Caveats](#caveats).
+
+![Throughput: transactions per second against journal size, log scale, one line per app, flat balance report, first run](https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart.svg)
+
+![Memory: peak resident memory against journal size, log scale, one line per app, flat balance report, first run](https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/memory-chart.svg)
+
+The README's two 10K charts, first run and cached:
+[validation](https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/validation-chart.svg) and [flat balance](https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.svg).
+The charts are redrawn after every run from the latest numbers at each size.
+
+## Results
+
+Measured 2026-12-01 ([10K and 100K](https://github.com/rustledger/rustledger/actions/runs/46590607940/job/142447243850),
+[1M and the native shape at 100K](https://github.com/rustledger/rustledger/actions/runs/46590607940/job/142447243630)) on
+GitHub's `ubuntu-latest` runner (Ubuntu 26.04, AMD EPYC 7763, 4 vCPUs, 16 GB), at rustledger commit
+`d21206b`. Each cell is seconds and peak memory. Times are the hyperfine mean, or a single run where
+marked ¹ (every 1M cell, as on hledger's page). "(cached)" rows are warm runs, each a hit on the app's
+own load cache; rows are sorted by the 10K time, fastest first. "killed" is a run stopped at the
+5-minute or 10 GB cap, and "killed cold" a cached run not attempted because the first run was killed.
+The latest numbers are in each run's job summary.
+
+### Flat balance report
+
+| tool | 10K txns | 100K txns | 1M txns |
+|---|---:|---:|---:|
+| Tackler | 0.04s, 43 MB | 0.23s, 152 MB | 2.0s¹, 1.1 GB |
+| rustledger (cached) | 0.05s, 22 MB | 0.32s, 111 MB | 3.1s¹, 1.0 GB |
+| rustledger | 0.11s, 32 MB | 0.98s, 246 MB | 11s¹, 2.3 GB |
+| hledger | 0.47s, 110 MB | 3.5s, 506 MB | 37s¹, 5.2 GB |
+| ledger | 0.58s, 48 MB | 53s¹, 352 MB | killed, over 5 min |
+| beancount 2 (cached) | 0.63s, 74 MB | 5.8s, 514 MB | 56s¹, 4.7 GB |
+| beancount 3 (cached) | 0.78s, 78 MB | 6.9s, 518 MB | 64s¹, 4.7 GB |
+| beancount 2 | 1.2s, 65 MB | 13s¹, 364 MB | 127s¹, 3.2 GB |
+| beancount 3 | 1.5s, 70 MB | 14s¹, 368 MB | 139s¹, 3.2 GB |
+
+### Print
+
+| tool | 10K txns | 100K txns | 1M txns |
+|---|---:|---:|---:|
+| Tackler | 0.03s, 36 MB | 0.29s, 152 MB | 2.8s¹, 1.1 GB |
+| rustledger (cached) | 0.07s, 22 MB | 0.65s, 111 MB | 6.7s¹, 1.0 GB |
+| rustledger | 0.13s, 32 MB | 1.3s, 246 MB | 15s¹, 2.3 GB |
+| hledger | 0.55s, 106 MB | 5.7s, 539 MB | 56s¹, 5.2 GB |
+| beancount 2 (cached) | 0.74s, 74 MB | 7.9s¹, 514 MB | 78s¹, 4.7 GB |
+| beancount 3 (cached) | 1.0s, 78 MB | 11s¹, 519 MB | 109s¹, 4.7 GB |
+| beancount 2 | 1.3s, 64 MB | 15s¹, 363 MB | 148s¹, 3.2 GB |
+| beancount 3 | 1.7s, 69 MB | 19s¹, 390 MB | 183s¹, 3.5 GB |
+| ledger | 5.9s, 3.8 GB | killed, over 10 GB | killed, over 10 GB |
+
+### Register
+
+| tool | 10K txns | 100K txns | 1M txns |
+|---|---:|---:|---:|
+| Tackler | 0.05s, 39 MB | 0.43s, 153 MB | 4.3s¹, 1.1 GB |
+| rustledger (cached) | 0.13s, 23 MB | 1.3s, 153 MB | 14s¹, 1.5 GB |
+| rustledger | 0.19s, 32 MB | 2.2s, 246 MB | 27s¹, 2.3 GB |
+| hledger | 3.1s, 138 MB | 30s¹, 505 MB | 296s¹, 5.9 GB |
+| beancount 2 (cached) | 4.2s, 109 MB | 44s¹, 840 MB | killed cold |
+| beancount 2 | 4.7s, 110 MB | 48s¹, 850 MB | killed, over 5 min |
+| beancount 3 (cached) | 5.1s, 99 MB | 53s¹, 700 MB | killed cold |
+| beancount 3 | 5.5s, 100 MB | 58s¹, 709 MB | killed, over 5 min |
+| ledger | 16s¹, 3.8 GB | killed, over 10 GB | killed, over 10 GB |
+
+### Check
+
+Validate the file and report nothing. Ledger has none (see [Commands](#commands)).
+
+| tool | 10K txns | 100K txns | 1M txns |
+|---|---:|---:|---:|
+| Tackler | 0.02s, 36 MB | 0.19s, 152 MB | 1.9s¹, 1.1 GB |
+| rustledger (cached) | 0.04s, 23 MB | 0.32s, 111 MB | 3.3s¹, 1.0 GB |
+| rustledger | 0.09s, 33 MB | 1.00s, 246 MB | 11s¹, 2.3 GB |
+| beancount 2 (cached) | 0.25s, 68 MB | 2.9s, 508 MB | 30s¹, 4.6 GB |
+| beancount 3 (cached) | 0.26s, 70 MB | 3.0s, 511 MB | 29s¹, 4.6 GB |
+| hledger | 0.28s, 93 MB | 2.9s, 500 MB | 31s¹, 5.2 GB |
+| beancount 2 | 0.92s, 58 MB | 11s¹, 357 MB | 108s¹, 3.2 GB |
+| beancount 3 | 1.0s, 60 MB | 12s¹, 360 MB | 121s¹, 3.2 GB |
+
+### Throughput, first run
+
+Transactions per second from the flat balance table, first run (cold), as on hledger's page.
+
+| tool | 10K txns | 100K txns | 1M txns |
+|---|---:|---:|---:|
+| rustledger | 90k | 102k | 90k |
+| Tackler | 227k | 431k | 490k |
+| ledger | 17k | 2k | killed |
+| hledger | 21k | 28k | 27k |
+| beancount 3 | 7k | 7k | 7k |
+| beancount 2 | 8k | 8k | 8k |
+
+### Beancount-native shape
+
+rustledger and Beancount only, on `gen-profile-workload.py native` (lots, metadata, balance assertions, prices), which has more work per transaction than hledger's journals: booking lots and checking assertions. 10K nightly, 100K weekly.
+
+Flat balance report:
+
+| tool | 10K txns | 100K txns |
+|---|---:|---:|
+| rustledger (cached) | 0.04s, 23 MB | 0.43s, 164 MB |
+| rustledger | 0.11s, 41 MB | 1.3s, 323 MB |
+| beancount 2 (cached) | 0.56s, 83 MB | 6.3s, 570 MB |
+| beancount 3 (cached) | 0.71s, 87 MB | 7.3s, 574 MB |
+| beancount 2 | 1.5s, 67 MB | 30s¹, 422 MB |
+| beancount 3 | 1.7s, 72 MB | 31s¹, 426 MB |
+
+Check:
+
+| tool | 10K txns | 100K txns |
+|---|---:|---:|
+| rustledger (cached) | 0.04s, 23 MB | 0.45s, 164 MB |
+| rustledger | 0.11s, 42 MB | 1.3s, 324 MB |
+| beancount 2 (cached) | 0.28s, 77 MB | 3.5s, 564 MB |
+| beancount 3 (cached) | 0.29s, 80 MB | 3.6s, 566 MB |
+| beancount 2 | 1.3s, 61 MB | 27s¹, 416 MB |
+| beancount 3 | 1.4s, 64 MB | 29s¹, 419 MB |
+
+### Commentary
+
+- **rustledger's first run handles about 90-100K transactions a second at every size.** On the flat
+  balance that is 3.4-4.3x hledger 1.99.6 (0.98s against 3.5s at 100K, 11s against 37s at 1M) and
+  11-14x Beancount. Its cache makes a repeated run 2-3.5x faster again.
+- **Tackler is the fastest,** about 3-6x rustledger's first run, and ahead of its cached run too (2.0s
+  against 3.1s for a 1M balance). From 100K up it uses the least memory of any first run (rustledger's
+  cached runs use a little less). It also does the least work: see [Caveats](#caveats).
+- **Ledger grows superlinearly** on these journals, as hledger's page found: its balance takes 0.58s
+  at 10K, 53s at 100K and is killed at 1M; its print and register need 3.8 GB at 10K and are killed
+  over 10 GB at 100K.
+- **hledger and Beancount scale linearly.** hledger's register is its slowest report (296s at 1M,
+  just under the cap); Beancount's register is killed at 1M. Beancount 2 is a little faster than 3
+  almost everywhere.
+- **Memory at 1M:** Tackler 1.1 GB, rustledger 2.3 GB (1.0 GB cached), Beancount 3.2 GB (4.7 GB
+  cached: loading its pickle costs more than parsing), hledger 5.2 GB.
+- **On the beancount-native shape** rustledger's first run is 12-24x faster than Beancount's (1.3s
+  against 31s for a 100K balance), and cached 7-18x.
+- **Every app agrees on every balance:** the cross-check below passes for all six at 10K and 100K.
+
+### Cross-check
+
+Each app's flat balance against hledger's, row by row (see [Checking the outputs](#checking-the-outputs)). A row is one account and commodity with a nonzero balance.
+
+| size | result | rustledger | Tackler | ledger | hledger | beancount 3 | beancount 2 |
+|---|---|---|---|---|---|---|---|
+| 10K | pass | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows |
+| 100K | pass | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows |
+
+## Method
+
+### Data
+
+**hledger's synthetic journals.** `examples/1ktxns-1kaccts.journal` and its 10K, 100K and 1M
+siblings, written by hledger's `tools/generatejournal N 1000 10` (`just samplejournals`): N
+two-posting transactions, one a day from 2000-01-01, over 1000 accounts up to 10 levels deep and
+26 commodities (A to Z). Two postings in three carry a cost (`@` unit or `@@` total), and the
+journal ends with one `P` market price per transaction. There are no lots, balance assertions,
+metadata or comments.
+
+The benchmark generates them with
+[`generatejournal.py`](https://github.com/rustledger/rustledger/blob/main/.github/bench/generatejournal.py),
+a port of hledger's Haskell script (which needs `stack` and a GHC download). Every run proves the
+port faithful: it regenerates `examples/1ktxns-100accts.journal`, the one member of the family
+hledger commits, and fails unless it matches hledger's copy byte for byte at the pinned commit
+(the `1.99.6` release tag).
+
+**Conversions,** as on hledger's page:
+
+| App | Reads | Conversion |
+|---|---|---|
+| Ledger, hledger | the journal | none |
+| rustledger, Beancount | `FILE.beancount` | `hledger --alias '/^/=Assets:' print --export -o FILE.beancount` |
+| Tackler | `FILE.txn` | `hledger --alias '/^/=Assets:' print`, each description quoted (`'transaction 1`), `@@` written as `=`, no price directives |
+
+- The `--alias` is the one step hledger's page does not mention, and both conversions need it: the
+  generated top-level accounts are hex numbers (`1`, `b`, `15`, ...), and beancount's roots must be
+  `Assets`, `Liabilities`, `Equity`, `Income` or `Expenses`, Tackler's must start with a letter. So
+  every account moves under `Assets:`.
+- hledger's beancount export also renames each one-letter commodity to a valid beancount one (`A`
+  becomes `AA`, `L` `HNL`, `P` `BWP`, ...), capitalizes account segments (`b:c` becomes `B:C`),
+  adds an `open` for every account, and keeps the price directives as `price` entries.
+- `print` without `--export` writes no price directives, which is what Tackler needs (it keeps
+  prices in a separate database).
+- Every converted file loads without errors in the apps that read it; the run records any load
+  error next to the timings.
+
+**A beancount-native shape.** hledger's journals have none of the features beancount ledgers are
+built from, so rustledger and Beancount also run on the `native` shape of
+[`scripts/gen-profile-workload.py`](https://github.com/rustledger/rustledger/blob/main/scripts/gen-profile-workload.py):
+lots bought and sold at dated costs, transaction and posting metadata, monthly balance assertions
+and price directives. Only rustledger and Beancount read it, and it is reported separately.
+
+### Apps and versions
+
+Every version is pinned in
+[`install-tools.sh`](https://github.com/rustledger/rustledger/blob/main/.github/bench/install-tools.sh)
+and recorded in each run's history entry and on the charts:
+
+| App | Version | Installed as |
+|---|---|---|
+| rustledger | the commit under test | `cargo build --release -p rustledger --no-default-features` |
+| Tackler | 26.10.1 | `cargo install tackler --locked` |
+| Ledger | 3.4.1 | built from the release tag, CMake `Release` |
+| hledger | 1.99.6 | the release binary |
+| Beancount 3 | 3.2.3, with beanquery 0.2.0 | `pip install` into a virtualenv, Python 3.11 |
+| Beancount 2 | 2.3.6 | `pip install` into its own virtualenv, Python 3.11 |
+| hyperfine | 1.21.0 | the release binary |
+
+hledger's page measured hledger 1.52 and 1.99.5, Ledger 3.4.1, Beancount 2.3.6 and 3.2.3, rustledger
+0.24.0 and Tackler 26.10.1. Downloads are pinned by SHA-256; Python packages by version.
+
+### Commands
+
+| Report | rustledger | Beancount 3 / 2 | Ledger | hledger | Tackler |
+|---|---|---|---|---|---|
+| flat balance | `rledger report FILE balances` | `bean-query FILE 'select account, sum(position) group by account'` | `ledger balance --flat` | `hledger balance` | `tackler --reports balance` (`type = "flat"`) |
+| print | `rledger report FILE journal` | `bean-query FILE print` | `ledger print` | `hledger print` | `tackler --exports identity` |
+| register | `rledger report FILE register` | `bean-query FILE journal` | `ledger register` | `hledger register` | `tackler --reports register` |
+| check | `rledger check FILE` | `bean-check FILE` | none | `hledger check` | `tackler` (no reports or exports) |
+
+- Each app reads only its arguments: `ledger --args-only` (no `~/.ledgerrc`), `hledger -n` (no
+  `hledger.conf`).
+- Ledger has no command that validates a journal and reports nothing. The old chart timed
+  `ledger accounts` there, which only lists accounts, so Ledger has no check row. (hledger's page
+  times `ledger source`.)
+- rustledger has a register (`rledger report FILE register`, a journal with running balances),
+  which hledger's page, written against rustledger 0.24.0, says it lacks.
+- Ledger's `balance --flat` lists each account's subaccount-inclusive total; the others list each
+  account's own balance.
+- Tackler's register shows a running balance per account in one commodity, much less to render
+  than the others' running totals in every commodity, and its print is an export to a file.
+
+### Cold and warm
+
+rustledger and Beancount keep an on-disk cache of the parsed file, so each is timed twice:
+
+- **cold** (first run after a change): `BEANCOUNT_DISABLE_LOAD_CACHE=1`, Beancount's variable,
+  which rustledger honors too, and no cache file, so every run parses the whole file;
+- **warm** (`(cached)` rows): the app's own cache written first, then proven hit after the timed
+  runs. Beancount only writes its cache for loads over a second, so the benchmark writes it
+  through Beancount's own loader beforehand.
+
+Ledger, hledger and Tackler have no load cache, so they have one row. (hledger's page also times
+hledger's and Ledger's interactive repl, which keeps the journal in memory between reports; this
+benchmark does not.) A cache only helps while the files are unchanged: the next run after any edit
+is a cold one.
+
+### Timing and memory
+
+- Each cell first runs once under a watchdog that kills it after 5 minutes of wall clock or 10 GB
+  of resident memory, as hledger's page does; a killed run is reported as "killed", not as a
+  failure. That run's peak resident set size (GNU `time`'s "Maximum resident set size") is the
+  memory figure.
+- Then [hyperfine](https://github.com/sharkdp/hyperfine) times it again as many times as fit in
+  15 seconds (up to 10 at 10K, 2 at 100K), and the time shown is the mean. Where fewer than two
+  more runs fit, and at 1M, the time is that single first run (marked ¹ in the tables).
+- Output goes to `/dev/null` (Tackler's export to a file).
+
+### Checking the outputs
+
+hledger's page notes it did not check the outputs. Here every run normalizes each app's flat
+balance to (account, commodity, amount), each account's own balance (Ledger's inclusive totals are
+differenced), maps the beancount names back, and compares every row exactly with hledger's, at 10K
+and 100K. Any disagreement fails the run, so a published number is always for a correct report.
+The comparison reads exact numbers: Beancount's and rustledger's balance reports round each amount
+to the commodity's display precision (Beancount's display context, so `-637.31 HH` shows as
+`-637`), so for them the check runs the BQL query
+`select account, currency, str(sum(number)) group by account, currency` instead.
+
+### Hardware
+
+GitHub's standard `ubuntu-latest` hosted runner for public repositories: a shared virtual machine
+with 4 vCPUs, 16 GB of RAM (about 15.5 GB visible) and a 14 GB SSD, running Ubuntu 26.04. The CPU
+model varies from run to run (these runs got an AMD EPYC 7763 and an Intel Xeon 6975P-C), and each
+run records the one it got. The reports are single-threaded in every app, so the shared machine's noise matters more than
+the vCPU count. Expect a recent laptop to be faster: hledger's page measured on an Apple M5 Pro.
+
+## Caveats
+
+- **Wall clock on shared runners varies by about ±15%** from run to run. Differences smaller than
+  that mean nothing; the ordering and the scaling are what to read.
+- **The apps do different amounts of work.** Beancount and rustledger book, interpolate, check
+  every transaction and balance assertion, and run plugins; Tackler's journal format and data
+  model are deliberately small, with few inference rules, so it has less to parse, infer and
+  check. hledger and Ledger sit in between, in different ways.
+- **The inputs differ slightly.** rustledger and Beancount also read 1000 `open` directives and one
+  price per transaction; Tackler's file has no prices; Ledger and hledger read the journal
+  itself.
+- **The journal has one shape** (simple two-posting transactions, many commodities and accounts,
+  costs, prices), which flatters some parsers' fast paths. The native shape shows rustledger and
+  Beancount on a ledger built from beancount's own features.
+- **A cache only helps on unchanged files.** The cold rows are the time after every edit.
+- **Times are for one report per process,** startup included.
+
+## Regression testing
+
+These wall-clock numbers are not what guards rustledger's performance. Regressions are gated on
+deterministic instruction counts (cachegrind) over a suite of workloads, on every pull request and
+nightly: see [Benchmarking](../development/benchmarking.md#7-instruction-counts-deterministic) and
+[`scripts/instr-bench.py`](https://github.com/rustledger/rustledger/blob/main/scripts/instr-bench.py).
+A 1% change there is real; here it is noise.
+
+## Reproducing
+
+Every step is in the repository: the workflow is
+[`.github/workflows/bench.yml`](https://github.com/rustledger/rustledger/blob/main/.github/workflows/bench.yml),
+the runner [`.github/bench/run_bench.py`](https://github.com/rustledger/rustledger/blob/main/.github/bench/run_bench.py)
+(its header documents each step), and the tool installs
+[`.github/bench/install-tools.sh`](https://github.com/rustledger/rustledger/blob/main/.github/bench/install-tools.sh).
+With the tools installed:
+
+```bash
+cargo build --release -p rustledger
+python3 .github/bench/run_bench.py --work ~/bench --out results.json \
+  --sizes 10000 --native-sizes 10000 --rledger target/release/rledger \
+  --bc3 path/to/beancount3-venv/bin --bc2 path/to/beancount2-venv/bin
+python3 .github/bench/render_charts.py update --badges ~/bench/badges results.json
+```
+
+Each nightly run's tables are also in its workflow summary, and the latest at every size in
+[`performance-tables.md`](https://github.com/rustledger/rustledger/blob/benchmarks/.github/badges/performance-tables.md)
+on the `benchmarks` branch.

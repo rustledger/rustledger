@@ -15,6 +15,7 @@ Technical reference documentation for rustledger.
 | [Plugins](plugins.md) | Available plugins and configuration |
 | [Error Codes](errors.md) | Validation errors and fixes |
 | [Options](options.md) | Beancount options reference |
+| [Performance](performance.md) | Speed and memory next to Ledger, hledger, Tackler and Beancount, and how it is measured |
 
 ## Internal Reference
 

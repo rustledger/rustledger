@@ -1386,6 +1386,25 @@ impl<'src> TokenIter<'src> {
         tokens
     }
 
+    /// Tokenize `source` from `from`, the start of a line (0, or just past a
+    /// `\n`), as [`Self::new`] would go on from there when nothing it lexed
+    /// before `from` reaches past it ([`Self::lexes_whole_from`]): the
+    /// parallel parse (`cst::convert::parallel`) starts a region there.
+    pub(crate) fn new_at_line_start(source: &'src str, keep_whitespace: bool, from: usize) -> Self {
+        let mut tokens = Self::new(source, keep_whitespace);
+        tokens.lexer.bump(from);
+        tokens.last_newline_end = from;
+        tokens
+    }
+
+    /// Whether this lexer's state carries nothing across `at`, a line start
+    /// it has lexed past: no line-at-a-time span (a stray quote's failed
+    /// string scan, #2784) runs over it, so a lexer started there with
+    /// [`Self::new_at_line_start`] emits what this one emits after it.
+    pub(crate) const fn lexes_whole_from(&self, at: usize) -> bool {
+        self.chunk_until <= at
+    }
+
     /// Replace the lexer with one over `source[..lex_end]`, positioned at
     /// `from`. In tests, count the bytes the new lexer can see, so the
     /// linear-cost guard can tell a restart over the rest of the file from

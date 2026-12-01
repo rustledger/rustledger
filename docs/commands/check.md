@@ -172,6 +172,16 @@ export RLEDGER_FILE="$HOME/finances/main.beancount"
 rledger check  # uses $RLEDGER_FILE
 ```
 
+## Parallel Parsing
+
+A ledger file of 1 MiB or more is parsed on up to 4 threads: it is cut into regions of about 512 KiB, parsed at once, and put back together in order, so the result is exactly what a single-threaded parse gives. On a 100,000-transaction file (about 14 MB) this takes about a third off a first `rledger check`. It costs more CPU time and a little more memory. Smaller files are parsed on one thread, as before. See [ADR-0011](../reference/adr/0011-streamed-loader-parse.md#parallel-regions-3191).
+
+| Variable | Effect |
+|----------|--------|
+| `RLEDGER_PARALLEL_PARSE=0` | Parse every file on one thread |
+| `RLEDGER_PARSE_THREADS=N` | Parse at most `N` regions of a file at once (default 4; 1 is the same as `RLEDGER_PARALLEL_PARSE=0`) |
+| `RAYON_NUM_THREADS=N` | Size of the thread pool the regions (and included files) are parsed on; the default is one thread per core |
+
 ## Cache File
 
 To make subsequent runs near-instant, `rledger check` writes a binary snapshot of the parsed ledger next to the source file as a hidden dotfile:

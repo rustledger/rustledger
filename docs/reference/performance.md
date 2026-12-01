@@ -286,8 +286,9 @@ to the commodity's display precision (Beancount's display context, so `-637.31 H
 GitHub's standard `ubuntu-latest` hosted runner for public repositories: a shared virtual machine
 with 4 vCPUs, 16 GB of RAM (about 15.5 GB visible) and a 14 GB SSD, running Ubuntu 26.04. The CPU
 model varies from run to run (these runs got an AMD EPYC 7763 and an Intel Xeon 6975P-C), and each
-run records the one it got. The reports are single-threaded in every app, so the shared machine's noise matters more than
-the vCPU count. Expect a recent laptop to be faster: hledger's page measured on an Apple M5 Pro.
+run records the one it got. The reports are single-threaded in every app but rustledger, which parses a file of 1 MiB or
+more on up to 4 threads (`RLEDGER_PARALLEL_PARSE=0` turns it off), so the shared machine's noise matters more than the
+vCPU count. Expect a recent laptop to be faster: hledger's page measured on an Apple M5 Pro.
 
 ## Caveats
 

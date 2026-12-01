@@ -36,7 +36,7 @@ wasm-plugins = ["plugins", "rustledger-plugin/wasm-runtime", "dep:rustledger-plu
 
 [dependencies]
 rustledger-core.workspace = true
-rustledger-parser.workspace = true
+rustledger-parser = { workspace = true, features = ["parallel"] }
 rust_decimal.workspace = true
 thiserror.workspace = true
 jiff.workspace = true

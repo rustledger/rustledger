@@ -35,6 +35,12 @@
 //! values in custom directives.
 
 use super::line_checks;
+
+mod parallel;
+pub use parallel::{
+    PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES, parallel_parse_stats, parse_streamed_parallel,
+    parse_streamed_parallel_with,
+};
 use rust_decimal::Decimal;
 use rustledger_core::cost::{CostNumber, CostSpec};
 use rustledger_core::directive::{PriceAnnotation, PriceKind};
@@ -194,31 +200,6 @@ pub fn parse_streamed_with(
     chunk_bytes: usize,
     max_cached_tokens: usize,
 ) -> ParseResult {
-    struct Sink<'c, 's> {
-        conversion: &'c mut Conversion<'s>,
-        chunk_bytes: usize,
-        max_cached_tokens: usize,
-    }
-    impl<'s> super::parser::ChunkSink<line_checks::Recorder<'s>> for Sink<'_, 's> {
-        const ACTIVE: bool = true;
-        fn chunk_bytes(&self) -> usize {
-            self.chunk_bytes
-        }
-        fn max_cached_tokens(&self) -> usize {
-            self.max_cached_tokens
-        }
-        fn chunk(
-            &mut self,
-            root: crate::SyntaxNode,
-            end: usize,
-            recorder: &mut line_checks::Recorder<'s>,
-        ) {
-            let checks = recorder.take_chunk(end);
-            #[allow(clippy::expect_used)]
-            let source_file = SourceFile::cast(root).expect("a chunk's root is a SOURCE_FILE");
-            self.conversion.chunk(&source_file, Some(&checks));
-        }
-    }
     let nesting = super::oracle::NestingGuard::enter();
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
     let mut conversion = Conversion::new(
@@ -228,21 +209,93 @@ pub fn parse_streamed_with(
         /* collect_occurrences = */ false,
         /* use_green = */ true,
     );
-    let mut recorder = line_checks::Recorder::new(stripped);
-    let root = super::parser::build_structured_stripped_chunked(
-        stripped,
-        &mut recorder,
-        &mut Sink {
-            conversion: &mut conversion,
-            chunk_bytes,
-            max_cached_tokens,
-        },
+    let (end, root) = convert_streamed_region::<false>(
+        &mut conversion,
+        0,
+        usize::MAX,
+        chunk_bytes,
+        max_cached_tokens,
     );
+    debug_assert_eq!(end, stripped.len(), "the parse covers the text");
+    conversion.finish(nesting.is_outermost(), root.green().to_owned())
+}
+
+/// The streamed parse's sink: converts each chunk as the builder hands it
+/// over.
+/// `STOPS`: whether it ends a region before the end of the text (the
+/// parallel parse).
+struct StreamedSink<'c, 's, const STOPS: bool> {
+    conversion: &'c mut Conversion<'s>,
+    chunk_bytes: usize,
+    max_cached_tokens: usize,
+    /// Where the region ends (`ChunkSink::stop_at`): `usize::MAX` but in
+    /// the parallel parse.
+    stop: usize,
+    /// The end of the last chunk converted.
+    end: usize,
+}
+
+impl<'s, const STOPS: bool> super::parser::ChunkSink<line_checks::Recorder<'s>>
+    for StreamedSink<'_, 's, STOPS>
+{
+    const ACTIVE: bool = true;
+    const STOPS: bool = STOPS;
+    fn chunk_bytes(&self) -> usize {
+        self.chunk_bytes
+    }
+    fn max_cached_tokens(&self) -> usize {
+        self.max_cached_tokens
+    }
+    fn stop_at(&self) -> usize {
+        self.stop
+    }
+    fn chunk(
+        &mut self,
+        root: crate::SyntaxNode,
+        end: usize,
+        recorder: &mut line_checks::Recorder<'s>,
+    ) {
+        let checks = recorder.take_chunk(end);
+        #[allow(clippy::expect_used)]
+        let source_file = SourceFile::cast(root).expect("a chunk's root is a SOURCE_FILE");
+        self.conversion.chunk(&source_file, Some(&checks));
+        self.end = end;
+    }
+}
+
+/// Streams the items from `start` (0, or an item boundary of the whole
+/// parse) into `conversion`, a chunk at a time, up to the first item
+/// boundary at or past `stop` where the parse can stop (`ChunkSink::stop_at`),
+/// or to the end of the text. Returns where it stopped (stripped frame) and
+/// the builder's root, an empty `SOURCE_FILE`.
+///
+/// The whole streamed parse is one region, from 0 to the end; the parallel
+/// parse (`parallel`) runs several.
+fn convert_streamed_region<const STOPS: bool>(
+    conversion: &mut Conversion<'_>,
+    start: usize,
+    stop: usize,
+    chunk_bytes: usize,
+    max_cached_tokens: usize,
+) -> (usize, crate::SyntaxNode) {
+    let stripped = conversion.stripped;
+    let mut recorder = line_checks::Recorder::new(stripped);
+    let mut sink = StreamedSink::<STOPS> {
+        conversion,
+        chunk_bytes,
+        max_cached_tokens,
+        stop,
+        end: start,
+    };
+    let root =
+        super::parser::build_structured_stripped_chunked(stripped, &mut recorder, &mut sink, start);
+    // A region that stopped leaves what the builder read past its end, which
+    // the next region records again.
     debug_assert!(
-        recorder.finish().is_empty(),
+        sink.end < stripped.len() || recorder.finish().is_empty(),
         "every recorded line belongs to a chunk"
     );
-    conversion.finish(nesting.is_outermost(), root.green().to_owned())
+    (sink.end, root)
 }
 
 /// What a parse has converted so far: the whole tree's, or (streamed) the
@@ -273,7 +326,7 @@ struct Conversion<'s> {
     /// The pushtag/poptag/pushmeta/popmeta directives, in source order, each
     /// with its span (`node_content_span`); the node is detached from its
     /// tree, so a streamed chunk is not kept alive by one.
-    state_nodes: Vec<(ast::Directive, Span)>,
+    state_nodes: Vec<(rowan::GreenNode, Span)>,
     /// Where each converted directive starts (parallel to `directives`).
     directive_starts: Vec<usize>,
     /// The metadata keys, accounts and currencies of the file, shared by
@@ -636,11 +689,8 @@ impl<'s> Conversion<'s> {
                 | ast::Directive::Pushmeta(_)
                 | ast::Directive::Popmeta(_) => {
                     let span = node_content_span(directive.syntax(), bom_offset);
-                    let detached =
-                        crate::SyntaxNode::new_root(directive.syntax().green().to_owned());
-                    if let Some(detached) = ast::Directive::cast(detached) {
-                        self.state_nodes.push((detached, span));
-                    }
+                    self.state_nodes
+                        .push((directive.syntax().green().to_owned(), span));
                     None
                 }
             };
@@ -860,6 +910,12 @@ impl<'s> Conversion<'s> {
         } else {
             None
         };
+        let state_nodes = state_nodes
+            .into_iter()
+            .filter_map(|(green, span)| {
+                ast::Directive::cast(crate::SyntaxNode::new_root(green)).map(|d| (d, span))
+            })
+            .collect();
         let state = push_pop_directives(state_nodes, reference.as_ref(), source);
         replay_push_pop_state(&state, &directive_starts, &mut directives, &mut errors);
         errors.sort_by_key(|e| e.span.start);

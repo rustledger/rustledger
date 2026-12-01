@@ -19,6 +19,9 @@ bench = false
 default = ["rkyv"]
 # Enable rkyv serialization for binary cache
 rkyv = ["dep:rkyv", "rustledger-core/rkyv"]
+# `parse_streamed_parallel` runs its regions on the rayon pool (without it,
+# one after another on the calling thread).
+parallel = ["dep:rayon", "dep:parking_lot"]
 
 [dependencies]
 rustledger-core.workspace = true
@@ -42,8 +45,12 @@ num_enum.workspace = true
 # integration test compiles against the non-test build of this crate.
 serde_json.workspace = true
 rkyv = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The parallel parse's parity tests run it on pools of several sizes.
+rayon.workspace = true
 rust_decimal_macros = "1.40"
 insta.workspace = true
 criterion.workspace = true

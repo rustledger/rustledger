@@ -316,8 +316,9 @@ fn parse_via_cst_inner(
     // `usize::MAX` when the header grammar finds no defect.
     let mut grammar_failures: Vec<(usize, usize, usize)> = Vec::new();
 
-    // The green converter's metadata keys, shared across the file.
-    let mut meta_keys = super::green::MetaKeys::new();
+    // The metadata keys, accounts and currencies of the file, shared by
+    // every converter, green and red (`green::ParseStrings`).
+    let mut parse_strings = super::green::ParseStrings::new();
     for directive in source_file.directives() {
         // Helper to push a successfully-converted directive
         // alongside its CST node so the post-pass span fixup
@@ -349,11 +350,21 @@ fn parse_via_cst_inner(
         );
         let errors_before = errors.len();
         let pushed_directive = match directive {
-            ast::Directive::Open(node) => convert_open(&node, bom_offset, &mut errors),
-            ast::Directive::Close(node) => convert_close(&node, bom_offset, &mut errors),
-            ast::Directive::Commodity(node) => convert_commodity(&node, bom_offset, &mut errors),
-            ast::Directive::Note(node) => convert_note(&node, bom_offset, &mut errors),
-            ast::Directive::Document(node) => convert_document(&node, bom_offset, &mut errors),
+            ast::Directive::Open(node) => {
+                convert_open(&node, bom_offset, &mut errors, &mut parse_strings)
+            }
+            ast::Directive::Close(node) => {
+                convert_close(&node, bom_offset, &mut errors, &mut parse_strings)
+            }
+            ast::Directive::Commodity(node) => {
+                convert_commodity(&node, bom_offset, &mut errors, &mut parse_strings)
+            }
+            ast::Directive::Note(node) => {
+                convert_note(&node, bom_offset, &mut errors, &mut parse_strings)
+            }
+            ast::Directive::Document(node) => {
+                convert_document(&node, bom_offset, &mut errors, &mut parse_strings)
+            }
             ast::Directive::Event(node) => convert_event(&node, bom_offset, &mut errors),
             ast::Directive::Query(node) => convert_query(&node, bom_offset, &mut errors),
             // Green for the plain shape, red for everything else, as for
@@ -362,19 +373,21 @@ fn parse_via_cst_inner(
                 .then(|| {
                     let base = u32::from(node.syntax().text_range().start()) as usize
                         + bom_offset as usize;
-                    super::green::convert_price(node.syntax().green(), base)
+                    super::green::convert_price(node.syntax().green(), base, &mut parse_strings)
                 })
                 .flatten()
-                .or_else(|| convert_price(&node, bom_offset, &mut errors)),
+                .or_else(|| convert_price(&node, bom_offset, &mut errors, &mut parse_strings)),
             ast::Directive::Balance(node) => use_green
                 .then(|| {
                     let base = u32::from(node.syntax().text_range().start()) as usize
                         + bom_offset as usize;
-                    super::green::convert_balance(node.syntax().green(), base)
+                    super::green::convert_balance(node.syntax().green(), base, &mut parse_strings)
                 })
                 .flatten()
-                .or_else(|| convert_balance(&node, bom_offset, &mut errors)),
-            ast::Directive::Pad(node) => convert_pad(&node, bom_offset, &mut errors),
+                .or_else(|| convert_balance(&node, bom_offset, &mut errors, &mut parse_strings)),
+            ast::Directive::Pad(node) => {
+                convert_pad(&node, bom_offset, &mut errors, &mut parse_strings)
+            }
             ast::Directive::Custom(node) => convert_custom(&node, bom_offset, &mut errors),
             ast::Directive::Transaction(node) => {
                 // Green-tree conversion (no red-node allocation) with a red
@@ -385,13 +398,13 @@ fn parse_via_cst_inner(
                 let base =
                     u32::from(node.syntax().text_range().start()) as usize + bom_offset as usize;
                 let green_dir = if use_green {
-                    super::green::convert_transaction(green, base, &mut meta_keys)
+                    super::green::convert_transaction(green, base, &mut parse_strings)
                 } else {
                     None
                 };
                 match green_dir {
                     Some(d) => Some(d),
-                    None => convert_transaction(&node, bom_offset, &mut errors),
+                    None => convert_transaction(&node, bom_offset, &mut errors, &mut parse_strings),
                 }
             }
             ast::Directive::Option(node) => {
@@ -748,11 +761,15 @@ fn convert_open(
     node: &OpenDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
     reject_tags_and_links(node.syntax(), "open", bom_offset, errors);
-    let account = Account::new(node.account()?.text());
-    let currencies: Vec<Currency> = node.currencies().map(|c| Currency::new(c.text())).collect();
+    let account = strings.account(node.account()?.text());
+    let currencies: Vec<Currency> = node
+        .currencies()
+        .map(|c| strings.currency(c.text()))
+        .collect();
     let mut booking = node.booking_method().and_then(|s| s.text_decoded());
     let span = node_span(node.syntax(), bom_offset);
     if let Some(b) = booking.take_if(|b| !VALID_BOOKING_METHODS.contains(&b.as_str())) {
@@ -901,10 +918,11 @@ fn convert_close(
     node: &CloseDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
     reject_tags_and_links(node.syntax(), "close", bom_offset, errors);
-    let account = Account::new(node.account()?.text());
+    let account = strings.account(node.account()?.text());
     let meta = convert_meta_entries(node.syntax());
 
     let close = rustledger_core::directive::Close {
@@ -920,10 +938,11 @@ fn convert_commodity(
     node: &CommodityDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
     reject_tags_and_links(node.syntax(), "commodity", bom_offset, errors);
-    let currency = Currency::new(node.currency()?.text());
+    let currency = strings.currency(node.currency()?.text());
     let meta = convert_meta_entries(node.syntax());
 
     let commodity = rustledger_core::directive::Commodity {
@@ -980,9 +999,10 @@ fn convert_note(
     node: &NoteDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
-    let account = Account::new(node.account()?.text());
+    let account = strings.account(node.account()?.text());
     let comment = node.text()?.text_decoded()?;
     // Trailing tags/links on the note header, collected the same way
     // `convert_document` does -- see `header_tags_and_links` for why "the
@@ -1012,9 +1032,10 @@ fn convert_document(
     node: &DocumentDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
-    let account = Account::new(node.account()?.text());
+    let account = strings.account(node.account()?.text());
     let path = node.path()?.text_decoded()?;
     // Trailing tags/links on the document header (legacy
     // `parse_document_directive` collects them in a loop after
@@ -1157,10 +1178,11 @@ fn convert_price(
     node: &PriceDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
     reject_tags_and_links(node.syntax(), "price", bom_offset, errors);
-    let base_currency = Currency::new(node.base_currency()?.text());
+    let base_currency = strings.currency(node.base_currency()?.text());
     if let Some(range) = has_top_level_tilde(node.syntax()) {
         let start: u32 = range.start().into();
         let end: u32 = range.end().into();
@@ -1212,7 +1234,7 @@ fn convert_price(
             }
             Some(n)
         })?;
-    let quote_currency = Currency::new(node.quote_currency()?.text());
+    let quote_currency = strings.currency(node.quote_currency()?.text());
     let amount = Amount::new(number, quote_currency);
     let meta = convert_meta_entries(node.syntax());
 
@@ -1230,10 +1252,11 @@ fn convert_balance(
     node: &BalanceDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
     reject_tags_and_links(node.syntax(), "balance", bom_offset, errors);
-    let account = Account::new(node.account()?.text());
+    let account = strings.account(node.account()?.text());
     // Beancount accepts arithmetic in the balance assertion's
     // value (`balance Assets:X 0.25 + 0.75 GBP` ≡ 1.00 GBP).
     // Falls back to the first NUMBER token if the expression
@@ -1274,7 +1297,7 @@ fn convert_balance(
             }
             Some(n)
         })?;
-    let currency = Currency::new(node.currency()?.text());
+    let currency = strings.currency(node.currency()?.text());
     let amount = Amount::new(number, currency);
     let tolerance = check_balance_tolerance(node.syntax(), bom_offset, errors);
     let meta = convert_meta_entries(node.syntax());
@@ -1498,11 +1521,12 @@ fn convert_pad(
     node: &PadDirective,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
     reject_tags_and_links(node.syntax(), "pad", bom_offset, errors);
-    let account = Account::new(node.target_account()?.text());
-    let source_account = Account::new(node.source_account()?.text());
+    let account = strings.account(node.target_account()?.text());
+    let source_account = strings.account(node.source_account()?.text());
     let meta = convert_meta_entries(node.syntax());
 
     let pad = rustledger_core::directive::Pad {
@@ -1632,6 +1656,7 @@ fn convert_transaction(
     node: &AstTransaction,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Directive>> {
     let date = parse_directive_date(&node.date()?, errors, bom_offset)?;
 
@@ -1718,7 +1743,8 @@ fn convert_transaction(
     // content). Comments that remain in `pending` after the
     // final posting belong to the transaction itself
     // (legacy: `txn.trailing_comments = pending_comments`).
-    let (postings, trailing_comments) = collect_postings_with_comments(node, bom_offset, errors);
+    let (postings, trailing_comments) =
+        collect_postings_with_comments(node, bom_offset, errors, strings);
 
     // Deprecated `|` separator between payee and narration: a
     // PIPE token in the header region. Legacy treats this as a
@@ -1820,6 +1846,7 @@ fn collect_postings_with_comments(
     node: &AstTransaction,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> (Vec<Spanned<Posting>>, Vec<String>) {
     // Sized to the POSTING children up front, as the green fast path does
     // (`green.rs`, `posting_count`): growing by push left a 2-posting
@@ -1876,7 +1903,7 @@ fn collect_postings_with_comments(
                 // header" if we somehow encounter one.
                 header.end();
                 if let Some(p) = ast::Posting::cast(n) {
-                    if let Some(mut spanned) = convert_posting(&p, bom_offset, errors) {
+                    if let Some(mut spanned) = convert_posting(&p, bom_offset, errors, strings) {
                         if !pending.is_empty() {
                             spanned.value.comments = std::mem::take(&mut pending).into();
                         }
@@ -1916,8 +1943,9 @@ fn convert_posting(
     node: &ast::Posting,
     bom_offset: u32,
     errors: &mut Vec<crate::ParseError>,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<Spanned<Posting>> {
-    let account = Account::new(node.account()?.text());
+    let account = strings.account(node.account()?.text());
 
     let flag = node.flag().map(|f| flag_char_from_posting(&f));
 
@@ -1999,11 +2027,11 @@ fn convert_posting(
 
     let units = first_amount
         .and_then(ast::Amount::cast)
-        .and_then(|amt| convert_amount_to_incomplete(&amt, errors, bom_offset));
-    let cost = node.cost_spec().map(|cs| convert_cost_spec(&cs));
+        .and_then(|amt| convert_amount_to_incomplete(&amt, errors, bom_offset, strings));
+    let cost = node.cost_spec().map(|cs| convert_cost_spec(&cs, strings));
     let price = node
         .price_annotation()
-        .map(|pa| convert_price_annotation(&pa, errors, bom_offset));
+        .map(|pa| convert_price_annotation(&pa, errors, bom_offset, strings));
     // A repeated key keeps its first value, as in beancount (#2893). A
     // posting's written `filename:` / `lineno:` repeats the location beancount
     // sets first, so the real location stands and the written one is dropped
@@ -2065,6 +2093,7 @@ fn convert_amount_to_incomplete(
     amt: &ast::Amount,
     errors: &mut Vec<crate::ParseError>,
     bom_offset: u32,
+    strings: &mut super::green::ParseStrings,
 ) -> Option<IncompleteAmount> {
     // Arithmetic AMOUNT expressions (`120 / 3 USD`, `(1+2) USD`):
     // run the recursive-descent evaluator on the flat token
@@ -2145,7 +2174,7 @@ fn convert_amount_to_incomplete(
             Some(value)
         })
     };
-    let currency = amt.currency().map(|c| Currency::new(c.text()));
+    let currency = amt.currency().map(|c| strings.currency(c.text()));
     match (number, currency) {
         (Some(n), Some(c)) => Some(IncompleteAmount::Complete(Amount::new(n, c))),
         (Some(n), None) => Some(IncompleteAmount::NumberOnly(n)),
@@ -2581,11 +2610,12 @@ fn cost_region_read<T: TokenView>(seg: &[T]) -> Option<ArithRead> {
     Some(read)
 }
 
-fn convert_cost_spec(cs: &ast::CostSpec) -> CostSpec {
+fn convert_cost_spec(cs: &ast::CostSpec, strings: &mut super::green::ParseStrings) -> CostSpec {
     cost_spec_from_tokens(
         cs.syntax()
             .children_with_tokens()
             .filter_map(rowan::NodeOrToken::into_token),
+        |text: &str| strings.currency(text),
     )
 }
 
@@ -2723,7 +2753,13 @@ impl MergeFlag {
 /// operator, e.g. `{500 * 2 USD}`); a scan-everything pass that re-arms on
 /// later openers flips the flag on malformed inputs where it must not
 /// (another historical divergence).
-pub(super) fn cost_spec_from_tokens(tokens: impl Iterator<Item = impl TokenView>) -> CostSpec {
+///
+/// `make_currency` builds the currency's [`Currency`]: the green walker hands
+/// out its parse's shared copy (`green::ParseStrings`), the red one a new one.
+pub(super) fn cost_spec_from_tokens(
+    tokens: impl Iterator<Item = impl TokenView>,
+    mut make_currency: impl FnMut(&str) -> Currency,
+) -> CostSpec {
     use crate::SyntaxKind as K;
     // Materialized because the arithmetic evaluator needs random access
     // (backtracking over a `(`...`)` group). Cost specs are a handful of
@@ -2763,7 +2799,7 @@ pub(super) fn cost_spec_from_tokens(tokens: impl Iterator<Item = impl TokenView>
                 }
             }
             K::HASH | K::L_BRACE_HASH => past_hash = true,
-            K::CURRENCY if currency.is_none() => currency = Some(Currency::new(t.text())),
+            K::CURRENCY if currency.is_none() => currency = Some(make_currency(t.text())),
             K::DATE if !date_seen => {
                 date_seen = true;
                 date = parse_date_token(t.text());
@@ -2867,6 +2903,7 @@ fn convert_price_annotation(
     pa: &ast::PriceAnnotation,
     errors: &mut Vec<crate::ParseError>,
     bom_offset: u32,
+    strings: &mut super::green::ParseStrings,
 ) -> PriceAnnotation {
     let kind = if pa.is_total() {
         PriceKind::Total
@@ -2875,7 +2912,7 @@ fn convert_price_annotation(
     };
     let amount = pa
         .amount()
-        .and_then(|a| convert_amount_to_incomplete(&a, errors, bom_offset));
+        .and_then(|a| convert_amount_to_incomplete(&a, errors, bom_offset, strings));
     PriceAnnotation { kind, amount }
 }
 

@@ -570,15 +570,15 @@ impl BookedCost {
     }
 
     /// [`Self::try_new`], also accepting a STATED total: one that
-    /// `per_unit × |units|` rounds to at the precision the total is written to
-    /// ([`rounds_to_stated_total`]).
+    /// `per_unit × |units|` comes to within one unit in the last place the
+    /// total is written to ([`matches_stated_total`]).
     ///
     /// Booking makes such a pair under the experimental
     /// `use_total_cost_lot_matching` option (beancount#1055). A total-only
     /// reduction `-1 HOOL {{100.04 USD}}` matched to a lot booked at
     /// `100.0405186385737439222042139 USD` per unit keeps the lot's per-unit
     /// cost, which is the lot's identity, and the total as written, which is
-    /// the posting's weight. The two disagree by less than half a cent, far
+    /// the posting's weight. The two may disagree by up to a cent, far
     /// outside [`Self::try_new`]'s window, which bounds only `Decimal`'s own
     /// rounding.
     ///
@@ -600,7 +600,7 @@ impl BookedCost {
     ) -> Result<Self, BookedCostInvariantError> {
         match Self::check_invariant(per_unit, total, units) {
             Ok(()) => Ok(Self { per_unit, total }),
-            Err(_) if !units.is_zero() && rounds_to_stated_total(per_unit, units, total) => {
+            Err(_) if !units.is_zero() && matches_stated_total(per_unit, units, total) => {
                 Ok(Self { per_unit, total })
             }
             Err(e) => Err(e),
@@ -827,8 +827,9 @@ pub struct CostSpec {
     pub merge: bool,
 }
 
-/// Whether `per_unit × |units|` rounds to `total` at the precision `total` is
-/// written to (its scale), half to even.
+/// Whether `per_unit × |units|` comes to `total` within one unit in the last
+/// decimal place `total` is written to: `|per_unit × |units| − total| ≤
+/// 10^−scale(total)`, compared exactly.
 ///
 /// This is how a total-only reduction `{{T}}` names its lot under the
 /// experimental `use_total_cost_lot_matching` option, as beancount#1055
@@ -837,20 +838,29 @@ pub struct CostSpec {
 /// lot was booked at. The lot matches when its own per-unit cost, times the
 /// units sold, comes to the stated total at the total's precision. The
 /// precision is read from the total (`100.04` is to the cent, `100` to the
-/// unit), never assumed.
+/// unit, `100.010` to the tenth of a cent), never assumed.
 ///
-/// The product is taken exactly. beancount rounds it to 28 significant digits
-/// before quantizing, which can differ only when that rounding lands a product
-/// exactly on a half-quantum boundary it was not on.
+/// The window is a whole unit, not half: the purchase's total and the sale's
+/// were each rounded to the statement's precision, so each carries up to half
+/// a unit of error, and together up to one (rustledger#3008: two shares
+/// bought for `{{200.00 USD}}`, one of them sold as `{{100.01 USD}}`). The
+/// edge is inclusive: a product exactly one unit off still matches.
+///
+/// The product and the difference are exact (`BigDecimal`), never rounded to
+/// 28 significant digits first. That rounding can move a product that lies
+/// just past the window onto its edge, and admit a lot that does not belong:
+/// in #3008's two-lot example the first lot's `0.1485` shares come to
+/// `1.890000000000000000000000000405`, just over a cent from a stated `1.88`,
+/// and exactly a cent once rounded.
 ///
 /// Also the acceptance rule of [`BookedCost::try_new_stated`], so a booked
 /// stated total and the lot it was matched to cannot disagree about whether
 /// they belong together.
 #[must_use]
-pub fn rounds_to_stated_total(per_unit: Decimal, units: Decimal, total: Decimal) -> bool {
+pub fn matches_stated_total(per_unit: Decimal, units: Decimal, total: Decimal) -> bool {
     let product = crate::to_bigdecimal(per_unit) * crate::to_bigdecimal(units.abs());
-    product.with_scale_round(i64::from(total.scale()), bigdecimal::RoundingMode::HalfEven)
-        == crate::to_bigdecimal(total)
+    let one_unit = bigdecimal::BigDecimal::new(1.into(), i64::from(total.scale()));
+    (product - crate::to_bigdecimal(total)).abs() <= one_unit
 }
 
 /// `a == b`, taking a cheap path when the two share a scale.
@@ -1611,38 +1621,51 @@ mod tests {
     /// the representation's limit, not an inconsistency: accepted. One unit
     /// in the 28th place further off is not, and neither is a zero per-unit
     /// beside a nonzero total, however many units.
-    /// The `use_total_cost_lot_matching` predicate (beancount#1055): the
-    /// product rounds half to even at the total's own scale.
+    /// The `use_total_cost_lot_matching` predicate (beancount#1055,
+    /// rustledger#3008): the exact product is within one unit in the total's
+    /// last place, edge included.
     #[test]
-    fn test_rounds_to_stated_total_at_the_totals_precision() {
+    fn test_matches_stated_total_within_one_unit_of_the_totals_precision() {
         let share = crate::py_div(dec!(123.45), dec!(1.234)).expect("representable");
         // 100.0405186… over one unit, at each precision it can be stated to.
-        for (total, rounds) in [
+        for (total, matches) in [
             (dec!(100), true),
+            (dec!(101), true),
+            (dec!(102), false),
             (dec!(100.0), true),
+            (dec!(100.2), false),
             (dec!(100.04), true),
+            (dec!(100.05), true),
+            (dec!(100.06), false),
             (dec!(100.041), true),
-            (dec!(100.040), false),
-            (dec!(100.05), false),
+            (dec!(100.040), true),
+            (dec!(100.039), false),
             (dec!(-100.04), false),
         ] {
             assert_eq!(
-                rounds_to_stated_total(share, dec!(-1), total),
-                rounds,
+                matches_stated_total(share, dec!(-1), total),
+                matches,
                 "{total}"
             );
         }
-        // Half to even, as Python's `quantize` under the default context:
-        // 329.495 is 329.50 (9 is odd, so up) and 0.125 is 0.12.
-        assert!(rounds_to_stated_total(dec!(329.495), dec!(1), dec!(329.50)));
-        assert!(rounds_to_stated_total(dec!(0.125), dec!(1), dec!(0.12)));
-        assert!(!rounds_to_stated_total(dec!(0.125), dec!(1), dec!(0.13)));
-        // The units' sign does not matter; the product's sign does.
-        assert!(rounds_to_stated_total(
-            dec!(-99.996),
+        // One unit either way matches; a hair past it does not.
+        assert!(matches_stated_total(dec!(100.00), dec!(1), dec!(100.01)));
+        assert!(matches_stated_total(dec!(100.00), dec!(1), dec!(99.99)));
+        assert!(!matches_stated_total(
+            dec!(100.0000000000000000000000001),
             dec!(1),
-            dec!(-100.00)
+            dec!(99.99)
         ));
+        assert!(!matches_stated_total(dec!(100.00), dec!(1), dec!(100.02)));
+        assert!(!matches_stated_total(dec!(100.00), dec!(1), dec!(100.010)));
+        // Exact, not rounded to 28 digits first (#3008): this product is
+        // 1.890000000000000000000000000405, a hair more than a cent from 1.88,
+        // and exactly a cent once rounded to 28 significant digits.
+        let first_lot = crate::py_div(dec!(2.10), dec!(0.1650)).expect("representable");
+        assert!(!matches_stated_total(first_lot, dec!(0.1485), dec!(1.88)));
+        assert!(matches_stated_total(first_lot, dec!(0.1485), dec!(1.89)));
+        // The units' sign does not matter; the product's sign does.
+        assert!(matches_stated_total(dec!(-99.996), dec!(1), dec!(-100.00)));
     }
 
     /// `try_new_stated` accepts what `try_new` does, and a stated total

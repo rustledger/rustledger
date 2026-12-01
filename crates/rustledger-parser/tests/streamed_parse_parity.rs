@@ -12,7 +12,9 @@
 //! corpora); without it the test reads the ledgers tracked in the repo.
 
 use proptest::prelude::*;
-use rustledger_parser::{ParseResult, parse_streamed_without_occurrences, parse_without_occurrences};
+use rustledger_parser::{
+    ParseResult, parse_streamed_without_occurrences, parse_without_occurrences,
+};
 
 /// `(chunk_bytes, max_cached_tokens)`: one item per chunk with and without
 /// trimming the cache, small chunks, and the loader's default.
@@ -37,7 +39,9 @@ fn differences(source: &str) -> Vec<String> {
     let whole = observables(&parse_without_occurrences(source));
     let mut out = Vec::new();
     for (chunk, max_tokens) in CONFIGS {
-        let streamed = observables(&parse_streamed_without_occurrences(source, chunk, max_tokens));
+        let streamed = observables(&parse_streamed_without_occurrences(
+            source, chunk, max_tokens,
+        ));
         for ((name, a), (_, b)) in whole.iter().zip(&streamed) {
             if a != b {
                 out.push(format!(
@@ -133,7 +137,11 @@ fn ledger() -> impl Strategy<Value = String> {
         any::<bool>(),
     )
         .prop_map(|(bom, items, cut_last_newline)| {
-            let mut s = if bom { "\u{feff}".to_owned() } else { String::new() };
+            let mut s = if bom {
+                "\u{feff}".to_owned()
+            } else {
+                String::new()
+            };
             s.push_str(&items.concat());
             if cut_last_newline && s.ends_with('\n') {
                 s.pop();
@@ -161,7 +169,10 @@ fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, ledge
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if !path.ends_with("target") && !path.ends_with("node_modules") && !path.ends_with(".git") {
+            if !path.ends_with("target")
+                && !path.ends_with("node_modules")
+                && !path.ends_with(".git")
+            {
                 collect_files(&path, out, ledgers_only);
             }
         } else if !ledgers_only
@@ -177,17 +188,14 @@ fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, ledge
 #[test]
 fn test_streamed_parse_equals_whole_on_files() {
     let mut files = Vec::new();
-    match std::env::var("STREAMED_PARITY_DIRS") {
-        Ok(dirs) => {
-            for dir in dirs.split(':').filter(|d| !d.is_empty()) {
-                collect_files(std::path::Path::new(dir), &mut files, false);
-            }
+    if let Ok(dirs) = std::env::var("STREAMED_PARITY_DIRS") {
+        for dir in dirs.split(':').filter(|d| !d.is_empty()) {
+            collect_files(std::path::Path::new(dir), &mut files, false);
         }
-        Err(_) => {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            collect_files(&root.join("tests"), &mut files, true);
-            collect_files(&root.join("crates"), &mut files, true);
-        }
+    } else {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        collect_files(&root.join("tests"), &mut files, true);
+        collect_files(&root.join("crates"), &mut files, true);
     }
     files.sort();
     assert!(!files.is_empty(), "no files to compare");
@@ -202,12 +210,21 @@ fn test_streamed_parse_equals_whole_on_files() {
             failures.push(format!("{}:\n{}", path.display(), diffs.join("\n")));
         }
     }
-    eprintln!("streamed parity: {} files, {} differ", files.len(), failures.len());
+    eprintln!(
+        "streamed parity: {} files, {} differ",
+        files.len(),
+        failures.len()
+    );
     assert!(
         failures.is_empty(),
         "{} of {} files differ:\n{}",
         failures.len(),
         files.len(),
-        failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n\n")
+        failures
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
     );
 }

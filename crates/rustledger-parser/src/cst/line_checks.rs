@@ -53,16 +53,16 @@ pub(super) const BODY: u8 = 1 << 3;
 /// A transaction or posting repeats a metadata key.
 pub(super) const DUP_META: u8 = 1 << 4;
 
-/// What the descendants walk (`green::walk_descendants`) could report on,
-/// for a caller that wants no occurrences: an invalid token or a second
-/// BOM (its inline error), a cost spec with a shape defect or no closing brace, a link as a
-/// metadata value, a `custom` or `pushmeta` directive (tag and link values).
-/// The walk's one other product, the column-0 comments, the recorder
-/// collects as the tokens go by, by the walk's own rule.
-///
-/// Recorded as positions (`LineChecks::walk_at`), not a flag, as the bad
-/// dates are: the builder reads the next item's tokens before an item ends,
-/// so a streamed parse splits them by chunk at the chunk's end.
+// What the descendants walk (`green::walk_descendants`) could report on,
+// for a caller that wants no occurrences: an invalid token or a second
+// BOM (its inline error), a cost spec with a shape defect or no closing brace, a link as a
+// metadata value, a `custom` or `pushmeta` directive (tag and link values).
+// The walk's one other product, the column-0 comments, the recorder
+// collects as the tokens go by, by the walk's own rule.
+//
+// Recorded as positions (`LineChecks::walk_at`), not a flag, as the bad
+// dates are: the builder reads the next item's tokens before an item ends,
+// so a streamed parse splits them by chunk at the chunk's end.
 
 /// What [`Recorder`] found, for the converter's checks.
 #[derive(Debug, Default)]
@@ -99,7 +99,7 @@ impl LineChecks {
     }
 
     /// Spike (streamed parse): nothing recorded.
-    pub(super) fn is_empty(&self) -> bool {
+    pub(super) const fn is_empty(&self) -> bool {
         self.flagged.is_empty()
             && self.bad_dates.is_empty()
             && self.walk_at.is_empty()
@@ -119,7 +119,7 @@ impl LineChecks {
     }
 
     /// Whether some `DATE` token is not a calendar date.
-    pub(super) fn has_bad_date(&self) -> bool {
+    pub(super) const fn has_bad_date(&self) -> bool {
         !self.bad_dates.is_empty()
     }
 

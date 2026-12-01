@@ -126,8 +126,13 @@ fn parse_via_cst_inner(
     // record its presence in the result. Spans index the original
     // source frame INCLUDING the BOM offset.
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
-    let mut conversion =
-        Conversion::new(source, stripped, has_leading_bom, collect_occurrences, use_green);
+    let mut conversion = Conversion::new(
+        source,
+        stripped,
+        has_leading_bom,
+        collect_occurrences,
+        use_green,
+    );
 
     // The green path builds with the line-check recorder, so its defect
     // checks read only the items it flags (`cst::line_checks`). The red path
@@ -193,8 +198,7 @@ pub fn parse_streamed_without_occurrences(
         ) {
             let checks = recorder.take_chunk(end);
             #[allow(clippy::expect_used)]
-            let source_file =
-                SourceFile::cast(root).expect("a chunk's root is a SOURCE_FILE");
+            let source_file = SourceFile::cast(root).expect("a chunk's root is a SOURCE_FILE");
             self.conversion.chunk(&source_file, Some(&checks));
         }
     }
@@ -269,7 +273,7 @@ struct Conversion<'s> {
 }
 
 impl<'s> Conversion<'s> {
-    fn new(
+    const fn new(
         source: &'s str,
         stripped: &'s str,
         has_leading_bom: bool,
@@ -601,7 +605,8 @@ impl<'s> Conversion<'s> {
                 | ast::Directive::Pushmeta(_)
                 | ast::Directive::Popmeta(_) => {
                     let span = node_content_span(directive.syntax(), bom_offset);
-                    let detached = crate::SyntaxNode::new_root(directive.syntax().green().to_owned());
+                    let detached =
+                        crate::SyntaxNode::new_root(directive.syntax().green().to_owned());
                     if let Some(detached) = ast::Directive::cast(detached) {
                         self.state_nodes.push((detached, span));
                     }

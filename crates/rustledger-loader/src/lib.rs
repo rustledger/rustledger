@@ -540,11 +540,8 @@ fn streaming_parse() -> Option<(usize, usize)> {
     static SETTING: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
     *SETTING.get_or_init(|| {
         let var = |name: &str| std::env::var(name).ok();
-        let num = |name: &str, default: usize| {
-            var(name)
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(default)
-        };
+        let num =
+            |name: &str, default: usize| var(name).and_then(|v| v.parse().ok()).unwrap_or(default);
         (var("RLEDGER_STREAMING_PARSE").as_deref() == Some("1")).then(|| {
             (
                 num("RLEDGER_STREAMING_CHUNK", 65_536),

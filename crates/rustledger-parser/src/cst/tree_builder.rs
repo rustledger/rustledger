@@ -327,7 +327,7 @@ impl TreeBuilder {
         if self.cache.tokens.len() > max {
             self.cache.tokens.clear();
             self.cache.nodes.clear();
-            for slot in self.cache.front.iter_mut() {
+            for slot in &mut *self.cache.front {
                 *slot = None;
             }
         }

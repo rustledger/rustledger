@@ -25,6 +25,7 @@
   "excluded": {
     "check/errors": "v0.24.0 spent 15,497,299,952 instructions here: error recovery was superlinear in that release (fixed since; main is 40-50x lower). Pinned at that value this workload could never trip the gate, so it is left out until the next release is pinned; PR comparisons and the nightly history still cover it.",
     "check-json/errors": "v0.24.0 spent 8,545,889,189 instructions here: error recovery was superlinear in that release (fixed since; main is 40-50x lower). Pinned at that value this workload could never trip the gate, so it is left out until the next release is pinned; PR comparisons and the nightly history still cover it.",
+    "check/hledger": "added after v0.24.0; pinned at the v0.25.0 re-pin",
     "lsp/open-diagnostics/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",
     "lsp/open-diagnostics/metadata": "added after v0.24.0; pinned at the v0.25.0 re-pin",
     "lsp/format/simple": "added after v0.24.0; pinned at the v0.25.0 re-pin",

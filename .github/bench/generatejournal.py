@@ -88,9 +88,11 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     numtxns, numaccts, depth = (int(a) for a in sys.argv[1:])
-    out = open(sys.stdout.fileno(), "w", encoding="ascii", newline="\n", buffering=1 << 20, closefd=False)
-    generate(numtxns, numaccts, depth, out)
-    out.flush()
+    # A buffered ASCII writer over stdout's descriptor (closefd=False leaves
+    # the descriptor itself to the interpreter); the `with` flushes and closes
+    # the wrapper.
+    with open(sys.stdout.fileno(), "w", encoding="ascii", newline="\n", buffering=1 << 20, closefd=False) as out:
+        generate(numtxns, numaccts, depth, out)
     return 0
 
 

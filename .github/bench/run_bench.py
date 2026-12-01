@@ -305,6 +305,7 @@ def run_capped(argv: list[str], env: dict[str, str], cap_s: float, cap_kb: int,
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
+                    # The group already exited between the check and the kill.
                     pass
                 proc.wait()
                 break

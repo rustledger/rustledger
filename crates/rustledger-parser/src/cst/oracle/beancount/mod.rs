@@ -584,7 +584,7 @@ const SHORTEST_EXHAUSTING_LINE: usize = lr::YYMAXDEPTH / 2;
 
 /// Whether beancount's parser could exhaust its stack on `source`, which
 /// rledger's own parse never reports: some line is at least
-/// [`SHORTEST_EXHAUSTING_LINE`] bytes long. A cheap, conservative test (one
+/// `SHORTEST_EXHAUSTING_LINE` bytes long. A cheap, conservative test (one
 /// scan for line ends) for a file rledger finds no error in, where the oracle
 /// is not otherwise run: on such a file, [`full_reference`] then says whether
 /// the stack really runs out ([`Reference::exhausted`]).

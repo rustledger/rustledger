@@ -869,7 +869,10 @@ use crate::types::{Error, LedgerOptions};
 /// v174: loader v89, unchanged; every directive kind beancount's grammar
 /// discards is left out of the loaded ledger, not only a transaction, so an
 /// `open` a syntax error fails opens nothing and a `Ledger`'s errors move.
-pub const CACHE_VERSION: u32 = 174;
+/// v175: loader v90 (#3188): an expression nested past beancount's parser
+/// stack is a parse error in an otherwise clean file, which an older entry
+/// replays without.
+pub const CACHE_VERSION: u32 = 175;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -901,7 +904,7 @@ pub const CACHE_VERSION: u32 = 174;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 89;
+const LOADER_CACHE_VERSION_PIN: u32 = 90;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

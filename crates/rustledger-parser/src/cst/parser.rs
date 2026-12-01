@@ -167,7 +167,7 @@ pub(super) trait BuildObserver {
 
 impl BuildObserver for () {}
 
-/// Spike (streamed parse): takes the tree a chunk at a time instead of
+/// Streamed parse (ADR-0011): takes the tree a chunk at a time instead of
 /// whole. Between top-level items, once the items built since the last
 /// chunk span at least [`Self::chunk_bytes`], the builder hands them over as
 /// a tree of their own ([`Self::chunk`]) and drops them; the tree it returns
@@ -194,7 +194,7 @@ pub(super) trait ChunkSink<O> {
 
 impl<O> ChunkSink<O> for () {}
 
-/// Spike (streamed parse): `PAD` nodes of any length, built from shared
+/// Streamed parse (ADR-0011): `PAD` nodes of any length, built from shared
 /// leaves, so a chunk's padding costs a few dozen children whatever its
 /// length rather than its length in bytes.
 pub(super) struct Padding {
@@ -239,7 +239,7 @@ impl Padding {
     }
 }
 
-/// Spike (streamed parse): [`build_structured_stripped`], handing the tree to
+/// Streamed parse (ADR-0011): [`build_structured_stripped`], handing the tree to
 /// `sink` a chunk at a time (see [`ChunkSink`]).
 pub(super) fn build_structured_stripped_chunked<O: BuildObserver, S: ChunkSink<O>>(
     stripped: &str,
@@ -280,7 +280,7 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
     cache: Option<&mut Option<TreeCache>>,
     sink: &mut S,
 ) -> SyntaxNode {
-    // Spike (streamed parse): the text handed over in chunks so far, and the
+    // Streamed parse (ADR-0011): the text handed over in chunks so far, and the
     // padding that stands in for it in the next chunk.
     fn flush<O, S: ChunkSink<O>>(
         builder: &mut TreeBuilder,
@@ -721,7 +721,7 @@ fn emit_directive_body<O: BuildObserver>(
 /// Termination: a blank line (NEWLINE alone, or WHITESPACE then
 /// NEWLINE), any non-indented top-level token, or EOF. Any open
 /// POSTING is closed before returning.
-// Spike: forced, as the chunked builder (`parse_structured_from_sink`) tipped
+// Forced, as the chunked builder (`parse_structured_from_sink`) tipped
 // the inliner into an out-of-line call per transaction (+2% on `check/simple`).
 #[allow(clippy::inline_always)]
 #[inline(always)]

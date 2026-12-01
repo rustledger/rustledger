@@ -299,7 +299,7 @@ impl TreeBuilder {
         self.children.push((shared, NodeOrToken::Node(node)));
     }
 
-    /// Spike (streamed parse): takes the root's finished children out of the
+    /// Streamed parse (ADR-0011): takes the root's finished children out of the
     /// builder, with their total length, leaving the root open and empty.
     /// Only between top-level items, where the root is the one open node.
     pub(super) fn take_top_level(&mut self) -> (Vec<Element>, usize) {
@@ -319,7 +319,7 @@ impl TreeBuilder {
         (kids, len)
     }
 
-    /// Spike (streamed parse): forgets the interned tokens and nodes once
+    /// Streamed parse (ADR-0011): forgets the interned tokens and nodes once
     /// the cache holds more than `max` tokens, so a streamed parse does not
     /// keep every distinct token of the file alive. Sharing decides memory
     /// only, never output (see the module docs).

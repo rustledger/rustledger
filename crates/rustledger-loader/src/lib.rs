@@ -530,35 +530,26 @@ pub fn plugins_in_run_order<'a>(plugins: &'a [Plugin], source_map: &SourceMap) -
     ordered
 }
 
-/// Spike (`perf/streaming-parse-spike`): whether the load path parses with
-/// the streamed parse (`rustledger_parser::parse_streamed_without_occurrences`),
-/// and its chunk size and token-cache bound. Off unless
-/// `RLEDGER_STREAMING_PARSE=1`; `RLEDGER_STREAMING_CHUNK` (bytes, default
-/// 65536) and `RLEDGER_STREAMING_MAX_TOKENS` (default 65536) tune it. Read
-/// once per process.
-fn streaming_parse() -> Option<(usize, usize)> {
-    static SETTING: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
-    *SETTING.get_or_init(|| {
-        let var = |name: &str| std::env::var(name).ok();
-        let num =
-            |name: &str, default: usize| var(name).and_then(|v| v.parse().ok()).unwrap_or(default);
-        (var("RLEDGER_STREAMING_PARSE").as_deref() == Some("1")).then(|| {
-            (
-                num("RLEDGER_STREAMING_CHUNK", 65_536),
-                num("RLEDGER_STREAMING_MAX_TOKENS", 65_536),
-            )
-        })
-    })
+/// Whether the load path builds each file's whole lossless tree before
+/// converting it, instead of streaming it (ADR-0011). A debugging escape
+/// hatch only, for bisecting a suspected streaming divergence:
+/// `RLEDGER_STREAMING_PARSE=0`. Both parses report the same result (the
+/// `streamed_parse_parity` tests and the `fuzz_streamed_eq_whole` target
+/// hold them to it); the streamed one does it without the tree in memory.
+/// Read once per process.
+fn whole_tree_parse() -> bool {
+    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WHOLE.get_or_init(|| std::env::var("RLEDGER_STREAMING_PARSE").is_ok_and(|v| v == "0"))
 }
 
-/// Parse a file's text as the load path does: without the LSP-only
-/// occurrences, and with its invalid UTF-8 reported (`invalid_utf8`).
+/// Parse a file's text as the load path does: streamed (ADR-0011), without
+/// the LSP-only occurrences, and with its invalid UTF-8 reported
+/// (`invalid_utf8`).
 fn parse_source(source: &SourceText) -> rustledger_parser::ParseResult {
-    let mut parsed = match streaming_parse() {
-        Some((chunk_bytes, max_tokens)) => {
-            rustledger_parser::parse_streamed_without_occurrences(source, chunk_bytes, max_tokens)
-        }
-        None => rustledger_parser::parse_without_occurrences(source),
+    let mut parsed = if whole_tree_parse() {
+        rustledger_parser::parse_without_occurrences(source)
+    } else {
+        rustledger_parser::parse_streamed_without_occurrences(source)
     };
     let invalid = invalid_utf8::invalid_utf8_errors(source);
     parsed.errors.extend(invalid);

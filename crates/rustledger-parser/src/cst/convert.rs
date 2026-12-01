@@ -159,20 +159,37 @@ fn parse_via_cst_inner(
     conversion.finish(nesting.is_outermost(), syntax_root)
 }
 
-/// Spike (streamed parse, `perf/streaming-parse-spike`): [`crate::parse_without_occurrences`],
-/// converting the tree a chunk of top-level items at a time as the builder
-/// finishes it and dropping each chunk's tree after, instead of building
-/// the whole file's tree and converting it afterwards. The result is the
-/// same but for `syntax_root`, which is an empty `SOURCE_FILE` (so the
-/// formatter's `alignment` is not available): for the loader, which reads
-/// neither.
+/// The smallest chunk of a streamed parse, in bytes of source (ADR-0011,
+/// "Defaults").
+const STREAMED_CHUNK_BYTES: usize = 2_048;
+/// The most tokens the tree builder's cache keeps across the chunks of a
+/// streamed parse before it is emptied (ADR-0011, "Defaults").
+const STREAMED_MAX_CACHED_TOKENS: usize = 16_384;
+
+/// The loader's parse (ADR-0011): [`crate::parse_without_occurrences`], a
+/// chunk of top-level items at a time.
 ///
-/// `chunk_bytes` is the smallest chunk in bytes of source (0: every item is
-/// a chunk); `max_cached_tokens` bounds the tree builder's token cache,
-/// which otherwise keeps every distinct token of the file alive.
+/// It converts the tree a chunk at a time as the builder finishes it and
+/// drops each chunk's tree after, instead of building the whole file's tree
+/// and converting it afterwards. The result is the same but for
+/// `syntax_root`, which is an empty `SOURCE_FILE` (so the formatter's
+/// `alignment` and the tree-reading `ParseResult` methods have nothing to
+/// read): for the loader, which reads neither. Peak memory no longer holds
+/// the file's tree.
+#[must_use]
+pub fn parse_streamed_without_occurrences(source: &str) -> ParseResult {
+    parse_streamed_with(source, STREAMED_CHUNK_BYTES, STREAMED_MAX_CACHED_TOKENS)
+}
+
+/// [`parse_streamed_without_occurrences`] with its two settings given:
+/// `chunk_bytes`, the smallest chunk in bytes of source (0: every item is a
+/// chunk), and `max_cached_tokens`, past which the tree builder's token
+/// cache is emptied between chunks (it otherwise keeps every distinct token
+/// of the file alive). For the parity tests and the `fuzz_streamed_eq_whole`
+/// target, which run it at the smallest chunks.
 #[doc(hidden)]
 #[must_use]
-pub fn parse_streamed_without_occurrences(
+pub fn parse_streamed_with(
     source: &str,
     chunk_bytes: usize,
     max_cached_tokens: usize,

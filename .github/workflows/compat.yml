@@ -1864,6 +1864,18 @@ jobs:
             --categories-json "$RUNNER_TEMP/parity-categories.json" \
             --minimize 10 \
             --check
+      # The loader's streamed parse (ADR-0011) against the whole-tree parse,
+      # on the same fuzz and compat corpora: every observable of the
+      # `ParseResult` at four chunk sizes, the smallest one item per chunk.
+      # A pass that reads across top-level items without the streaming
+      # boundary carrying what it reads diverges here. The test fails when it
+      # finds no files, so a missing corpus cannot pass it.
+      - name: Streamed parse equals the whole-tree parse
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          STREAMED_PARITY_DIRS: ${{ runner.temp }}/fuzz:tests/compatibility/files
+        run: cargo test --release -p rustledger-parser --test streamed_parse_parity test_streamed_parse_equals_whole_on_files -- --nocapture
       - name: Report to the job summary
         if: always()
         run: |

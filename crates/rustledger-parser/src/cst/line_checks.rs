@@ -81,7 +81,7 @@ pub(super) struct LineChecks {
 }
 
 impl LineChecks {
-    /// Spike (streamed parse): takes out what was recorded before `end`
+    /// Streamed parse (ADR-0011): takes out what was recorded before `end`
     /// (stripped frame), the chunk that ends there, leaving what the builder
     /// already read past it.
     pub(super) fn split_before(&mut self, end: usize) -> Self {
@@ -98,7 +98,7 @@ impl LineChecks {
         }
     }
 
-    /// Spike (streamed parse): nothing recorded.
+    /// Streamed parse (ADR-0011): nothing recorded.
     pub(super) const fn is_empty(&self) -> bool {
         self.flagged.is_empty()
             && self.bad_dates.is_empty()
@@ -240,7 +240,7 @@ impl<'s> Recorder<'s> {
         self.checks
     }
 
-    /// Spike (streamed parse): what was recorded for the chunk that ends at
+    /// Streamed parse (ADR-0011): what was recorded for the chunk that ends at
     /// `end` (see [`LineChecks::split_before`]).
     pub(super) fn take_chunk(&mut self, end: usize) -> LineChecks {
         self.checks.split_before(end)

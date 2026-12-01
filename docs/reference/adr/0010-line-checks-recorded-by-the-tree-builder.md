@@ -4,6 +4,12 @@
 
 Accepted and implemented.
 
+**Amended by [ADR-0011](0011-streamed-loader-parse.md):** in the loader's streamed
+parse the converter takes the recorder's verdicts a chunk at a time
+(`Recorder::take_chunk`). The builder reads the next item's tokens before an
+item ends, so the walk triggers and the invalid dates are recorded as
+positions, not flags, and split at the chunk's end.
+
 ## Context
 
 Since #2802 the converter holds every line of a ledger to beancount's

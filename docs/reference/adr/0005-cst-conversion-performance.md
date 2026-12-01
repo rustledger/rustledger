@@ -4,6 +4,13 @@
 
 Accepted (June 2026).
 
+**Amended by [ADR-0011](0011-streamed-loader-parse.md):** the loader no longer
+keeps a file's whole tree. It converts the tree a chunk of top-level items at a
+time and drops each chunk after, which removes the tree from the load path's
+peak memory. That is a memory decision and rewrites no converter, so the
+"single-pass converters: do not pursue" and green-rewrite conclusions below
+(which are about CPU time) stand.
+
 **Decision:** ship the parse cache (recommendation 1) and accept the cold-parse
 CST cost (recommendation 2). The **green-tree rewrite (Phase 2) is declined** -
 the empirical findings put its ceiling at ~20-25% off cold parse for a large,

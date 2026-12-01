@@ -1,5 +1,5 @@
-//! Spike (`perf/streaming-parse-spike`): the streamed parse
-//! (`parse_streamed_without_occurrences`, which converts the tree a chunk of
+//! The loader's streamed parse (ADR-0011,
+//! `parse_streamed_without_occurrences`, which converts the tree a chunk of
 //! top-level items at a time and drops each chunk's tree) reports exactly
 //! what the whole-tree lean parse (`parse_without_occurrences`) reports:
 //! directives with their spans, errors in order, options, includes, plugins,
@@ -9,16 +9,19 @@
 //!
 //! `STREAMED_PARITY_DIRS` (colon-separated) adds every file under those
 //! directories to `streamed_equals_whole_on_files` (the fuzz and compat
-//! corpora); without it the test reads the ledgers tracked in the repo.
+//! corpora); without it the test reads the ledgers tracked in the repo. CI
+//! sets it in the `parse-error-parity` job (`compat.yml`), over the pinned
+//! fuzz corpus and the compat corpus. The generated-ledger property test
+//! runs in every `cargo test`; `STREAMED_PARITY_CASES` raises its count.
 
 use proptest::prelude::*;
 use rustledger_parser::{
-    ParseResult, parse_streamed_without_occurrences, parse_without_occurrences,
+    ParseResult, parse_streamed_with, parse_without_occurrences,
 };
 
 /// `(chunk_bytes, max_cached_tokens)`: one item per chunk with and without
 /// trimming the cache, small chunks, and the loader's default.
-const CONFIGS: [(usize, usize); 4] = [(0, usize::MAX), (0, 0), (100, 8), (65_536, 65_536)];
+const CONFIGS: [(usize, usize); 4] = [(0, usize::MAX), (0, 0), (100, 8), (2_048, 16_384)];
 
 fn observables(r: &ParseResult) -> Vec<(&'static str, String)> {
     vec![
@@ -39,7 +42,7 @@ fn differences(source: &str) -> Vec<String> {
     let whole = observables(&parse_without_occurrences(source));
     let mut out = Vec::new();
     for (chunk, max_tokens) in CONFIGS {
-        let streamed = observables(&parse_streamed_without_occurrences(
+        let streamed = observables(&parse_streamed_with(
             source, chunk, max_tokens,
         ));
         for ((name, a), (_, b)) in whole.iter().zip(&streamed) {

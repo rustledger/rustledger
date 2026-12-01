@@ -1,0 +1,269 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "width": 550,
+  "height": 320,
+  "background": "#0d1117",
+  "padding": 12,
+  "title": {
+    "text": "Throughput: flat balance report, first run",
+    "subtitle": [
+      "transactions per second, cold (no cache), higher is better",
+      "rustledger b03a93bde \u00b7 Tackler 26.10.1 \u00b7 ledger 3.4.1 \u00b7 hledger 1.99.6 \u00b7 beancount 3.2.3 / 2.3.6"
+    ],
+    "color": "#e6edf3",
+    "subtitleColor": "#8b949e",
+    "fontSize": 16,
+    "subtitleFontSize": 12,
+    "font": "JetBrains Mono, Fira Code, SF Mono, Menlo, monospace",
+    "subtitleFont": "JetBrains Mono, Fira Code, SF Mono, Menlo, monospace",
+    "anchor": "start",
+    "subtitlePadding": 6
+  },
+  "config": {
+    "font": "JetBrains Mono, Fira Code, SF Mono, Menlo, monospace",
+    "axis": {
+      "labelColor": "#8b949e",
+      "titleColor": "#e6edf3",
+      "gridColor": "#21262d",
+      "domainColor": "#30363d",
+      "tickColor": "#30363d",
+      "labelFontSize": 12,
+      "titleFontSize": 12
+    },
+    "legend": {
+      "labelColor": "#e6edf3",
+      "titleColor": "#e6edf3",
+      "labelFontSize": 12,
+      "labelLimit": 260
+    },
+    "view": {
+      "stroke": null
+    }
+  },
+  "data": {
+    "values": [
+      {
+        "tool": "rustledger",
+        "label": "rustledger",
+        "txns": 10000,
+        "size": "10K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 173611,
+        "seconds": 0.058,
+        "rss_mb": 22.2
+      },
+      {
+        "tool": "ledger",
+        "label": "ledger (C++)",
+        "txns": 10000,
+        "size": "10K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 33681,
+        "seconds": 0.297,
+        "rss_mb": 47.5
+      },
+      {
+        "tool": "hledger",
+        "label": "hledger (Haskell)",
+        "txns": 10000,
+        "size": "10K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 33681,
+        "seconds": 0.297,
+        "rss_mb": 110.1
+      },
+      {
+        "tool": "tackler",
+        "label": "Tackler (Rust)",
+        "txns": 10000,
+        "size": "10K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 364964,
+        "seconds": 0.027,
+        "rss_mb": 42.5
+      },
+      {
+        "tool": "beancount",
+        "label": "beancount 3 (Python)",
+        "txns": 10000,
+        "size": "10K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 13365,
+        "seconds": 0.748,
+        "rss_mb": 69.3
+      },
+      {
+        "tool": "beancount2",
+        "label": "beancount 2 (Python)",
+        "txns": 10000,
+        "size": "10K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 16145,
+        "seconds": 0.619,
+        "rss_mb": 64.7
+      },
+      {
+        "tool": "rustledger",
+        "label": "rustledger",
+        "txns": 100000,
+        "size": "100K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 239292,
+        "seconds": 0.418,
+        "rss_mb": 99.2
+      },
+      {
+        "tool": "ledger",
+        "label": "ledger (C++)",
+        "txns": 100000,
+        "size": "100K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 3874,
+        "seconds": 25.81,
+        "rss_mb": 352.3
+      },
+      {
+        "tool": "hledger",
+        "label": "hledger (Haskell)",
+        "txns": 100000,
+        "size": "100K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 42810,
+        "seconds": 2.336,
+        "rss_mb": 507.3
+      },
+      {
+        "tool": "tackler",
+        "label": "Tackler (Rust)",
+        "txns": 100000,
+        "size": "100K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 630915,
+        "seconds": 0.159,
+        "rss_mb": 152.3
+      },
+      {
+        "tool": "beancount",
+        "label": "beancount 3 (Python)",
+        "txns": 100000,
+        "size": "100K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 9756,
+        "seconds": 10.25,
+        "rss_mb": 368.1
+      },
+      {
+        "tool": "beancount2",
+        "label": "beancount 2 (Python)",
+        "txns": 100000,
+        "size": "100K",
+        "date": "2026-12-01",
+        "status": "ok",
+        "tps": 8977,
+        "seconds": 11.14,
+        "rss_mb": 363.6
+      }
+    ]
+  },
+  "encoding": {
+    "x": {
+      "field": "txns",
+      "type": "quantitative",
+      "scale": {
+        "type": "log",
+        "domain": [
+          6666.666666666667,
+          150000.0
+        ]
+      },
+      "axis": {
+        "title": "transactions in the journal (log scale)",
+        "values": [
+          10000,
+          100000
+        ],
+        "labelExpr": "datum.value >= 1000000 ? format(datum.value / 1000000, 'd') + 'M' : format(datum.value / 1000, 'd') + 'K'"
+      }
+    },
+    "y": {
+      "field": "tps",
+      "type": "quantitative",
+      "scale": {
+        "type": "log"
+      },
+      "axis": {
+        "title": "transactions / second (log scale)",
+        "format": "~s"
+      }
+    },
+    "color": {
+      "field": "label",
+      "type": "nominal",
+      "title": null,
+      "scale": {
+        "domain": [
+          "rustledger",
+          "Tackler (Rust)",
+          "ledger (C++)",
+          "hledger (Haskell)",
+          "beancount 3 (Python)",
+          "beancount 2 (Python)"
+        ],
+        "range": [
+          "#00d4aa",
+          "#3498db",
+          "#9b59b6",
+          "#e74c3c",
+          "#f4b942",
+          "#c0882a"
+        ]
+      },
+      "legend": {
+        "orient": "right"
+      }
+    }
+  },
+  "layer": [
+    {
+      "mark": {
+        "type": "line",
+        "strokeWidth": 2.5
+      }
+    },
+    {
+      "mark": {
+        "type": "point",
+        "filled": true,
+        "size": 60,
+        "opacity": 1
+      },
+      "encoding": {
+        "tooltip": [
+          {
+            "field": "label"
+          },
+          {
+            "field": "size"
+          },
+          {
+            "field": "tps"
+          },
+          {
+            "field": "date"
+          }
+        ]
+      }
+    }
+  ]
+}

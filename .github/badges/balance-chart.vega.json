@@ -2,7 +2,7 @@
   "$schema": "https://vega.github.io/schema/vega/v5.json",
   "description": "Template for the nightly wall-clock charts (validation-chart, balance-chart). bench.yml / render_charts.py fill in the title, signals and the `benchmarks` values; every other property is rendered as written here.",
   "width": 550,
-  "height": 300,
+  "height": 450,
   "padding": {
     "left": 10,
     "right": 10,
@@ -18,7 +18,7 @@
   "signals": [
     {
       "name": "max_ms",
-      "value": 828.1
+      "value": 748.2
     },
     {
       "name": "bench_date",
@@ -26,7 +26,11 @@
     },
     {
       "name": "footnote",
-      "value": "ledger and hledger have no load cache: their warm bar is a second run"
+      "value": "Tackler, ledger, hledger: no load cache, their warm bar is a second run"
+    },
+    {
+      "name": "versions",
+      "value": "rustledger b03a93bde \u00b7 Tackler 26.10.1 \u00b7 ledger 3.4.1 \u00b7 hledger 1.99.6 \u00b7 beancount 3.2.3 / 2.3.6"
     },
     {
       "name": "smallBarThreshold",
@@ -41,8 +45,8 @@
           "tool": "rustledger",
           "label": "rustledger",
           "mode": "cold",
-          "time_ms": 34.8,
-          "baseline_ms": 828.1,
+          "time_ms": 57.6,
+          "baseline_ms": 748.2,
           "color": "#00d4aa",
           "cached": true
         },
@@ -50,17 +54,35 @@
           "tool": "rustledger",
           "label": "rustledger",
           "mode": "warm",
-          "time_ms": 16.8,
-          "baseline_ms": 453.3,
+          "time_ms": 32.6,
+          "baseline_ms": 441.8,
           "color": "#00d4aa",
           "cached": true
         },
         {
+          "tool": "tackler",
+          "label": "Tackler (Rust)",
+          "mode": "cold",
+          "time_ms": 27.4,
+          "baseline_ms": 748.2,
+          "color": "#3498db",
+          "cached": true
+        },
+        {
+          "tool": "tackler",
+          "label": "Tackler (Rust)",
+          "mode": "warm",
+          "time_ms": 26.3,
+          "baseline_ms": 441.8,
+          "color": "#3498db",
+          "cached": false
+        },
+        {
           "tool": "ledger",
           "label": "ledger (C++)",
           "mode": "cold",
-          "time_ms": 55.5,
-          "baseline_ms": 828.1,
+          "time_ms": 296.9,
+          "baseline_ms": 748.2,
           "color": "#9b59b6",
           "cached": true
         },
@@ -68,8 +90,8 @@
           "tool": "ledger",
           "label": "ledger (C++)",
           "mode": "warm",
-          "time_ms": 55.7,
-          "baseline_ms": 453.3,
+          "time_ms": 244.3,
+          "baseline_ms": 441.8,
           "color": "#9b59b6",
           "cached": false
         },
@@ -77,8 +99,8 @@
           "tool": "hledger",
           "label": "hledger (Haskell)",
           "mode": "cold",
-          "time_ms": 449.8,
-          "baseline_ms": 828.1,
+          "time_ms": 296.9,
+          "baseline_ms": 748.2,
           "color": "#e74c3c",
           "cached": true
         },
@@ -86,27 +108,45 @@
           "tool": "hledger",
           "label": "hledger (Haskell)",
           "mode": "warm",
-          "time_ms": 442.6,
-          "baseline_ms": 453.3,
+          "time_ms": 253.6,
+          "baseline_ms": 441.8,
           "color": "#e74c3c",
           "cached": false
         },
         {
           "tool": "beancount",
-          "label": "beancount (Python)",
+          "label": "beancount 3 (Python)",
           "mode": "cold",
-          "time_ms": 828.1,
-          "baseline_ms": 828.1,
+          "time_ms": 748.2,
+          "baseline_ms": 748.2,
           "color": "#f4b942",
           "cached": true
         },
         {
           "tool": "beancount",
-          "label": "beancount (Python)",
+          "label": "beancount 3 (Python)",
           "mode": "warm",
-          "time_ms": 453.3,
-          "baseline_ms": 453.3,
+          "time_ms": 441.8,
+          "baseline_ms": 441.8,
           "color": "#f4b942",
+          "cached": true
+        },
+        {
+          "tool": "beancount2",
+          "label": "beancount 2 (Python)",
+          "mode": "cold",
+          "time_ms": 619.4,
+          "baseline_ms": 748.2,
+          "color": "#c0882a",
+          "cached": true
+        },
+        {
+          "tool": "beancount2",
+          "label": "beancount 2 (Python)",
+          "mode": "warm",
+          "time_ms": 403.9,
+          "baseline_ms": 441.8,
+          "color": "#c0882a",
           "cached": true
         }
       ],
@@ -695,10 +735,38 @@
           }
         }
       }
+    },
+    {
+      "type": "text",
+      "encode": {
+        "enter": {
+          "x": {
+            "signal": "width"
+          },
+          "y": {
+            "signal": "height + 44"
+          },
+          "text": {
+            "signal": "versions"
+          },
+          "fill": {
+            "value": "#6e7681"
+          },
+          "fontSize": {
+            "value": 11
+          },
+          "baseline": {
+            "value": "middle"
+          },
+          "align": {
+            "value": "right"
+          }
+        }
+      }
     }
   ],
   "title": {
-    "text": "Balance Report: Parse + Compute (10K transactions)",
+    "text": "Balance Report: Parse + Compute (hledger's 10K-txn journal)",
     "subtitle": "cold: caches off, every run parses the whole file \u00b7 warm: each tool's own cache on",
     "font": "JetBrains Mono, Fira Code, SF Mono, Menlo, monospace",
     "color": "#e6edf3",

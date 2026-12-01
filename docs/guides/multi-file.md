@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Multi-file Ledgers description: Organizing large ledgers across multiple files
+---
+title: Multi-file Ledgers
+description: Organizing large ledgers across multiple files
+---
 
 # Multi-file Ledgers
 

@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Integration Guide description: Embedding rustledger in applications and other languages
+---
+title: Integration Guide
+description: Embedding rustledger in applications and other languages
+---
 
 # Integration Guide
 

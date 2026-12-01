@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Reference description: Technical reference documentation
+---
+title: Reference
+description: Technical reference documentation
+---
 
 # Reference
 

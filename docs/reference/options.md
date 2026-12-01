@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Options Reference description: Beancount file options
+---
+title: Options Reference
+description: Beancount file options
+---
 
 # Options Reference
 

@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger lint description: Run non-fatal advisory passes over a ledger
+---
+title: rledger lint
+description: Run non-fatal advisory passes over a ledger
+---
 
 # rledger lint
 

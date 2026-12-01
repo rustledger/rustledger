@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Performance description: How fast rustledger is next to Ledger, hledger, Tackler and Beancount, and how that is measured
+---
+title: Performance
+description: How fast rustledger is next to Ledger, hledger, Tackler and Beancount, and how that is measured
+---
 
 # Performance
 

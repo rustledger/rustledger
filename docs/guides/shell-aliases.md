@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Shell Aliases description: Create shortcuts for common commands
+---
+title: Shell Aliases
+description: Create shortcuts for common commands
+---
 
 # Shell Aliases
 

@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Budgeting description: Track budgets and compare against actual spending
+---
+title: Budgeting
+description: Track budgets and compare against actual spending
+---
 
 # Budgeting
 

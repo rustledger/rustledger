@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rledger config description: Manage rustledger configuration
+---
+title: rledger config
+description: Manage rustledger configuration
+---
 
 # rledger config
 

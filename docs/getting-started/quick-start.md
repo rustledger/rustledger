@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Quick Start description: Your first rustledger commands
+---
+title: Quick Start
+description: Your first rustledger commands
+---
 
 # Quick Start
 

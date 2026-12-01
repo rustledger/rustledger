@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: rustledger Documentation description: A blazing-fast Rust implementation of Beancount
+---
+title: rustledger Documentation
+description: A blazing-fast Rust implementation of Beancount
+---
 
 # rustledger Documentation
 

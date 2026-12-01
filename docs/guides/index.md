@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Guides description: Tutorials and how-to guides
+---
+title: Guides
+description: Tutorials and how-to guides
+---
 
 # Guides
 

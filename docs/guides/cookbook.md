@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Cookbook description: Practical examples for common financial scenarios
+---
+title: Cookbook
+description: Practical examples for common financial scenarios
+---
 
 # Cookbook
 

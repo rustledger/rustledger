@@ -1,6 +1,7 @@
-______________________________________________________________________
-
-## title: Getting Started description: Install and configure rustledger
+---
+title: Getting Started
+description: Install and configure rustledger
+---
 
 # Getting Started
 

@@ -441,16 +441,16 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/validation-chart.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/validation-chart.svg">
-  <img alt="Validation Benchmark" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/validation-chart.png" width="100%">
+  <img alt="Validation benchmark: parse + check time per tool on a 10K-transaction ledger, cold (caches off) and warm (each tool's own cache on)" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/validation-chart.png" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.svg">
-  <img alt="Balance Report Benchmark" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.png" width="100%">
+  <img alt="Balance report benchmark: parse + compute time per tool on a 10K-transaction ledger, cold (caches off) and warm (each tool's own cache on)" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/balance-chart.png" width="100%">
 </picture>
 
-<sub>Benchmarks run nightly on 10K-transaction ledgers, built from `main` with caches off, so every run parses the whole file. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
+<sub>Benchmarks run nightly on 10K-transaction ledgers, built from `main`. Cold: caches off, every run parses the whole file. Warm: each tool's own load cache on, as in everyday use (ledger and hledger have none). Speedups compare against beancount in the same mode. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
 
 <details>
 <summary><strong>Benchmark details</strong></summary>

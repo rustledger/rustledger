@@ -127,12 +127,25 @@ Located in `crates/*/benches/`. Each crate has focused benchmarks:
 
 **Test data:** 10,000 synthetic transactions generated deterministically (seed=42)
 
-**Cold cache:** every timed run sets `BEANCOUNT_DISABLE_LOAD_CACHE=1`, which turns off both
-rledger's and beancount's on-disk parse caches. With them on, hyperfine's warmup writes the
-cache and every measured run is a cache hit that never parses (`rledger check` on this workload
-is ~535M instructions cold, ~172M warm), so a parser regression does not show. rledger's
-cache-hit path is timed separately and recorded as `rustledger_warm_ms`. History entries
-recorded cold carry `"cache": "cold"`; earlier entries were warm and are not comparable.
+**Cold and warm:** every tool is timed twice in each benchmark, with the same commands, file and
+hyperfine settings; only the load-cache state differs.
+
+- **Cold** (`<tool>_ms` in the history): `BEANCOUNT_DISABLE_LOAD_CACHE=1` turns off both
+  rledger's and beancount's on-disk load caches and any cache file is deleted first, so every
+  run parses the whole file. With the caches on, every run is a cache hit that never parses
+  (`rledger check` on this workload is ~535M instructions cold, ~172M warm), so a parser
+  regression only shows here.
+- **Warm** (`<tool>_warm_ms`): each tool's own cache on and written before the timed runs, so
+  every rledger and beancount run is a cache hit. beancount writes its pickle cache only for
+  loads over 1 s, which this ledger is not, so `.github/bench/beancount_cache.py seed` writes it
+  through beancount's own loader first, and `verify` fails the job unless the timed runs hit it.
+  ledger and hledger have no load cache, so their warm run is a second measurement;
+  `warm_load_cache` in each entry lists the tools that have one.
+
+The charts show both bars per tool; speedups compare against beancount in the same mode.
+Entries carry `"cache": "cold"` from #3103 on (earlier `*_ms` fields timed a cache hit and are
+not comparable); `*_warm_ms` for every tool exists from the cold/warm charts on, with only
+`rustledger_warm_ms` (validation) before that.
 
 **Results location:**
 
@@ -465,12 +478,18 @@ View the benchmark charts on the `benchmarks` branch:
 
 - `validation-chart.svg` - Validation performance comparison
 - `balance-chart.svg` - Balance computation comparison
-- `validation-chart.vega.json` - Vega spec (editable)
-- `balance-chart.vega.json` - Vega spec (editable)
+- `validation-chart.vega.json` - rendered Vega spec
+- `balance-chart.vega.json` - rendered Vega spec
 
-The Vega specs and SVGs are generated and committed automatically by the
-`bench.yml` workflow (which renders them with `vg2svg` from the `vega`/`vega-lite`/`vega-cli`
-npm packages); there is no standalone local chart-generation script.
+The template both charts are filled from is `.github/bench/chart-spec.json` in this repo, filled
+by `.github/bench/render_charts.py` and rendered with `vg2svg` (the `vega`/`vega-cli` npm
+packages). To try a chart change locally, render a history entry:
+
+```bash
+python3 .github/bench/render_charts.py render --history validation-history.json \
+  --kind validation --out validation-chart.vega.json
+vg2svg validation-chart.vega.json validation-chart.svg
+```
 
 ## Performance Regression Detection
 

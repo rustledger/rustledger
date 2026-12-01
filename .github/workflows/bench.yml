@@ -6,13 +6,29 @@
 #
 # Note: rustledger & beancount use .beancount format; ledger & hledger use .ledger format
 #
-# Every timed run is COLD: `BEANCOUNT_DISABLE_LOAD_CACHE=1` (Python beancount's
-# own variable, which rledger honors to match) turns off both tools' on-disk
-# parse caches. With the caches on, hyperfine's warmup wrote them and every
-# measured run was a cache hit that never parsed: `rledger check` on the 10K
-# workload is ~535M instructions cold against ~172M warm, so a parser
-# regression was invisible in this chart however large it was. The cache-hit
-# path is still timed, as a secondary `rustledger_warm_ms` series.
+# Every tool is timed twice, in both benchmarks, with the same binaries, file
+# and hyperfine settings; only the load-cache state differs:
+#
+# - COLD (`*_ms` in the history, the chart's solid bars):
+#   `BEANCOUNT_DISABLE_LOAD_CACHE=1` (Python beancount's own variable, which
+#   rledger honors to match) turns off both tools' on-disk load caches, and
+#   any cache file is deleted first, so every run parses the whole file. Before
+#   #3103 the warmup wrote the caches and every "measured" run was a cache hit
+#   that never parsed: `rledger check` on the 10K workload is ~535M
+#   instructions cold against ~172M warm, so a parser regression was invisible.
+# - WARM (`*_warm_ms`, the faded bars): each tool's own cache on and written
+#   before the timed runs, so every timed rledger and beancount run is a cache
+#   hit, as when re-running on an unchanged ledger. rledger's warmup writes
+#   `.benchmark.beancount.cache`; beancount only writes its
+#   `.benchmark.beancount.picklecache` for loads over 1 s, which this ledger is
+#   not, so `.github/bench/beancount_cache.py seed` writes it through
+#   beancount's own loader first, and `verify` fails the job unless the timed
+#   runs really hit it. ledger and hledger have no load cache: their warm run
+#   is a plain second measurement (`warm_load_cache` in the history lists the
+#   tools that have one; the chart footnotes it).
+#
+# Speedups are against beancount in the same mode (cold vs cold, warm vs warm).
+# The chart template and renderer live in `.github/bench/`.
 #
 # Wall-clock numbers here are for the cross-tool comparison and the published
 # charts, NOT for regression gating: shared-runner noise is about +/-15%,
@@ -203,106 +219,32 @@ jobs:
       - name: Run validation benchmarks
         id: bench_validation
         env:
-          # Cold: no parse cache for rledger or bean-check (see the header).
-          # The warmup still runs; it now warms only the page cache and
-          # Python's imports, which is what a warmup is for.
-          BEANCOUNT_DISABLE_LOAD_CACHE: 1
+          BENCH: validation
+          OUT_INFIX: val
         run: |
           set -euo pipefail
-          echo "=== Validation Benchmark (parse + check, cold cache) ==="
-          hyperfine \
-            --warmup 3 \
-            --runs 10 \
-            --export-json bench-validation.json \
-            --command-name 'rustledger' './target/release/rledger check benchmark.beancount' \
-            --command-name 'beancount' 'bean-check benchmark.beancount' \
-            --command-name 'ledger' 'ledger -f benchmark.ledger accounts' \
+          # Cold and warm runs share these exact commands and settings.
+          cmds=(
+            --command-name 'rustledger' './target/release/rledger check benchmark.beancount'
+            --command-name 'beancount' 'bean-check benchmark.beancount'
+            --command-name 'ledger' 'ledger -f benchmark.ledger accounts'
             --command-name 'hledger' 'hledger check -f benchmark.ledger'
-
-          # Secondary series: rledger's cache-hit path, with the cache ENABLED
-          # so the warmup writes `.benchmark.beancount.cache` and every
-          # measured run reads it. It is what re-running `check` on an
-          # unchanged ledger costs, and it has regressed on its own before
-          # (PR #2104).
-          echo "=== Validation Benchmark (rustledger, warm cache) ==="
-          env -u BEANCOUNT_DISABLE_LOAD_CACHE hyperfine \
-            --warmup 3 \
-            --runs 10 \
-            --export-json bench-validation-warm.json \
-            --command-name 'rustledger-warm' './target/release/rledger check benchmark.beancount'
-          # Leave no cache behind for any later step to hit by accident.
-          rm -f .benchmark.beancount.cache
-
-          # Extract results
-          python3 << 'EOF'
-          import json
-          import os
-
-          with open('bench-validation.json') as f:
-              results = json.load(f)
-
-          times = {}
-          for r in results['results']:
-              name = r['command']
-              mean_ms = r['mean'] * 1000
-              times[name] = round(mean_ms, 1)
-          with open('bench-validation-warm.json') as f:
-              for r in json.load(f)['results']:
-                  times[r['command']] = round(r['mean'] * 1000, 1)
-
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write(f"rustledger_val_ms={times.get('rustledger', 0)}\n")
-              f.write(f"rustledger_warm_val_ms={times.get('rustledger-warm', 0)}\n")
-              f.write(f"beancount_val_ms={times.get('beancount', 0)}\n")
-              f.write(f"ledger_val_ms={times.get('ledger', 0)}\n")
-              f.write(f"hledger_val_ms={times.get('hledger', 0)}\n")
-
-          print(f"rustledger: {times.get('rustledger')}ms cold, {times.get('rustledger-warm')}ms warm cache")
-          print(f"beancount:  {times.get('beancount')}ms")
-          print(f"ledger:     {times.get('ledger')}ms")
-          print(f"hledger:    {times.get('hledger')}ms")
-          EOF
+          )
+          source .github/bench/cold-warm.sh
       - name: Run balance benchmarks
         id: bench_balance
         env:
-          # Cold, like the validation benchmark (see the header).
-          BEANCOUNT_DISABLE_LOAD_CACHE: 1
+          BENCH: balance
+          OUT_INFIX: bal
         run: |
-          echo "=== Balance Report Benchmark (parse + compute, cold cache) ==="
-          hyperfine \
-            --warmup 3 \
-            --runs 10 \
-            --export-json bench-balance.json \
-            --command-name 'rustledger' './target/release/rledger report benchmark.beancount balances > /dev/null' \
-            --command-name 'beancount' 'bean-query -q benchmark.beancount BALANCES > /dev/null' \
-            --command-name 'ledger' 'ledger -f benchmark.ledger balance > /dev/null' \
+          set -euo pipefail
+          cmds=(
+            --command-name 'rustledger' './target/release/rledger report benchmark.beancount balances > /dev/null'
+            --command-name 'beancount' 'bean-query -q benchmark.beancount BALANCES > /dev/null'
+            --command-name 'ledger' 'ledger -f benchmark.ledger balance > /dev/null'
             --command-name 'hledger' 'hledger -f benchmark.ledger balance > /dev/null'
-
-          # Extract results
-          python3 << 'EOF'
-          import json
-          import os
-
-          with open('bench-balance.json') as f:
-              results = json.load(f)
-
-          times = {}
-          for r in results['results']:
-              name = r['command']
-              mean_ms = r['mean'] * 1000
-              times[name] = round(mean_ms, 1)
-
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write(f"rustledger_bal_ms={times.get('rustledger', 0)}\n")
-              f.write(f"beancount_bal_ms={times.get('beancount', 0)}\n")
-              f.write(f"ledger_bal_ms={times.get('ledger', 0)}\n")
-              f.write(f"hledger_bal_ms={times.get('hledger', 0)}\n")
-
-          print(f"rustledger: {times.get('rustledger')}ms")
-          print(f"beancount:  {times.get('beancount')}ms")
-          print(f"ledger:     {times.get('ledger')}ms")
-          print(f"hledger:    {times.get('hledger')}ms")
-          EOF
+          )
+          source .github/bench/cold-warm.sh
       - name: Run memory profiling
         id: bench_memory
         env:
@@ -336,138 +278,34 @@ jobs:
           measure_memory "beancount" "bean-check benchmark.beancount"
           measure_memory "ledger" "ledger -f benchmark.ledger accounts"
           measure_memory "hledger" "hledger check -f benchmark.ledger"
-      - name: Fetch existing data and spec templates from benchmarks branch
+      - name: Fetch existing history from benchmarks branch
         run: |
           mkdir -p .github/badges
           BASE_URL="https://raw.githubusercontent.com/${{ github.repository }}/benchmarks/.github/badges"
-          # Fetch history files
           curl -sSf "$BASE_URL/validation-history.json" -o .github/badges/validation-history.json 2>/dev/null || echo "[]" > .github/badges/validation-history.json
           curl -sSf "$BASE_URL/balance-history.json" -o .github/badges/balance-history.json 2>/dev/null || echo "[]" > .github/badges/balance-history.json
-          # Fetch spec templates
-          curl -sSf "$BASE_URL/validation-spec.json" -o .github/badges/validation-spec.json
-          curl -sSf "$BASE_URL/balance-chart.vega.json" -o .github/badges/balance-spec.json
-      - name: Update results using spec templates
-        run: |
-          python3 << 'EOF'
-          import json
-          import os
-          from datetime import datetime
-          from pathlib import Path
-
-          # Get validation results
-          rustledger_val = float(os.environ.get('RUSTLEDGER_VAL_MS', 0))
-          rustledger_warm_val = float(os.environ.get('RUSTLEDGER_WARM_VAL_MS', 0))
-          beancount_val = float(os.environ.get('BEANCOUNT_VAL_MS', 0))
-          ledger_val = float(os.environ.get('LEDGER_VAL_MS', 0))
-          hledger_val = float(os.environ.get('HLEDGER_VAL_MS', 0))
-
-          # Get balance results
-          rustledger_bal = float(os.environ.get('RUSTLEDGER_BAL_MS', 0))
-          beancount_bal = float(os.environ.get('BEANCOUNT_BAL_MS', 0))
-          ledger_bal = float(os.environ.get('LEDGER_BAL_MS', 0))
-          hledger_bal = float(os.environ.get('HLEDGER_BAL_MS', 0))
-
-          now = datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
-          date_short = datetime.utcnow().strftime('%Y-%m-%d')
-
-          # Update validation history
-          val_history_file = Path('.github/badges/validation-history.json')
-          val_history = json.loads(val_history_file.read_text())
-          val_history.append({
-              'date': date_short,
-              'timestamp': now,
-              'rustledger_ms': rustledger_val,
-              'beancount_ms': beancount_val,
-              'ledger_ms': ledger_val,
-              'hledger_ms': hledger_val,
-              # Added fields only, so existing readers keep working. `cache`
-              # marks the series break: entries without it were timed with
-              # the parse cache warm (a cache hit), entries with
-              # 'cold' parse every run. Compare like with like.
-              'cache': 'cold',
-              'rustledger_warm_ms': rustledger_warm_val,
-          })
-          val_history = val_history[-90:]
-          val_history_file.write_text(json.dumps(val_history, indent=2))
-
-          # Update balance history
-          bal_history_file = Path('.github/badges/balance-history.json')
-          bal_history = json.loads(bal_history_file.read_text())
-          bal_history.append({
-              'date': date_short,
-              'timestamp': now,
-              'rustledger_ms': rustledger_bal,
-              'beancount_ms': beancount_bal,
-              'ledger_ms': ledger_bal,
-              'hledger_ms': hledger_bal,
-              'cache': 'cold',
-          })
-          bal_history = bal_history[-90:]
-          bal_history_file.write_text(json.dumps(bal_history, indent=2))
-
-          def update_spec_with_values(spec, rustledger_ms, ledger_ms, hledger_ms, beancount_ms, bench_date):
-              """Update a Vega spec template with actual benchmark values."""
-              max_ms = max(rustledger_ms, ledger_ms, hledger_ms, beancount_ms)
-
-              # Update signals
-              for signal in spec.get('signals', []):
-                  if signal['name'] == 'rustledger_ms':
-                      signal['value'] = rustledger_ms
-                  elif signal['name'] == 'max_ms':
-                      signal['value'] = max_ms
-                  elif signal['name'] == 'bench_date':
-                      signal['value'] = bench_date
-
-              # Update data values
-              for data in spec.get('data', []):
-                  if data['name'] == 'benchmarks':
-                      data['values'] = [
-                          {"tool": "rustledger", "label": "rustledger", "time_ms": rustledger_ms, "baseline_ms": beancount_ms, "color": "#00d4aa"},
-                          {"tool": "ledger", "label": "ledger (C++)", "time_ms": ledger_ms, "baseline_ms": beancount_ms, "color": "#9b59b6"},
-                          {"tool": "hledger", "label": "hledger (Haskell)", "time_ms": hledger_ms, "baseline_ms": beancount_ms, "color": "#e74c3c"},
-                          {"tool": "beancount", "label": "beancount (Python)", "time_ms": beancount_ms, "baseline_ms": beancount_ms, "color": "#f4b942"}
-                      ]
-
-              return spec
-
-          # Load and update validation spec
-          val_spec = json.loads(Path('.github/badges/validation-spec.json').read_text())
-          val_spec = update_spec_with_values(val_spec, rustledger_val, ledger_val, hledger_val, beancount_val, date_short)
-          Path('.github/badges/validation-chart.vega.json').write_text(json.dumps(val_spec, indent=2))
-          print("Updated validation Vega spec from template")
-
-          # Load and update balance spec
-          bal_spec = json.loads(Path('.github/badges/balance-spec.json').read_text())
-          bal_spec = update_spec_with_values(bal_spec, rustledger_bal, ledger_bal, hledger_bal, beancount_bal, date_short)
-          # Update title for balance report
-          if 'title' in bal_spec:
-              bal_spec['title']['text'] = "Balance Report: Parse + Compute (10K transactions)"
-          Path('.github/badges/balance-chart.vega.json').write_text(json.dumps(bal_spec, indent=2))
-          print("Updated balance Vega spec from template")
-
-          # Summary
-          print(f"\n## Benchmark Results (10K transactions)")
-          print(f"\nValidation (parse + check):")
-          print(f"  rustledger: {rustledger_val}ms")
-          print(f"  ledger:     {ledger_val}ms")
-          print(f"  hledger:    {hledger_val}ms")
-          print(f"  beancount:  {beancount_val}ms")
-          print(f"\nBalance report (parse + compute):")
-          print(f"  rustledger: {rustledger_bal}ms")
-          print(f"  ledger:     {ledger_bal}ms")
-          print(f"  hledger:    {hledger_bal}ms")
-          print(f"  beancount:  {beancount_bal}ms")
-          EOF
+      - name: Update history and chart specs
+        # Appends tonight's cold + warm timings to both history files and
+        # fills `.github/bench/chart-spec.json` (the chart template, kept in
+        # this repo so a chart change is reviewed with the PR that makes it).
+        run: python3 .github/bench/render_charts.py update --badges .github/badges
         env:
           RUSTLEDGER_VAL_MS: ${{ steps.bench_validation.outputs.rustledger_val_ms }}
           RUSTLEDGER_WARM_VAL_MS: ${{ steps.bench_validation.outputs.rustledger_warm_val_ms }}
           BEANCOUNT_VAL_MS: ${{ steps.bench_validation.outputs.beancount_val_ms }}
+          BEANCOUNT_WARM_VAL_MS: ${{ steps.bench_validation.outputs.beancount_warm_val_ms }}
           LEDGER_VAL_MS: ${{ steps.bench_validation.outputs.ledger_val_ms }}
+          LEDGER_WARM_VAL_MS: ${{ steps.bench_validation.outputs.ledger_warm_val_ms }}
           HLEDGER_VAL_MS: ${{ steps.bench_validation.outputs.hledger_val_ms }}
+          HLEDGER_WARM_VAL_MS: ${{ steps.bench_validation.outputs.hledger_warm_val_ms }}
           RUSTLEDGER_BAL_MS: ${{ steps.bench_balance.outputs.rustledger_bal_ms }}
+          RUSTLEDGER_WARM_BAL_MS: ${{ steps.bench_balance.outputs.rustledger_warm_bal_ms }}
           BEANCOUNT_BAL_MS: ${{ steps.bench_balance.outputs.beancount_bal_ms }}
+          BEANCOUNT_WARM_BAL_MS: ${{ steps.bench_balance.outputs.beancount_warm_bal_ms }}
           LEDGER_BAL_MS: ${{ steps.bench_balance.outputs.ledger_bal_ms }}
+          LEDGER_WARM_BAL_MS: ${{ steps.bench_balance.outputs.ledger_warm_bal_ms }}
           HLEDGER_BAL_MS: ${{ steps.bench_balance.outputs.hledger_bal_ms }}
+          HLEDGER_WARM_BAL_MS: ${{ steps.bench_balance.outputs.hledger_warm_bal_ms }}
       - name: Render Vega charts to SVG
         run: |
           cd .github/badges
@@ -510,22 +348,21 @@ jobs:
           cat >> $GITHUB_STEP_SUMMARY << EOF
           ## Benchmark Results (10K transactions)
 
-          ### Validation (parse + check, cold cache)
-          | Tool | Time |
-          |------|------|
-          | **rustledger** | ${{ steps.bench_validation.outputs.rustledger_val_ms }}ms |
-          | rustledger, warm cache (cache hit, no parse) | ${{ steps.bench_validation.outputs.rustledger_warm_val_ms }}ms |
-          | ledger (C++) | ${{ steps.bench_validation.outputs.ledger_val_ms }}ms |
-          | hledger (Haskell) | ${{ steps.bench_validation.outputs.hledger_val_ms }}ms |
-          | beancount (Python) | ${{ steps.bench_validation.outputs.beancount_val_ms }}ms |
+          ### Validation (parse + check)
+          | Tool | Cold (caches off) | Warm (own cache on) |
+          |------|------|------|
+          | **rustledger** | ${{ steps.bench_validation.outputs.rustledger_val_ms }}ms | ${{ steps.bench_validation.outputs.rustledger_warm_val_ms }}ms |
+          | ledger (C++) | ${{ steps.bench_validation.outputs.ledger_val_ms }}ms | ${{ steps.bench_validation.outputs.ledger_warm_val_ms }}ms (no cache) |
+          | hledger (Haskell) | ${{ steps.bench_validation.outputs.hledger_val_ms }}ms | ${{ steps.bench_validation.outputs.hledger_warm_val_ms }}ms (no cache) |
+          | beancount (Python) | ${{ steps.bench_validation.outputs.beancount_val_ms }}ms | ${{ steps.bench_validation.outputs.beancount_warm_val_ms }}ms |
 
-          ### Balance Report (parse + compute, cold cache)
-          | Tool | Time |
-          |------|------|
-          | ledger (C++) | ${{ steps.bench_balance.outputs.ledger_bal_ms }}ms |
-          | **rustledger** | ${{ steps.bench_balance.outputs.rustledger_bal_ms }}ms |
-          | hledger (Haskell) | ${{ steps.bench_balance.outputs.hledger_bal_ms }}ms |
-          | beancount (Python) | ${{ steps.bench_balance.outputs.beancount_bal_ms }}ms |
+          ### Balance Report (parse + compute)
+          | Tool | Cold (caches off) | Warm (own cache on) |
+          |------|------|------|
+          | **rustledger** | ${{ steps.bench_balance.outputs.rustledger_bal_ms }}ms | ${{ steps.bench_balance.outputs.rustledger_warm_bal_ms }}ms |
+          | ledger (C++) | ${{ steps.bench_balance.outputs.ledger_bal_ms }}ms | ${{ steps.bench_balance.outputs.ledger_warm_bal_ms }}ms (no cache) |
+          | hledger (Haskell) | ${{ steps.bench_balance.outputs.hledger_bal_ms }}ms | ${{ steps.bench_balance.outputs.hledger_warm_bal_ms }}ms (no cache) |
+          | beancount (Python) | ${{ steps.bench_balance.outputs.beancount_bal_ms }}ms | ${{ steps.bench_balance.outputs.beancount_warm_bal_ms }}ms |
 
           ### Memory Usage (Peak RSS)
           | Tool | Memory |
@@ -535,7 +372,7 @@ jobs:
           | hledger (Haskell) | ${{ steps.bench_memory.outputs.hledger_mem_mb }}MB |
           | beancount (Python) | ${{ steps.bench_memory.outputs.beancount_mem_mb }}MB |
 
-          *Measured with [hyperfine](https://github.com/sharkdp/hyperfine) (10 runs, 3 warmup), parse caches disabled (\`BEANCOUNT_DISABLE_LOAD_CACHE=1\`) except the warm-cache row*
+          *Measured with [hyperfine](https://github.com/sharkdp/hyperfine) (10 runs, 3 warmup). Cold: load caches disabled (\`BEANCOUNT_DISABLE_LOAD_CACHE=1\`), every run parses. Warm: rledger's and beancount's own load caches written first, every timed run a cache hit; ledger and hledger have no cache, so their warm column is a second run. Memory is the cold run.*
 
           Note: rustledger & beancount use .beancount format; ledger & hledger use .ledger format
 
@@ -582,6 +419,10 @@ jobs:
           git rm -q --ignore-unmatch .github/badges/benchmark.json \
             .github/badges/benchmark-chart.svg .github/badges/benchmark-chart.png \
             .github/badges/benchmark-history.json
+          # The chart template now lives in this repo (.github/bench/); these
+          # copies of it on the branch are no longer read.
+          git rm -q --ignore-unmatch .github/badges/validation-spec.json \
+            .github/badges/balance-spec.json
           git add .github/badges/
           git diff --staged --quiet || git commit -m "chore: update benchmark results"
           git push origin benchmarks

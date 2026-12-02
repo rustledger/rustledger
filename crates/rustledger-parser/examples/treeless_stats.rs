@@ -1,6 +1,7 @@
-//! Tree-less loader parse (ADR-0012): which items the loader's streamed parse
-//! converts without a tree, and why the others take the tree path, over
-//! every file under the given paths.
+//! Tree-less and direct loader parse (ADR-0012, ADR-0013): which items the
+//! loader's streamed parse converts straight from their tokens, which without
+//! a tree, and why the others take the tree path, over every file under the
+//! given paths.
 //!
 //! ```text
 //! cargo run --release -p rustledger-parser --example treeless_stats -- DIR_OR_FILE...
@@ -31,15 +32,25 @@ fn main() {
             continue;
         };
         let source = String::from_utf8_lossy(&bytes);
-        let (before, _) = rustledger_parser::treeless_parse_stats();
-        let _ = rustledger_parser::parse_streamed_with(&source, 2_048, 16_384, true);
-        let (after, _) = rustledger_parser::treeless_parse_stats();
-        with_direct += usize::from(after > before);
+        let converted = || {
+            rustledger_parser::treeless_parse_stats().0 + rustledger_parser::direct_parse_stats().0
+        };
+        let before = converted();
+        let _ = rustledger_parser::parse_streamed_with(
+            &source,
+            2_048,
+            16_384,
+            rustledger_parser::StreamedBuild::Direct,
+        );
+        with_direct += usize::from(converted() > before);
     }
-    let stats = rustledger_parser::treeless_fallback_stats();
+    let mut stats = rustledger_parser::treeless_fallback_stats();
+    // An item the direct parse converts is never offered to the tree-less one.
+    let (parsed, _) = rustledger_parser::direct_parse_stats();
+    stats.push(("converted straight from its tokens (direct parse)", parsed));
     let total: usize = stats.iter().map(|(_, n)| n).sum();
     println!(
-        "{} files ({with_direct} with an item converted without a tree), {total} top-level items",
+        "{} files ({with_direct} with an item converted without a tree or from its tokens), {total} top-level items",
         files.len()
     );
     for (reason, n) in stats {

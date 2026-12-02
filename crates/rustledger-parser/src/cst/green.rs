@@ -115,7 +115,7 @@ pub(super) fn top_level_node_spans(
 /// Flag char for a header flag-token kind. Mirrors `TransactionFlag::cast` +
 /// `flag_char_from_transaction` in [`super::convert`]: STAR/TXN→`*`,
 /// PENDING→`!`, HASH→`#`, FLAG/single-char-CURRENCY → first char.
-fn flag_char(kind: crate::SyntaxKind, text: &str) -> Option<char> {
+pub(super) fn flag_char(kind: crate::SyntaxKind, text: &str) -> Option<char> {
     use crate::SyntaxKind as K;
     match kind {
         K::STAR | K::TXN_KW => Some('*'),
@@ -435,7 +435,7 @@ impl MetaKeys {
         }
     }
 
-    fn key(&mut self, text: &str) -> InternedStr {
+    pub(super) fn key(&mut self, text: &str) -> InternedStr {
         let bytes = text.as_bytes();
         let shape = bytes.len().wrapping_mul(31)
             + usize::from(bytes.first().copied().unwrap_or(0)).wrapping_mul(7)

@@ -16,7 +16,10 @@
 //! 2. with the record forgotten, each consumer asks the inventory, and holds
 //!    the same lots — the record changes no result, it only stops the
 //!    question being asked twice;
-//! 3. the validator reports the same diagnostics either way.
+//! 3. the validator reports the same diagnostics either way, and the same
+//!    again reading booking's record (`rustledger_booking::BookingRecord`),
+//!    which skips the residuals booking found zero and the inventory updates
+//!    of the accounts nothing reads (here: all of them).
 //!
 //! `the_comparison_can_report_a_disagreement` shows the comparison is not
 //! vacuous: a single flipped decision is reported.
@@ -229,14 +232,62 @@ fn book(
     opens: &[Directive],
     written: Vec<Transaction>,
 ) -> (BookingEngine, Vec<Transaction>) {
+    let (engine, booked, _) = book_recorded(default, opens, written);
+    (engine, booked)
+}
+
+/// [`book`], also keeping each booked transaction's balance verdict
+/// (`AppliedTransaction::residual_zero`), as the loader records it.
+fn book_recorded(
+    default: BookingMethod,
+    opens: &[Directive],
+    written: Vec<Transaction>,
+) -> (BookingEngine, Vec<Transaction>, Vec<bool>) {
     let mut engine = BookingEngine::for_ledger(default, opens);
     let mut booked = Vec::new();
+    let mut residual_zero = Vec::new();
     for mut txn in written {
-        if engine.book_interpolate_apply(&mut txn).is_ok() {
+        if let Ok(applied) = engine.book_interpolate_apply_recorded(&mut txn) {
             booked.push(txn);
+            residual_zero.push(applied.residual_zero);
         }
     }
-    (engine, booked)
+    (engine, booked, residual_zero)
+}
+
+/// The validator's diagnostics on the booked stream, run as the loader runs
+/// it: with booking's record (`ValidationSession::reuse_booking`), so it
+/// skips the residuals booking found zero and replays no inventory nothing
+/// reads. Debug builds also run the drift guards (`crate::BookingReuse`).
+fn diagnostics_reusing_booking(
+    default: BookingMethod,
+    opens: &[Directive],
+    booked: &[Transaction],
+    residual_zero: &[bool],
+) -> Vec<String> {
+    let directives: Vec<Directive> = opens
+        .iter()
+        .cloned()
+        .chain(booked.iter().cloned().map(Directive::Transaction))
+        .collect();
+    let mut record = rustledger_booking::BookingRecord::with_len(directives.len());
+    for (k, zero) in residual_zero.iter().enumerate() {
+        if *zero {
+            record.note_residual_zero(opens.len() + k);
+        }
+    }
+    let options = ValidationOptions {
+        default_booking_method: default,
+        ..ValidationOptions::default()
+    };
+    let today = day(400);
+    let session = ValidationSession::new(options);
+    let (mut session, mut errors) = session.run_early(&directives, today);
+    session.reuse_booking(record);
+    let (session, late) = session.run_late(&directives, today);
+    errors.extend(late);
+    errors.extend(session.finalize());
+    errors.iter().map(ToString::to_string).collect()
 }
 
 fn check(
@@ -246,10 +297,15 @@ fn check(
     txns: &[Vec<Leg>],
 ) -> Result<(), TestCaseError> {
     let (opens, written) = ledger(account_method, seeds, txns);
-    let (engine, booked) = book(default, &opens, written);
+    let (engine, booked, residual_zero) = book_recorded(default, &opens, written);
     let held = lots(engine.inventory(&STOCK.into()));
 
     let recorded = realize(default, &opens, &booked);
+    prop_assert_eq!(
+        &diagnostics_reusing_booking(default, &opens, &booked, &residual_zero),
+        &recorded.diagnostics,
+        "the validator reports differently reading booking's record"
+    );
     prop_assert_eq!(&recorded.apply, &held, "apply disagrees with booking");
     prop_assert_eq!(&recorded.replay, &held, "the replay disagrees with booking");
     prop_assert_eq!(

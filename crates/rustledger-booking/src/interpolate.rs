@@ -1403,9 +1403,44 @@ pub struct Rollback {
     /// expression in every profile, so a gated field breaks the release
     /// build — which `cargo test` does not compile.
     removed: bool,
+    /// Whether interpolation wrote nothing and found every currency's
+    /// residual exactly zero: see [`Self::residual_zero`].
+    residual_zero: bool,
 }
 
 impl Rollback {
+    /// Whether interpolation left the transaction exactly as it was handed
+    /// in (it solved, wrote, appended and removed nothing) and found every
+    /// currency's residual to be exactly zero in `rust_decimal`, with none
+    /// out of its range.
+    ///
+    /// That is the fast tier of the balance check
+    /// ([`crate::calculate_residual`] all zero) on the transaction as it
+    /// now stands, found as a by-product: with nothing written,
+    /// interpolation's residual IS that sum, posting by posting in the same
+    /// order through the same weights (`cost_weight`, and the price product
+    /// `|units| × price × signum` or `total × signum` that
+    /// `price_weight_generic` computes), each added with the same
+    /// `checked_add` from zero. A transaction with a weight unknown to
+    /// interpolation (an elided amount, a bare price, a price number with no
+    /// currency, an empty `{}` with a known cost currency) is solved or
+    /// refused, so it is never `true` here; one whose cost currency cannot be
+    /// told contributes nothing to either sum.
+    ///
+    /// The late validator skips its own `calculate_residual` for such a
+    /// transaction when booking hands it this verdict
+    /// ([`crate::BookingRecord`]); in debug builds it still recomputes and
+    /// asserts agreement (`validate_transaction_balance`).
+    #[must_use]
+    pub const fn residual_zero(&self) -> bool {
+        self.residual_zero
+    }
+
+    /// Whether interpolation has written nothing to the transaction.
+    fn is_pristine(&self) -> bool {
+        self.saved.is_empty() && self.original_len.is_none() && !self.removed
+    }
+
     fn touch(&mut self, txn: &Transaction, idx: usize) {
         if !self.saved.iter().any(|(i, _)| *i == idx) {
             self.saved.push((idx, txn.postings[idx].clone()));
@@ -2567,6 +2602,13 @@ fn interpolate_inner(
             idx - adjustment
         })
         .collect();
+
+    // The balance check's fast tier, found on the way (`Rollback::residual_zero`).
+    // `unrepresentable` must be empty: its currencies were dropped from
+    // `residuals` above, so an all-zero `residuals` says nothing about them.
+    rollback.residual_zero = rollback.is_pristine()
+        && unrepresentable.is_empty()
+        && residuals.iter().all(|(_, r)| r.is_zero());
 
     // Return the residuals we've been tracking incrementally
     // (no need to recalculate - we've updated residuals as we filled amounts)

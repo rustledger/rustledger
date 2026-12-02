@@ -996,7 +996,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     let elision_validated = validation_session.is_some();
     #[cfg(not(feature = "validation"))]
     let elision_validated = false;
-    let (booked, failed) = directives.book(
+    let (booked, failed, booking_record) = directives.book(
         effective_booking_method,
         tolerance_policy,
         raw.options.use_total_cost_lot_matching,
@@ -1007,7 +1007,8 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         &raw.source_map,
     );
 
-    let regular_applied = booked.apply_regular_plugins(
+    let (regular_applied, booking_record) = booked.apply_regular_plugins(
+        booking_record,
         &raw.plugins,
         &raw.options,
         options,
@@ -1019,13 +1020,14 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     let (late_validated, balance_discrepancies) = regular_applied.late_validate(
         validation_session,
         &failed,
+        booking_record,
         today,
         &raw.source_map,
         &mut errors,
     );
     #[cfg(not(feature = "validation"))]
     let (late_validated, balance_discrepancies) =
-        regular_applied.late_validate(&raw.source_map, &mut errors);
+        regular_applied.late_validate(booking_record, &raw.source_map, &mut errors);
 
     let (finalized, booking_refused) = late_validated.finalize(failed);
 
@@ -1274,8 +1276,9 @@ impl crate::Directives<crate::EarlyValidated> {
     ) -> (
         crate::Directives<crate::Booked>,
         crate::phase::FailedBookings,
+        rustledger_booking::BookingRecord,
     ) {
-        let (booked, failed) = run_booking(
+        let (booked, failed, record) = run_booking(
             std::mem::take(self.as_vec_mut()),
             effective_method,
             tolerance_policy,
@@ -1289,6 +1292,7 @@ impl crate::Directives<crate::EarlyValidated> {
         (
             crate::Directives::new_unchecked(booked),
             crate::phase::FailedBookings::new(failed),
+            record,
         )
     }
 }
@@ -1305,18 +1309,31 @@ impl crate::Directives<crate::Booked> {
     /// and closes rustledger#1117. Failed transactions were
     /// partitioned out by `book`; plugins only see
     /// successfully-booked input.
+    ///
+    /// Hands `record` (what booking established about the stream, for the
+    /// late validator) back only when the plugins left the stream unchanged
+    /// (`run_plugins_reporting_change`): a record describes the stream
+    /// booking produced and no other, so after any change the validator
+    /// recomputes everything itself.
     pub(crate) fn apply_regular_plugins(
         mut self,
+        record: rustledger_booking::BookingRecord,
         plugins: &[crate::Plugin],
         file_options: &crate::Options,
         options: &LoadOptions,
         source_map: &SourceMap,
         errors: &mut Vec<LedgerError>,
-    ) -> Result<crate::Directives<crate::RegularPluginsApplied>, ProcessError> {
+    ) -> Result<
+        (
+            crate::Directives<crate::RegularPluginsApplied>,
+            Option<rustledger_booking::BookingRecord>,
+        ),
+        ProcessError,
+    > {
         // `run_plugins` early-returns when no plugin entry matches
         // the pass; no outer gate needed.
         #[cfg(feature = "plugins")]
-        run_plugins(
+        let changed = run_plugins_reporting_change(
             self.as_vec_mut(),
             plugins,
             file_options,
@@ -1326,12 +1343,14 @@ impl crate::Directives<crate::Booked> {
             PluginPass::PostBooking,
         )?;
         #[cfg(not(feature = "plugins"))]
-        {
+        let changed = {
             let _ = (plugins, file_options, options, source_map, errors);
-        }
-        Ok(crate::Directives::new_unchecked(std::mem::take(
-            self.as_vec_mut(),
-        )))
+            false
+        };
+        Ok((
+            crate::Directives::new_unchecked(std::mem::take(self.as_vec_mut())),
+            (!changed).then_some(record),
+        ))
     }
 }
 
@@ -1351,6 +1370,7 @@ impl crate::Directives<crate::RegularPluginsApplied> {
             rustledger_validate::ValidationSession<rustledger_validate::EarlyDone>,
         >,
         failed: &crate::phase::FailedBookings,
+        record: Option<rustledger_booking::BookingRecord>,
         today: rustledger_core::NaiveDate,
         source_map: &SourceMap,
         errors: &mut Vec<LedgerError>,
@@ -1368,6 +1388,11 @@ impl crate::Directives<crate::RegularPluginsApplied> {
         if let Some(mut session) = validation_session {
             for refused in failed.as_slice() {
                 session.note_refused_by_booking(refused);
+            }
+            // What booking computed on this very stream, which late then
+            // reads instead of recomputing (`rustledger_booking::BookingRecord`).
+            if let Some(record) = record {
+                session.reuse_booking(record);
             }
             let (session, phase_errors) = session.run_late_spanned(self.as_slice(), today);
             ledger_errors_extend(errors, &phase_errors, source_map);
@@ -1397,13 +1422,14 @@ impl crate::Directives<crate::RegularPluginsApplied> {
     #[cfg(not(feature = "validation"))]
     pub(crate) fn late_validate(
         mut self,
+        record: Option<rustledger_booking::BookingRecord>,
         source_map: &SourceMap,
         errors: &mut Vec<LedgerError>,
     ) -> (
         crate::Directives<crate::LateValidated>,
         Vec<BalanceDiscrepancy>,
     ) {
-        let _ = (source_map, errors);
+        let _ = (source_map, errors, record);
         // No validator, so nothing computed the differences. Empty rather
         // than wrong: `#balances.discrepancy` reports NULL.
         (
@@ -1543,7 +1569,11 @@ fn run_booking(
     errors: &mut Vec<LedgerError>,
     mut gains: Option<&mut Vec<rustledger_booking::CapitalGain>>,
     source_map: &SourceMap,
-) -> (Vec<Spanned<Directive>>, Vec<Spanned<Directive>>) {
+) -> (
+    Vec<Spanned<Directive>>,
+    Vec<Spanned<Directive>>,
+    rustledger_booking::BookingRecord,
+) {
     use rustledger_booking::BookingEngine;
 
     let mut engine = BookingEngine::with_method(booking_method)
@@ -1563,6 +1593,9 @@ fn run_booking(
     order.sort_by_key(|&i| rustledger_core::booking_sort_key(&directives[i].value));
 
     let mut failed_indices: Vec<usize> = Vec::new();
+    // What booking establishes for the late validator, by stream index
+    // (`rustledger_booking::BookingRecord`).
+    let mut record = rustledger_booking::BookingRecord::with_len(directives.len());
     // On several threads for a long stream (`parallel_booking`): each
     // transaction's pre-booking runs ahead on the pool, its booking here, in
     // order. Only over the identity permutation, which `order` is (above):
@@ -1585,12 +1618,15 @@ fn run_booking(
             // the ledger.
             let booked = match pre {
                 Some(pre) => engine.book_interpolate_apply_pre_booked(txn, pre),
-                None => engine.book_interpolate_apply(txn),
+                None => engine.book_interpolate_apply_recorded(txn),
             };
             match booked {
-                Ok(txn_gains) => {
+                Ok(applied) => {
+                    if applied.residual_zero {
+                        record.note_residual_zero(i);
+                    }
                     if let Some(g) = gains.as_deref_mut() {
-                        g.extend(txn_gains);
+                        g.extend(applied.gains);
                     }
                 }
                 Err(e) => {
@@ -1660,7 +1696,8 @@ fn run_booking(
         i += 1;
         take
     }));
-    (directives, failed)
+    record.remove_where(|i| failed_set.contains(&i));
+    (directives, failed, record)
 }
 
 /// Which subset of plugins to run.
@@ -1741,6 +1778,34 @@ pub fn run_plugins(
     errors: &mut Vec<LedgerError>,
     pass: PluginPass,
 ) -> Result<(), ProcessError> {
+    run_plugins_reporting_change(
+        directives,
+        file_plugins,
+        file_options,
+        options,
+        source_map,
+        errors,
+        pass,
+    )
+    .map(|_| ())
+}
+
+/// [`run_plugins`], also saying whether the plugins changed the stream: `false`
+/// when every plugin that ran left it as it was (no plugin ran, or each
+/// answered with the input kept whole and in order, as a checking plugin
+/// does). Booking's record of the stream (`rustledger_booking::BookingRecord`)
+/// still describes it only then. The removal of the interpolation marks
+/// changes no posting's amount, cost or price, and does not count.
+#[cfg(feature = "plugins")]
+fn run_plugins_reporting_change(
+    directives: &mut Vec<Spanned<Directive>>,
+    file_plugins: &[Plugin],
+    file_options: &Options,
+    options: &LoadOptions,
+    source_map: &SourceMap,
+    errors: &mut Vec<LedgerError>,
+    pass: PluginPass,
+) -> Result<bool, ProcessError> {
     let result = dispatch_plugins(
         directives,
         file_plugins,
@@ -1847,7 +1912,7 @@ fn dispatch_plugins(
     errors: &mut Vec<LedgerError>,
     pass: PluginPass,
     only: Option<&str>,
-) -> Result<(), ProcessError> {
+) -> Result<bool, ProcessError> {
     use rustledger_plugin::NativePluginRegistry;
 
     // Resolve document directories relative to the main file's directory,
@@ -1973,7 +2038,7 @@ fn dispatch_plugins(
     }
 
     if entries.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     // The ledger's roots (#1964) and tolerance options (#2653): without them
@@ -2003,6 +2068,7 @@ fn dispatch_plugins(
             })
             .map(|e| e.name.as_str()),
     );
+    let mut changed = false;
     for invocation in &entries {
         // A native-only host skips WASM and Python references BEFORE
         // resolution, so the result cannot depend on which runtimes were
@@ -2075,7 +2141,7 @@ fn dispatch_plugins(
         ) {
             Ok(output) => {
                 record_plugin_errors(errors, &output.errors, source_map);
-                apply_plugin_ops(
+                changed |= apply_plugin_ops(
                     directives,
                     output.ops,
                     errors,
@@ -2091,7 +2157,7 @@ fn dispatch_plugins(
     // updates `directives` in place after each plugin call, preserving
     // original spans on Keep/Modify ops. Plugin-synthesized directives
     // (Insert ops) get `SYNTHESIZED_FILE_ID` and a zero span.
-    Ok(())
+    Ok(changed)
 }
 
 /// Build a fresh `Vec<DirectiveWrapper>` from the current directives,
@@ -2292,6 +2358,10 @@ pub fn parse_errors_to_ledger_errors(
 /// Inner posting spans returned by plugins are sanitized against the
 /// host's `SourceMap` (see [`sanitize_inner_posting_spans`]) so a
 /// misbehaving plugin cannot smuggle out-of-bounds spans into the LSP.
+///
+/// Returns whether `directives` changed: `false` for the input kept whole
+/// and in order, and for output it discards (see
+/// [`run_plugins_reporting_change`]).
 #[cfg(feature = "plugins")]
 fn apply_plugin_ops(
     directives: &mut Vec<Spanned<Directive>>,
@@ -2299,7 +2369,7 @@ fn apply_plugin_ops(
     errors: &mut Vec<LedgerError>,
     source_map: &SourceMap,
     stated_totals: bool,
-) -> Result<(), ProcessError> {
+) -> Result<bool, ProcessError> {
     use rustledger_plugin::PluginOp;
 
     // Validate the op set forms a complete cover of the input — the contract is
@@ -2311,7 +2381,19 @@ fn apply_plugin_ops(
                 .with_phase("plugin")
                 .with_plugin_failure(),
         );
-        return Ok(());
+        return Ok(false);
+    }
+
+    // The input kept whole and in order (a plugin that only checks): the
+    // stream is unchanged, so there is nothing to rebuild, and booking's
+    // record of it still holds (`run_plugins_reporting_change`).
+    if ops.len() == directives.len()
+        && ops
+            .iter()
+            .enumerate()
+            .all(|(k, op)| matches!(op, PluginOp::Keep(i) if *i == k))
+    {
+        return Ok(false);
     }
 
     // Booking's recorded decisions (`Posting::booking`, #2390) hold only
@@ -2333,7 +2415,7 @@ fn apply_plugin_ops(
             PluginOp::Modify(i, wrapper) => {
                 let Some(mut directive) = convert_plugin_entry(&wrapper, errors, stated_totals)
                 else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 // Plugins are not trusted to return well-formed inner
                 // posting spans — a misbehaving plugin can synthesize a
@@ -2388,7 +2470,7 @@ fn apply_plugin_ops(
                 };
                 let Some(mut directive) = convert_plugin_entry(&wrapper, errors, stated_totals)
                 else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 sanitize_inner_posting_spans(&mut directive, source_map);
                 new_directives.push(Spanned::new(directive, span).with_file_id(file_id as usize));
@@ -2405,7 +2487,7 @@ fn apply_plugin_ops(
         }
     }
     *directives = new_directives;
-    Ok(())
+    Ok(true)
 }
 
 /// Whether a plugin's `ops` change which lots the booked stream holds when:
@@ -3611,6 +3693,51 @@ mod plugin_decision_tests {
             after(|_| vec![PluginOp::Keep(1), PluginOp::Keep(0)]),
             [Undecided, Undecided]
         );
+    }
+
+    /// `apply_plugin_ops` says the stream changed for every op set but the
+    /// input kept whole and in order (or one it discards), so booking's
+    /// record (`rustledger_booking::BookingRecord`) reaches the validator
+    /// only for the stream booking produced.
+    #[test]
+    fn test_apply_plugin_ops_reports_whether_the_stream_changed() {
+        let changed = |ops: fn(&[Spanned<Directive>]) -> Vec<PluginOp>| {
+            let mut directives: Vec<Spanned<Directive>> = [
+                txn(dec!(5), BookingDecision::Augment),
+                txn(dec!(-2), BookingDecision::Reduce),
+            ]
+            .into_iter()
+            .map(Spanned::synthesized)
+            .collect();
+            let before = format!("{directives:?}");
+            let ops = ops(&directives);
+            let mut errors = Vec::new();
+            let changed =
+                apply_plugin_ops(&mut directives, ops, &mut errors, &SourceMap::new(), false)
+                    .unwrap();
+            if !changed {
+                assert_eq!(format!("{directives:?}"), before, "unchanged, it said");
+            }
+            changed
+        };
+        assert!(!changed(|_| vec![PluginOp::Keep(0), PluginOp::Keep(1)]));
+        // Discarded (not a cover of the input): left as it was.
+        assert!(!changed(|_| vec![PluginOp::Keep(0)]));
+        let changing: [fn(&[Spanned<Directive>]) -> Vec<PluginOp>; 4] = [
+            |_| vec![PluginOp::Keep(1), PluginOp::Keep(0)],
+            |_| vec![PluginOp::Keep(0), PluginOp::Delete(1)],
+            |_| {
+                vec![
+                    PluginOp::Keep(0),
+                    PluginOp::Insert(wrapper(&cash_only())),
+                    PluginOp::Keep(1),
+                ]
+            },
+            |d| vec![PluginOp::Keep(0), PluginOp::Modify(1, wrapper(&d[1].value))],
+        ];
+        for ops in changing {
+            assert!(changed(ops));
+        }
     }
 
     /// The two sites in `apply_plugin_ops` that discard a plugin's output

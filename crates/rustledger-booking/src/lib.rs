@@ -25,11 +25,13 @@
 mod book;
 mod interpolate;
 mod pad;
+mod record;
 
 pub use book::{
-    BOOKING_FAILURE_CODE, BookedTransaction, BookingEngine, BookingError, CapitalGain,
-    LedgerBookResult, PreBooked, PreBooker, RealizeError, TransactionReplay, account_balances,
-    book, book_transactions, clear_interpolated_marks, posting_lot_total, present_inventory,
+    AppliedTransaction, BOOKING_FAILURE_CODE, BookedTransaction, BookingEngine, BookingError,
+    CapitalGain, LedgerBookResult, PreBooked, PreBooker, RealizeError, TransactionReplay,
+    account_balances, book, book_transactions, clear_interpolated_marks, posting_lot_total,
+    present_inventory,
 };
 pub use interpolate::{
     AmbiguousElision, InterpolationError, InterpolationResult, Rollback, UnknownGroup,
@@ -42,6 +44,7 @@ pub use pad::{
     merge_padding_into_sorted, merge_with_padding, merge_with_padding_owned,
     merge_with_padding_spanned, pad_plan_reads_positions, plan_pads, process_pads, process_pads_at,
 };
+pub use record::BookingRecord;
 
 use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;

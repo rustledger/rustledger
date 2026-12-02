@@ -86,9 +86,13 @@ pub fn validate_transaction_early(
 /// open/close dates, and the currency constraint, against the accounts the
 /// post-plugin stream opened. Then the balance residual and the inventory
 /// updates (lot matching, capital gains).
+///
+/// `index` is the transaction's index in the late stream, by which booking's
+/// record ([`rustledger_booking::BookingRecord`]) names it.
 pub fn validate_transaction_late(
     state: &mut LedgerState,
     txn: &Transaction,
+    index: usize,
     location: Option<(rustledger_parser::Span, u16)>,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -161,15 +165,34 @@ pub fn validate_transaction_late(
     }
 
     // Check transaction balance, computing the tolerances only if the
-    // check reads them.
-    let before = errors.len();
-    validate_transaction_balance(
-        txn,
-        || std::borrow::Cow::Owned(calculate_tolerances(txn, &state.options)),
-        errors,
-    );
-    if errors.len() > before && kept_under_error_recovery(&state.options, location) {
-        errors.truncate(before);
+    // check reads them. Skipped when booking found this very transaction's
+    // residual exactly zero in every currency (`crate::BookingReuse`): the
+    // check's fast tier, which would return before reporting anything.
+    // Interpolation computes that sum as a by-product, the same weights in
+    // the same order (`rustledger_booking::Rollback::residual_zero`); the
+    // debug build recomputes it here and asserts agreement.
+    let booked_zero = state
+        .booking
+        .as_ref()
+        .is_some_and(|reuse| reuse.record.residual_zero(index));
+    if booked_zero {
+        debug_assert!(
+            rustledger_booking::calculate_residual(txn)
+                .is_some_and(|residuals| residuals.values().all(rust_decimal::Decimal::is_zero)),
+            "booking recorded a zero residual the balance check does not find \
+             (the drift guard of rustledger_booking::Rollback::residual_zero): \
+             {txn:?}"
+        );
+    } else {
+        let before = errors.len();
+        validate_transaction_balance(
+            txn,
+            || std::borrow::Cow::Owned(calculate_tolerances(txn, &state.options)),
+            errors,
+        );
+        if errors.len() > before && kept_under_error_recovery(&state.options, location) {
+            errors.truncate(before);
+        }
     }
 
     // Update inventories with booking validation
@@ -698,10 +721,92 @@ pub fn calculate_tolerances(
 /// `BookingEngine::apply` documents the reasoning; change one and change the
 /// other. Which of the two each posting is comes from booking's recorded
 /// decision ([`rustledger_core::Posting::reduces`], #2390).
+///
+/// With booking's record (`crate::BookingReuse`) only the accounts whose
+/// inventory the walk reads are replayed (`crate::TrackedAccounts`): booking's
+/// engine made these same calls for every other account, in this order, and
+/// refused every transaction one of them failed for, so here they could
+/// report nothing. Debug builds replay those too, into a shadow, and assert
+/// that they report nothing. Per-account inventories are independent (a
+/// posting reads and writes only its own account's), so leaving some out
+/// changes nothing in the others.
 pub fn update_inventories(
     state: &mut LedgerState,
     txn: &Transaction,
     errors: &mut Vec<ValidationError>,
+) {
+    let LedgerState {
+        accounts,
+        inventories,
+        inventory_accounts,
+        options,
+        booking,
+        ..
+    } = state;
+    let default_method = options.default_booking_method;
+    let Some(reuse) = booking else {
+        apply_postings(
+            inventories,
+            inventory_accounts,
+            accounts,
+            default_method,
+            txn,
+            errors,
+            |_| true,
+        );
+        return;
+    };
+    let crate::BookingReuse {
+        tracked,
+        #[cfg(debug_assertions)]
+        shadow,
+        #[cfg(debug_assertions)]
+        shadow_index,
+        ..
+    } = reuse;
+    if !tracked.is_empty() {
+        apply_postings(
+            inventories,
+            inventory_accounts,
+            accounts,
+            default_method,
+            txn,
+            errors,
+            |account| tracked.tracks(account),
+        );
+    }
+    // The drift guard: what was skipped, replayed as it used to be, must
+    // report nothing.
+    #[cfg(debug_assertions)]
+    {
+        let mut skipped_errors = Vec::new();
+        apply_postings(
+            shadow,
+            shadow_index,
+            accounts,
+            default_method,
+            txn,
+            &mut skipped_errors,
+            |account| !tracked.tracks(account),
+        );
+        assert!(
+            skipped_errors.is_empty(),
+            "an inventory update late skipped on booking's record would have \
+             reported {skipped_errors:?} (the drift guard of crate::BookingReuse): {txn:?}"
+        );
+    }
+}
+
+/// [`update_inventories`]' walk over the postings `replays` admits, against
+/// the given inventories (the validator's own, or a debug shadow).
+fn apply_postings(
+    inventories: &mut FxHashMap<rustledger_core::Account, Inventory>,
+    inventory_accounts: &mut std::collections::BTreeSet<rustledger_core::Account>,
+    accounts: &FxHashMap<rustledger_core::Account, crate::AccountState>,
+    default_method: BookingMethod,
+    txn: &Transaction,
+    errors: &mut Vec<ValidationError>,
+    mut replays: impl FnMut(&rustledger_core::Account) -> bool,
 ) {
     let any_cost = txn.postings.iter().any(|p| p.cost.is_some());
     let mut deferred: smallvec::SmallVec<[(&Posting, &Amount); 8]> = smallvec::SmallVec::new();
@@ -709,19 +814,17 @@ pub fn update_inventories(
         let Some(units) = posting.amount() else {
             continue;
         };
+        if !replays(&posting.account) {
+            continue;
+        }
         // An account with no `open` (reported as E1001) is booked under the
         // file's default method, as the booking engine books it.
-        let booking_method = state
-            .accounts
+        let booking_method = accounts
             .get(&posting.account)
-            .map_or(state.options.default_booking_method, |a| a.booking);
+            .map_or(default_method, |a| a.booking);
         // Every account is tracked, opened or not, as beancount sums every
         // posting: a balance or a pad on an unopened account reads it (#2896).
-        let inv = crate::account_inventory(
-            &mut state.inventories,
-            &mut state.inventory_accounts,
-            &posting.account,
-        );
+        let inv = crate::account_inventory(inventories, inventory_accounts, &posting.account);
 
         // Reduction vs augmentation — booking's decision, recorded on the
         // posting (#2390), exactly as `BookingEngine::apply` reads it. Asking
@@ -747,11 +850,7 @@ pub fn update_inventories(
     }
 
     for (posting, units) in deferred {
-        let inv = crate::account_inventory(
-            &mut state.inventories,
-            &mut state.inventory_accounts,
-            &posting.account,
-        );
+        let inv = crate::account_inventory(inventories, inventory_accounts, &posting.account);
         add_posting(inv, posting, units, txn, errors);
     }
 }

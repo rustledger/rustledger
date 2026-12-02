@@ -584,28 +584,9 @@ fn find_either(bytes: &[u8], from: usize, a: u8, b: u8) -> Option<usize> {
 /// last one.
 #[inline]
 fn lex_number<'s>(lex: &mut Lex<'s>) -> &'s str {
-    let bytes = lex.source().as_bytes();
     let span = lex.span();
-    let is_group = |at: usize| {
-        bytes.get(at) == Some(&b',')
-            && bytes
-                .get(at + 1..at + 4)
-                .is_some_and(|g| g.iter().all(u8::is_ascii_digit))
-    };
-    if span.end - span.start <= 3
-        && is_group(span.end)
-        && lex.slice().bytes().all(|b| b.is_ascii_digit())
-    {
-        let mut end = span.end + 4;
-        while is_group(end) {
-            end += 4;
-        }
-        if bytes.get(end) == Some(&b'.') {
-            end += 1;
-            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-                end += 1;
-            }
-        }
+    let end = number_end(lex.source().as_bytes(), span.start, span.end);
+    if end > span.end {
         bump_to(lex, end);
     }
     lex.slice()
@@ -819,6 +800,467 @@ fn lex_word<'s>(lex: &mut Lex<'s>) -> Result<Token<'s>, ()> {
     }
     bump_to(lex, currency_end);
     Ok(currency_or_literal(lex.slice()))
+}
+
+// ===== The first-byte fast path =====
+//
+// logos's generated lexer pays for every token in calls: a call into the
+// root state, a tail call into each state the token passes through, a
+// dispatch on the matched rule, and a callback for the hand-scanned rules
+// above, which `TokenIter` then dispatches on again. About 70 instructions a
+// token on a 10K-transaction ledger, for tokens of about five bytes. Most
+// tokens of a ledger are of a few shapes whose rule the first byte alone
+// decides, or decides between rules whose longest match one short scan
+// settles: blanks, line breaks, dates and numbers, ASCII strings and
+// accounts, currencies, keywords and metadata keys, and the punctuation.
+// `RawLexer` lexes those itself, and hands every other token to logos, which
+// lexes it as it always has. `TokenIter::next_kind` runs the same shapes for
+// the CST, which keeps only each token's kind and span, without building
+// their text at all.
+//
+// DELIBERATE COPY of those rules, kept exact by construction where it can
+// be: each shape below is taken only where the token it makes is certain to
+// be the one logos makes (its longest match, and the callback's extension),
+// and anything else (a non-ASCII byte in an account, a keyword glued to a
+// letter, an unterminated or escaped string, a lone `\r`, a `/`, every
+// error) returns `None` and goes to logos. `raw_tokens` exposes this lexer
+// so `tests/lexer_scanner_drift.rs` compares it with logos and with the
+// reference rules on every input that test lexes, and the unit test
+// `rewrite_free_tokens_lex_as_before` compares `TokenIter`'s tokens and the
+// CST's kinds with and without every fast path. Change a rule of `Token` and
+// the shapes here that it competes with, together.
+
+/// `[A-Za-z0-9\-]`: an account component's ASCII characters.
+const ASCII_ACCOUNT: u8 = 16;
+/// `[a-zA-Z0-9_-]`: a metadata key's characters after the first.
+const KEY: u8 = 32;
+/// `[a-zA-Z0-9-_/.]`: a tag's or link's characters.
+const TAG: u8 = 64;
+/// `[0-9]`.
+const DIGIT: u8 = 128;
+
+/// The fast path's classes of every byte (`WORD_CLASS` holds the scanners').
+static FAST_CLASS: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut byte: u8 = 0;
+    loop {
+        let mut class = 0;
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            class |= ASCII_ACCOUNT;
+        }
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            class |= KEY;
+        }
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'/' | b'.') {
+            class |= TAG;
+        }
+        if byte.is_ascii_digit() {
+            class |= DIGIT;
+        }
+        table[byte as usize] = class;
+        if byte == u8::MAX {
+            break table;
+        }
+        byte += 1;
+    }
+};
+
+/// The end of the run of bytes from `from` in the fast path's `class`.
+#[inline]
+fn skip_fast(bytes: &[u8], from: usize, class: u8) -> usize {
+    let rest = bytes.get(from..).unwrap_or_default();
+    from + rest
+        .iter()
+        .position(|&b| FAST_CLASS[b as usize] & class == 0)
+        .unwrap_or(rest.len())
+}
+
+const LOW7: u64 = u64::from_ne_bytes([0x7f; 8]);
+const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+const fn splat(byte: u8) -> u64 {
+    u64::from_ne_bytes([byte; 8])
+}
+
+/// The high bit of each byte of `x` that is zero, and no other bit. Exact
+/// for every byte (no borrow runs from one byte into the next).
+#[inline]
+const fn zero_bytes(x: u64) -> u64 {
+    !(((x & LOW7) + LOW7) | x | LOW7)
+}
+
+/// The first byte at or after `from` that `hits` flags in its 8-byte word
+/// (the high bit of each byte that ends the run), or the end of `bytes`.
+#[inline]
+fn find_word(
+    bytes: &[u8],
+    from: usize,
+    hits: impl Fn(u64) -> u64,
+    scalar: impl Fn(u8) -> bool,
+) -> usize {
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..).and_then(<[u8]>::first_chunk::<8>) {
+        let found = hits(u64::from_le_bytes(*chunk));
+        if found != 0 {
+            return at + (found.trailing_zeros() / 8) as usize;
+        }
+        at += 8;
+    }
+    let rest = bytes.get(at..).unwrap_or_default();
+    at + rest.iter().position(|&b| scalar(b)).unwrap_or(rest.len())
+}
+
+/// The end of a `YYYY-MM-DD` date at `at` (a digit), the common shape of
+/// the `Date` rule, read as two words; `None` for any other shape.
+#[inline]
+fn iso_date_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let head = u64::from_le_bytes(*bytes.get(at..)?.first_chunk::<8>()?);
+    // Each byte minus what it must be (`0` or `-`): a date's are all at
+    // most 9, and those of its two `-` zero.
+    let pattern = u64::from_le_bytes(*b"0000-00-");
+    let offset = head ^ pattern;
+    let dashes = 0xff00_00ff_0000_0000;
+    if (((offset & LOW7) + splat(0x7f - 9)) | offset) & HIGH != 0 || offset & dashes != 0 {
+        return None;
+    }
+    match bytes.get(at + 8..at + 11) {
+        Some([a, b, c]) if a.is_ascii_digit() && b.is_ascii_digit() && !c.is_ascii_digit() => {
+            Some(at + 10)
+        }
+        None if bytes.len() == at + 10 && bytes[at + 8..].iter().all(u8::is_ascii_digit) => {
+            Some(at + 10)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the byte at `at` is in the fast path's `class`.
+#[inline]
+fn fast_is(bytes: &[u8], at: usize, class: u8) -> bool {
+    bytes
+        .get(at)
+        .is_some_and(|&b| FAST_CLASS[b as usize] & class != 0)
+}
+
+/// The end of a `Number` from `at` whose `[0-9]+(\.[0-9]*)?` match ends at
+/// `end`: that match, or the longer one of the thousands-groups branch (see
+/// `lex_number`, the rule's callback, which this serves too).
+#[inline]
+fn number_end(bytes: &[u8], at: usize, end: usize) -> usize {
+    let is_group = |i: usize| {
+        bytes.get(i) == Some(&b',')
+            && bytes
+                .get(i + 1..i + 4)
+                .is_some_and(|g| g.iter().all(u8::is_ascii_digit))
+    };
+    if end - at <= 3 && is_group(end) && bytes[at..end].iter().all(u8::is_ascii_digit) {
+        let mut end = end + 4;
+        while is_group(end) {
+            end += 4;
+        }
+        if bytes.get(end) == Some(&b'.') {
+            end = skip_fast(bytes, end + 1, DIGIT);
+        }
+        return end;
+    }
+    end
+}
+
+/// The keyword `word` spells, if any.
+#[inline]
+const fn keyword(word: &[u8]) -> Option<Token<'static>> {
+    Some(match word {
+        b"txn" => Token::Txn,
+        b"balance" => Token::Balance,
+        b"open" => Token::Open,
+        b"close" => Token::Close,
+        b"commodity" => Token::Commodity,
+        b"pad" => Token::Pad,
+        b"event" => Token::Event,
+        b"query" => Token::Query,
+        b"note" => Token::Note,
+        b"document" => Token::Document,
+        b"price" => Token::Price,
+        b"custom" => Token::Custom,
+        b"option" => Token::Option_,
+        b"include" => Token::Include,
+        b"plugin" => Token::Plugin,
+        b"pushtag" => Token::Pushtag,
+        b"poptag" => Token::Poptag,
+        b"pushmeta" => Token::Pushmeta,
+        b"popmeta" => Token::Popmeta,
+        _ => return None,
+    })
+}
+
+/// A token's text, `source[at..end]`, when `TEXT`; otherwise none (`""`),
+/// for a caller that keeps only the token's kind and span
+/// (`TokenIter::next_kind`), which then pays nothing for it.
+#[inline]
+fn text<const TEXT: bool>(source: &str, at: usize, end: usize) -> &str {
+    if TEXT { &source[at..end] } else { "" }
+}
+
+/// The token logos makes at `at` (a char boundary before the end of
+/// `source`) and its end, when it is one of the shapes the fast path takes;
+/// `None` for any other.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn lex_fast<const TEXT: bool>(source: &str, at: usize) -> Option<(Token<'_>, usize)> {
+    let bytes = source.as_bytes();
+    let one = |token| Some((token, at + 1));
+    match bytes[at] {
+        // `Whitespace`, the only rule that starts with a blank.
+        b' ' | b'\t' => {
+            let end = if matches!(bytes.get(at + 1), Some(b' ' | b'\t')) {
+                find_word(
+                    bytes,
+                    at + 2,
+                    |w| !(zero_bytes(w ^ splat(b' ')) | zero_bytes(w ^ splat(b'\t'))) & HIGH,
+                    |b| b != b' ' && b != b'\t',
+                )
+            } else {
+                at + 1
+            };
+            Some((Token::Whitespace(text::<TEXT>(source, at, end)), end))
+        }
+        // `Newline`, the only rule that starts with `\n` or `\r`; a `\r`
+        // with no `\n` after it is an error.
+        b'\n' => one(Token::Newline),
+        b'\r' if bytes.get(at + 1) == Some(&b'\n') => Some((Token::Newline, at + 2)),
+        // `Date` or `Number`, the only rules that start with a digit. The
+        // date's separators are no part of a number's regex match, so a
+        // date, when there is one, is the longer match.
+        b'0'..=b'9' => {
+            if let Some(end) = iso_date_end(bytes, at) {
+                return Some((Token::Date(text::<TEXT>(source, at, end)), end));
+            }
+            let digits_end = skip_fast(bytes, at + 1, DIGIT);
+            if digits_end - at >= 4
+                && matches!(bytes.get(digits_end), Some(b'-' | b'/'))
+                && fast_is(bytes, digits_end + 1, DIGIT)
+            {
+                let month_end = skip_fast(bytes, digits_end + 2, DIGIT);
+                if matches!(bytes.get(month_end), Some(b'-' | b'/'))
+                    && fast_is(bytes, month_end + 1, DIGIT)
+                {
+                    let end = skip_fast(bytes, month_end + 2, DIGIT);
+                    return Some((Token::Date(text::<TEXT>(source, at, end)), end));
+                }
+            }
+            let mut end = digits_end;
+            if bytes.get(end) == Some(&b'.') {
+                end = skip_fast(bytes, end + 1, DIGIT);
+            }
+            let end = number_end(bytes, at, end);
+            Some((Token::Number(text::<TEXT>(source, at, end)), end))
+        }
+        // A `String` of ASCII text with no escape: the first regex's match,
+        // which nothing else starting with `"` outruns.
+        b'"' => {
+            let end = find_word(
+                bytes,
+                at + 1,
+                |w| zero_bytes(w ^ splat(b'"')) | zero_bytes(w ^ splat(b'\\')) | (w & HIGH),
+                |b| b == b'"' || b == b'\\' || b >= 0x80,
+            );
+            (bytes.get(end) == Some(&b'"'))
+                .then(|| (Token::String(text::<TEXT>(source, at, end + 1)), end + 1))
+        }
+        b'A'..=b'Z' => {
+            // An ASCII `Account`: its regex matches, and then always
+            // longer than the `[A-Z][A-Z0-9]*` rule; `lex_account` goes on
+            // over every further ASCII segment, so all are taken here. A
+            // non-ASCII byte where the account could go on is left to
+            // `lex_account` / `lex_word`.
+            let root_end = skip_fast(bytes, at + 1, ASCII_ACCOUNT);
+            if bytes.get(root_end) == Some(&b':') {
+                if !matches!(bytes.get(root_end + 1), Some(b'A'..=b'Z' | b'0'..=b'9')) {
+                    return None;
+                }
+                let mut end = skip_fast(bytes, root_end + 2, ASCII_ACCOUNT);
+                loop {
+                    match bytes.get(end) {
+                        Some(b':') => match bytes.get(end + 1) {
+                            Some(b'A'..=b'Z' | b'0'..=b'9') => {
+                                end = skip_fast(bytes, end + 2, ASCII_ACCOUNT);
+                            }
+                            Some(&b) if b >= 0x80 => return None,
+                            _ => break,
+                        },
+                        Some(&b) if b >= 0x80 => return None,
+                        _ => break,
+                    }
+                }
+                return Some((Token::Account(text::<TEXT>(source, at, end)), end));
+            }
+            // No account: the longest match is `[A-Z][A-Z0-9]*` (priority 3
+            // over a one-letter `Flag`). With nothing after it that a word
+            // may hold, `lex_upper`'s currency or literal; otherwise
+            // `lex_word`'s.
+            let end = skip_class(bytes, at + 1, CURRENCY_END);
+            if class_at(bytes, end) & (ACCOUNT | CURRENCY) != 0 || bytes.get(end) == Some(&b':') {
+                return None;
+            }
+            // Decided from the bytes: the text may be left out (`TEXT`).
+            let token = match &bytes[at..end] {
+                b"TRUE" => Token::True,
+                b"FALSE" => Token::False,
+                b"NULL" => Token::Null,
+                _ => Token::Currency(text::<TEXT>(source, at, end)),
+            };
+            Some((token, end))
+        }
+        // A keyword, or a `MetaKey` (`[a-z][a-zA-Z0-9_-]+:`), the only rules
+        // that start with a lowercase letter. A key is the longer match
+        // wherever its `:` follows; a keyword is taken only when it is the
+        // whole run, so no longer key or keyword can match.
+        b'a'..=b'z' => {
+            let end = skip_fast(bytes, at + 1, KEY);
+            if bytes.get(end) == Some(&b':') {
+                return (end - at >= 2)
+                    .then(|| (Token::MetaKey(text::<TEXT>(source, at, end + 1)), end + 1));
+            }
+            keyword(&bytes[at..end]).map(|token| (token, end))
+        }
+        // A `Comment`, to its line's end (its regex and `lex_to_line_end`).
+        b';' => {
+            let end = find_either(bytes, at + 1, b'\n', b'\r').unwrap_or(bytes.len());
+            Some((Token::Comment(text::<TEXT>(source, at, end)), end))
+        }
+        // A `Tag` or `Link` of at least one character; a `#` that starts
+        // anything else is left to logos.
+        b'#' | b'^' if fast_is(bytes, at + 1, TAG) => {
+            let end = skip_fast(bytes, at + 2, TAG);
+            let text = text::<TEXT>(source, at, end);
+            Some((
+                if bytes[at] == b'#' {
+                    Token::Tag(text)
+                } else {
+                    Token::Link(text)
+                },
+                end,
+            ))
+        }
+        b'{' => match bytes.get(at + 1) {
+            Some(b'{') => Some((Token::LDoubleBrace, at + 2)),
+            Some(b'#') => Some((Token::LBraceHash, at + 2)),
+            _ => one(Token::LBrace),
+        },
+        b'}' if bytes.get(at + 1) == Some(&b'}') => Some((Token::RDoubleBrace, at + 2)),
+        b'}' => one(Token::RBrace),
+        b'@' if bytes.get(at + 1) == Some(&b'@') => Some((Token::AtAt, at + 2)),
+        b'@' => one(Token::At),
+        b'(' => one(Token::LParen),
+        b')' => one(Token::RParen),
+        b':' => one(Token::Colon),
+        b',' => one(Token::Comma),
+        b'~' => one(Token::Tilde),
+        b'|' => one(Token::Pipe),
+        b'+' => one(Token::Plus),
+        b'-' => one(Token::Minus),
+        b'*' => one(Token::Star),
+        b'!' => one(Token::Pending),
+        b'?' | b'&' => one(Token::Flag(text::<TEXT>(source, at, at + 1))),
+        _ => None,
+    }
+}
+
+/// The lexer `TokenIter` runs: [`lex_fast`] for the shapes it takes, and
+/// logos for every other token. The same tokens, spans and errors as
+/// logos's `Token::lexer` over the same source, and the subset of its API
+/// that `TokenIter` uses.
+#[derive(Clone)]
+pub(crate) struct RawLexer<'src> {
+    source: &'src str,
+    start: usize,
+    end: usize,
+    /// Where `TokenIter::next_kind` last found no `lex_fast` shape: the
+    /// token there goes straight to logos, not through `lex_fast` again.
+    logos_at: usize,
+}
+
+impl<'src> RawLexer<'src> {
+    /// A lexer at the start of `source`.
+    pub(crate) const fn new(source: &'src str) -> Self {
+        Self {
+            source,
+            start: 0,
+            end: 0,
+            logos_at: usize::MAX,
+        }
+    }
+
+    /// The span of the last token.
+    #[inline]
+    pub(crate) const fn span(&self) -> Range<usize> {
+        self.start..self.end
+    }
+
+    /// The source after the last token.
+    #[inline]
+    pub(crate) fn remainder(&self) -> &'src str {
+        &self.source[self.end..]
+    }
+
+    /// The first byte after the last token.
+    #[inline]
+    pub(crate) fn next_byte(&self) -> Option<u8> {
+        self.source.as_bytes().get(self.end).copied()
+    }
+
+    /// Extend the last token by `n` bytes, to a char boundary.
+    pub(crate) fn bump(&mut self, n: usize) {
+        self.end += n;
+        assert!(self.source.is_char_boundary(self.end), "Invalid Lexer bump");
+    }
+
+    /// The next token, as logos's lexer makes it.
+    #[allow(clippy::inline_always, clippy::should_implement_trait)]
+    #[inline(always)]
+    pub(crate) fn next(&mut self) -> Option<Result<Token<'src>, ()>> {
+        self.start = self.end;
+        if self.start >= self.source.len() {
+            return None;
+        }
+        #[cfg(test)]
+        let fast = !test_counters::LOGOS_ONLY.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let fast = true;
+        if fast
+            && self.start != self.logos_at
+            && let Some((token, end)) = lex_fast::<true>(self.source, self.start)
+        {
+            self.end = end;
+            return Some(Ok(token));
+        }
+        self.next_logos()
+    }
+
+    /// The next token, from logos.
+    #[inline(never)]
+    fn next_logos(&mut self) -> Option<Result<Token<'src>, ()>> {
+        let mut lexer = Token::lexer(self.source);
+        lexer.bump(self.start);
+        let result = lexer.next();
+        let span = lexer.span();
+        self.start = span.start;
+        self.end = span.end;
+        result
+    }
+}
+
+/// Every token [`RawLexer`] makes of `source`, with its span: what
+/// `Token::lexer(source).spanned()` makes. For the drift test
+/// (`tests/lexer_scanner_drift.rs`), which compares the two.
+#[doc(hidden)]
+#[must_use]
+pub fn raw_tokens(source: &str) -> Vec<(Result<Token<'_>, ()>, Range<usize>)> {
+    let mut lexer = RawLexer::new(source);
+    let mut out = Vec::new();
+    while let Some(result) = lexer.next() {
+        out.push((result, lexer.span()));
+    }
+    out
 }
 
 impl Token<'_> {
@@ -1320,7 +1762,7 @@ pub(crate) const TOKEN_CAPACITY_CAP: usize = 4 << 20;
 /// `\r` bytes exactly as this iterator would emit it (#2966).
 #[derive(Clone)]
 pub(crate) struct TokenIter<'src> {
-    lexer: logos::Lexer<'src, Token<'src>>,
+    lexer: RawLexer<'src>,
     source: &'src str,
     /// End of the text the current `lexer` sees: the whole source, or, in
     /// line-at-a-time mode, the end of the current line (#2784).
@@ -1360,9 +1802,9 @@ impl<'src> TokenIter<'src> {
     /// it, the CST path keeps it). Layout post-processing (line-start
     /// `#` comments, `*` headings and `Indent`/`DeepIndent` synthesis)
     /// is identical on both paths.
-    pub(crate) fn new(source: &'src str, keep_whitespace: bool) -> Self {
+    pub(crate) const fn new(source: &'src str, keep_whitespace: bool) -> Self {
         Self {
-            lexer: Token::lexer(source),
+            lexer: RawLexer::new(source),
             source,
             lex_end: source.len(),
             chunk_until: 0,
@@ -1412,15 +1854,15 @@ impl<'src> TokenIter<'src> {
     fn restart_lexer(&mut self, from: usize) {
         #[cfg(test)]
         test_counters::RESTART_VISIBLE_BYTES.with(|c| c.set(c.get() + (self.lex_end - from)));
-        let mut lexer = Token::lexer(&self.source[..self.lex_end]);
+        let mut lexer = RawLexer::new(&self.source[..self.lex_end]);
         lexer.bump(from);
         self.lexer = lexer;
     }
 
     /// A lexer over the visible source standing at `at`: its span ends there,
     /// so a caller that sizes a token by the lexer's span ends it at `at`.
-    fn lexer_at(&self, at: usize) -> logos::Lexer<'src, Token<'src>> {
-        let mut lexer = Token::lexer(&self.source[..self.lex_end]);
+    fn lexer_at(&self, at: usize) -> RawLexer<'src> {
+        let mut lexer = RawLexer::new(&self.source[..self.lex_end]);
         lexer.bump(at);
         lexer
     }
@@ -1553,10 +1995,7 @@ impl<'src> TokenIter<'src> {
     /// Lexes on a clone of the lexer, dropped unless it is returned. Linear:
     /// a run with an error becomes one error token, so it is not lexed again,
     /// and a clean run is skipped by every later lone capital in it.
-    fn error_later_in_run(
-        &mut self,
-        from: usize,
-    ) -> Option<(usize, logos::Lexer<'src, Token<'src>>)> {
+    fn error_later_in_run(&mut self, from: usize) -> Option<(usize, RawLexer<'src>)> {
         let rest = &self.source.as_bytes()[from..self.lex_end];
         let run_end = from
             + rest
@@ -1594,7 +2033,7 @@ impl<'src> TokenIter<'src> {
                 // token after it (the rewrite in `next`), and an error later
                 // in its line is in the run: lex on right after the `#`.
                 b'#' if matches!(bytes.get(pos + 1), Some(b'!' | b'+')) => {
-                    peek = Token::lexer(&self.source[..self.lex_end]);
+                    peek = RawLexer::new(&self.source[..self.lex_end]);
                     peek.bump(pos + 1);
                     continue;
                 }
@@ -1881,6 +2320,10 @@ pub(crate) mod test_counters {
         /// compare them with the full rewrite chain (`rewrite_free`).
         pub(crate) static SLOW_PATH_ONLY: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
+        /// Set to make `RawLexer` hand every token to logos, so a test can
+        /// compare its first-byte fast path (`lex_fast`) with logos.
+        pub(crate) static LOGOS_ONLY: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
         /// Total bytes visible to the lexers `TokenIter::restart_lexer`
         /// created on this thread.
         pub(crate) static RESTART_VISIBLE_BYTES: std::cell::Cell<usize> =
@@ -1920,6 +2363,77 @@ pub(crate) mod test_counters {
     }
 }
 
+impl<'src> TokenIter<'src> {
+    /// The next token's kind and span, without its text, when it is one
+    /// that [`lex_fast`] makes and [`Iterator::next`] would emit as lexed;
+    /// `None`, with nothing consumed, for any other (the caller then calls
+    /// [`Iterator::next`], which lexes it as always). The token is the one
+    /// `next` would return, its text replaced by `""`: `KindTokenIter`
+    /// keeps only the kind and span, and building neither the text nor the
+    /// `Result` around it is most of what this saves.
+    ///
+    /// The same state updates as `next`'s steps for those tokens: a line
+    /// break's (`emit_newline`), the stray-`\r` step's record of plain
+    /// blanks (`plain_blanks`), and `emit_token`'s, for a token that gets
+    /// no `Indent` (one that does is left to `next`). Only the CST path's
+    /// tokens are taken: on the AST path blanks are dropped, not emitted.
+    // Always: as `next`, a call per token is what this saves.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn next_kind(&mut self) -> Option<(Token<'src>, Range<usize>)> {
+        #[cfg(test)]
+        if test_counters::SLOW_PATH_ONLY.with(std::cell::Cell::get)
+            || test_counters::LOGOS_ONLY.with(std::cell::Cell::get)
+        {
+            return None;
+        }
+        let source = self.lexer.source;
+        let at = self.lexer.end;
+        if self.pending.is_some() || !self.keep_whitespace || at >= source.len() {
+            return None;
+        }
+        let Some((token, end)) = lex_fast::<false>(source, at) else {
+            self.lexer.logos_at = at;
+            return None;
+        };
+        match token {
+            Token::Newline => {
+                self.at_line_start = true;
+                self.last_newline_end = end;
+            }
+            Token::Whitespace(_) => {
+                // `plain_blanks`: the run is maximal, so only a `\r` can
+                // follow it that the stray-`\r` step would take.
+                if source.as_bytes().get(end) == Some(&b'\r')
+                    || (self.at_line_start && at > self.last_newline_end)
+                {
+                    return None;
+                }
+                if at >= self.stray_cr_failed_until {
+                    self.stray_cr_failed_until = end;
+                }
+                self.at_line_start = false;
+            }
+            // The kinds a rewrite step looks at (`rewrite_free`): a lone
+            // capital (a one-letter currency here, as `lex_fast` makes no
+            // `Flag` of a letter), a comment, a `?` or `&` flag; and a `*`,
+            // `!` or `:` at column 0.
+            Token::Currency(_) if end - at == 1 => return None,
+            Token::Comment(_) | Token::Flag(_) => return None,
+            Token::Star | Token::Pending | Token::Colon if self.at_column_0(at) => return None,
+            _ => {
+                if self.at_line_start && at > self.last_newline_end {
+                    return None;
+                }
+                self.at_line_start = false;
+            }
+        }
+        self.lexer.start = at;
+        self.lexer.end = end;
+        Some((token, at..end))
+    }
+}
+
 impl<'src> Iterator for TokenIter<'src> {
     type Item = (Token<'src>, Span);
 
@@ -1938,7 +2452,7 @@ impl<'src> Iterator for TokenIter<'src> {
         let fast = true;
         if fast
             && self.pending.is_none()
-            && let Some(&first) = self.lexer.remainder().as_bytes().first()
+            && let Some(first) = self.lexer.next_byte()
             && first != b'#'
             && first != b'%'
         {
@@ -4145,21 +4659,31 @@ mod tests {
         );
     }
 
-    /// Both of `TokenIter::next`'s fast paths (`rewrite_free` tokens, and
-    /// blanks with no blank or `\r` after them) give the tokens the full
-    /// rewrite chain gives, on the AST and the CST path: every tracked ledger
-    /// and fuzz regression, and every string of up to three characters over
-    /// the bytes the rewrites key on, alone and after a line prefix.
+    /// Every fast path of `TokenIter` (`next`'s for `rewrite_free` tokens
+    /// and for blanks with no blank or `\r` after them, `next_kind`'s, and
+    /// `RawLexer`'s first-byte `lex_fast`) gives the tokens the full rewrite
+    /// chain over logos alone gives, on the AST and the CST path, and the
+    /// CST's kinds and spans too: every tracked ledger and fuzz regression,
+    /// and every string of up to three characters over the bytes the
+    /// rewrites key on, alone and after a line prefix.
     #[test]
     fn rewrite_free_tokens_lex_as_before() {
-        fn both(source: &str) -> [Vec<(Token<'_>, Span)>; 2] {
-            [tokenize(source), tokenize_lossless(source)]
+        type Kinds = Vec<(crate::cst::SyntaxKind, Range<usize>)>;
+        fn all(source: &str) -> ([Vec<(Token<'_>, Span)>; 2], Kinds) {
+            (
+                [tokenize(source), tokenize_lossless(source)],
+                crate::cst::lossless_kind_tokens(source),
+            )
         }
         fn check(source: &str) {
-            let fast = both(source);
-            test_counters::SLOW_PATH_ONLY.with(|c| c.set(true));
-            let slow = both(source);
-            test_counters::SLOW_PATH_ONLY.with(|c| c.set(false));
+            let fast = all(source);
+            for flag in [&test_counters::SLOW_PATH_ONLY, &test_counters::LOGOS_ONLY] {
+                flag.with(|c| c.set(true));
+            }
+            let slow = all(source);
+            for flag in [&test_counters::SLOW_PATH_ONLY, &test_counters::LOGOS_ONLY] {
+                flag.with(|c| c.set(false));
+            }
             assert_eq!(fast, slow, "fast path diverges on {source:?}");
         }
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -4199,8 +4723,34 @@ mod tests {
         }
         assert!(checked > 100, "only {checked} files found under {root:?}");
         let alphabet = [
-            " ", "\t", "\r", "\n", "\r\n", "A", "a", "1", "#", "%", "!", "+", ":", ";", "*", "&",
-            "\"", "{", "-", "\u{feff}", "USD", "Assets:A",
+            " ",
+            "\t",
+            "\r",
+            "\n",
+            "\r\n",
+            "A",
+            "a",
+            "1",
+            "#",
+            "%",
+            "!",
+            "+",
+            ":",
+            ";",
+            "*",
+            "&",
+            "\"",
+            "{",
+            "-",
+            "\u{feff}",
+            "USD",
+            "Assets:A",
+            "2024-01-01",
+            "    ",
+            "\"x\"",
+            "open",
+            "key:",
+            "?",
         ];
         let prefixes = ["", "  ", "2024-01-01 * \"x\" ", "  Assets:A  1 ", "x"];
         for a in alphabet {

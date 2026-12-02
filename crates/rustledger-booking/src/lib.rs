@@ -1058,7 +1058,53 @@ fn residual_weight<D: WeightNum>(transaction: &Transaction) -> Option<FxHashMap<
     // Pre-allocate for typical case (1-2 currencies per transaction)
     let mut residuals: FxHashMap<Currency, D> =
         FxHashMap::with_capacity_and_hasher(transaction.postings.len().min(4), Default::default());
+    residual_weight_into(transaction, &mut residuals)?;
+    Some(residuals)
+}
 
+/// Where [`residual_weight_into`] sums each currency's weights. Whatever the
+/// container, a currency's first weight is added to `D::default()` and each
+/// later one to the running sum, by the one `accumulate!` in
+/// `residual_weight_into`.
+trait ResidualSink<D> {
+    /// The running sum of `currency`, created at `D::default()`.
+    fn slot(&mut self, currency: &Currency) -> &mut D;
+}
+
+impl<D: Default> ResidualSink<D> for FxHashMap<Currency, D> {
+    fn slot(&mut self, currency: &Currency) -> &mut D {
+        // `entry` takes the key owned: a clone of an interned name is a
+        // reference-count bump.
+        self.entry(currency.clone()).or_default()
+    }
+}
+
+/// A sink for the one or two currencies a transaction's weights land in, on
+/// the stack. [`residual_is_zero`] reads only whether every sum is zero, so it
+/// needs no map, and the allocation the map makes per transaction was the
+/// larger part of the check. Currencies are told apart by `==`, the equality
+/// the map's keys use.
+struct InlineResiduals<D>(smallvec::SmallVec<[(Currency, D); 2]>);
+
+impl<D: Default> ResidualSink<D> for InlineResiduals<D> {
+    fn slot(&mut self, currency: &Currency) -> &mut D {
+        let at = if let Some(at) = self.0.iter().position(|(c, _)| c == currency) {
+            at
+        } else {
+            self.0.push((currency.clone(), D::default()));
+            self.0.len() - 1
+        };
+        &mut self.0[at].1
+    }
+}
+
+/// [`residual_weight`], summing into `residuals`: the one implementation of
+/// the weight rule, whichever container the caller sums into. `None` when the
+/// arithmetic leaves `D`'s range.
+fn residual_weight_into<D: WeightNum>(
+    transaction: &Transaction,
+    residuals: &mut impl ResidualSink<D>,
+) -> Option<()> {
     // Lazily compute inferred currency only when needed (most transactions don't need it)
     let mut inferred_cost_currency: Option<Option<Currency>> = None;
     let get_inferred_currency = |cache: &mut Option<Option<Currency>>| -> Option<Currency> {
@@ -1077,7 +1123,7 @@ fn residual_weight<D: WeightNum>(transaction: &Transaction) -> Option<FxHashMap<
         // of the whole computation if the sum leaves `D`'s range.
         macro_rules! accumulate {
             ($currency:expr, $amount:expr) => {{
-                let slot = residuals.entry($currency).or_default();
+                let slot = residuals.slot(&$currency);
                 *slot = std::mem::take(slot).checked_add($amount)?;
             }};
         }
@@ -1105,19 +1151,19 @@ fn residual_weight<D: WeightNum>(transaction: &Transaction) -> Option<FxHashMap<
             // Price annotation: converts units to the price currency.
             if let Some(amt) = price.amount.as_ref().and_then(IncompleteAmount::as_amount) {
                 let signed = price_weight_generic::<D>(units.number, amt.number, price.kind)?;
-                accumulate!(amt.currency.clone(), signed);
+                accumulate!(amt.currency, signed);
             } else {
                 // Incomplete or bare-sigil price annotation — can't
                 // calculate a price-currency conversion, fall back to units.
-                accumulate!(units.currency.clone(), D::from_decimal(units.number));
+                accumulate!(units.currency, D::from_decimal(units.number));
             }
         } else {
             // Simple posting: weight is just the units
-            accumulate!(units.currency.clone(), D::from_decimal(units.number));
+            accumulate!(units.currency, D::from_decimal(units.number));
         }
     }
 
-    Some(residuals)
+    Some(())
 }
 
 /// Calculate the residual (imbalance) of a transaction.
@@ -1143,6 +1189,20 @@ fn residual_weight<D: WeightNum>(transaction: &Transaction) -> Option<FxHashMap<
 /// empty map would certify an arbitrarily unbalanced transaction as clean.
 pub fn calculate_residual(transaction: &Transaction) -> Option<FxHashMap<Currency, Decimal>> {
     residual_weight::<Decimal>(transaction)
+}
+
+/// Whether [`calculate_residual`] finds every currency's residual exactly
+/// zero (`Some`, every value zero): the balance check's fast tier, which
+/// reports nothing for such a transaction. `false` when the residual leaves
+/// `Decimal`'s range, which is "unknown", never "balanced".
+///
+/// The same computation as `calculate_residual`, summed on the stack rather
+/// than into a map, since only the verdict is read.
+#[must_use]
+pub(crate) fn residual_is_zero(transaction: &Transaction) -> bool {
+    let mut residuals = InlineResiduals::<Decimal>(smallvec::SmallVec::new());
+    residual_weight_into(transaction, &mut residuals).is_some()
+        && residuals.0.iter().all(|(_, residual)| residual.is_zero())
 }
 
 /// Convert a `rust_decimal::Decimal` to `BigDecimal` for arbitrary-precision arithmetic.

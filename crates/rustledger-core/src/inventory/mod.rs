@@ -2852,12 +2852,18 @@ impl Inventory {
             );
             let mut counts = SignCounts::default();
             counts.bump(occupied.0, occupied.1, 1);
+            // A cost-less lot of a currency not yet held merges into nothing,
+            // so it is pushed below, into the next slot, and becomes the
+            // currency's merge target. Recorded here, in the one insert, rather
+            // than by a second lookup after the push: this is the path of every
+            // first posting of a currency to an account.
+            let simple_slot = position.cost.is_none().then(|| self.positions.slot_count());
             self.units_cache.insert(
                 position.units.currency.clone(),
                 CurrencyStats {
                     total: new_cached,
                     counts,
-                    simple_slot: None,
+                    simple_slot,
                 },
             );
             None
@@ -2917,13 +2923,18 @@ impl Inventory {
             // stores slots.
             // The stats entry exists: the totals above were written before
             // this point for every currency that reaches here, into `stats`
-            // when it was found and by the `insert` when it was not.
+            // when it was found, and by the `insert` when it was not, which
+            // also named the slot this lands in.
             if let Some(stats) = stats {
                 stats.simple_slot = Some(self.positions.push_slot(position));
             } else {
-                let currency = position.units.currency.clone();
-                let idx = self.positions.push_slot(position);
-                self.units_cache.entry(currency).or_default().simple_slot = Some(idx);
+                let slot = self.positions.push_slot(position);
+                debug_assert!(
+                    self.units_cache
+                        .values()
+                        .any(|stats| stats.simple_slot == Some(slot)),
+                    "the new currency's entry must name the slot its lot landed in",
+                );
             }
             return Ok(());
         }

@@ -7,6 +7,11 @@ Accepted and implemented (#3185); parallel regions (#3191). Amends [ADR-0005](00
 [ADR-0010](0010-line-checks-recorded-by-the-tree-builder.md) (the recorder's
 verdicts are split by chunk).
 
+**Amended by [ADR-0012](0012-treeless-loader-parse.md):** a clean item is
+converted without a tree. The builder hands over the chunk pending before
+such an item, and pads the next chunk over it; the cross-item rules below
+hold at that boundary too (ADR-0012, "Which items skip the tree").
+
 ## Context
 
 The loader parsed each file the way every other caller does: the tree builder

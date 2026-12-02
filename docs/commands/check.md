@@ -182,6 +182,14 @@ A ledger file of 128 KiB or more (a few hundred transactions) is parsed on up to
 | `RLEDGER_PARSE_THREADS=N` | Parse at most `N` regions of a file at once (default 4; 1 is the same as `RLEDGER_PARALLEL_PARSE=0`) |
 | `RAYON_NUM_THREADS=N` | Size of the thread pool the regions (and included files) are parsed on; the default is one thread per core |
 
+## Tree-less Parsing
+
+`rledger check` (and every command that loads a ledger) converts each clean transaction, price and balance straight from the tokens of its lines, without building the lossless syntax tree the formatter and the language server use; any other entry, and any line with something to report, is parsed through the tree as before. The result is the same either way, for about a quarter fewer instructions on a clean ledger. See [ADR-0012](../reference/adr/0012-treeless-loader-parse.md).
+
+| Variable | Effect |
+|----------|--------|
+| `RLEDGER_TREELESS_PARSE=0` | Build the syntax tree for every entry (for bisecting a suspected difference; the output is the same) |
+
 ## Parallel Booking
 
 A ledger of 16,384 directives or more is booked on up to 4 threads. A transaction that reads no running balance (no cost spec, no units number written without its currency) has its tolerances computed and its missing amounts filled in on three threads, a few thousand directives ahead, while one thread updates the running balances in the original order. Every transaction with a cost, every lot match, and applying each transaction stay on that one thread, in order, so the result and the order of errors are exactly what a single-threaded booking gives. Smaller ledgers are booked on one thread, as before.

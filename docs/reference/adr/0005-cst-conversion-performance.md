@@ -11,6 +11,12 @@ peak memory. That is a memory decision and rewrites no converter, so the
 "single-pass converters: do not pursue" and green-rewrite conclusions below
 (which are about CPU time) stand.
 
+**Amended by [ADR-0012](0012-treeless-loader-parse.md):** the loader no
+longer builds a tree for a clean transaction, price or balance; it converts
+it with the same green converters from a flat item buffer. The conclusions
+below were about CPU spent reading a tree that was built anyway, and stand
+for that; ADR-0012 removes the tree where nothing reads it.
+
 **Decision:** ship the parse cache (recommendation 1) and accept the cold-parse
 CST cost (recommendation 2). The **green-tree rewrite (Phase 2) is declined** -
 the empirical findings put its ceiling at ~20-25% off cold parse for a large,

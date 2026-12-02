@@ -558,6 +558,24 @@ fn parse_threads() -> usize {
     })
 }
 
+/// Whether the load path converts clean items without building their tree
+/// (ADR-0012, the streamed parse's `treeless` setting): on by default,
+/// off under `RLEDGER_TREELESS_PARSE=0`, an escape hatch for bisecting a
+/// suspected divergence. Both settings report the same result (the
+/// `streamed_parse_parity` tests and the `fuzz_streamed_eq_whole` target
+/// hold them to it). Read once per process.
+fn treeless_parse() -> bool {
+    static TREELESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TREELESS.get_or_init(|| {
+        treeless_parse_from(std::env::var("RLEDGER_TREELESS_PARSE").ok().as_deref())
+    })
+}
+
+/// [`treeless_parse`] from the variable's value.
+fn treeless_parse_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| v.trim() == "0")
+}
+
 /// [`parse_threads`] from the two variables' values.
 fn parse_threads_from(parallel: Option<&str>, threads: Option<&str>) -> usize {
     if parallel.is_some_and(|v| v.trim() == "0") {
@@ -576,7 +594,7 @@ fn parse_source(source: &SourceText) -> rustledger_parser::ParseResult {
         rustledger_parser::parse_without_occurrences(source)
     } else {
         // One thread is the sequential streamed parse, as is a small file.
-        rustledger_parser::parse_streamed_parallel(source, parse_threads())
+        rustledger_parser::parse_streamed_parallel(source, parse_threads(), treeless_parse())
     };
     let invalid = invalid_utf8::invalid_utf8_errors(source);
     parsed.errors.extend(invalid);
@@ -1347,6 +1365,15 @@ pub fn recompute_balance_discrepancies(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_treeless_parse_from_defaults_on_and_turns_off_at_0() {
+        assert!(treeless_parse_from(None));
+        assert!(treeless_parse_from(Some("1")));
+        assert!(treeless_parse_from(Some("")));
+        assert!(!treeless_parse_from(Some("0")));
+        assert!(!treeless_parse_from(Some(" 0 ")));
+    }
+
     #[test]
     fn test_parse_threads_from_defaults_and_overrides() {
         use super::parse_threads_from;

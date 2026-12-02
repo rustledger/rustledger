@@ -183,23 +183,82 @@ const STREAMED_MAX_CACHED_TOKENS: usize = 16_384;
 /// `alignment` and the tree-reading `ParseResult` methods have nothing to
 /// read): for the loader, which reads neither. Peak memory no longer holds
 /// the file's tree.
+///
+/// `treeless` (ADR-0012): build each top-level item into a flat buffer first
+/// and convert a clean transaction, price or balance straight from it, with
+/// no tree; every other item takes the tree path. The result is the same
+/// either way; tree-less costs about a quarter fewer instructions on a clean
+/// ledger. The caller chooses (the loader: on, unless
+/// `RLEDGER_TREELESS_PARSE=0`); the parser reads no setting of its own.
 #[must_use]
-pub fn parse_streamed_without_occurrences(source: &str) -> ParseResult {
-    parse_streamed_with(source, STREAMED_CHUNK_BYTES, STREAMED_MAX_CACHED_TOKENS)
+pub fn parse_streamed_without_occurrences(source: &str, treeless: bool) -> ParseResult {
+    parse_streamed_with(
+        source,
+        STREAMED_CHUNK_BYTES,
+        STREAMED_MAX_CACHED_TOKENS,
+        treeless,
+    )
 }
 
-/// [`parse_streamed_without_occurrences`] with its two settings given:
+/// Tree-less items converted and items offered, process-wide
+/// ([`treeless_parse_stats`]).
+static TREELESS_DIRECT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TREELESS_ITEMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Why a tree-less parse sent items down the tree path, process-wide
+/// ([`treeless_fallback_stats`]).
+const FALLBACK_REASONS: [&str; 7] = [
+    "kind has no green converter (open, close, note, option, ...)",
+    "first content of the file, or right after an `open`",
+    "state carried from the chunk before",
+    "recorder flagged a line, an invalid token or date",
+    "item does not start at column 0",
+    "green converter declined the shape",
+    "transaction/price/balance converted without a tree",
+];
+static FALLBACKS: [std::sync::atomic::AtomicUsize; 7] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 7];
+
+fn fallback(reason: usize) -> bool {
+    FALLBACKS[reason].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    false
+}
+
+/// `(reason, items)` for every item a tree-less parse was offered, the last
+/// row the items it converted without a tree (`examples/treeless_stats.rs`).
+#[doc(hidden)]
+#[must_use]
+pub fn treeless_fallback_stats() -> Vec<(&'static str, usize)> {
+    FALLBACK_REASONS
+        .iter()
+        .zip(&FALLBACKS)
+        .map(|(r, n)| (*r, n.load(std::sync::atomic::Ordering::Relaxed)))
+        .collect()
+}
+
+/// `(items converted without a tree, items offered)` of every tree-less
+/// parse so far, process-wide (for the parity tests, which assert that the
+/// tree-less path ran).
+#[doc(hidden)]
+#[must_use]
+pub fn treeless_parse_stats() -> (usize, usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (TREELESS_DIRECT.load(Relaxed), TREELESS_ITEMS.load(Relaxed))
+}
+
+/// [`parse_streamed_without_occurrences`] with its settings given:
 /// `chunk_bytes`, the smallest chunk in bytes of source (0: every item is a
-/// chunk), and `max_cached_tokens`, past which the tree builder's token
-/// cache is emptied between chunks (it otherwise keeps every distinct token
-/// of the file alive). For the parity tests and the `fuzz_streamed_eq_whole`
-/// target, which run it at the smallest chunks.
+/// chunk), `max_cached_tokens`, past which the tree builder's token cache is
+/// emptied between chunks (it otherwise keeps every distinct token of the
+/// file alive), and `treeless`. For the parity tests and the
+/// `fuzz_streamed_eq_whole` target, which run it at the smallest chunks.
 #[doc(hidden)]
 #[must_use]
 pub fn parse_streamed_with(
     source: &str,
     chunk_bytes: usize,
     max_cached_tokens: usize,
+    treeless: bool,
 ) -> ParseResult {
     let nesting = super::oracle::NestingGuard::enter();
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
@@ -210,6 +269,7 @@ pub fn parse_streamed_with(
         /* collect_occurrences = */ false,
         /* use_green = */ true,
     );
+    conversion.treeless = treeless && super::flat::FlatItem::fits(stripped);
     let (end, root) = convert_streamed_region::<false>(
         &mut conversion,
         0,
@@ -225,7 +285,8 @@ pub fn parse_streamed_with(
 /// over.
 /// `STOPS`: whether it ends a region before the end of the text (the
 /// parallel parse).
-struct StreamedSink<'c, 's, const STOPS: bool> {
+/// `TREELESS`: the tree-less parse (ADR-0012, `cst::flat`).
+struct StreamedSink<'c, 's, const STOPS: bool, const TREELESS: bool> {
     conversion: &'c mut Conversion<'s>,
     chunk_bytes: usize,
     max_cached_tokens: usize,
@@ -234,13 +295,17 @@ struct StreamedSink<'c, 's, const STOPS: bool> {
     stop: usize,
     /// The end of the last chunk converted.
     end: usize,
+    /// Tree-less parse: the item `try_direct` converted, its node start and
+    /// its content start (stripped frame), until `commit_direct`.
+    direct: Option<(Spanned<Directive>, usize, usize)>,
 }
 
-impl<'s, const STOPS: bool> super::parser::ChunkSink<line_checks::Recorder<'s>>
-    for StreamedSink<'_, 's, STOPS>
+impl<'s, const STOPS: bool, const TREELESS: bool>
+    super::parser::ChunkSink<line_checks::Recorder<'s>> for StreamedSink<'_, 's, STOPS, TREELESS>
 {
     const ACTIVE: bool = true;
     const STOPS: bool = STOPS;
+    const TREELESS: bool = TREELESS;
     fn chunk_bytes(&self) -> usize {
         self.chunk_bytes
     }
@@ -249,6 +314,104 @@ impl<'s, const STOPS: bool> super::parser::ChunkSink<line_checks::Recorder<'s>>
     }
     fn stop_at(&self) -> usize {
         self.stop
+    }
+    fn try_direct(
+        &mut self,
+        item: &super::flat::FlatItem<'_>,
+        kind: crate::SyntaxKind,
+        node_start: usize,
+        end: usize,
+        placed: bool,
+        recorder: &mut line_checks::Recorder<'s>,
+    ) -> bool {
+        TREELESS_ITEMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let c = &mut *self.conversion;
+        // What `Conversion::chunk` would do with this item alone, when it
+        // has nothing to report: the recorder flagged nothing in it, nothing
+        // is carried into it, its first content starts its line
+        // (`indented_directive_check`), and the green converter takes its
+        // shape (else `None`, as for the tree).
+        if !matches!(
+            kind,
+            crate::SyntaxKind::TRANSACTION
+                | crate::SyntaxKind::PRICE_DIRECTIVE
+                | crate::SyntaxKind::BALANCE_DIRECTIVE
+        ) {
+            return fallback(0);
+        }
+        if !placed {
+            return fallback(1);
+        }
+        // A line `report_no_metadata_continuations` left to this chunk would
+        // be judged here; `dates_carry` needs no test (see `commit_direct`).
+        if !c.no_meta_carried.is_empty() {
+            return fallback(2);
+        }
+        if !recorder.is_clean(node_start, end) {
+            return fallback(3);
+        }
+        let Some(root) = item.root() else {
+            return fallback(1);
+        };
+        debug_assert_eq!(root.range(), node_start..end, "the item is its node");
+        let Some(content) = root.first_content() else {
+            return fallback(4);
+        };
+        if content.start > 0 && c.stripped.as_bytes()[content.start - 1] != b'\n' {
+            return fallback(4);
+        }
+        let base = node_start + c.bom_offset as usize;
+        let converted = match kind {
+            crate::SyntaxKind::TRANSACTION => {
+                super::green::convert_transaction(root, base, &mut c.strings)
+            }
+            crate::SyntaxKind::PRICE_DIRECTIVE => {
+                super::green::convert_price(root, base, &mut c.strings)
+            }
+            _ => super::green::convert_balance(root, base, &mut c.strings),
+        };
+        match converted {
+            Some(directive) => {
+                #[cfg(debug_assertions)]
+                debug_check_direct(
+                    c,
+                    item,
+                    node_start,
+                    content.start,
+                    &directive,
+                    &recorder.peek_clean(node_start, end),
+                );
+                self.direct = Some((directive, node_start, content.start));
+                true
+            }
+            None => fallback(5),
+        }
+    }
+    fn commit_direct(&mut self, end: usize, recorder: &mut line_checks::Recorder<'s>) {
+        TREELESS_DIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        FALLBACKS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[allow(clippy::expect_used)]
+        let (directive, node_start, content_start) =
+            self.direct.take().expect("try_direct kept an item");
+        let c = &mut *self.conversion;
+        let bom = c.bom_offset as usize;
+        let checks = recorder.take_chunk(end);
+        #[allow(clippy::expect_used)]
+        let comments = checks
+            .walk_free_comments(c.stripped, bom)
+            .expect("a clean item needs no descendants walk");
+        c.comments.extend(comments);
+        // What `Conversion::chunk` hands the next chunk after a chunk with no
+        // invalid date: the starts of its own errors that swallow the next
+        // line, and a clean item has none. (The carry in only matters to a
+        // chunk with an invalid date, which a clean item is not.)
+        c.dates_carry.clear();
+        c.all_starts.push((node_start + bom, content_start + bom));
+        c.directive_starts.push(content_start + bom);
+        c.converted
+            .push((node_start + bom, content_start + bom, end + bom));
+        c.directives.push(directive);
+        self.end = end;
     }
     fn chunk(
         &mut self,
@@ -262,6 +425,48 @@ impl<'s, const STOPS: bool> super::parser::ChunkSink<line_checks::Recorder<'s>>
         self.conversion.chunk(&source_file, Some(&checks));
         self.end = end;
     }
+}
+
+/// Tree-less parse, debug builds: the item `try_direct` converted, built into
+/// a tree and converted by [`Conversion::chunk`] on its own, as the tree path
+/// would, gives the same directive, starts and no error (the replay of
+/// ADR-0010's skipped checks, for the items that skip the tree).
+#[cfg(debug_assertions)]
+fn debug_check_direct(
+    c: &Conversion<'_>,
+    item: &super::flat::FlatItem<'_>,
+    node_start: usize,
+    content_start: usize,
+    directive: &Spanned<Directive>,
+    checks: &line_checks::LineChecks,
+) {
+    let mut builder = super::tree_builder::TreeBuilder::new();
+    builder.start_node(crate::SyntaxKind::SOURCE_FILE.into());
+    if node_start > 0 {
+        builder.start_node(crate::SyntaxKind::PAD.into());
+        builder.token(crate::SyntaxKind::PAD.into(), &" ".repeat(node_start));
+        builder.finish_node();
+    }
+    item.replay(&mut builder);
+    builder.finish_node();
+    let root = crate::SyntaxNode::new_root(builder.finish());
+    #[allow(clippy::expect_used)]
+    let file = SourceFile::cast(root).expect("a SOURCE_FILE");
+    let mut tree = Conversion::new(c.source, c.stripped, c.has_leading_bom, false, true);
+    tree.chunk(&file, Some(checks));
+    let bom = c.bom_offset as usize;
+    assert_eq!(
+        format!("{:?}", tree.directives),
+        format!("{:?}", [directive]),
+        "the tree-less conversion differs from the tree's"
+    );
+    assert!(
+        tree.errors.is_empty(),
+        "a clean item has errors: {:?}",
+        tree.errors
+    );
+    assert_eq!(tree.all_starts, [(node_start + bom, content_start + bom)]);
+    assert_eq!(tree.directive_starts, [content_start + bom]);
 }
 
 /// Streams the items from `start` (0, or an item boundary of the whole
@@ -279,14 +484,42 @@ fn convert_streamed_region<const STOPS: bool>(
     chunk_bytes: usize,
     max_cached_tokens: usize,
 ) -> (usize, crate::SyntaxNode) {
+    // Two instances, so the tree path has no tree-less branch compiled in.
+    if conversion.treeless {
+        convert_streamed_region_as::<STOPS, true>(
+            conversion,
+            start,
+            stop,
+            chunk_bytes,
+            max_cached_tokens,
+        )
+    } else {
+        convert_streamed_region_as::<STOPS, false>(
+            conversion,
+            start,
+            stop,
+            chunk_bytes,
+            max_cached_tokens,
+        )
+    }
+}
+
+fn convert_streamed_region_as<const STOPS: bool, const TREELESS: bool>(
+    conversion: &mut Conversion<'_>,
+    start: usize,
+    stop: usize,
+    chunk_bytes: usize,
+    max_cached_tokens: usize,
+) -> (usize, crate::SyntaxNode) {
     let stripped = conversion.stripped;
     let mut recorder = line_checks::Recorder::new(stripped);
-    let mut sink = StreamedSink::<STOPS> {
+    let mut sink = StreamedSink::<STOPS, TREELESS> {
         conversion,
         chunk_bytes,
         max_cached_tokens,
         stop,
         end: start,
+        direct: None,
     };
     let root =
         super::parser::build_structured_stripped_chunked(stripped, &mut recorder, &mut sink, start);
@@ -309,6 +542,9 @@ struct Conversion<'s> {
     bom_offset: u32,
     collect_occurrences: bool,
     use_green: bool,
+    /// Tree-less loader parse (ADR-0012, `cst::flat`): convert clean items
+    /// without a tree (streamed parse only).
+    treeless: bool,
     directives: Vec<Spanned<Directive>>,
     /// Per converted directive (parallel to `directives`): its node's start,
     /// its content's start and its node's end, BOM frame, for the span
@@ -358,6 +594,7 @@ impl<'s> Conversion<'s> {
             bom_offset: if has_leading_bom { 3 } else { 0 },
             collect_occurrences,
             use_green,
+            treeless: false,
             directives: Vec::new(),
             converted: Vec::new(),
             all_starts: Vec::new(),

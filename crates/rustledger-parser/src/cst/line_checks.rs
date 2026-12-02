@@ -245,6 +245,35 @@ impl<'s> Recorder<'s> {
     pub(super) fn take_chunk(&mut self, end: usize) -> LineChecks {
         self.checks.split_before(end)
     }
+
+    /// Tree-less loader parse (ADR-0012): whether nothing but column-0
+    /// comments was recorded for the top-level item that starts at `start`
+    /// and ends at `end` (stripped frame): no flag, no walk trigger, no
+    /// invalid date. Such an item gives no check and no pass anything to
+    /// report.
+    /// Tree-less loader parse (ADR-0012), debug builds: what [`Self::take_chunk`]
+    /// will take for the clean item from `start` to `end`, without taking it.
+    #[cfg(debug_assertions)]
+    pub(super) fn peek_clean(&self, start: usize, end: usize) -> LineChecks {
+        LineChecks {
+            comments: self
+                .checks
+                .comments
+                .iter()
+                .filter(|r| (start..end).contains(&r.start))
+                .cloned()
+                .collect(),
+            ..LineChecks::default()
+        }
+    }
+
+    pub(super) fn is_clean(&self, start: usize, end: usize) -> bool {
+        let c = &self.checks;
+        let inside = |at: &usize| (start..end).contains(at);
+        c.flagged.last().is_none_or(|&(s, _)| s < start)
+            && !c.walk_at.iter().any(inside)
+            && !c.bad_dates.iter().any(inside)
+    }
 }
 
 impl BuildObserver for Recorder<'_> {

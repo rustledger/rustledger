@@ -34,6 +34,53 @@ use rustledger_core::{
     NaiveDate, Posting, Span, Spanned, Tag,
 };
 
+/// A token as the converters below read it: rowan's green token, or a token
+/// of the tree-less parse's flat item (`cst::flat`).
+pub(super) trait GreenTok<'a>: Copy + super::convert::TokenView {
+    fn gkind(self) -> crate::SyntaxKind;
+    fn gtext(self) -> &'a str;
+}
+
+/// A node as the converters below read it: rowan's green node, or a node of
+/// the tree-less parse's flat item (`cst::flat`). The converters are written
+/// once, against this view, so the tree path and the tree-less path run the
+/// same conversion (AGENTS.md, Canonical-Function Discipline).
+pub(super) trait GreenView<'a>: Copy {
+    type Tok: GreenTok<'a>;
+    type Children: Iterator<Item = NodeOrToken<Self, Self::Tok>> + Clone;
+    fn gkind(self) -> crate::SyntaxKind;
+    fn glen(self) -> usize;
+    fn gchildren(self) -> Self::Children;
+}
+
+impl<'a> GreenTok<'a> for &'a rowan::GreenTokenData {
+    #[inline]
+    fn gkind(self) -> crate::SyntaxKind {
+        crate::BeancountLanguage::kind_from_raw(self.kind())
+    }
+    #[inline]
+    fn gtext(self) -> &'a str {
+        self.text()
+    }
+}
+
+impl<'a> GreenView<'a> for &'a rowan::GreenNodeData {
+    type Tok = &'a rowan::GreenTokenData;
+    type Children = rowan::Children<'a>;
+    #[inline]
+    fn gkind(self) -> crate::SyntaxKind {
+        crate::BeancountLanguage::kind_from_raw(self.kind())
+    }
+    #[inline]
+    fn glen(self) -> usize {
+        u32::from(self.text_len()) as usize
+    }
+    #[inline]
+    fn gchildren(self) -> rowan::Children<'a> {
+        self.children()
+    }
+}
+
 /// Every top-level (child-of-root) **node** paired with its source [`Span`],
 /// computed by threading the absolute byte offset through the green tree — no
 /// red-node allocation. Equivalent to `root.children().map(node_span)` on the
@@ -88,12 +135,12 @@ fn flag_char(kind: crate::SyntaxKind, text: &str) -> Option<char> {
 ///
 /// Returns `None` if the date is absent/invalid (matching red, which drops the
 /// directive). Error emission for an invalid date lands with the next increment.
-pub(super) fn convert_transaction_header(
-    node: &rowan::GreenNodeData,
+pub(super) fn convert_transaction_header<'a, N: GreenView<'a>>(
+    node: N,
     base: usize,
 ) -> Option<(rustledger_core::directive::Transaction, Span)> {
     use crate::SyntaxKind as K;
-    let span = Span::new(base, base + u32::from(node.text_len()) as usize);
+    let span = Span::new(base, base + node.glen());
 
     let mut date: Option<NaiveDate> = None;
     let mut date_seen = false;
@@ -113,17 +160,17 @@ pub(super) fn convert_transaction_header(
     // `convert_transaction` via the shared `body_tag_joins_transaction`.
     let mut posting_seen = false;
 
-    for child in node.children() {
+    for child in node.gchildren() {
         let t = match child {
             NodeOrToken::Token(t) => t,
             // POSTING / META_ENTRY child nodes — handled in the next increment.
             NodeOrToken::Node(n) => {
-                posting_seen |= crate::BeancountLanguage::kind_from_raw(n.kind()) == K::POSTING;
+                posting_seen |= n.gkind() == K::POSTING;
                 continue;
             }
         };
-        let kind = crate::BeancountLanguage::kind_from_raw(t.kind());
-        let text = t.text();
+        let kind = t.gkind();
+        let text = t.gtext();
         if header.in_header(kind) {
             header_kinds.push(kind);
             match kind {
@@ -204,8 +251,8 @@ pub(super) fn convert_transaction_header(
 /// Convert a non-arithmetic `AMOUNT` green node into an `IncompleteAmount`.
 /// Returns `None` for arithmetic-expression amounts (`5 + 3 USD`) — those are a
 /// later increment; the simple oracle corpus excludes them.
-fn simple_amount(
-    node: &rowan::GreenNodeData,
+fn simple_amount<'a, N: GreenView<'a>>(
+    node: N,
     strings: &mut ParseStrings,
 ) -> Option<IncompleteAmount> {
     use crate::SyntaxKind as K;
@@ -215,12 +262,12 @@ fn simple_amount(
     let mut number_seen = false;
     let mut currency: Option<Currency> = None;
     let mut complex = false;
-    for child in node.children() {
+    for child in node.gchildren() {
         let NodeOrToken::Token(t) = child else {
             complex = true;
             continue;
         };
-        match crate::BeancountLanguage::kind_from_raw(t.kind()) {
+        match t.gkind() {
             // A second sign (`--1`, `- -1`) is an expression: bail to red,
             // whose evaluator reads `--1` as 1 (mirrors `Amount::is_arithmetic`,
             // #2802).
@@ -232,14 +279,14 @@ fn simple_amount(
             K::PLUS if !number_seen => signs += 1,
             K::NUMBER if !number_seen => {
                 number_seen = true;
-                number = parse_decimal_token(t.text());
+                number = parse_decimal_token(t.gtext());
                 // An unparsable NUMBER (e.g. >28 digits) makes red emit a
                 // diagnostic; bail to red so the error isn't dropped.
                 if number.is_none() {
                     complex = true;
                 }
             }
-            K::CURRENCY if currency.is_none() => currency = Some(strings.currency(t.text())),
+            K::CURRENCY if currency.is_none() => currency = Some(strings.currency(t.gtext())),
             K::WHITESPACE => {}
             // Operator, second number, or extra currency => arithmetic/complex.
             K::NUMBER
@@ -282,9 +329,9 @@ fn simple_amount(
 /// rules (#1700/#1704), and the positional `{*}` merge flag cannot drift
 /// between the walkers again. Red emits no diagnostic for unparsable cost
 /// numbers, so this needs no bail and always returns a `CostSpec`.
-fn convert_cost_spec(node: &rowan::GreenNodeData, strings: &mut ParseStrings) -> CostSpec {
+fn convert_cost_spec<'a, N: GreenView<'a>>(node: N, strings: &mut ParseStrings) -> CostSpec {
     cost_spec_from_tokens(
-        node.children().filter_map(NodeOrToken::into_token),
+        node.gchildren().filter_map(NodeOrToken::into_token),
         |text| strings.currency(text),
     )
 }
@@ -293,26 +340,25 @@ fn convert_cost_spec(node: &rowan::GreenNodeData, strings: &mut ParseStrings) ->
 /// `@`→Unit, with the (non-arithmetic) amount. Returns `None` when the amount is
 /// present but arithmetic/malformed, signaling the caller to bail (later
 /// increment evaluates those).
-fn convert_price_annotation(
-    node: &rowan::GreenNodeData,
+fn convert_price_annotation<'a, N: GreenView<'a>>(
+    node: N,
     strings: &mut ParseStrings,
 ) -> Option<PriceAnnotation> {
     use crate::SyntaxKind as K;
     let mut is_total = false;
     let mut amount_present = false;
     let mut amount: Option<IncompleteAmount> = None;
-    for child in node.children() {
+    for child in node.gchildren() {
         match &child {
             NodeOrToken::Token(t) => {
-                if crate::BeancountLanguage::kind_from_raw(t.kind()) == K::AT_AT {
+                if t.gkind() == K::AT_AT {
                     is_total = true;
                 }
             }
             NodeOrToken::Node(n) => {
-                if crate::BeancountLanguage::kind_from_raw(n.kind()) == K::AMOUNT && !amount_present
-                {
+                if n.gkind() == K::AMOUNT && !amount_present {
                     amount_present = true;
-                    amount = simple_amount(n, strings);
+                    amount = simple_amount(*n, strings);
                 }
             }
         }
@@ -334,24 +380,22 @@ fn convert_price_annotation(
 /// the shared token-level [`meta_value_from_tokens`] — the same implementation
 /// the red walker uses (priority ladder, minus detection, first-of-kind
 /// latches), so the two cannot drift.
-fn meta_value(entry: &rowan::GreenNodeData) -> MetaValue {
-    meta_value_from_tokens(entry.children().filter_map(NodeOrToken::into_token))
+fn meta_value<'a, N: GreenView<'a>>(entry: N) -> MetaValue {
+    meta_value_from_tokens(entry.gchildren().filter_map(NodeOrToken::into_token))
 }
 
 /// Key + typed value for a single `META_ENTRY` green node (key = first
 /// `META_KEY` token with the trailing `:` stripped), or `None` if it has no key.
 /// Folded directly into the posting/transaction conversion loops so the parent's
 /// children are walked only once — no separate metadata pass over them.
-fn meta_entry_kv(
-    entry: &rowan::GreenNodeData,
+fn meta_entry_kv<'a, N: GreenView<'a>>(
+    entry: N,
     keys: &mut MetaKeys,
 ) -> Option<(InternedStr, MetaValue)> {
     use crate::SyntaxKind as K;
-    let key = entry.children().find_map(|c| match c {
-        NodeOrToken::Token(t)
-            if crate::BeancountLanguage::kind_from_raw(t.kind()) == K::META_KEY =>
-        {
-            Some(keys.key(t.text().strip_suffix(':').unwrap_or(t.text())))
+    let key = entry.gchildren().find_map(|c| match c {
+        NodeOrToken::Token(t) if t.gkind() == K::META_KEY => {
+            Some(keys.key(t.gtext().strip_suffix(':').unwrap_or(t.gtext())))
         }
         _ => None,
     })?;
@@ -363,10 +407,10 @@ fn meta_entry_kv(
 /// metadata. Pushed one at a time, a transaction's six entries were five
 /// allocations (`Metadata` grows a slot at a time while small, then doubles)
 /// and a trim to size when the map became the directive's (`MetaMap::from`).
-fn meta_entry_count(rest: rowan::Children<'_>) -> usize {
+fn meta_entry_count<'a, N: GreenView<'a>>(rest: N::Children) -> usize {
     rest.filter(|child| {
         matches!(child, NodeOrToken::Node(n)
-            if crate::BeancountLanguage::kind_from_raw(n.kind()) == crate::SyntaxKind::META_ENTRY)
+            if n.gkind() == crate::SyntaxKind::META_ENTRY)
     })
     .count()
 }
@@ -601,18 +645,18 @@ fn posting_flag_char(kind: crate::SyntaxKind, text: &str) -> Option<char> {
 /// The two walk the same shape over different representations (green nodes have
 /// no absolute ranges), so they answer the same question and are pinned
 /// together by `fuzz_green_eq_red`.
-fn green_has_orphaned_amount_prefix(node: &rowan::GreenNodeData) -> bool {
+fn green_has_orphaned_amount_prefix<'a, N: GreenView<'a>>(node: N) -> bool {
     use crate::SyntaxKind as K;
     let mut seen_account = false;
-    for child in node.children() {
+    for child in node.gchildren() {
         match &child {
             NodeOrToken::Node(n) => {
-                if crate::BeancountLanguage::kind_from_raw(n.kind()) == K::AMOUNT {
+                if n.gkind() == K::AMOUNT {
                     return false;
                 }
             }
             NodeOrToken::Token(t) => {
-                let kind = crate::BeancountLanguage::kind_from_raw(t.kind());
+                let kind = t.gkind();
                 if kind == K::ACCOUNT {
                     seen_account = true;
                     continue;
@@ -639,8 +683,8 @@ fn green_has_orphaned_amount_prefix(node: &rowan::GreenNodeData) -> bool {
 /// arithmetic amount — those fall back to red. `base` is the node's absolute
 /// start offset. Span policy matches red `posting_span`: ends at the first
 /// NEWLINE's start.
-pub(super) fn convert_simple_posting(
-    node: &rowan::GreenNodeData,
+pub(super) fn convert_simple_posting<'a, N: GreenView<'a>>(
+    node: N,
     base: usize,
     strings: &mut ParseStrings,
 ) -> Option<Spanned<Posting>> {
@@ -658,47 +702,48 @@ pub(super) fn convert_simple_posting(
     let mut newline_off: Option<usize> = None;
     let mut amount_seen = false;
     let mut offset = base;
-    let mut children = node.children();
+    let mut children = node.gchildren();
     while let Some(child) = children.next() {
         let len = match &child {
-            NodeOrToken::Node(n) => u32::from(n.text_len()) as usize,
-            NodeOrToken::Token(t) => u32::from(t.text_len()) as usize,
+            NodeOrToken::Node(n) => n.glen(),
+            NodeOrToken::Token(t) => t.gtext().len(),
         };
         match &child {
             NodeOrToken::Token(t) => {
-                let kind = crate::BeancountLanguage::kind_from_raw(t.kind());
+                let kind = t.gkind();
                 if kind == K::ACCOUNT && account.is_none() {
                     flag_decided = true; // account reached; flag decision is settled
-                    account = Some(strings.account(t.text()));
+                    account = Some(strings.account(t.gtext()));
                 } else if kind == K::NEWLINE && newline_off.is_none() {
                     newline_off = Some(offset);
                 } else if newline_off.is_none() && is_comment_kind(kind) {
-                    trailing_comments.push(t.text().to_string());
+                    trailing_comments.push(t.gtext().to_string());
                 } else if !flag_decided && account.is_none() && kind != K::WHITESPACE {
                     // First non-whitespace token before the account is the flag iff
                     // it's a flag kind (else `None`), matching red's `Posting::flag`.
                     flag_decided = true;
-                    flag = posting_flag_char(kind, t.text());
+                    flag = posting_flag_char(kind, t.gtext());
                 }
             }
-            NodeOrToken::Node(n) => match crate::BeancountLanguage::kind_from_raw(n.kind()) {
+            NodeOrToken::Node(n) => match n.gkind() {
                 K::AMOUNT if !amount_seen => {
                     amount_seen = true;
                     // `?` bails on an arithmetic/malformed amount (later increment).
-                    units = Some(simple_amount(n, strings)?);
+                    units = Some(simple_amount(*n, strings)?);
                 }
-                K::COST_SPEC if cost.is_none() => cost = Some(convert_cost_spec(n, strings)),
+                K::COST_SPEC if cost.is_none() => cost = Some(convert_cost_spec(*n, strings)),
                 // `?` bails if the price amount is arithmetic/malformed.
                 K::PRICE_ANNOTATION if price.is_none() => {
-                    price = Some(convert_price_annotation(n, strings)?);
+                    price = Some(convert_price_annotation(*n, strings)?);
                 }
                 K::META_ENTRY => {
                     if !meta_sized {
                         meta_sized = true;
-                        meta =
-                            MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
+                        meta = MetadataBuilder::with_capacity(
+                            1 + meta_entry_count::<N>(children.clone()),
+                        );
                     }
-                    if let Some((k, v)) = meta_entry_kv(n, &mut strings.keys) {
+                    if let Some((k, v)) = meta_entry_kv(*n, &mut strings.keys) {
                         meta.push(k, v);
                     }
                 }
@@ -717,7 +762,7 @@ pub(super) fn convert_simple_posting(
     if green_has_orphaned_amount_prefix(node) {
         return None;
     }
-    let end = newline_off.unwrap_or(base + u32::from(node.text_len()) as usize);
+    let end = newline_off.unwrap_or(base + node.glen());
     Some(Spanned::new(
         Posting {
             account,
@@ -748,8 +793,8 @@ pub(super) fn convert_simple_posting(
 /// diagnostic logic the green path doesn't yet replicate. Header fields,
 /// postings, and transaction-level metadata are all converted here. Bailing to
 /// red keeps the hybrid's output exactly equal to red. `base` is the node start.
-pub(super) fn convert_transaction(
-    node: &rowan::GreenNodeData,
+pub(super) fn convert_transaction<'a, N: GreenView<'a>>(
+    node: N,
     base: usize,
     strings: &mut ParseStrings,
 ) -> Option<Spanned<rustledger_core::Directive>> {
@@ -771,11 +816,9 @@ pub(super) fn convert_transaction(
     // faults 8,706 -> 7,149. `investment` and `fifo` move by the same order
     // (-13% and -16%).
     let posting_count = node
-        .children()
+        .gchildren()
         .filter(|child| match child {
-            NodeOrToken::Node(n) => {
-                crate::BeancountLanguage::kind_from_raw(n.kind()) == crate::SyntaxKind::POSTING
-            }
+            NodeOrToken::Node(n) => n.gkind() == crate::SyntaxKind::POSTING,
             NodeOrToken::Token(_) => false,
         })
         .count();
@@ -784,15 +827,15 @@ pub(super) fn convert_transaction(
     // Sized at the first metadata line (`meta_entry_count`).
     let mut meta_sized = false;
     let mut offset = base;
-    let mut children = node.children();
+    let mut children = node.gchildren();
     while let Some(child) = children.next() {
         let len = match &child {
-            NodeOrToken::Node(n) => u32::from(n.text_len()) as usize,
-            NodeOrToken::Token(t) => u32::from(t.text_len()) as usize,
+            NodeOrToken::Node(n) => n.glen(),
+            NodeOrToken::Token(t) => t.gtext().len(),
         };
         match &child {
             NodeOrToken::Token(t) => {
-                let kind = crate::BeancountLanguage::kind_from_raw(t.kind());
+                let kind = t.gkind();
                 // Direct-child comments (header-trailing / inter-posting /
                 // txn-trailing) and the deprecated `|` need red's attach +
                 // diagnostic logic — bail.
@@ -802,15 +845,16 @@ pub(super) fn convert_transaction(
             }
             // One pass: postings and transaction-level metadata (posting
             // metadata lives inside the POSTING nodes, handled per-posting).
-            NodeOrToken::Node(n) => match crate::BeancountLanguage::kind_from_raw(n.kind()) {
-                K::POSTING => postings.push(convert_simple_posting(n, offset, strings)?),
+            NodeOrToken::Node(n) => match n.gkind() {
+                K::POSTING => postings.push(convert_simple_posting(*n, offset, strings)?),
                 K::META_ENTRY => {
                     if !meta_sized {
                         meta_sized = true;
-                        meta =
-                            MetadataBuilder::with_capacity(1 + meta_entry_count(children.clone()));
+                        meta = MetadataBuilder::with_capacity(
+                            1 + meta_entry_count::<N>(children.clone()),
+                        );
                     }
-                    if let Some((k, v)) = meta_entry_kv(n, &mut strings.keys) {
+                    if let Some((k, v)) = meta_entry_kv(*n, &mut strings.keys) {
                         meta.push(k, v);
                     }
                 }
@@ -850,11 +894,11 @@ pub(super) fn convert_transaction(
 /// comment, metadata (a child node), an unparsable date or number, or any
 /// token out of place. The `parse_green_eq_red_corpus` test and the
 /// `fuzz_green_eq_red` target compare the hybrid against the pure-red path.
-fn plain_value_directive(
-    node: &rowan::GreenNodeData,
+fn plain_value_directive<'a, N: GreenView<'a>>(
+    node: N,
     keyword: crate::SyntaxKind,
     subject: crate::SyntaxKind,
-) -> Option<(NaiveDate, &str, rust_decimal::Decimal, &str)> {
+) -> Option<(NaiveDate, &'a str, rust_decimal::Decimal, &'a str)> {
     use crate::SyntaxKind as K;
     let mut date: Option<NaiveDate> = None;
     let mut subject_text: Option<&str> = None;
@@ -863,13 +907,13 @@ fn plain_value_directive(
     // Which token comes next: 0 date, 1 keyword, 2 subject, 3 number,
     // 4 currency, 5 the end of the line, 6 nothing more.
     let mut next = 0u8;
-    for child in node.children() {
+    for child in node.gchildren() {
         // A child node is a metadata line.
         let NodeOrToken::Token(t) = child else {
             return None;
         };
-        let text = t.text();
-        match (next, crate::BeancountLanguage::kind_from_raw(t.kind())) {
+        let text = t.gtext();
+        match (next, t.gkind()) {
             (0..=5, K::WHITESPACE) => continue,
             // An invalid date is red's to report.
             (0, K::DATE) => date = Some(parse_date_token(text)?),
@@ -894,8 +938,8 @@ fn plain_value_directive(
 /// `DATE price CURRENCY NUMBER CURRENCY` into a `Price`, or return `None` to
 /// fall back to red `convert_price` (see [`plain_value_directive`]). `base`
 /// is the node start, as for [`convert_transaction`].
-pub(super) fn convert_price(
-    node: &rowan::GreenNodeData,
+pub(super) fn convert_price<'a, N: GreenView<'a>>(
+    node: N,
     base: usize,
     strings: &mut ParseStrings,
 ) -> Option<Spanned<rustledger_core::Directive>> {
@@ -907,7 +951,7 @@ pub(super) fn convert_price(
         amount: Amount::new(number, strings.currency(quote)),
         meta: Default::default(),
     };
-    let span = Span::new(base, base + u32::from(node.text_len()) as usize);
+    let span = Span::new(base, base + node.glen());
     Some(Spanned::new(rustledger_core::Directive::Price(price), span))
 }
 
@@ -915,8 +959,8 @@ pub(super) fn convert_price(
 /// `DATE balance ACCOUNT NUMBER CURRENCY` (no tolerance) into a `Balance`, or
 /// return `None` to fall back to red `convert_balance` (see
 /// [`plain_value_directive`]). `base` is the node start.
-pub(super) fn convert_balance(
-    node: &rowan::GreenNodeData,
+pub(super) fn convert_balance<'a, N: GreenView<'a>>(
+    node: N,
     base: usize,
     strings: &mut ParseStrings,
 ) -> Option<Spanned<rustledger_core::Directive>> {
@@ -929,7 +973,7 @@ pub(super) fn convert_balance(
         tolerance: None,
         meta: Default::default(),
     };
-    let span = Span::new(base, base + u32::from(node.text_len()) as usize);
+    let span = Span::new(base, base + node.glen());
     Some(Spanned::new(
         rustledger_core::Directive::Balance(balance),
         span,

@@ -11,6 +11,9 @@
 //! one byte) and at a few dozen bytes, at the loader's cap of 4 threads and
 //! with no cap, on the global rayon pool.
 //!
+//! Every configuration runs with the tree-less parse (ADR-0012, the loader's
+//! default) and without it, and each is held to the whole-tree parse.
+//!
 //! A divergence means a pass reads across top-level items without the
 //! streaming boundary (or the region merge) carrying what it reads (see
 //! ADR-0011, "Cross-item rules").
@@ -38,17 +41,22 @@ fuzz_target!(|data: &[u8]| {
         ]
     };
     let expected = observe(&whole);
-    let streamed = [(0, 0), (0, usize::MAX), (64, 4)].map(|(chunk_bytes, max_cached_tokens)| {
-        (
-            format!("streamed (chunk={chunk_bytes}, max_tokens={max_cached_tokens})"),
-            parse_streamed_with(src, chunk_bytes, max_cached_tokens),
-        )
-    });
-    let parallel = [(0, 0, 1, 4), (2_048, 16_384, 1, usize::MAX), (64, 4, 48, 4)].map(
-        |(chunk_bytes, max_cached_tokens, region_bytes, max_threads)| {
-            (
+    let mut results = Vec::new();
+    for treeless in [false, true] {
+        for (chunk_bytes, max_cached_tokens) in [(0, 0), (0, usize::MAX), (64, 4)] {
+            results.push((
                 format!(
-                    "parallel (chunk={chunk_bytes}, max_tokens={max_cached_tokens}, region={region_bytes}, threads={max_threads})"
+                    "streamed (chunk={chunk_bytes}, max_tokens={max_cached_tokens}, treeless={treeless})"
+                ),
+                parse_streamed_with(src, chunk_bytes, max_cached_tokens, treeless),
+            ));
+        }
+        for (chunk_bytes, max_cached_tokens, region_bytes, max_threads) in
+            [(0, 0, 1, 4), (2_048, 16_384, 1, usize::MAX), (64, 4, 48, 4)]
+        {
+            results.push((
+                format!(
+                    "parallel (chunk={chunk_bytes}, max_tokens={max_cached_tokens}, region={region_bytes}, threads={max_threads}, treeless={treeless})"
                 ),
                 parse_streamed_parallel_with(
                     src,
@@ -56,11 +64,12 @@ fuzz_target!(|data: &[u8]| {
                     max_cached_tokens,
                     region_bytes,
                     max_threads,
+                    treeless,
                 ),
-            )
-        },
-    );
-    for (config, result) in streamed.iter().chain(&parallel) {
+            ));
+        }
+    }
+    for (config, result) in &results {
         let got = observe(result);
         for (field, (a, b)) in [
             "directives",

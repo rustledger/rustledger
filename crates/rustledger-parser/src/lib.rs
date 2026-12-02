@@ -84,6 +84,7 @@ pub use cst::{
     parallel_parse_stats, parallel_region_bytes, parse_flat, parse_streamed_parallel,
     parse_streamed_parallel_with, parse_streamed_with, parse_streamed_without_occurrences,
     parse_structured, parse_via_cst, parse_via_cst_opts, transaction_holds_invalid_token,
+    treeless_fallback_stats, treeless_parse_stats,
 };
 
 // Rowan types CST consumers need. Flat re-exports at the crate

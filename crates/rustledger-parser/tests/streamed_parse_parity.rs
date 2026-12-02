@@ -477,3 +477,66 @@ fn test_parse_streamed_parallel_shares_names_across_regions() {
     }
     assert!(currencies.iter().all(|c| c.ptr_eq(&currencies[0])));
 }
+
+/// Every input under `fuzz/regressions/fuzz_streamed_eq_whole` (each once
+/// made the `fuzz_streamed_eq_whole` target fail) parses identically
+/// through every streamed, parallel and tree-less configuration.
+#[test]
+fn test_streamed_parse_equals_whole_on_fuzz_regressions() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fuzz/regressions/fuzz_streamed_eq_whole");
+    let mut files = Vec::new();
+    collect_files(&dir, &mut files, false);
+    files.retain(|p| p.extension().is_none_or(|e| e != "md"));
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "no regression inputs under {}",
+        dir.display()
+    );
+    let failures = compare_on_big_stack(files);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// #3203, minimized from the `fuzz_streamed_eq_whole` inputs: the line before
+/// an indented line with a bad date (`%"`) starts inside a multi-line string
+/// that opened on the line above (`"`). The whole parse reads the string, so
+/// `%"` is the end of the `"` line, not a column-0 comment, and the indented
+/// line is no `unexpected INDENT` after a gap: its orphan-line error is the
+/// date's doing and goes (`report_invalid_dates`). A streamed chunk that ended
+/// after `"\n%"\n` lost the string, read `%"` as a comment, and kept a second
+/// defect at 5..14. A chunk no longer ends on such a line.
+#[test]
+fn test_streamed_parse_keeps_a_multi_line_string_before_a_chunk() {
+    let source = "\"\n%\"\n 2024-2-0";
+    let spans = |r: &ParseResult| {
+        r.__defect_spans()
+            .iter()
+            .map(|s| (s.start, s.end))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(spans(&parse_without_occurrences(source)), [(0, 5), (6, 14)]);
+    for treeless in [false, true] {
+        assert_eq!(
+            spans(&parse_streamed_with(source, 0, usize::MAX, treeless)),
+            [(0, 5), (6, 14)],
+            "treeless={treeless}"
+        );
+    }
+    let cases = [
+        source,
+        // The same after a `pushtag`, as the fuzz inputs had it, and with the
+        // string's line a directive that takes no metadata (a gap again).
+        "pushtag #t\n\"\n%\"\n 2024-02-30 5\n",
+        "pushtag #t \"\n%\"\n 2024-02-30 5\n",
+        "option \"a\n%\" \"b\"\n 2024-02-30 5\n",
+        // Tree-less parse: a clean transaction whose last line starts inside
+        // a multi-line metadata value, before an item with a bad date.
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n  k: \"a\n%b\"\n\"\n%\"\n 2024-2-0\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n  k: \"a\n%b\"\n 2024-02-30 5\n",
+    ];
+    for case in cases {
+        let diffs = differences(case);
+        assert!(diffs.is_empty(), "{case:?}:\n{}", diffs.join("\n"));
+    }
+}

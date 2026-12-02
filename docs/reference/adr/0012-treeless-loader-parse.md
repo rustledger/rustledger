@@ -88,6 +88,7 @@ would do with it alone is known to be "push one directive, report nothing":
 | a `TRANSACTION`, `PRICE_DIRECTIVE` or `BALANCE_DIRECTIVE` | the kinds with a green converter |
 | its leading trivia is inside its node (not the file's first content) | its node is the item |
 | the pending chunk does not end with an `open` | `open_body_holds_a_failed_line` reads into the next item (ADR-0011) |
+| neither the pending chunk nor the item itself ends on a line that starts inside a multi-line string | `previous_line_is_a_gap` reads that string for the next item (ADR-0011, #3203) |
 | no `report_no_metadata_continuations` line carried in | that line would be judged against this chunk |
 | the recorder recorded nothing for it but column-0 comments: no flag, no walk trigger, no invalid date | every line check, the descendants walk and the invalid-date pass report nothing (ADR-0010) |
 | its first content starts its line | `indented_directive_check` reports nothing |

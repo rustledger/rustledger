@@ -352,6 +352,9 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
     let mut flat = FlatItem::new(source);
     let mut tree_pending = false;
     let mut last_tree_kind = SyntaxKind::ERROR_NODE;
+    // Whether the last of them ends on a line that starts inside a
+    // multi-line string (`last_line_starts_in_a_string`).
+    let mut last_tree_sealed = false;
     // Whether the parse stopped at `sink.stop_at()` (parallel parse).
     let mut stopped = false;
     let (mut builder, keep) = match cache {
@@ -488,6 +491,9 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
         };
         observer.item(node_kind, node_start);
         let mut direct = false;
+        // Tree-less parse: whether this item's last line starts inside a
+        // multi-line string (the tree path asks only where a chunk could end).
+        let mut sealed = false;
         if treeless {
             // Tree-less loader parse (ADR-0012, `cst::flat`): the item is built
             // into the flat buffer by the same emit functions, then either
@@ -508,10 +514,15 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
             );
             observer.item_end();
             let end = tokens.get(i).map_or(source.len(), |(_, r)| r.start);
-            // A chunk never ends right after an `open` (below), and taking
-            // this item out of the tree ends the pending chunk before it.
-            let placed =
-                leading_inside && !(tree_pending && last_tree_kind == SyntaxKind::OPEN_DIRECTIVE);
+            sealed = last_line_starts_in_a_string(source, &tokens[..i]);
+            // A chunk never ends right after an `open`, nor after an item
+            // whose last line starts inside a multi-line string (below), and
+            // taking this item out of the tree ends a chunk before it and
+            // after it.
+            let placed = leading_inside
+                && !sealed
+                && !(tree_pending
+                    && (last_tree_kind == SyntaxKind::OPEN_DIRECTIVE || last_tree_sealed));
             direct = sink.try_direct(&flat, node_kind, node_start, end, placed, observer);
             if direct {
                 if tree_pending {
@@ -541,6 +552,7 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
         if !direct {
             tree_pending = true;
             last_tree_kind = node_kind;
+            last_tree_sealed = sealed;
         }
         pending_leading.clear();
         // Never after an `open`: `convert::open_body_holds_a_failed_line`
@@ -553,13 +565,29 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
             // Parallel parse: the region ends here. Never at the end of the
             // text, whose trailing trivia and last chunk are the loop's
             // below, as in a whole parse.
-            let stop = S::STOPS
+            let mut stop = S::STOPS
                 && end >= sink.stop_at()
                 && end < source.len()
                 && stream.restartable_at(end);
             // A tree-less item left nothing to hand over (`tree_pending` is
             // always set on the tree path).
-            if tree_pending && (stop || end - flushed >= sink.chunk_bytes().max(1)) {
+            let mut hand_over =
+                tree_pending && (stop || end - flushed >= sink.chunk_bytes().max(1));
+            // Never where the item's last line starts inside a multi-line
+            // string either: `convert::previous_line_is_a_gap` reads that
+            // string, a token of this item, for an indented first line of the
+            // next item (the line before it is the string's statement line,
+            // not the comment or blank line its own text may look like), so
+            // the next item must be in the same chunk (#3203). Asked only
+            // where a chunk could end; the tree-less parse asked it of every
+            // item, above.
+            if (stop || hand_over)
+                && (sealed || (!treeless && last_line_starts_in_a_string(source, &tokens[..i])))
+            {
+                stop = false;
+                hand_over = false;
+            }
+            if hand_over {
                 flush(&mut builder, observer, sink, &mut flushed, &mut padding);
                 tree_pending = false;
                 debug_assert_eq!(flushed, end, "a chunk covers its text exactly");
@@ -634,6 +662,38 @@ fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(
     };
     builder.finish_node();
     i
+}
+
+/// Whether the line before the one `tokens` end at (the line they end on,
+/// when the last is not a `NEWLINE`) starts inside a multi-line `STRING`:
+/// whether a `STRING` holding a `\n` stands after the `NEWLINE` token before
+/// that line. `convert::previous_line_is_a_gap` reads that string, and the
+/// line it starts on, for an indented line right after, so a streamed chunk
+/// must not end there (`build_structured_stripped_chunked`). A token the
+/// window has already dropped is before the current item, which starts a
+/// line, so it cannot hold the line's start.
+///
+/// Reads the last line's tokens, and the text of its strings only.
+fn last_line_starts_in_a_string(source: &str, tokens: &[Token]) -> bool {
+    let line = match tokens.split_last() {
+        Some(((SyntaxKind::NEWLINE, _), before)) => before,
+        _ => tokens,
+    };
+    for (kind, range) in line.iter().rev() {
+        match kind {
+            SyntaxKind::NEWLINE => return false,
+            SyntaxKind::STRING
+                if source
+                    .as_bytes()
+                    .get(range.clone())
+                    .is_some_and(|text| text.contains(&b'\n')) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Emit a sequence of `(kind, range)` tokens into the builder.

@@ -26,6 +26,8 @@ parallel = ["dep:rayon", "dep:parking_lot"]
 [dependencies]
 rustledger-core.workspace = true
 logos.workspace = true
+# Vectorized newline scans over the whole source (`oracle::beancount::may_exhaust_the_stack`).
+memchr.workspace = true
 # Stack buffers for the few tokens of a metadata line.
 smallvec.workspace = true
 rust_decimal.workspace = true

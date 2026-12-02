@@ -3313,6 +3313,7 @@ dependencies = [
  "insta",
  "logos",
  "logos-codegen",
+ "memchr",
  "num_enum",
  "parking_lot 0.13.0",
  "proc-macro2",

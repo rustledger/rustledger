@@ -124,6 +124,13 @@ impl Iterator for KindTokenIter<'_> {
             self.at_bom = self.bom.is_some() || self.pending.is_some() || self.second_bom;
             return item;
         }
+        // The common tokens, kind and span only (`TokenIter::next_kind`).
+        if let Some((token, span)) = self.inner.next_kind() {
+            return Some((
+                map_kind(&token),
+                span.start + self.offset..span.end + self.offset,
+            ));
+        }
         let (token, span) = self.inner.next()?;
         Some((
             map_kind(&token),

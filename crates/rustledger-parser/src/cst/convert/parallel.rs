@@ -1,12 +1,13 @@
-//! The loader's streamed parse (ADR-0011) with a large file's items parsed
+//! The loader's streamed parse (ADR-0011) with a file's items parsed
 //! on up to [`PARALLEL_PARSE_THREADS`] threads (on by default in the loader
-//! for files of two regions or more; `RLEDGER_PARALLEL_PARSE=0` turns it off,
+//! for files of two of the smallest regions, 128 KiB, or more;
+//! `RLEDGER_PARALLEL_PARSE=0` turns it off,
 //! `RLEDGER_PARSE_THREADS` changes the cap).
 //!
 //! A streamed parse converts a file a chunk of top-level items at a time, and
 //! any item boundary can end a chunk without changing the result (the
 //! `streamed_parse_parity` guards run every boundary as one). The parallel
-//! parse cuts the file into **regions** of about [`PARALLEL_REGION_BYTES`] at
+//! parse cuts the file into **regions** of [`parallel_region_bytes`] at
 //! likely item boundaries found by a byte scan ([`region_starts`]), and runs
 //! the streamed parse of each region (`convert_streamed_region`: the same
 //! builder, recorder and `Conversion::chunk`, started at the region's start
@@ -41,12 +42,63 @@ use super::{
 };
 use crate::ParseResult;
 
-/// The size of a region, in bytes of source.
+/// The largest region, in bytes of source: a file of 4 MiB or more is cut
+/// into regions of this size ([`PARALLEL_REGIONS_PER_FILE`]).
 ///
 /// Wall time is flat from 256 KiB to 1 MiB on the 1M-transaction hledger
 /// journal; peak RSS is lowest at 512 KiB (smaller regions pay their caches
 /// more often, larger ones keep more results in flight).
 pub const PARALLEL_REGION_BYTES: usize = 512 << 10;
+
+/// The smallest region, in bytes of source. It sets the smallest file
+/// parsed in parallel: two regions, 128 KiB, about 700 transactions of
+/// hledger's benchmark shape.
+///
+/// From a sweep of 32 KiB to 512 KiB regions on 2 and 4 threads, over the
+/// hledger, simple and metadata profile shapes from 100 to a million
+/// transactions (`rledger check --no-cache`, 16-core machine, medians): at
+/// 64 KiB every file of two regions or more is faster than the sequential
+/// parse, on 2 threads and on 4. At 1,000 to 5,000 transactions (180 to
+/// 750 KB, all on one thread under 512 KiB regions) wall time falls by 14%
+/// to 38%, for 13% to 36% more CPU time and 1 to 3 MB more peak RSS.
+/// 32 KiB still gains on a 100 KB file, but costs a 55 KB one about 0.5 ms,
+/// and 5% to 10% more CPU time than 64 KiB on larger files.
+pub const PARALLEL_MIN_REGION_BYTES: usize = 64 << 10;
+
+/// How many regions a file is cut into, within the region bounds.
+///
+/// A region is the file's size over this, within
+/// [`PARALLEL_MIN_REGION_BYTES`] and [`PARALLEL_REGION_BYTES`] (so a file
+/// of 512 KiB to 4 MiB has eight). Eight is two per thread at the default
+/// cap, one wave of the merge: enough that a thread finishing early takes
+/// up another region, few enough that each pays its caches once.
+///
+/// No one region size fits every file. 64 KiB is the fastest at 1 MB but
+/// 6% to 19% slower than 512 KiB from 3 to 17 MB (hledger's benchmark
+/// ledger: 58.8 against 49.5 ms at 20,000 transactions, 272 against 244 ms
+/// at 100,000), and 512 KiB leaves a file under 1 MiB on one thread. An
+/// eighth of the file matches or beats the faster of the two on every file
+/// of the sweep, 0.9 to 17 MB. In ms against 512 KiB regions: hledger's
+/// benchmark ledger at 10,000 transactions (1.7 MB) 25.6 against 29.6 (41.2
+/// sequential); hledger's profile shape at 10,000 (1.4 MB) 23.4 against
+/// 25.3, at 20,000 (2.9 MB) 42.5 against 44.6; the simple shape at 10,000
+/// (1.0 MB, on one thread before) 17.4 against 26.8; the metadata shape at
+/// 5,000 (1.6 MB) 19.7 against 21.4.
+pub const PARALLEL_REGIONS_PER_FILE: usize = 8;
+
+/// The region size [`parse_streamed_parallel`] cuts a text of `len` bytes
+/// into ([`PARALLEL_REGIONS_PER_FILE`]).
+#[must_use]
+pub const fn parallel_region_bytes(len: usize) -> usize {
+    let region = len / PARALLEL_REGIONS_PER_FILE;
+    if region < PARALLEL_MIN_REGION_BYTES {
+        PARALLEL_MIN_REGION_BYTES
+    } else if region > PARALLEL_REGION_BYTES {
+        PARALLEL_REGION_BYTES
+    } else {
+        region
+    }
+}
 
 /// The most regions of one file parsed at once, by default.
 ///
@@ -75,15 +127,17 @@ pub fn parallel_parse_stats() -> (usize, usize) {
 /// regions at a time on the rayon pool (module docs;
 /// [`PARALLEL_PARSE_THREADS`] is the loader's default). Same result.
 ///
-/// A text shorter than two regions (1 MiB), or fewer than two threads
-/// (`max_threads` or the pool's), takes the sequential streamed parse.
+/// Regions of [`parallel_region_bytes`] of the text's length. A text
+/// shorter than two of the smallest regions (128 KiB), or fewer than two
+/// threads (`max_threads` or the pool's), takes the sequential streamed
+/// parse.
 #[must_use]
 pub fn parse_streamed_parallel(source: &str, max_threads: usize) -> ParseResult {
     parse_streamed_parallel_with(
         source,
         STREAMED_CHUNK_BYTES,
         STREAMED_MAX_CACHED_TOKENS,
-        PARALLEL_REGION_BYTES,
+        parallel_region_bytes(source.len()),
         max_threads,
     )
 }
@@ -461,6 +515,21 @@ mod tests {
             assert!(text[s..].starts_with('\n'), "{s}");
             assert!(text[..s].ends_with("Assets:B\n"));
         }
+    }
+
+    #[test]
+    fn test_parallel_region_bytes_is_an_eighth_within_bounds() {
+        const KIB: usize = 1 << 10;
+        // Under 1 MiB: the smallest region, so 128 KiB is two regions.
+        assert_eq!(parallel_region_bytes(0), PARALLEL_MIN_REGION_BYTES);
+        assert_eq!(parallel_region_bytes(128 * KIB), 64 * KIB);
+        assert_eq!(parallel_region_bytes(512 * KIB), 64 * KIB);
+        // 512 KiB to 4 MiB: eight regions.
+        assert_eq!(parallel_region_bytes(1_716_000), 1_716_000 / 8);
+        assert_eq!(parallel_region_bytes(4096 * KIB), 512 * KIB);
+        // Over 4 MiB: the largest region.
+        assert_eq!(parallel_region_bytes(17_060_237), PARALLEL_REGION_BYTES);
+        assert_eq!(parallel_region_bytes(usize::MAX), PARALLEL_REGION_BYTES);
     }
 
     #[test]

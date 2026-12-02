@@ -382,8 +382,8 @@ pub struct LineIndex {
 impl LineIndex {
     pub fn new(src: &str) -> Self {
         Self {
-            // `match_indices` finds each `\n` with `memchr`, not byte by byte.
-            newlines: src.match_indices('\n').map(|(i, _)| i).collect(),
+            // Each `\n` found with the `memchr` crate's vectorized search.
+            newlines: memchr::memchr_iter(b'\n', src.as_bytes()).collect(),
             len: src.len(),
         }
     }

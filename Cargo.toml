@@ -94,6 +94,8 @@ miette = { version = "7", features = ["fancy"] }
 # `state_machine_codegen` feature fixed the same shapes before, at about a
 # third more lexing instructions, and is not needed.
 logos = "0.16"
+# SIMD (SSE2/AVX2, runtime-dispatched) byte search; already in the tree via regex/aho-corasick.
+memchr = "2"
 # Lossless syntax tree (rust-analyzer's library). Used by
 # `rustledger-parser`'s CST module — see #1262.
 rowan = "0.17"

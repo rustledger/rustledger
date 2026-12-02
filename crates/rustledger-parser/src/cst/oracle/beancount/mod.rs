@@ -589,9 +589,16 @@ const SHORTEST_EXHAUSTING_LINE: usize = lr::YYMAXDEPTH / 2;
 /// is not otherwise run: on such a file, [`full_reference`] then says whether
 /// the stack really runs out ([`Reference::exhausted`]).
 pub fn may_exhaust_the_stack(source: &str) -> bool {
-    source
-        .split('\n')
-        .any(|line| line.len() >= SHORTEST_EXHAUSTING_LINE)
+    // Runs on every clean file, over all of it: `memchr`'s vectorized search
+    // rather than `split('\n')`'s word-at-a-time one.
+    let mut line_start = 0;
+    for nl in memchr::memchr_iter(b'\n', source.as_bytes()) {
+        if nl - line_start >= SHORTEST_EXHAUSTING_LINE {
+            return true;
+        }
+        line_start = nl + 1;
+    }
+    source.len() - line_start >= SHORTEST_EXHAUSTING_LINE
 }
 
 /// [`reconcile_errors`], with `reference` ([`full_reference`] of `source`)
@@ -820,6 +827,33 @@ fn never_clean(mut out: Vec<ParseError>, first: Option<ParseError>) -> Vec<Parse
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The newline scan measures every line, the first and the last (with
+    /// or without a final `\n`) included, and a line exactly
+    /// `SHORTEST_EXHAUSTING_LINE` long counts while one byte shorter does not.
+    #[test]
+    fn test_may_exhaust_the_stack_line_boundaries() {
+        let at = "x".repeat(SHORTEST_EXHAUSTING_LINE);
+        let under = "x".repeat(SHORTEST_EXHAUSTING_LINE - 1);
+        assert!(!may_exhaust_the_stack(""));
+        assert!(!may_exhaust_the_stack("\n\n"));
+        for short in [
+            under.clone(),
+            format!("{under}\n"),
+            format!("a\n{under}\nb"),
+        ] {
+            assert!(!may_exhaust_the_stack(&short), "{}", short.len());
+        }
+        for long in [
+            at.clone(),
+            format!("{at}\n"),
+            format!("a\n{at}"),
+            format!("a\n{at}\nb"),
+            format!("{under}\n{at}"),
+        ] {
+            assert!(may_exhaust_the_stack(&long), "{}", long.len());
+        }
+    }
 
     /// `(line, message)` for each of beancount's errors on `src`, before
     /// overlays.

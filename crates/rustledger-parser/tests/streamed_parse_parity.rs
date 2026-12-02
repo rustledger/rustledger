@@ -312,15 +312,15 @@ fn treeless_differences(source: &str) -> Vec<String> {
 /// clean ledger, both happen, and every result is the tree path's.
 #[test]
 fn test_treeless_parse_equals_tree_parse_and_skips_the_tree() {
-    let clean = (1..=60)
-        .map(|d| {
-            format!(
-                "2024-01-{:02} * \"p\" \"n\"\n  Assets:A  {d}.00 USD\n  Assets:B\n\n2024-01-{:02} price HOOL {d} USD\n",
-                d % 28 + 1,
-                d % 28 + 1
-            )
-        })
-        .collect::<String>();
+    let clean = (1..=60).fold(String::new(), |mut acc, d| {
+        use std::fmt::Write as _;
+        let day = d % 28 + 1;
+        let _ = write!(
+            acc,
+            "2024-01-{day:02} * \"p\" \"n\"\n  Assets:A  {d}.00 USD\n  Assets:B\n\n2024-01-{day:02} price HOOL {d} USD\n"
+        );
+        acc
+    });
     let (direct_before, offered_before) = rustledger_parser::treeless_parse_stats();
     let diffs = treeless_differences(&format!("2024-01-01 open Assets:A\n{clean}"));
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));

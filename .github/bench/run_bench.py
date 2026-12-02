@@ -747,6 +747,9 @@ def main() -> int:
                     help="hledger's committed examples/1ktxns-100accts.journal: fail unless "
                     "generatejournal.py reproduces it byte for byte")
     ap.add_argument("--rledger", default=os.environ.get("RLEDGER", "rledger"))
+    ap.add_argument("--rledger-build", default=os.environ.get("RLEDGER_BUILD", ""),
+                    help="how --rledger was built (e.g. 'release + mimalloc + PGO, as shipped'); "
+                         "recorded in the versions and shown on the charts")
     ap.add_argument("--ledger", default=os.environ.get("LEDGER_BIN", "ledger"))
     ap.add_argument("--hledger", default=os.environ.get("HLEDGER_BIN", "hledger"))
     ap.add_argument("--tackler", default=os.environ.get("TACKLER_BIN", "tackler"))
@@ -769,7 +772,7 @@ def main() -> int:
     doc: dict = {
         "schema": 2,
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "versions": collect_versions(bins),
+        "versions": collect_versions(bins) | ({"rustledger_build": args.rledger_build} if args.rledger_build else {}),
         "runner": collect_runner(),
         "caps": {"seconds": args.cap_seconds, "gb": args.cap_gb},
         "datasets": {

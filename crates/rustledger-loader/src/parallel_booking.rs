@@ -1,5 +1,5 @@
-//! The booking pass on several threads: each transaction's pre-booking
-//! (tolerances, and the interpolation of one that reads no running balance;
+//! The booking pass on several threads: the pre-booking of each transaction
+//! that reads no running balance (its tolerances and its interpolation;
 //! [`rustledger_booking::PreBooker`]) runs on the rayon pool, a chunk of the
 //! stream ahead of the engine, while the engine books the chunk before it on
 //! one thread, in booking order. Same result as the sequential pass: every
@@ -77,16 +77,17 @@ fn threads_from(value: Option<&str>) -> usize {
 }
 
 /// Book `directives`, already in booking order, on `threads` threads (at
-/// least 2): `book_one(index, directive, pre)` for each one in order, on one
-/// thread at a time, with `pre` its pre-booking (`None` for a directive
-/// that is not a transaction).
+/// least 2): `book_one(index, directive, pre)` for each one in order, on
+/// the calling thread, with `pre` its pre-booking (`None` for a directive
+/// that is not a transaction), which `threads - 1` pool threads compute a
+/// chunk ahead.
 pub fn book_pipelined<F>(
     directives: &mut [Spanned<Directive>],
     pre_booker: &PreBooker,
     threads: usize,
     book_one: F,
 ) where
-    F: FnMut(usize, &mut Spanned<Directive>, Option<PreBooked>) + Send,
+    F: FnMut(usize, &mut Spanned<Directive>, Option<PreBooked>),
 {
     book_pipelined_with(directives, pre_booker, threads, CHUNK, book_one);
 }
@@ -99,10 +100,12 @@ fn book_pipelined_with<F>(
     chunk: usize,
     mut book_one: F,
 ) where
-    F: FnMut(usize, &mut Spanned<Directive>, Option<PreBooked>) + Send,
+    F: FnMut(usize, &mut Spanned<Directive>, Option<PreBooked>),
 {
     let workers = threads.saturating_sub(1).max(1);
-    let pre_book = |chunk: &mut [Spanned<Directive>]| -> Vec<Option<PreBooked>> {
+    // Into `out`, reusing its buffer: two buffers alternate for the whole
+    // pass rather than one being allocated, faulted in and freed per chunk.
+    let pre_book = |chunk: &mut [Spanned<Directive>], out: &mut Vec<Option<PreBooked>>| {
         let piece = chunk.len().div_ceil(workers).max(1);
         chunk
             .par_iter_mut()
@@ -112,35 +115,39 @@ fn book_pipelined_with<F>(
                 Directive::Transaction(txn) => Some(pre_booker.pre_book(txn)),
                 _ => None,
             })
-            .collect()
+            .collect_into_vec(out);
     };
     let mut chunks = directives.chunks_mut(chunk.max(1));
-    let Some(first) = chunks.next() else {
+    let Some(mut current) = chunks.next() else {
         return;
     };
-    let pre = pre_book(first);
-    let mut current = (0, first, pre);
+    let mut base = 0;
+    let (mut pre, mut ahead_pre) = (Vec::new(), Vec::new());
+    pre_book(current, &mut pre);
     loop {
-        let (base, chunk, pre) = current;
-        let next = chunks.next();
-        let len = chunk.len();
-        let (ahead, ()) = rayon::join(
-            || {
-                next.map(|next| {
-                    let pre = pre_book(next);
-                    (next, pre)
-                })
-            },
-            || {
-                for (k, (spanned, pre)) in chunk.iter_mut().zip(pre).enumerate() {
-                    book_one(base + k, spanned, pre);
-                }
-            },
-        );
-        match ahead {
-            Some((next, pre)) => current = (base + len, next, pre),
-            None => break,
-        }
+        let mut next = chunks.next();
+        // The booking stays on this thread, chunk after chunk, and only the
+        // pre-booking goes to the pool. Under `rayon::join` the booking ran
+        // on whichever pool thread took it, so it changed threads (and with
+        // them allocator heaps and warm caches) every chunk, which cost a
+        // ledger of lots more than the pipeline saved it.
+        rayon::in_place_scope(|scope| {
+            if let Some(next) = next.as_deref_mut() {
+                let (pre_book, out) = (&pre_book, &mut ahead_pre);
+                scope.spawn(move |_| pre_book(next, out));
+            }
+            // `drain`, not `into_iter`: the buffer goes back for the next chunk.
+            #[allow(clippy::iter_with_drain)]
+            for (k, (spanned, pre)) in current.iter_mut().zip(pre.drain(..)).enumerate() {
+                book_one(base + k, spanned, pre);
+            }
+        });
+        let Some(next) = next else {
+            break;
+        };
+        base += current.len();
+        current = next;
+        std::mem::swap(&mut pre, &mut ahead_pre);
     }
 }
 

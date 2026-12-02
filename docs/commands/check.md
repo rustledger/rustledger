@@ -184,7 +184,7 @@ A ledger file of 1 MiB or more is parsed on up to 4 threads: it is cut into regi
 
 ## Parallel Booking
 
-A ledger of 16,384 directives or more is booked on up to 4 threads. Each transaction's tolerances, and the interpolation of a transaction that reads no running balance (no cost spec, no units number written without its currency), run on three threads a few thousand directives ahead, while one thread matches lots and updates the running balances in the original order. Matching lots, interpolating against the costs a reduction matched, and applying each transaction stay on that one thread, in order, so the result and the order of errors are exactly what a single-threaded booking gives. Smaller ledgers are booked on one thread, as before.
+A ledger of 16,384 directives or more is booked on up to 4 threads. A transaction that reads no running balance (no cost spec, no units number written without its currency) has its tolerances computed and its missing amounts filled in on three threads, a few thousand directives ahead, while one thread updates the running balances in the original order. Every transaction with a cost, every lot match, and applying each transaction stay on that one thread, in order, so the result and the order of errors are exactly what a single-threaded booking gives. Smaller ledgers are booked on one thread, as before.
 
 | Variable | Effect |
 |----------|--------|

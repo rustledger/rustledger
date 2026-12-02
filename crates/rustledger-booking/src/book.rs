@@ -2566,9 +2566,10 @@ impl BookingEngine {
     /// its currency (`None` when there is none, which is almost always), and
     /// the currencies of its cost specs written without one (#2571).
     /// [`Self::book_interpolate_apply`] takes the same two steps in the same
-    /// order, split across `pre_book_with` (the tolerances) and
-    /// [`Self::book_interpolate_apply_pre_booked`] (the resolution), so the
-    /// tolerances can be computed on another thread; change both together.
+    /// order: `pre_book_with` computes the tolerances of a transaction it
+    /// interpolates (possibly on another thread), and
+    /// [`Self::book_interpolate_apply_pre_booked`] those of every other one,
+    /// then the resolution. Change all three together.
     ///
     /// The order is the point. Tolerances come from the transaction AS
     /// WRITTEN, matching beancount's `booking_full.book`, which infers them
@@ -2772,13 +2773,19 @@ impl BookingEngine {
         pre: PreBooked,
     ) -> Result<Vec<CapitalGain>, BookingError> {
         let tolerances = match pre.0 {
-            PreBookedState::Pending(tolerances) => tolerances,
+            PreBookedState::Deferred => {
+                // The balance check's tolerances, rounded down, and the grid
+                // interpolation rounds to, rounded to nearest (#2582 review),
+                // from the transaction as written, as `pre_book_with` computes
+                // them for the transactions it interpolates.
+                crate::interpolation_tolerances(txn, &self.tolerance.options())
+            }
             PreBookedState::Interpolated { undo, marked } => {
                 // `book_interpolate_apply_with`'s fast path past its
                 // interpolation, with `book_interpolate_apply_marked`'s
                 // removal of the marks on failure.
                 if let Err(e) = self.apply(txn) {
-                    undo.restore(txn);
+                    (*undo).restore(txn);
                     if marked {
                         clear_interpolated_marks(txn);
                     }
@@ -3066,8 +3073,8 @@ pub fn clear_interpolated_marks(txn: &mut Transaction) {
 ///
 /// So a transaction with no cost spec and no currency-less units number,
 /// which is nearly every transaction of most ledgers, is interpolated here
-/// in full, from itself and its tolerances; every other one only has its
-/// tolerances computed here.
+/// in full, from itself and its tolerances; every other one is left whole
+/// to the engine.
 #[derive(Debug, Clone)]
 pub struct PreBooker {
     tolerance: crate::TolerancePolicy,
@@ -3088,18 +3095,24 @@ impl PreBooker {
 /// [`BookingEngine::book_interpolate_apply_pre_booked`] to finish.
 pub struct PreBooked(PreBookedState);
 
-// Not boxed: `Interpolated` is the large variant and the common one (nearly
-// every transaction of most ledgers), so a box would cost an allocation per
-// transaction and save no space.
-#[allow(clippy::large_enum_variant)]
+// The undo record is boxed. Unboxed it made every slot 320 bytes, and the
+// loader hands a chunk of slots from the pre-booking threads to the booking
+// thread: on a ledger of lots, where every slot is a small `Deferred`, that
+// traffic cost the booking thread 5% (the 1M-transaction `fifo` profile),
+// against an allocation per interpolated transaction, which costs nothing
+// measurable.
 enum PreBookedState {
-    /// Only the tolerances are known: the rest reads running balances.
-    Pending(crate::InterpolationTolerances),
+    /// Nothing done: the transaction reads running balances (it has a cost
+    /// spec or a currency-less units number), so the engine books all of it.
+    /// Its tolerances alone could be computed ahead, but they are a small
+    /// share of such a booking, and handing their maps from one thread to
+    /// another cost more than computing them in place (`investment` profile).
+    Deferred,
     /// Interpolated in place (a transaction with no cost spec and no
     /// currency-less units number), with what undoes it, and whether its
     /// postings were marked. Only `apply` is left.
     Interpolated {
-        undo: crate::interpolate::Rollback,
+        undo: Box<crate::interpolate::Rollback>,
         marked: bool,
     },
     /// Interpolating failed, and the transaction is as written again.
@@ -3120,17 +3133,20 @@ fn pre_book_with(
     tolerance: &crate::ToleranceOptions<'_>,
     mark_interpolated: bool,
 ) -> PreBooked {
-    let tolerances = crate::interpolation_tolerances(txn, tolerance);
     let reads_balances = txn
         .postings
         .iter()
         .any(|p| p.cost.is_some() || matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
     if reads_balances {
-        return PreBooked(PreBookedState::Pending(tolerances));
+        return PreBooked(PreBookedState::Deferred);
     }
+    let tolerances = crate::interpolation_tolerances(txn, tolerance);
     let marked = mark_interpolated && mark_unsolved_numbers(txn);
     match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances) {
-        Ok(undo) => PreBooked(PreBookedState::Interpolated { undo, marked }),
+        Ok(undo) => PreBooked(PreBookedState::Interpolated {
+            undo: Box::new(undo),
+            marked,
+        }),
         Err(e) => {
             if marked {
                 clear_interpolated_marks(txn);

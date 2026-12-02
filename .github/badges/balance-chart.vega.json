@@ -18,11 +18,11 @@
   "signals": [
     {
       "name": "max_ms",
-      "value": 748.2
+      "value": 1613.4
     },
     {
       "name": "bench_date",
-      "value": "2026-12-01"
+      "value": "2026-12-02"
     },
     {
       "name": "footnote",
@@ -30,7 +30,7 @@
     },
     {
       "name": "versions",
-      "value": "rustledger b03a93bde \u00b7 Tackler 26.10.1 \u00b7 ledger 3.4.1 \u00b7 hledger 1.99.6 \u00b7 beancount 3.2.3 / 2.3.6"
+      "value": "rustledger d777fb270 \u00b7 Tackler 26.10.1 \u00b7 ledger 3.4.1 \u00b7 hledger 1.99.6 \u00b7 beancount 3.2.3 / 2.3.6"
     },
     {
       "name": "smallBarThreshold",
@@ -45,8 +45,8 @@
           "tool": "rustledger",
           "label": "rustledger",
           "mode": "cold",
-          "time_ms": 57.6,
-          "baseline_ms": 748.2,
+          "time_ms": 76.8,
+          "baseline_ms": 1613.4,
           "color": "#00d4aa",
           "cached": true
         },
@@ -54,8 +54,8 @@
           "tool": "rustledger",
           "label": "rustledger",
           "mode": "warm",
-          "time_ms": 32.6,
-          "baseline_ms": 441.8,
+          "time_ms": 52.1,
+          "baseline_ms": 918.8,
           "color": "#00d4aa",
           "cached": true
         },
@@ -63,8 +63,8 @@
           "tool": "tackler",
           "label": "Tackler (Rust)",
           "mode": "cold",
-          "time_ms": 27.4,
-          "baseline_ms": 748.2,
+          "time_ms": 44.5,
+          "baseline_ms": 1613.4,
           "color": "#3498db",
           "cached": true
         },
@@ -72,8 +72,8 @@
           "tool": "tackler",
           "label": "Tackler (Rust)",
           "mode": "warm",
-          "time_ms": 26.3,
-          "baseline_ms": 441.8,
+          "time_ms": 44.2,
+          "baseline_ms": 918.8,
           "color": "#3498db",
           "cached": false
         },
@@ -81,8 +81,8 @@
           "tool": "ledger",
           "label": "ledger (C++)",
           "mode": "cold",
-          "time_ms": 296.9,
-          "baseline_ms": 748.2,
+          "time_ms": 614.7,
+          "baseline_ms": 1613.4,
           "color": "#9b59b6",
           "cached": true
         },
@@ -90,8 +90,8 @@
           "tool": "ledger",
           "label": "ledger (C++)",
           "mode": "warm",
-          "time_ms": 244.3,
-          "baseline_ms": 441.8,
+          "time_ms": 565.1,
+          "baseline_ms": 918.8,
           "color": "#9b59b6",
           "cached": false
         },
@@ -99,8 +99,8 @@
           "tool": "hledger",
           "label": "hledger (Haskell)",
           "mode": "cold",
-          "time_ms": 296.9,
-          "baseline_ms": 748.2,
+          "time_ms": 517.8,
+          "baseline_ms": 1613.4,
           "color": "#e74c3c",
           "cached": true
         },
@@ -108,8 +108,8 @@
           "tool": "hledger",
           "label": "hledger (Haskell)",
           "mode": "warm",
-          "time_ms": 253.6,
-          "baseline_ms": 441.8,
+          "time_ms": 484.3,
+          "baseline_ms": 918.8,
           "color": "#e74c3c",
           "cached": false
         },
@@ -117,8 +117,8 @@
           "tool": "beancount",
           "label": "beancount 3 (Python)",
           "mode": "cold",
-          "time_ms": 748.2,
-          "baseline_ms": 748.2,
+          "time_ms": 1613.4,
+          "baseline_ms": 1613.4,
           "color": "#f4b942",
           "cached": true
         },
@@ -126,8 +126,8 @@
           "tool": "beancount",
           "label": "beancount 3 (Python)",
           "mode": "warm",
-          "time_ms": 441.8,
-          "baseline_ms": 441.8,
+          "time_ms": 918.8,
+          "baseline_ms": 918.8,
           "color": "#f4b942",
           "cached": true
         },
@@ -135,8 +135,8 @@
           "tool": "beancount2",
           "label": "beancount 2 (Python)",
           "mode": "cold",
-          "time_ms": 619.4,
-          "baseline_ms": 748.2,
+          "time_ms": 1366.5,
+          "baseline_ms": 1613.4,
           "color": "#c0882a",
           "cached": true
         },
@@ -144,8 +144,8 @@
           "tool": "beancount2",
           "label": "beancount 2 (Python)",
           "mode": "warm",
-          "time_ms": 403.9,
-          "baseline_ms": 441.8,
+          "time_ms": 708.2,
+          "baseline_ms": 918.8,
           "color": "#c0882a",
           "cached": true
         }

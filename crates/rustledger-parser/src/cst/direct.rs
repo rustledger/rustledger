@@ -257,10 +257,17 @@ pub(super) fn parse_item(
         return None;
     }
     let c = Cursor { src, tokens };
+    // `green::plain_value_directive` takes no line break before the date: a
+    // `price` or `balance` after a blank line is the red converter's.
+    let after_blank_line = || leading.iter().any(|(k, _)| *k == K::NEWLINE);
     match kind {
         K::TRANSACTION => transaction(&c, i, node_start, bom, strings, scratch),
-        K::PRICE_DIRECTIVE => value_directive(&c, i, node_start, bom, strings, K::PRICE_KW),
-        K::BALANCE_DIRECTIVE => value_directive(&c, i, node_start, bom, strings, K::BALANCE_KW),
+        K::PRICE_DIRECTIVE if !after_blank_line() => {
+            value_directive(&c, i, node_start, bom, strings, K::PRICE_KW)
+        }
+        K::BALANCE_DIRECTIVE if !after_blank_line() => {
+            value_directive(&c, i, node_start, bom, strings, K::BALANCE_KW)
+        }
         _ => None,
     }
 }

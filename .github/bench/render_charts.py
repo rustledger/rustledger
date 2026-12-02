@@ -102,7 +102,11 @@ def versions_line(v: dict) -> str:
     if not v:
         return ""
     commit = v.get("rustledger_commit", "")
-    return (f"rustledger {commit[:9] or _version_number(v.get('rustledger', ''))} · "
+    # How the rledger binary was built (bench.yml's `build` job: as shipped).
+    # Entries from before it was recorded were a plain `--release` build.
+    build = v.get("rustledger_build", "")
+    return (f"rustledger {commit[:9] or _version_number(v.get('rustledger', ''))}"
+            f"{f' ({build})' if build else ''} · "
             f"Tackler {_version_number(v.get('tackler', ''))} · ledger {_version_number(v.get('ledger', ''))} · "
             f"hledger {_version_number(v.get('hledger', ''))} · "
             f"beancount {v.get('beancount', '?')} / {v.get('beancount2', '?')}")

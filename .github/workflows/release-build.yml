@@ -127,41 +127,12 @@ jobs:
       - name: Install cargo-pgo
         if: matrix.pgo
         run: cargo install cargo-pgo
-      - name: Generate benchmark for PGO (Unix)
-        if: matrix.pgo && runner.os != 'Windows'
-        run: |
-          # Generate a representative workload for PGO profiling
-          python3 << 'EOF'
-          import random
-          from datetime import date, timedelta
-          import os
-          random.seed(42)
-          accounts = [
-              "Assets:Bank:Checking", "Assets:Bank:Savings", "Assets:Investments:Stocks",
-              "Liabilities:CreditCard", "Expenses:Food:Groceries", "Expenses:Food:Restaurant",
-              "Expenses:Transport:Gas", "Expenses:Utilities:Electric", "Income:Salary", "Equity:Opening-Balances",
-          ]
-          benchmark_path = os.path.join(os.environ.get('RUNNER_TEMP', '/tmp'), 'benchmark.beancount')
-          with open(benchmark_path, "w") as f:
-              f.write('option "operating_currency" "USD"\n\n')
-              for acc in accounts:
-                  f.write(f"2020-01-01 open {acc}\n")
-              f.write("\n")
-              start_date = date(2020, 1, 1)
-              for i in range(10000):
-                  d = start_date + timedelta(days=i // 10)
-                  amount = round(random.uniform(5, 500), 2)
-                  expense = random.choice([a for a in accounts if a.startswith("Expenses:")])
-                  source = random.choice(["Assets:Bank:Checking", "Liabilities:CreditCard"])
-                  f.write(f'{d} * "Payee {i % 100}" "Transaction {i}"\n')
-                  f.write(f"  {expense}  {amount} USD\n")
-                  f.write(f"  {source}\n\n")
-          print(f"Generated benchmark at {benchmark_path}")
-          EOF
       - name: Generate benchmark for PGO (Windows)
         if: matrix.pgo && runner.os == 'Windows'
         shell: pwsh
         run: |
+          # The PowerShell twin of the workload scripts/pgo-build.sh generates for
+          # the Unix PGO targets (same shape); keep the two in step.
           $benchmarkPath = Join-Path $env:RUNNER_TEMP "benchmark.beancount"
           $random = New-Object System.Random(42)
           $accounts = @(
@@ -193,23 +164,15 @@ jobs:
         if: matrix.pgo && runner.os != 'Windows'
         shell: bash
         run: |
-          BENCHMARK_PATH="${RUNNER_TEMP}/benchmark.beancount"
-
           # macOS: Use classic linker to avoid Xcode 15 crashes on long symbol names
           if [ "${{ runner.os }}" = "macOS" ]; then
             export RUSTFLAGS="-C link-arg=-Wl,-ld_classic"
           fi
 
-          # Step 1: Build instrumented binary
-          cargo pgo build -- --no-default-features --features mimalloc
-
-          # Step 2: Run workload to collect profile data
-          for i in {1..10}; do
-            ./target/${{ matrix.target }}/release/rledger check "$BENCHMARK_PATH" > /dev/null 2>&1
-          done
-
-          # Step 3: Build optimized binary using profile data
-          cargo pgo optimize build -- --no-default-features --features mimalloc
+          # Generate the workload, build instrumented, train, rebuild with the
+          # profile. The recipe lives in the script so bench.yml builds the
+          # exact binary this step ships (the Windows step below mirrors it).
+          scripts/pgo-build.sh ${{ matrix.target }}
 
           # Build LSP separately (no PGO needed)
           cargo build --release --target ${{ matrix.target }} -p rustledger-lsp

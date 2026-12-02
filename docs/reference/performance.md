@@ -213,13 +213,30 @@ and recorded in each run's history entry and on the charts:
 
 | App | Version | Installed as |
 |---|---|---|
-| rustledger | the commit under test | `cargo build --release -p rustledger --no-default-features` |
+| rustledger | the commit under test | built as the release ships it (below) |
 | Tackler | 26.10.1 | `cargo install tackler --locked` |
 | Ledger | 3.4.1 | built from the release tag, CMake `Release` |
 | hledger | 2.0 | the release binary |
 | Beancount 3 | 3.2.3, with beanquery 0.2.0 | `pip install` into a virtualenv, Python 3.11 |
 | Beancount 2 | 2.3.6 | `pip install` into its own virtualenv, Python 3.11 |
 | hyperfine | 1.21.0 | the release binary |
+
+**rustledger's build.** The benchmark times the binary users download, not a plainer local build:
+the workflow's `build` job runs the release's own recipe,
+[`scripts/pgo-build.sh`](https://github.com/rustledger/rustledger/blob/main/scripts/pgo-build.sh),
+which `release-build.yml` also runs to make the x86_64 Linux release binary:
+
+| Setting | Value |
+|---|---|
+| Cargo profile | `release`: thin LTO, `codegen-units = 1`, stripped (the PGO targets use `release`, not the fat-LTO `release-linux` of the non-PGO Linux targets) |
+| Features | `--no-default-features --features mimalloc`: the `mimalloc` allocator; no `python-plugin-wasm`, which only adds the WASM plugin runtime that the benchmark's ledgers never load |
+| PGO | yes: an instrumented build, trained on ten `rledger check` runs over a generated 10K-transaction ledger, then rebuilt with the profile ([`cargo-pgo`](https://github.com/Kobzol/cargo-pgo)) |
+| Packages | the workspace's default members, as the release builds them |
+
+Each run records this as `rustledger_build` in its history entry, and the charts' versions line
+shows it after the commit. Runs before 2026-12 timed `cargo build --release -p rustledger
+--no-default-features`: no mimalloc and no PGO, slower than the release binary (the
+[Results](#results) above are from such a run until the next nightly replaces them).
 
 hledger's page measured hledger 1.52 and 1.99.5, Ledger 3.4.1, Beancount 2.3.6 and 3.2.3, rustledger
 0.24.0 and Tackler 26.10.1. Downloads are pinned by SHA-256; Python packages by version.
@@ -329,9 +346,11 @@ the runner [`.github/bench/run_bench.py`](https://github.com/rustledger/rustledg
 With the tools installed:
 
 ```bash
-cargo build --release -p rustledger
+cargo install cargo-pgo --locked && rustup component add llvm-tools-preview
+scripts/pgo-build.sh   # the release build; prints the binary's path last
 python3 .github/bench/run_bench.py --work ~/bench --out results.json \
-  --sizes 10000 --native-sizes 10000 --rledger target/release/rledger \
+  --sizes 10000 --native-sizes 10000 --rledger target/x86_64-unknown-linux-gnu/release/rledger \
+  --rledger-build "release + mimalloc + PGO, as shipped" \
   --bc3 path/to/beancount3-venv/bin --bc2 path/to/beancount2-venv/bin
 python3 .github/bench/render_charts.py update --badges ~/bench/badges results.json
 ```

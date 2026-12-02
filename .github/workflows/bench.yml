@@ -10,6 +10,10 @@
 #
 # Jobs:
 #
+# - build: rledger exactly as the release ships it on x86_64 Linux, by the
+#   release's own recipe (scripts/pgo-build.sh: release profile, mimalloc,
+#   PGO), so the charts time the binary users download. Both timing jobs
+#   download it; the charts' versions line says what was built.
 # - nightly: 10K and 100K transactions, every command, cold and warm, plus the
 #   beancount-native shape at 10K. Budget: about 45 minutes.
 # - large (weekly, and on dispatch with `large`): 1M transactions, and the
@@ -70,9 +74,47 @@ env:
   # generatejournal.py must reproduce its examples/1ktxns-100accts.journal byte
   # for byte (run_bench.py --hledger-example), or the job fails.
   HLEDGER_COMMIT: 30d558d27a011a721d5c279b5aa8df2e38ea89f7
+  # What the `build` job made, recorded in every result and on the charts.
+  RLEDGER_BUILD: release + mimalloc + PGO, as shipped
 jobs:
+  build:
+    # The binary the release ships on x86_64 Linux, not a plainer local build:
+    # scripts/pgo-build.sh is the release's own PGO recipe (release-build.yml,
+    # "Build with PGO (Unix)"): `[profile.release]` (thin LTO, codegen-units =
+    # 1), `--no-default-features --features mimalloc`, profile-guided. Built
+    # once here, in its own job and timeout, and shared by both timing jobs.
+    name: Build rledger (as released)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
+          prefix-key: bench
+      - name: Install cargo-pgo
+        run: cargo install cargo-pgo --locked
+      - name: Build rledger with PGO, as the release does
+        run: |
+          set -euo pipefail
+          scripts/pgo-build.sh x86_64-unknown-linux-gnu
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/rledger dist/rledger
+          dist/rledger --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not `results-*`: publish merges every artifact of that pattern.
+          name: rledger-build
+          path: dist/rledger
+          if-no-files-found: error
+          retention-days: 1
   nightly:
     name: Benchmarks (10K, 100K)
+    needs: build
     # The cron string must match the nightly schedule above.
     if: github.event_name != 'schedule' || github.event.schedule == '7 10 * * *'
     runs-on: ubuntu-latest
@@ -82,14 +124,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-          prefix-key: bench
       - name: Benchmark tools
         uses: ./.github/bench/setup-tools
-      - name: Build rustledger
-        run: cargo build --release -p rustledger --no-default-features
+      - name: Fetch rledger
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rledger-build
+          path: dist
+      - run: chmod +x dist/rledger
       - name: Fetch hledger's sample journal
         run: |
           set -euo pipefail
@@ -104,7 +146,7 @@ jobs:
             --sizes 10000,100000 --native-sizes 10000 \
             --runs-by-size 10000:10,100000:2 --warm-all-max 10000 --xcheck-max 100000 \
             --hledger-example "$RUNNER_TEMP/hledger/1ktxns-100accts.journal" \
-            --rledger ./target/release/rledger
+            --rledger ./dist/rledger --rledger-build "$RLEDGER_BUILD"
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -114,6 +156,7 @@ jobs:
           if-no-files-found: ignore
   large:
     name: Benchmarks (large)
+    needs: build
     # The cron string must match the weekly schedule above.
     if: >-
       (github.event_name == 'schedule' && github.event.schedule == '37 4 * * 6') || (github.event_name == 'workflow_dispatch' && inputs.large)
@@ -126,14 +169,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-          prefix-key: bench
       - name: Benchmark tools
         uses: ./.github/bench/setup-tools
-      - name: Build rustledger
-        run: cargo build --release -p rustledger --no-default-features
+      - name: Fetch rledger
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rledger-build
+          path: dist
+      - run: chmod +x dist/rledger
       - name: Run benchmarks
         env:
           LARGE_TXNS: ${{ inputs.large_txns || '1000000' }}
@@ -147,7 +190,7 @@ jobs:
             --work "$RUNNER_TEMP/bench" --out results-large.json \
             --sizes "$LARGE_TXNS" --native-sizes 100000 \
             --runs-by-size 100000:2 --warm-all-max 0 --xcheck-max 100000 \
-            --rledger ./target/release/rledger
+            --rledger ./dist/rledger --rledger-build "$RLEDGER_BUILD"
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

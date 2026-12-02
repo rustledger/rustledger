@@ -6314,6 +6314,120 @@ mod tests {
         assert!(r.is_err(), "got {r:?}");
     }
 
+    // ===== A refused transaction after the zero-fill prune (#3196) =====
+
+    /// `posting` at its own source span, so a restore that puts a posting
+    /// back in the wrong place is told apart even from an equal one.
+    fn at_span(posting: Posting, start: usize) -> rustledger_core::Spanned<Posting> {
+        rustledger_core::Spanned::new(posting, rustledger_core::Span::new(start, start + 1))
+    }
+
+    /// `5e28`: two of these are past `Decimal::MAX` (about `7.9e28`).
+    fn half_past_max() -> Decimal {
+        Decimal::from_i128_with_scale(50_000_000_000_000_000_000_000_000_000, 0)
+    }
+
+    /// `units EUR @@ 0 USD` to `Assets:Fx`: no weight, so two of them leave a
+    /// zero USD residual, while their units overflow the account's EUR
+    /// inventory in `apply`.
+    fn free_eur(units: Decimal) -> Posting {
+        use rustledger_core::Amount;
+        Posting::new("Assets:Fx", Amount::new(units, "EUR"))
+            .with_price(PriceAnnotation::total(Amount::new(dec!(0), "USD")))
+    }
+
+    /// Postings, each at its own span, as one transaction.
+    fn spanned_txn(postings: Vec<Posting>) -> Transaction {
+        postings.into_iter().enumerate().fold(
+            Transaction::new(rustledger_core::naive_date(2024, 1, 2).unwrap(), "t"),
+            |t, (i, p)| t.with_posting(at_span(p, 10 * i)),
+        )
+    }
+
+    /// `txn` is `written` exactly: every posting, in order, at its span.
+    fn assert_as_written(txn: &Transaction, written: &Transaction) {
+        assert_eq!(txn, written);
+        let spans = |t: &Transaction| t.postings.iter().map(|p| p.span).collect::<Vec<_>>();
+        assert_eq!(spans(txn), spans(written));
+        assert_eq!(format!("{txn:?}"), format!("{written:?}"));
+    }
+
+    /// Book `written` through both entry points — `book_interpolate_apply`,
+    /// and the pre-booked path whose undo record crosses threads boxed —
+    /// marks off and on, asserting each refuses it and leaves it as written.
+    fn assert_refused_as_written(written: &Transaction) {
+        for marks in [false, true] {
+            let mut engine = BookingEngine::new().with_interpolated_marks(marks);
+            let mut txn = written.clone();
+            let r = engine.book_interpolate_apply(&mut txn);
+            assert!(r.is_err(), "the EUR sum is past Decimal::MAX: {r:?}");
+            assert_as_written(&txn, written);
+
+            let mut engine = BookingEngine::new().with_interpolated_marks(marks);
+            let mut txn = written.clone();
+            let pre = engine.pre_booker().pre_book(&mut txn);
+            let r = engine.book_interpolate_apply_pre_booked(&mut txn, pre);
+            assert!(r.is_err(), "pre-booked: {r:?}");
+            assert_as_written(&txn, written);
+        }
+    }
+
+    /// #3196: `apply` overflowing after interpolation pruned a zero fill
+    /// handed `Rollback::restore` a shorter posting vector, which tripped its
+    /// removal assertion in debug builds and, in release, wrote the saved
+    /// posting over another one, so the refused transaction lost a posting.
+    /// The elided posting at every position.
+    #[test]
+    fn test_book_interpolate_apply_refused_after_prune_restores_as_written() {
+        for elided_at in 0..3 {
+            let mut postings = vec![free_eur(half_past_max()), free_eur(half_past_max())];
+            postings.insert(elided_at, Posting::auto("Equity:Plug"));
+            assert_refused_as_written(&spanned_txn(postings));
+        }
+    }
+
+    /// The same with an append beside the prune: a currency-only `USD`
+    /// posting filled from the zero USD residual is pruned, while the elided
+    /// posting splits across GBP and CHF, appending one. The old restore's
+    /// truncate to the pre-append length cut a written posting here.
+    #[test]
+    fn test_book_interpolate_apply_refused_after_prune_and_append_restores_as_written() {
+        use rustledger_core::{Amount, IncompleteAmount};
+        let postings = |second: Decimal| {
+            vec![
+                Posting::with_incomplete(
+                    "Assets:Usd",
+                    IncompleteAmount::CurrencyOnly("USD".into()),
+                ),
+                free_eur(half_past_max()),
+                Posting::auto("Equity:Plug"),
+                Posting::new("Assets:Gbp", Amount::new(dec!(10), "GBP")),
+                free_eur(second),
+                Posting::new("Assets:Chf", Amount::new(dec!(20), "CHF")),
+            ]
+        };
+        // Without the overflow it books with the USD fill pruned and the
+        // plug split in two, so the refused case exercises both edits.
+        let mut ok = spanned_txn(postings(-half_past_max()));
+        BookingEngine::new()
+            .book_interpolate_apply(&mut ok)
+            .expect("books without the overflow");
+        let accounts: Vec<&str> = ok.postings.iter().map(|p| p.account.as_str()).collect();
+        assert_eq!(
+            accounts,
+            [
+                "Assets:Fx",
+                "Equity:Plug",
+                "Assets:Gbp",
+                "Assets:Fx",
+                "Assets:Chf",
+                "Equity:Plug"
+            ]
+        );
+
+        assert_refused_as_written(&spanned_txn(postings(half_past_max())));
+    }
+
     // ===== Interpolation marks (#2653) =====
 
     /// Which postings of `txn` carry the interpolation mark, as

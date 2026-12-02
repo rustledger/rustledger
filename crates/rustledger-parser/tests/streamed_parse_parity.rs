@@ -329,3 +329,51 @@ fn compare_on_big_stack(files: Vec<std::path::PathBuf>) -> Vec<String> {
         .join()
         .expect("the comparison thread did not panic")
 }
+
+/// Every region of a parallel parse hands out the same allocation for a name
+/// (`SharedNames`): an account or currency used in many regions comes out on
+/// one `Arc`, as it does from the sequential parse, which the loader's
+/// re-interning walk relies on to take its pointer fast path. Without the
+/// `parallel` feature every text takes the sequential parse, which shares
+/// them too.
+#[test]
+fn test_parse_streamed_parallel_shares_names_across_regions() {
+    use rustledger_core::{Directive, IncompleteAmount};
+    let source = (0..400)
+        .map(|i| format!("2024-01-01 * \"t{i}\"\n  Assets:Cash  1 USD\n  Expenses:Food\n\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let (regions_before, _) = rustledger_parser::parallel_parse_stats();
+    let result = pools()[2].install(|| parse_streamed_parallel_with(&source, 0, 0, 256, 4));
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    if cfg!(feature = "parallel") {
+        let (regions_after, _) = rustledger_parser::parallel_parse_stats();
+        assert!(
+            regions_after > regions_before + 1,
+            "the parse ran in regions"
+        );
+    }
+    let mut accounts = Vec::new();
+    let mut currencies = Vec::new();
+    for d in &result.directives {
+        let Directive::Transaction(t) = &d.value else {
+            panic!("only transactions")
+        };
+        for p in &t.postings {
+            accounts.push(p.account.as_interned().clone());
+            if let Some(IncompleteAmount::Complete(a)) = &p.units {
+                currencies.push(a.currency.as_interned().clone());
+            }
+        }
+    }
+    assert_eq!(accounts.len(), 800);
+    let (cash, food) = (&accounts[0], &accounts[1]);
+    for (k, account) in accounts.iter().enumerate() {
+        let first = if k % 2 == 0 { cash } else { food };
+        assert!(
+            account.ptr_eq(first),
+            "{account} at {k} shares one allocation"
+        );
+    }
+    assert!(currencies.iter().all(|c| c.ptr_eq(&currencies[0])));
+}

@@ -30,9 +30,11 @@
 //! | lexer state across lines | a region stops only where no line-at-a-time span crosses (`KindTokenIter::restartable_at`) |
 //! | `pushtag` / `pushmeta`, error order, span fixup, the oracle | in `finish`, once, over the appended results |
 //!
-//! The token cache and the account and currency table (`ParseStrings`) are
-//! per region: they decide which equal values share an allocation, never a
-//! value (the loader's `reintern_directives` shares them across regions).
+//! The token cache is per region, and so is the account and currency table
+//! (`ParseStrings`), which takes a name it has not met yet from one table
+//! all the regions share (`SharedNames`), so equal names come out on one
+//! allocation across the whole file. Both decide which equal values share an
+//! allocation, never a value.
 
 use super::{
     Conversion, STREAMED_CHUNK_BYTES, STREAMED_MAX_CACHED_TOKENS, convert_streamed_region,
@@ -126,8 +128,17 @@ pub fn parse_streamed_parallel_with(
     // parses included files in parallel) among them, and that one would see
     // this guard's depth and skip its reconciliation.
     let outermost = super::super::oracle::NestingGuard::enter().is_outermost();
-    let new_conversion = || {
-        Conversion::new(
+    // One table of account and currency names for every region (`SharedNames`).
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    let new_strings = {
+        let names = std::sync::Arc::new(super::super::green::SharedNames::new());
+        move || super::super::green::ParseStrings::sharing(names.clone())
+    };
+    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
+    let new_strings = super::super::green::ParseStrings::new;
+    let new_conversion = || Conversion {
+        strings: new_strings(),
+        ..Conversion::new(
             source,
             stripped,
             has_leading_bom,

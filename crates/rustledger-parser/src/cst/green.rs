@@ -426,6 +426,11 @@ pub(super) struct ParseStrings {
     recent: Box<[Option<InternedStr>]>,
     /// Every name handed out so far.
     names: rustledger_core::StringInterner,
+    /// The table every region of a parallel parse shares
+    /// ([`SharedNames`]), asked for a name this one has not met yet; `None`
+    /// in a parse of one region.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    shared: Option<std::sync::Arc<SharedNames>>,
 }
 
 impl ParseStrings {
@@ -440,6 +445,19 @@ impl ParseStrings {
             keys: MetaKeys::new(),
             recent: Box::default(),
             names: rustledger_core::StringInterner::with_capacity(Self::NAMES),
+            #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+            shared: None,
+        }
+    }
+
+    /// A table for one region of a parallel parse: a name this region
+    /// meets for the first time comes from `shared`, so every region hands
+    /// out the same allocation for it.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub(super) fn sharing(shared: std::sync::Arc<SharedNames>) -> Self {
+        Self {
+            shared: Some(shared),
+            ..Self::new()
         }
     }
 
@@ -471,11 +489,31 @@ impl ParseStrings {
         {
             return name.clone();
         }
-        let name = self.names.intern(text);
+        let name = self.lookup(text);
         if let Some(slot) = self.recent.get_mut(at) {
             *slot = Some(name.clone());
         }
         name
+    }
+
+    /// `text` from [`Self::names`], which takes it from the shared table
+    /// first when there is one.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    fn lookup(&mut self, text: &str) -> InternedStr {
+        match &self.shared {
+            Some(shared) => self.names.get(text).unwrap_or_else(|| {
+                let mut name = shared.intern(text);
+                self.names.intern_in_place(&mut name);
+                name
+            }),
+            None => self.names.intern(text),
+        }
+    }
+
+    /// `text` from [`Self::names`].
+    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
+    fn lookup(&mut self, text: &str) -> InternedStr {
+        self.names.intern(text)
     }
 
     /// A slot of [`Self::recent`] for `bytes`, from its length and its last
@@ -492,6 +530,53 @@ impl ParseStrings {
         let x = tail ^ (bytes.len() as u64).rotate_left(56);
         // Fibonacci hashing: the top bits of the product mix every input bit.
         (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - Self::RECENT_BITS)) as usize
+    }
+}
+
+/// The account and currency names of one parallel parse, shared by the
+/// [`ParseStrings`] of all its regions (`convert::parallel`).
+///
+/// Each region converts on its own thread with its own table, so without this
+/// a name used in several regions came out as one allocation per region, and
+/// the loader's re-interning walk (`reintern_directives`) then had to find
+/// and merge them: on a 1M-transaction journal (272 regions of about 1,000
+/// accounts each) that took 140 ms of its 215 ms, against none when the same
+/// file parsed as one region. A region asks this table only for a name it has
+/// not met yet, a thousand times or so per region, so its locks are taken
+/// rarely; the per-region table and its `recent` slots still answer every
+/// other mention without one.
+///
+/// Which region's allocation a name ends up in depends on the threads'
+/// timing; its text never does, so the result is the same either way.
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+pub(super) struct SharedNames {
+    /// Independently locked parts of the table, by hash of the name, so
+    /// regions meeting different names at once do not wait on each other.
+    shards: Box<[parking_lot::Mutex<rustledger_core::StringInterner>]>,
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+impl SharedNames {
+    /// More than the threads a parse runs on (`PARALLEL_PARSE_THREADS`).
+    const SHARDS: usize = 16;
+
+    pub(super) fn new() -> Self {
+        Self {
+            shards: (0..Self::SHARDS)
+                .map(|_| {
+                    parking_lot::Mutex::new(rustledger_core::StringInterner::with_capacity(64))
+                })
+                .collect(),
+        }
+    }
+
+    /// The parse's one copy of `text`.
+    fn intern(&self, text: &str) -> InternedStr {
+        use std::hash::BuildHasher;
+        let hash = rustc_hash::FxBuildHasher.hash_one(text);
+        // The top bits: the low ones also pick the bucket inside the shard.
+        let shard = (hash >> 60) as usize % Self::SHARDS;
+        self.shards[shard].lock().intern(text)
     }
 }
 

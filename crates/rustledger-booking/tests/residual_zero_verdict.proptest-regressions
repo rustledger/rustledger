@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a1692704522b396a184ec3cbf17af6655f6935b0edba41c27ec98238a7d55180 # shrinks to postings = [Posting { account: Account(InternedStr("Assets:Fx")), units: Some(Complete(Amount { number: -40000000000000000000000000000, currency: Currency(InternedStr("EUR")) })), cost: None, price: Some(PriceAnnotation { kind: Total, amount: Some(Complete(Amount { number: 0, currency: Currency(InternedStr("USD")) })) }), flag: None, meta: MetaMap(None), comments: CommentList(None), trailing_comments: CommentList(None), booking: Undecided }, Posting { account: Account(InternedStr("Equity:Plug")), units: None, cost: None, price: None, flag: None, meta: MetaMap(None), comments: CommentList(None), trailing_comments: CommentList(None), booking: Undecided }, Posting { account: Account(InternedStr("Assets:Fx")), units: Some(Complete(Amount { number: -40000000000000000000000000000, currency: Currency(InternedStr("EUR")) })), cost: None, price: Some(PriceAnnotation { kind: Total, amount: Some(Complete(Amount { number: 0, currency: Currency(InternedStr("USD")) })) }), flag: None, meta: MetaMap(None), comments: CommentList(None), trailing_comments: CommentList(None), booking: Undecided }], mirror = false, marks = false

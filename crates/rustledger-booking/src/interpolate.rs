@@ -1388,21 +1388,20 @@ pub struct Rollback {
     saved: smallvec::SmallVec<[(usize, rustledger_core::Spanned<rustledger_core::Posting>); 2]>,
     /// Posting count before the first append, if anything was appended.
     original_len: Option<usize>,
-    /// Whether a posting has been REMOVED, which this cannot undo.
+    /// `(index, posting as removed)` for each posting the zero-fill prune
+    /// took out, in removal order.
     ///
-    /// The zero-fill prune at the tail of `interpolate_inner` removes
-    /// postings, and nothing fallible runs after it, so a removal is never
-    /// followed by a rollback. That is the whole reason removals need no
-    /// recording — but it is an ordering invariant, invisible at the point
-    /// where someone would break it by adding a fallible step after the
-    /// prune. A removal also shifts every later index, so the saved indices
-    /// below would restore into the wrong postings; the failure would be
-    /// silent and would corrupt a ledger.
+    /// The prune is the last thing interpolation does, but interpolation is
+    /// not the last fallible step: `apply` runs after it, and when `apply`
+    /// fails (an inventory sum past `Decimal`'s range) this record undoes a
+    /// transaction the prune has already shortened (#3196). A removal shifts
+    /// every later index, so [`Self::restore`] re-inserts these first, at the
+    /// positions they were taken from, before anything else addresses a
+    /// posting by index.
     ///
-    /// Not `#[cfg(debug_assertions)]`: `debug_assert!` type-checks its
-    /// expression in every profile, so a gated field breaks the release
-    /// build — which `cargo test` does not compile.
-    removed: bool,
+    /// A `Vec`, not a `SmallVec`: a prune is rare, an empty `Vec` allocates
+    /// nothing, and the record stays small (see `PreBooked`).
+    removed: Vec<(usize, rustledger_core::Spanned<rustledger_core::Posting>)>,
     /// Whether interpolation wrote nothing and found every currency's
     /// residual exactly zero: see [`Self::residual_zero`].
     residual_zero: bool,
@@ -1438,7 +1437,7 @@ impl Rollback {
 
     /// Whether interpolation has written nothing to the transaction.
     fn is_pristine(&self) -> bool {
-        self.saved.is_empty() && self.original_len.is_none() && !self.removed
+        self.saved.is_empty() && self.original_len.is_none() && self.removed.is_empty()
     }
 
     fn touch(&mut self, txn: &Transaction, idx: usize) {
@@ -1451,9 +1450,11 @@ impl Rollback {
         self.original_len.get_or_insert(txn.postings.len());
     }
 
-    /// Records that a posting was removed. See the `removed` field.
-    const fn note_removal(&mut self) {
-        self.removed = true;
+    /// Removes posting `idx` from `txn`, keeping it and its index so
+    /// [`Self::restore`] can put it back. See the `removed` field.
+    fn remove(&mut self, txn: &mut Transaction, idx: usize) {
+        let posting = txn.postings.remove(idx);
+        self.removed.push((idx, posting));
     }
 
     /// Put `txn` back the way it was before interpolation touched it.
@@ -1463,13 +1464,16 @@ impl Rollback {
     /// failure, so a `Rollback` handed to a caller has already been used if
     /// interpolation was the thing that failed.
     pub fn restore(self, txn: &mut Transaction) {
-        debug_assert!(
-            !self.removed,
-            "interpolation removed a posting and then failed: the prune must \
-             stay the last thing that runs, or this restores into shifted \
-             indices with a posting missing"
-        );
-        // Appended postings go first, so the indices below address the same
+        // Undo in the reverse order of the edits. The prune's removals came
+        // last, so they go back first, in reverse removal order: each
+        // re-insert lands at the index it was removed from, which leaves the
+        // vector the appends and saves below were recorded against (#3196).
+        // A removed posting that had been appended comes back too, for the
+        // truncate to drop.
+        for (idx, posting) in self.removed.into_iter().rev() {
+            txn.postings.insert(idx, posting);
+        }
+        // Then the appended postings, so the indices below address the same
         // postings they were saved from.
         if let Some(len) = self.original_len {
             txn.postings.truncate(len);
@@ -2588,8 +2592,7 @@ fn interpolate_inner(
     indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
 
     for idx in &indices_to_remove {
-        rollback.note_removal();
-        transaction.postings.remove(*idx);
+        rollback.remove(transaction, *idx);
     }
 
     // Drop the removed indices from filled_indices and shift the

@@ -94,22 +94,36 @@ fn differences(source: &str) -> Vec<String> {
             }
         }
     };
-    for (chunk, max_tokens) in CONFIGS {
-        let streamed = parse_streamed_with(source, chunk, max_tokens);
-        compare(format!("chunk={chunk} max_tokens={max_tokens}"), &streamed);
-    }
-    for pool in pools() {
-        for (chunk, max_tokens, region, max_threads) in PARALLEL_CONFIGS {
-            let parallel = pool.install(|| {
-                parse_streamed_parallel_with(source, chunk, max_tokens, region, max_threads)
-            });
+    // The tree-less loader parse (ADR-0012, the loader's default) and the
+    // tree path are each held to the whole-tree parse at every setting.
+    for treeless in [false, true] {
+        for (chunk, max_tokens) in CONFIGS {
+            let streamed = parse_streamed_with(source, chunk, max_tokens, treeless);
             compare(
-                format!(
-                    "parallel pool={} max_threads={max_threads} chunk={chunk} max_tokens={max_tokens} region={region}",
-                    pool.current_num_threads()
-                ),
-                &parallel,
+                format!("treeless={treeless} chunk={chunk} max_tokens={max_tokens}"),
+                &streamed,
             );
+        }
+        for pool in pools() {
+            for (chunk, max_tokens, region, max_threads) in PARALLEL_CONFIGS {
+                let parallel = pool.install(|| {
+                    parse_streamed_parallel_with(
+                        source,
+                        chunk,
+                        max_tokens,
+                        region,
+                        max_threads,
+                        treeless,
+                    )
+                });
+                compare(
+                    format!(
+                        "treeless={treeless} parallel pool={} max_threads={max_threads} chunk={chunk} max_tokens={max_tokens} region={region}",
+                        pool.current_num_threads()
+                    ),
+                    &parallel,
+                );
+            }
         }
     }
     out
@@ -144,11 +158,30 @@ fn test_streamed_parse_simple_cases() {
         "2024-01-01 * \"x\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n\r\n2024-01-02 * \"y\"\r\n  Assets:A 1 USD\r\n",
         "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n\u{feff}2024-01-02 * \"y\"\n  Assets:A 1 USD\n",
         "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B $x\n\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n",
+        // Tree-less parse: a clean transaction next to every kind of item.
+        "2024-01-01 open Assets:A\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "option \"title\" \"t\"\n  ; c\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "pushtag #t\n  kk: 1\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "; c\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n; d\n\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n  Assets:B",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n  2024-01-02 * \"y\"\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"p\" \"n\" #a ^b\n  #c\n  id: \"1\"\n  Assets:A  1 HOOL {2 USD} @ 3 USD ; c\n    m: 2024-01-01\n  Assets:B\n",
+        "2024-01-01 * \"x\"\n  ; c\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1+1 USD\n  Assets:B\n",
+        "2024-02-30 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-01 * \"x\"\n  k: 1\n  k: 1\n  Assets:A 1 USD\n",
+        "2024-01-01 balance Assets:A 1 USD\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-03 price A 1 USD\n",
+        "\u{feff}; c\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n",
+        "2024-01-01 * \"x\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n\r\n2024-01-02 * \"y\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n",
     ];
+    let (direct_before, _) = rustledger_parser::treeless_parse_stats();
     for source in cases {
         let diffs = differences(source);
         assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
     }
+    let (direct_after, _) = rustledger_parser::treeless_parse_stats();
+    assert!(
+        direct_after > direct_before,
+        "the tree-less parse converted no item without a tree"
+    );
 }
 
 const ACCOUNTS: &[&str] = &["Assets:Bank", "Expenses:Food", "Income:Job", "Assets:A"];
@@ -232,6 +265,71 @@ proptest! {
         let diffs = differences(&source);
         prop_assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
     }
+
+    /// The two settings of the loader's parse (ADR-0012) give the same
+    /// result as each other, directly: every observable, at one item per
+    /// chunk and at the loader's chunk size, sequential and in regions.
+    #[test]
+    fn test_treeless_parse_equals_tree_parse_on_generated_ledgers(source in ledger()) {
+        let diffs = treeless_differences(&source);
+        prop_assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
+    }
+}
+
+/// The first field the tree-less parse reports differently from the tree
+/// path, per setting.
+fn treeless_differences(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut compare = |config: String, tree: &ParseResult, treeless: &ParseResult| {
+        for ((name, a), (_, b)) in observables(tree).iter().zip(&observables(treeless)) {
+            if a != b {
+                out.push(format!(
+                    "{config}: {name} differs\n tree:     {a}\n treeless: {b}"
+                ));
+                break;
+            }
+        }
+    };
+    for (chunk, max_tokens) in [(0, 0), (2_048, 16_384)] {
+        compare(
+            format!("chunk={chunk}"),
+            &parse_streamed_with(source, chunk, max_tokens, false),
+            &parse_streamed_with(source, chunk, max_tokens, true),
+        );
+        let (tree, treeless) = pools()[2].install(|| {
+            (
+                parse_streamed_parallel_with(source, chunk, max_tokens, 1, 4, false),
+                parse_streamed_parallel_with(source, chunk, max_tokens, 1, 4, true),
+            )
+        });
+        compare(format!("parallel chunk={chunk}"), &tree, &treeless);
+    }
+    out
+}
+
+/// The tree-less parse takes the tree path for the items it cannot convert
+/// (ADR-0012), and converts the others: on the simple cases above and a
+/// clean ledger, both happen, and every result is the tree path's.
+#[test]
+fn test_treeless_parse_equals_tree_parse_and_skips_the_tree() {
+    let clean = (1..=60).fold(String::new(), |mut acc, d| {
+        use std::fmt::Write as _;
+        let day = d % 28 + 1;
+        let _ = write!(
+            acc,
+            "2024-01-{day:02} * \"p\" \"n\"\n  Assets:A  {d}.00 USD\n  Assets:B\n\n2024-01-{day:02} price HOOL {d} USD\n"
+        );
+        acc
+    });
+    let (direct_before, offered_before) = rustledger_parser::treeless_parse_stats();
+    let diffs = treeless_differences(&format!("2024-01-01 open Assets:A\n{clean}"));
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    let (direct, offered) = rustledger_parser::treeless_parse_stats();
+    assert!(direct > direct_before, "no item skipped the tree");
+    assert!(
+        offered - offered_before > direct - direct_before,
+        "every item skipped the tree: the `open` must not"
+    );
 }
 
 fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, ledgers_only: bool) {
@@ -274,6 +372,8 @@ fn test_streamed_parse_equals_whole_on_files() {
     assert!(!files.is_empty(), "no files to compare");
     let failures = compare_on_big_stack(files.clone());
     let (regions, reruns) = rustledger_parser::parallel_parse_stats();
+    let (direct, offered) = rustledger_parser::treeless_parse_stats();
+    eprintln!("tree-less parse: {direct} of {offered} items offered converted without a tree");
     eprintln!(
         "streamed parity: {} files, {} differ; parallel parse: {regions} regions, {reruns} re-run",
         files.len(),
@@ -344,7 +444,7 @@ fn test_parse_streamed_parallel_shares_names_across_regions() {
         .collect::<Vec<_>>()
         .concat();
     let (regions_before, _) = rustledger_parser::parallel_parse_stats();
-    let result = pools()[2].install(|| parse_streamed_parallel_with(&source, 0, 0, 256, 4));
+    let result = pools()[2].install(|| parse_streamed_parallel_with(&source, 0, 0, 256, 4, false));
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     if cfg!(feature = "parallel") {
         let (regions_after, _) = rustledger_parser::parallel_parse_stats();

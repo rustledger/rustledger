@@ -303,8 +303,11 @@ vCPU count. Expect a recent laptop to be faster: hledger's page measured on an A
   price per transaction; Tackler's file has no prices; Ledger and hledger read the journal
   itself.
 - **The journal has one shape** (simple two-posting transactions, many commodities and accounts,
-  costs, prices), which flatters some parsers' fast paths. The native shape shows rustledger and
-  Beancount on a ledger built from beancount's own features.
+  costs, prices), which flatters some parsers' fast paths. rustledger's is one of them: it
+  converts a clean transaction, price or balance without building its syntax tree
+  ([ADR-0012](adr/0012-treeless-loader-parse.md)), which covers 99% of this journal's entries
+  and about 83% of the real ledgers in its compatibility corpus. The native shape shows
+  rustledger and Beancount on a ledger built from beancount's own features.
 - **A cache only helps on unchanged files.** The cold rows are the time after every edit.
 - **Times are for one report per process,** startup included.
 

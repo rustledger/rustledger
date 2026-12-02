@@ -59,6 +59,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use crate::cst::flat::{FlatItem, TreeSink};
 use crate::cst::tree_builder::{TreeBuilder, TreeCache};
 
 use crate::cst::lossless_tokens::{KindTokenIter, lossless_kind_tokens};
@@ -201,6 +202,29 @@ pub(super) trait ChunkSink<O> {
     /// Whether [`Self::stop_at`] is ever before the end: false compiles the
     /// test out of the sequential parse.
     const STOPS: bool = false;
+    /// Tree-less loader parse (ADR-0012, `cst::flat`): whether each item is
+    /// offered to [`Self::try_direct`] before it is built into the tree.
+    /// False compiles the tree-less branch out.
+    const TREELESS: bool = false;
+    /// Converts `item` (a top-level node of `kind` starting at `node_start`,
+    /// ending at `end`) without a tree, and keeps the result for
+    /// [`Self::commit_direct`]; false (nothing kept) when the item must take
+    /// the tree path. `placed`: the item's leading trivia is inside its node
+    /// and the pending chunk may end before it (not right after an `open`).
+    fn try_direct(
+        &mut self,
+        _item: &FlatItem<'_>,
+        _kind: SyntaxKind,
+        _node_start: usize,
+        _end: usize,
+        _placed: bool,
+        _observer: &mut O,
+    ) -> bool {
+        false
+    }
+    /// Commits what [`Self::try_direct`] kept, after the chunk before the
+    /// item was handed over.
+    fn commit_direct(&mut self, _end: usize, _observer: &mut O) {}
 }
 
 impl<O> ChunkSink<O> for () {}
@@ -321,6 +345,13 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
     }
     let mut flushed = start;
     let mut padding = Padding::new();
+    // Tree-less loader parse (ADR-0012, `cst::flat`): the flat buffer each item
+    // is built into first, whether the builder holds items not yet handed
+    // over in a chunk, and the kind of the last of them.
+    let treeless = S::ACTIVE && S::TREELESS;
+    let mut flat = FlatItem::new(source);
+    let mut tree_pending = false;
+    let mut last_tree_kind = SyntaxKind::ERROR_NODE;
     // Whether the parse stopped at `sink.stop_at()` (parallel parse).
     let mut stopped = false;
     let (mut builder, keep) = match cache {
@@ -456,30 +487,61 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
             _ => tokens[i].1.start,
         };
         observer.item(node_kind, node_start);
-        if leading_inside {
-            builder.start_node(node_kind.into());
-            emit_tokens(&mut builder, source, pending_leading.iter().cloned());
+        let mut direct = false;
+        if treeless {
+            // Tree-less loader parse (ADR-0012, `cst::flat`): the item is built
+            // into the flat buffer by the same emit functions, then either
+            // converted straight from it or replayed into the tree builder.
+            let first = pending_leading
+                .first()
+                .map_or(tokens[i].1.start, |(_, r)| r.start);
+            flat.begin(first);
+            i = emit_item(
+                &mut flat,
+                source,
+                &tokens,
+                i,
+                node_kind,
+                leading_inside,
+                &pending_leading,
+                observer,
+            );
+            observer.item_end();
+            let end = tokens.get(i).map_or(source.len(), |(_, r)| r.start);
+            // A chunk never ends right after an `open` (below), and taking
+            // this item out of the tree ends the pending chunk before it.
+            let placed =
+                leading_inside && !(tree_pending && last_tree_kind == SyntaxKind::OPEN_DIRECTIVE);
+            direct = sink.try_direct(&flat, node_kind, node_start, end, placed, observer);
+            if direct {
+                if tree_pending {
+                    flush(&mut builder, observer, sink, &mut flushed, &mut padding);
+                    tree_pending = false;
+                    debug_assert_eq!(flushed, node_start, "the chunk ends at the item");
+                }
+                sink.commit_direct(end, observer);
+                flushed = end;
+            } else {
+                flat.replay(&mut builder);
+            }
         } else {
-            emit_tokens(&mut builder, source, pending_leading.iter().cloned());
-            builder.start_node(node_kind.into());
+            i = emit_item(
+                &mut builder,
+                source,
+                &tokens,
+                i,
+                node_kind,
+                leading_inside,
+                &pending_leading,
+                observer,
+            );
+            observer.item_end();
         }
         seen_first_content = true;
-        let leading: &[Token] = if leading_inside {
-            &pending_leading
-        } else {
-            &[]
-        };
-        i = match node_kind {
-            SyntaxKind::TRANSACTION => {
-                emit_transaction_body(&mut builder, source, &tokens, i, leading, observer)
-            }
-            SyntaxKind::ERROR_NODE => emit_through_terminator(&mut builder, source, &tokens, i),
-            // Recognized directive (PR 2.1a / 2.3 single-line shapes):
-            // header + optional indented META_ENTRY sub-lines.
-            _ => emit_directive_body(&mut builder, source, &tokens, i, leading, observer),
-        };
-        builder.finish_node();
-        observer.item_end();
+        if !direct {
+            tree_pending = true;
+            last_tree_kind = node_kind;
+        }
         pending_leading.clear();
         // Never after an `open`: `convert::open_body_holds_a_failed_line`
         // reads the tokens after it, into the next item, so that item must
@@ -495,8 +557,11 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
                 && end >= sink.stop_at()
                 && end < source.len()
                 && stream.restartable_at(end);
-            if stop || end - flushed >= sink.chunk_bytes().max(1) {
+            // A tree-less item left nothing to hand over (`tree_pending` is
+            // always set on the tree path).
+            if tree_pending && (stop || end - flushed >= sink.chunk_bytes().max(1)) {
                 flush(&mut builder, observer, sink, &mut flushed, &mut padding);
+                tree_pending = false;
                 debug_assert_eq!(flushed, end, "a chunk covers its text exactly");
             }
             if stop {
@@ -535,10 +600,46 @@ mod test_counters {
     }
 }
 
+/// Emit one top-level item starting at `tokens[i]`: its node of `node_kind`,
+/// with the leading trivia inside it (`leading_inside`) or before it.
+/// Returns the index past the item.
+#[allow(clippy::inline_always, clippy::too_many_arguments)]
+#[inline(always)]
+fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(
+    builder: &mut B,
+    source: &'s str,
+    tokens: &[Token],
+    i: usize,
+    node_kind: SyntaxKind,
+    leading_inside: bool,
+    pending_leading: &[Token],
+    observer: &mut O,
+) -> usize {
+    if leading_inside {
+        builder.start_node(node_kind.into());
+        emit_tokens(builder, source, pending_leading.iter().cloned());
+    } else {
+        emit_tokens(builder, source, pending_leading.iter().cloned());
+        builder.start_node(node_kind.into());
+    }
+    let leading: &[Token] = if leading_inside { pending_leading } else { &[] };
+    let i = match node_kind {
+        SyntaxKind::TRANSACTION => {
+            emit_transaction_body(builder, source, tokens, i, leading, observer)
+        }
+        SyntaxKind::ERROR_NODE => emit_through_terminator(builder, source, tokens, i),
+        // Recognized directive (PR 2.1a / 2.3 single-line shapes):
+        // header + optional indented META_ENTRY sub-lines.
+        _ => emit_directive_body(builder, source, tokens, i, leading, observer),
+    };
+    builder.finish_node();
+    i
+}
+
 /// Emit a sequence of `(kind, range)` tokens into the builder.
-fn emit_tokens(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_tokens<'s, B: TreeSink<'s>>(
+    builder: &mut B,
+    source: &'s str,
     tokens: impl IntoIterator<Item = (SyntaxKind, Range<usize>)>,
 ) {
     for (kind, range) in tokens {
@@ -548,9 +649,9 @@ fn emit_tokens(
 
 /// Consume `tokens[i..]` into `builder` up to and including the
 /// next `NEWLINE` token (or EOF). Returns the new index `i`.
-fn emit_through_terminator(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_through_terminator<'s, B: TreeSink<'s>>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
 ) -> usize {
@@ -581,9 +682,9 @@ fn emit_through_terminator(
 /// `;`-comments flow through as flat children, NOT wrapped in
 /// `META_ENTRY`. POSTING lines are recognized earlier in
 /// `emit_transaction_body` and never reach this helper.
-fn emit_body_sub_line<O: BuildObserver>(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_body_sub_line<'s, B: TreeSink<'s>, O: BuildObserver>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     i: usize,
     on_posting: bool,
@@ -646,9 +747,9 @@ fn starts_meta_sub_line(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> bool
 /// metadata entries closes the directive and orphans the second
 /// entry. PR 2.2's grammar will likely subsume this when it
 /// introduces `META_ENTRY` structure.
-fn emit_directive_body<O: BuildObserver>(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_directive_body<'s, B: TreeSink<'s>, O: BuildObserver>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
     leading: &[Token],
@@ -758,9 +859,9 @@ fn emit_directive_body<O: BuildObserver>(
 // the inliner into an out-of-line call per transaction (+2% on `check/simple`).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn emit_transaction_body<O: BuildObserver>(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_transaction_body<'s, B: TreeSink<'s>, O: BuildObserver>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
     leading: &[Token],
@@ -879,9 +980,9 @@ fn emit_transaction_body<O: BuildObserver>(
 /// Trailing tokens (`WHITESPACE`, `COMMENT`, `PERCENT_COMMENT`,
 /// `NEWLINE`) that follow the last recognized sub-structure stay
 /// as flat children of `POSTING`.
-fn emit_posting_line<O: BuildObserver>(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_posting_line<'s, B: TreeSink<'s>, O: BuildObserver>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
     observer: &mut O,
@@ -1018,9 +1119,9 @@ const fn is_arith_op(kind: SyntaxKind) -> bool {
 /// Stops at the first token that doesn't fit the grammar (e.g.,
 /// `L_BRACE` cost-spec opener, `AT` price opener, `NEWLINE`,
 /// `COMMENT`, etc.). Returns the new index.
-fn emit_amount(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_amount<'s, B: TreeSink<'s>>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
 ) -> usize {
@@ -1154,9 +1255,9 @@ fn starts_amount_operand(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> boo
 /// `EXPR` / `PAREN_GROUP` wrapping for now). Per rule 5, an
 /// unclosed paren at EOF or NEWLINE stops without emitting a
 /// closing paren — round-trip preserves bytes.
-fn emit_amount_operand(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_amount_operand<'s, B: TreeSink<'s>>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
 ) -> usize {
@@ -1203,9 +1304,9 @@ fn emit_amount_operand(
 /// EOF or hitting a NEWLINE still gets wrapped — the `COST_SPEC`
 /// simply has no matching close-brace child. Contents stay flat
 /// children of `COST_SPEC`.
-fn emit_cost_spec(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_cost_spec<'s, B: TreeSink<'s>>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
 ) -> usize {
@@ -1246,9 +1347,9 @@ fn emit_cost_spec(
 /// and currency. Avoids absorbing a trailing-only `WHITESPACE`
 /// before a comment or `NEWLINE` (only swallows WS that precedes
 /// an actual amount start).
-fn emit_price_annotation(
-    builder: &mut TreeBuilder,
-    source: &str,
+fn emit_price_annotation<'s, B: TreeSink<'s>>(
+    builder: &mut B,
+    source: &'s str,
     tokens: &[(SyntaxKind, Range<usize>)],
     mut i: usize,
 ) -> usize {
@@ -1307,8 +1408,8 @@ fn emit_price_annotation(
 /// A sub-line below the attachment threshold closes the POSTING.
 /// Called with `open_posting_indent = None` is a no-op (no POSTING to
 /// close).
-fn close_open_posting_unless_attached(
-    builder: &mut TreeBuilder,
+fn close_open_posting_unless_attached<'s, B: TreeSink<'s>>(
+    builder: &mut B,
     open_posting_indent: &mut Option<usize>,
     sub_line_indent: usize,
     attach_on_equal: bool,

@@ -188,7 +188,12 @@ impl TreeBuilder {
     }
 
     /// Adds a token to the current branch.
-    #[inline]
+    // Forced: with the emit functions generic over `flat::TreeSink` (and
+    // built twice, for the tree and the flat item), the inliner stopped
+    // inlining this into them, which cost the tree path about 1.5% on
+    // `format/metadata`.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn token(&mut self, kind: SyntaxKind, text: &str) {
         let token = self
             .trivia(kind, text)

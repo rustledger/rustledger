@@ -10,6 +10,11 @@ parse the converter takes the recorder's verdicts a chunk at a time
 item ends, so the walk triggers and the invalid dates are recorded as
 positions, not flags, and split at the chunk's end.
 
+**Amended by [ADR-0012](0012-treeless-loader-parse.md):** in the loader's
+parse the recorder's verdict also decides whether an item gets a tree at all:
+an item with nothing recorded (no flag, walk trigger or invalid date) is
+converted without one, since every check would report nothing on it.
+
 ## Context
 
 Since #2802 the converter holds every line of a ledger to beancount's

@@ -131,19 +131,24 @@ pub fn parallel_parse_stats() -> (usize, usize) {
 /// shorter than two of the smallest regions (128 KiB), or fewer than two
 /// threads (`max_threads` or the pool's), takes the sequential streamed
 /// parse.
+///
+/// `treeless`: as for [`super::parse_streamed_without_occurrences`]
+/// (ADR-0012), the caller's choice.
 #[must_use]
-pub fn parse_streamed_parallel(source: &str, max_threads: usize) -> ParseResult {
+pub fn parse_streamed_parallel(source: &str, max_threads: usize, treeless: bool) -> ParseResult {
     parse_streamed_parallel_with(
         source,
         STREAMED_CHUNK_BYTES,
         STREAMED_MAX_CACHED_TOKENS,
         parallel_region_bytes(source.len()),
         max_threads,
+        treeless,
     )
 }
 
 /// [`parse_streamed_parallel`] with its settings given (the streamed
-/// parse's two, `region_bytes`, the size of a region, and `max_threads`).
+/// parse's two, `region_bytes`, the size of a region, `max_threads`, and
+/// `treeless`).
 #[doc(hidden)]
 #[must_use]
 pub fn parse_streamed_parallel_with(
@@ -152,6 +157,7 @@ pub fn parse_streamed_parallel_with(
     max_cached_tokens: usize,
     region_bytes: usize,
     max_threads: usize,
+    treeless: bool,
 ) -> ParseResult {
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
     // A text of fewer than two regions, or one thread, gains nothing: each
@@ -173,7 +179,7 @@ pub fn parse_streamed_parallel_with(
         region_starts(stripped, region_bytes)
     };
     if starts.len() < 2 {
-        return super::parse_streamed_with(source, chunk_bytes, max_cached_tokens);
+        return super::parse_streamed_with(source, chunk_bytes, max_cached_tokens, treeless);
     }
     // Whether this parse is the outermost one on its thread (the oracle's
     // reconciliation runs only there), decided now, with the guard released
@@ -190,8 +196,10 @@ pub fn parse_streamed_parallel_with(
     };
     #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
     let new_strings = super::super::green::ParseStrings::new;
+    let treeless = treeless && super::super::flat::FlatItem::fits(stripped);
     let new_conversion = || Conversion {
         strings: new_strings(),
+        treeless,
         ..Conversion::new(
             source,
             stripped,

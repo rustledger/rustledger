@@ -18,19 +18,21 @@
 //! transaction : DATE WS flag (WS STRING){0,2} (WS (TAG | LINK))* [WS] NL line*
 //! flag        : STAR | PENDING_KW | TXN_KW
 //! line        : WS ACCOUNT [WS amount [WS cost] [WS price]] [WS [COMMENT]] NL
-//!             | WS META_KEY [WS] value [WS] NL
+//!             | WS META_KEY token* NL
 //! amount      : [MINUS] NUMBER WS CURRENCY
-//! cost        : L_BRACE [WS] R_BRACE | L_BRACE [WS] NUMBER WS CURRENCY [WS] R_BRACE
+//! cost        : L_BRACE [WS] R_BRACE | L_BRACE [WS] comp ([WS] COMMA [WS] comp)* [WS] R_BRACE
+//! comp        : NUMBER WS CURRENCY | DATE | STRING           (each at most once)
 //! price       : (AT | AT_AT) WS NUMBER WS CURRENCY
-//! value       : STRING | ACCOUNT | DATE | TAG | BOOL_TRUE | BOOL_FALSE | NULL_KW | CURRENCY
 //! price_dir   : DATE WS PRICE_KW WS CURRENCY WS NUMBER WS CURRENCY [WS] NL
 //! balance_dir : DATE WS BALANCE_KW WS ACCOUNT WS NUMBER WS CURRENCY [WS] NL
 //! ```
 //!
 //! with every `CURRENCY` two or more characters, no `STRING` holding a line
-//! break, every `DATE` and `NUMBER` one that parses, no metadata key repeated
-//! (nor a posting's `filename` / `lineno`), a cost and a price in the same
-//! currency, and the item's leading trivia blank lines only.
+//! break, every `DATE` and `NUMBER` one that parses, a metadata line with no
+//! link that the recorder's metadata rules pass, no metadata key repeated (nor
+//! a posting's `filename` / `lineno`), a cost and a price in the same
+//! currency, and the item's leading trivia blank lines only (none at all
+//! before a `price` or `balance`, which the green converter declines).
 //!
 //! Why the result is the tree-less path's, item for item:
 //!
@@ -47,8 +49,10 @@
 //!   `directive_header::is_plain_posting`'s shape (which that rule already
 //!   takes as defect-free) with none of `convert::posting_builder_error`'s
 //!   cases (no negative price, a price only after a number, matching
-//!   currencies), a metadata line is `directive_header::is_plain_meta_line`
-//!   (checked by calling it), no key repeats, and no invalid token, BOM,
+//!   currencies), a metadata line passes the recorder's own metadata rules
+//!   (`is_plain_meta_line`, else `first_meta_defect`,
+//!   `unevaluable_meta_value` and `meta_number_beyond_precision`, called
+//!   here on the same tokens), no key repeats, and no invalid token, BOM,
 //!   unclosed brace, link value or invalid date stands in the item (the
 //!   sink still asks the recorder for the token-level ones,
 //!   `Recorder::is_clean`).
@@ -474,19 +478,47 @@ fn posting(
                     m += 1;
                 }
                 if !c.is(m, K::R_BRACE) {
-                    // One component, `NUMBER WS CURRENCY`, whose number
-                    // parses (else the recorder's walk trigger).
-                    c.number(m)?;
-                    if !c.is(m + 1, K::WHITESPACE) {
-                        return None;
-                    }
-                    cost_currency = Some(c.currency(m + 2)?);
-                    m += 3;
-                    if c.is(m, K::WHITESPACE) {
-                        m += 1;
-                    }
-                    if !c.is(m, K::R_BRACE) {
-                        return None;
+                    // Components separated by commas, at most one of each
+                    // kind (a second is the posting builder's error):
+                    // `NUMBER WS CURRENCY` whose number parses (else the
+                    // recorder's walk trigger), a `DATE` (an invalid one is
+                    // the recorder's, `Recorder::is_clean`), a `STRING`.
+                    let (mut amount, mut date, mut label) = (false, false, false);
+                    loop {
+                        match c.kind(m)? {
+                            K::NUMBER if !amount => {
+                                amount = true;
+                                c.number(m)?;
+                                if !c.is(m + 1, K::WHITESPACE) {
+                                    return None;
+                                }
+                                cost_currency = Some(c.currency(m + 2)?);
+                                m += 3;
+                            }
+                            K::DATE if !date => {
+                                date = true;
+                                m += 1;
+                            }
+                            K::STRING if !label => {
+                                label = true;
+                                c.one_line_string(m)?;
+                                m += 1;
+                            }
+                            _ => return None,
+                        }
+                        if c.is(m, K::WHITESPACE) {
+                            m += 1;
+                        }
+                        match c.kind(m)? {
+                            K::R_BRACE => break,
+                            K::COMMA => {
+                                m += 1;
+                                if c.is(m, K::WHITESPACE) {
+                                    m += 1;
+                                }
+                            }
+                            _ => return None,
+                        }
                     }
                 }
                 cost = Some(cost_spec_from_tokens(
@@ -543,28 +575,42 @@ fn posting(
 
 /// A metadata line at `j` (its indent): its key (without the colon), its
 /// value and the index past the line.
+///
+/// The line runs to its `NEWLINE` (the builder's `META_ENTRY`), holds no
+/// multi-line string and no link (the descendants walk's), and passes the
+/// recorder's metadata rules, which are called here as the recorder calls
+/// them (`Recorder::meta`): a plain line needs no look, any other must give
+/// `first_meta_defect`, `unevaluable_meta_value` and
+/// `meta_number_beyond_precision` nothing.
 fn meta_line<'s>(
     c: &Cursor<'_, 's>,
     j: usize,
 ) -> Option<(&'s str, rustledger_core::MetaValue, usize)> {
     let key = c.text(j + 1).strip_suffix(':')?;
     let mut k = j + 2;
-    if c.is(k, K::WHITESPACE) {
+    loop {
+        match c.kind(k)? {
+            K::NEWLINE => break,
+            K::LINK => return None,
+            K::STRING => {
+                c.one_line_string(k)?;
+            }
+            _ => {}
+        }
         k += 1;
     }
-    let value = k;
-    match c.kind(value)? {
-        K::NEWLINE | K::WHITESPACE | K::COMMENT => return None,
-        K::STRING => {
-            c.one_line_string(value)?;
+    let next = k + 1;
+    // The line as the recorder reads it (`line_checks::header_line_tokens`:
+    // past the indent, before the `NEWLINE`).
+    let line = &c.tokens[j + 1..k];
+    if !super::directive_header::is_plain_meta_line(line) {
+        let end = c.start(k);
+        if super::directive_header::first_meta_defect(line, end, c.src).is_some()
+            || super::convert::unevaluable_meta_value(line, c.src).is_some()
+            || super::convert::meta_number_beyond_precision(line, c.src).is_some()
+        {
+            return None;
         }
-        _ => {}
-    }
-    let (next, _) = c.line_end(value + 1, None)?;
-    // The line as the recorder reads it (past the indent, before the
-    // `NEWLINE`) is one the metadata check passes without a look.
-    if !super::directive_header::is_plain_meta_line(&c.tokens[j + 1..next - 1]) {
-        return None;
     }
     // Every token of the `META_ENTRY` node, as `green::meta_value` reads it.
     let value = meta_value_from_tokens((j..next).map(|t| c.tok(t)));

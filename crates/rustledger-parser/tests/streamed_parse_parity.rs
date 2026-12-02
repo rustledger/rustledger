@@ -187,6 +187,7 @@ fn test_streamed_parse_simple_cases() {
         "2024-01-01 * \"x\"\n  Assets:A 1 HOOL {2 USD} @ 3 EUR\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD @ -3 EUR\n  Assets:B\n2024-01-03 * \"z\"\n  Assets:A 1 U\n  Assets:B\n",
         "2024-01-01 price HOOL 1 USD\n2024-01-02 price HOOL 1 USD \n  k: \"v\"\n2024-01-03 balance Assets:A 2 USD\n   \n2024-01-04 balance Assets:A -2 USD\n2024-01-05 price HOOL 1 USD\n  ; c\n2024-01-06 price HOOL 1 USD",
         "2024-01-01 * \"a\" \"b\" \"c\"\n  Assets:A 1 USD\n2024-01-02 * #t \"n\"\n  Assets:A 1 USD\n2024-01-03 * \"m\nl\"\n  Assets:A 1 USD\n2024-01-04 * \"x\"\n  Assets:A 1 USD\n  k: \"m\nl\"\n2024-01-05 * \"x\"\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"x\"\n  n: 3\n  a: 445.15 USD\n  e: 2 * 3\n  c: USD\n  Assets:A  -2 HOOL {1 USD, 2024-01-01, \"lot\"} @ 2 USD\n    o: -1.5\n  Assets:B  1 HOOL {2024-01-01, 1 USD}\n  Assets:C\n2024-01-02 * \"y\"\n  z: 1/0\n  Assets:A 1 USD\n2024-01-03 * \"y\"\n  l: ^link\n  Assets:A 1 USD\n2024-01-04 * \"y\"\n  Assets:A 1 HOOL {1 USD, 2 USD}\n2024-01-05 * \"y\"\n  Assets:A 1 HOOL {2024-02-30}\n2024-01-06 * \"y\"\n  k: 1,,000\n  Assets:A 1 USD\n",
         "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n\u{feff}2024-01-02 * \"y\"\n  Assets:A 1 USD\n\n2024-02-30 * \"y\"\n  Assets:A 1 USD\n\n2024-01-03 * \"z\"\n  Assets:A 1 USD\n  Assets:B $x\n",
     ];
     let (direct_before, _) = rustledger_parser::treeless_parse_stats();
@@ -263,6 +264,10 @@ fn item() -> impl Strategy<Value = String> {
             Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 USD\n    filename: \"x\"\n  Assets:Other\n")),
             Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 USD\n  Assets:Other\n   \n")),
             Just(format!("2024-01-{d:02} price HOOL {n} USD\n")),
+            Just(format!(
+                "2024-01-{d:02} * \"n\"\n  priority: {n}\n  a: {n}.5 USD\n  {acct}  -{n} HOOL {{2 USD, 2024-01-{d:02}, \"lot\"}} @ 3 USD\n    o: -1\n  Assets:Other\n"
+            )),
+            Just(format!("2024-01-{d:02} * \"n\"\n  z: {n}/0\n  {acct}  1 USD\n  Assets:Other\n")),
             Just(format!("2024-01-{d:02} price HOOL {n} USD\n  k: \"v\"\n")),
         ]
     })

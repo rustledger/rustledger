@@ -134,7 +134,8 @@ Check:
 ### Commentary
 
 - **rustledger's first run handles about 90-100K transactions a second at every size.** On the flat
-  balance that is 3.4-4.3x hledger 1.99.6 (0.98s against 3.5s at 100K, 11s against 37s at 1M) and
+  balance that is 3.4-4.3x hledger (0.98s against 3.5s at 100K, 11s against 37s at 1M; measured on the
+  1.99.6 preview, and 2.0 times the same, 3.46s against 3.54s for the 100K balance) and
   11-14x Beancount. Its cache makes a repeated run 2-3.5x faster again.
 - **Tackler is the fastest,** about 3-6x rustledger's first run, and ahead of its cached run too (2.0s
   against 3.1s for a 1M balance). From 100K up it uses the least memory of any first run (rustledger's
@@ -176,7 +177,7 @@ The benchmark generates them with
 a port of hledger's Haskell script (which needs `stack` and a GHC download). Every run proves the
 port faithful: it regenerates `examples/1ktxns-100accts.journal`, the one member of the family
 hledger commits, and fails unless it matches hledger's copy byte for byte at the pinned commit
-(the `1.99.6` release tag).
+(the `2.0` release tag).
 
 **Conversions,** as on hledger's page:
 
@@ -215,7 +216,7 @@ and recorded in each run's history entry and on the charts:
 | rustledger | the commit under test | `cargo build --release -p rustledger --no-default-features` |
 | Tackler | 26.10.1 | `cargo install tackler --locked` |
 | Ledger | 3.4.1 | built from the release tag, CMake `Release` |
-| hledger | 1.99.6 | the release binary |
+| hledger | 2.0 | the release binary |
 | Beancount 3 | 3.2.3, with beanquery 0.2.0 | `pip install` into a virtualenv, Python 3.11 |
 | Beancount 2 | 2.3.6 | `pip install` into its own virtualenv, Python 3.11 |
 | hyperfine | 1.21.0 | the release binary |

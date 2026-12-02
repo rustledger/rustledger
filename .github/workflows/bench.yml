@@ -66,10 +66,10 @@ permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: always
-  # The hledger commit the journals come from: the 1.99.6 release tag.
+  # The hledger commit the journals come from: the 2.0 release tag.
   # generatejournal.py must reproduce its examples/1ktxns-100accts.journal byte
   # for byte (run_bench.py --hledger-example), or the job fails.
-  HLEDGER_COMMIT: c3a608c2b4b95afdc1fcb0658b85bfb2de37c8e0
+  HLEDGER_COMMIT: 30d558d27a011a721d5c279b5aa8df2e38ea89f7
 jobs:
   nightly:
     name: Benchmarks (10K, 100K)

@@ -198,10 +198,10 @@ pub fn parse_streamed_without_occurrences(source: &str, build: StreamedBuild) ->
     )
 }
 
-/// How far the loader's streamed parse builds each clean top-level item
-/// before converting it. Every setting gives the same [`ParseResult`]; an
-/// item that is not clean, or of a shape the later stages do not read,
-/// takes the earlier one.
+/// How far the loader's streamed parse builds each clean top-level item.
+///
+/// Every setting gives the same [`ParseResult`]; an item that is not clean,
+/// or of a shape the later stages do not read, takes the earlier one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamedBuild {
     /// Every item through the lossless tree (ADR-0011).

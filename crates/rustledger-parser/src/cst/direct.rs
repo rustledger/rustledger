@@ -420,7 +420,12 @@ fn transaction<'s>(
         links,
         // A repeated key keeps its first value (#2893); none repeats here.
         meta: meta.build_keeping_first().into(),
-        postings: scratch.postings.drain(..).collect(),
+        // Exactly sized, and the scratch keeps its buffer.
+        postings: {
+            let mut postings = Vec::with_capacity(scratch.postings.len());
+            postings.append(&mut scratch.postings);
+            postings
+        },
         trailing_comments: Default::default(),
     };
     Some((
@@ -457,102 +462,101 @@ fn posting(
     let mut cost: Option<CostSpec> = None;
     let mut price: Option<PriceAnnotation> = None;
     let mut k = j + 2;
-    let (next, newline) = match c.line_end(k, Some(&mut comments)) {
-        Some(end) => end,
-        None => {
-            if !c.is(k, K::WHITESPACE) {
-                return None;
+    let (next, newline) = if let Some(end) = c.line_end(k, Some(&mut comments)) {
+        end
+    } else {
+        if !c.is(k, K::WHITESPACE) {
+            return None;
+        }
+        let (number, currency, after) = c.amount(k + 1)?;
+        units = Some(IncompleteAmount::Complete(Amount::new(
+            number,
+            strings.currency(currency),
+        )));
+        k = after;
+        // The cost spec's currency, to compare with the price's.
+        let mut cost_currency: Option<&str> = None;
+        if c.is(k, K::WHITESPACE) && c.is(k + 1, K::L_BRACE) {
+            let open = k + 1;
+            let mut at = open + 1;
+            if c.is(at, K::WHITESPACE) {
+                at += 1;
             }
-            let (n, currency, after) = c.amount(k + 1)?;
-            units = Some(IncompleteAmount::Complete(Amount::new(
-                n,
-                strings.currency(currency),
-            )));
-            k = after;
-            // The cost spec's currency, to compare with the price's.
-            let mut cost_currency: Option<&str> = None;
-            if c.is(k, K::WHITESPACE) && c.is(k + 1, K::L_BRACE) {
-                let open = k + 1;
-                let mut m = open + 1;
-                if c.is(m, K::WHITESPACE) {
-                    m += 1;
-                }
-                if !c.is(m, K::R_BRACE) {
-                    // Components separated by commas, at most one of each
-                    // kind (a second is the posting builder's error):
-                    // `NUMBER WS CURRENCY` whose number parses (else the
-                    // recorder's walk trigger), a `DATE` (an invalid one is
-                    // the recorder's, `Recorder::is_clean`), a `STRING`.
-                    let (mut amount, mut date, mut label) = (false, false, false);
-                    loop {
-                        match c.kind(m)? {
-                            K::NUMBER if !amount => {
-                                amount = true;
-                                c.number(m)?;
-                                if !c.is(m + 1, K::WHITESPACE) {
-                                    return None;
-                                }
-                                cost_currency = Some(c.currency(m + 2)?);
-                                m += 3;
+            if !c.is(at, K::R_BRACE) {
+                // Components separated by commas, at most one of each
+                // kind (a second is the posting builder's error):
+                // `NUMBER WS CURRENCY` whose number parses (else the
+                // recorder's walk trigger), a `DATE` (an invalid one is
+                // the recorder's, `Recorder::is_clean`), a `STRING`.
+                let (mut amount, mut date, mut label) = (false, false, false);
+                loop {
+                    match c.kind(at)? {
+                        K::NUMBER if !amount => {
+                            amount = true;
+                            c.number(at)?;
+                            if !c.is(at + 1, K::WHITESPACE) {
+                                return None;
                             }
-                            K::DATE if !date => {
-                                date = true;
-                                m += 1;
-                            }
-                            K::STRING if !label => {
-                                label = true;
-                                c.one_line_string(m)?;
-                                m += 1;
-                            }
-                            _ => return None,
+                            cost_currency = Some(c.currency(at + 2)?);
+                            at += 3;
                         }
-                        if c.is(m, K::WHITESPACE) {
-                            m += 1;
+                        K::DATE if !date => {
+                            date = true;
+                            at += 1;
                         }
-                        match c.kind(m)? {
-                            K::R_BRACE => break,
-                            K::COMMA => {
-                                m += 1;
-                                if c.is(m, K::WHITESPACE) {
-                                    m += 1;
-                                }
+                        K::STRING if !label => {
+                            label = true;
+                            c.one_line_string(at)?;
+                            at += 1;
+                        }
+                        _ => return None,
+                    }
+                    if c.is(at, K::WHITESPACE) {
+                        at += 1;
+                    }
+                    match c.kind(at)? {
+                        K::R_BRACE => break,
+                        K::COMMA => {
+                            at += 1;
+                            if c.is(at, K::WHITESPACE) {
+                                at += 1;
                             }
-                            _ => return None,
                         }
+                        _ => return None,
                     }
                 }
-                cost = Some(cost_spec_from_tokens(
-                    (open..=m).map(|t| c.tok(t)),
-                    |text| strings.currency(text),
-                ));
-                k = m + 1;
             }
-            if c.is(k, K::WHITESPACE) && matches!(c.kind(k + 1), Some(K::AT | K::AT_AT)) {
-                let total = c.is(k + 1, K::AT_AT);
-                if !c.is(k + 2, K::WHITESPACE) || c.is(k + 3, K::MINUS) {
-                    return None;
-                }
-                let (n, currency, after) = c.amount(k + 3)?;
-                // Both currencies written and different: the posting
-                // builder's error (`posting_builder_error`).
-                if cost_currency.is_some_and(|cost| cost != currency) {
-                    return None;
-                }
-                price = Some(PriceAnnotation {
-                    kind: if total {
-                        PriceKind::Total
-                    } else {
-                        PriceKind::Unit
-                    },
-                    amount: Some(IncompleteAmount::Complete(Amount::new(
-                        n,
-                        strings.currency(currency),
-                    ))),
-                });
-                k = after;
-            }
-            c.line_end(k, Some(&mut comments))?
+            cost = Some(cost_spec_from_tokens(
+                (open..=at).map(|t| c.tok(t)),
+                |text| strings.currency(text),
+            ));
+            k = at + 1;
         }
+        if c.is(k, K::WHITESPACE) && matches!(c.kind(k + 1), Some(K::AT | K::AT_AT)) {
+            let total = c.is(k + 1, K::AT_AT);
+            if !c.is(k + 2, K::WHITESPACE) || c.is(k + 3, K::MINUS) {
+                return None;
+            }
+            let (number, currency, after) = c.amount(k + 3)?;
+            // Both currencies written and different: the posting
+            // builder's error (`posting_builder_error`).
+            if cost_currency.is_some_and(|cost| cost != currency) {
+                return None;
+            }
+            price = Some(PriceAnnotation {
+                kind: if total {
+                    PriceKind::Total
+                } else {
+                    PriceKind::Unit
+                },
+                amount: Some(IncompleteAmount::Complete(Amount::new(
+                    number,
+                    strings.currency(currency),
+                ))),
+            });
+            k = after;
+        }
+        c.line_end(k, Some(&mut comments))?
     };
     Some((
         Spanned::new(

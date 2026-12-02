@@ -25,6 +25,7 @@
 //! | Rule | Across a region boundary |
 //! |------|--------------------------|
 //! | `open_body_holds_a_failed_line` | a region never stops right after an `open` (the builder's chunk rule) |
+//! | `previous_line_is_a_gap` (a multi-line string) | a region never stops after an item whose last line starts inside a multi-line string (the builder's chunk rule, #3203) |
 //! | `report_no_metadata_continuations` | the carried lines are the previous region's `no_meta_carried`: a region assumed none, and is re-run when there are some |
 //! | `report_invalid_dates` | the same for `dates_carry` |
 //! | the recorder's lookahead | a region reads past its end like any chunk; what it recorded there is dropped, and the next region records it again |

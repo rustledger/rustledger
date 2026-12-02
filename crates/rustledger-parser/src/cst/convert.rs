@@ -209,7 +209,7 @@ static TREELESS_ITEMS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 /// ([`treeless_fallback_stats`]).
 const FALLBACK_REASONS: [&str; 7] = [
     "kind has no green converter (open, close, note, option, ...)",
-    "first content of the file, or right after an `open`",
+    "first content of the file, after an `open`, or by a line inside a multi-line string",
     "state carried from the chunk before",
     "recorder flagged a line, an invalid token or date",
     "item does not start at column 0",

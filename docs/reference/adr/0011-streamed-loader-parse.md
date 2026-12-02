@@ -83,7 +83,7 @@ tree-reading `ParseResult` methods (`alignment`, `is_currency_flag_at`,
 
 ### Cross-item rules
 
-Most passes read one top-level item. Four read past it, and each is carried
+Most passes read one top-level item. Five read past it, and each is carried
 across the chunk boundary:
 
 | Rule | Reads | How the boundary preserves it |
@@ -91,6 +91,7 @@ across the chunk boundary:
 | `open_body_holds_a_failed_line` (an `open` with an invalid booking method) | the tokens after the `open`, into the next item (`next_token()`) | a chunk never ends right after an `open` (comments at both sites) |
 | `report_no_metadata_continuations` | the line after an `option`, `pushtag`, ... header, which can be the next item | a line past the chunk's end is carried to the next chunk and decided against its errors (the header's errors are judged in its own chunk) |
 | `report_invalid_dates` / `previous_line_is_a_gap` | errors on the line before an indented line, which can be the previous item | each chunk hands the next the starts of its errors that swallow the next line, as the pass would have seen them |
+| `report_invalid_dates` / `previous_line_is_a_gap` (#3203) | the multi-line string the line before an indented line starts inside, and the line that string starts on, which can be the previous item's | a chunk never ends after an item whose last line starts inside a multi-line string (`parser::last_line_starts_in_a_string`) |
 | the line-check recorder (ADR-0010) | the next item's tokens, read ahead by the builder | positions, split at the chunk's end (above) |
 
 The tag and metadata stacks (`pushtag`/`pushmeta`), the oracle's
@@ -166,7 +167,8 @@ must have stopped exactly at this one's start, and left `dates_carry` and
 the region's result is dropped and the region is parsed again from where the
 previous one really stopped, with what it really carries, on the merging
 thread. The scan therefore decides only how much runs in parallel, never the
-result. A region also never stops right after an `open` (the chunk rule), nor
+result. A region also never stops right after an `open` or after a line that
+starts inside a multi-line string (the chunk rules), nor
 where a lexer line-at-a-time span (a stray quote's failed string scan, #2784)
 crosses the boundary (`KindTokenIter::restartable_at`), nor at the end of the
 text, whose trailing trivia and last chunk are the last region's. The
@@ -180,6 +182,7 @@ The cross-item rules above, at a region boundary:
 | Rule | Across a region boundary |
 |------|--------------------------|
 | `open_body_holds_a_failed_line` | a region never stops right after an `open` |
+| `previous_line_is_a_gap` (a multi-line string) | a region never stops after an item whose last line starts inside a multi-line string |
 | `report_no_metadata_continuations` | `no_meta_carried` must be empty, else the next region is re-parsed with it |
 | `report_invalid_dates` | the same for `dates_carry` |
 | the recorder's lookahead | dropped with the region, recorded again by the next |

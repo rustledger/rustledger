@@ -175,10 +175,25 @@ where
         .collect()
 }
 
-/// The two lexers' disagreement on `src`, if any: the first differing token.
+/// The lexers' disagreement on `src`, if any: the first differing token.
+/// Three of them: logos over `Token` (the scanners), the reference rules, and
+/// the first-byte fast path the tokenizer runs in front of logos
+/// (`raw_tokens`, a DELIBERATE COPY of the common shapes of `Token`'s rules).
 fn divergence(src: &str) -> Option<String> {
     let new = stream(Token::lexer(src));
     let old = stream(Reference::lexer(src));
+    let fast: Vec<_> = rustledger_parser::logos_lexer::raw_tokens(src)
+        .into_iter()
+        .map(|(result, span)| (format!("{result:?}"), span))
+        .collect();
+    if fast != new {
+        let at = fast.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        return Some(format!(
+            "on {src:?}: token {at}: fast path {:?}, logos {:?}",
+            fast.get(at),
+            new.get(at)
+        ));
+    }
     if new == old {
         return None;
     }
@@ -416,6 +431,15 @@ const ATOMS: &[&str] = &[
     "key:",
     "#tag",
     "^link",
+    // Runs past the eight bytes the fast path reads at a time.
+    "2024-01-0",
+    "20240-01-01",
+    "        ",
+    "\t \t \t \t \t",
+    "\"0123456789abcdef",
+    "Assets:Bank-Account-01",
+    "open",
+    "pushmeta",
 ];
 
 fn input() -> impl Strategy<Value = String> {

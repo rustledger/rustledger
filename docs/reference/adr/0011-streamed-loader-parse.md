@@ -134,11 +134,13 @@ that wants another value.
 
 ### Parallel regions (#3191)
 
-A large file's regions are parsed on several threads, on by default for a
-file of two regions (1 MiB) or more.
+A file's regions are parsed on several threads, on by default for a file of
+two of the smallest regions (128 KiB) or more.
 
 **Regions.** `parse_streamed_parallel` (`cst/convert/parallel.rs`) cuts the
-stripped text into regions of `PARALLEL_REGION_BYTES` (512 KiB). A byte scan
+stripped text into regions of `parallel_region_bytes(len)`: an eighth of the
+file (`PARALLEL_REGIONS_PER_FILE`), at least `PARALLEL_MIN_REGION_BYTES`
+(64 KiB) and at most `PARALLEL_REGION_BYTES` (512 KiB). A byte scan
 (`region_starts`) puts each cut at a likely item boundary: right after a
 transaction's last indented line, with only blank and column-0 comment lines
 before the next dated line. Such a boundary carries nothing: it is not after
@@ -194,6 +196,53 @@ wasm targets all take the sequential streamed parse, which is unchanged in
 instruction count: the region stop test is a const generic
 (`ChunkSink::STOPS`) compiled out of it. `RLEDGER_PARALLEL_PARSE=0` turns the
 parallel parse off; `RLEDGER_PARSE_THREADS=N` changes the cap.
+
+**Region size and the size floor.** Regions were first a fixed 512 KiB,
+chosen on the million-transaction journal. That left every file under
+1 MiB on one thread, and a typical 10,000-transaction ledger (1 to 2 MB) on
+two to four regions, the last one short, for four threads. A sweep of
+32 KiB to 512 KiB regions on 2 and 4 threads, over the hledger, simple and
+metadata profile shapes from 100 to a million transactions and hledger's
+benchmark ledger (`.github/bench`) from 5,000 to 100,000 (`rledger check
+--no-cache`, 16-core machine, medians in ms), found no one size that fits:
+
+| File | Size | Sequential | 512 KiB | 64 KiB | An eighth |
+|------|-----:|-----:|-----:|-----:|-----:|
+| hledger profile 1,000 | 181 KB | 10.2 | 9.6 (one region) | 8.8 | 8.8 (64 KiB) |
+| hledger profile 2,000 | 322 KB | 14.5 | 13.9 (one region) | 11.4 | 11.4 (64 KiB) |
+| benchmark 5,000 | 879 KB | 23.2 | 22.8 (one region) | 17.4 | 17.1 |
+| simple 10,000 | 1.0 MB | 26.3 | 26.8 (one region) | 17.2 | 17.4 |
+| hledger profile 10,000 | 1.4 MB | 35.9 | 25.3 | 23.4 | 23.4 |
+| benchmark 10,000 | 1.7 MB | 41.2 | 29.6 | 28.3 | 25.6 |
+| hledger profile 20,000 | 2.9 MB | 68.6 | 44.6 | 47.1 | 42.5 |
+| benchmark 20,000 | 3.4 MB | 78.0 | 49.5 | 58.8 | 49.6 |
+| benchmark 100,000 | 17 MB | 366 | 244 | 272 | 252 (512 KiB) |
+
+(4 threads; the first two rows are from a run with
+booking on one thread.) Small regions win while a file has too few large
+ones to fill four threads; large ones win once it has plenty, since each
+region pays for its own token cache and name table and the merge copies
+its result. So a region is an eighth of the file, two per thread at the
+default cap and one wave of the merge, between 64 KiB and 512 KiB: it
+matches or beats the faster fixed size on every file measured, and a file
+of 4 MiB or more is cut exactly as before.
+
+The 64 KiB floor sets the size floor: a file of two regions, 128 KiB (about
+700 transactions of the benchmark shape), is parsed in parallel. At 64 KiB
+every file of two regions or more was faster than the sequential parse, on
+2 threads and on 4: from 1,000 to 5,000 transactions by 14% to 38%, for 13%
+to 36% more CPU time and 1 to 3 MB more peak RSS. 32 KiB still gains on a
+100 KB file, but costs a 55 KB one about 0.5 ms, and 5% to 10% more CPU
+time than 64 KiB on larger files. A file under 128 KiB (a few hundred
+transactions, under 10 ms) keeps the sequential parse.
+
+The booking pass's threshold (`parallel_booking`, 16,384 directives) was
+swept with it and is unchanged. With the pipeline forced on at every size,
+chunks of 512 to 4,096 directives on 2 and 4 threads, the wall time from
+1,000 to 20,000 transactions (2,000 to 42,000 directives) is the sequential
+pass's within the noise, for 5% to 16% more CPU time; it falls only at
+100,000 hledger transactions (11% to 14%). The booking loop, not the
+pre-booking, bounds a short stream, so a lower threshold buys no wall time.
 
 **The nesting guard and work stealing.** Only the outermost parse on a thread
 reconciles its errors with the oracle (`oracle::NestingGuard`, a thread-local

@@ -20,7 +20,7 @@
 //! expanded the walk.)
 //!
 //! `Transaction.narration` is the one exception, shared through a bounded
-//! cache ([`NarrationMemo`]) rather than the interner: an equal narration
+//! cache (`NarrationMemo`) rather than the interner: an equal narration
 //! met again soon (a recurring "Groceries") shares one allocation, but two
 //! far apart may keep two. Narrations are mostly distinct, so interning them
 //! all filled the interner with strings met once (on a 1M-transaction
@@ -48,7 +48,7 @@ use rustledger_parser::Spanned;
 ///
 /// Narrations are the exception (module docs): they share an allocation, and
 /// count as deduplicated, when an equal one was met recently enough to be in
-/// [`NarrationMemo`].
+/// `NarrationMemo`.
 pub fn reintern_directives(directives: &mut [Spanned<Directive>]) -> usize {
     let mut interner = StringInterner::with_capacity(1024);
     let mut memos = Memos::default();
@@ -237,7 +237,7 @@ impl KeyMemo {
 
 /// One [`KeyMemo`] for a directive's own metadata and one for its postings',
 /// which carry different keys and would otherwise displace each other, the
-/// [`NameMemo`] for account and currency names, and the [`NarrationMemo`].
+/// `NameMemo` for account and currency names, and the `NarrationMemo`.
 #[derive(Default)]
 struct Memos {
     entry: KeyMemo,

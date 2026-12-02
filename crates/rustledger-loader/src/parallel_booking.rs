@@ -263,7 +263,7 @@ mod tests {
                     if let Directive::Transaction(txn) = &mut spanned.value {
                         let result = match pre {
                             Some(pre) => engine.book_interpolate_apply_pre_booked(txn, pre),
-                            None => engine.book_interpolate_apply(txn),
+                            None => engine.book_interpolate_apply_recorded(txn),
                         };
                         log.push(format!("{i}: {result:?}"));
                     }
@@ -289,7 +289,15 @@ mod tests {
         for marks in [false, true] {
             let sequential = book_all(marks, None);
             // The ledger books some of everything, or this compares little.
-            for needle in ["Ok([])", "Err(", "CapitalGain"] {
+            // Both balance verdicts too: they are recorded for the validator
+            // (`rustledger_booking::BookingRecord`), and must not depend on
+            // the thread a transaction was pre-booked on.
+            for needle in [
+                "gains: [], residual_zero: true",
+                "residual_zero: false",
+                "Err(",
+                "CapitalGain",
+            ] {
                 assert!(sequential.contains(needle), "no {needle} in {sequential}");
             }
             for threads in [2, 3, 4, 16] {

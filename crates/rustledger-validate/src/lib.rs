@@ -52,6 +52,8 @@ mod validators;
 
 #[cfg(test)]
 mod booking_record_tests;
+#[cfg(test)]
+mod booking_reuse_tests;
 
 pub use error::{ErrorCode, Severity, ValidationError, is_advisory_only_code};
 
@@ -749,6 +751,104 @@ pub struct LedgerState {
     /// references from here (see [`validators::helpers::push_invalid_opened_references`]).
     /// Empty for any ordinary ledger, which then pays nothing for the check.
     pub(crate) invalid_opened: FxHashSet<Account>,
+    /// What booking established about the stream the late phase validates,
+    /// when the caller ran booking on exactly that stream and handed it over
+    /// ([`ValidationSession::reuse_booking`]). `None` (every caller but the
+    /// loader, and the loader after a plugin changed the stream) recomputes
+    /// everything.
+    pub(crate) booking: Option<BookingReuse>,
+}
+
+/// The late phase's use of a [`rustledger_booking::BookingRecord`].
+///
+/// Two things late used to recompute, which booking had already computed on
+/// the same directives in the same order (see the record's module docs):
+///
+/// - **The balance residual** of a transaction booking found balanced
+///   exactly ([`rustledger_booking::BookingRecord::residual_zero`]): the
+///   check would find every currency's fast-tier residual zero and report
+///   nothing, so it is skipped (`validators::transaction::validate_transaction_late`).
+/// - **The inventory updates of the accounts nothing reads.** Late reads an
+///   account's inventory only for a `balance` on it or an ancestor (the
+///   subtree sum), a `close` of it (the non-empty check) and a `pad` naming
+///   it (the padding lands in it). Every other account's updates can only
+///   report an error, and booking's engine already made the same `Inventory`
+///   calls for it in the same order and refused every transaction one failed
+///   for. So only [`TrackedAccounts`] are replayed
+///   (`validators::transaction::update_inventories`), and a tracked
+///   account's inventory still receives every posting, so what is read is
+///   computed exactly as before.
+///
+/// Both have debug-build drift guards that recompute what was skipped and
+/// assert it would have reported nothing: the residual through
+/// `rustledger_booking::calculate_residual`, the skipped accounts' updates
+/// into [`Self::shadow`]. Every debug test run and debug fuzz run replays
+/// them. The LSP, which validates without booking's record, is compared with
+/// `rledger check` on the whole corpus by `surface_parity`, in release
+/// builds too.
+#[derive(Debug)]
+pub(crate) struct BookingReuse {
+    pub(crate) record: rustledger_booking::BookingRecord,
+    pub(crate) tracked: TrackedAccounts,
+    /// Debug builds: the inventories of the accounts late does not replay,
+    /// realized as late would have, so that the skipped updates are checked
+    /// to report nothing.
+    #[cfg(debug_assertions)]
+    pub(crate) shadow: FxHashMap<Account, Inventory>,
+    #[cfg(debug_assertions)]
+    pub(crate) shadow_index: BTreeSet<Account>,
+}
+
+impl BookingReuse {
+    fn new(record: rustledger_booking::BookingRecord) -> Self {
+        Self {
+            record,
+            tracked: TrackedAccounts::default(),
+            #[cfg(debug_assertions)]
+            shadow: FxHashMap::default(),
+            #[cfg(debug_assertions)]
+            shadow_index: BTreeSet::new(),
+        }
+    }
+}
+
+/// The accounts whose inventory the late walk reads, so must replay: those
+/// a `close` or a `pad` names, and every account at or under one a `balance`
+/// asserts. Gathered from the late stream before the walk.
+#[derive(Debug, Default)]
+pub(crate) struct TrackedAccounts {
+    /// Accounts a `balance` asserts: each one's whole subtree is read.
+    subtree_roots: FxHashSet<Account>,
+    /// Accounts a `close` or `pad` names: read on their own.
+    named: FxHashSet<Account>,
+    /// The answer per account asked, so each posting costs one lookup.
+    answers: FxHashMap<Account, bool>,
+}
+
+impl TrackedAccounts {
+    /// Whether no account is read at all: then no inventory is replayed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.subtree_roots.is_empty() && self.named.is_empty()
+    }
+
+    /// Whether `account`'s inventory is read, so must be replayed.
+    pub(crate) fn tracks(&mut self, account: &Account) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if let Some(&answer) = self.answers.get(account) {
+            return answer;
+        }
+        let name = account.as_str();
+        // The account and each ancestor, `A:B:C`, `A:B`, `A`: the subtree
+        // roots it falls under (`rustledger_core::is_subaccount_or_equal`).
+        let answer = self.named.contains(name)
+            || std::iter::once(name)
+                .chain(name.rmatch_indices(':').map(|(i, _)| &name[..i]))
+                .any(|prefix| self.subtree_roots.contains(prefix));
+        self.answers.insert(account.clone(), answer);
+        answer
+    }
 }
 
 impl LedgerState {
@@ -788,6 +888,10 @@ impl LedgerState {
     }
 
     /// Get the inventory for an account.
+    ///
+    /// After a late phase that read booking's record
+    /// ([`ValidationSession::reuse_booking`]) only the accounts the walk reads
+    /// (`TrackedAccounts`) are realized here; booking's engine holds the rest.
     #[must_use]
     pub fn inventory(&self, account: &str) -> Option<&Inventory> {
         self.inventories.get(account)
@@ -983,7 +1087,37 @@ fn validate_phase_inner<D: ValidatableDirective>(
     // renamed `open`/`close` under its old name and never saw a
     // plugin-inserted one (#2648). Early now builds only the provisional
     // table its held posting judgments use, silently.
+    // Booking's record describes the stream booking produced, index by
+    // index. One that does not even have this stream's length was handed the
+    // wrong stream: recompute everything rather than trust it.
+    if phase == Phase::Late
+        && state
+            .booking
+            .as_ref()
+            .is_some_and(|reuse| reuse.record.len() != directives.len())
+    {
+        state.booking = None;
+    }
+    let mut tracked = state.booking.as_ref().map(|_| TrackedAccounts::default());
+
     for (_, _, d) in &keyed {
+        // The accounts whose inventory the walk reads (`TrackedAccounts`),
+        // when booking's record lets it replay only those.
+        if let (Phase::Late, Some(tracked)) = (phase, tracked.as_mut()) {
+            match d.directive() {
+                Directive::Balance(bal) => {
+                    tracked.subtree_roots.insert(bal.account.clone());
+                }
+                Directive::Close(close) => {
+                    tracked.named.insert(close.account.clone());
+                }
+                Directive::Pad(pad) => {
+                    tracked.named.insert(pad.account.clone());
+                    tracked.named.insert(pad.source_account.clone());
+                }
+                _ => {}
+            }
+        }
         let error_count_before = errors.len();
         match (phase, d.directive()) {
             (Phase::Early, Directive::Open(open)) => {
@@ -1021,6 +1155,9 @@ fn validate_phase_inner<D: ValidatableDirective>(
             _ => continue,
         }
         anchor_errors(&mut errors, error_count_before, d.span_info());
+    }
+    if let (Some(reuse), Some(tracked)) = (state.booking.as_mut(), tracked) {
+        reuse.tracked = tracked;
     }
 
     // The padding beancount inserts, computed by the one pad computation
@@ -1140,7 +1277,7 @@ fn validate_phase_inner<D: ValidatableDirective>(
                 validate_budget_custom(custom, &mut errors);
             }
             (Phase::Late, Directive::Transaction(txn)) => {
-                validate_transaction_late(state, txn, d.span_info(), &mut errors);
+                validate_transaction_late(state, txn, index, d.span_info(), &mut errors);
             }
             (Phase::Late, Directive::Balance(bal)) => {
                 validate_balance_account(state, bal, &mut errors);
@@ -1699,6 +1836,23 @@ impl ValidationSession<EarlyDone> {
         self.state
             .refused_by_booking
             .insert((transaction.file_id, transaction.span));
+    }
+
+    /// Hand the late phase what booking established about the stream it is
+    /// about to validate ([`rustledger_booking::BookingRecord`]), so it reads
+    /// that instead of recomputing it: the residuals booking found zero, and
+    /// the inventory updates of the accounts it never reads (see
+    /// `BookingReuse`). Output is the same either way.
+    ///
+    /// Only for the exact stream booking produced, passed to
+    /// [`run_late`](Self::run_late) /
+    /// [`run_late_spanned`](Self::run_late_spanned) unchanged: the loader
+    /// calls this only when no regular plugin changed it. A record whose
+    /// length is not the stream's is ignored. A caller that did not book
+    /// the stream itself (the LSP, the FFI's standalone validation) does not
+    /// call this.
+    pub fn reuse_booking(&mut self, record: rustledger_booking::BookingRecord) {
+        self.state.booking = Some(BookingReuse::new(record));
     }
 
     /// Run [`Phase::Late`] over a slice of raw [`Directive`]s.

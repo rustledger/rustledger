@@ -407,6 +407,13 @@ impl StringInterner {
         }
     }
 
+    /// The interned copy of `s`, if there is one. Interns nothing.
+    pub fn get(&self, s: &str) -> Option<InternedStr> {
+        self.strings
+            .get(s)
+            .map(|existing| InternedStr(existing.clone()))
+    }
+
     /// Check if a string is already interned.
     pub fn contains(&self, s: &str) -> bool {
         self.strings.contains(s)

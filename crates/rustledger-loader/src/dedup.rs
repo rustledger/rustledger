@@ -14,10 +14,19 @@
 //!
 //! Coverage: every `InternedStr` and `Vec<InternedStr>` field reachable
 //! from a `Directive` is re-interned — including `Transaction.payee`,
-//! `Transaction.narration`, `Transaction.tags`, `Transaction.links`,
-//! and `Document.tags` / `Document.links`. (Earlier versions of this
-//! pass only covered posting-level `account` / `currency` fields;
-//! Copilot review on PR #1081 expanded the walk.)
+//! `Transaction.tags`, `Transaction.links`, and `Document.tags` /
+//! `Document.links`. (Earlier versions of this pass only covered
+//! posting-level `account` / `currency` fields; Copilot review on PR #1081
+//! expanded the walk.)
+//!
+//! `Transaction.narration` is the one exception, shared through a bounded
+//! cache (`NarrationMemo`) rather than the interner: an equal narration
+//! met again soon (a recurring "Groceries") shares one allocation, but two
+//! far apart may keep two. Narrations are mostly distinct, so interning them
+//! all filled the interner with strings met once (on a 1M-transaction
+//! journal, three quarters of this walk's time); the cost of the exception is
+//! memory only, never a value: `InternedStr` equality falls back to comparing
+//! text when the pointers differ.
 //!
 //! The dedup walk is feature-independent (no `cache` / `rkyv`
 //! dependency) so it can run on every load path, not just cache hits.
@@ -36,6 +45,10 @@ use rustledger_parser::Spanned;
 /// share a single `Arc<str>` allocation. Returns the number of strings
 /// that were deduplicated (i.e., strings that were found to already
 /// exist in the interner).
+///
+/// Narrations are the exception (module docs): they share an allocation, and
+/// count as deduplicated, when an equal one was met recently enough to be in
+/// `NarrationMemo`.
 pub fn reintern_directives(directives: &mut [Spanned<Directive>]) -> usize {
     let mut interner = StringInterner::with_capacity(1024);
     let mut memos = Memos::default();
@@ -223,13 +236,65 @@ impl KeyMemo {
 }
 
 /// One [`KeyMemo`] for a directive's own metadata and one for its postings',
-/// which carry different keys and would otherwise displace each other, and
-/// the [`NameMemo`] for account and currency names.
+/// which carry different keys and would otherwise displace each other, the
+/// `NameMemo` for account and currency names, and the `NarrationMemo`.
 #[derive(Default)]
 struct Memos {
     entry: KeyMemo,
     posting: KeyMemo,
     names: NameMemo,
+    narrations: NarrationMemo,
+}
+
+/// The narrations last met, one per slot of a fixed table by hash of their
+/// text, so an equal narration met again shares the allocation of the first.
+///
+/// Instead of the interner, which keeps every distinct string: narrations are
+/// nearly all distinct ("transaction 99999"), so interning them grew a table
+/// of a million strings met once, and probing and growing it cost 230 ms of
+/// the walk's 300 ms on a 1M-transaction journal, to save nothing. This table
+/// stays at 4,096 entries ([`Self::SLOT_BITS`]): a narration that recurs (a
+/// payee's usual "Groceries") stays in its slot and is shared, and a
+/// distinct one only takes a slot over. Two equal narrations with a
+/// colliding one met between them keep two allocations, which costs memory,
+/// not a value (`InternedStr` equality compares text when the pointers
+/// differ).
+#[derive(Default)]
+struct NarrationMemo {
+    /// Empty until the first narration.
+    slots: Box<[Option<InternedStr>]>,
+}
+
+impl NarrationMemo {
+    /// `log2` of the number of slots.
+    const SLOT_BITS: u32 = 12;
+
+    /// Share `narration` with the equal one in its slot, returning whether
+    /// there was one (a dedup hit); otherwise it takes the slot.
+    fn intern(&mut self, narration: &mut InternedStr) -> bool {
+        use std::hash::BuildHasher;
+        if self.slots.is_empty() {
+            self.slots = vec![None; 1 << Self::SLOT_BITS].into_boxed_slice();
+        }
+        let hash = rustc_hash::FxBuildHasher.hash_one(narration.as_str());
+        // The top bits, which FxHash mixes best.
+        let at = (hash >> (64 - Self::SLOT_BITS)) as usize;
+        let Some(slot) = self.slots.get_mut(at) else {
+            return false;
+        };
+        match slot {
+            Some(known) if known.as_str() == narration.as_str() => {
+                if !known.ptr_eq(narration) {
+                    *narration = known.clone();
+                }
+                true
+            }
+            _ => {
+                *slot = Some(narration.clone());
+                false
+            }
+        }
+    }
 }
 
 /// The account and currency names this walk has already met, by the address
@@ -337,7 +402,7 @@ fn reintern_directive(
             {
                 dedup_count += 1;
             }
-            if do_intern(&mut txn.narration, interner) {
+            if memos.narrations.intern(&mut txn.narration) {
                 dedup_count += 1;
             }
             intern_typed_set(
@@ -675,6 +740,36 @@ mod tests {
         assert_eq!(names.len(), 4);
         assert!(names[0].0.ptr_eq(&names[2].0) && names[1].0.ptr_eq(&names[3].0));
         assert!(names.iter().all(|(_, c)| c.ptr_eq(&names[0].1)));
+    }
+
+    /// A recurring narration shares one allocation across entries and files,
+    /// and each mention after the first counts as a hit; distinct ones keep
+    /// their own (`NarrationMemo`).
+    #[test]
+    fn test_reintern_directives_shares_recurring_narrations() {
+        let src = "2020-01-01 * \"Groceries\"\n  A:B  1 USD\n  A:C\n\
+                   2020-01-02 * \"Rent\"\n  A:B  1 USD\n  A:C\n\
+                   2020-01-03 * \"Groceries\"\n  A:B  1 USD\n  A:C\n";
+        let mut directives = rustledger_parser::parse(src).directives;
+        directives.extend(rustledger_parser::parse(src).directives);
+        let narrations = |ds: &[Spanned<Directive>]| -> Vec<InternedStr> {
+            ds.iter()
+                .filter_map(|d| match &d.value {
+                    Directive::Transaction(t) => Some(t.narration.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(!narrations(&directives)[0].ptr_eq(&narrations(&directives)[2]));
+        // Narrations: 4 hits (three more Groceries, one more Rent);
+        // accounts: 10; currencies: 5.
+        assert_eq!(reintern_directives(&mut directives), 19);
+        let n = narrations(&directives);
+        for k in [2, 3, 5] {
+            assert!(n[0].ptr_eq(&n[k]), "Groceries {k}");
+        }
+        assert!(n[1].ptr_eq(&n[4]), "Rent");
+        assert!(!n[0].ptr_eq(&n[1]));
     }
 
     /// The walk shares a key across entries, with entry and posting keys at

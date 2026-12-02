@@ -30,7 +30,9 @@
 //!
 //! The dedup walk is feature-independent (no `cache` / `rkyv`
 //! dependency) so it can run on every load path, not just cache hits.
-//! [`Loader::load`](crate::Loader::load) invokes it automatically; the
+//! [`Loader::load`](crate::Loader::load) invokes it automatically (for a
+//! ledger of one file, without the account and currency names its parse
+//! already shares: `reintern_directives_of_one_parse`); the
 //! cache-hit path in `rustledger`'s `check` command and the WASM
 //! parsed-ledger constructor call it explicitly.
 
@@ -50,13 +52,51 @@ use rustledger_parser::Spanned;
 /// count as deduplicated, when an equal one was met recently enough to be in
 /// `NarrationMemo`.
 pub fn reintern_directives(directives: &mut [Spanned<Directive>]) -> usize {
+    reintern_spanned(directives, Names::Intern)
+}
+
+/// [`reintern_directives`] for directives that all came out of ONE parse (a
+/// load of a single file), which already hands out one allocation per
+/// distinct account and currency name (`ParseStrings` in
+/// `rustledger-parser`; across the regions of a parallel parse through
+/// `SharedNames`). Those names are left as they are, the walk's no-op on
+/// them (`Names::TrustParse`); every other string is walked as usual.
+///
+/// Values are the same either way: interning only chooses which of equal
+/// allocations a string points at. `parse_shares_names_drift_guard` pins the
+/// parser property this relies on, in every parse mode the loader uses.
+pub fn reintern_directives_of_one_parse(directives: &mut [Spanned<Directive>]) {
+    reintern_spanned(directives, Names::TrustParse);
+}
+
+/// The walk of [`reintern_directives`], with `names` saying what it does with
+/// account and currency names.
+fn reintern_spanned(directives: &mut [Spanned<Directive>], names: Names) -> usize {
     let mut interner = StringInterner::with_capacity(1024);
     let mut memos = Memos::default();
+    memos.names.mode = names;
     let mut dedup_count = 0;
     for spanned in directives.iter_mut() {
         dedup_count += reintern_directive(&mut spanned.value, &mut interner, &mut memos);
     }
     dedup_count
+}
+
+/// What the walk does with the account and currency names it reaches through
+/// [`NameMemo`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Names {
+    /// Share them through the interner: names from several parses.
+    #[default]
+    Intern,
+    /// Leave them: they came out of one parse, which shares them already
+    /// ([`reintern_directives_of_one_parse`]).
+    TrustParse,
+    /// Leave them, recording each name met on an allocation other than the
+    /// first one met with its text (`NameMemo::unshared`): the drift guard's
+    /// check that [`Self::TrustParse`] leaves nothing to share.
+    #[cfg(test)]
+    Check,
 }
 
 /// Re-intern strings in a slice of plain directives (without `Spanned` wrapper).
@@ -327,6 +367,15 @@ struct NameMemo {
     /// over and over. Empty until the first name. Filled from the map only,
     /// so its addresses are ones the map keeps alive.
     recent: Box<[Option<(usize, InternedStr)>]>,
+    /// What [`Self::intern`] does with a name.
+    mode: Names,
+    /// [`Names::Check`]: the address of the first name met with each text.
+    #[cfg(test)]
+    first: rustc_hash::FxHashMap<String, usize>,
+    /// [`Names::Check`]: each name met on an allocation other than
+    /// [`Self::first`]'s, which the walk would have re-pointed.
+    #[cfg(test)]
+    unshared: Vec<String>,
 }
 
 impl NameMemo {
@@ -334,8 +383,30 @@ impl NameMemo {
     const RECENT_BITS: u32 = 12;
 
     /// Intern `name`, returning whether its string was already interned (a
-    /// dedup hit), as [`do_intern`] does.
+    /// dedup hit), as [`do_intern`] does. Under [`Names::TrustParse`] the name
+    /// is left as it is and counts as no hit. Inline, so that mode costs the
+    /// walk a test rather than a call per name.
+    #[inline]
     fn intern(&mut self, name: &mut InternedStr, interner: &mut StringInterner) -> bool {
+        match self.mode {
+            Names::Intern => self.intern_shared(name, interner),
+            Names::TrustParse => false,
+            #[cfg(test)]
+            Names::Check => {
+                let first = *self
+                    .first
+                    .entry(name.as_str().to_owned())
+                    .or_insert_with(|| address(name));
+                if first != address(name) {
+                    self.unshared.push(name.as_str().to_owned());
+                }
+                false
+            }
+        }
+    }
+
+    /// [`Self::intern`] under [`Names::Intern`].
+    fn intern_shared(&mut self, name: &mut InternedStr, interner: &mut StringInterner) -> bool {
         if self.recent.is_empty() {
             self.recent = vec![None; 1 << Self::RECENT_BITS].into_boxed_slice();
         }
@@ -797,5 +868,247 @@ mod tests {
         for (a, b) in keys.iter().zip(&keys[3..]) {
             assert!(a.ptr_eq(b), "{a} shares one allocation");
         }
+    }
+
+    /// The names of `directives` that one parse failed to share: each account
+    /// or currency name the walk reaches through [`NameMemo`] that sits on an
+    /// allocation other than the first one met with its text. Empty is what
+    /// [`reintern_directives_of_one_parse`] relies on.
+    fn unshared_names(directives: &mut [Spanned<Directive>]) -> Vec<String> {
+        let mut interner = StringInterner::new();
+        let mut memos = Memos::default();
+        memos.names.mode = Names::Check;
+        for spanned in directives.iter_mut() {
+            reintern_directive(&mut spanned.value, &mut interner, &mut memos);
+        }
+        memos.names.unshared
+    }
+
+    /// Every account and currency field the walk reaches through `NameMemo`,
+    /// each named more than once, on the parse's fast path and on entries it
+    /// converts from the tree (a transaction with a tag, a link, metadata,
+    /// a cost, a price, a currency-only amount, a flagged posting).
+    const EVERY_NAME_FIELD: &str = r#"
+2020-01-01 open Assets:Cash USD,EUR
+2020-01-01 open Assets:Stock "FIFO"
+2020-01-01 open Expenses:Food
+2020-01-01 open Equity:Open
+2020-01-01 commodity USD
+2020-01-01 commodity ABC
+2020-01-02 price ABC 10 USD
+2020-01-02 price EUR 1.1 USD
+2020-01-03 * "Shop" "Food"
+  Expenses:Food   5 USD
+  Assets:Cash
+2020-01-04 * "Shop" "Food" #tag ^link
+  key: "value"
+  Expenses:Food   5 USD
+    posting-key: Assets:Cash
+  ! Assets:Cash  -5 USD
+2020-01-05 * "Buy"
+  Assets:Stock    2 ABC {10 USD} @ 11 USD
+  Assets:Cash   -20 USD
+2020-01-06 * "Sell"
+  Assets:Stock   -1 ABC {} @@ 12 USD
+  Assets:Cash
+2020-01-07 * "Elided number"
+  Expenses:Food   USD
+  Assets:Cash    -1 USD
+2020-01-08 pad Assets:Cash Equity:Open
+2020-01-09 balance Assets:Cash 100 USD
+2020-01-10 note Assets:Cash "a note"
+2020-01-11 document Assets:Cash "/tmp/x.pdf"
+2020-01-12 close Expenses:Food
+2020-01-13 * "Shop"
+  Expenses:Food   5 EUR
+  Assets:Cash    -5 EUR
+"#;
+
+    /// Drift guard for [`reintern_directives_of_one_parse`]: in every parse
+    /// mode the loader uses (`parse_source`: the whole tree; streamed, with
+    /// and without the tree-less fast path; parallel regions, a region per
+    /// item, on a pool of four), one parse leaves no account or currency name
+    /// for the walk to share. Over `EVERY_NAME_FIELD` and every tracked
+    /// ledger of the repository's fixtures, error-recovery ones included.
+    /// Should the parser stop sharing a name, this fails instead of the load
+    /// quietly keeping one allocation per mention.
+    #[test]
+    fn parse_shares_names_drift_guard() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = vec![("EVERY_NAME_FIELD".to_owned(), EVERY_NAME_FIELD.to_owned())];
+        let mut dirs = vec![root.join("tests"), root.join("crates")];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|n| n != "target") {
+                        dirs.push(path);
+                    }
+                } else if path.extension().is_some_and(|e| e == "beancount")
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                {
+                    sources.push((path.display().to_string(), text));
+                }
+            }
+        }
+        assert!(
+            sources.len() > 100,
+            "found the fixtures ({})",
+            sources.len()
+        );
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("a pool of four threads");
+        let mut failures = Vec::new();
+        for (name, text) in &sources {
+            let parses = [
+                (
+                    "whole tree",
+                    rustledger_parser::parse_without_occurrences(text),
+                ),
+                (
+                    "streamed",
+                    rustledger_parser::parse_streamed_without_occurrences(text, false),
+                ),
+                (
+                    "streamed, tree-less",
+                    rustledger_parser::parse_streamed_without_occurrences(text, true),
+                ),
+                (
+                    "parallel regions",
+                    pool.install(|| {
+                        rustledger_parser::parse_streamed_parallel_with(text, 0, 0, 1, 4, false)
+                    }),
+                ),
+                (
+                    "parallel regions, tree-less",
+                    pool.install(|| {
+                        rustledger_parser::parse_streamed_parallel_with(text, 0, 0, 1, 4, true)
+                    }),
+                ),
+            ];
+            for (mode, mut parsed) in parses {
+                let unshared = unshared_names(&mut parsed.directives);
+                if !unshared.is_empty() {
+                    failures.push(format!("{name} ({mode}): {unshared:?}"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "names one parse left unshared:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    /// The guard can fail: names from two parses are on two allocations, and
+    /// `unshared_names` reports them.
+    #[test]
+    fn test_unshared_names_reports_names_of_two_parses() {
+        let src = "2020-01-01 * \"a\"\n  Assets:A  1 USD\n  Assets:B  -1 USD\n";
+        let mut one = rustledger_parser::parse(src).directives;
+        assert_eq!(unshared_names(&mut one), Vec::<String>::new());
+        let mut two = rustledger_parser::parse(src).directives;
+        two.extend(rustledger_parser::parse(src).directives);
+        assert_eq!(
+            unshared_names(&mut two),
+            ["Assets:A", "USD", "Assets:B", "USD"]
+        );
+    }
+
+    /// The account and currency name of each posting of `directives`.
+    fn posting_names(directives: &[Spanned<Directive>]) -> Vec<(InternedStr, InternedStr)> {
+        directives
+            .iter()
+            .flat_map(|d| match &d.value {
+                Directive::Transaction(t) => t
+                    .postings
+                    .iter()
+                    .map(|p| match &p.units {
+                        Some(IncompleteAmount::Complete(a)) => (
+                            p.account.as_interned().clone(),
+                            a.currency.as_interned().clone(),
+                        ),
+                        _ => panic!("complete units"),
+                    })
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// `reintern_directives_of_one_parse` leaves account and currency names
+    /// where the parse put them (here two parses' copies, which it is never
+    /// given, so that leaving them shows), and still shares every other
+    /// string: the payee here. `reintern_directives` shares both.
+    #[test]
+    fn test_reintern_directives_of_one_parse_leaves_only_names() {
+        let src = "2020-01-01 * \"Payee\" \"a\"\n  Assets:A  1 USD\n  Assets:B  -1 USD\n";
+        let two_parses = || {
+            let mut d = rustledger_parser::parse(src).directives;
+            d.extend(rustledger_parser::parse(src).directives);
+            d
+        };
+        let payees = |ds: &[Spanned<Directive>]| -> Vec<InternedStr> {
+            ds.iter()
+                .filter_map(|d| match &d.value {
+                    Directive::Transaction(t) => t.payee.clone(),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut trusted = two_parses();
+        reintern_directives_of_one_parse(&mut trusted);
+        let names = posting_names(&trusted);
+        assert!(!names[0].0.ptr_eq(&names[2].0), "account left as parsed");
+        assert!(!names[0].1.ptr_eq(&names[2].1), "currency left as parsed");
+        let p = payees(&trusted);
+        assert!(p[0].ptr_eq(&p[1]), "payee shared");
+
+        let mut interned = two_parses();
+        reintern_directives(&mut interned);
+        let names = posting_names(&interned);
+        assert!(names[0].0.ptr_eq(&names[2].0) && names[0].1.ptr_eq(&names[2].1));
+        let p = payees(&interned);
+        assert!(p[0].ptr_eq(&p[1]));
+    }
+
+    /// `Loader::load` takes the one-parse walk for a ledger of one file and
+    /// the full walk for one of several (whose names come from several
+    /// parses); either way every name ends up on one allocation per text.
+    #[test]
+    fn test_load_shares_names_with_one_file_and_with_several() {
+        use crate::{Loader, VirtualFileSystem};
+        let load = |vfs: VirtualFileSystem| {
+            Loader::new()
+                .with_filesystem(Box::new(vfs))
+                .load(std::path::Path::new("main.beancount"))
+                .expect("loads")
+        };
+
+        let mut one = VirtualFileSystem::new();
+        one.add_file("main.beancount", EVERY_NAME_FIELD);
+        let mut loaded = load(one);
+        assert_eq!(loaded.source_map.files().len(), 1, "the one-parse walk");
+        assert_eq!(unshared_names(&mut loaded.directives), Vec::<String>::new());
+
+        let mut several = VirtualFileSystem::new();
+        several.add_file(
+            "main.beancount",
+            format!("include \"other.beancount\"\n{EVERY_NAME_FIELD}"),
+        );
+        several.add_file(
+            "other.beancount",
+            EVERY_NAME_FIELD.replace("2020-", "2021-"),
+        );
+        let mut loaded = load(several);
+        assert_eq!(loaded.source_map.files().len(), 2, "the full walk");
+        assert_eq!(unshared_names(&mut loaded.directives), Vec::<String>::new());
     }
 }

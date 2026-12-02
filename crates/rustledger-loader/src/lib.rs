@@ -846,7 +846,16 @@ impl Loader {
         //
         // Either way every consumer of `LoadResult` sees a deduplicated
         // directive list regardless of how it was produced. Closes #1071.
-        dedup::reintern_directives(&mut directives);
+        //
+        // A load of ONE file is one parse, which already shares every account
+        // and currency name (`ParseStrings`, `SharedNames` across parallel
+        // regions): the walk leaves those, its no-op there, and shares the
+        // rest (`reintern_directives_of_one_parse`).
+        if source_map.files().len() == 1 {
+            dedup::reintern_directives_of_one_parse(&mut directives);
+        } else {
+            dedup::reintern_directives(&mut directives);
+        }
 
         // The options beancount merges across files, in its breadth-first
         // parse order rather than the depth-first order they were read in

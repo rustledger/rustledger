@@ -182,6 +182,14 @@ A ledger file of 1 MiB or more is parsed on up to 4 threads: it is cut into regi
 | `RLEDGER_PARSE_THREADS=N` | Parse at most `N` regions of a file at once (default 4; 1 is the same as `RLEDGER_PARALLEL_PARSE=0`) |
 | `RAYON_NUM_THREADS=N` | Size of the thread pool the regions (and included files) are parsed on; the default is one thread per core |
 
+## Parallel Booking
+
+A ledger of 16,384 directives or more is booked on up to 4 threads. A transaction that reads no running balance (no cost spec, no units number written without its currency) has its tolerances computed and its missing amounts filled in on three threads, a few thousand directives ahead, while one thread updates the running balances in the original order. Every transaction with a cost, every lot match, and applying each transaction stay on that one thread, in order, so the result and the order of errors are exactly what a single-threaded booking gives. Smaller ledgers are booked on one thread, as before.
+
+| Variable | Effect |
+|----------|--------|
+| `RLEDGER_BOOKING_THREADS=N` | Book on at most `N` threads (default 4; 1 books on one thread) |
+
 ## Cache File
 
 To make subsequent runs near-instant, `rledger check` writes a binary snapshot of the parsed ledger next to the source file as a hidden dotfile:

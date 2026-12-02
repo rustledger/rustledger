@@ -2561,11 +2561,14 @@ impl BookingEngine {
         Ok(())
     }
 
-    /// What both booking entry points need before they book `txn`, computed
-    /// in one place so they cannot drift: its tolerances, `txn` with any
-    /// currency-less units number given its currency (`None` when there is
-    /// none, which is almost always), and the currencies of its cost specs
-    /// written without one (#2571).
+    /// What [`Self::book_and_interpolate_with_gains`] needs before it books
+    /// `txn`: its tolerances, `txn` with any currency-less units number given
+    /// its currency (`None` when there is none, which is almost always), and
+    /// the currencies of its cost specs written without one (#2571).
+    /// [`Self::book_interpolate_apply`] takes the same two steps in the same
+    /// order, split across `pre_book_with` (the tolerances) and
+    /// [`Self::book_interpolate_apply_pre_booked`] (the resolution), so the
+    /// tolerances can be computed on another thread; change both together.
     ///
     /// The order is the point. Tolerances come from the transaction AS
     /// WRITTEN, matching beancount's `booking_full.book`, which infers them
@@ -2734,14 +2737,61 @@ impl BookingEngine {
         &mut self,
         txn: &mut Transaction,
     ) -> Result<Vec<CapitalGain>, BookingError> {
+        let pre = pre_book_with(txn, &self.tolerance.options(), self.mark_interpolated);
+        self.book_interpolate_apply_pre_booked(txn, pre)
+    }
+
+    /// The part of booking that reads no running balance, as a
+    /// [`PreBooker`]: this engine's tolerance knobs and marking switch,
+    /// owned, so it can pre-book on other threads while the engine books.
+    #[must_use]
+    pub fn pre_booker(&self) -> PreBooker {
+        PreBooker {
+            tolerance: self.tolerance.clone(),
+            mark_interpolated: self.mark_interpolated,
+        }
+    }
+
+    /// [`Self::book_interpolate_apply`] for a transaction this engine's
+    /// [`Self::pre_booker`] has already pre-booked (`pre`): the rest of
+    /// booking, the part that reads and writes the running balances.
+    ///
+    /// `book_interpolate_apply` is exactly [`PreBooker::pre_book`] then this,
+    /// one implementation, so a caller that pre-books transactions ahead of
+    /// time on other threads books them as `book_interpolate_apply` would,
+    /// provided it hands each `pre` back with the transaction it came from,
+    /// untouched since, in booking order. The loader does (`run_booking`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::book_interpolate_apply`]; on every one `txn` is left as it
+    /// was before `pre_book`.
+    pub fn book_interpolate_apply_pre_booked(
+        &mut self,
+        txn: &mut Transaction,
+        pre: PreBooked,
+    ) -> Result<Vec<CapitalGain>, BookingError> {
+        let tolerances = match pre.0 {
+            PreBookedState::Pending(tolerances) => tolerances,
+            PreBookedState::Interpolated { undo, marked } => {
+                // `book_interpolate_apply_with`'s fast path past its
+                // interpolation, with `book_interpolate_apply_marked`'s
+                // removal of the marks on failure.
+                if let Err(e) = self.apply(txn) {
+                    undo.restore(txn);
+                    if marked {
+                        clear_interpolated_marks(txn);
+                    }
+                    return Err(e);
+                }
+                return Ok(Vec::new());
+            }
+            PreBookedState::Failed(e) => return Err(e.into()),
+        };
         // A units number written without its currency is rare, and resolving
         // it rewrites the posting, so that path works on a copy and commits it
         // only once everything has succeeded (#2465).
-        let Prepared {
-            tolerances,
-            resolved,
-            cost_currencies,
-        } = self.prepare(txn)?;
+        let (resolved, cost_currencies) = self.resolve_elided_currencies(txn)?;
         if let Some(mut resolved) = resolved {
             let gains =
                 self.book_interpolate_apply_marked(&mut resolved, &tolerances, &cost_currencies)?;
@@ -2996,6 +3046,97 @@ fn mark(posting: &mut Posting) {
 pub fn clear_interpolated_marks(txn: &mut Transaction) {
     for posting in &mut txn.postings {
         posting.meta.remove(rustledger_core::AUTOMATIC_META);
+    }
+}
+
+/// The part of [`BookingEngine::book_interpolate_apply`] that reads no
+/// running balance, so it can run for many transactions at once, on other
+/// threads, ahead of the engine (from [`BookingEngine::pre_booker`]).
+///
+/// What a transaction's booking reads besides the transaction itself:
+///
+/// - its tolerances: only the transaction as written and the ledger's
+///   tolerance options, which this holds (`interpolation_tolerances`);
+/// - the currency of a units number or cost spec written without one: the
+///   running balances, so it is left to the engine;
+/// - the lots a reduction matches (`book_with`), and the costs interpolation
+///   then solves against: the running balances, left to the engine;
+/// - `apply`: writes the running balances, in booking order, left to the
+///   engine.
+///
+/// So a transaction with no cost spec and no currency-less units number,
+/// which is nearly every transaction of most ledgers, is interpolated here
+/// in full, from itself and its tolerances; every other one only has its
+/// tolerances computed here.
+#[derive(Debug, Clone)]
+pub struct PreBooker {
+    tolerance: crate::TolerancePolicy,
+    mark_interpolated: bool,
+}
+
+impl PreBooker {
+    /// Pre-book `txn`: see [`PreBooker`]. It may interpolate `txn` in place;
+    /// [`BookingEngine::book_interpolate_apply_pre_booked`] puts it back as
+    /// written if its booking then fails.
+    #[must_use]
+    pub fn pre_book(&self, txn: &mut Transaction) -> PreBooked {
+        pre_book_with(txn, &self.tolerance.options(), self.mark_interpolated)
+    }
+}
+
+/// A transaction [`PreBooker::pre_book`] has pre-booked, for
+/// [`BookingEngine::book_interpolate_apply_pre_booked`] to finish.
+pub struct PreBooked(PreBookedState);
+
+// Not boxed: `Interpolated` is the large variant and the common one (nearly
+// every transaction of most ledgers), so a box would cost an allocation per
+// transaction and save no space.
+#[allow(clippy::large_enum_variant)]
+enum PreBookedState {
+    /// Only the tolerances are known: the rest reads running balances.
+    Pending(crate::InterpolationTolerances),
+    /// Interpolated in place (a transaction with no cost spec and no
+    /// currency-less units number), with what undoes it, and whether its
+    /// postings were marked. Only `apply` is left.
+    Interpolated {
+        undo: crate::interpolate::Rollback,
+        marked: bool,
+    },
+    /// Interpolating failed, and the transaction is as written again.
+    Failed(InterpolationError),
+}
+
+/// [`PreBooker::pre_book`] with its knobs borrowed, which is how
+/// [`BookingEngine::book_interpolate_apply`] runs it.
+///
+/// Every step here is the one `book_interpolate_apply` ran, in its order:
+/// the tolerances from the transaction as written, then the marks, then the
+/// fast path's interpolation. `resolve_elided_currencies` came between the
+/// tolerances and the marks there; for a transaction this interpolates it
+/// resolves nothing and reads nothing (it has neither a cost spec nor a
+/// currency-less units number), so skipping it changes nothing.
+fn pre_book_with(
+    txn: &mut Transaction,
+    tolerance: &crate::ToleranceOptions<'_>,
+    mark_interpolated: bool,
+) -> PreBooked {
+    let tolerances = crate::interpolation_tolerances(txn, tolerance);
+    let reads_balances = txn
+        .postings
+        .iter()
+        .any(|p| p.cost.is_some() || matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+    if reads_balances {
+        return PreBooked(PreBookedState::Pending(tolerances));
+    }
+    let marked = mark_interpolated && mark_unsolved_numbers(txn);
+    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances) {
+        Ok(undo) => PreBooked(PreBookedState::Interpolated { undo, marked }),
+        Err(e) => {
+            if marked {
+                clear_interpolated_marks(txn);
+            }
+            PreBooked(PreBookedState::Failed(e))
+        }
     }
 }
 

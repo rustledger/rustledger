@@ -42,6 +42,7 @@ mod dedup;
 pub mod discover;
 mod invalid_utf8;
 mod options;
+mod parallel_booking;
 mod phase;
 mod process;
 mod source_map;

@@ -1464,11 +1464,10 @@ impl crate::Directives<crate::LateValidated> {
         // forgetting to normalize. It was previously bolted onto the CLI `check`
         // path only, so the FFI surface silently regressed to exposing raw `@@`
         // totals when it moved onto this shared pipeline (#1462).
-        for spanned in &mut v {
-            if let Directive::Transaction(txn) = &mut spanned.value {
-                rustledger_booking::normalize_prices(txn);
-            }
-        }
+        //
+        // Per transaction, so on the booking pass's threads for a long stream.
+        let threads = crate::parallel_booking::threads_for(v.len());
+        crate::parallel_booking::normalize_prices(&mut v, threads);
 
         (crate::Directives::new_unchecked(v), refused)
     }
@@ -1564,8 +1563,16 @@ fn run_booking(
     order.sort_by_key(|&i| rustledger_core::booking_sort_key(&directives[i].value));
 
     let mut failed_indices: Vec<usize> = Vec::new();
-    for &i in &order {
-        let spanned = &mut directives[i];
+    // On several threads for a long stream (`parallel_booking`): each
+    // transaction's pre-booking runs ahead on the pool, its booking here, in
+    // order. Only over the identity permutation, which `order` is (above):
+    // the pipeline walks the stream as it lies.
+    let threads = crate::parallel_booking::threads_for(directives.len());
+    let pre_booker = (threads > 1 && order.iter().enumerate().all(|(k, &i)| k == i))
+        .then(|| engine.pre_booker());
+    let mut book_one = |i: usize,
+                        spanned: &mut Spanned<Directive>,
+                        pre: Option<rustledger_booking::PreBooked>| {
         // Copied out before the mutable borrow of `spanned.value` below.
         let (directive_span, file_id) = (spanned.span, spanned.file_id);
         if let Directive::Transaction(txn) = &mut spanned.value {
@@ -1576,7 +1583,11 @@ fn run_booking(
             // three and leaves `txn` as the author wrote it if any of them
             // fails, which is what the `failed` partition below hands back to
             // the ledger.
-            match engine.book_interpolate_apply(txn) {
+            let booked = match pre {
+                Some(pre) => engine.book_interpolate_apply_pre_booked(txn, pre),
+                None => engine.book_interpolate_apply(txn),
+            };
+            match booked {
                 Ok(txn_gains) => {
                     if let Some(g) = gains.as_deref_mut() {
                         g.extend(txn_gains);
@@ -1596,7 +1607,7 @@ fn run_booking(
                     {
                         errors[found].mark_booking_refusal();
                         failed_indices.push(i);
-                        continue;
+                        return;
                     }
                     // Point at the posting the failure names, falling back to
                     // the directive. Booking errors carried no location at
@@ -1621,6 +1632,13 @@ fn run_booking(
                     failed_indices.push(i);
                 }
             }
+        }
+    };
+    if let Some(pre_booker) = &pre_booker {
+        crate::parallel_booking::book_pipelined(&mut directives, pre_booker, threads, book_one);
+    } else {
+        for &i in &order {
+            book_one(i, &mut directives[i], None);
         }
     }
 

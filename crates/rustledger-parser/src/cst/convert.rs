@@ -38,8 +38,9 @@ use super::line_checks;
 
 mod parallel;
 pub use parallel::{
-    PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES, parallel_parse_stats, parse_streamed_parallel,
-    parse_streamed_parallel_with,
+    PARALLEL_MIN_REGION_BYTES, PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES,
+    PARALLEL_REGIONS_PER_FILE, parallel_parse_stats, parallel_region_bytes,
+    parse_streamed_parallel, parse_streamed_parallel_with,
 };
 use rust_decimal::Decimal;
 use rustledger_core::cost::{CostNumber, CostSpec};

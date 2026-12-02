@@ -174,7 +174,7 @@ rledger check  # uses $RLEDGER_FILE
 
 ## Parallel Parsing
 
-A ledger file of 1 MiB or more is parsed on up to 4 threads: it is cut into regions of about 512 KiB, parsed at once, and put back together in order, so the result is exactly what a single-threaded parse gives. On a 100,000-transaction file (about 14 MB) this takes about a third off a first `rledger check`. It costs more CPU time and a little more memory. Smaller files are parsed on one thread, as before. See [ADR-0011](../reference/adr/0011-streamed-loader-parse.md#parallel-regions-3191).
+A ledger file of 128 KiB or more (a few hundred transactions) is parsed on up to 4 threads: it is cut into regions (an eighth of the file, from 64 KiB to 512 KiB), parsed at most 4 at once, and put back together in order, so the result is exactly what a single-threaded parse gives. On a 10,000-transaction file (1 to 2 MB) this takes about a third off a first `rledger check`, as on a 100,000-transaction one (about 14 MB). It costs more CPU time and a little more memory. Smaller files are parsed on one thread, as before. See [ADR-0011](../reference/adr/0011-streamed-loader-parse.md#parallel-regions-3191).
 
 | Variable | Effect |
 |----------|--------|

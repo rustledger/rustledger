@@ -73,7 +73,8 @@ pub(crate) fn is_flag_token(token: &crate::SyntaxToken) -> bool {
     convert::is_flag_token(token)
 }
 pub use convert::{
-    PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES, parallel_parse_stats, parse_red_only,
+    PARALLEL_MIN_REGION_BYTES, PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES,
+    PARALLEL_REGIONS_PER_FILE, parallel_parse_stats, parallel_region_bytes, parse_red_only,
     parse_streamed_parallel, parse_streamed_parallel_with, parse_streamed_with,
     parse_streamed_without_occurrences, parse_via_cst, parse_via_cst_opts,
     transaction_holds_invalid_token,

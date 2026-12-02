@@ -45,6 +45,18 @@ const CHUNK: usize = 4096;
 
 /// Fewer directives than this are booked on one thread: the pool's start-up
 /// and the hand-overs cost more than a few chunks gain.
+///
+/// Swept with the parse's region size (ADR-0011, "Region size and the size
+/// floor"), forcing the pipeline on at every size, chunks of 512 to 4,096
+/// directives on 2 and 4 threads (`rledger check --no-cache`, 16-core
+/// machine, medians): from 1,000 to 20,000 transactions of the hledger,
+/// simple and metadata shapes (2,000 to 42,000 directives) the wall time is
+/// the sequential pass's within the noise (hledger 10,000: 29.4 ms
+/// sequential, 28.0 to 30.0 ms pipelined), for 5% to 16% more CPU time; at
+/// 100,000 hledger transactions it is 11% to 14% lower (271.8 ms sequential,
+/// 233.8 to 241.9 ms on 4 threads). The booking loop, not the pre-booking,
+/// bounds a short stream, so a lower threshold buys no wall time and the
+/// threshold and [`CHUNK`] stay where #3194 set them.
 const MIN_DIRECTIVES: usize = 4 * CHUNK;
 
 /// How many threads to book `len` directives on: 1 (sequential) for a short

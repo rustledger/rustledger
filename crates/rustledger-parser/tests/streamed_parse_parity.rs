@@ -181,6 +181,9 @@ fn test_streamed_parse_simple_cases() {
         "2024-01-01 * \"x\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n\r\n2024-01-02 * \"y\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n",
         // Direct parse (ADR-0013): each shape it reads, next to the shapes
         // just outside it, which take the tree-less or tree path.
+        // A `price` after a blank line of spaces: the green converter declines
+        // it (found by the property test).
+        "2024-01-01 * \"n\"\n  Assets:Bank  1 USD\n  Assets:Other\n   \n2024-01-01 price HOOL 0 USD\n\u{feff}2024-01-01 open Assets:Bank\n",
         "2024-01-01 open Assets:A\n\n2024-01-02 * \"p\" \"n\" #a #a ^b\n  k: \"v\"\n  Assets:A  -1.50 USD ; c\n    m: 2024-01-01\n    n: TRUE\n  e: Assets:A\n  Assets:B  2 HOOL {} @@ 3 USD\n  Assets:C  1 HOOL {2 USD} @ 2 USD\n  Assets:D\n\n",
         "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 txn\n  Assets:A -0 USD\n  Assets:B\n2024-01-03 ! #t\n  Assets:A 1,000.00 USD\n  Assets:B\n",
         "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n    filename: \"f\"\n  Assets:B\n2024-01-03 * \"z\"\n  Assets:A 1 USD\n  Assets:B\n    m: 1\n    m: 2\n",

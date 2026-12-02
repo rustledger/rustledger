@@ -154,19 +154,75 @@ All counts are instructions, single-threaded unless noted.
 
 ### Callgrind, `rledger check --no-cache`, `RLEDGER_PARALLEL_PARSE=0 RLEDGER_BOOKING_THREADS=1`
 
-PHASE_TABLE
+| Ledger | Phase | `main` | direct | Change |
+|--------|-------|-------:|-------:|-------:|
+| `r10000` | whole run | 264.7M | 210.8M | -20.4% |
+| `r10000` | parse (`parse_source`) | 193.1M | 139.1M | -28.0% |
+| `r10000` | booking and validation (`process`) | 59.1M | 59.2M | 0.0% |
+| `r100000` | whole run | 2.424G | 1.885G | -22.2% |
+| `r100000` | parse (`parse_source`) | 1.826G | 1.287G | -29.5% |
+| `r100000` | booking and validation (`process`) | 499.3M | 499.3M | 0.0% |
+
+The off switch is the tree-less parse as it was: under
+`RLEDGER_DIRECT_PARSE=0` the 10K run costs 264.74M against `main`'s 264.71M
+(+0.01%), and the 100K run 2.4241G against 2.4238G.
 
 ### Coverage
 
-COVERAGE
+`examples/treeless_stats.rs`, top-level items:
+
+| Ledgers | Items | Direct | Tree-less (direct declined) | Tree |
+|---------|------:|-------:|----------------------------:|-----:|
+| `r10000.beancount` | 21,026 | 95.1% | 0 | 4.9% (the `open`s and `option`s) |
+| `r100000.beancount` | 201,026 | 99.5% | 0 | 0.5% |
+| `instr-bench` workloads `simple` through `tagged` | ~10,000 each | 99.9% | 0 | 0.1% |
+| `instr-bench` `errors` | 2,335 | 65.4% | not split | not split |
+| compat corpus (751 ledgers) | 61,466 | 75.8% | 6.9% | 17.3% |
+| the repository's tracked ledgers (513) | 4,349 | 56.8% | 0.3% | 43.0% |
+
+Of the items the tree-less path would take without a tree, the direct parse
+reads 100% on the benchmark ledgers, 91.7% on the compat corpus and 99.5% on
+the repository's ledgers. The compat items it hands on are shapes outside
+the grammar above (for example one-letter currencies, posting flags,
+`{{ }}` total costs, negative cost numbers). Which shapes they are was not
+measured; it is the place to look for more coverage.
 
 ### Wall time against Tackler
 
-WALL_TABLE
+`hyperfine -N`, release build with `mimalloc` (what ships), default threads,
+`rledger check --no-cache` against
+`tackler --config tackler.toml --input.file` on the same journals, means of
+30 runs (10K) and 15 runs (100K). The machine was shared (load about 5 on 16
+cores), so a wall-time difference under about 10% is noise.
+
+| Size | `main` | direct | Tackler |
+|------|-------:|-------:|--------:|
+| 10K | 26.0 ms (user 35.5 ms) | 23.5 ms (user 28.1 ms) | 18.7 ms (user 14.2 ms) |
+| 100K | 177.5 ms (user 296 ms) | 149.1 ms (user 230 ms) | 143.8 ms (user 130 ms) |
+
+Single-threaded, rledger's whole 10K run is now 211M instructions against
+Tackler's 178M (1.18x, from 1.49x).
 
 ### What remains of the parse
 
-PARSE_REMAINS
+Of the 139M left at 10K:
+
+| Part | Instructions |
+|------|-------------:|
+| the lexer | ~33M |
+| the direct parse | 44M |
+| the token window and item loop | ~20M |
+| the sink: commits, `take_chunk`, chunking the `open`s | ~16M |
+| the recorder's per-token pass | ~6.5M |
+| `Conversion::finish` | 6.7M |
+
+Most of the direct parse's 44M is the values themselves, which every parser
+pays: dates, decimals, interned names, and the directive's allocations. The
+walk itself is about 4M. Two dates are still parsed twice (once by the
+recorder's token pass for its invalid-date check, once for the value), about
+2.8M. The goal set for this experiment, a parse of 110-130M, is not reached.
+What is left is mostly not structure: the lexer, the per-token window, and
+the values.
 
 ### Risks
 

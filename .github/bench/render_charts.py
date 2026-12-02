@@ -90,7 +90,7 @@ def _size_label(n: int) -> str:
 
 
 def _version_number(s: str) -> str:
-    """`hledger 1.99.6, linux-x86_64` -> `1.99.6`; `Ledger 3.4.1-20251025, ...` -> `3.4.1`."""
+    """`hledger 2.0, linux-x86_64` -> `2.0`; `Ledger 3.4.1-20251025, ...` -> `3.4.1`."""
     for tok in str(s).replace(",", " ").split():
         tok = tok.lstrip("v")
         if tok[:1].isdigit():

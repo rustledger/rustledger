@@ -573,7 +573,7 @@ fn treeless_parse() -> bool {
 
 /// [`treeless_parse`] from the variable's value.
 fn treeless_parse_from(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| v.trim() == "0")
+    value.is_none_or(|v| v.trim() != "0")
 }
 
 /// [`parse_threads`] from the two variables' values.

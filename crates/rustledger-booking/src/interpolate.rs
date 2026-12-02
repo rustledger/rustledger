@@ -1562,6 +1562,14 @@ pub fn interpolate_with_tolerance_map<S: std::hash::BuildHasher>(
     })
 }
 
+/// Booking skips this function for a transaction `is_simple` admits (in
+/// `book.rs`): every units number and price written in full, no cost spec.
+/// It relies on this function writing nothing to such a transaction and
+/// refusing nothing, so that its only output there is the `residual_zero`
+/// verdict, which `crate::residual_is_zero` computes instead. A change that
+/// makes this write to, or refuse, such a transaction must narrow
+/// `is_simple`; its debug-build drift guard runs this on every transaction it
+/// admits and fails on any difference.
 fn interpolate_inner(
     transaction: &mut Transaction,
     tolerances: &impl ToleranceLookup,

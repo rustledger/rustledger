@@ -267,7 +267,9 @@ pub struct AppliedTransaction {
     /// Whether interpolation found the booked transaction's residual exactly
     /// zero in every currency, having written nothing to it
     /// ([`crate::Rollback::residual_zero`]): the balance check's fast tier,
-    /// already answered.
+    /// already answered. A transaction booked by the simple fast path skips
+    /// interpolation, which would write nothing to it, and answers the same
+    /// question directly: [`crate::calculate_residual`] all zero.
     pub residual_zero: bool,
 }
 
@@ -372,6 +374,10 @@ pub struct BookingEngine {
     /// option (beancount#1055). Off by default; see
     /// [`Self::with_total_cost_lot_matching`].
     total_cost_lot_matching: bool,
+    /// Book every transaction the general way, never by the simple fast
+    /// path ([`is_simple`]). Off; set only by a test comparing the two
+    /// ([`Self::with_general_path_only`]).
+    general_path_only: bool,
 }
 
 /// [`BookingEngine::applied_magnitude`] below which no running total or lot
@@ -402,6 +408,7 @@ impl BookingEngine {
             mark_interpolated: false,
             applied_magnitude: 0,
             total_cost_lot_matching: false,
+            general_path_only: false,
         }
     }
 
@@ -416,6 +423,7 @@ impl BookingEngine {
             mark_interpolated: false,
             applied_magnitude: 0,
             total_cost_lot_matching: false,
+            general_path_only: false,
         }
     }
 
@@ -471,6 +479,17 @@ impl BookingEngine {
     #[must_use]
     pub const fn with_total_cost_lot_matching(mut self, on: bool) -> Self {
         self.total_cost_lot_matching = on;
+        self
+    }
+
+    /// Book every transaction through the general path, the simple fast path
+    /// (`is_simple`) turned off. Booking's result is the same either way;
+    /// this exists so a test can hold the two paths against each other
+    /// (`tests/simple_fast_path.rs`), and is not otherwise useful.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_general_path_only(mut self, on: bool) -> Self {
+        self.general_path_only = on;
         self
     }
 
@@ -1972,8 +1991,16 @@ impl BookingEngine {
             .saturating_add(magnitude_bound(units.number));
         // `make_mut` copies only when a caller is holding a snapshot of this
         // account. Booking on its own never is, so this is a plain `&mut`.
-        let inv =
-            std::sync::Arc::make_mut(self.inventories.entry(posting.account.clone()).or_default());
+        // Looked up by reference first: `entry` takes its key owned, and
+        // cloning the account for every posting (a reference-count round trip,
+        // and the clone's drop when the entry exists) bought nothing but the
+        // rare first posting to an account. (Inline, not a helper returning
+        // the reference, which today's borrow checker refuses.)
+        let inv = match self.inventories.get_mut(&posting.account) {
+            Some(inv) => inv,
+            None => self.inventories.entry(posting.account.clone()).or_default(),
+        };
+        let inv = std::sync::Arc::make_mut(inv);
         // `reduce` only errors when the lot it would match is missing — a
         // "must book first" precondition violation.
         inv.reduce(units, posting.cost.as_deref(), method)
@@ -2124,8 +2151,16 @@ impl BookingEngine {
         self.applied_magnitude = self
             .applied_magnitude
             .saturating_add(magnitude_bound(units.number));
-        let inv =
-            std::sync::Arc::make_mut(self.inventories.entry(posting.account.clone()).or_default());
+        // Looked up by reference first: `entry` takes its key owned, and
+        // cloning the account for every posting (a reference-count round trip,
+        // and the clone's drop when the entry exists) bought nothing but the
+        // rare first posting to an account. (Inline, not a helper returning
+        // the reference, which today's borrow checker refuses.)
+        let inv = match self.inventories.get_mut(&posting.account) {
+            Some(inv) => inv,
+            None => self.inventories.entry(posting.account.clone()).or_default(),
+        };
+        let inv = std::sync::Arc::make_mut(inv);
         // Add to inventory via the canonical cost-resolve shared with the Late
         // validator, `build_balances`, and the query engine (see
         // `CostSpec::resolve`). `apply`'s callers book first, which fills the
@@ -2479,6 +2514,10 @@ impl BookingEngine {
         // made the same `Inventory` calls for every other account and refused
         // the transaction if one failed. Its debug build replays the rest too and
         // asserts they report nothing.
+        // A transaction with no cost spec and every number written does not
+        // come here from booking: `apply_simple` adds its postings in order,
+        // relying on this loop classifying each of them `AddNow`. Change how
+        // this treats a cost-less posting and change it there too.
         let any_cost = txn.postings.iter().any(|p| p.cost.is_some());
         let mut deferred: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
         for (i, posting) in txn.postings.iter().enumerate() {
@@ -2577,6 +2616,129 @@ impl BookingEngine {
             }
         }
         Ok(())
+    }
+
+    /// [`Self::apply`] for a transaction [`is_simple`] admits: every posting
+    /// added to its account, in written order, through the same
+    /// [`Self::augment_posting`].
+    ///
+    /// What it leaves out of `apply` is what such a transaction cannot use:
+    ///
+    /// * the reduction half of `rollback_needed` ([`Self::has_reduction`]):
+    ///   it answers `false` for a transaction with every posting filled and
+    ///   none carrying a cost spec, which is what `is_simple` checks;
+    /// * the walk's classification ([`Self::walk_step`]): a posting with no
+    ///   cost spec is never a reduction, and with none in the transaction
+    ///   nothing is deferred, so every posting is `AddNow`, in order;
+    /// * the `{*}` precondition and its touched set, which only a cost spec
+    ///   asks for;
+    /// * the commit pass, which runs only when an undo log was opened.
+    ///
+    /// The overflow half is still asked ([`Self::overflow_is_possible`]),
+    /// and a transaction it cannot clear goes to `apply` itself, which opens
+    /// the undo logs. So an `add` cannot fail here, as in `apply` when it
+    /// records nothing; the same assertion holds that.
+    ///
+    /// Keep in step with `apply`: a change to how it adds a cost-less posting
+    /// is a change here. In debug builds every call also runs `apply` on a
+    /// copy of the accounts it touches and asserts the same inventories
+    /// ([`Self::debug_assert_apply_agrees`]); `tests/simple_fast_path.rs`
+    /// holds the two against each other in release builds.
+    fn apply_simple(&mut self, txn: &Transaction) -> Result<(), BookingError> {
+        debug_assert!(
+            !self.has_reduction(txn),
+            "is_simple admitted a transaction apply would treat as reducing: {txn:?}"
+        );
+        if self.overflow_is_possible(txn) {
+            return self.apply(txn);
+        }
+        #[cfg(debug_assertions)]
+        let general = self.debug_general_apply(txn);
+        for posting in &txn.postings {
+            if let Err(e) = self.augment_posting(posting, txn.date) {
+                panic!(
+                    "overflow_is_possible() returned false but posting application \
+                     failed ({e}): the guard is unsound"
+                );
+            }
+        }
+        #[cfg(debug_assertions)]
+        self.debug_assert_apply_agrees(txn, general);
+        Ok(())
+    }
+
+    /// The drift guard's first half: an engine holding a copy of each account
+    /// `txn` touches (and nothing else; a cost-less posting reads no other
+    /// account), with `apply` run on it, and what `apply` returned.
+    #[cfg(debug_assertions)]
+    fn debug_general_apply(&self, txn: &Transaction) -> (Self, Result<(), BookingError>) {
+        let mut general = Self {
+            inventories: FxHashMap::default(),
+            account_methods: FxHashMap::default(),
+            ..Self::with_method(self.booking_method)
+        };
+        general.applied_magnitude = self.applied_magnitude;
+        general.tolerance = self.tolerance.clone();
+        general.mark_interpolated = self.mark_interpolated;
+        general.total_cost_lot_matching = self.total_cost_lot_matching;
+        for posting in &txn.postings {
+            if let Some(inv) = self.inventories.get(&posting.account) {
+                general.inventories.insert(
+                    posting.account.clone(),
+                    std::sync::Arc::new(Inventory::clone(inv)),
+                );
+            }
+            if let Some(method) = self.account_methods.get(&posting.account) {
+                general
+                    .account_methods
+                    .insert(posting.account.clone(), *method);
+            }
+        }
+        let result = general.apply(txn);
+        (general, result)
+    }
+
+    /// The drift guard's second half: after [`Self::apply_simple`], every
+    /// account `txn` touches holds exactly what `apply` left in the copy,
+    /// positions and per-currency totals alike, scale included (`Debug`
+    /// prints a decimal's scale; `==` on one ignores it), and the magnitude
+    /// bound moved the same.
+    #[cfg(debug_assertions)]
+    fn debug_assert_apply_agrees(
+        &self,
+        txn: &Transaction,
+        (general, result): (Self, Result<(), BookingError>),
+    ) {
+        assert!(
+            result.is_ok(),
+            "apply refused a transaction the simple path applied: {result:?}\n{txn:?}"
+        );
+        assert_eq!(
+            self.applied_magnitude, general.applied_magnitude,
+            "the simple path and apply moved the magnitude bound differently: {txn:?}"
+        );
+        for posting in &txn.postings {
+            let ours = self.inventories.get(&posting.account);
+            let theirs = general.inventories.get(&posting.account);
+            let shape = |inv: Option<&std::sync::Arc<Inventory>>| {
+                inv.map(|inv| {
+                    let positions = format!("{:?}", inv.positions().collect::<Vec<_>>());
+                    let totals: Vec<String> = txn
+                        .postings
+                        .iter()
+                        .filter_map(|p| p.amount())
+                        .map(|units| format!("{:?}", inv.units(&units.currency)))
+                        .collect();
+                    (positions, totals)
+                })
+            };
+            assert_eq!(
+                shape(ours),
+                shape(theirs),
+                "the simple path and apply left {} differently: {txn:?}",
+                posting.account
+            );
+        }
     }
 
     /// What [`Self::book_and_interpolate_with_gains`] needs before it books
@@ -2773,7 +2935,12 @@ impl BookingEngine {
         &mut self,
         txn: &mut Transaction,
     ) -> Result<AppliedTransaction, BookingError> {
-        let stage = pre_book_with(txn, &self.tolerance.options(), self.mark_interpolated);
+        let stage = pre_book_with(
+            txn,
+            &self.tolerance.options(),
+            self.mark_interpolated,
+            self.general_path_only,
+        );
         self.finish_booking(txn, stage)
     }
 
@@ -2785,6 +2952,7 @@ impl BookingEngine {
         PreBooker {
             tolerance: self.tolerance.clone(),
             mark_interpolated: self.mark_interpolated,
+            general_path_only: self.general_path_only,
         }
     }
 
@@ -2837,6 +3005,15 @@ impl BookingEngine {
                     }
                     return Err(e);
                 }
+                return Ok(AppliedTransaction {
+                    gains: Vec::new(),
+                    residual_zero,
+                });
+            }
+            PreBookStage::Simple { residual_zero } => {
+                // Nothing was written to `txn`, so a refusal leaves it as
+                // written with nothing to restore.
+                self.apply_simple(txn)?;
                 return Ok(AppliedTransaction {
                     gains: Vec::new(),
                     residual_zero,
@@ -3139,6 +3316,7 @@ pub fn clear_interpolated_marks(txn: &mut Transaction) {
 pub struct PreBooker {
     tolerance: crate::TolerancePolicy,
     mark_interpolated: bool,
+    general_path_only: bool,
 }
 
 impl PreBooker {
@@ -3147,7 +3325,15 @@ impl PreBooker {
     /// written if its booking then fails.
     #[must_use]
     pub fn pre_book(&self, txn: &mut Transaction) -> PreBooked {
-        PreBooked(pre_book_with(txn, &self.tolerance.options(), self.mark_interpolated).boxed())
+        PreBooked(
+            pre_book_with(
+                txn,
+                &self.tolerance.options(),
+                self.mark_interpolated,
+                self.general_path_only,
+            )
+            .boxed(),
+        )
     }
 }
 
@@ -3174,6 +3360,13 @@ enum PreBookStage<U> {
     /// currency-less units number), with what undoes it, and whether its
     /// postings were marked. Only `apply` is left.
     Interpolated { undo: U, marked: bool },
+    /// Nothing to do but `apply` ([`is_simple`]): every number is written and
+    /// no posting carries a cost spec, so interpolation would write nothing
+    /// and the transaction is as written. `residual_zero` is the balance
+    /// check's fast tier on it ([`crate::residual_is_zero`]), what
+    /// interpolation's [`crate::Rollback::residual_zero`] would have said.
+    /// No undo record, so nothing to box across threads either.
+    Simple { residual_zero: bool },
     /// Interpolating failed, and the transaction is as written again.
     Failed(InterpolationError),
 }
@@ -3186,6 +3379,7 @@ impl PreBookStage<crate::interpolate::Rollback> {
                 undo: Box::new(undo),
                 marked,
             },
+            Self::Simple { residual_zero } => PreBookStage::Simple { residual_zero },
             Self::Failed(e) => PreBookStage::Failed(e),
         }
     }
@@ -3199,6 +3393,7 @@ impl PreBookStage<Box<crate::interpolate::Rollback>> {
                 undo: *undo,
                 marked,
             },
+            Self::Simple { residual_zero } => PreBookStage::Simple { residual_zero },
             Self::Failed(e) => PreBookStage::Failed(e),
         }
     }
@@ -3213,7 +3408,103 @@ impl PreBookStage<Box<crate::interpolate::Rollback>> {
 /// tolerances and the marks there; for a transaction this interpolates it
 /// resolves nothing and reads nothing (it has neither a cost spec nor a
 /// currency-less units number), so skipping it changes nothing.
+///
+/// A transaction [`is_simple`] admits skips all three: see there.
 fn pre_book_with(
+    txn: &mut Transaction,
+    tolerance: &crate::ToleranceOptions<'_>,
+    mark_interpolated: bool,
+    general_path_only: bool,
+) -> PreBookStage<crate::interpolate::Rollback> {
+    if !general_path_only && is_simple(txn) {
+        let residual_zero = crate::residual_is_zero(txn);
+        #[cfg(debug_assertions)]
+        debug_assert_pre_book_agrees(txn, tolerance, mark_interpolated, residual_zero);
+        return PreBookStage::Simple { residual_zero };
+    }
+    pre_book_general(txn, tolerance, mark_interpolated)
+}
+
+/// Whether `txn` books by the simple fast path: every posting's units are
+/// written in full (`Complete`), no posting carries a cost spec, and every
+/// price is written in full or absent. Decided from the transaction alone,
+/// so the pre-booking threads decide it.
+///
+/// For such a transaction the general path does nothing that shows:
+///
+/// - **Tolerances** feed only interpolation's grid, for the numbers it
+///   solves, and there are none. Not computed.
+/// - **Marks** go only on a posting with a units or price number to solve
+///   (`mark_unsolved_numbers`): none.
+/// - **Interpolation** writes nothing: nothing is missing, no `{}` cost to
+///   infer, no price to complete, and so nothing to prune. It refuses
+///   nothing either: every refusal it can make names an unknown, a cost
+///   spec, or a currency-less number. What it hands on is only its verdict,
+///   [`crate::Rollback::residual_zero`], which for an untouched transaction
+///   is defined as [`crate::calculate_residual`] all zero; that is computed
+///   instead, once, by [`crate::residual_is_zero`].
+/// - **Booking** (`book_with`) is skipped by the general path too for a
+///   transaction without a cost spec, which realizes no gain.
+/// - **`apply`** adds every posting; [`BookingEngine::apply_simple`] does
+///   that with the classification it cannot use left out.
+///
+/// The interpolation half of that is a claim about `interpolate_inner`
+/// (`interpolate.rs`), whose own comment points back here: a change that
+/// makes interpolation write to, or refuse, a transaction this admits must
+/// narrow this. In debug builds every admitted transaction also goes
+/// through the general pre-booking, on a copy, which must leave it
+/// unchanged with the same verdict ([`debug_assert_pre_book_agrees`]), and
+/// `apply_simple` replays `apply` the same way; `tests/simple_fast_path.rs`
+/// compares the two paths on generated ledgers in release builds.
+fn is_simple(txn: &Transaction) -> bool {
+    txn.postings.iter().all(|p| {
+        matches!(p.units, Some(IncompleteAmount::Complete(_)))
+            && p.cost.is_none()
+            && p.price
+                .as_deref()
+                .is_none_or(|price| matches!(price.amount, Some(IncompleteAmount::Complete(_))))
+    })
+}
+
+/// The drift guard of [`is_simple`]'s pre-booking half: the general
+/// pre-booking, on a copy of `txn`, interpolates it to exactly what it was,
+/// marks nothing, and reaches the same `residual_zero`. `Debug` is compared,
+/// not `==`, so a number written at another scale is a difference.
+#[cfg(debug_assertions)]
+fn debug_assert_pre_book_agrees(
+    txn: &Transaction,
+    tolerance: &crate::ToleranceOptions<'_>,
+    mark_interpolated: bool,
+    residual_zero: bool,
+) {
+    let mut general = txn.clone();
+    match pre_book_general(&mut general, tolerance, mark_interpolated) {
+        PreBookStage::Interpolated { undo, marked } => {
+            assert!(
+                !marked,
+                "the general path marked a simple transaction: {txn:?}"
+            );
+            assert_eq!(
+                undo.residual_zero(),
+                residual_zero,
+                "interpolation's residual verdict and residual_is_zero disagree: {txn:?}"
+            );
+            assert_eq!(
+                format!("{general:?}"),
+                format!("{txn:?}"),
+                "interpolation wrote to a transaction is_simple admitted"
+            );
+        }
+        PreBookStage::Deferred => panic!("the general path deferred a simple transaction: {txn:?}"),
+        PreBookStage::Simple { .. } => unreachable!("pre_book_general never answers Simple"),
+        PreBookStage::Failed(e) => {
+            panic!("interpolation refused a transaction is_simple admitted ({e}): {txn:?}")
+        }
+    }
+}
+
+/// [`pre_book_with`] without the simple fast path: the general pre-booking.
+fn pre_book_general(
     txn: &mut Transaction,
     tolerance: &crate::ToleranceOptions<'_>,
     mark_interpolated: bool,

@@ -251,9 +251,13 @@ impl RuleFilter {
 /// binary. The agent-native `ag-rledger` binary calls `run_with_writer`
 /// directly with a buffer so the diagnostics can be captured into a JSON
 /// envelope.
+///
+/// Unlike `run_with_writer`, it leaves the loaded ledger to the process exit
+/// instead of freeing it (see `check`): the `rledger` binary returns from
+/// `main` right after it.
 pub fn run(args: &Args) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
-    run_with_writer(args, &mut stdout, &mut io::stderr())
+    check(args, &mut stdout, &mut io::stderr(), true)
 }
 
 /// Run the check command with the given arguments, writing diagnostics to
@@ -269,6 +273,30 @@ pub fn run_with_writer<W: Write>(
     args: &Args,
     stdout: &mut W,
     err: &mut dyn Write,
+) -> Result<ExitCode> {
+    check(args, stdout, err, false)
+}
+
+/// [`run_with_writer`], which also leaves the loaded ledger to the process
+/// exit when `at_exit`.
+///
+/// Freeing the ledger walks every directive, posting, amount and string in
+/// it just before the process exits and hands the same memory back to the
+/// OS: about 5% of `rledger check` on a 1M-transaction ledger, more than its
+/// share of instructions, since it touches the whole heap once more, and
+/// the blocks the parallel parse allocated on other threads take the
+/// allocator's slower cross-thread path. With `at_exit` the ledger is
+/// forgotten once every line is written and flushed. Nothing in it has a
+/// `Drop` that acts outside the process's memory: directives, options,
+/// plugin declarations, the source map (texts, paths, line tables) and
+/// errors are plain owned data. The `--plugin` runtimes are not part of it
+/// and are dropped as before. Only `run` (the `rledger` binary) sets it;
+/// `ag-rledger`, tests and every library caller free as before.
+fn check<W: Write>(
+    args: &Args,
+    stdout: &mut W,
+    err: &mut dyn Write,
+    at_exit: bool,
 ) -> Result<ExitCode> {
     let start = std::time::Instant::now();
 
@@ -506,7 +534,7 @@ pub fn run_with_writer<W: Write>(
     // `@@`→`@` price normalization is done in the loader's `finalize` phase (the
     // shared pipeline), so `ledger.directives` is already normalized — every
     // consumer gets it by construction. See `process::finalize`.
-    let spanned_directives = ledger.directives;
+    let spanned_directives = &ledger.directives;
 
     let source_map = &ledger.source_map;
     // One renderer per invocation: amortizes GraphicalReportHandler setup
@@ -896,6 +924,13 @@ pub fn run_with_writer<W: Write>(
                 )?;
             }
         }
+    }
+
+    if at_exit {
+        // Every line is written; flush before the ledger is forgotten, so
+        // the process exit has nothing left to do but release memory.
+        stdout.flush()?;
+        std::mem::forget(ledger);
     }
 
     if error_count > 0 {
@@ -1291,5 +1326,24 @@ mod tests {
         assert_eq!(json["parse_error_count"], 1);
         assert_eq!(json["validate_error_count"], 2);
         assert_eq!(json["error_count"], 3);
+    }
+
+    /// `run` leaves the ledger to the process exit; what it writes and the
+    /// exit code it returns are those of `run_with_writer`, which frees it.
+    #[test]
+    fn test_check_at_exit_matches_run_with_writer() {
+        let f = ledger_with_mixed_errors();
+        let path = f.path().to_str().unwrap();
+        for extra in [&[][..], &["--format", "json"], &["--show-summary"]] {
+            let mut argv = vec!["check", "--no-cache", path];
+            argv.extend_from_slice(extra);
+            let args = Args::parse_from(argv);
+            let run = |at_exit| {
+                let (mut out, mut err) = (Vec::new(), Vec::new());
+                let code = check(&args, &mut out, &mut err, at_exit).expect("check runs");
+                (code, out, err)
+            };
+            assert_eq!(run(true), run(false), "{extra:?}");
+        }
     }
 }

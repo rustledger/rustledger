@@ -363,6 +363,14 @@ pub fn run(
         &mut DiagnosticsToWriter(io::stderr()),
     );
     writer.finish();
+    // The pager has exited and the report is written: leave the loaded
+    // directives to the process exit, which the `rledger` binary reaches
+    // right after this, instead of freeing them (see `check::run`). They are
+    // plain owned data, nothing with a `Drop` that acts outside the process's
+    // memory. `run_with_writer` (`ag-rledger`) frees them as before.
+    if result.is_ok() {
+        std::mem::forget(loaded);
+    }
     result
 }
 

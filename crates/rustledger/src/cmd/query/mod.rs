@@ -137,8 +137,11 @@ pub fn run(args: &Args) -> Result<()> {
     // buffer's newline search. Flushed before an error is returned, so what
     // was written still precedes the error message. The REPL writes to
     // stdout itself, leaving this buffer empty.
+    //
+    // The loaded ledger is left to the process exit (see `query`): the
+    // `rledger` binary returns from `main` right after this.
     let mut stdout = io::BufWriter::new(io::stdout());
-    let result = run_with_writer(args, &mut stdout, None, &mut io::stderr());
+    let result = query(args, &mut stdout, None, &mut io::stderr(), true);
     let flushed = io::Write::flush(&mut stdout);
     result?;
     Ok(flushed?)
@@ -162,6 +165,27 @@ pub fn run_with_writer<W: io::Write>(
     out: &mut W,
     diagnostics: Option<&mut dyn crate::cmd::report_cmd::Diagnostics>,
     err: &mut dyn io::Write,
+) -> Result<()> {
+    query(args, out, diagnostics, err, false)
+}
+
+/// [`run_with_writer`], which also leaves the loaded ledger and the query's
+/// state to the process exit when `at_exit` and a batch query succeeded.
+///
+/// Freeing them walks every directive just before the process exits and
+/// hands the same memory back to the OS. They are plain owned data (the
+/// directives, the source map, the executor's tables), nothing with a `Drop`
+/// that acts outside the process's memory, and they are forgotten only after
+/// the results are written and `out` is flushed; a `--output` file is
+/// flushed and closed before. Only `run` (the `rledger` binary) sets it, as
+/// `rledger check` does (see `check::run`); `ag-rledger`, tests and the REPL
+/// free as before.
+fn query<W: io::Write>(
+    args: &Args,
+    out: &mut W,
+    diagnostics: Option<&mut dyn crate::cmd::report_cmd::Diagnostics>,
+    err: &mut dyn io::Write,
+    at_exit: bool,
 ) -> Result<()> {
     // File is required (the --generate-completions flag is only for standalone bean-query)
     let Some(file) = args.file.as_ref() else {
@@ -367,7 +391,7 @@ pub fn run_with_writer<W: io::Write>(
     // Batch query: no pager (matching Python bean-query behavior).
     // Pager is only used in interactive REPL mode.
     let mut executor = output::session_executor(&directives, &source_map, &settings);
-    if let Some(ref output_path) = settings.output_file {
+    let result = if let Some(ref output_path) = settings.output_file {
         let file = fs::File::create(output_path)
             .with_context(|| format!("failed to create output file {}", output_path.display()))?;
         // Unbuffered, a table was one `write` syscall per cell and padding run.
@@ -379,7 +403,17 @@ pub fn run_with_writer<W: io::Write>(
         flushed
     } else {
         output::execute_query(&query_str, &mut executor, &settings, out)
+    };
+    if at_exit && result.is_ok() {
+        // `run` flushes `out` again, which by then has nothing to write.
+        out.flush()?;
+        std::mem::forget(executor);
+        std::mem::forget(directives);
+        std::mem::forget(source_map);
+        std::mem::forget(settings);
+        std::mem::forget(ledger.directives);
     }
+    result
 }
 
 /// The directives BQL reads: the ledger's, with the pad-synthesized
@@ -507,5 +541,38 @@ mod tests {
         let merged = padded_directives(&input, tolerance);
         assert!(matches!(merged, std::borrow::Cow::Owned(_)));
         assert_eq!(merged.len(), input.len() + 1, "the pad's transaction");
+    }
+
+    /// `run` leaves the ledger to the process exit; what a batch query writes
+    /// is what `run_with_writer`, which frees it, writes.
+    #[test]
+    fn test_query_at_exit_matches_run_with_writer() {
+        use std::io::Write as _;
+        let mut f = tempfile::Builder::new()
+            .suffix(".beancount")
+            .tempfile()
+            .unwrap();
+        // A pad, so BQL reads a merged copy, and a failing balance, so a
+        // diagnostic goes to `err`.
+        f.write_all(PAD.as_bytes()).unwrap();
+        f.write_all(b"2024-01-04 balance Assets:Bank 11 USD\n")
+            .unwrap();
+        f.flush().unwrap();
+        let path = f.path().to_str().unwrap();
+        for extra in [&[][..], &["-f", "csv"], &["-f", "json"]] {
+            let mut argv = vec!["query", "--no-cache", path];
+            argv.extend_from_slice(extra);
+            argv.push("SELECT date, account, position, balance");
+            let args = Args::parse_from(argv);
+            let run = |at_exit| {
+                let (mut out, mut err) = (Vec::new(), Vec::new());
+                let result = query(&args, &mut out, None, &mut err, at_exit);
+                (result.map_err(|e| format!("{e:#}")), out, err)
+            };
+            let (result, out, err) = run(true);
+            assert!(result.is_ok(), "{result:?}");
+            assert!(!out.is_empty() && !err.is_empty(), "{extra:?}");
+            assert_eq!((result, out, err), run(false), "{extra:?}");
+        }
     }
 }

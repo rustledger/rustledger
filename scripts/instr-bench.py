@@ -215,6 +215,13 @@ WORKLOADS: tuple[Workload, ...] = (
         why="`rledger report register` as the cross-tool benchmark runs it: a running "
         "total over 26 commodities after each of 200k postings",
     ),
+    Workload(
+        "report/balances/hledger",
+        "hledger",
+        ("report", "{file}", "balances"),
+        why="`rledger report balances` as the cross-tool benchmark runs it: every account's "
+        "balance over 26 commodities, written to a non-terminal stdout",
+    ),
     # `rledger-lsp` sessions (instr_bench_lsp.py). Each count is the whole
     # server process, initialize to exit, so it includes startup and the
     # shutdown, which are small and fixed next to a 10k-transaction ledger.

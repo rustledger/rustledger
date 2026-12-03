@@ -467,6 +467,8 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
             bom,
             &mut c.strings,
             &mut c.direct_scratch,
+            // The recorder read the item's date as the token left the lexer.
+            recorder.date_at(content_start),
         )?;
         let end = tokens.get(next).map_or(c.stripped.len(), |(_, r)| r.start);
         if super::parser::last_line_starts_in_a_string(c.stripped, &tokens[..next])

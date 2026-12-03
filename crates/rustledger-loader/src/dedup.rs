@@ -973,22 +973,62 @@ mod tests {
                 ),
                 (
                     "streamed",
-                    rustledger_parser::parse_streamed_without_occurrences(text, false),
+                    rustledger_parser::parse_streamed_without_occurrences(
+                        text,
+                        rustledger_parser::StreamedBuild::Tree,
+                    ),
                 ),
                 (
                     "streamed, tree-less",
-                    rustledger_parser::parse_streamed_without_occurrences(text, true),
+                    rustledger_parser::parse_streamed_without_occurrences(
+                        text,
+                        rustledger_parser::StreamedBuild::Treeless,
+                    ),
+                ),
+                (
+                    "streamed, direct",
+                    rustledger_parser::parse_streamed_without_occurrences(
+                        text,
+                        rustledger_parser::StreamedBuild::Direct,
+                    ),
                 ),
                 (
                     "parallel regions",
                     pool.install(|| {
-                        rustledger_parser::parse_streamed_parallel_with(text, 0, 0, 1, 4, false)
+                        rustledger_parser::parse_streamed_parallel_with(
+                            text,
+                            0,
+                            0,
+                            1,
+                            4,
+                            rustledger_parser::StreamedBuild::Tree,
+                        )
                     }),
                 ),
                 (
                     "parallel regions, tree-less",
                     pool.install(|| {
-                        rustledger_parser::parse_streamed_parallel_with(text, 0, 0, 1, 4, true)
+                        rustledger_parser::parse_streamed_parallel_with(
+                            text,
+                            0,
+                            0,
+                            1,
+                            4,
+                            rustledger_parser::StreamedBuild::Treeless,
+                        )
+                    }),
+                ),
+                (
+                    "parallel regions, direct",
+                    pool.install(|| {
+                        rustledger_parser::parse_streamed_parallel_with(
+                            text,
+                            0,
+                            0,
+                            1,
+                            4,
+                            rustledger_parser::StreamedBuild::Direct,
+                        )
                     }),
                 ),
             ];

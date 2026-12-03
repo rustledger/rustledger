@@ -62,7 +62,9 @@
 //!   `txn_header::header_strings`, `green::flag_char`,
 //!   `cost_spec_from_tokens`, `meta_value_from_tokens`, `ParseStrings`,
 //!   `MetaKeys` and `drop_posting_location_keys`. What the walk owns is only
-//!   which token is which, and the spans.
+//!   which token is which, and the spans. (The item's date is
+//!   `parse_date_token`'s too, read once, by the recorder, as the token left
+//!   the lexer, `Recorder::date_at`; a debug assertion re-reads it.)
 //!
 //! # A deliberate second reading (Canonical-Function Discipline, rule 2)
 //!
@@ -105,8 +107,8 @@ use std::ops::Range;
 use rustledger_core::cost::CostSpec;
 use rustledger_core::directive::{Balance, Price, PriceAnnotation, PriceKind, Transaction};
 use rustledger_core::{
-    Amount, Directive, IncompleteAmount, InternedStr, Link, MetadataBuilder, Posting, Span,
-    Spanned, Tag,
+    Amount, Directive, IncompleteAmount, InternedStr, Link, MetadataBuilder, NaiveDate, Posting,
+    Span, Spanned, Tag,
 };
 
 use super::convert::{
@@ -148,9 +150,28 @@ pub(super) struct Scratch {
 struct Cursor<'t, 's> {
     src: &'s str,
     tokens: &'t [Token],
+    /// The value of the item's `DATE`, when the caller had it ([`parse_item`]).
+    item_date: Option<NaiveDate>,
 }
 
 impl<'s> Cursor<'_, 's> {
+    /// The value of the item's `DATE` at `i`, a valid one: the caller's
+    /// (`parse_date_token` of the same token, read by the recorder), else
+    /// read here.
+    #[inline]
+    fn item_date(&self, i: usize) -> Option<NaiveDate> {
+        if !self.is(i, K::DATE) {
+            return None;
+        }
+        let date = self.item_date.or_else(|| parse_date_token(self.text(i)));
+        debug_assert_eq!(
+            date,
+            parse_date_token(self.text(i)),
+            "the recorder's date is the token's"
+        );
+        date
+    }
+
     #[inline]
     fn kind(&self, j: usize) -> Option<K> {
         self.tokens.get(j).map(|(k, _)| *k)
@@ -269,7 +290,9 @@ fn blank_lines_only(leading: &[Token]) -> bool {
 /// Returns the directive, spanned from `node_start + bom` to the item's end
 /// as the green converter spans it, and the index past the item.
 ///
-/// `src` is the stripped text the token ranges index.
+/// `src` is the stripped text the token ranges index. `date` is the value of
+/// the item's `DATE` at `tokens[i]` when the caller has it already (the
+/// recorder read it, `Recorder::date_at`), else `None` and it is read here.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn parse_item(
     src: &str,
@@ -281,11 +304,16 @@ pub(super) fn parse_item(
     bom: usize,
     strings: &mut ParseStrings,
     scratch: &mut Scratch,
+    date: Option<NaiveDate>,
 ) -> Option<(Spanned<Directive>, usize)> {
     if !blank_lines_only(leading) {
         return None;
     }
-    let c = Cursor { src, tokens };
+    let c = Cursor {
+        src,
+        tokens,
+        item_date: date,
+    };
     // `green::plain_value_directive` takes no line break before the date: a
     // `price` or `balance` after a blank line is the red converter's.
     let after_blank_line = || leading.iter().any(|(k, _)| *k == K::NEWLINE);
@@ -329,7 +357,7 @@ fn transaction<'s>(
     scratch: &mut Scratch,
 ) -> Option<(Spanned<Directive>, usize)> {
     // The header.
-    let date = parse_date_token(c.text(i)).filter(|_| c.is(i, K::DATE))?;
+    let date = c.item_date(i)?;
     if !c.is(i + 1, K::WHITESPACE) {
         return None;
     }
@@ -656,7 +684,7 @@ fn value_directive(
     strings: &mut ParseStrings,
     keyword: K,
 ) -> Option<(Spanned<Directive>, usize)> {
-    let date = parse_date_token(c.text(i)).filter(|_| c.is(i, K::DATE))?;
+    let date = c.item_date(i)?;
     if !(c.is(i + 1, K::WHITESPACE)
         && c.is(i + 2, keyword)
         && c.is(i + 3, K::WHITESPACE)

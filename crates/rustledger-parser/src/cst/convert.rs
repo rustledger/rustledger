@@ -467,6 +467,8 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
             bom,
             &mut c.strings,
             &mut c.direct_scratch,
+            // The recorder read the item's date as the token left the lexer.
+            recorder.date_at(content_start),
         )?;
         let end = tokens.get(next).map_or(c.stripped.len(), |(_, r)| r.start);
         if super::parser::last_line_starts_in_a_string(c.stripped, &tokens[..next])
@@ -6639,8 +6641,53 @@ fn section_marker_check(
 /// Year 0 is refused as beancount refuses it (`year 0 is out of range`):
 /// Python's `datetime.date` starts at year 1, while `jiff` would accept
 /// it (#2811).
+///
+/// A date of eight ASCII digits written `YYYY-MM-DD`, which is nearly every
+/// date a ledger holds, is read from its bytes ([`plain_date_fields`]) without the
+/// general path below; `test_parse_date_token_plain_matches_general` and its
+/// property test hold the two equal.
 pub fn parse_date_token(text: &str) -> Option<NaiveDate> {
-    // Fast path: canonical "YYYY-MM-DD".
+    match plain_date_fields(text) {
+        // Year 0 is the general path's `None` too (`date.year() >= 1`).
+        Some((0, _, _)) => None,
+        Some((year, month, day)) => naive_date(i32::from(year), u32::from(month), u32::from(day)),
+        None => parse_date_token_general(text),
+    }
+}
+
+/// The year, month and day fields of a `YYYY-MM-DD` date of ASCII digits,
+/// which [`parse_date_token`] makes a date as its general path does; `None`
+/// for any other text (not plain: the general path decides it).
+///
+/// The eight digits are checked and read at once, as the bytes of one `u64`
+/// (`YYYYMMDD`, first digit in the low byte): a field at a time cost more
+/// than the calendar check after it.
+#[inline]
+fn plain_date_fields(text: &str) -> Option<(u16, u16, u16)> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let &[y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = text.as_bytes() else {
+        return None;
+    };
+    let x = u64::from_le_bytes([y0, y1, y2, y3, m0, m1, d0, d1]);
+    // Every byte `0x30..=0x39`: its high nibble is 3, and still 3 after
+    // adding 6 (a byte past `9` carries into it; a carry out of a byte
+    // whose high nibble is not 3 fails the first test anyway).
+    if x & (ONES * 0xF0) != ONES * 0x30 || x.wrapping_add(ONES * 6) & (ONES * 0xF0) != ONES * 0x30 {
+        return None;
+    }
+    let digits = x - ONES * 0x30;
+    // Each pair of digits as one number, in the low byte of its 16 bits:
+    // the first digit (the even byte) times ten plus the second. No byte
+    // carries: 9 * 10 + 9 < 256.
+    let pairs = (digits.wrapping_mul(10) + (digits >> 8)) & 0x00FF_00FF_00FF_00FF;
+    let pair = |n: u32| (pairs >> (16 * n)) as u16 & 0xFF;
+    Some((pair(0) * 100 + pair(1), pair(2), pair(3)))
+}
+
+/// [`parse_date_token`] for every text [`plain_date_fields`] does not read.
+fn parse_date_token_general(text: &str) -> Option<NaiveDate> {
+    // Canonical "YYYY-MM-DD" whose fields `str::parse` reads but are not
+    // digits only (a sign).
     if text.len() == 10
         && text.as_bytes()[4] == b'-'
         && text.as_bytes()[7] == b'-'
@@ -7152,7 +7199,52 @@ pub(super) fn decode_string_token(text: &str) -> Option<String> {
 
 /// Parse a numeric token. Tolerates leading sign and thousands-
 /// separator commas (legacy parser drops them).
+///
+/// A plain number, ASCII digits with at most one inner `.` ([`plain_decimal`]),
+/// which is nearly every number a ledger holds, is built from its bytes
+/// without the general path; `test_parse_decimal_token_plain_matches_general`
+/// and its property test hold the two to the same `Decimal`, scale included.
+#[inline]
 pub(super) fn parse_decimal_token(text: &str) -> Option<Decimal> {
+    plain_decimal(text).or_else(|| parse_decimal_token_general(text))
+}
+
+/// The value of a plain number: one to nineteen bytes of ASCII digits with at
+/// most one `.` that has a digit on each side, so the digits fit a `u64` and
+/// the scale is the count after the point, as `Decimal::from_str` gives it.
+/// `None` for any other text, which the general path then reads.
+#[inline]
+fn plain_decimal(text: &str) -> Option<Decimal> {
+    let bytes = text.as_bytes();
+    // Nineteen digits are below 10^19, under `u64::MAX`.
+    if bytes.is_empty() || bytes.len() > 19 {
+        return None;
+    }
+    let mut mantissa = 0u64;
+    let mut point = None;
+    for (at, &byte) in bytes.iter().enumerate() {
+        let digit = byte.wrapping_sub(b'0');
+        if digit <= 9 {
+            mantissa = mantissa * 10 + u64::from(digit);
+        } else if byte == b'.' && point.is_none() && at > 0 && at + 1 < bytes.len() {
+            point = Some(at);
+        } else {
+            return None;
+        }
+    }
+    // At most 17 digits after the point, under `Decimal`'s 28.
+    let scale = point.map_or(0, |at| bytes.len() - at - 1);
+    Some(Decimal::from_parts(
+        mantissa as u32,
+        (mantissa >> 32) as u32,
+        0,
+        false,
+        scale as u32,
+    ))
+}
+
+/// [`parse_decimal_token`] for every text [`plain_decimal`] does not read.
+fn parse_decimal_token_general(text: &str) -> Option<Decimal> {
     use std::str::FromStr;
     let cleaned: String;
     let s = if text.contains(',') {
@@ -7443,6 +7535,143 @@ fn fixup_directive_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether [`plain_decimal`] reads `text`, and then to the general
+    /// path's `Decimal` bit for bit (`serialize` holds the scale and the
+    /// sign, which `==` ignores).
+    fn assert_plain_decimal_agrees(text: &str) -> bool {
+        let Some(plain) = plain_decimal(text) else {
+            return false;
+        };
+        let general = parse_decimal_token_general(text);
+        assert_eq!(
+            Some(plain.serialize()),
+            general.map(|d| d.serialize()),
+            "plain {plain} vs general {general:?} for {text:?}"
+        );
+        true
+    }
+
+    /// The drift guard of [`parse_decimal_token`]'s fast path: on the
+    /// shapes it reads, the general path's exact `Decimal`; on the shapes it
+    /// leaves (signs, commas, exponents, a bare or second point, twenty
+    /// bytes and more), nothing.
+    #[test]
+    fn test_parse_decimal_token_plain_matches_general() {
+        for text in [
+            "0",
+            "00",
+            "5",
+            "007.50",
+            "0.00",
+            "123.45",
+            "1234567890123456789",
+            "9999999999999999999",
+            "0.00000000000000001",
+            "99999999999999999.9",
+        ] {
+            assert!(assert_plain_decimal_agrees(text), "{text:?} is plain");
+        }
+        for text in [
+            "",
+            ".",
+            "1.",
+            ".5",
+            "1.2.3",
+            "-5",
+            "+5",
+            "1,000",
+            "1e5",
+            "1_000",
+            "12345678901234567890",
+            "1234567890123456789.5",
+            "１",
+        ] {
+            assert!(!assert_plain_decimal_agrees(text), "{text:?} is not plain");
+        }
+    }
+
+    /// Whether [`plain_date_fields`] reads `text`, and then
+    /// [`parse_date_token`] to the general path's date (or its `None`).
+    fn assert_plain_date_agrees(text: &str) -> bool {
+        if plain_date_fields(text).is_none() {
+            return false;
+        }
+        assert_eq!(
+            parse_date_token(text),
+            parse_date_token_general(text),
+            "for {text:?}"
+        );
+        true
+    }
+
+    /// The drift guard of [`parse_date_token`]'s fast path.
+    #[test]
+    fn test_parse_date_token_plain_matches_general() {
+        for text in [
+            "2024-01-01",
+            "2024-02-29",
+            "2023-02-29",
+            "2024-13-01",
+            "2024-00-10",
+            "2024-04-31",
+            "0000-01-01",
+            "0001-01-01",
+            "9999-12-31",
+        ] {
+            assert!(assert_plain_date_agrees(text), "{text:?} is plain");
+        }
+        for text in [
+            "2024/01/01",
+            "2024-1-01",
+            "+024-01-01",
+            "02024-01-01",
+            "2024-01-1",
+            "2024-0:-01",
+            "2024-01-0/",
+            "?024-01-01",
+            "2024-01-1\u{0}",
+        ] {
+            assert!(!assert_plain_date_agrees(text), "{text:?} is not plain");
+        }
+        assert_eq!(parse_date_token("2024-02-29"), naive_date(2024, 2, 29));
+        assert_eq!(parse_date_token("2023-02-29"), None);
+        assert_eq!(parse_date_token("0000-01-01"), None);
+        // Every month and day field, in common and leap years.
+        for year in [0, 1, 1900, 2000, 2023, 2024, 9999] {
+            for month in 0..100 {
+                for day in 0..100 {
+                    let text = format!("{year:04}-{month:02}-{day:02}");
+                    assert!(assert_plain_date_agrees(&text), "{text:?} is plain");
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        /// [`plain_decimal`] against the general path on random numeric
+        /// text, plain and not.
+        #[test]
+        fn prop_parse_decimal_token_plain_matches_general(
+            plain in "[0-9]{1,20}(\\.[0-9]{1,20})?",
+            noisy in "[0-9.,eE+_-]{0,22}",
+        ) {
+            assert_plain_decimal_agrees(&plain);
+            assert_plain_decimal_agrees(&noisy);
+        }
+
+        /// [`plain_date_fields`] against the general path on random date text.
+        #[test]
+        fn prop_parse_date_token_plain_matches_general(
+            plain in "[0-9]{4}-[0-9]{2}-[0-9]{2}",
+            noisy in "[0-9+/-]{10}",
+            near in "[ -~]{4}-[ -~]{2}-[ -~]{2}",
+        ) {
+            proptest::prop_assert!(assert_plain_date_agrees(&plain));
+            assert_plain_date_agrees(&noisy);
+            assert_plain_date_agrees(&near);
+        }
+    }
 
     /// `report_no_metadata_continuations` (#2813) visits each header token,
     /// each checked line and each error once, so many `option` / `pushtag`

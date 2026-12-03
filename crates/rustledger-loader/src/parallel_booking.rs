@@ -76,7 +76,7 @@ pub fn threads_for(len: usize) -> usize {
 
 /// The cap: [`PARALLEL_BOOKING_THREADS`], or `RLEDGER_BOOKING_THREADS`. Read
 /// once per process.
-fn configured_threads() -> usize {
+pub fn configured_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THREADS.get_or_init(|| threads_from(std::env::var("RLEDGER_BOOKING_THREADS").ok().as_deref()))
 }

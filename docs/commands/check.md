@@ -180,7 +180,7 @@ A ledger file of 128 KiB or more (a few hundred transactions) is parsed on up to
 |----------|--------|
 | `RLEDGER_PARALLEL_PARSE=0` | Parse every file on one thread |
 | `RLEDGER_PARSE_THREADS=N` | Parse at most `N` regions of a file at once (default 4; 1 is the same as `RLEDGER_PARALLEL_PARSE=0`) |
-| `RAYON_NUM_THREADS=N` | Size of the thread pool the regions (and included files) are parsed on; the default is one thread per core |
+| `RAYON_NUM_THREADS=N` | Size of the thread pool the regions (and included files) are parsed and the ledger booked and sorted on; by default `rledger` starts as many threads as a load uses (the larger of the parse and booking caps, 4 by default, and no more than the cores), where rayon would start one per core |
 
 ## Tree-less Parsing
 

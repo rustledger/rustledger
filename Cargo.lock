@@ -3061,6 +3061,7 @@ dependencies = [
  "miette",
  "mimalloc",
  "pprof",
+ "rayon",
  "regex",
  "rust_decimal",
  "rust_decimal_macros",

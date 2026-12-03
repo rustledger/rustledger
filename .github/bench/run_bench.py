@@ -29,6 +29,16 @@ beside it:
 - Data (`native` family). `scripts/gen-profile-workload.py native`: lots
   sold at dated costs, metadata, balance assertions and prices, the features
   the hledger journals lack. beancount syntax, so rledger and beancount only.
+- Data (booking, `--booking-size`). `gen_booking.py N METHOD`: a seeded,
+  lot-heavy ledger (repeated buys of four commodities at varying costs,
+  partial sells), one variant per booking method (STRICT, FIFO, LIFO, HIFO,
+  AVERAGE) set by `option "booking_method"`. Only `check`, only cold (a cache
+  hit would skip booking), rledger and beancount only: Tackler does no lot
+  booking, and ledger and hledger match lots differently. Every method must
+  load without errors in both tools and both must agree on every account's
+  balance (the realized gains depend on the lots chosen), or the run fails;
+  the one exception is `KNOWN_UNSUPPORTED`, a method a tool does not
+  implement, which must fail with exactly that tool's own error for it.
 - Commands, per tool where it has one: flat `balance`, `print`, `register`,
   and `check`, a run that validates the file and reports nothing.
 - Modes. COLD: `BEANCOUNT_DISABLE_LOAD_CACHE=1` (beancount's variable, which
@@ -80,6 +90,15 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 GENERATOR = HERE / "generatejournal.py"
 NATIVE_GENERATOR = REPO / "scripts" / "gen-profile-workload.py"
+BOOKING_GENERATOR = HERE / "gen_booking.py"
+BOOKING_METHODS = ["STRICT", "FIFO", "LIFO", "HIFO", "AVERAGE"]
+# (tool, method) -> the error the tool reports for every reduction under a
+# booking method it does not implement. That cell is recorded as
+# `unsupported` only if the tool's output holds this error and no other;
+# any other error, or a run that passes, is handled as for any method.
+# Beancount 3 declares AVERAGE but rejects every reduction under it
+# (beancount/parser/booking_method.py, `booking_method_AVERAGE`).
+KNOWN_UNSUPPORTED = {("beancount", "AVERAGE"): "AVERAGE method is not supported"}
 
 COMMANDS = ["balance", "print", "register", "check"]
 # Wall-clock budget for one cell's hyperfine runs: a cell gets as many runs
@@ -95,7 +114,7 @@ BEANCOUNT_QUERY = "select account, sum(position) group by account"
 # file), which is right for reading and useless for comparing: on these
 # journals `bean-query ... sum(position)` and `rledger report balances` (its
 # CSV and JSON too) show -637.31 HH as -637. `str()` of the sum is exact in
-# all three (beancount 2 writes it `Decimal('-637.31')`).
+# both (older beancount wrote it `Decimal('-637.31')`; the parser takes either).
 BEANCOUNT_XCHECK_QUERY = "select account, currency, str(sum(number)) as n group by account, currency"
 
 # Disagreements the cross-check tolerates, tool -> reason. Empty: every tool
@@ -129,8 +148,10 @@ TOOLS = [
                 "print": "`--exports identity`, written to a file",
                 "check": "a run with no reports or exports"}),
     Tool("beancount", "Beancount 3", "beancount", True, ("hledger", "native")),
-    Tool("beancount2", "Beancount 2", "beancount", True, ("hledger", "native")),
 ]
+# The tools that read beancount syntax, each with its own copy of every file
+# (a load cache is named after its file).
+BEANCOUNT_READERS = ("rustledger", "beancount")
 TOOL_BY_KEY = {t.key: t for t in TOOLS}
 
 
@@ -142,7 +163,6 @@ class Bins:
     tackler: str
     hyperfine: str
     bc3: Path  # venv bin dir holding bean-check / bean-query / python
-    bc2: Path
 
 
 def tool_argv(tool: str, command: str, files: dict[str, Path], bins: Bins, workdir: Path) -> list[str] | None:
@@ -153,12 +173,11 @@ def tool_argv(tool: str, command: str, files: dict[str, Path], bins: Bins, workd
         sub = {"balance": ["report", b, "balances"], "print": ["report", b, "journal"],
                "register": ["report", b, "register"], "check": ["check", b]}
         return [bins.rledger, *sub[command]]
-    if tool in ("beancount", "beancount2"):
-        bindir = bins.bc3 if tool == "beancount" else bins.bc2
+    if tool == "beancount":
         if command == "check":
-            return [str(bindir / "bean-check"), b]
+            return [str(bins.bc3 / "bean-check"), b]
         query = {"balance": BEANCOUNT_QUERY, "print": "print", "register": "journal"}[command]
-        return [str(bindir / "bean-query"), b, query]
+        return [str(bins.bc3 / "bean-query"), b, query]
     if tool == "ledger":
         # --args-only: no ~/.ledgerrc or LEDGER_* environment.
         sub = {"balance": ["balance", "--flat"], "print": ["print"], "register": ["register"]}
@@ -190,9 +209,8 @@ def xcheck_argv(tool: str, files: dict[str, Path], bins: Bins, workdir: Path) ->
     """The machine-readable flat balance the cross-check parses."""
     if tool == "rustledger":
         return [bins.rledger, "query", "-f", "csv", str(files[tool]), BEANCOUNT_XCHECK_QUERY]
-    if tool in ("beancount", "beancount2"):
-        bindir = bins.bc3 if tool == "beancount" else bins.bc2
-        return [str(bindir / "bean-query"), "-f", "csv", str(files[tool]), BEANCOUNT_XCHECK_QUERY]
+    if tool == "beancount":
+        return [str(bins.bc3 / "bean-query"), "-f", "csv", str(files[tool]), BEANCOUNT_XCHECK_QUERY]
     if tool == "hledger":
         return [bins.hledger, "-n", "-f", str(files["journal"]), "balance", "-O", "csv"]
     argv = tool_argv(tool, "balance", files, bins, workdir)
@@ -387,8 +405,8 @@ def prepare_hledger(n: int, root: Path, bins: Bins) -> dict[str, Path]:
     write_tackler(printed, tackler)
     files = {"journal": journal, "tackler": tackler}
     # One copy per beancount-reading tool: each load cache is named after the
-    # file, and beancount 2's and 3's pickles must not overwrite each other.
-    for tool in ("rustledger", "beancount", "beancount2"):
+    # file, and one tool's cache must not stand in for the other's.
+    for tool in BEANCOUNT_READERS:
         files[tool] = d / f"{tool}.beancount"
         shutil.copyfile(bean, files[tool])
     return files
@@ -401,7 +419,7 @@ def prepare_native(n: int, root: Path) -> dict[str, Path]:
     with open(src, "wb") as f:
         subprocess.run([sys.executable, str(NATIVE_GENERATOR), "native", str(n)], stdout=f, check=True)
     files = {}
-    for tool in ("rustledger", "beancount", "beancount2"):
+    for tool in BEANCOUNT_READERS:
         files[tool] = d / f"{tool}.beancount"
         shutil.copyfile(src, files[tool])
     return files
@@ -412,7 +430,7 @@ def cache_files(path: Path) -> list[Path]:
 
 
 def clear_caches(files: dict[str, Path]) -> None:
-    for tool in ("rustledger", "beancount", "beancount2"):
+    for tool in BEANCOUNT_READERS:
         if tool in files:
             for c in cache_files(files[tool]):
                 c.unlink(missing_ok=True)
@@ -436,7 +454,7 @@ def _add(acc: Balances, account: str, commodity: str, amount: str) -> None:
 
 
 def parse_bql_csv(text: str) -> Balances:
-    """`BEANCOUNT_XCHECK_QUERY` as CSV (rledger, beancount 3 and 2)."""
+    """`BEANCOUNT_XCHECK_QUERY` as CSV (rledger, beancount)."""
     acc: Balances = {}
     rows = csv.reader(io.StringIO(text))
     next(rows, None)
@@ -513,7 +531,6 @@ def parse_tackler_flat(text: str) -> Balances:
 PARSERS = {
     "rustledger": parse_bql_csv,
     "beancount": parse_bql_csv,
-    "beancount2": parse_bql_csv,
     "hledger": parse_hledger_csv,
     "ledger": parse_ledger_flat,
     "tackler": parse_tackler_flat,
@@ -591,8 +608,7 @@ def seed_cache(tool: str, files: dict[str, Path], bins: Bins, env: dict[str, str
     path = files[tool]
     if tool == "rustledger":
         return run_capped([bins.rledger, "check", str(path)], env, cap_s, cap_kb, scratch=scratch)
-    bindir = bins.bc3 if tool == "beancount" else bins.bc2
-    return run_capped([str(bindir / "python"), str(HERE / "beancount_cache.py"), "seed", str(path)],
+    return run_capped([str(bins.bc3 / "python"), str(HERE / "beancount_cache.py"), "seed", str(path)],
                       env, cap_s, cap_kb, scratch=scratch)
 
 
@@ -601,8 +617,7 @@ def verify_cache(tool: str, files: dict[str, Path], bins: Bins, env: dict[str, s
     path = files[tool]
     if tool == "rustledger":
         return "" if cache_files(path)[0].is_file() else f"no {cache_files(path)[0].name} after the warm runs"
-    bindir = bins.bc3 if tool == "beancount" else bins.bc2
-    proc = subprocess.run([str(bindir / "python"), str(HERE / "beancount_cache.py"), "verify", str(path)],
+    proc = subprocess.run([str(bins.bc3 / "python"), str(HERE / "beancount_cache.py"), "verify", str(path)],
                           env=env, capture_output=True, text=True)
     return "" if proc.returncode == 0 else (proc.stderr.strip() or proc.stdout.strip())[-300:]
 
@@ -669,6 +684,93 @@ def measure_family(family: str, n: int, files: dict[str, Path], tools: list[str]
 
 
 # --------------------------------------------------------------------------
+# Booking methods
+# --------------------------------------------------------------------------
+
+
+def _error_messages(text: str) -> list[str]:
+    """The messages of beancount-style error lines, `PATH:LINE: MESSAGE`."""
+    return [m.group(1).strip() for m in re.finditer(r"^\S+:\d+:\s*(.+)$", text, re.MULTILINE)]
+
+
+def measure_booking(n: int, seed: int, methods: list[str], bins: Bins, workdir: Path, runs: int,
+                    cap_s: float, cap_kb: int) -> tuple[dict, list[str]]:
+    """`check` on the booking ledger, once per method and tool, cold."""
+    env = dict(os.environ, BEANCOUNT_DISABLE_LOAD_CACHE="1")
+    d = workdir / f"booking-{n}"
+    d.mkdir(parents=True, exist_ok=True)
+    result: dict = {"size": n, "seed": seed, "command": "check", "mode": "cold", "methods": {}}
+    failures: list[str] = []
+    for method in methods:
+        files: dict[str, Path] = {}
+        src = d / f"{method}.beancount"
+        with open(src, "wb") as f:
+            subprocess.run([sys.executable, str(BOOKING_GENERATOR), str(n), method, "--seed", str(seed)],
+                           stdout=f, check=True)
+        for tool in BEANCOUNT_READERS:
+            files[tool] = d / f"{method}-{tool}.beancount"
+            shutil.copyfile(src, files[tool])
+        clear_caches(files)
+        cells: dict = {}
+        for tool in BEANCOUNT_READERS:
+            argv = tool_argv(tool, "check", files, bins, workdir)
+            assert argv is not None
+            outf = workdir / f"booking-{method}-{tool}.out"
+            probe = run_capped(argv, env, cap_s, cap_kb, stdout=outf, scratch=workdir)
+            cell: dict = {"status": probe.status, "rss_mb": round(probe.rss_kb / 1024, 1)}
+            if probe.status == "ok":
+                extra = min(runs, int(CELL_BUDGET_S // max(probe.wall_s, 0.001)))
+                if extra >= 2:
+                    mean, best = hyperfine_mean_ms(bins, argv, env, extra, workdir, [])
+                    cell.update(ms=round(mean, 1), min_ms=round(best, 1), runs=extra)
+                else:
+                    cell.update(ms=round(probe.wall_s * 1000, 1), runs=1)
+            else:
+                output = outf.read_text(errors="replace") + "\n" + probe.stderr_tail
+                known = KNOWN_UNSUPPORTED.get((tool, method))
+                msgs = []
+                if known and probe.status == "error":
+                    # The watchdog keeps only stderr's tail: read all of it.
+                    full = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace")
+                    msgs = _error_messages(full.stdout + "\n" + full.stderr)
+                if probe.status == "error" and known and msgs and all(m == known for m in msgs):
+                    cell = {"status": "unsupported", "reason": known}
+                else:
+                    cell["reason"] = probe.reason
+                    cell["stderr"] = output.strip()[-600:]
+                    failures.append(f"booking {method} {tool}: {probe.status} {probe.reason}: "
+                                    f"{output.strip()[-300:]}")
+            cells[tool] = cell
+            shown = f"{cell['ms']:.0f} ms" if "ms" in cell else f"{cell['status']} {cell.get('reason', '')}"
+            log(f"  booking {n:>8} {method:<8} {tool:<10} cold {shown}")
+        # Same balances in both tools: the realized gains depend on which
+        # lots each sell took, so this checks the booking, not only the load.
+        ok = [t for t in BEANCOUNT_READERS if cells[t]["status"] == "ok"]
+        if len(ok) == len(BEANCOUNT_READERS):
+            bal = {}
+            for tool in ok:
+                outf = workdir / f"booking-xcheck-{method}-{tool}.out"
+                run = run_capped(xcheck_argv(tool, files, bins, workdir), env, cap_s, cap_kb,
+                                 stdout=outf, scratch=workdir)
+                bal[tool] = parse_bql_csv(outf.read_text()) if run.status == "ok" else None
+            a, b = (bal[t] for t in BEANCOUNT_READERS)
+            if a is not None and a == b:
+                cells["crosscheck"] = "pass"
+            else:
+                diff = sorted(k for k in set(a or {}) | set(b or {}) if (a or {}).get(k) != (b or {}).get(k))
+                cells["crosscheck"] = "fail"
+                failures.append(f"booking {method}: rledger and beancount disagree on {len(diff)} balances, "
+                                f"e.g. {diff[:3]}")
+        else:
+            cells["crosscheck"] = "not run: " + ", ".join(
+                f"{t} {cells[t]['status']}" for t in BEANCOUNT_READERS if t not in ok)
+        log(f"  booking {n:>8} {method:<8} balances: {cells['crosscheck']}")
+        result["methods"][method] = cells
+        clear_caches(files)
+    return result, failures
+
+
+# --------------------------------------------------------------------------
 # Versions
 # --------------------------------------------------------------------------
 
@@ -697,7 +799,6 @@ def collect_versions(bins: Bins) -> dict:
         "tackler": _first_line([bins.tackler, "--version"]),
         "beancount": _pkg_version(bins.bc3, "beancount"),
         "beanquery": _pkg_version(bins.bc3, "beanquery"),
-        "beancount2": _pkg_version(bins.bc2, "beancount"),
         "python": _first_line([str(bins.bc3 / "python"), "--version"]),
         "hyperfine": _first_line([bins.hyperfine, "--version"]),
     }
@@ -755,11 +856,14 @@ def main() -> int:
     ap.add_argument("--tackler", default=os.environ.get("TACKLER_BIN", "tackler"))
     ap.add_argument("--hyperfine", default=os.environ.get("HYPERFINE_BIN", "hyperfine"))
     ap.add_argument("--bc3", type=Path, default=Path(os.environ.get("BC3_BIN", "venv-bc3/bin")))
-    ap.add_argument("--bc2", type=Path, default=Path(os.environ.get("BC2_BIN", "venv-bc2/bin")))
+    ap.add_argument("--booking-size", type=int, default=0,
+                    help="transactions in the booking-method ledger (0: skip it)")
+    ap.add_argument("--booking-seed", type=int, default=1, help="gen_booking.py's seed")
+    ap.add_argument("--booking-methods", default=",".join(BOOKING_METHODS))
     args = ap.parse_args()
 
     bins = Bins(args.rledger, args.ledger, args.hledger, args.tackler, args.hyperfine,
-                args.bc3.resolve(), args.bc2.resolve())
+                args.bc3.resolve())
     work: Path = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     (work / "tackler" / "out").mkdir(parents=True, exist_ok=True)
@@ -780,6 +884,8 @@ def main() -> int:
                        "(examples/*txns-1kaccts.journal); beancount and Tackler read conversions",
             "native": "scripts/gen-profile-workload.py native N: lots, metadata, balance "
                       "assertions, prices (rledger and beancount only)",
+            "booking": ".github/bench/gen_booking.py N METHOD --seed S: lot-heavy buys and partial "
+                       "sells, one variant per booking method (rledger and beancount only)",
         },
         "families": {},
         "crosscheck": {},
@@ -797,10 +903,10 @@ def main() -> int:
             raise SystemExit("generatejournal.py no longer reproduces hledger's examples/1ktxns-100accts.journal")
         log("generatejournal.py reproduces hledger's 1ktxns-100accts.journal byte for byte")
 
-    cmap = commodity_map(bins, work) if "hledger" in tools or any(
-        TOOL_BY_KEY[t].reads == "beancount" for t in tools) else {}
     plan = [("hledger", int(s)) for s in args.sizes.split(",") if s]
     plan += [("native", int(s)) for s in args.native_sizes.split(",") if s]
+    # Only the hledger journals need hledger's commodity names.
+    cmap = commodity_map(bins, work) if any(f == "hledger" for f, _ in plan) else {}
     for family, n in plan:
         t0 = time.monotonic()
         files = prepare_hledger(n, work, bins) if family == "hledger" else prepare_native(n, work)
@@ -824,6 +930,15 @@ def main() -> int:
         # The 1M journals are hundreds of MB; keep the disk for the next size.
         if n >= 1000000:
             shutil.rmtree(work / f"{family}-{n}", ignore_errors=True)
+
+    if args.booking_size:
+        t0 = time.monotonic()
+        methods = [m for m in args.booking_methods.split(",") if m]
+        res, fails = measure_booking(args.booking_size, args.booking_seed, methods, bins, work,
+                                     runs_by_size.get(args.booking_size, 1), args.cap_seconds, cap_kb)
+        doc["booking"] = res
+        doc["failures"] += fails
+        log(f"== booking {args.booking_size}: done in {time.monotonic() - t0:.0f}s")
 
     args.out.write_text(json.dumps(doc, indent=2))
     for f in doc["load_errors"]:

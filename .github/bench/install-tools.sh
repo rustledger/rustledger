@@ -26,11 +26,10 @@ LEDGER_VERSION=3.4.1
 LEDGER_SHA256=1cf012cdc8445cab0efc445064ef9b2d3f46ed0165dae803c40fe3d2b23fdaad
 # Tackler: `cargo install --locked`, as on hledger's page.
 TACKLER_VERSION=26.10.1
-# beancount 3 + beanquery (bean-query), and beancount 2, each in its own venv:
-# both install `bean-check` and `bean-query`.
+# beancount 3 + beanquery (bean-query) in a venv. (Beancount 2 was dropped
+# from the comparison; history entries that hold it still load.)
 BEANCOUNT_VERSION=3.2.3
 BEANQUERY_VERSION=0.2.0
-BEANCOUNT2_VERSION=2.3.6
 # hyperfine v2.0.0 moved `mean` under `summary.time_wall_clock` in
 # --export-json, which run_bench.py reads as `results[0].mean`. Bump with it.
 HYPERFINE_VERSION=v1.21.0
@@ -76,13 +75,10 @@ cargo install tackler --version "$TACKLER_VERSION" --locked --root "$scratch/tac
 install -m 755 "$scratch/tackler/bin/tackler" "$PREFIX/bin/tackler"
 echo "::endgroup::"
 
-echo "::group::beancount $BEANCOUNT_VERSION + beanquery $BEANQUERY_VERSION, beancount $BEANCOUNT2_VERSION"
+echo "::group::beancount $BEANCOUNT_VERSION + beanquery $BEANQUERY_VERSION"
 python3 -m venv "$PREFIX/venvs/beancount3"
 "$PREFIX/venvs/beancount3/bin/pip" install --quiet --disable-pip-version-check \
   "beancount==$BEANCOUNT_VERSION" "beanquery==$BEANQUERY_VERSION"
-python3 -m venv "$PREFIX/venvs/beancount2"
-"$PREFIX/venvs/beancount2/bin/pip" install --quiet --disable-pip-version-check \
-  "beancount==$BEANCOUNT2_VERSION"
 echo "::endgroup::"
 
 "$PREFIX/bin/hledger" --version
@@ -91,4 +87,3 @@ echo "::endgroup::"
 "$PREFIX/bin/tackler" --version
 "$PREFIX/bin/hyperfine" --version
 "$PREFIX/venvs/beancount3/bin/bean-check" --version
-"$PREFIX/venvs/beancount2/bin/bean-check" --version

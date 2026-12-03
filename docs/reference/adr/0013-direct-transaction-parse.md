@@ -206,7 +206,7 @@ Of the items the tree-less path would take without a tree, the direct parse
 reads 100% on the benchmark ledgers, 91.7% on the compat corpus and 99.5% on
 the repository's ledgers. The compat items it hands on are shapes outside
 the grammar above (for example one-letter currencies, posting flags,
-`{{ }}` total costs, negative cost numbers). Which shapes they are was not
+<span v-pre>`{{ }}`</span> total costs, negative cost numbers). Which shapes they are was not
 measured; it is the place to look for more coverage.
 
 ### Wall time against Tackler

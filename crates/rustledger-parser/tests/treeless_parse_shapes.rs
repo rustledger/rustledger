@@ -14,7 +14,8 @@
 //! in its binary parses while it counts.
 
 use rustledger_parser::{
-    StreamedBuild, parse_streamed_with, treeless_fallback_stats, treeless_parse_stats,
+    StreamedBuild, direct_parse_stats, parse_streamed_with, treeless_fallback_stats,
+    treeless_parse_stats,
 };
 
 /// An `open` (the item right after one is pinned to the tree path) and a
@@ -38,14 +39,26 @@ fn counted(source: &str) -> (usize, usize, Vec<usize>) {
     for (chunk, max_tokens) in [(0, 0), (2_048, 16_384)] {
         let (converted_before, offered_before) = treeless_parse_stats();
         let reasons_before = treeless_fallback_stats();
+        let direct_before = direct_parse_stats();
         let treeless = parse_streamed_with(source, chunk, max_tokens, StreamedBuild::Treeless);
+        assert_eq!(
+            direct_parse_stats(),
+            direct_before,
+            "the tree-less build offered items to the direct parse"
+        );
         let (converted, offered) = treeless_parse_stats();
         let reasons: Vec<usize> = treeless_fallback_stats()
             .iter()
             .zip(&reasons_before)
             .map(|((_, after), (_, before))| after - before)
             .collect();
+        let stats = (direct_parse_stats(), treeless_parse_stats());
         let tree = parse_streamed_with(source, chunk, max_tokens, StreamedBuild::Tree);
+        assert_eq!(
+            (direct_parse_stats(), treeless_parse_stats()),
+            stats,
+            "the tree build offered items to the direct or tree-less parse"
+        );
         assert_eq!(
             format!("{:?}", treeless.directives),
             format!("{:?}", tree.directives),

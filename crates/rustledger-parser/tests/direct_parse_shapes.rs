@@ -12,7 +12,9 @@
 //! The counters are process-wide, so this file holds ONE test: nothing else
 //! in its binary parses while it counts.
 
-use rustledger_parser::{StreamedBuild, direct_parse_stats, parse_streamed_with};
+use rustledger_parser::{
+    StreamedBuild, direct_parse_stats, parse_streamed_with, treeless_parse_stats,
+};
 
 /// What every item below follows: an `open` (an item right after one is
 /// pinned to the tree path, so the chunk never ends after it) and then a
@@ -35,7 +37,13 @@ fn parsed_directly_in(source: &str) -> usize {
         let (before, _) = direct_parse_stats();
         let direct = parse_streamed_with(source, chunk, max_tokens, StreamedBuild::Direct);
         let (after, _) = direct_parse_stats();
+        let stats = (direct_parse_stats(), treeless_parse_stats());
         let tree = parse_streamed_with(source, chunk, max_tokens, StreamedBuild::Tree);
+        assert_eq!(
+            (direct_parse_stats(), treeless_parse_stats()),
+            stats,
+            "the tree build offered items to the direct or tree-less parse"
+        );
         assert_eq!(
             format!("{:?}", direct.directives),
             format!("{:?}", tree.directives),
@@ -175,10 +183,31 @@ fn test_direct_parse_takes_every_documented_shape_and_declines_the_rest() {
             ));
         }
     }
+    // The file's own first item, which is never offered (with or without a
+    // BOM), and items after a leading BOM (their spans and starts shift by
+    // its three bytes, as on the tree path).
+    let plain = "2024-01-02 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n";
+    for (what, source, expected) in [
+        ("the first item of the file", plain.to_string(), 0),
+        (
+            "items after a leading BOM",
+            format!("\u{feff}{BEFORE}{plain}2024-01-03 price HOOL 5 USD\n"),
+            2,
+        ),
+        (
+            "a first item after a leading BOM",
+            format!("\u{feff}{plain}"),
+            0,
+        ),
+    ] {
+        let n = parsed_directly_in(&source);
+        if n != expected {
+            wrong.push(format!("{n} read from its tokens, not {expected}: {what}"));
+        }
+    }
     // Pinned to the tree path by the item before it: an `open` (a chunk
     // never ends right after one), and an item whose last line starts
     // inside a multi-line string (a chunk never ends on such a line).
-    let plain = "2024-01-02 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n";
     for (what, source) in [
         (
             "right after an `open`",
@@ -310,6 +339,11 @@ fn test_direct_parse_takes_every_documented_shape_and_declines_the_rest() {
             "an arithmetic amount",
             "2024-01-02 * \"n\"\n  Assets:A  (1 + 2) USD\n  Assets:B\n",
         ),
+        (
+            "an indented item",
+            "  2024-01-02 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n",
+        ),
+        ("an indented price", "  2024-01-02 price HOOL 5 USD\n"),
         (
             "a balance with a tolerance",
             "2024-01-02 balance Assets:A 5 ~ 0.01 USD\n",

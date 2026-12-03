@@ -172,6 +172,11 @@ pub(super) struct Recorder<'s> {
     posting_keys: KeySet<'s>,
     /// The last token was a blank (the column-0 comment rule).
     after_blank: bool,
+    /// The last two valid `DATE` tokens read, by start, with their value
+    /// (`parse_date_token`), oldest first: the window the direct parse reads
+    /// holds an item's date and the next item's, so its own is one of these
+    /// ([`Self::date_at`]).
+    dates: [Option<(usize, rustledger_core::NaiveDate)>; 2],
 }
 
 /// The metadata keys seen so far on one transaction or posting.
@@ -233,7 +238,20 @@ impl<'s> Recorder<'s> {
             txn_keys: KeySet::new(),
             posting_keys: KeySet::new(),
             after_blank: false,
+            dates: [None; 2],
         }
+    }
+
+    /// The value of the valid `DATE` token that starts at `start`, when it
+    /// is one of the last two this recorder read: what `parse_date_token`
+    /// gave for it, so the direct parse need not read it again. `None` when
+    /// it is not, and the caller reads it itself.
+    #[inline]
+    pub(super) fn date_at(&self, start: usize) -> Option<rustledger_core::NaiveDate> {
+        self.dates
+            .iter()
+            .flatten()
+            .find_map(|&(at, date)| (at == start).then_some(date))
     }
 
     pub(super) fn finish(self) -> LineChecks {
@@ -302,11 +320,12 @@ impl BuildObserver for Recorder<'_> {
             }
             _ => self.after_blank = false,
         }
-        if kind == K::DATE
-            && super::convert::parse_date_token(self.src.get(range.clone()).unwrap_or_default())
-                .is_none()
-        {
-            self.checks.bad_dates.push(range.start);
+        if kind == K::DATE {
+            match super::convert::parse_date_token(self.src.get(range.clone()).unwrap_or_default())
+            {
+                Some(date) => self.dates = [self.dates[1], Some((range.start, date))],
+                None => self.checks.bad_dates.push(range.start),
+            }
         }
     }
 

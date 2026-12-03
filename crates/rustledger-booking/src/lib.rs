@@ -26,6 +26,7 @@ mod book;
 mod interpolate;
 mod pad;
 mod record;
+mod unread;
 
 pub use book::{
     AppliedTransaction, BOOKING_FAILURE_CODE, BookedTransaction, BookingEngine, BookingError,
@@ -45,6 +46,7 @@ pub use pad::{
     merge_with_padding_spanned, pad_plan_reads_positions, plan_pads, process_pads, process_pads_at,
 };
 pub use record::BookingRecord;
+pub use unread::UnreadInventories;
 
 use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;

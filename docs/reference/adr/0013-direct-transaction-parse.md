@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (December 2026, an experiment). Amends
+Accepted and implemented (December 2026, #3208). On by default in the
+loader; `RLEDGER_DIRECT_PARSE=0` turns it off. Amends
 [ADR-0012](0012-treeless-loader-parse.md) (a plain item is not built at all,
 not even into the flat buffer) and
 [ADR-0010](0010-line-checks-recorded-by-the-tree-builder.md) (for such an
@@ -129,9 +130,19 @@ in general ("two grammars drift"). It is held equal by guards (below), as
 ADR-0012's two shapes of an item are. The subset is narrow, it never reports
 an error, and any shape it does not read is `None`.
 
+This is a deliberate exception to the Canonical-Function Discipline
+(AGENTS.md, rule 2), documented at both sites: the module docs of
+`cst::direct` and the comment above the emit functions in `cst::parser` name
+each other, list the guards, and give the revisit condition. Revisit when the
+emit functions change how they cut a transaction, posting or metadata line,
+or when a line check is added to the recorder: the direct parse must then
+follow, decline the shape, or be replaced by one grammar description both
+paths are generated from.
+
 ## Consequences
 
-All counts are instructions, single-threaded unless noted.
+All counts are instructions, single-threaded unless noted, measured against
+`main` at b7cb4f1 (before #3206 and #3207).
 
 ### `scripts/instr-bench.py compare` against `main`
 
@@ -220,7 +231,7 @@ Most of the direct parse's 44M is the values themselves, which every parser
 pays: dates, decimals, interned names, and the directive's allocations. The
 walk itself is about 4M. Two dates are still parsed twice (once by the
 recorder's token pass for its invalid-date check, once for the value), about
-2.8M. The goal set for this experiment, a parse of 110-130M, is not reached.
+2.8M. The goal set before this work, a parse of 110-130M, is not reached.
 What is left is mostly not structure: the lexer, the per-token window, and
 the values.
 
@@ -273,5 +284,5 @@ the values.
   declines what it does not read, so the full grammar keeps a single
   definition.
 - **Generate both from one grammar description.** That would remove the
-  second reading, but it means rewriting the builder, and it is out of scope
-  for an experiment.
+  second reading, but it means rewriting the builder, out of proportion to
+  this change. It is the revisit condition below.

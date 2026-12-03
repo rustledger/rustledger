@@ -686,6 +686,28 @@ mod test_counters {
 /// Emit one top-level item starting at `tokens[i]`: its node of `node_kind`,
 /// with the leading trivia inside it (`leading_inside`) or before it.
 /// Returns the index past the item.
+///
+/// # A deliberate second reading (Canonical-Function Discipline, rule 2)
+///
+/// This function and the emit functions it calls (`emit_transaction_body`,
+/// `emit_posting_line`, `emit_amount`, `emit_cost_spec`,
+/// `emit_price_annotation`, `emit_directive_body`) are the canonical
+/// definition of which tokens form which node. For a subset of
+/// transactions, prices and balances, `cst::direct` (ADR-0013) re-reads
+/// these decisions from the tokens, without calling them, in the loader's
+/// direct parse. Its module docs name this site. The two are held equal by
+/// the debug replay (`convert::debug_check_direct_parse`: every directly
+/// parsed item is built again here, with a fresh recorder that must record
+/// nothing, and must convert to the same directive), the on-vs-off property
+/// test (`test_direct_parse_equals_treeless_parse_on_generated_ledgers`),
+/// `streamed_parse_parity` (every comparison at all three
+/// `StreamedBuild` settings) and the fuzz modes (`fuzz_streamed_eq_whole`
+/// runs all three settings).
+///
+/// Revisit when you change how a transaction, posting or metadata line is
+/// cut here, or when the recorder gains a line check: `cst::direct` must
+/// follow, decline the shape, or both paths must be generated from one
+/// grammar description (ADR-0013, "Alternatives").
 #[allow(clippy::inline_always, clippy::too_many_arguments)]
 #[inline(always)]
 fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(

@@ -64,13 +64,38 @@
 //!   `MetaKeys` and `drop_posting_location_keys`. What the walk owns is only
 //!   which token is which, and the spans.
 //!
-//! Pinned by a debug replay (every item this converts is built into a flat
-//! item by the emit functions with a fresh recorder, which must record
-//! nothing, and converted by the green converter and the tree path, which
-//! must agree: `convert::debug_check_direct_parse`), by the
-//! `streamed_parse_parity` tests (every comparison in all three settings, a
-//! property test of direct against tree-less) and by the
-//! `fuzz_streamed_eq_whole` target, which runs every setting.
+//! # A deliberate second reading (Canonical-Function Discipline, rule 2)
+//!
+//! Which tokens form a posting, an amount, a cost, a price and a metadata
+//! line, and where an item ends, is decided canonically by the builder's
+//! emit functions in `cst::parser` (`emit_item`, `emit_transaction_body`,
+//! `emit_posting_line`, `emit_amount`, `emit_cost_spec`,
+//! `emit_price_annotation`, `emit_directive_body`). This module re-reads
+//! that decision for the subset above, on purpose: calling the emit
+//! functions is the cost it removes (ADR-0013). The paired comment above
+//! `emit_item` in `cst::parser` names this module. The two are held equal
+//! by:
+//!
+//! - **the debug replay** (`convert::debug_check_direct_parse`): every item
+//!   this converts is built again by the emit functions into a flat item
+//!   with a fresh recorder, which must end where this did and record
+//!   nothing, and converted by the green converter and by the tree path,
+//!   which must both give the same directive. Every debug test run replays
+//!   it;
+//! - **the on-vs-off property test**
+//!   (`test_direct_parse_equals_treeless_parse_on_generated_ledgers`):
+//!   direct against tree-less and against the tree, in release builds too;
+//! - **`streamed_parse_parity`**: every comparison at all three settings
+//!   (`StreamedBuild::{Tree, Treeless, Direct}`), each against the
+//!   whole-tree parse, on the simple cases, the repository's ledgers, the
+//!   fuzz regressions and, in CI, the fuzz and compat corpora;
+//! - **the fuzz modes**: `fuzz_streamed_eq_whole` runs every configuration
+//!   at all three settings.
+//!
+//! Revisit when the emit functions change how they cut a transaction,
+//! posting or metadata line, or when the recorder gains a line check: this
+//! module must then follow, decline the shape, or both paths must be
+//! generated from one grammar description (ADR-0013, "Alternatives").
 //!
 //! Beancount-specific, like the builder and the recorder it stands in for: a
 //! frontend for another grammar brings its own builder, or none.

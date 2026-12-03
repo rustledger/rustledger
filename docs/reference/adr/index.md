@@ -23,7 +23,7 @@ ADRs document significant architectural decisions made during rustledger develop
 | [ADR-0010](0010-line-checks-recorded-by-the-tree-builder.md) | The tree builder records which lines the defect checks read | Accepted |
 | [ADR-0011](0011-streamed-loader-parse.md) | The loader parses a file a chunk of items at a time | Accepted |
 | [ADR-0012](0012-treeless-loader-parse.md) | The loader converts clean items without building their tree | Accepted |
-| [ADR-0013](0013-direct-transaction-parse.md) | The loader converts plain items straight from their tokens | Proposed |
+| [ADR-0013](0013-direct-transaction-parse.md) | The loader converts plain items straight from their tokens | Accepted |
 
 ## About ADRs
 

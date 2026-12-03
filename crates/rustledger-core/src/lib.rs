@@ -75,9 +75,9 @@ pub use cost::{
 pub use decimal::{
     add_python_scale, checked_add_exact, checked_add_exact_python_scale, checked_add_python_scale,
     checked_div_python_scale, checked_exact_sum_python_scale, checked_mul_exact, checked_sub_exact,
-    checked_sub_python_scale, decimal_from_big_exact, fills_decimal, half_unit_in_last_place,
-    negate_python, py_compound_per_unit, py_div, round_dp_python, sub_python_scale, to_bigdecimal,
-    with_ideal_scale, written_allowance,
+    checked_sub_python_scale, decimal_from_big_exact, decimal_from_big_python_scale, fills_decimal,
+    half_unit_in_last_place, negate_python, py_compound_per_unit, py_div, round_dp_python,
+    sub_python_scale, to_bigdecimal, with_ideal_scale, written_allowance,
 };
 pub use directive::{
     AUTOMATIC_META, Balance, BookingDecision, Close, CommentList, Commodity, Custom, Directive,

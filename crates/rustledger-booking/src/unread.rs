@@ -52,7 +52,7 @@ use rustledger_core::{Account, Directive, IncompleteAmount};
 /// computed from, so the engine need not keep it
 /// ([`crate::BookingEngine::with_unread_inventories`]).
 ///
-/// See the [module docs](self) for the readers and the overflow bound.
+/// The `unread` module docs list the readers and the overflow bound.
 #[derive(Debug, Clone, Default)]
 pub struct UnreadInventories {
     /// Accounts with a posting at cost, a units number with no currency, or

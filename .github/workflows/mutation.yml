@@ -399,6 +399,22 @@ jobs:
           # finished sweep, whose numbers the next steps score; anything else
           # measured nothing and must fail the shard, so the summary job lists
           # it as not measured rather than scoring zeros.
+          #
+          # Tests left out of a package's mutation runs, passed to the test
+          # harness as `--skip`. `--timeout` bounds the BASELINE's test phase
+          # too, and every mutant pays the whole suite again.
+          # `test_streamed_parse_equals_whole_on_files` sweeps every ledger in
+          # the repo through every streamed, parallel and tree-less parse
+          # configuration: about 135s on its own in a debug build, most of the
+          # parser suite, and enough to time the parser baseline out at 180s
+          # here (dispatch run 47175486481, the first in which the parser
+          # baseline got past `git ls-files`). The streamed parse stays under
+          # mutation through the same file's generated-ledger and simple-case
+          # tests, and the sweep still runs in every ordinary CI test job.
+          SKIP=()
+          case "${{ matrix.package }}" in
+            rustledger-parser) SKIP=(-- -- --skip test_streamed_parse_equals_whole_on_files) ;;
+          esac
           set +e
           cargo mutants \
             --timeout "$TIMEOUT" \
@@ -406,6 +422,7 @@ jobs:
             --package "${{ matrix.package }}" \
             --shard "${{ matrix.shard }}/${{ matrix.shards }}" \
             --all-features \
+            "${SKIP[@]}" \
             2>&1 | tee mutants-output.txt
           rc=${PIPESTATUS[0]}
           set -e

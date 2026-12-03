@@ -5,11 +5,12 @@
 //! the posting/cost JSON parsing the old version had to do. See
 //! rustledger/rustledger#1401.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rustledger_core::{
     AccountTypes, Amount, CostNumber, CostSpec, Decimal, Directive, IncompleteAmount, Inventory,
     NaiveDate, OverflowError, Position, Posting, Span, Spanned, Transaction,
+    checked_add_exact_python_scale, checked_exact_sum_python_scale,
 };
 
 /// Account configuration for clamp's synthesized summaries (#1806).
@@ -181,16 +182,13 @@ fn summary_transaction(
 /// summaries balance against, so the two summary transactions net to zero
 /// on that account).
 fn earnings_transaction(
-    pnl: &HashMap<String, Decimal>,
+    pnl: &BTreeMap<String, Decimal>,
     date: NaiveDate,
     earnings: &str,
     contra: &str,
 ) -> Option<Directive> {
-    let mut currencies: Vec<&String> = pnl.keys().collect();
-    currencies.sort();
     let mut postings = Vec::new();
-    for currency in currencies {
-        let number = pnl[currency];
+    for (currency, &number) in pnl {
         if number.is_zero() {
             continue;
         }
@@ -202,6 +200,84 @@ fn earnings_transaction(
         return None;
     }
     Some(synthetic_transaction(date, postings))
+}
+
+/// The pre-`begin` Income/Expenses units per currency: what
+/// [`earnings_transaction`] rolls into `account_previous_earnings`.
+///
+/// The EXACT sum of the posting units, rounded once (with
+/// [`add_python_scale`](rustledger_core::add_python_scale)'s scale rule), so
+/// it cannot depend on the order the terms are visited. It used to fold each
+/// account's running balance out of a std `HashMap`: `rust_decimal` rounds a
+/// sum that needs more digits than its mantissa holds, so with per-account
+/// balances like `312.9666…667` (three-way `split_expenses` shares) the
+/// rounding depended on the map's per-process random order, and a windowed
+/// report printed a different ~1e-25 earnings residue on every run (#3216).
+///
+/// Stricter than Python, deliberately. beancount's `transfer_balances`
+/// rounds each account's balance in its 28-digit context before moving it,
+/// so a rounding remainder can stay behind on the income/expense account:
+/// `duxbury2015.beancount` clamped by beancount 3.2.3 keeps `-3E-28 USD` on
+/// three expense accounts and moves exactly zero to earnings. Here the
+/// exact total moves to earnings (`-9E-28 USD` on that ledger, the same
+/// grand total), and no income or expense account opens the window.
+///
+/// Cheap path first: a left fold that stays exact gives the same value in
+/// any order already. Only a currency whose fold had to round (or overflowed)
+/// is summed again through the canonical exact sum
+/// ([`checked_exact_sum_python_scale`]), the fast-then-exact split that
+/// function documents (#2404).
+///
+/// # Errors
+///
+/// [`OverflowError`] when a currency's exact total cannot be held in a
+/// `Decimal`.
+fn pnl_totals(
+    directives: &[Directive],
+    begin: NaiveDate,
+    types: &AccountTypes,
+) -> Result<BTreeMap<String, Decimal>, OverflowError> {
+    let pnl_units = || {
+        directives
+            .iter()
+            .filter(|d| d.date() < begin)
+            .filter_map(|d| match d {
+                Directive::Transaction(t) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| &t.postings)
+            .filter(|sp| types.is_income_statement(&sp.value.account))
+            .filter_map(|sp| {
+                sp.value
+                    .units
+                    .as_ref()
+                    .and_then(IncompleteAmount::as_amount)
+            })
+    };
+    // `None`: that currency's fold had to round, or overflowed.
+    let mut folded: BTreeMap<String, Option<Decimal>> = BTreeMap::new();
+    for units in pnl_units() {
+        let slot = folded
+            .entry(units.currency.to_string())
+            .or_insert(Some(Decimal::ZERO));
+        *slot = slot.and_then(|sum| checked_add_exact_python_scale(sum, units.number));
+    }
+    folded
+        .into_iter()
+        .map(|(currency, fast)| {
+            fast.or_else(|| {
+                checked_exact_sum_python_scale(
+                    pnl_units()
+                        .filter(|u| u.currency.as_str() == currency)
+                        .map(|u| u.number),
+                )
+            })
+            .map(|total| (currency.clone(), total))
+            .ok_or_else(|| OverflowError {
+                currency: currency.as_str().into(),
+            })
+        })
+        .collect()
 }
 
 /// Clamp `directives` to `[begin, end)`, synthesizing opening balances from
@@ -298,19 +374,7 @@ pub fn clamp_indexed(
         .collect();
 
     // Earnings: roll up Income/Expenses P&L.
-    let mut pnl: HashMap<String, Decimal> = HashMap::new();
-    for (account, inv) in &balances {
-        if accounts.types.is_income_statement(account) {
-            for position in inv.positions() {
-                let slot = pnl.entry(position.units.currency.to_string()).or_default();
-                *slot = slot
-                    .checked_add(position.units.number)
-                    .ok_or_else(|| OverflowError {
-                        currency: position.units.currency.clone(),
-                    })?;
-            }
-        }
-    }
+    let pnl = pnl_totals(directives, begin, &accounts.types)?;
     if let Some(earnings) = earnings_transaction(
         &pnl,
         begin,
@@ -691,6 +755,154 @@ mod tests {
         assert!(
             xyz_contra.value.cost.is_some(),
             "held-at-cost contra must keep its cost (#1656), got bare units",
+        );
+    }
+
+    /// Two three-way splits whose per-account totals need more digits than
+    /// a `Decimal` holds (`Expenses:A` totals `312.966…663`, 30 digits).
+    /// The exact P&L is `-1.1E-26 USD`: each split leaves `-1E-27` and
+    /// `-1E-26` unallocated.
+    const SPLIT_LEDGER: &str = "2015-01-01 open Income:Pay\n\
+        2015-01-01 open Expenses:A\n\
+        2015-01-01 open Expenses:B\n\
+        2015-01-01 open Expenses:C\n\
+        \n\
+        2015-01-02 * \"Split three ways\"\n  \
+          Income:Pay  -38.59 USD\n  \
+          Expenses:A  12.863333333333333333333333333 USD\n  \
+          Expenses:B  12.863333333333333333333333333 USD\n  \
+          Expenses:C  12.863333333333333333333333333 USD\n\
+        \n\
+        2015-01-03 * \"Split three ways\"\n  \
+          Income:Pay  -900.31 USD\n  \
+          Expenses:A  300.10333333333333333333333333 USD\n  \
+          Expenses:B  300.10333333333333333333333333 USD\n  \
+          Expenses:C  300.10333333333333333333333333 USD\n";
+
+    /// The `(account, number)` legs of the clamped earnings roll-up.
+    fn earnings_legs(input: &[Directive]) -> Vec<(String, Decimal)> {
+        clamp(
+            input,
+            d(2016, 1, 1),
+            d(2017, 1, 1),
+            &ClampAccounts::default(),
+        )
+        .expect("fixture fits in Decimal")
+        .iter()
+        .filter_map(|dir| match dir {
+            Directive::Transaction(t) if is_opening_summary(t) => Some(t),
+            _ => None,
+        })
+        .flat_map(|t| &t.postings)
+        .map(|p| {
+            let units = p.value.units.as_ref().and_then(IncompleteAmount::as_amount);
+            (
+                p.value.account.to_string(),
+                units.expect("synthesized legs carry units").number,
+            )
+        })
+        .collect()
+    }
+
+    /// The earnings roll-up is the EXACT sum of the pre-window P&L: here
+    /// `-1.1E-26 USD`, where a `Decimal` fold over the per-account balances
+    /// gave `-2E-26` or `0` depending on the order it met the accounts.
+    /// (beancount 3.2.3 moves `1E-25`: it rounds each account's balance in
+    /// its 28-digit context before transferring it.)
+    #[test]
+    fn test_clamp_earnings_is_the_exact_pnl() {
+        let exact: Decimal = "-0.000000000000000000000000011".parse().unwrap();
+        assert_eq!(
+            earnings_legs(&dirs(SPLIT_LEDGER)),
+            vec![
+                ("Equity:Earnings:Previous".to_string(), exact),
+                ("Equity:Opening-Balances".to_string(), -exact),
+            ],
+        );
+    }
+
+    /// The roll-up must not depend on the order anything is visited in.
+    ///
+    /// It used to fold per-account balances out of a std `HashMap`, whose
+    /// iteration order is seeded afresh for every map, so repeated calls in
+    /// one process (and every run of `rledger report … --from`) disagreed.
+    /// Repeat the call many times, and also feed every ordering of the
+    /// postings within each transaction and of the transactions themselves.
+    #[test]
+    fn test_clamp_earnings_is_order_independent() {
+        let input = dirs(SPLIT_LEDGER);
+        let expected = earnings_legs(&input);
+        for _ in 0..64 {
+            assert_eq!(earnings_legs(&input), expected);
+        }
+
+        let (opens, txns): (Vec<Directive>, Vec<Directive>) = input
+            .into_iter()
+            .partition(|dir| matches!(dir, Directive::Open(_)));
+        // Every rotation of each transaction's postings, both transaction
+        // orders.
+        for rotation in 0..4 {
+            for reverse in [false, true] {
+                let mut shuffled: Vec<Directive> = txns
+                    .iter()
+                    .map(|dir| {
+                        let Directive::Transaction(t) = dir else {
+                            unreachable!("partitioned")
+                        };
+                        let mut t = t.clone();
+                        t.postings.rotate_left(rotation);
+                        Directive::Transaction(t)
+                    })
+                    .collect();
+                if reverse {
+                    shuffled.reverse();
+                }
+                let permuted: Vec<Directive> = opens.iter().cloned().chain(shuffled).collect();
+                assert_eq!(
+                    earnings_legs(&permuted),
+                    expected,
+                    "rotation {rotation}, reversed {reverse}",
+                );
+            }
+        }
+    }
+
+    /// A P&L whose left fold overflows part-way still yields its exact
+    /// total, and one whose exact total cannot be held is refused rather
+    /// than rounded (#1863).
+    #[test]
+    fn test_clamp_earnings_escalates_past_overflow_and_refuses_it() {
+        // `Decimal::MAX` is 79228162514264337593543950335.
+        let max = "79228162514264337593543950335";
+        // The fold leaves the range at its second term (`-MAX - 1`); the
+        // exact total is `-1`.
+        let back = format!(
+            "2015-01-01 * \"big\"\n  Income:A  -{max} USD\n  Assets:X  {max} USD\n\
+             2015-01-02 * \"one\"\n  Income:B  -1 USD\n  Assets:Y  1 USD\n\
+             2015-01-03 * \"back\"\n  Expenses:C  {max} USD\n  Assets:Z  -{max} USD\n"
+        );
+        let earnings: Vec<(String, Decimal)> = earnings_legs(&dirs(&back))
+            .into_iter()
+            .filter(|(account, _)| account == "Equity:Earnings:Previous")
+            .collect();
+        assert_eq!(
+            earnings,
+            vec![("Equity:Earnings:Previous".to_string(), Decimal::from(-1))],
+        );
+
+        let huge = format!(
+            "2015-01-01 * \"big\"\n  Income:A  -{max} USD\n  Assets:X  {max} USD\n\
+             2015-01-02 * \"big\"\n  Income:B  -{max} USD\n  Assets:Y  {max} USD\n"
+        );
+        assert!(
+            clamp(
+                &dirs(&huge),
+                d(2016, 1, 1),
+                d(2017, 1, 1),
+                &ClampAccounts::default()
+            )
+            .is_err(),
+            "a P&L of -2 * Decimal::MAX cannot be summarized",
         );
     }
 }

@@ -316,3 +316,135 @@ fn json_running_total_only_when_asked_for() {
         }
     }
 }
+
+/// Three currencies, one of which (`CHF`, the widest) moves only in the first
+/// transaction and `EUR` returns to zero and comes back: the shape that pins
+/// the running column's per-currency rendering (each currency is rendered
+/// when it moves and reused while it does not).
+const MIXED: &str = r#"
+2024-01-01 open Assets:Bank
+2024-01-01 open Assets:Euro
+2024-01-01 open Assets:Franc
+2024-01-01 open Equity:Opening
+
+2024-01-02 * "open"
+  Assets:Franc   5.5 CHF
+  Equity:Opening  -5.5 CHF
+
+2024-01-03 * "Shop" "euros in"
+  Assets:Euro   10.00 EUR
+  Assets:Bank  -11.00 USD
+
+2024-01-04 * "euros out"
+  Assets:Euro  -10.00 EUR
+  Assets:Bank   11.00 USD
+
+2024-01-05 * "euros back"
+  Assets:Euro    2.50 EUR
+  Assets:Bank   -3.00 USD
+"#;
+
+#[test]
+fn register_text_is_exact_for_a_mixed_currency_ledger() {
+    let bin = require_rledger!();
+    let f = write_fixture(MIXED);
+    let path = f.path().to_str().unwrap();
+
+    let register = run(&bin, &["report", path, "register"]);
+    let expected = "\
+Transaction Register
+================================================================================
+
+2024-01-02 * open
+  Assets:Franc                                                5.5 CHF | 5.5 CHF
+  Equity:Opening                                             -5.5 CHF |
+
+2024-01-03 * Shop | euros in
+  Assets:Euro                                               10.00 EUR | 10.00 EUR
+  Assets:Bank                                              -11.00 USD | 10.00 EUR, -11.00 USD
+
+2024-01-04 * euros out
+  Assets:Euro                                              -10.00 EUR | -11.00 USD
+  Assets:Bank                                               11.00 USD |
+
+2024-01-05 * euros back
+  Assets:Euro                                                2.50 EUR | 2.50 EUR
+  Assets:Bank                                               -3.00 USD | 2.50 EUR, -3.00 USD
+
+";
+    assert_eq!(register, expected);
+}
+
+#[test]
+fn a_currency_that_moved_only_in_rows_limit_dropped_still_shows_its_total() {
+    let bin = require_rledger!();
+    let f = write_fixture(MIXED);
+    let path = f.path().to_str().unwrap();
+
+    // `--account Assets` keeps CHF's only move (the dropped first row) in the
+    // total; the rows shown move EUR and USD alone, so CHF's figure is the
+    // one the hidden row left.
+    let v = json(
+        &bin,
+        &[
+            "report",
+            path,
+            "-f",
+            "json",
+            "register",
+            "--account",
+            "Assets",
+            "--limit",
+            "2",
+        ],
+    );
+    assert_eq!(
+        running_rows(&v),
+        rows(&[
+            ("Assets:Euro", "5.5 CHF, -11.00 USD"),
+            ("Assets:Bank", "5.5 CHF"),
+            ("Assets:Euro", "5.5 CHF, 2.50 EUR"),
+            ("Assets:Bank", "5.5 CHF, 2.50 EUR, -3.00 USD"),
+        ])
+    );
+}
+
+#[test]
+fn a_running_total_past_the_ceiling_writes_no_partial_report() {
+    let bin = require_rledger!();
+    // The first transaction's rows are fine; the second's total overflows.
+    // The report is refused before its first row, not cut off after it.
+    let f = write_fixture(
+        "2024-01-01 open Assets:A\n\
+         2024-01-01 open Assets:B\n\
+         2024-01-01 open Equity:E1\n\
+         2024-01-01 open Equity:E2\n\
+         2024-01-15 * \"small\"\n\
+        \x20 Assets:A    1 USD\n\
+        \x20 Equity:E1  -1 USD\n\
+         2024-02-01 * \"two big asset legs\"\n\
+        \x20 Assets:A    40000000000000000000000000000 USD\n\
+        \x20 Assets:B    40000000000000000000000000000 USD\n\
+        \x20 Equity:E1  -40000000000000000000000000000 USD\n\
+        \x20 Equity:E2  -40000000000000000000000000000 USD\n",
+    );
+    let path = f.path().to_str().unwrap();
+    for args in [
+        &["report", path, "register"][..],
+        &["report", path, "-f", "csv", "register"][..],
+        &["report", path, "-f", "json", "register"][..],
+    ] {
+        let out = run_raw(&bin, args);
+        assert!(!out.status.success(), "{args:?} must fail");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?} wrote a partial report: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("exceeds the representable range"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

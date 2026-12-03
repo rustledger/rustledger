@@ -3636,16 +3636,15 @@ impl Inventory {
 /// the segment-boundary rule (`Assets:BankAlias` does NOT match `Assets:Bank`)
 /// is shared.
 ///
-/// This is the single source for that sum, used by both the booking pad engine
-/// and the Late balance validator. They previously computed the pad/assertion
-/// difference differently — booking summed only the leaf account
-/// (`Inventory::units`) while the validator summed sub-accounts — so a pad
-/// targeting a non-leaf account inserted the wrong synthetic amount.
+/// The unindexed reference scan for that sum. No production code calls it:
+/// the Late balance validator answers a `balance` assertion with
+/// `rustledger-validate`'s `sum_account_subtree`, a range query through
+/// [`for_each_strict_subaccount`], and this O(accounts) scan is the oracle
+/// that function's parity test compares it against. It folds in the order
+/// `inventories` yields, with a plain `checked_add`.
 ///
 /// Returns `None` when the sum leaves `rust_decimal`'s range (`Decimal`'s
-/// `Sum` impl panics rather than wrapping). Both callers surface that as a
-/// diagnostic on the assertion/pad rather than asserting against a clamped
-/// total (#1863).
+/// `Sum` impl panics rather than wrapping), the contract #1863 pins.
 pub fn sum_account_and_subaccounts<'a, I>(
     inventories: I,
     account: &str,

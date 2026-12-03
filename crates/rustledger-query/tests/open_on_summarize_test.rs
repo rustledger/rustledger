@@ -885,3 +885,138 @@ fn other_accounts_on_a_synthesized_self_transfer() {
         ],
     );
 }
+
+/// Two three-way splits whose per-account totals need more digits than a
+/// `Decimal` holds (`Expenses:A` totals `312.966…663`, 30 digits), from
+/// #3216. Each split leaves a little unallocated (`-1E-27`, then `-1E-26`),
+/// inside the tolerance, so the postings before 2016 sum to `-1.1E-26 USD`.
+const SPLITS: &str = r#"
+2015-01-01 open Income:Pay
+2015-01-01 open Expenses:A
+2015-01-01 open Expenses:B
+2015-01-01 open Expenses:C
+
+2015-01-02 * "Split three ways"
+  Income:Pay    -38.59 USD
+  Expenses:A     12.863333333333333333333333333 USD
+  Expenses:B     12.863333333333333333333333333 USD
+  Expenses:C     12.863333333333333333333333333 USD
+
+2015-01-03 * "Split three ways"
+  Income:Pay   -900.31 USD
+  Expenses:A    300.10333333333333333333333333 USD
+  Expenses:B    300.10333333333333333333333333 USD
+  Expenses:C    300.10333333333333333333333333 USD
+"#;
+
+/// `OPEN ON` books the EXACT conversion residual and earnings, `-1.1E-26 USD`
+/// unbalanced and `-1.1E-26 USD` of P&L. rledger used to sum the per-account
+/// balances in a `Decimal`, which rounded the total to exactly zero, so this
+/// query returned no rows.
+///
+/// Stricter than Python, deliberately (the #1240 exact-residual tier):
+/// bean-query 3.2.3 books `+7E-26` conversions and `+1E-25` earnings here,
+/// because beancount adds in its 28-digit context and rounds each account's
+/// balance before transferring it.
+#[test]
+fn open_on_books_the_exact_residual_and_earnings() {
+    assert_rows(
+        &rows(
+            SPLITS,
+            "SELECT date, flag, account, position FROM OPEN ON 2016-01-01",
+        ),
+        &[
+            &[
+                "2015-12-31",
+                "S",
+                "Equity:Conversions:Previous",
+                "0.000000000000000000000000011 USD",
+            ],
+            &[
+                "2015-12-31",
+                "S",
+                "Equity:Opening-Balances",
+                "-0.000000000000000000000000011 USD",
+            ],
+            &[
+                "2015-12-31",
+                "S",
+                "Equity:Earnings:Previous",
+                "-0.000000000000000000000000011 USD",
+            ],
+            &[
+                "2015-12-31",
+                "S",
+                "Equity:Opening-Balances",
+                "0.000000000000000000000000011 USD",
+            ],
+        ],
+        "the exact residual and P&L before the date",
+    );
+    // After the first split only: every balance fits, and beancount still
+    // leaves `3E-27` on each expense account (its 28-digit rounding of
+    // `12.863…333`); here they are cleared, and the residual is `1E-27`.
+    assert_rows(
+        &rows(
+            SPLITS,
+            "SELECT account, position FROM OPEN ON 2015-01-03 WHERE flag = 'S'",
+        ),
+        &[
+            &[
+                "Equity:Conversions:Previous",
+                "0.000000000000000000000000001 USD",
+            ],
+            &[
+                "Equity:Opening-Balances",
+                "-0.000000000000000000000000001 USD",
+            ],
+            &[
+                "Equity:Earnings:Previous",
+                "-0.000000000000000000000000001 USD",
+            ],
+            &[
+                "Equity:Opening-Balances",
+                "0.000000000000000000000000001 USD",
+            ],
+        ],
+        "no expense account survives the clear",
+    );
+}
+
+/// `CLOSE` books the exact residual of the period too: `1.1E-26 USD`, where a
+/// `Decimal` running balance rounded it to `1E-26` (bean-query 3.2.3:
+/// `7E-26`). With `OPEN ON` first, the summaries carry the residual before
+/// the date exactly, so `CLOSE` converts only the period's own.
+#[test]
+fn close_books_the_exact_residual() {
+    assert_rows(
+        &rows(
+            SPLITS,
+            "SELECT account, position FROM CLOSE ON 2016-01-01 WHERE flag = 'C'",
+        ),
+        &[&[
+            "Equity:Conversions:Current",
+            "0.000000000000000000000000011 USD",
+        ]],
+        "the exact residual of the period",
+    );
+    assert_rows(
+        &rows(
+            SPLITS,
+            "SELECT account, position FROM OPEN ON 2015-01-03 CLOSE ON 2016-01-01 WHERE flag = 'C'",
+        ),
+        &[&[
+            "Equity:Conversions:Current",
+            "0.00000000000000000000000001 USD",
+        ]],
+        "the period's own residual, the earlier one is in the summaries",
+    );
+    assert!(
+        rows(
+            SPLITS,
+            "SELECT flag FROM OPEN ON 2016-01-01 CLOSE ON 2017-01-01 WHERE flag = 'C'",
+        )
+        .is_empty(),
+        "the summaries net to zero at cost: nothing is left to convert",
+    );
+}

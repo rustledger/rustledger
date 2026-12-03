@@ -1,5 +1,5 @@
 # Put the benchmark's pinned tools on PATH: hledger, ledger, Tackler,
-# hyperfine, and beancount 3 / beancount 2 venvs (BC3_BIN, BC2_BIN). They are
+# hyperfine, and the beancount 3 venv (BC3_BIN). They are
 # built or downloaded by ../install-tools.sh, which holds every version pin,
 # and cached under a key that hashes it, so a pin bump rebuilds and nothing
 # else does. Needs a Rust toolchain on PATH first (Tackler is `cargo install`ed
@@ -13,7 +13,8 @@ runs:
       id: python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        # beancount 2.3.6 publishes wheels up to CPython 3.12.
+        # The interpreter every published number used; changing it changes
+        # beancount's times (and the tools cache key).
         python-version: '3.11'
     - name: ledger's libraries
       shell: bash
@@ -46,10 +47,7 @@ runs:
       run: |
         set -euo pipefail
         echo "$HOME/bench-tools/bin" >> "$GITHUB_PATH"
-        {
-          echo "BC3_BIN=$HOME/bench-tools/venvs/beancount3/bin"
-          echo "BC2_BIN=$HOME/bench-tools/venvs/beancount2/bin"
-        } >> "$GITHUB_ENV"
+        echo "BC3_BIN=$HOME/bench-tools/venvs/beancount3/bin" >> "$GITHUB_ENV"
         # Every tool must run from the cache, not only after a fresh install.
         t="$HOME/bench-tools"
         "$t/bin/hledger" --version
@@ -57,4 +55,3 @@ runs:
         "$t/bin/tackler" --version
         "$t/bin/hyperfine" --version
         "$t/venvs/beancount3/bin/bean-check" --version
-        "$t/venvs/beancount2/bin/bean-check" --version

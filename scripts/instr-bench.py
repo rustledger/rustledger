@@ -208,6 +208,13 @@ WORKLOADS: tuple[Workload, ...] = (
         ("query", "{file}", Q_GROUPBY),
         why="BQL GROUP BY over lots at cost",
     ),
+    Workload(
+        "report/register/hledger",
+        "hledger",
+        ("report", "{file}", "register"),
+        why="`rledger report register` as the cross-tool benchmark runs it: a running "
+        "total over 26 commodities after each of 200k postings",
+    ),
     # `rledger-lsp` sessions (instr_bench_lsp.py). Each count is the whole
     # server process, initialize to exit, so it includes startup and the
     # shutdown, which are small and fixed next to a 10k-transaction ledger.

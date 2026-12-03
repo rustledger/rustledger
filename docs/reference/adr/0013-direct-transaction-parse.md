@@ -142,41 +142,52 @@ paths are generated from.
 ## Consequences
 
 All counts are instructions, single-threaded unless noted, measured against
-`main` at b7cb4f1 (before #3206 and #3207).
+`main` at d22836a (with #3206 and #3207), the base this was rebased onto.
 
 ### `scripts/instr-bench.py compare` against `main`
 
 | Workload | `main` | direct | Change |
 |----------|-------:|-------:|-------:|
-| `check/simple` | 168.5M | 133.2M | -21.0% |
-| `check/investment` | 315.9M | 263.1M | -16.7% |
-| `check/tagged` | 264.1M | 213.5M | -19.2% |
-| `check/multicurrency` | 263.7M | 213.9M | -18.9% |
-| `check/fifo` | 312.2M | 263.1M | -15.7% |
-| `check/metadata` | 410.1M | 356.7M | -13.0% |
-| `check/hledger` (100K) | 2.39G | 1.84G | -22.8% |
-| `check/errors` | 250.8M | 246.2M | -1.8% |
-| `check-json/errors` | 129.7M | 125.1M | -3.6% |
-| `check/junkline` | 31.7M | 31.7M | +0.2% |
-| `query/journal/simple` | 323.2M | 287.8M | -11.0% |
-| `query/groupby/simple` | 223.3M | 187.8M | -15.9% |
-| `query/groupby/investment` | 429.1M | 376.3M | -12.3% |
+| `check/simple` | 166.7M | 130.2M | -21.9% |
+| `check/investment` | 313.2M | 259.3M | -17.2% |
+| `check/tagged` | 262.2M | 210.5M | -19.7% |
+| `check/multicurrency` | 261.2M | 210.3M | -19.5% |
+| `check/fifo` | 309.7M | 259.5M | -16.2% |
+| `check/metadata` | 408.6M | 354.1M | -13.3% |
+| `check/hledger` (100K) | 2.35G | 1.80G | -23.7% |
+| `check/errors` | 250.3M | 245.7M | -1.9% |
+| `check-json/errors` | 129.3M | 124.5M | -3.7% |
+| `check/junkline` | 31.6M | 31.6M | +0.03% |
+| `check-json/junkline` | 45.2M | 45.2M | +0.02% |
+| `query/journal/simple` | 321.3M | 284.7M | -11.4% |
+| `query/groupby/simple` | 221.4M | 184.9M | -16.5% |
+| `query/groupby/investment` | 426.5M | 372.6M | -12.6% |
 | `format/*`, `check-warm/simple` | | | 0.0% |
 
 ### Callgrind, `rledger check --no-cache`, `RLEDGER_PARALLEL_PARSE=0 RLEDGER_BOOKING_THREADS=1`
 
 | Ledger | Phase | `main` | direct | Change |
 |--------|-------|-------:|-------:|-------:|
-| `r10000` | whole run | 264.7M | 210.8M | -20.4% |
-| `r10000` | parse (`parse_source`) | 193.1M | 139.1M | -28.0% |
-| `r10000` | booking and validation (`process`) | 59.1M | 59.2M | 0.0% |
-| `r100000` | whole run | 2.424G | 1.885G | -22.2% |
-| `r100000` | parse (`parse_source`) | 1.826G | 1.287G | -29.5% |
-| `r100000` | booking and validation (`process`) | 499.3M | 499.3M | 0.0% |
+| `r10000` | whole run | 260.6M | 205.6M | -21.1% |
+| `r10000` | parse (`parse_source`) | 193.1M | 138.0M | -28.6% |
+| `r10000` | everything else | 67.5M | 67.6M | 0.0% |
+| `r100000` | whole run | 2.388G | 1.837G | -23.1% |
+| `r100000` | parse (`parse_source`) | 1.826G | 1.276G | -30.1% |
+| `r100000` | everything else | 561.4M | 561.4M | 0.0% |
 
 The off switch is the tree-less parse as it was: under
-`RLEDGER_DIRECT_PARSE=0` the 10K run costs 264.74M against `main`'s 264.71M
-(+0.01%), and the 100K run 2.4241G against 2.4238G.
+`RLEDGER_DIRECT_PARSE=0` the 10K run costs 260.65M against `main`'s 260.61M
+(+0.02%), and the 100K run 2.3882G against 2.3878G (+0.02%).
+
+**The gains stack with #3207's** (which skips re-interning the names a
+one-file parse already shares). Before the rebase, against `main` at b7cb4f1,
+this change took the 10K run from 264.7M to 210.8M and the 100K run from
+2.424G to 1.885G. #3207 took `main` down by 4.1M and 36M. Across the same
+rebase, this branch went down by 5.2M and 47M. None of #3207's gain was lost:
+the direct parse hands out names from the same shared table (`ParseStrings`)
+as the tree-less path, so #3207's skip applies to it as well. The
+`parse_shares_names_drift_guard` test of #3207 now runs the direct builds
+too.
 
 ### Coverage
 
@@ -203,20 +214,24 @@ measured; it is the place to look for more coverage.
 `hyperfine -N`, release build with `mimalloc` (what ships), default threads,
 `rledger check --no-cache` against
 `tackler --config tackler.toml --input.file` on the same journals, means of
-30 runs (10K) and 15 runs (100K). The machine was shared (load about 5 on 16
-cores), so a wall-time difference under about 10% is noise.
+30 runs (10K) and 15 runs (100K), `main` at d22836a. The machine was shared
+but quiet at the time (load about 1.5-2.6 on 16 cores).
 
 | Size | `main` | direct | Tackler |
 |------|-------:|-------:|--------:|
-| 10K | 26.0 ms (user 35.5 ms) | 23.5 ms (user 28.1 ms) | 18.7 ms (user 14.2 ms) |
-| 100K | 177.5 ms (user 296 ms) | 149.1 ms (user 230 ms) | 143.8 ms (user 130 ms) |
+| 10K | 20.8 ± 0.8 ms (user 29.8 ms) | 20.0 ± 1.0 ms (user 26.1 ms) | 16.8 ± 0.8 ms (user 13.1 ms) |
+| 100K | 138.2 ± 4.0 ms (user 240 ms) | 123.0 ± 3.4 ms (user 197 ms) | 134.6 ± 1.0 ms (user 122 ms) |
 
-Single-threaded, rledger's whole 10K run is now 211M instructions against
-Tackler's 178M (1.18x, from 1.49x).
+At 100K rledger is now faster than Tackler in wall time (on more than one
+core); at 10K the difference to `main` is within the noise, and both carry
+about 24 ms of system time that Tackler does not (3.5 ms), which this change
+does not touch. Single-threaded, rledger's whole 10K run is now 206M
+instructions against Tackler's 178M (1.16x, from 1.46x on this `main`).
 
 ### What remains of the parse
 
-Of the 139M left at 10K:
+Of the 138M left at 10K (the parts measured before the rebase; the rebase
+moved the parse by 1M):
 
 | Part | Instructions |
 |------|-------------:|

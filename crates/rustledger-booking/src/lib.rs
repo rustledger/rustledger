@@ -29,10 +29,10 @@ mod record;
 mod unread;
 
 pub use book::{
-    AppliedTransaction, BOOKING_FAILURE_CODE, BookedTransaction, BookingEngine, BookingError,
-    CapitalGain, LedgerBookResult, PreBooked, PreBooker, RealizeError, TransactionReplay,
-    account_balances, book, book_transactions, clear_interpolated_marks, posting_lot_total,
-    present_inventory,
+    AppliedTransaction, BOOKING_FAILURE_CODE, Balances, BookedTransaction, BookingEngine,
+    BookingError, CapitalGain, LedgerBookResult, PreBooked, PreBooker, RealizeError,
+    TransactionReplay, account_balances, book, book_transactions, clear_interpolated_marks,
+    posting_lot_total, present_inventory,
 };
 pub use interpolate::{
     AmbiguousElision, InterpolationError, InterpolationResult, Rollback, UnknownGroup,

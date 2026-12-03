@@ -35,18 +35,25 @@
 //!   income-statement balance to `account_current_earnings`, flagged `T`,
 //!   dated the last entry's date.
 //!
-//! One deliberate difference: beancount totals each account with plain
-//! inventory addition, and rledger realizes it through the booking engine,
-//! as `BALANCES` and `report balances` do. The two agree for every method
-//! beancount has. For AVERAGE, which beancount lacks, plain addition leaves
-//! a reduction booked at the pooled cost as a dangling lot (#1985), and the
-//! engine gives the holding the account actually has.
+//! Two deliberate differences:
+//!
+//! - beancount totals each account with plain inventory addition, and
+//!   rledger realizes it through the booking engine, as `BALANCES` and
+//!   `report balances` do. The two agree for every method beancount has. For
+//!   AVERAGE, which beancount lacks, plain addition leaves a reduction booked
+//!   at the pooled cost as a dangling lot (#1985), and the engine gives the
+//!   holding the account actually has.
+//! - The conversion residual (`OPEN ON`, `CLOSE`) and the earnings `OPEN ON`
+//!   moves are summed exactly from the postings, where beancount sums in its
+//!   28-digit context and rounds every account it transfers (see
+//!   `exact_cost_totals`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustledger_core::{
-    Amount, CostNumber, CostSpec, Directive, Inventory, NaiveDate, Position, Posting, Transaction,
+    Amount, CostNumber, CostSpec, Currency, Decimal, Directive, Inventory, NaiveDate, Position,
+    Posting, Transaction, checked_add_exact_python_scale, checked_exact_sum_python_scale,
     python_inventory_str,
 };
 
@@ -131,6 +138,118 @@ fn add_amount(inventory: &mut Inventory, amount: Amount) -> Result<(), QueryErro
     inventory
         .add(Position::simple(amount))
         .map_err(|e| QueryError::Evaluation(format!("OPEN ON: {e}")))
+}
+
+/// A visitor over a set of postings, each with its transaction's date. Called
+/// once for the totals, and once more only when a total has to escalate.
+type EachPosting<'f> = dyn Fn(&mut dyn FnMut(&Posting, NaiveDate) -> Result<(), QueryError>) -> Result<(), QueryError>
+    + 'f;
+
+/// A posting's amount at cost, as [`cost_amount`] values its position;
+/// `None` for a posting with no amount.
+fn posting_cost(posting: &Posting, date: NaiveDate) -> Result<Option<Amount>, QueryError> {
+    posting
+        .amount()
+        .map(|units| {
+            cost_amount(&Position::from_posting(
+                units,
+                posting.cost.as_deref(),
+                date,
+            ))
+        })
+        .transpose()
+}
+
+/// Each currency's total at cost over the postings `each` visits, summed
+/// EXACTLY and rounded once, with
+/// [`add_python_scale`](rustledger_core::add_python_scale)'s scale rule.
+///
+/// The conversion residual and the earnings that `OPEN ON` and `CLOSE` book
+/// are differences of large balances, and the dust that is left is the whole
+/// answer. Summing per-account balances in a `Decimal` rounds each balance
+/// that needs more digits than the mantissa holds (three-way
+/// `split_expenses` shares make `312.966…663`, 30 digits), and then rounds
+/// the running total again: the issue #3216 ledger came to exactly zero, so
+/// `OPEN ON 2016-01-01` returned no rows, where the postings before it leave
+/// `-1.1E-26 USD` unbalanced.
+///
+/// Stricter than Python, deliberately (the #1240 exact-residual tier, and
+/// what `rustledger_ops::clamp`'s `pnl_totals` does for `report --from`):
+/// beancount's `summarize.open` and `close` add in its 28-digit context, and
+/// `transfer_balances` rounds each account's balance before moving it, so
+/// bean-query 3.2.3 books `+7E-26` conversions and `+1E-25` earnings on that
+/// ledger, and on `duxbury2015.beancount` leaves `-3E-28 USD` on three
+/// expense accounts it was meant to clear. Here the exact totals move, and no
+/// income or expense account is left with a balance.
+///
+/// Cheap path first: a left fold that stays exact gives the same value in any
+/// order. Only a currency whose fold had to round, or overflowed, is summed
+/// again through the canonical [`checked_exact_sum_python_scale`] (#2404).
+///
+/// # Errors
+///
+/// A cost out of range, or an exact total no `Decimal` can hold.
+fn exact_cost_totals(each: &EachPosting<'_>) -> Result<BTreeMap<Currency, Decimal>, QueryError> {
+    // `None`: that currency's fold had to round, or overflowed.
+    let mut folded: BTreeMap<Currency, Option<Decimal>> = BTreeMap::new();
+    each(&mut |posting, date| {
+        if let Some(cost) = posting_cost(posting, date)? {
+            let slot = folded.entry(cost.currency).or_insert(Some(Decimal::ZERO));
+            *slot = slot.and_then(|sum| checked_add_exact_python_scale(sum, cost.number));
+        }
+        Ok(())
+    })?;
+    let mut escalated: BTreeMap<Currency, Vec<Decimal>> = folded
+        .iter()
+        .filter(|(_, fast)| fast.is_none())
+        .map(|(currency, _)| (currency.clone(), Vec::new()))
+        .collect();
+    if !escalated.is_empty() {
+        each(&mut |posting, date| {
+            if let Some(cost) = posting_cost(posting, date)?
+                && let Some(terms) = escalated.get_mut(&cost.currency)
+            {
+                terms.push(cost.number);
+            }
+            Ok(())
+        })?;
+    }
+    folded
+        .into_iter()
+        .map(|(currency, fast)| {
+            let total = match fast {
+                Some(total) => Some(total),
+                None => escalated
+                    .remove(&currency)
+                    .and_then(checked_exact_sum_python_scale),
+            };
+            total
+                .map(|total| (currency.clone(), total))
+                .ok_or_else(|| QueryError::Evaluation(format!("the total of {currency} overflows")))
+        })
+        .collect()
+}
+
+/// The non-zero `totals`, in the order `order` first names their currencies
+/// (the order the summaries list them in, as beancount does), then any other
+/// in currency order.
+fn ordered_amounts<'c>(
+    order: impl IntoIterator<Item = &'c Currency>,
+    mut totals: BTreeMap<Currency, Decimal>,
+) -> Vec<Amount> {
+    let mut amounts = Vec::new();
+    for currency in order {
+        if let Some(number) = totals.remove(currency) {
+            amounts.push(Amount::new(number, currency.clone()));
+        }
+    }
+    amounts.extend(
+        totals
+            .into_iter()
+            .map(|(currency, number)| Amount::new(number, currency)),
+    );
+    amounts.retain(|amount| !amount.number.is_zero());
+    amounts
 }
 
 /// A running balance with Python beancount's `Inventory` ordering: positions
@@ -227,42 +346,68 @@ impl Executor<'_> {
             .map(|(account, inventory)| (account.to_string(), inventory.clone()))
             .collect();
 
+        // Every posting before the date, for the exact totals below.
+        let before_open: &EachPosting<'_> = &|visit| {
+            for directive in self.resolved_directives() {
+                if let Directive::Transaction(txn) = directive
+                    && txn.date < open
+                {
+                    for posting in &txn.postings {
+                        visit(posting, txn.date)?;
+                    }
+                }
+            }
+            Ok(())
+        };
+
         // 1. Conversions: the balances' total at cost, booked negated to the
-        //    conversions account when it is not zero.
+        //    conversions account when it is not zero. The total is the exact
+        //    one (see `exact_cost_totals`); the balances only give the order.
         let mut at_cost = Inventory::new();
         for inventory in balances.values() {
             for position in inventory.positions() {
                 add_amount(&mut at_cost, cost_amount(position)?)?;
             }
         }
-        let residual: Vec<Amount> = at_cost
+        let order: Vec<Currency> = at_cost
             .positions()
-            .filter(|p| !p.units.number.is_zero())
-            .map(|p| Amount::new(-p.units.number, p.units.currency.clone()))
+            .map(|p| p.units.currency.clone())
             .collect();
+        let residual = ordered_amounts(&order, exact_cost_totals(before_open)?);
         if !residual.is_empty() {
             let conversions = balances
                 .entry(self.summary_accounts.previous_conversions.clone())
                 .or_default();
             for amount in residual {
-                add_amount(conversions, amount)?;
+                add_amount(conversions, Amount::new(-amount.number, amount.currency))?;
             }
         }
 
-        // 2. Clear: income and expenses move to earnings, at cost.
+        // 2. Clear: income and expenses move to earnings, at cost, their
+        //    exact total (as for the conversions).
         let income_statement: Vec<String> = balances
             .keys()
             .filter(|account| self.account_types.is_income_statement(account))
             .cloned()
             .collect();
-        let mut earnings = Vec::new();
+        let mut order = Vec::new();
         for account in income_statement {
             if let Some(inventory) = balances.remove(&account) {
                 for position in inventory.positions() {
-                    earnings.push(cost_amount(position)?);
+                    order.push(cost_amount(position)?.currency);
                 }
             }
         }
+        let pnl = exact_cost_totals(&|visit| {
+            before_open(&mut |posting, date| {
+                if self.account_types.is_income_statement(&posting.account) {
+                    visit(posting, date)
+                } else {
+                    Ok(())
+                }
+            })
+        })?;
+        let earnings = ordered_amounts(&order, pnl);
         if !earnings.is_empty() {
             let target = balances
                 .entry(self.summary_accounts.previous_earnings.clone())
@@ -393,7 +538,8 @@ impl Executor<'_> {
     /// cost negated into `account_current_conversions`, each posting priced
     /// at zero in `conversion_currency` as beancount prices it (the one
     /// place its balance rule is bent; see beancount's `conversions`).
-    /// `None` when the balance at cost is already zero.
+    /// `None` when the balance at cost is already zero. The balance is the
+    /// exact sum of the period's postings at cost ([`exact_cost_totals`]).
     ///
     /// # Errors
     ///
@@ -403,35 +549,48 @@ impl Executor<'_> {
         stream: &[(Option<usize>, EntryRef<'_>)],
         date: NaiveDate,
     ) -> Result<Option<Arc<Transaction>>, QueryError> {
-        let mut balance = OrderedBalance::default();
-        for txn in stream.iter().filter_map(|(_, entry)| entry.transaction()) {
-            for posting in &txn.postings {
-                if let Some(units) = posting.amount() {
-                    balance.add(&Position::from_posting(
-                        units,
-                        posting.cost.as_deref(),
-                        txn.date,
-                    ))?;
+        let in_stream: &EachPosting<'_> = &|visit| {
+            for txn in stream.iter().filter_map(|(_, entry)| entry.transaction()) {
+                for posting in &txn.postings {
+                    visit(posting, txn.date)?;
                 }
             }
-        }
+            Ok(())
+        };
+        let mut balance = OrderedBalance::default();
+        in_stream(&mut |posting, date| {
+            if let Some(units) = posting.amount() {
+                balance.add(&Position::from_posting(
+                    units,
+                    posting.cost.as_deref(),
+                    date,
+                ))?;
+            }
+            Ok(())
+        })?;
         let mut at_cost = OrderedBalance::default();
         for position in &balance.positions {
             at_cost.add(&Position::simple(cost_amount(position)?))?;
         }
-        if at_cost.positions.is_empty() {
+        // The balance gives the narration and the order; the amounts booked
+        // are the exact totals (see `exact_cost_totals`).
+        let residual = ordered_amounts(
+            at_cost.positions.iter().map(|p| &p.units.currency),
+            exact_cost_totals(in_stream)?,
+        );
+        if residual.is_empty() {
             return Ok(None);
         }
         let mut txn =
             Transaction::new(date, format!("Conversion for {}", balance.render())).with_flag('C');
-        for position in &at_cost.positions {
+        for amount in residual {
             txn = txn.with_synthesized_posting(
                 Posting::new(
                     self.summary_accounts.current_conversions.as_str(),
-                    Amount::new(-position.units.number, position.units.currency.clone()),
+                    Amount::new(-amount.number, amount.currency),
                 )
                 .with_price(rustledger_core::PriceAnnotation::unit(Amount::new(
-                    rustledger_core::Decimal::ZERO,
+                    Decimal::ZERO,
                     self.summary_accounts.conversion_currency.as_str(),
                 ))),
             );

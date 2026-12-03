@@ -573,3 +573,50 @@ fn green_equals_red_on_the_node_shape_rules() {
         );
     }
 }
+
+/// Every input committed under `fuzz/regressions/fuzz_green_eq_red` parses
+/// the same on the green and the red path: the `fuzz_green_eq_red` target's
+/// property, replayed by `cargo test`.
+///
+/// `cargo test` runs no fuzz target, so before this the files there were
+/// replayed only by `cargo fuzz`, and so were the green converter's branches
+/// that only fuzz inputs reach: a mutation run found three mutants of
+/// `cst/green.rs` (a second currency in an amount, a price annotation's
+/// amount, the orphaned-amount-prefix scan) that only the fuzz target
+/// killed. The inputs that kill them are committed there, minimized, and
+/// listed in its README.
+#[test]
+fn green_equals_red_on_fuzz_regressions() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regressions/fuzz_green_eq_red");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read_dir({}): {e}", dir.display()))
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.file_name().is_some_and(|name| name != "README.md"))
+        .collect();
+    files.sort();
+    // Not vacuous: an emptied or moved directory must fail, not pass.
+    assert!(
+        files.len() >= 6,
+        "{} holds {} inputs; expected the committed regressions",
+        dir.display(),
+        files.len()
+    );
+    for path in files {
+        let bytes = std::fs::read(&path).expect("a regression input");
+        // The target skips what is not UTF-8; so does this.
+        let Ok(source) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let green = observables(&parse(source));
+        let red = observables(&parse_red_only(source));
+        for ((name, g), (_, r)) in green.iter().zip(red.iter()) {
+            assert_eq!(
+                g,
+                r,
+                "green vs red diverged on `{name}` for {}:\n{source}",
+                path.display()
+            );
+        }
+    }
+}

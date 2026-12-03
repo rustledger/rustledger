@@ -43,6 +43,8 @@ pub mod bom;
 pub mod cst;
 mod diagnostics;
 mod error;
+#[cfg(test)]
+mod linear_time;
 pub mod logos_lexer;
 
 /// Opinionated CST-backed formatter entries.

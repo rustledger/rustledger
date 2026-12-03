@@ -340,3 +340,60 @@ fn test_check_repeated_plugin_across_includes_runs_once() {
         );
     }
 }
+
+/// A cache file cut short is a miss, not a load of half a ledger: the run
+/// parses afresh, reports what a whole cache reports, and saves a whole cache
+/// again, which the next run hits. No temporary file is left beside it.
+#[test]
+fn test_check_truncated_cache_is_rejected_and_rebuilt() {
+    let bin = require_rledger!();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("ledger.beancount");
+    let mut src = String::from(CHILD);
+    for i in 0..200 {
+        src.push_str(&format!(
+            "2020-02-01 * \"Store {i}\"\n  Expenses:Food   {i}.50 USD\n  Assets:Cash\n"
+        ));
+    }
+    std::fs::write(&file, src).expect("write ledger");
+    let cache = dir.path().join(".ledger.beancount.cache");
+
+    let cold = check(&bin, &file, &[]);
+    assert!(cold.status.success());
+    let whole = std::fs::read(&cache).expect("the cold run writes the cache");
+
+    for cut in [whole.len() / 2, whole.len() - 1] {
+        std::fs::write(&cache, &whole[..cut]).expect("truncate cache");
+        let rerun = check(&bin, &file, &["--verbose"]);
+        assert!(rerun.status.success());
+        let out = String::from_utf8_lossy(&rerun.stdout);
+        assert!(
+            !out.contains("(from cache)"),
+            "a cache cut to {cut} of {} bytes must not be served: {out}",
+            whole.len()
+        );
+        assert_eq!(
+            std::fs::read(&cache).expect("read rebuilt cache"),
+            whole,
+            "the rerun rebuilds the whole cache"
+        );
+        let warm = check(&bin, &file, &["--verbose"]);
+        assert!(warm.status.success());
+        assert!(
+            String::from_utf8_lossy(&warm.stdout).contains("(from cache)"),
+            "the rebuilt cache is hit"
+        );
+        assert_eq!(
+            check(&bin, &file, &[]).stdout,
+            cold.stdout,
+            "a hit on the rebuilt cache reports what the cold run reported"
+        );
+    }
+
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".ledger.beancount.cache", "ledger.beancount"]);
+}

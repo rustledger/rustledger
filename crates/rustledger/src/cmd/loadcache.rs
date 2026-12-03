@@ -92,7 +92,7 @@ pub fn load_result_cached(
         let _ = writeln!(err, "Loading {}...", file.display());
     }
     let mut loader = Loader::new().with_display_context(display_context);
-    let result = loader
+    let mut result = loader
         .load(file)
         .with_context(|| format!("failed to load {}", file.display()))?;
 
@@ -118,8 +118,12 @@ pub fn load_result_cached(
             files
         };
 
-        let entry = CacheEntry {
-            directives: result.directives.clone(),
+        // The directives are lent to the entry for the save and taken back
+        // after it rather than cloned: cloning every directive, and dropping
+        // the clone, cost a 100,000-transaction ledger about 100M
+        // instructions on top of the write itself.
+        let mut entry = CacheEntry {
+            directives: std::mem::take(&mut result.directives),
             options: CachedOptions::from(&result.options),
             plugins: result
                 .plugins
@@ -138,7 +142,9 @@ pub fn load_result_cached(
             includes: result.source_map.include_lists(),
         };
 
-        if let Err(e) = save_cache_entry(file, &entry) {
+        let saved = save_cache_entry(file, &entry);
+        result.directives = std::mem::take(&mut entry.directives);
+        if let Err(e) = saved {
             if verbose {
                 let _ = writeln!(err, "Warning: failed to save cache: {e}");
             }

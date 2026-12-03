@@ -1253,6 +1253,15 @@ pub fn load_cache_entry_in(main_file: &Path, env: &CacheEnv) -> Option<CacheEntr
     if header.version != CACHE_VERSION {
         return None;
     }
+    // The archive must fill the rest of the file exactly. A file cut short
+    // (a crash before its pages reached the disk; no writer now leaves one, see
+    // `write_cache_file`) is rejected here rather than by `read_exact`
+    // below, and a corrupted length no longer sizes the buffer: a huge one
+    // used to crash the process trying to allocate it.
+    let file_len = file.metadata().ok()?.len();
+    if header.data_len.checked_add(CacheHeader::SIZE as u64) != Some(file_len) {
+        return None;
+    }
 
     // Read data, straight into a buffer aligned for every archived type.
     // `rkyv::from_bytes` reads the archive in place, and `ArchivedMetaValue`
@@ -1325,19 +1334,6 @@ pub fn save_cache_entry_in(
     let file_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
     let hash = compute_hash(&file_refs);
 
-    // Serialize
-    let data = rkyv::to_bytes::<rkyv::rancor::Error>(entry)
-        .map(|v| v.to_vec())
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-    // Write header + data
-    let header = CacheHeader {
-        magic: *CACHE_MAGIC,
-        version: CACHE_VERSION,
-        hash,
-        data_len: data.len() as u64,
-    };
-
     // Custom BEANCOUNT_LOAD_CACHE_FILENAME patterns can point at a directory
     // that doesn't exist yet (e.g. ~/.cache/rledger/foo.cache on a fresh
     // install). Create the parent eagerly so caching isn't silently disabled.
@@ -1347,9 +1343,7 @@ pub fn save_cache_entry_in(
         fs::create_dir_all(parent)?;
     }
 
-    let mut file = fs::File::create(&cache_file)?;
-    file.write_all(&header.to_bytes())?;
-    file.write_all(&data)?;
+    write_cache_file(&cache_file, hash, entry)?;
 
     // One-shot cleanup of pre-#939 visible cache files. Only attempt when the
     // legacy path differs from the new path (i.e., we're not using a custom
@@ -1360,6 +1354,90 @@ pub fn save_cache_entry_in(
         let _ = fs::remove_file(&legacy);
     }
 
+    Ok(())
+}
+
+/// Buffer between rkyv's many small writes and the cache file.
+const CACHE_WRITE_BUFFER: usize = 256 * 1024;
+
+/// Distinguishes the temporary files of concurrent saves within one process
+/// (parallel tests saving the same ledger); the pid distinguishes processes.
+static TEMP_FILE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Write `entry` to `cache_file` as a header followed by its rkyv archive.
+///
+/// The archive streams straight into the file through a buffered writer. It
+/// used to be built whole in memory first (`rkyv::to_bytes`, an `AlignedVec`
+/// grown by doubling, so its bytes were copied again on each regrowth), then
+/// copied once more into a `Vec` (`to_vec`) and written out: several passes
+/// over buffers the size of the cache file (46 MB for a 100,000-transaction
+/// ledger), each page of them freshly faulted in. The bytes on disk are
+/// unchanged: rkyv lays an archive out by position alone, so it writes the
+/// same bytes to any writer, and the header in front of them is the same 52
+/// bytes. `streamed_cache_file_matches_in_memory_archive` pins that.
+///
+/// The header goes first as a zeroed placeholder, since the archive's length
+/// is only known once it is written, and is filled in at the end.
+///
+/// The file is written under a temporary name in the same directory and
+/// renamed over `cache_file` only once complete, so a reader never sees a
+/// half-written cache, whether from a concurrent run or one killed mid-write
+/// (which leaves only its own temporary file, `<cache>.<pid>.<n>.tmp`);
+/// on any error the temporary file is removed and the cache left as it was
+/// (on Windows that includes a rename refused because another process has
+/// the cache open; a failed save is never fatal). It is not `fsync`ed: the cache
+/// is derived data, and a file a crash leaves short or zeroed is rejected by
+/// [`load_cache_entry_in`] (by its header, its length, or rkyv's validation)
+/// and rebuilt.
+fn write_cache_file(cache_file: &Path, hash: [u8; 32], entry: &CacheEntry) -> std::io::Result<()> {
+    let mut temp_name = cache_file.as_os_str().to_owned();
+    temp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        TEMP_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let temp_file = PathBuf::from(temp_name);
+
+    let written = write_cache_contents(&temp_file, hash, entry)
+        .and_then(|()| fs::rename(&temp_file, cache_file));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp_file);
+    }
+    written
+}
+
+/// The body of [`write_cache_file`]: create `path` and write the cache to it.
+fn write_cache_contents(path: &Path, hash: [u8; 32], entry: &CacheEntry) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let mut out = std::io::BufWriter::with_capacity(CACHE_WRITE_BUFFER, file);
+    out.write_all(&[0u8; CacheHeader::SIZE])?;
+
+    // The writer counts positions from 0 at the archive's start, as
+    // `rkyv::to_bytes` does, so the archive is laid out exactly as before.
+    let writer = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(
+        entry,
+        rkyv::ser::writer::IoWriter::new(out),
+    )
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let data_len = rkyv::ser::Positional::pos(&writer) as u64;
+
+    let mut file = writer
+        .into_inner()
+        .into_inner()
+        .map_err(std::io::IntoInnerError::into_error)?;
+    let header = CacheHeader {
+        magic: *CACHE_MAGIC,
+        version: CACHE_VERSION,
+        hash,
+        data_len,
+    };
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&header.to_bytes())?;
     Ok(())
 }
 
@@ -1613,6 +1691,62 @@ mod tests {
         assert_eq!(loaded.plugins[0].name, "test_plugin");
         assert_eq!(loaded.plugins[0].config, Some("config".to_string()));
         assert_eq!(loaded.files.len(), 1);
+    }
+
+    /// The cache file streamed through `write_cache_file` holds exactly the
+    /// bytes the in-memory path wrote before it: the 52-byte header, then
+    /// `rkyv::to_bytes` of the entry. Existing cache files stay valid only
+    /// while this holds, as `CACHE_VERSION` was not bumped for the change.
+    #[test]
+    fn streamed_cache_file_matches_in_memory_archive() {
+        let temp_dir = tempfile::tempdir().expect("create a temp dir");
+        let file = temp_dir.path().join("main.beancount");
+        let mut text = String::from(
+            "2020-01-01 open Assets:Bank USD\n2020-01-01 open Assets:Stock\n\
+             2020-01-01 open Expenses:Food\n2020-01-01 custom \"budget\" Expenses:Food 10.00 USD\n",
+        );
+        for i in 0..2000 {
+            text.push_str(&format!(
+                "2020-02-01 * \"Payee {i}\" \"n\" #t ^l{i}\n  key: {i}\n  \
+                 Expenses:Food  {i}.25 USD\n  Assets:Bank\n\
+                 2020-02-02 * \"buy\"\n  Assets:Stock  1 HOOL {{{i}.50 USD}} @ {i}.75 USD\n  \
+                 Assets:Bank\n"
+            ));
+        }
+        fs::write(&file, text).unwrap();
+        let loaded = crate::Loader::new().load(&file).unwrap();
+        let entry = CacheEntry {
+            directives: loaded.directives,
+            options: CachedOptions::from(&loaded.options),
+            plugins: vec![CachedPlugin {
+                name: "p".to_string(),
+                config: Some("c".to_string()),
+                force_python: false,
+                file_id: 0,
+            }],
+            files: vec![file.to_string_lossy().into_owned()],
+            includes: vec![Vec::new()],
+        };
+
+        save_cache_entry_in(&file, &entry, &no_env()).expect("save");
+        let on_disk = fs::read(cache_path_in(&file, &no_env())).unwrap();
+
+        let archive = rkyv::to_bytes::<rkyv::rancor::Error>(&entry).unwrap();
+        // Larger than the write buffer, so the stream crossed several flushes.
+        assert!(archive.len() > CACHE_WRITE_BUFFER * 2, "{}", archive.len());
+        let header = CacheHeader {
+            magic: *CACHE_MAGIC,
+            version: CACHE_VERSION,
+            hash: compute_hash(&[file.as_path()]),
+            data_len: archive.len() as u64,
+        };
+        let mut expected = header.to_bytes().to_vec();
+        expected.extend_from_slice(&archive);
+        assert!(
+            on_disk == expected,
+            "the streamed cache file differs from the in-memory archive"
+        );
+        assert!(load_cache_entry_in(&file, &no_env()).is_some());
     }
 
     /// `custom` values and metadata, which archive `MetaValue` (8-byte

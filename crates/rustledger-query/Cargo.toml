@@ -23,7 +23,6 @@ rustledger-loader.workspace = true
 rustledger-returns.workspace = true
 chumsky.workspace = true
 rust_decimal.workspace = true
-bigdecimal = "0.4"
 jiff.workspace = true
 thiserror.workspace = true
 regex = "1"

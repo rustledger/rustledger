@@ -8,9 +8,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rustledger_core::{
-    AccountTypes, Amount, CostNumber, CostSpec, Decimal, Directive, IncompleteAmount, Inventory,
-    NaiveDate, OverflowError, Position, Posting, Span, Spanned, Transaction,
-    checked_add_exact_python_scale, checked_exact_sum_python_scale,
+    AccountTypes, Amount, CostNumber, CostSpec, Decimal, Directive, IncompleteAmount, NaiveDate,
+    OrderedBalance, OverflowError, Position, Posting, Span, Spanned, Transaction,
 };
 
 /// Account configuration for clamp's synthesized summaries (#1806).
@@ -142,16 +141,17 @@ fn position_cost_spec(position: &Position) -> Option<CostSpec> {
     })
 }
 
-/// One opening-balance transaction for an account's inventory. `contra` is
-/// the balancing account (`ClampAccounts::previous_balances`).
+/// One opening-balance transaction for an account's balance, `positions` in
+/// beancount's inventory order. `contra` is the balancing account
+/// (`ClampAccounts::previous_balances`).
 fn summary_transaction(
     account: &str,
-    inventory: &Inventory,
+    positions: &[Position],
     date: NaiveDate,
     contra: &str,
 ) -> Directive {
     let mut postings = Vec::new();
-    for position in inventory.positions() {
+    for position in positions {
         postings.push(synthetic_posting(
             account,
             position.units.number,
@@ -164,7 +164,7 @@ fn summary_transaction(
     // (#1656): the asset leg's weight is `N * cost` in the cost currency, so a
     // bare-units contra leaves that weight unoffset and any at-cost view of the
     // clamped ledger stops summing to zero.
-    for position in inventory.positions() {
+    for position in positions {
         postings.push(synthetic_posting(
             contra,
             -position.units.number,
@@ -180,21 +180,28 @@ fn summary_transaction(
 /// `ClampAccounts::previous_earnings`; `contra` is
 /// `ClampAccounts::previous_balances` (the same account the opening-balance
 /// summaries balance against, so the two summary transactions net to zero
-/// on that account).
+/// on that account). `pnl` is in beancount's order (see [`pnl_totals`]).
 fn earnings_transaction(
-    pnl: &BTreeMap<String, Decimal>,
+    pnl: &[Position],
     date: NaiveDate,
     earnings: &str,
     contra: &str,
 ) -> Option<Directive> {
     let mut postings = Vec::new();
-    for (currency, &number) in pnl {
-        if number.is_zero() {
-            continue;
-        }
-        let cur: rustledger_core::Currency = currency.as_str().into();
-        postings.push(synthetic_posting(earnings, number, &cur, None));
-        postings.push(synthetic_posting(contra, -number, &cur, None));
+    for position in pnl {
+        let units = &position.units;
+        postings.push(synthetic_posting(
+            earnings,
+            units.number,
+            &units.currency,
+            None,
+        ));
+        postings.push(synthetic_posting(
+            contra,
+            -units.number,
+            &units.currency,
+            None,
+        ));
     }
     if postings.is_empty() {
         return None;
@@ -202,17 +209,24 @@ fn earnings_transaction(
     Some(synthetic_transaction(date, postings))
 }
 
-/// The pre-`begin` Income/Expenses units per currency: what
-/// [`earnings_transaction`] rolls into `account_previous_earnings`.
+/// The pre-`begin` Income/Expenses P&L: what [`earnings_transaction`] rolls
+/// into `account_previous_earnings`.
 ///
-/// The EXACT sum of the posting units, rounded once (with
-/// [`add_python_scale`](rustledger_core::add_python_scale)'s scale rule), so
-/// it cannot depend on the order the terms are visited. It used to fold each
-/// account's running balance out of a std `HashMap`: `rust_decimal` rounds a
-/// sum that needs more digits than its mantissa holds, so with per-account
-/// balances like `312.9666…667` (three-way `split_expenses` shares) the
-/// rounding depended on the map's per-process random order, and a windowed
-/// report printed a different ~1e-25 earnings residue on every run (#3216).
+/// beancount's `transfer_balances`, in exact arithmetic: each
+/// income-statement account's balance (`balances`, by account name), in
+/// account order, moved at cost into one [`OrderedBalance`], so the totals
+/// keep beancount's scale and order. A currency whose balance returns to
+/// zero is dropped and comes back with the scale of the postings after it:
+/// `2.500 USD` earned and refunded, then `-3 USD` earned, rolls up `-3`,
+/// where a sum padded to the widest scale seen gave `-3.000`.
+///
+/// The sum is EXACT and rounded once, so it cannot depend on the order the
+/// terms are visited. It used to fold each account's running balance out of
+/// a std `HashMap`: `rust_decimal` rounds a sum that needs more digits than
+/// its mantissa holds, so with per-account balances like `312.9666…667`
+/// (three-way `split_expenses` shares) the rounding depended on the map's
+/// per-process random order, and a windowed report printed a different
+/// ~1e-25 earnings residue on every run (#3216).
 ///
 /// Stricter than Python, deliberately. beancount's `transfer_balances`
 /// rounds each account's balance in its 28-digit context before moving it,
@@ -222,62 +236,22 @@ fn earnings_transaction(
 /// exact total moves to earnings (`-9E-28 USD` on that ledger, the same
 /// grand total), and no income or expense account opens the window.
 ///
-/// Cheap path first: a left fold that stays exact gives the same value in
-/// any order already. Only a currency whose fold had to round (or overflowed)
-/// is summed again through the canonical exact sum
-/// ([`checked_exact_sum_python_scale`]), the fast-then-exact split that
-/// function documents (#2404).
-///
 /// # Errors
 ///
 /// [`OverflowError`] when a currency's exact total cannot be held in a
 /// `Decimal`.
-fn pnl_totals(
-    directives: &[Directive],
-    begin: NaiveDate,
+fn pnl_totals<'a>(
+    balances: impl IntoIterator<Item = (&'a String, &'a OrderedBalance)>,
     types: &AccountTypes,
-) -> Result<BTreeMap<String, Decimal>, OverflowError> {
-    let pnl_units = || {
-        directives
-            .iter()
-            .filter(|d| d.date() < begin)
-            .filter_map(|d| match d {
-                Directive::Transaction(t) => Some(t),
-                _ => None,
-            })
-            .flat_map(|t| &t.postings)
-            .filter(|sp| types.is_income_statement(&sp.value.account))
-            .filter_map(|sp| {
-                sp.value
-                    .units
-                    .as_ref()
-                    .and_then(IncompleteAmount::as_amount)
-            })
-    };
-    // `None`: that currency's fold had to round, or overflowed.
-    let mut folded: BTreeMap<String, Option<Decimal>> = BTreeMap::new();
-    for units in pnl_units() {
-        let slot = folded
-            .entry(units.currency.to_string())
-            .or_insert(Some(Decimal::ZERO));
-        *slot = slot.and_then(|sum| checked_add_exact_python_scale(sum, units.number));
-    }
-    folded
+) -> Result<Vec<Position>, OverflowError> {
+    let mut earnings = OrderedBalance::new();
+    for (_, balance) in balances
         .into_iter()
-        .map(|(currency, fast)| {
-            fast.or_else(|| {
-                checked_exact_sum_python_scale(
-                    pnl_units()
-                        .filter(|u| u.currency.as_str() == currency)
-                        .map(|u| u.number),
-                )
-            })
-            .map(|total| (currency.clone(), total))
-            .ok_or_else(|| OverflowError {
-                currency: currency.as_str().into(),
-            })
-        })
-        .collect()
+        .filter(|(account, _)| types.is_income_statement(account))
+    {
+        earnings.add_at_cost(balance);
+    }
+    earnings.positions()
 }
 
 /// Clamp `directives` to `[begin, end)`, synthesizing opening balances from
@@ -288,9 +262,11 @@ fn pnl_totals(
 ///
 /// # Errors
 ///
-/// [`OverflowError`] when a pre-`begin` running balance leaves
-/// `rust_decimal`'s range, so the opening-balance summary cannot be computed
-/// (#1863). Reported rather than clamped: the summary is emitted as a
+/// [`OverflowError`] when a pre-`begin` balance, or the earnings roll-up,
+/// cannot be held in a `Decimal`, so the opening-balance summary cannot be
+/// computed (#1863). The balances are summed exactly, so one that leaves
+/// `rust_decimal`'s range part-way and comes back is not an error. Reported
+/// rather than clamped: the summary is emitted as a
 /// synthetic transaction that downstream consumers treat as real ledger data.
 pub fn clamp(
     directives: &[Directive],
@@ -319,7 +295,9 @@ pub fn clamp_indexed(
     end: NaiveDate,
     accounts: &ClampAccounts,
 ) -> Result<Vec<(Directive, Option<usize>)>, OverflowError> {
-    let mut balances: HashMap<String, Inventory> = HashMap::new();
+    // Each account's pre-`begin` balance, as beancount's `Inventory` sums it
+    // (see `OrderedBalance`), in account order.
+    let mut balances: BTreeMap<String, OrderedBalance> = BTreeMap::new();
     let mut latest_prices: HashMap<(String, String), (NaiveDate, Directive, usize)> =
         HashMap::new();
     let mut filtered: Vec<(Directive, usize)> = Vec::new();
@@ -334,10 +312,7 @@ pub fn clamp_indexed(
                         if let Some(units) = p.units.as_ref().and_then(IncompleteAmount::as_amount)
                         {
                             let pos = posting_position(units, p.cost.as_deref(), t.date);
-                            balances
-                                .entry(p.account.to_string())
-                                .or_default()
-                                .add(pos)?;
+                            balances.entry(p.account.to_string()).or_default().add(&pos);
                         }
                     }
                 }
@@ -357,24 +332,21 @@ pub fn clamp_indexed(
     }
 
     // Opening-balance summaries for balance-sheet accounts (sorted by name).
-    let mut bs_accounts: Vec<(&String, &Inventory)> = balances
-        .iter()
-        .filter(|(account, inv)| accounts.types.is_balance_sheet(account) && !inv.is_empty())
-        .collect();
-    bs_accounts.sort_by_key(|(account, _)| (*account).clone());
     // Synthesized summaries carry no source directive (`None`).
-    let mut summaries: Vec<(Directive, Option<usize>)> = bs_accounts
-        .into_iter()
-        .map(|(account, inv)| {
-            (
-                summary_transaction(account, inv, begin, &accounts.previous_balances),
-                None,
-            )
-        })
-        .collect();
+    let mut summaries: Vec<(Directive, Option<usize>)> = Vec::new();
+    for (account, balance) in &balances {
+        if !accounts.types.is_balance_sheet(account) || balance.is_empty() {
+            continue;
+        }
+        let positions = balance.positions()?;
+        summaries.push((
+            summary_transaction(account, &positions, begin, &accounts.previous_balances),
+            None,
+        ));
+    }
 
     // Earnings: roll up Income/Expenses P&L.
-    let pnl = pnl_totals(directives, begin, &accounts.types)?;
+    let pnl = pnl_totals(&balances, &accounts.types)?;
     if let Some(earnings) = earnings_transaction(
         &pnl,
         begin,
@@ -903,6 +875,111 @@ mod tests {
             )
             .is_err(),
             "a P&L of -2 * Decimal::MAX cannot be summarized",
+        );
+    }
+
+    /// Balances that return to zero, then move again: `1.005 USD` in and
+    /// out, `2.500 USD` earned and refunded, then a conversion and
+    /// ordinary-precision activity.
+    const ZERO_CROSSING: &str = "2024-01-01 open Assets:A\n\
+        2024-01-01 open Assets:B\n\
+        2024-01-01 open Income:X\n\
+        2024-01-01 open Expenses:Y\n\
+        \n\
+        2024-01-02 * \"in and out\"\n  \
+          Assets:A  1.005 USD\n  \
+          Assets:B  -1.005 USD\n\
+        \n\
+        2024-01-02 * \"back\"\n  \
+          Assets:A  -1.005 USD\n  \
+          Assets:B  1.005 USD\n\
+        \n\
+        2024-01-02 * \"earned\"\n  \
+          Income:X  -2.500 USD\n  \
+          Assets:A  2.500 USD\n\
+        \n\
+        2024-01-02 * \"refunded\"\n  \
+          Income:X  2.500 USD\n  \
+          Assets:A  -2.500 USD\n\
+        \n\
+        2024-01-03 * \"conversion\"\n  \
+          Assets:A  10 EUR @ 1.1 USD\n  \
+          Assets:B  -11 USD\n\
+        \n\
+        2024-01-04 * \"earned again\"\n  \
+          Income:X  -3 USD\n  \
+          Assets:A  3 USD\n\
+        \n\
+        2024-01-05 * \"spent\"\n  \
+          Expenses:Y  1.50 USD\n  \
+          Assets:A  -1.50 USD\n";
+
+    /// The opening balances and the earnings carry the values, scales and
+    /// order of beancount's inventories: `summarize.clamp_opt` (beancount
+    /// 3.2.3) gives exactly these legs. A currency whose balance returned to
+    /// zero is dropped, so it comes back with the scale of the postings
+    /// after it (`-11`, not `-11.000`; earnings `-1.50`, not `-1.500`), and
+    /// after the `EUR` that arrived while it was gone.
+    #[test]
+    fn test_clamp_keeps_the_scale_and_order_of_beancounts_inventory() {
+        let legs: Vec<(String, String)> = clamp(
+            &dirs(ZERO_CROSSING),
+            d(2025, 1, 1),
+            d(2026, 1, 1),
+            &ClampAccounts::default(),
+        )
+        .expect("fixture fits in Decimal")
+        .iter()
+        .filter_map(|dir| match dir {
+            Directive::Transaction(t) if is_opening_summary(t) => Some(t),
+            _ => None,
+        })
+        .flat_map(|t| &t.postings)
+        .map(|p| {
+            let units = p.value.units.as_ref().and_then(IncompleteAmount::as_amount);
+            (
+                p.value.account.to_string(),
+                units.expect("synthesized legs carry units").to_string(),
+            )
+        })
+        .collect();
+        let want = [
+            ("Assets:A", "10 EUR"),
+            ("Assets:A", "1.50 USD"),
+            ("Equity:Opening-Balances", "-10 EUR"),
+            ("Equity:Opening-Balances", "-1.50 USD"),
+            ("Assets:B", "-11 USD"),
+            ("Equity:Opening-Balances", "11 USD"),
+            ("Equity:Earnings:Previous", "-1.50 USD"),
+            ("Equity:Opening-Balances", "1.50 USD"),
+        ];
+        let want: Vec<(String, String)> = want
+            .iter()
+            .map(|(account, units)| ((*account).to_string(), (*units).to_string()))
+            .collect();
+        assert_eq!(legs, want);
+    }
+
+    /// Income-statement balances move to earnings at cost, as beancount's
+    /// `transfer_balances` moves them (`convert.get_cost`): a lot held on an
+    /// income account rolls up its cost, not its units.
+    #[test]
+    fn test_clamp_earnings_moves_at_cost() {
+        let input = dirs(
+            "2015-01-02 * \"paid in kind\"\n  \
+               Assets:Broker  2 XYZ {5.25 USD}\n  \
+               Income:Kind  -2 XYZ {5.25 USD}\n",
+        );
+        let earnings: Vec<(String, Decimal)> = earnings_legs(&input)
+            .into_iter()
+            .filter(|(account, _)| account == "Equity:Earnings:Previous")
+            .collect();
+        assert_eq!(
+            earnings,
+            vec![(
+                "Equity:Earnings:Previous".to_string(),
+                "-10.50".parse().unwrap()
+            )],
         );
     }
 }

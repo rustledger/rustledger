@@ -3379,7 +3379,6 @@ dependencies = [
 name = "rustledger-query"
 version = "0.24.0"
 dependencies = [
- "bigdecimal",
  "chumsky",
  "criterion",
  "insta",

@@ -55,6 +55,7 @@ pub mod intern;
 pub mod inventory;
 pub mod meta_json;
 pub mod metadata;
+pub mod ordered_balance;
 pub mod position;
 pub mod py_regex;
 pub mod shift_spans_impls;
@@ -109,6 +110,7 @@ pub use inventory::{
 };
 pub use meta_json::{json_to_meta_value, meta_value_to_json, meta_value_type_tag};
 pub use metadata::MetadataBuilder;
+pub use ordered_balance::OrderedBalance;
 pub use position::Position;
 pub use sorted_set::{LinkSet, SortedSet, TagSet};
 pub use span::{

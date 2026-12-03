@@ -404,7 +404,7 @@ def _tps(r: dict | None) -> str:
 def booking_table(run: dict) -> list[str]:
     b = run["booking"]
     out = [f"#### Booking methods ({_size_label(int(b.get('size', 0)))} transactions, `check`, cold)\n",
-           "| method | rustledger | Beancount 3 | Beancount / rustledger | realized gains agree |",
+           "| method | rustledger | Beancount 3 | Beancount / rustledger | balances agree |",
            "|---|---:|---:|---:|---|"]
     for m in BOOKING_METHODS:
         cells = b.get("methods", {}).get(m)

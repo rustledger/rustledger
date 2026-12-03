@@ -10,7 +10,7 @@ rustledger uses multiple benchmarking systems for different purposes:
 |--------|---------|-------------|
 | **Criterion** | Micro-benchmarks for components | Local development, PR validation |
 | **PR Benchmarks** | Quick comparison on pull requests | Automatic on PRs touching Rust code |
-| **CI Comparison** | Compare against ledger, hledger, Tackler and beancount 2/3 on hledger's journals | Nightly (10K, 100K), weekly (1M), release validation |
+| **CI Comparison** | Compare against ledger, hledger, Tackler and Beancount 3 on hledger's journals; Beancount 3 per booking method | Nightly (10K, 100K), weekly (1M), release validation |
 | **Instruction counts** | Deterministic regression signal (cachegrind) | Nightly, on PRs, and locally via `scripts/instr-bench.py` |
 | **Local Script** | Quick full-tool comparison | Before submitting performance PRs |
 
@@ -114,7 +114,7 @@ so the numbers can be set beside it.
 **Triggers:**
 
 - Nightly at 10:07 UTC (the quietest hour for PR CI): 10K and 100K transactions, plus the
-  beancount-native shape at 10K
+  beancount-native shape at 10K and the booking-method ledger at 10K
 - Weekly, Saturday 04:37 UTC (job `large`, own 180-minute timeout): 1M transactions, plus the
   native shape at 100K
 - On release publication (the nightly job)
@@ -122,7 +122,8 @@ so the numbers can be set beside it.
   a dry run. Only `main` and releases publish to the `benchmarks` branch.
 
 **Tools compared** (each version pinned, cached, and recorded in every history entry):
-rustledger (this commit), Tackler, ledger, hledger, Beancount 3 (with beanquery) and Beancount 2.
+rustledger (this commit), Tackler, ledger, hledger and Beancount 3 (with beanquery). Beancount 2
+was dropped in 2026-12; history entries from before then still hold its cells.
 
 **Test data:**
 
@@ -139,6 +140,12 @@ rustledger (this commit), Tackler, ledger, hledger, Beancount 3 (with beanquery)
   numbers, which neither beancount nor Tackler accept.
 - The `native` shape of `scripts/gen-profile-workload.py` (lots, metadata, balance assertions,
   prices), for rledger and beancount only.
+- The booking-method ledger, `.github/bench/gen_booking.py N METHOD --seed S`: seeded buys of four
+  commodities at varying costs and partial sells, one variant per `booking_method` (STRICT, FIFO,
+  LIFO, HIFO, AVERAGE; STRICT's sells name their lots). `check` only, cold only, rledger and
+  beancount only. Each method must load without errors in both and both must agree on every
+  balance, or the job fails; Beancount's AVERAGE, which it does not implement, must fail with
+  exactly that error (`KNOWN_UNSUPPORTED` in `run_bench.py`).
 
 **Commands** (where the tool has one): flat balance (`rledger report FILE balances`,
 `bean-query FILE 'select account, sum(position) group by account'`, `ledger balance --flat`,
@@ -175,7 +182,8 @@ reasons: `KNOWN_GAPS` in `run_bench.py`).
   flat shape (`<tool>_ms` cold, `<tool>_warm_ms` warm). Entries with `dataset` time hledger's 10K
   journal; entries without it the old generated ledger; entries without `"cache": "cold"` timed a
   cache hit (before #3103)
-- `*-chart.svg`, `performance-tables.md`
+- `<chart>-light.svg`, `<chart>-dark.svg`, `<chart>.png` for `commands-chart`, `booking-chart`,
+  `throughput-chart` and `memory-chart`, and `performance-tables.md`
 
 ### 3. PR Benchmarks
 
@@ -461,24 +469,24 @@ my_benchmark/1000       time:   [1.2345 ms 1.2456 ms 1.2567 ms]
 
 ### CI Benchmark Results
 
-View the benchmark charts on the `benchmarks` branch:
+View the benchmark charts on the `benchmarks` branch, each as `NAME-light.svg`, `NAME-dark.svg`
+and a `NAME.png` fallback:
 
-- `validation-chart.svg`, `balance-chart.svg` - the README's 10K cold/warm bars (Vega specs
-  `*-chart.vega.json`, filled from the template `.github/bench/chart-spec.json`)
-- `throughput-chart.svg`, `memory-chart.svg` - every size, one line per tool (Vega-Lite specs
-  `*-chart.vl.json`)
+- `commands-chart` - the README's headline: `check`, `balance` and `register` at 100K side by
+  side, warm and cold in one bar per tool, on one log time axis
+- `booking-chart` - `check` on the booking ledger per booking method, rustledger and Beancount 3
+- `throughput-chart`, `memory-chart` - every size, one line per tool
 - `performance-tables.md` - the result tables (also in each run's job summary)
 
-`.github/bench/render_charts.py` writes all of them; `vg2svg` and `vl2svg` (the `vega`,
-`vega-lite` and `vega-cli` npm packages) render them. To try a chart change locally, run it on a
-run's `results-*` artifacts (or render one legacy history entry):
+`.github/bench/render_charts.py` writes all of them, drawing the SVG with `charts_svg.py` (no
+dependencies) and the PNGs with `rsvg-convert` (`--png`). The design rules and the palette check
+are in [Performance](../reference/performance.md#charts). To try a chart change locally, run it on
+a run's `results-*` artifacts, or draw the charts from the published history:
 
 ```bash
-python3 .github/bench/render_charts.py update --badges badges results-nightly.json results-large.json
-vg2svg badges/validation-chart.vega.json validation-chart.svg
-vl2svg badges/throughput-chart.vl.json throughput-chart.svg
-python3 .github/bench/render_charts.py render --history validation-history.json \
-  --kind validation --out validation-chart.vega.json
+python3 .github/bench/render_charts.py update --badges badges --png results-nightly.json results-large.json
+git show origin/benchmarks:.github/badges/bench-history.json > bench-history.json
+python3 .github/bench/render_charts.py render --history bench-history.json --out charts --png
 ```
 
 ## Performance Regression Detection

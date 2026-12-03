@@ -1,5 +1,6 @@
-# Cross-tool wall-clock benchmark: rustledger against Ledger, hledger, Tackler,
-# Beancount 3 and Beancount 2, on hledger's own synthetic journals.
+# Cross-tool wall-clock benchmark: rustledger against Ledger, hledger, Tackler
+# and Beancount 3, on hledger's own synthetic journals, plus rustledger against
+# Beancount 3 on a lot-heavy ledger once per booking method.
 #
 # Modeled on hledger's comparison of plain text accounting apps
 # (https://hledger.org/PERFORMANCE.html#other-apps); the method, data, tools,
@@ -13,26 +14,28 @@
 # - build: rledger exactly as the release ships it on x86_64 Linux, by the
 #   release's own recipe (scripts/pgo-build.sh: release profile, mimalloc,
 #   PGO), so the charts time the binary users download. Both timing jobs
-#   download it; the charts' versions line says what was built.
+#   download it; the charts' footer line says what was built.
 # - nightly: 10K and 100K transactions, every command, cold and warm, plus the
-#   beancount-native shape at 10K. Budget: about 45 minutes.
+#   beancount-native shape at 10K and the booking ledger at 10K (`check`, cold,
+#   STRICT / FIFO / LIFO / HIFO / AVERAGE). Budget: about 45 minutes.
 # - large (weekly, and on dispatch with `large`): 1M transactions, and the
 #   native shape at 100K, in its own job with its own timeout. A run over the
 #   time or memory cap is killed and recorded as "killed" (hledger's page kills
 #   Ledger at 100K print), never failing the job.
 # - publish: appends the runs to the history on the `benchmarks` branch and
-#   renders the charts and tables. It runs on every event so a dispatch on a
-#   branch shows what it would publish (summary + artifact), but only main and
-#   releases push.
+#   draws the charts (plain SVG from render_charts.py / charts_svg.py, a light
+#   and a dark variant each, plus a PNG fallback by rsvg-convert) and tables.
+#   It runs on every event so a dispatch on a branch shows what it would
+#   publish (summary + `charts` artifact), but only main and releases push.
 #
-# COLD (`*_ms` in the history, solid bars): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
+# COLD (`*_ms` in the history, the bars' light continuation): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
 # turns off rledger's and beancount's load caches and any cache file is deleted
 # first, so every run parses (before #3103 every "measured" run was a cache hit).
-# WARM (`*_warm_ms`, faded bars): each tool's own cache written first and
+# WARM (`*_warm_ms`, the bars' solid part): each tool's own cache written first and
 # proven hit afterwards (beancount only writes its pickle for loads over 1 s,
 # so .github/bench/beancount_cache.py seeds and verifies it). Ledger, hledger
 # and Tackler have no load cache: their warm run at 10K is a plain second
-# measurement, kept for the README's 10K bars, and above 10K is not run.
+# measurement, kept for the website's 10K series, and above 10K is not run.
 #
 # Wall-clock numbers here are for the cross-tool comparison and the published
 # charts, NOT for regression gating: shared-runner noise is about +/-15%.
@@ -145,6 +148,7 @@ jobs:
             --work "$RUNNER_TEMP/bench" --out results-nightly.json \
             --sizes 10000,100000 --native-sizes 10000 \
             --runs-by-size 10000:10,100000:2 --warm-all-max 10000 --xcheck-max 100000 \
+            --booking-size 10000 \
             --hledger-example "$RUNNER_TEMP/hledger/1ktxns-100accts.journal" \
             --rledger ./dist/rledger --rledger-build "$RLEDGER_BUILD"
       - name: Upload results
@@ -208,12 +212,12 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-      - name: Install Vega
-        run: npm install -g vega@6 vega-lite@6 vega-cli@6
+      - name: Install the PNG renderer
+        # rsvg-convert draws each chart's PNG fallback; Liberation Sans has
+        # Arial's metrics, which charts_svg.py lays its text out with.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin fonts-liberation >/dev/null
       - name: Download results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -238,15 +242,7 @@ jobs:
           files=()
           if [ "$NIGHTLY_OK" = true ]; then files+=(results/results-nightly.json); fi
           if [ "$LARGE_OK" = true ]; then files+=(results/results-large.json); fi
-          python3 .github/bench/render_charts.py update --badges .github/badges "${files[@]}"
-      - name: Render charts to SVG
-        run: |
-          set -euo pipefail
-          cd .github/badges
-          vg2svg validation-chart.vega.json validation-chart.svg
-          vg2svg balance-chart.vega.json balance-chart.svg
-          vl2svg throughput-chart.vl.json throughput-chart.svg
-          vl2svg memory-chart.vl.json memory-chart.svg
+          python3 .github/bench/render_charts.py update --badges .github/badges --png "${files[@]}"
       - name: Upload charts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -337,6 +333,12 @@ jobs:
           # of it on the branch are no longer read.
           git rm -q --ignore-unmatch .github/badges/validation-spec.json \
             .github/badges/balance-spec.json
+          # The Vega specs the charts were drawn from before charts_svg.py.
+          # (validation-chart and balance-chart's SVG and PNG stay, unchanged,
+          # for READMEs already published that link them.)
+          git rm -q --ignore-unmatch .github/badges/validation-chart.vega.json \
+            .github/badges/balance-chart.vega.json .github/badges/throughput-chart.vl.json \
+            .github/badges/memory-chart.vl.json
           git add .github/badges/
           git diff --staged --quiet || git commit -m "chore: update benchmark results"
           git push origin benchmarks

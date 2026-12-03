@@ -717,3 +717,50 @@ fn ag_rledger_takes_the_same_window() {
         "{env}"
     );
 }
+
+/// #3216: the opening balance a window carries forward is the EXACT
+/// pre-window P&L, and the same on every run.
+///
+/// Two three-way splits leave `-1E-27` and `-1E-26 USD` unallocated, and
+/// their per-account totals (`312.966…663`) need more digits than a
+/// `Decimal` holds. The earnings roll-up used to fold those totals in
+/// `HashMap` order, so each run rounded differently: `-2E-26`, or `0` and
+/// no opening balance at all. The exact sum is `-1.1E-26`.
+#[test]
+fn windowed_register_opening_balance_is_exact_and_stable() {
+    const SPLITS: &str = "2015-01-01 open Income:Pay
+2015-01-01 open Expenses:A
+2015-01-01 open Expenses:B
+2015-01-01 open Expenses:C
+
+2015-01-02 * \"Split three ways\"
+  Income:Pay    -38.59 USD
+  Expenses:A     12.863333333333333333333333333 USD
+  Expenses:B     12.863333333333333333333333333 USD
+  Expenses:C     12.863333333333333333333333333 USD
+
+2015-01-03 * \"Split three ways\"
+  Income:Pay   -900.31 USD
+  Expenses:A    300.10333333333333333333333333 USD
+  Expenses:B    300.10333333333333333333333333 USD
+  Expenses:C    300.10333333333333333333333333 USD
+";
+    let bin = require_rledger!();
+    let f = write_fixture(SPLITS);
+    let path = f.path().to_str().unwrap();
+    let args = ["report", path, "register", "--from", "2016-01-01"];
+    let want = "\
+Transaction Register
+================================================================================
+
+2016-01-01 S Opening balance
+  Equity:Earnings:Previous                           -0.000000000000000000000000011 USD | -0.000000000000000000000000011 USD
+  Equity:Opening-Balances                            0.000000000000000000000000011 USD |
+
+";
+    // Each run is a fresh process, so a fresh `HashMap` seed: a regression
+    // shows up as a run that differs.
+    for run_no in 0..10 {
+        assert_eq!(run(&bin, &args), want, "run {run_no}");
+    }
+}

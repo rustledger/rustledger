@@ -525,7 +525,9 @@ order of preference:
    `AccountTypes` (config-aware account classification — never match root
    prefixes by string), `cost_spec_from_tokens` / `meta_value_from_tokens`
    (green/red CST semantics), `process_pads` + `Ledger::balance_view`
-   (pad expansion), `rustledger_core::format::{escape_csv, escape_string}`
+   (pad expansion), `rustledger_core::OrderedBalance` (beancount's
+   summarization inventory, exact: BQL `OPEN ON` / `CLOSE` and the date
+   window's clamp), `rustledger_core::format::{escape_csv, escape_string}`
    and `DisplayContext` (rendering).
 1. **If the copy is deliberate, document the divergence at BOTH sites** with
    cross-references naming each other and a revisit condition (examples:

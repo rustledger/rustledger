@@ -47,19 +47,17 @@
 //!   moves, and the balance `CLOSE`'s `Conversion for (…)` narration names
 //!   are summed from the postings as beancount sums them, inventory by
 //!   inventory, but exactly, where beancount sums in its 28-digit context
-//!   and rounds every account it transfers (see `OrderedBalance`). Values,
-//!   scales and order are bean-query's run in a 200-digit context.
+//!   and rounds every account it transfers (see core's [`OrderedBalance`],
+//!   which `report --from`'s clamp shares). Values, scales and order are
+//!   bean-query's run in a 200-digit context.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustledger_core::{
-    Amount, Cost, CostNumber, CostSpec, Currency, Decimal, Directive, Inventory, NaiveDate,
-    Position, Posting, Transaction, checked_add_exact, checked_mul_exact,
-    decimal_from_big_python_scale, python_inventory_str, to_bigdecimal,
+    Amount, CostNumber, CostSpec, Decimal, Directive, Inventory, NaiveDate, OrderedBalance,
+    Position, Posting, Transaction, python_inventory_str,
 };
-
-use bigdecimal::{BigDecimal, Zero};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -144,190 +142,15 @@ fn add_amount(inventory: &mut Inventory, amount: Amount) -> Result<(), QueryErro
         .map_err(|e| QueryError::Evaluation(format!("OPEN ON: {e}")))
 }
 
-/// A number summed exactly: a `Decimal` while every step is exact, a
-/// `BigDecimal` from the first step a `Decimal` would have to round.
-#[derive(Clone)]
-enum Exact {
-    Fast(Decimal),
-    Big(BigDecimal),
-}
-
-impl Exact {
-    fn add(&mut self, term: &Self) {
-        if let (Self::Fast(sum), Self::Fast(term)) = (&*self, term)
-            && let Some(next) = checked_add_exact(*sum, *term)
-        {
-            *self = Self::Fast(next);
-            return;
-        }
-        *self = Self::Big(self.big() + term.big());
-    }
-
-    fn mul(&self, factor: Decimal) -> Self {
-        match self {
-            Self::Fast(number) => checked_mul_exact(*number, factor).map_or_else(
-                || Self::Big(to_bigdecimal(*number) * to_bigdecimal(factor)),
-                Self::Fast,
-            ),
-            Self::Big(number) => Self::Big(number * to_bigdecimal(factor)),
-        }
-    }
-
-    fn big(&self) -> BigDecimal {
-        match self {
-            Self::Fast(number) => to_bigdecimal(*number),
-            Self::Big(number) => number.clone(),
-        }
-    }
-
-    fn is_zero(&self) -> bool {
-        match self {
-            Self::Fast(number) => number.is_zero(),
-            Self::Big(number) => number.is_zero(),
-        }
-    }
-
-    /// The `Decimal` at Python's `scale`, padded once and, for a value a
-    /// `Decimal` cannot hold, rounded once
-    /// ([`decimal_from_big_python_scale`]).
-    fn decimal(&self, scale: u32) -> Option<Decimal> {
-        match self {
-            Self::Fast(number) => {
-                let mut number = *number;
-                if number.scale() < scale {
-                    number.rescale(scale);
-                }
-                Some(number)
-            }
-            Self::Big(number) => decimal_from_big_python_scale(number, scale),
-        }
-    }
-}
-
-/// A position's key in an [`OrderedBalance`]: beancount's
-/// `(currency, cost)`.
-type BalanceKey = (Currency, Option<Cost>);
-
-/// A running balance with Python beancount's `Inventory` semantics, in exact
-/// arithmetic: positions keyed by `(currency, cost)` in the order they first
-/// appear, a key DROPPED when its units reach zero and appended again, with
-/// the new term's scale, if it comes back.
+/// `balance`'s positions, each rounded at most once (see [`OrderedBalance`]).
 ///
-/// beancount's conversions entry lists its postings, and names its balance,
-/// in exactly this order, so bean-query's `C` rows come out in it (on the
-/// #2406 conversions ledger, the USD posting before the EUR one, although EUR
-/// appeared first: its balance crossed zero on the way). The drop decides
-/// the SCALE too: a key's units carry Python's scale for an exact sum, the
-/// widest term's, but only since the key last came back. On #3216's ledger,
-/// `OPEN ON 2015-01-03 CLOSE ON 2016-01-01` books `1E-26` at 26 places: the
-/// summaries' 27-place `USD` terms sum to zero and drop the key, and the
-/// period's own postings, at 2 and 26 places, bring it back.
+/// # Errors
 ///
-/// The conversion residual, the earnings `OPEN ON` moves, and the balance
-/// `CLOSE`'s narration names are differences of large balances, and the dust
-/// that is left is the whole answer. A `Decimal` running balance rounds a
-/// balance that needs more digits than the mantissa holds (three-way
-/// `split_expenses` shares make `312.966…663`, 30 digits): the #3216 ledger
-/// came to exactly zero, so `OPEN ON 2016-01-01` returned no rows, where the
-/// postings before it leave `-1.1E-26 USD` unbalanced, and the `C` narration
-/// named `-1E-26` next to a booked `1.1E-26`.
-///
-/// Stricter than Python, deliberately (the #1240 exact-residual tier, and
-/// what `rustledger_ops::clamp`'s `pnl_totals` does for `report --from`):
-/// beancount adds in its 28-digit context, and `transfer_balances` rounds
-/// each account's balance before moving it, so bean-query 3.2.3 books and
-/// names `+7E-26` conversions and books `+1E-25` earnings on that ledger,
-/// and on `duxbury2015.beancount` leaves `-3E-28 USD` on three expense
-/// accounts it was meant to clear. These are beancount's own steps with the
-/// rounding taken out: bean-query run in a 200-digit decimal context gives
-/// exactly these values, scales and orders.
-#[derive(Default)]
-struct OrderedBalance {
-    /// Each held key's position (its units number unused), its exact units
-    /// and their scale, by the sequence number of the key's arrival.
-    held: BTreeMap<u64, (Position, Exact, u32)>,
-    /// Each held key's sequence number.
-    slots: FxHashMap<BalanceKey, u64>,
-    next: u64,
-}
-
-impl OrderedBalance {
-    /// Add `position`'s units, as a posting adds to beancount's `Inventory`.
-    fn add(&mut self, position: &Position) {
-        let number = position.units.number;
-        self.add_exact(position, &Exact::Fast(number), number.scale());
-    }
-
-    fn add_exact(&mut self, position: &Position, number: &Exact, scale: u32) {
-        let key = (position.units.currency.clone(), position.cost.clone());
-        let held = self.slots.get(&key).copied();
-        if let Some(slot) = held {
-            if let Some((_, units, held_scale)) = self.held.get_mut(&slot) {
-                units.add(number);
-                *held_scale = (*held_scale).max(scale);
-                if units.is_zero() {
-                    self.held.remove(&slot);
-                    self.slots.remove(&key);
-                }
-            }
-        } else if !number.is_zero() {
-            self.held
-                .insert(self.next, (position.clone(), number.clone(), scale));
-            self.slots.insert(key, self.next);
-            self.next += 1;
-        }
-    }
-
-    /// Add each of `other`'s positions at cost, in its order: its units times
-    /// its per-unit cost, exactly, at the product's scale (beancount's
-    /// `convert.get_cost`).
-    fn add_at_cost(&mut self, other: &Self) {
-        for (position, units, scale) in other.held.values() {
-            match &position.cost {
-                None => self.add_exact(position, units, *scale),
-                Some(cost) => self.add_exact(
-                    &Position::simple(Amount::new(Decimal::ZERO, cost.currency.clone())),
-                    &units.mul(cost.number),
-                    scale + cost.number.scale(),
-                ),
-            }
-        }
-    }
-
-    /// This balance at cost, beancount's `reduce(convert.get_cost)`.
-    fn at_cost(&self) -> Self {
-        let mut at_cost = Self::default();
-        at_cost.add_at_cost(self);
-        at_cost
-    }
-
-    /// The balance's positions, in key order, each rounded at most once.
-    ///
-    /// # Errors
-    ///
-    /// A balance no `Decimal` can hold.
-    fn positions(&self) -> Result<Vec<Position>, QueryError> {
-        self.held
-            .values()
-            .map(|(key, units, scale)| {
-                let number = units.decimal(*scale).ok_or_else(|| {
-                    QueryError::Evaluation(format!(
-                        "the balance of {} overflows",
-                        key.units.currency
-                    ))
-                })?;
-                let mut position = key.clone();
-                position.units.number = number;
-                Ok(position)
-            })
-            .collect()
-    }
-
-    /// Python's `str(Inventory)` of this balance; see [`python_inventory_str`].
-    #[cfg(test)]
-    fn render(&self) -> String {
-        python_inventory_str(&self.positions().expect("fits"))
-    }
+/// A balance no `Decimal` can hold.
+fn balance_positions(balance: &OrderedBalance) -> Result<Vec<Position>, QueryError> {
+    balance
+        .positions()
+        .map_err(|e| QueryError::Evaluation(format!("the balance of {} overflows", e.currency)))
 }
 
 /// The cost spec of a held position: its per-unit cost, date and label, so a
@@ -404,7 +227,7 @@ impl Executor<'_> {
 
         // 1. Conversions: the balance at cost, booked negated to the
         //    conversions account when it is not zero.
-        let residual = all.at_cost().positions()?;
+        let residual = balance_positions(&all.at_cost())?;
         if !residual.is_empty() {
             let conversions = balances
                 .entry(self.summary_accounts.previous_conversions.clone())
@@ -424,7 +247,7 @@ impl Executor<'_> {
         for balance in income_statement.values() {
             earnings.add_at_cost(balance);
         }
-        let earnings = earnings.positions()?;
+        let earnings = balance_positions(&earnings)?;
         if !earnings.is_empty() {
             let target = balances
                 .entry(self.summary_accounts.previous_earnings.clone())
@@ -579,13 +402,13 @@ impl Executor<'_> {
                 }
             }
         }
-        let residual = balance.at_cost().positions()?;
+        let residual = balance_positions(&balance.at_cost())?;
         if residual.is_empty() {
             return Ok(None);
         }
         let narration = format!(
             "Conversion for {}",
-            python_inventory_str(&balance.positions()?)
+            python_inventory_str(&balance_positions(&balance)?)
         );
         let mut txn = Transaction::new(date, narration).with_flag('C');
         for position in residual {
@@ -661,45 +484,5 @@ impl Executor<'_> {
             }
         }
         Ok(transfers)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rust_decimal_macros::dec;
-
-    fn amount(n: rustledger_core::Decimal, c: &str) -> Position {
-        Position::simple(Amount::new(n, c))
-    }
-
-    /// Python drops a key that reaches zero, and never adds one that starts
-    /// there: a zero-amount posting leaves no trace in the balance or in the
-    /// conversions narration.
-    #[test]
-    fn a_zero_position_never_enters_the_balance() {
-        let mut balance = OrderedBalance::default();
-        balance.add(&amount(dec!(0), "USD"));
-        balance.add(&amount(dec!(5.00), "EUR"));
-        assert_eq!(balance.render(), "(5.00 EUR)");
-        balance.add(&amount(dec!(-5.00), "EUR"));
-        assert_eq!(balance.render(), "()");
-    }
-
-    /// beancount's `Position.sortkey`: the eight ranked currencies first in
-    /// their order, then any other by the LENGTH of its code, then units.
-    #[test]
-    fn the_narration_sorts_as_beancount_sorts_an_inventory() {
-        let mut balance = OrderedBalance::default();
-        for (n, c) in [
-            (dec!(1), "ABCD"),
-            (dec!(2), "XYZ"),
-            (dec!(3), "EUR"),
-            (dec!(4), "CHF"),
-            (dec!(5), "USD"),
-        ] {
-            balance.add(&amount(n, c));
-        }
-        assert_eq!(balance.render(), "(5 USD, 3 EUR, 4 CHF, 2 XYZ, 1 ABCD)");
     }
 }

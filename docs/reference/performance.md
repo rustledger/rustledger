@@ -167,6 +167,24 @@ Each app's flat balance against hledger's, row by row (see [Checking the outputs
 | 10K | pass | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows | pass, 15333 rows |
 | 100K | pass | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows | pass, 19500 rows |
 
+### Booking methods
+
+`check` on the [booking ledger](#a-booking-method-ledger) at 10K transactions, cold, once per
+method. Measured 2026-12-03 ([run](https://github.com/rustledger/rustledger/actions/runs/47047297840))
+on the same runner, rustledger built as shipped. Both tools report the same balance for every
+account in every method they both run.
+
+| method | rustledger | Beancount 3 | Beancount / rustledger |
+|---|---:|---:|---:|
+| STRICT | 0.11s, 72 MB | 2.4s, 66 MB | 22x |
+| FIFO | 0.04s, 72 MB | 2.1s, 60 MB | 51x |
+| LIFO | 0.04s, 76 MB | 2.3s, 60 MB | 56x |
+| HIFO | 0.04s, 78 MB | 2.1s, 60 MB | 51x |
+| AVERAGE | 0.10s, 68 MB | not implemented | |
+
+rustledger takes about 2.5x as long on STRICT (whose file is about 10% longer: every sale names
+each lot it takes, `{COST USD, DATE}`) and on AVERAGE as on the other three methods.
+
 ## Method
 
 ### Data

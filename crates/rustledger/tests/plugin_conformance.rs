@@ -2461,57 +2461,110 @@ fn python_plugin_stdin_reads_nothing() {
 }
 
 /// A Python plugin's inputs (the ledger's entries) reach it from memory,
-/// so a Ctrl-C mid-run leaves nothing on disk. Before #2551 they sat in a
-/// temp directory, which rledger, killed by the signal, left behind.
+/// so a Ctrl-C leaves nothing on disk, whenever it comes. Before #2551
+/// they sat in a temp directory, which rledger, killed by the signal, left
+/// behind.
+///
+/// Ctrl-C comes twice: as soon as the guest's thread exists (the runtime
+/// still starting the interpreter), and once the plugin itself is asleep.
+/// The plugin says it is by holding `/lib/this.py` open just before its
+/// sleep: the sandbox lets it write nowhere, but a file it opens is a host
+/// descriptor, seen in `/proc/<pid>/fd`, and nothing else opens that
+/// module. The fixed 2-second wait this replaces said nothing about where
+/// the plugin was.
 ///
 /// Linux only: the guest's thread (`rledger-python-plugin`, its name cut
-/// to 15 bytes in `/proc`) says the plugin has started.
+/// to 15 bytes in `/proc`) and the descriptor are read from `/proc`.
 #[cfg(target_os = "linux")]
 #[test]
 fn python_plugin_leaves_nothing_on_disk_after_sigint() {
-    use std::os::unix::process::ExitStatusExt;
     if !python_ready() {
         return;
     }
     let dir = python_plugin(
         "slow",
         "import time\n__plugins__ = ['slow']\ndef slow(entries, options_map):\n    \
-         time.sleep(60)\n    return entries, []\n",
+         held = open('/lib/this.py', 'rb')\n    time.sleep(60)\n    return entries, []\n",
     );
+    sigint_leaves_nothing(dir.path(), "the guest thread started", guest_thread_running);
+    sigint_leaves_nothing(dir.path(), "the plugin was asleep", |pid| {
+        guest_thread_running(pid) && holds_open(pid, Path::new("lib/this.py"))
+    });
+}
+
+/// Whether process `pid` has its Python guest thread.
+#[cfg(target_os = "linux")]
+fn guest_thread_running(pid: u32) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|task| {
+            std::fs::read_to_string(task.path().join("comm"))
+                .is_ok_and(|name| name.starts_with("rledger-python"))
+        })
+}
+
+/// Whether process `pid` holds open a file whose path ends in `tail`.
+#[cfg(target_os = "linux")]
+fn holds_open(pid: u32, tail: &Path) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target.ends_with(tail)))
+}
+
+/// Run `rledger check` on `dir`'s ledger with a fresh `$TMPDIR`, send it
+/// SIGINT as soon as `reached` holds for its pid, and assert that the
+/// signal killed it and `$TMPDIR` is empty.
+#[cfg(target_os = "linux")]
+fn sigint_leaves_nothing(dir: &Path, moment: &str, reached: impl Fn(u32) -> bool) {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     let tmp = tempfile::tempdir().unwrap();
-    let mut child = Command::new(bin())
+    let mut command = Command::new(bin());
+    command
         .args(["check", "ledger.beancount"])
-        .current_dir(dir.path())
-        .env("RLEDGER_CONFIG_DIR", dir.path())
-        .env("PROGRAMDATA", dir.path())
+        .current_dir(dir)
+        .env("RLEDGER_CONFIG_DIR", dir)
+        .env("PROGRAMDATA", dir)
         .env("TMPDIR", tmp.path())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let guest_running = || {
-        std::fs::read_dir(format!("/proc/{}/task", child.id()))
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .any(|task| {
-                std::fs::read_to_string(task.path().join("comm"))
-                    .is_ok_and(|name| name.starts_with("rledger-python"))
-            })
-    };
+        .stderr(std::process::Stdio::null());
+    // A Ctrl-C at a terminal finds SIGINT at its default action. A test
+    // run started in the background (`nohup cargo test &`, or `&` in any
+    // shell without job control) has SIGINT ignored, and rledger would
+    // inherit that: the signal would do nothing, and rledger would run
+    // on to the time budget and exit 1. So reset it in the child.
+    #[allow(unsafe_code)]
+    // SAFETY: the closure runs between fork and exec, where only
+    // async-signal-safe functions may be called. `signal` is one (POSIX),
+    // and the closure allocates nothing and touches no shared state.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    // The child stays unreaped until `wait` below, so no other process
+    // can take its pid meanwhile.
+    let pid = child.id();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !guest_running() {
+    while !reached(pid) {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("rledger ended before {moment}: {status:?}");
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "the Python plugin never started"
+            "a minute passed and still not {moment}"
         );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    // Let the interpreter start and the plugin reach its sleep.
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    assert!(guest_running(), "the Python plugin ended early");
     let sent = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+        .args(["-INT", &pid.to_string()])
         .status()
         .unwrap();
     assert!(sent.success());
@@ -2519,14 +2572,17 @@ fn python_plugin_leaves_nothing_on_disk_after_sigint() {
     assert_eq!(
         status.signal(),
         Some(2),
-        "rledger was not stopped by SIGINT: {status:?}"
+        "rledger, sent SIGINT once {moment}, was not stopped by it: {status:?}"
     );
     let left: Vec<_> = std::fs::read_dir(tmp.path())
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.path())
         .collect();
-    assert!(left.is_empty(), "left in $TMPDIR after Ctrl-C: {left:?}");
+    assert!(
+        left.is_empty(),
+        "left in $TMPDIR after Ctrl-C once {moment}: {left:?}"
+    );
 }
 
 /// A module's own text in a load error (here its import names) is escaped

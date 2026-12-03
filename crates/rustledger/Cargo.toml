@@ -136,6 +136,13 @@ insta.workspace = true
 # without checking compiled binaries into the repo.
 wat = { workspace = true }
 
+# `tests/plugin_conformance.rs`'s Ctrl-C test resets SIGINT to its default
+# action in the `rledger` it spawns: a test run started in the background
+# (`nohup cargo test &`) has SIGINT ignored, its children inherit that,
+# and `kill -INT` then does nothing.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.191"
+
 [[bench]]
 name = "pipeline_bench"
 harness = false

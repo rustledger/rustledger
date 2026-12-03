@@ -1007,6 +1007,10 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         &raw.source_map,
     );
 
+    // Where the regular plugins' errors begin: late validation lists the
+    // missing documents here, ahead of them (`late_validate`).
+    #[cfg(feature = "validation")]
+    let regular_plugin_errors_start = errors.len();
     let (regular_applied, booking_record) = booked.apply_regular_plugins(
         booking_record,
         &raw.plugins,
@@ -1022,6 +1026,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         &failed,
         booking_record,
         today,
+        regular_plugin_errors_start,
         &raw.source_map,
         &mut errors,
     );
@@ -1363,7 +1368,20 @@ impl crate::Directives<crate::RegularPluginsApplied> {
     /// `failed` is what booking refused: the session reports the account
     /// errors early held for those transactions, which late never sees, and
     /// drops the ones of transactions a regular plugin deleted (#2686).
+    ///
+    /// `regular_plugin_errors_start` is where the regular plugins' errors
+    /// begin in `errors`. The missing documents (E8001) are listed there,
+    /// ahead of those errors and of every other late finding, which is where
+    /// beancount lists them: it checks document files in
+    /// `beancount.ops.documents`, a plugin it runs before the user's plugins,
+    /// and checks balances and everything else after them. So its `File does
+    /// not exist` errors come before a user plugin's errors and before a
+    /// `Balance failed` dated earlier. Late still checks the documents the
+    /// plugins produced; only the place the finding is listed follows
+    /// beancount. (v0.24.0 listed them there because it checked documents in
+    /// the early phase; #2683 moved the check to late.)
     #[cfg(feature = "validation")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn late_validate(
         mut self,
         validation_session: Option<
@@ -1372,6 +1390,7 @@ impl crate::Directives<crate::RegularPluginsApplied> {
         failed: &crate::phase::FailedBookings,
         record: Option<rustledger_booking::BookingRecord>,
         today: rustledger_core::NaiveDate,
+        regular_plugin_errors_start: usize,
         source_map: &SourceMap,
         errors: &mut Vec<LedgerError>,
     ) -> (
@@ -1395,7 +1414,16 @@ impl crate::Directives<crate::RegularPluginsApplied> {
                 session.reuse_booking(record);
             }
             let (session, phase_errors) = session.run_late_spanned(self.as_slice(), today);
-            ledger_errors_extend(errors, &phase_errors, source_map);
+            let (documents, rest): (Vec<_>, Vec<_>) = phase_errors
+                .into_iter()
+                .partition(|e| e.code == rustledger_validate::ErrorCode::DocumentNotFound);
+            errors.splice(
+                regular_plugin_errors_start..regular_plugin_errors_start,
+                documents
+                    .iter()
+                    .map(|err| validation_error_to_ledger_error(err, source_map)),
+            );
+            ledger_errors_extend(errors, &rest, source_map);
             // Harvested BEFORE `finalize()` consumes the session. Only the
             // failing assertions: a passing one has no discrepancy to report,
             // which is what beancount's `diff_amount` does too (#2180).

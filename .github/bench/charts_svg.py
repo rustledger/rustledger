@@ -310,8 +310,16 @@ def time_axis(svg: Svg, sc: LogScale, top: float, bottom: float) -> None:
         x = sc(d)
         svg.line(x, top, x, bottom, "grid")
     svg.line(sc.x0, top, sc.x0, bottom, "axis")
-    for d in sc.decades():
-        svg.text(sc(d), bottom + 15, tick_ms(d), SMALL_PX, ink="ink2", anchor="middle", tabular=True)
+    # Labels from the largest down, skipping any that would touch the one
+    # to its right (a narrow panel over four decades cannot fit them all).
+    left_edge = float("inf")
+    for d in reversed(sc.decades()):
+        label, x = tick_ms(d), sc(d)
+        half = text_width(label, SMALL_PX) / 2
+        if x + half + 6 > left_edge:
+            continue
+        svg.text(x, bottom + 15, label, SMALL_PX, ink="ink2", anchor="middle", tabular=True)
+        left_edge = x - half
 
 
 def time_domain(values: list[float]) -> tuple[float, float]:

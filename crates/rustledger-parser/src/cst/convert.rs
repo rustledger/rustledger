@@ -6643,25 +6643,27 @@ fn section_marker_check(
 /// it (#2811).
 ///
 /// A date of eight ASCII digits written `YYYY-MM-DD`, which is nearly every
-/// date a ledger holds, is read from its bytes ([`plain_date`]) without the
+/// date a ledger holds, is read from its bytes ([`plain_date_fields`]) without the
 /// general path below; `test_parse_date_token_plain_matches_general` and its
 /// property test hold the two equal.
 pub fn parse_date_token(text: &str) -> Option<NaiveDate> {
-    match plain_date(text) {
-        Some(date) => date,
+    match plain_date_fields(text) {
+        // Year 0 is the general path's `None` too (`date.year() >= 1`).
+        Some((0, _, _)) => None,
+        Some((year, month, day)) => naive_date(i32::from(year), u32::from(month), u32::from(day)),
         None => parse_date_token_general(text),
     }
 }
 
-/// [`parse_date_token`] of a `YYYY-MM-DD` date of ASCII digits: `None` for
-/// any other text (not plain: the general path decides it), else that path's
-/// answer, `Some(None)` for a date that is not a real one.
+/// The year, month and day fields of a `YYYY-MM-DD` date of ASCII digits,
+/// which [`parse_date_token`] makes a date as its general path does; `None`
+/// for any other text (not plain: the general path decides it).
 ///
 /// The eight digits are checked and read at once, as the bytes of one `u64`
 /// (`YYYYMMDD`, first digit in the low byte): a field at a time cost more
 /// than the calendar check after it.
 #[inline]
-fn plain_date(text: &str) -> Option<Option<NaiveDate>> {
+fn plain_date_fields(text: &str) -> Option<(u16, u16, u16)> {
     const ONES: u64 = 0x0101_0101_0101_0101;
     let &[y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = text.as_bytes() else {
         return None;
@@ -6679,17 +6681,10 @@ fn plain_date(text: &str) -> Option<Option<NaiveDate>> {
     // carries: 9 * 10 + 9 < 256.
     let pairs = (digits.wrapping_mul(10) + (digits >> 8)) & 0x00FF_00FF_00FF_00FF;
     let pair = |n: u32| (pairs >> (16 * n)) as u16 & 0xFF;
-    let year = pair(0) * 100 + pair(1);
-    let (month, day) = (pair(2), pair(3));
-    // Year 0 is the general path's `None` too (`date.year() >= 1`).
-    Some(if year == 0 {
-        None
-    } else {
-        naive_date(i32::from(year), u32::from(month), u32::from(day))
-    })
+    Some((pair(0) * 100 + pair(1), pair(2), pair(3)))
 }
 
-/// [`parse_date_token`] for every text [`plain_date`] does not read.
+/// [`parse_date_token`] for every text [`plain_date_fields`] does not read.
 fn parse_date_token_general(text: &str) -> Option<NaiveDate> {
     // Canonical "YYYY-MM-DD" whose fields `str::parse` reads but are not
     // digits only (a sign).
@@ -7596,13 +7591,17 @@ mod tests {
         }
     }
 
-    /// Whether [`plain_date`] reads `text`, and then to the general path's
-    /// date (or its `None`).
+    /// Whether [`plain_date_fields`] reads `text`, and then
+    /// [`parse_date_token`] to the general path's date (or its `None`).
     fn assert_plain_date_agrees(text: &str) -> bool {
-        let Some(plain) = plain_date(text) else {
+        if plain_date_fields(text).is_none() {
             return false;
-        };
-        assert_eq!(plain, parse_date_token_general(text), "for {text:?}");
+        }
+        assert_eq!(
+            parse_date_token(text),
+            parse_date_token_general(text),
+            "for {text:?}"
+        );
         true
     }
 
@@ -7661,7 +7660,7 @@ mod tests {
             assert_plain_decimal_agrees(&noisy);
         }
 
-        /// [`plain_date`] against the general path on random date text.
+        /// [`plain_date_fields`] against the general path on random date text.
         #[test]
         fn prop_parse_date_token_plain_matches_general(
             plain in "[0-9]{4}-[0-9]{2}-[0-9]{2}",

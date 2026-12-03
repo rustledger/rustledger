@@ -217,6 +217,19 @@ fn test_treeless_parse_converts_each_shape_or_names_why_not() {
             ));
         }
     }
+    // A flagged item does not taint the clean one after it.
+    let flagged = "2024-01-02 * \"n\"\n  key: 1\n  key: 2\n  Assets:A  1 USD\n  Assets:B\n";
+    let (converted, offered, reasons) = counted(&format!("{BEFORE}{flagged}{txn}"));
+    let mut expected = vec![0; reasons.len()];
+    expected[NO_CONVERTER] = 2;
+    expected[RECORDER_FLAGGED] = 1;
+    expected[CONVERTED] = 1;
+    if (converted, offered, &reasons) != (1, 4, &expected) {
+        wrong.push(format!(
+            "a clean item after a flagged one: converted {converted}, offered {offered}, \
+             reasons {reasons:?}; expected 1, 4, {expected:?}"
+        ));
+    }
     // Not placed: right after an `open` (a chunk never ends after one), and
     // after an item whose last line starts inside a multi-line string.
     for (what, source) in [

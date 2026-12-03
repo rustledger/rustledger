@@ -206,6 +206,15 @@ fn test_direct_parse_takes_every_documented_shape_and_declines_the_rest() {
             wrong.push(format!("{n} read from its tokens, not {expected}: {what}"));
         }
     }
+    // A flagged item does not taint the clean one after it.
+    let after_flagged = parsed_directly(
+        "2024-01-02 * \"n\"\n  key: 1\n  key: 2\n  Assets:A  1 USD\n  Assets:B\n2024-01-03 price HOOL 5 USD\n",
+    );
+    if after_flagged != 1 {
+        wrong.push(format!(
+            "{after_flagged} read from its tokens, not 1: a clean item after a flagged one"
+        ));
+    }
     // Pinned to the tree path by the item before it: an `open` (a chunk
     // never ends right after one), and an item whose last line starts
     // inside a multi-line string (a chunk never ends on such a line).

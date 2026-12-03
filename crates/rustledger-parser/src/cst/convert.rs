@@ -6654,18 +6654,31 @@ pub fn parse_date_token(text: &str) -> Option<NaiveDate> {
 /// [`parse_date_token`] of a `YYYY-MM-DD` date of ASCII digits: `None` for
 /// any other text (not plain: the general path decides it), else that path's
 /// answer, `Some(None)` for a date that is not a real one.
+///
+/// The eight digits are checked and read at once, as the bytes of one `u64`
+/// (`YYYYMMDD`, first digit in the low byte): a field at a time cost more
+/// than the calendar check after it.
 #[inline]
 fn plain_date(text: &str) -> Option<Option<NaiveDate>> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
     let &[y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = text.as_bytes() else {
         return None;
     };
-    let digit = |byte: u8| {
-        let digit = byte.wrapping_sub(b'0');
-        (digit <= 9).then_some(u16::from(digit))
-    };
-    let year = digit(y0)? * 1000 + digit(y1)? * 100 + digit(y2)? * 10 + digit(y3)?;
-    let month = digit(m0)? * 10 + digit(m1)?;
-    let day = digit(d0)? * 10 + digit(d1)?;
+    let x = u64::from_le_bytes([y0, y1, y2, y3, m0, m1, d0, d1]);
+    // Every byte `0x30..=0x39`: its high nibble is 3, and still 3 after
+    // adding 6 (a byte past `9` carries into it; a carry out of a byte
+    // whose high nibble is not 3 fails the first test anyway).
+    if x & (ONES * 0xF0) != ONES * 0x30 || x.wrapping_add(ONES * 6) & (ONES * 0xF0) != ONES * 0x30 {
+        return None;
+    }
+    let digits = x - ONES * 0x30;
+    // Each pair of digits as one number, in the low byte of its 16 bits:
+    // the first digit (the even byte) times ten plus the second. No byte
+    // carries: 9 * 10 + 9 < 256.
+    let pairs = (digits.wrapping_mul(10) + (digits >> 8)) & 0x00FF_00FF_00FF_00FF;
+    let pair = |n: u32| (pairs >> (16 * n)) as u16 & 0xFF;
+    let year = pair(0) * 100 + pair(1);
+    let (month, day) = (pair(2), pair(3));
     // Year 0 is the general path's `None` too (`date.year() >= 1`).
     Some(if year == 0 {
         None
@@ -7224,7 +7237,6 @@ fn plain_decimal(text: &str) -> Option<Decimal> {
     }
     // At most 17 digits after the point, under `Decimal`'s 28.
     let scale = point.map_or(0, |at| bytes.len() - at - 1);
-    #[allow(clippy::cast_possible_truncation)]
     Some(Decimal::from_parts(
         mantissa as u32,
         (mantissa >> 32) as u32,
@@ -7614,12 +7626,25 @@ mod tests {
             "+024-01-01",
             "02024-01-01",
             "2024-01-1",
+            "2024-0:-01",
+            "2024-01-0/",
+            "?024-01-01",
+            "2024-01-1\u{0}",
         ] {
             assert!(!assert_plain_date_agrees(text), "{text:?} is not plain");
         }
         assert_eq!(parse_date_token("2024-02-29"), naive_date(2024, 2, 29));
         assert_eq!(parse_date_token("2023-02-29"), None);
         assert_eq!(parse_date_token("0000-01-01"), None);
+        // Every month and day field, in common and leap years.
+        for year in [0, 1, 1900, 2000, 2023, 2024, 9999] {
+            for month in 0..100 {
+                for day in 0..100 {
+                    let text = format!("{year:04}-{month:02}-{day:02}");
+                    assert!(assert_plain_date_agrees(&text), "{text:?} is plain");
+                }
+            }
+        }
     }
 
     proptest::proptest! {
@@ -7639,9 +7664,11 @@ mod tests {
         fn prop_parse_date_token_plain_matches_general(
             plain in "[0-9]{4}-[0-9]{2}-[0-9]{2}",
             noisy in "[0-9+/-]{10}",
+            near in "[ -~]{4}-[ -~]{2}-[ -~]{2}",
         ) {
             proptest::prop_assert!(assert_plain_date_agrees(&plain));
             assert_plain_date_agrees(&noisy);
+            assert_plain_date_agrees(&near);
         }
     }
 

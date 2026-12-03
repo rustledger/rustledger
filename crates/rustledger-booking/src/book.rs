@@ -4436,6 +4436,36 @@ mod tests {
         rustledger_core::naive_date(year, month, day).unwrap()
     }
 
+    /// `inventory_snapshot` hands back the account's inventory as booked (a
+    /// refcount bump on the engine's own), and `None` only for an account
+    /// the engine holds nothing for. `account_snapshot` (the deferred-booking
+    /// view) builds on it, so a snapshot that came back empty would read
+    /// every booked account as holding nothing.
+    #[test]
+    fn test_inventory_snapshot_returns_the_booked_inventory() {
+        let mut engine = BookingEngine::new();
+        let txn = Transaction::new(date(2020, 1, 1), "t")
+            .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(5.00), "USD")))
+            .with_synthesized_posting(Posting::new("Assets:B", Amount::new(dec!(-5.00), "USD")));
+        engine.apply(&txn).expect("a cost-less transfer applies");
+
+        let a: rustledger_core::Account = "Assets:A".into();
+        let snapshot = engine
+            .inventory_snapshot(&a)
+            .expect("a booked account has a snapshot");
+        assert_eq!(snapshot.units("USD"), dec!(5.00));
+        assert_eq!(
+            Some(&*snapshot),
+            engine.inventory(&a),
+            "the snapshot is the engine's inventory"
+        );
+        assert!(
+            engine
+                .inventory_snapshot(&"Assets:Untouched".into())
+                .is_none()
+        );
+    }
+
     /// Only STRICT moves an undated lot; FIFO keeps its consumption order
     /// (#2378).
     ///

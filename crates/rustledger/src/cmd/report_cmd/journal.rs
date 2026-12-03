@@ -6,7 +6,7 @@ use rust_decimal::Decimal;
 use rustledger_core::{Directive, OverflowError, Posting, checked_add_exact};
 use rustledger_ops::clamp::is_opening_summary;
 use std::fmt::Write as _;
-use std::io::{self, Write};
+use std::io::Write;
 
 /// One currency of a [`RunningTotal`]: its number, its rendering
 /// (`{number} {currency}`), and where that rendering sits in the total shown.
@@ -263,11 +263,9 @@ pub(super) fn report_journal<W: Write>(
         }
     }
 
-    // A register is one line per posting: the line-buffered stdout `run`
-    // hands in would make each its own `write` syscall. Nothing else is
-    // written to the terminal while it runs (any window warning was emitted
-    // before), so buffering cannot reorder it against stderr.
-    let mut writer = io::BufWriter::with_capacity(64 * 1024, writer);
+    // A register is one line per posting, each written as it is reached:
+    // `run` buffers stdout for every report (`REPORT_BUFFER`), so they are
+    // not one `write` syscall each.
 
     match format {
         OutputFormat::Csv => {
@@ -445,7 +443,6 @@ pub(super) fn report_journal<W: Write>(
         }
     }
 
-    writer.flush()?;
     Ok(())
 }
 

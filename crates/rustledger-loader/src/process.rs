@@ -1581,7 +1581,15 @@ fn run_booking(
         // The experimental `use_total_cost_lot_matching` (beancount#1055);
         // off unless the ledger sets it.
         .with_total_cost_lot_matching(total_cost_lot_matching)
-        .with_interpolated_marks(mark_interpolated);
+        .with_interpolated_marks(mark_interpolated)
+        // No inventory for an account booking never reads
+        // (`rustledger_booking::UnreadInventories`): nothing else reads this
+        // engine's, which is dropped at the end of this function, before the
+        // regular plugins, Late validation and pad processing, each of which
+        // keeps inventories of its own.
+        .with_unread_inventories(rustledger_booking::UnreadInventories::of(
+            directives.iter().map(|s| &s.value),
+        ));
     engine.register_account_methods(directives.iter().map(|s| &s.value));
 
     // Build an index ordered for booking. `directives` is already in

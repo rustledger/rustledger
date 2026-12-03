@@ -1068,7 +1068,14 @@ fn validate_phase_inner<D: ValidatableDirective>(
         .enumerate()
         .map(|(i, d)| (rustledger_core::booking_sort_key(d.directive()), i, d))
         .collect();
-    if keyed.len() >= PARALLEL_SORT_THRESHOLD {
+    // Not when the directives are in this order already, which is how the
+    // loader hands them over (its canonical order starts with this key) to
+    // both phases unless a regular plugin appended something: a stable sort
+    // of a sorted slice leaves it as it is, and the parallel one still split,
+    // sorted and merged it (about 1.5% of `rledger check`).
+    if keyed.is_sorted_by_key(|k| k.0) {
+        // In order.
+    } else if keyed.len() >= PARALLEL_SORT_THRESHOLD {
         keyed.par_sort_by_key(|k| k.0);
     } else {
         keyed.sort_by_key(|k| k.0);
@@ -1326,7 +1333,11 @@ fn validate_phase_inner<D: ValidatableDirective>(
             }
         }
 
-        anchor_errors(&mut errors, error_count_before, d.span_info());
+        // Only when this directive reported something: with nothing to anchor
+        // the call is a no-op, and it was a call per directive.
+        if errors.len() > error_count_before {
+            anchor_errors(&mut errors, error_count_before, d.span_info());
+        }
     }
 
     errors

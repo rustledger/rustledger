@@ -367,7 +367,9 @@ pub struct BookingEngine {
     /// An upper bound on the magnitude of every running total and lot in
     /// `inventories`: the saturating sum of the integer mantissas of every
     /// units number [`Self::augment_posting`] and [`Self::reduce_posting`]
-    /// have applied. See [`Self::overflow_is_possible`], which reads it.
+    /// have applied to an inventory this engine keeps (a skipped account's,
+    /// [`Self::with_unread_inventories`], is bounded ledger-wide instead).
+    /// See [`Self::overflow_is_possible`], which reads it.
     applied_magnitude: u128,
     /// Whether a total-only reduction (`{{T}}`) names its lot at the precision
     /// `T` is written to: the experimental `use_total_cost_lot_matching`
@@ -378,6 +380,15 @@ pub struct BookingEngine {
     /// path ([`is_simple`]). Off; set only by a test comparing the two
     /// ([`Self::with_general_path_only`]).
     general_path_only: bool,
+    /// The accounts whose inventory booking never reads, which it therefore
+    /// does not keep ([`Self::with_unread_inventories`]). `None`, the default:
+    /// every account's inventory is kept.
+    unread: Option<std::sync::Arc<crate::UnreadInventories>>,
+    /// Debug builds: the inventories `unread` skips, kept anyway, so every
+    /// `add` the skip leaves out is checked to succeed (the overflow half of
+    /// the drift guard; [`Self::held`] is the read half).
+    #[cfg(debug_assertions)]
+    unread_shadow: FxHashMap<rustledger_core::Account, Inventory>,
 }
 
 /// [`BookingEngine::applied_magnitude`] below which no running total or lot
@@ -385,14 +396,14 @@ pub struct BookingEngine {
 /// fail only past `Decimal::MAX` (~7.9e28), and its exact near-ceiling check
 /// starts at `1e28` (`Inventory::is_near_ceiling`). Ten times below the
 /// latter.
-const MAGNITUDE_SAFE_BELOW: u128 = 10_u128.pow(27);
+pub const MAGNITUDE_SAFE_BELOW: u128 = 10_u128.pow(27);
 
 /// An upper bound on `|number|`: its integer mantissa, which `number` is
 /// divided by `10^scale` (at least 1) to give. Exact for an integer, and an
 /// over-estimate for a fraction, which is the safe direction for
 /// [`BookingEngine::applied_magnitude`]. An integer add per posting, where an
 /// exact `Decimal` sum would align scales on every one.
-const fn magnitude_bound(number: rustledger_core::Decimal) -> u128 {
+pub const fn magnitude_bound(number: rustledger_core::Decimal) -> u128 {
     number.mantissa().unsigned_abs()
 }
 
@@ -409,6 +420,9 @@ impl BookingEngine {
             applied_magnitude: 0,
             total_cost_lot_matching: false,
             general_path_only: false,
+            unread: None,
+            #[cfg(debug_assertions)]
+            unread_shadow: FxHashMap::default(),
         }
     }
 
@@ -424,6 +438,9 @@ impl BookingEngine {
             applied_magnitude: 0,
             total_cost_lot_matching: false,
             general_path_only: false,
+            unread: None,
+            #[cfg(debug_assertions)]
+            unread_shadow: FxHashMap::default(),
         }
     }
 
@@ -491,6 +508,75 @@ impl BookingEngine {
     pub const fn with_general_path_only(mut self, on: bool) -> Self {
         self.general_path_only = on;
         self
+    }
+
+    /// Keep no inventory for the accounts `unread` says booking never reads
+    /// ([`crate::UnreadInventories::of`] over the stream this engine is about
+    /// to book). `None` keeps every account's, as without this.
+    ///
+    /// Booking's results are unchanged: the transactions it books, its
+    /// errors, its gains and the inventories of every other account. What
+    /// changes is that the skipped accounts have none, so an engine booking
+    /// this way is for a caller that reads nothing back from it but booking's
+    /// results, as the loader's booking pass does. [`Self::inventory`] and
+    /// its siblings do not answer for a skipped account (debug builds
+    /// assert they are not asked).
+    #[must_use]
+    pub fn with_unread_inventories(mut self, unread: Option<crate::UnreadInventories>) -> Self {
+        self.unread = unread.map(std::sync::Arc::new);
+        self
+    }
+
+    /// Whether this engine keeps no inventory for `account`
+    /// ([`Self::with_unread_inventories`]).
+    fn skips(&self, account: &rustledger_core::Account) -> bool {
+        self.unread
+            .as_ref()
+            .is_some_and(|unread| unread.skips(account))
+    }
+
+    /// `account`'s inventory, for booking to read. Every read booking makes of
+    /// an account's inventory comes through here (or through
+    /// [`Self::overflow_is_possible`], which answers for a skipped account
+    /// from the ledger-wide bound instead), so this is where debug builds
+    /// assert the read is of an account [`crate::UnreadInventories`] keeps:
+    /// the drift guard between its predicate and the readers.
+    fn held(&self, account: &rustledger_core::Account) -> Option<&Inventory> {
+        debug_assert!(
+            !self.skips(account),
+            "booking read the inventory of {account}, which UnreadInventories \
+             said booking never reads: the predicate and the readers have drifted"
+        );
+        self.inventories.get(account).map(AsRef::as_ref)
+    }
+
+    /// Debug builds: add a posting the engine skipped to its shadow
+    /// inventory, asserting the `add` succeeds, as the bound
+    /// [`crate::UnreadInventories::of`] checked promises. A failed
+    /// transaction's skipped postings stay added: the shadow only ever holds
+    /// more than the real inventory would, so the check is stricter, not
+    /// looser.
+    #[cfg(debug_assertions)]
+    fn debug_shadow_add(
+        &mut self,
+        posting: &Posting,
+        units: &rustledger_core::Amount,
+        date: rustledger_core::NaiveDate,
+    ) {
+        let result = self
+            .unread_shadow
+            .entry(posting.account.clone())
+            .or_default()
+            .add_with_total(
+                Position::from_posting(units, posting.cost.as_deref(), date),
+                posting_lot_total(posting, units),
+            );
+        assert!(
+            result.is_ok(),
+            "an add skipped on {} would have failed ({result:?}): \
+             UnreadInventories' magnitude bound is unsound",
+            posting.account
+        );
     }
 
     /// The total a reduction states under `use_total_cost_lot_matching`, when
@@ -598,7 +684,7 @@ impl BookingEngine {
     /// Get the inventory for an account.
     #[must_use]
     pub fn inventory(&self, account: &rustledger_core::Account) -> Option<&Inventory> {
-        self.inventories.get(account).map(AsRef::as_ref)
+        self.held(account)
     }
 
     /// A snapshot of an account's inventory that costs a refcount bump.
@@ -614,6 +700,10 @@ impl BookingEngine {
         &self,
         account: &rustledger_core::Account,
     ) -> Option<std::sync::Arc<Inventory>> {
+        debug_assert!(
+            !self.skips(account),
+            "a snapshot of {account}, whose inventory this engine skips"
+        );
         self.inventories.get(account).map(std::sync::Arc::clone)
     }
 
@@ -627,6 +717,11 @@ impl BookingEngine {
     /// matching is the engine's, not a re-implementation.
     #[must_use]
     pub fn into_inventories(self) -> FxHashMap<rustledger_core::Account, Inventory> {
+        debug_assert!(
+            self.unread.is_none(),
+            "asked for every inventory of an engine that keeps none for the accounts \
+             booking never reads (with_unread_inventories)"
+        );
         self.inventories
             .into_iter()
             .map(|(account, inv)| {
@@ -688,6 +783,11 @@ impl BookingEngine {
     /// matters.
     // (No `#[must_use]`: the returned `impl Iterator` already carries it.)
     pub fn inventories(&self) -> impl Iterator<Item = (&rustledger_core::Account, &Inventory)> {
+        debug_assert!(
+            self.unread.is_none(),
+            "asked for every inventory of an engine that keeps none for the accounts \
+             booking never reads (with_unread_inventories)"
+        );
         self.inventories
             .iter()
             .map(|(account, inv)| (account, inv.as_ref()))
@@ -710,10 +810,8 @@ impl BookingEngine {
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
             return self.book_with(txn, &crate::interpolate::ElidedCosts::default());
         }
-        let costs = crate::interpolate::resolve_elided_currencies(txn, |account| {
-            self.inventories.get(account).map(AsRef::as_ref)
-        })
-        .costs;
+        let costs =
+            crate::interpolate::resolve_elided_currencies(txn, |account| self.held(account)).costs;
         self.book_with(txn, &costs)
     }
 
@@ -809,11 +907,11 @@ impl BookingEngine {
                 if reducing_postings
                     .get(&posting.account)
                     .is_some_and(|n| *n > 1)
-                    && let Some(inv) = self.inventories.get(&posting.account)
+                    && let Some(inv) = self.held(&posting.account)
                 {
                     working_inventories
                         .entry(posting.account.clone())
-                        .or_insert_with(|| (**inv).clone());
+                        .or_insert_with(|| inv.clone());
                 }
             }
         }
@@ -881,7 +979,7 @@ impl BookingEngine {
                     };
                     let sells = working_inventories
                         .get(&posting.account)
-                        .or_else(|| self.inventories.get(&posting.account).map(AsRef::as_ref))
+                        .or_else(|| self.held(&posting.account))
                         .is_some_and(|inv| {
                             inv.is_booking_reduction(
                                 units,
@@ -1041,7 +1139,7 @@ impl BookingEngine {
                 let mut is_reduction = false;
                 if let Some(inv) = working_inventories
                     .get(&posting.account)
-                    .or_else(|| self.inventories.get(&posting.account).map(AsRef::as_ref))
+                    .or_else(|| self.held(&posting.account))
                 {
                     // Check if these units reduce existing cost-bearing inventory lots.
                     // Only positions with a cost basis are considered; simple (no-cost)
@@ -1202,9 +1300,7 @@ impl BookingEngine {
                         let average_pool = average_claim.and_then(|_| {
                             working_inventories
                                 .get(&posting.account)
-                                .or_else(|| {
-                                    self.inventories.get(&posting.account).map(AsRef::as_ref)
-                                })
+                                .or_else(|| self.held(&posting.account))
                                 .and_then(|inv| inv.reduction_pool_exact(units))
                         });
                         // `use_total_cost_lot_matching` (experimental,
@@ -1229,9 +1325,7 @@ impl BookingEngine {
                                 };
                                 let costs = working_inventories
                                     .get(&posting.account)
-                                    .or_else(|| {
-                                        self.inventories.get(&posting.account).map(AsRef::as_ref)
-                                    })
+                                    .or_else(|| self.held(&posting.account))
                                     .map(|inv| inv.stated_total_lot_costs(units, &spec, total))
                                     .unwrap_or_default();
                                 (spec, costs)
@@ -1267,9 +1361,7 @@ impl BookingEngine {
                                 Some(currency),
                             ) if working_inventories
                                 .get(&posting.account)
-                                .or_else(|| {
-                                    self.inventories.get(&posting.account).map(AsRef::as_ref)
-                                })
+                                .or_else(|| self.held(&posting.account))
                                 .is_some_and(|inv| match stated_total.zip(stated.as_ref()) {
                                     None => {
                                         let wildcard = CostSpec {
@@ -1839,7 +1931,7 @@ impl BookingEngine {
         ) else {
             return Ok(());
         };
-        let Some(inv) = self.inventories.get(&posting.account) else {
+        let Some(inv) = self.held(&posting.account) else {
             return Ok(());
         };
         // Only a posting that will actually REDUCE runs the merge; an
@@ -1956,7 +2048,7 @@ impl BookingEngine {
         // Reduction vs augmentation, re-derived on purpose: this is the
         // filtered replay's question (see `replay_posting`), so booking's
         // recorded decision does not apply.
-        let reduces = self.inventories.get(&posting.account).is_some_and(|inv| {
+        let reduces = self.held(&posting.account).is_some_and(|inv| {
             inv.is_booking_reduction(
                 units,
                 posting.cost.as_deref(),
@@ -1984,6 +2076,12 @@ impl BookingEngine {
         // Resolve the per-account booking method before mutably borrowing the
         // inventories map.
         let method = self.method_for(&posting.account);
+        // Only a posting at cost reduces, and its account is never skipped.
+        debug_assert!(
+            !self.skips(&posting.account),
+            "booking reduced {}, whose inventory UnreadInventories said booking never reads",
+            posting.account
+        );
         // Before the mutation, so the bound covers a reduction that fails
         // partway and is rolled back (over-counting is the safe direction).
         self.applied_magnitude = self
@@ -2030,7 +2128,7 @@ impl BookingEngine {
     fn walk_step(&self, posting: &Posting, any_cost: bool, decisions: Decisions) -> WalkStep {
         let is_reduction = posting.cost.is_some()
             && posting.amount().is_some_and(|units| {
-                let inv = self.inventories.get(&posting.account).map(AsRef::as_ref);
+                let inv = self.held(&posting.account);
                 let method = self.method_for(&posting.account);
                 match decisions {
                     Decisions::AsBooked => posting.reduces(units, inv, method),
@@ -2147,19 +2245,39 @@ impl BookingEngine {
                 account: posting.account.clone(),
             });
         };
-        // Before the mutation, as in `reduce_posting`.
-        self.applied_magnitude = self
-            .applied_magnitude
-            .saturating_add(magnitude_bound(units.number));
         // Looked up by reference first: `entry` takes its key owned, and
         // cloning the account for every posting (a reference-count round trip,
         // and the clone's drop when the entry exists) bought nothing but the
         // rare first posting to an account. (Inline, not a helper returning
         // the reference, which today's borrow checker refuses.)
+        //
+        // An account booking never reads has no entry, ever, so it is asked
+        // about only on the miss: a kept account pays nothing for the skip.
+        // Its `add` is left out, and cannot have failed: see
+        // `crate::UnreadInventories` for the bound (debug builds still make
+        // it, on a shadow, and assert that).
         let inv = match self.inventories.get_mut(&posting.account) {
             Some(inv) => inv,
+            // `unread` by field, not `Self::skips`: the guard runs while the
+            // map is still borrowed.
+            None if self
+                .unread
+                .as_ref()
+                .is_some_and(|unread| unread.skips(&posting.account)) =>
+            {
+                #[cfg(debug_assertions)]
+                self.debug_shadow_add(posting, units, date);
+                return Ok(());
+            }
             None => self.inventories.entry(posting.account.clone()).or_default(),
         };
+        // Before the mutation, as in `reduce_posting`. A skipped account's
+        // posting is not counted (it returned above): the bound is of the
+        // inventories this engine keeps, and the skipped accounts' running
+        // totals have their own, ledger-wide one (`crate::UnreadInventories`).
+        self.applied_magnitude = self
+            .applied_magnitude
+            .saturating_add(magnitude_bound(units.number));
         let inv = std::sync::Arc::make_mut(inv);
         // Add to inventory via the canonical cost-resolve shared with the Late
         // validator, `build_balances`, and the query engine (see
@@ -2331,6 +2449,17 @@ impl BookingEngine {
             };
             // An account with no inventory yet starts from zero, so only the
             // transaction's own magnitudes matter, and `sum_abs` is in range.
+            //
+            // An account the engine skips (`Self::with_unread_inventories`)
+            // has no inventory either, and answers "room" here too, which
+            // may be what its real inventory would have answered or not:
+            // either way no `add` on it can fail (`crate::UnreadInventories`
+            // bounds its every running total below `1e27`), and every kept
+            // account is still asked of its own inventory. So whether this
+            // transaction records its undo logs can change (as can the fast
+            // tier's answer above, since `applied_magnitude` no longer counts
+            // skipped postings), but only for a transaction no `add` of
+            // which fails, where the logs are never used.
             self.inventories
                 .get(&posting.account)
                 .is_none_or(|inv| inv.add_headroom_for(&units.currency, sum_abs))
@@ -2649,6 +2778,30 @@ impl BookingEngine {
             !self.has_reduction(txn),
             "is_simple admitted a transaction apply would treat as reducing: {txn:?}"
         );
+        // Every posting on an account whose inventory this engine skips
+        // (`Self::with_unread_inventories`): `apply` would add nothing, count
+        // nothing toward `applied_magnitude`, and could not fail (each skipped
+        // `add` is bounded ledger-wide), so there is nothing to ask or do. On
+        // a ledger with nothing at cost and nothing elided that is every
+        // transaction. Debug builds still add each posting to its shadow
+        // inventory, which checks the bound, and compare with `apply`.
+        if self
+            .unread
+            .as_ref()
+            .is_some_and(|unread| txn.postings.iter().all(|p| unread.skips(&p.account)))
+        {
+            #[cfg(debug_assertions)]
+            {
+                let general = self.debug_general_apply(txn);
+                for posting in &txn.postings {
+                    if let Some(units) = posting.amount() {
+                        self.debug_shadow_add(posting, units, txn.date);
+                    }
+                }
+                self.debug_assert_apply_agrees(txn, general);
+            }
+            return Ok(());
+        }
         if self.overflow_is_possible(txn) {
             return self.apply(txn);
         }
@@ -2681,6 +2834,9 @@ impl BookingEngine {
         general.tolerance = self.tolerance.clone();
         general.mark_interpolated = self.mark_interpolated;
         general.total_cost_lot_matching = self.total_cost_lot_matching;
+        // Skipping the same accounts, so both leave a skipped one without an
+        // inventory (its `add` is checked on each shadow instead).
+        general.unread.clone_from(&self.unread);
         for posting in &txn.postings {
             if let Some(inv) = self.inventories.get(&posting.account) {
                 general.inventories.insert(
@@ -2800,9 +2956,8 @@ impl BookingEngine {
         if !number_only && !cost_elided {
             return Ok((None, crate::interpolate::ElidedCosts::default()));
         }
-        let mut resolved = crate::interpolate::resolve_elided_currencies(txn, |account| {
-            self.inventories.get(account).map(AsRef::as_ref)
-        });
+        let mut resolved =
+            crate::interpolate::resolve_elided_currencies(txn, |account| self.held(account));
         let costs = std::mem::take(&mut resolved.costs);
         if !number_only {
             return Ok((None, costs));

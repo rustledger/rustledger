@@ -197,6 +197,30 @@ mod tests {
     }
 
     #[test]
+    fn test_unread_inventories_refuses_magnitudes_summing_exactly_to_the_bound() {
+        // The bound is exclusive: `add` is proven safe only for running
+        // totals strictly below `MAGNITUDE_SAFE_BELOW`, so a ledger whose
+        // mantissas sum to exactly that refuses to skip.
+        let half = Decimal::from_i128_with_scale(5 * 10_i128.pow(26), 0);
+        let ledger = [txn(vec![
+            Posting::new("Assets:A", Amount::new(half, "USD")),
+            Posting::new("Assets:B", Amount::new(-half, "USD")),
+        ])];
+        assert_eq!(
+            2 * crate::book::magnitude_bound(half),
+            crate::book::MAGNITUDE_SAFE_BELOW
+        );
+        assert!(UnreadInventories::of(&ledger).is_none());
+        // One unit less in the mantissa sum, and skipping holds.
+        let under = Decimal::from_i128_with_scale(5 * 10_i128.pow(26) - 1, 0);
+        let ledger = [txn(vec![
+            Posting::new("Assets:A", Amount::new(half, "USD")),
+            Posting::new("Assets:B", Amount::new(-under, "USD")),
+        ])];
+        assert!(UnreadInventories::of(&ledger).is_some());
+    }
+
+    #[test]
     fn test_unread_inventories_ignores_balance_pad_and_close() {
         // These are read by the validator's own inventories, never by
         // booking's engine, so they keep nothing here.

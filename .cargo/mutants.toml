@@ -36,4 +36,27 @@ exclude_re = [
     # Same family for the runtime Plugin enum's name() — also a label
     # function with no behavioral consequence.
     'Plugin::name -> &str',
+
+    # Fast-path switches whose fallback is the canonical path. Turning the
+    # shortcut off leaves every result the same (each module's parity tests
+    # hold the two paths equal); only the time it takes changes. Found by the
+    # mutation run over the 2026-11/12 fast paths (#3198-#3211).
+    # - The lexer's first-byte fast path hands any shape it does not take to
+    #   logos, which lexes it the same (`tests/lexer_scanner_drift.rs`).
+    'logos_lexer\.rs:\d+:\d+: (replace keyword -> Option<Token<.static>> with None|delete match arm b"[a-z]+" in keyword)$',
+    'logos_lexer\.rs:\d+:\d+: replace iso_date_end -> Option<usize> with None$',
+    # - The direct parse re-reads a date the recorder did not hand it.
+    'cst/line_checks\.rs:\d+:\d+: replace Recorder<.s>::date_at -> Option<rustledger_core::NaiveDate> with None$',
+    # - Booking's simple-transaction path off: every transaction takes the
+    #   general path (`tests/simple_fast_path.rs`).
+    'rustledger-booking/src/book\.rs:\d+:\d+: replace is_simple -> bool with false$',
+    # A capacity hint: a wrong count only resizes the map.
+    'cst/green\.rs:\d+:\d+: replace meta_entry_count -> usize with [01]$',
+    # `ChunkSink`'s default bodies: reached only by sinks whose TREELESS /
+    # DIRECT consts compile the calls out.
+    'cst/parser\.rs:\d+:\d+: replace ChunkSink::(try_direct -> bool with true|try_direct_parse -> Option<usize> with Some\(\d+\))$',
+    # False only for a source of 4 GiB or more.
+    'cst/flat\.rs:\d+:\d+: replace FlatItem<.s>::fits -> bool with true$',
+    # The clamp's bounds: at the boundary both sides give the bound itself.
+    'cst/convert/parallel\.rs:\d+:\d+: replace (< with <=|> with >=) in parallel_region_bytes$',
 ]

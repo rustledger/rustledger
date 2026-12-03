@@ -2187,4 +2187,35 @@ mod tests {
         let structured = parse_structured("");
         assert_eq!(structured.kind(), SyntaxKind::SOURCE_FILE);
     }
+
+    /// The chunk-boundary rule of the streamed parse (#3205): a chunk must
+    /// not end after a line that starts inside a multi-line string. Judged
+    /// on the last line's tokens, with or without its `NEWLINE`.
+    #[test]
+    fn test_last_line_starts_in_a_string_judges_only_the_last_line() {
+        let starts_in_a_string = |source: &str| {
+            let tokens = crate::cst::lossless_tokens::lossless_kind_tokens(source);
+            last_line_starts_in_a_string(source, &tokens)
+        };
+        // The string's line break is inside the last line's tokens.
+        assert!(starts_in_a_string(
+            "2024-01-01 note Assets:A \"two\nlines\"\n"
+        ));
+        assert!(starts_in_a_string(
+            "2024-01-01 note Assets:A \"two\nlines\""
+        ));
+        assert!(starts_in_a_string(
+            "2024-01-01 open Assets:A\n2024-01-01 note Assets:A \"a\nb\" ; c\n"
+        ));
+        // A one-line string, and a multi-line string on an earlier line.
+        assert!(!starts_in_a_string("2024-01-01 note Assets:A \"one\"\n"));
+        assert!(!starts_in_a_string(
+            "2024-01-01 note Assets:A \"a\nb\"\n2024-01-02 note Assets:A \"one\"\n"
+        ));
+        assert!(!starts_in_a_string(
+            "2024-01-01 note Assets:A \"a\nb\"\n  key: 1\n"
+        ));
+        // Nothing at all.
+        assert!(!last_line_starts_in_a_string("", &[]));
+    }
 }

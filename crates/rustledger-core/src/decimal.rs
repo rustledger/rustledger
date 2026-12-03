@@ -95,12 +95,32 @@ where
         target = target.max(value.scale());
         exact += to_bigdecimal(value);
     }
+    decimal_from_big_python_scale(&exact, target)
+}
+
+/// `exact` as a `Decimal` at Python's scale `scale`: rounded ONCE to what a
+/// `Decimal` holds, then padded up to `scale` with trailing zeros.
+///
+/// The padding goes as far as the 96-bit mantissa allows. A value too large
+/// to carry `scale` places keeps its value and loses only trailing zeros
+/// (`Decimal::rescale` stops at the widest scale that fits); Python, adding
+/// in its 28-digit context, rounds such a sum as well. `None` only when the
+/// magnitude cannot fit at all.
+///
+/// The tail of [`checked_exact_sum_python_scale`], for a caller that keeps
+/// its own `BigDecimal` accumulator (`rustledger-query`'s `OPEN ON` and `CLOSE`
+/// balances).
+#[must_use]
+pub fn decimal_from_big_python_scale(
+    exact: &bigdecimal::BigDecimal,
+    scale: u32,
+) -> Option<Decimal> {
     // `to_plain_string`, not `Display`, as in the AVERAGE escalation (#2353):
     // `Display` switches to exponent form. Parsing rounds to what a `Decimal`
     // can hold and fails only when the magnitude cannot fit at all.
     let mut sum = <Decimal as core::str::FromStr>::from_str(&exact.to_plain_string()).ok()?;
-    if sum.scale() < target {
-        sum.rescale(target);
+    if sum.scale() < scale {
+        sum.rescale(scale);
     }
     Some(sum)
 }
@@ -1197,6 +1217,32 @@ mod tests {
             checked_exact_sum_python_scale(std::iter::empty()),
             Some(Decimal::ZERO)
         );
+    }
+
+    /// Padded up to the scale asked for, as far as the mantissa allows, and
+    /// rounded once when the value itself needs more digits than it holds.
+    #[test]
+    fn test_decimal_from_big_python_scale_pads_as_far_as_it_fits() {
+        let big = |s: &str| s.parse::<bigdecimal::BigDecimal>().unwrap();
+        let at =
+            |s: &str, scale| decimal_from_big_python_scale(&big(s), scale).map(|d| d.to_string());
+        // Padded with trailing zeros, the value unchanged.
+        assert_eq!(
+            at("1E-26", 27).as_deref(),
+            Some("0.000000000000000000000000010")
+        );
+        assert_eq!(at("1.50", 1).as_deref(), Some("1.50"), "never narrowed");
+        // `-900.31` at 27 places needs 30 digits: the widest scale that fits.
+        assert_eq!(
+            at("-900.31", 27).as_deref(),
+            Some("-900.3100000000000000000000000")
+        );
+        // 30 significant digits: rounded once, to what a `Decimal` holds.
+        assert_eq!(
+            at("312.966666666666666666666666663", 27).as_deref(),
+            Some("312.96666666666666666666666666")
+        );
+        assert_eq!(at("1E+30", 0), None, "past Decimal::MAX");
     }
 
     /// Where the fold succeeds, the exact sum agrees with it, value AND scale,

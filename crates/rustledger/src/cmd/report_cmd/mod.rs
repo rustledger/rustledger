@@ -45,6 +45,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use rustledger_core::NaiveDate;
 use rustledger_loader::LoadOptions;
+use std::cell::RefCell;
 use std::io;
 use std::path::PathBuf;
 /// Generate reports from beancount files.
@@ -343,26 +344,50 @@ pub fn run(
     } else {
         None
     };
-    let mut writer = if use_pager {
+    let writer = if use_pager {
         crate::pager::create_pager(pager_cmd.as_deref())
     } else {
         crate::pager::PagerWriter::Stdout(io::stdout().lock())
     };
 
+    // Stdout is line-buffered: unbuffered, every line of the report was its
+    // own `write` syscall (two, for a line written in pieces). A report's
+    // length follows the chart of accounts, not the ledger, so that was a
+    // near-fixed ~20 ms of `report balances` on 10,000 transactions and on
+    // 100,000 alike. A pager is left unbuffered (capacity 0 writes straight
+    // through): it is interactive, and its quit-early handling sees each
+    // write as before.
+    let capacity = match writer {
+        crate::pager::PagerWriter::Stdout(_) => REPORT_BUFFER,
+        crate::pager::PagerWriter::Pager { .. } => 0,
+    };
+    let out = RefCell::new(io::BufWriter::with_capacity(capacity, writer));
+
     // Always restore the terminal (drop the pager) even if rendering fails,
     // so a write error mid-report doesn't leave the terminal stuck in pager
     // mode.
     let result = // The terminal path sends diagnostics to stderr, where they
-    // interleave with the table above them.
+    // interleave with the table above them: the sink flushes the report
+    // written so far before each one, so the buffer cannot reorder them.
     render(
         &loaded,
         report,
         file,
         format,
-        &mut writer,
-        &mut DiagnosticsToWriter(io::stderr()),
+        &mut SharedOut(&out),
+        &mut DiagnosticsAfterOut {
+            out: &out,
+            sink: DiagnosticsToWriter(io::stderr()),
+        },
     );
+    let mut out = out.into_inner();
+    // Flushed before `main` prints any error, so a partial report still
+    // precedes it. A failed flush is the report's failure only when
+    // rendering itself succeeded (a broken pipe is then a silent exit 0).
+    let flushed = io::Write::flush(&mut out);
+    let (mut writer, _) = out.into_parts();
     writer.finish();
+    let result = result.and(flushed.map_err(anyhow::Error::from));
     // The pager has exited and the report is written: leave the loaded
     // directives to the process exit, which the `rledger` binary reaches
     // right after this, instead of freeing them (see `check::run`). They are
@@ -372,6 +397,51 @@ pub fn run(
         std::mem::forget(loaded);
     }
     result
+}
+
+/// The terminal report's stdout buffer: the size `register` used on its own
+/// (#3215) before every report shared it.
+const REPORT_BUFFER: usize = 64 * 1024;
+
+/// The buffered report writer [`run`] hands to [`render`], shared with
+/// [`DiagnosticsAfterOut`] so a diagnostic can flush what precedes it.
+struct SharedOut<'a, W: io::Write>(&'a RefCell<io::BufWriter<W>>);
+
+impl<W: io::Write> io::Write for SharedOut<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.0.borrow_mut().write_all(buf)
+    }
+
+    // One borrow per `write!`, not one per formatted piece: the default
+    // `write_fmt` calls `write_all` for every literal and argument.
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        self.0.borrow_mut().write_fmt(args)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.borrow_mut().flush()
+    }
+}
+
+/// A diagnostics sink that first flushes the buffered report, so a warning
+/// emitted mid-report reaches the terminal where it did when stdout was
+/// unbuffered: after the rows written before it.
+struct DiagnosticsAfterOut<'a, W: io::Write, E: io::Write> {
+    out: &'a RefCell<io::BufWriter<W>>,
+    sink: DiagnosticsToWriter<E>,
+}
+
+impl<W: io::Write, E: io::Write> Diagnostics for DiagnosticsAfterOut<'_, W, E> {
+    fn emit(&mut self, diagnostic: Diagnostic) {
+        // A failed flush resurfaces at the report's next write or its final
+        // flush; the warning is written either way.
+        let _ = io::Write::flush(&mut *self.out.borrow_mut());
+        self.sink.emit(diagnostic);
+    }
 }
 
 /// Run the report command, writing report output to the injected `out`
@@ -1139,4 +1209,68 @@ pub(super) struct LedgerStats {
     pub custom: usize,
     pub first_date: Option<NaiveDate>,
     pub last_date: Option<NaiveDate>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Diagnostic, DiagnosticsAfterOut, DiagnosticsToWriter, SharedOut};
+    use super::{Diagnostics, REPORT_BUFFER};
+    use std::cell::RefCell;
+    use std::io::{self, Write};
+
+    /// One stream both writers append to, as a terminal shows stdout and
+    /// stderr.
+    struct Terminal<'a>(&'a RefCell<Vec<u8>>);
+
+    impl Write for Terminal<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_diagnostics_after_out_flushes_the_rows_before_a_warning() {
+        let terminal = RefCell::new(Vec::new());
+        let out = RefCell::new(io::BufWriter::with_capacity(
+            REPORT_BUFFER,
+            Terminal(&terminal),
+        ));
+        let mut writer = SharedOut(&out);
+        let mut warnings = DiagnosticsAfterOut {
+            out: &out,
+            sink: DiagnosticsToWriter(Terminal(&terminal)),
+        };
+
+        writeln!(writer, "row 1").unwrap();
+        // Buffered: nothing has reached the terminal yet.
+        assert!(terminal.borrow().is_empty());
+        warnings.emit(Diagnostic::message("mid-report"));
+        writeln!(writer, "row 2").unwrap();
+        out.borrow_mut().flush().unwrap();
+
+        assert_eq!(
+            String::from_utf8(terminal.take()).unwrap(),
+            format!(
+                "row 1\n{}\nrow 2\n",
+                Diagnostic::message("mid-report").to_line()
+            ),
+        );
+    }
+
+    #[test]
+    fn test_shared_out_capacity_zero_writes_straight_through() {
+        // The pager's writer: every write reaches it at once, unbuffered.
+        let terminal = RefCell::new(Vec::new());
+        let out = RefCell::new(io::BufWriter::with_capacity(0, Terminal(&terminal)));
+        let mut writer = SharedOut(&out);
+        write!(writer, "a").unwrap();
+        assert_eq!(*terminal.borrow(), b"a");
+        writeln!(writer, " line").unwrap();
+        assert_eq!(*terminal.borrow(), b"a line\n");
+    }
 }

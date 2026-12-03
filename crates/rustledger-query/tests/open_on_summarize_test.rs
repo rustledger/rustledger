@@ -987,25 +987,36 @@ fn open_on_books_the_exact_residual_and_earnings() {
 /// `Decimal` running balance rounded it to `1E-26` (bean-query 3.2.3:
 /// `7E-26`). With `OPEN ON` first, the summaries carry the residual before
 /// the date exactly, so `CLOSE` converts only the period's own.
+///
+/// The narration names the same exact balance the entry books, negated, as
+/// beancount's `Conversion for {balance}` does (bean-query 3.2.3 names and
+/// books its rounded `7E-26` on both queries). It used to name the rounded
+/// `Decimal` running balance, `-1E-26`, next to a booked `1.1E-26`. Every
+/// value here is bean-query's when it runs in a 200-digit decimal context.
 #[test]
 fn close_books_the_exact_residual() {
     assert_rows(
         &rows(
             SPLITS,
-            "SELECT account, position FROM CLOSE ON 2016-01-01 WHERE flag = 'C'",
+            "SELECT narration, account, position FROM CLOSE ON 2016-01-01 WHERE flag = 'C'",
         ),
         &[&[
+            "Conversion for (-0.000000000000000000000000011 USD)",
             "Equity:Conversions:Current",
             "0.000000000000000000000000011 USD",
         ]],
-        "the exact residual of the period",
+        "the exact residual of the period, named in the narration",
     );
+    // `1E-26` at 26 places, not 27, although the summaries' postings have
+    // 27: they sum to zero, so beancount's inventory drops the `USD` key,
+    // and the period's own postings (2 and 26 places) bring it back.
     assert_rows(
         &rows(
             SPLITS,
-            "SELECT account, position FROM OPEN ON 2015-01-03 CLOSE ON 2016-01-01 WHERE flag = 'C'",
+            "SELECT narration, account, position FROM OPEN ON 2015-01-03 CLOSE ON 2016-01-01 WHERE flag = 'C'",
         ),
         &[&[
+            "Conversion for (-0.00000000000000000000000001 USD)",
             "Equity:Conversions:Current",
             "0.00000000000000000000000001 USD",
         ]],
@@ -1018,5 +1029,75 @@ fn close_books_the_exact_residual() {
         )
         .is_empty(),
         "the summaries net to zero at cost: nothing is left to convert",
+    );
+}
+
+/// A balance that returns to zero, then moves again: `1.005 USD` in and out,
+/// then a conversion, and `2.500 USD` earned and refunded. beancount's inventory drops a key whose units reach
+/// zero, so the `USD` key comes back with the scale of the postings after it,
+/// and a `-11` keeps 0 places. rledger summed every posting and padded to the
+/// widest scale seen (`11.000`, and `-3.000` of earnings), and listed `OPEN ON`'s conversions in its own
+/// inventory's order, USD first.
+const ZERO_CROSSING: &str = r#"
+2024-01-01 open Assets:A
+2024-01-01 open Assets:B
+2024-01-01 open Income:X
+
+2024-01-02 * "in and out"
+  Assets:A    1.005 USD
+  Assets:B   -1.005 USD
+
+2024-01-02 * "earned"
+  Income:X    -2.500 USD
+  Assets:A     2.500 USD
+
+2024-01-02 * "refunded"
+  Income:X     2.500 USD
+  Assets:A    -2.500 USD
+
+2024-01-03 * "conversion"
+  Assets:A   10 EUR @ 1.1 USD
+  Assets:B  -11 USD
+
+2024-01-04 * "earned again"
+  Income:X    -3 USD
+  Assets:A     3 USD
+"#;
+
+/// The conversion residual and the earnings carry the scale and order of
+/// beancount's inventories (bean-query 3.2.3, exactly), in `CLOSE`'s entry
+/// and its narration and in `OPEN ON`'s summaries.
+#[test]
+fn summaries_keep_the_scale_of_beancounts_inventory() {
+    assert_rows(
+        &rows(
+            ZERO_CROSSING,
+            "SELECT narration, account, position FROM CLOSE ON 2025-01-01 WHERE flag = 'C'",
+        ),
+        &[
+            &[
+                "Conversion for (-11 USD, 10 EUR)",
+                "Equity:Conversions:Current",
+                "-10 EUR",
+            ],
+            &[
+                "Conversion for (-11 USD, 10 EUR)",
+                "Equity:Conversions:Current",
+                "11 USD",
+            ],
+        ],
+        "a zero-crossing key restarts its scale",
+    );
+    assert_rows(
+        &rows(
+            ZERO_CROSSING,
+            "SELECT account, position FROM OPEN ON 2025-01-01 WHERE account ~ '^Equity:(Conv|Earn)'",
+        ),
+        &[
+            &["Equity:Conversions:Previous", "-10 EUR"],
+            &["Equity:Conversions:Previous", "11 USD"],
+            &["Equity:Earnings:Previous", "-3 USD"],
+        ],
+        "the same for the conversions and earnings OPEN ON summarizes",
     );
 }

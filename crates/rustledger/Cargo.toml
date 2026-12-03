@@ -80,6 +80,9 @@ rustledger-core.workspace = true
 bigdecimal = "0.4"
 rustledger-parser.workspace = true
 rustledger-loader.workspace = true
+# `rledger` sizes rayon's global pool to what a load uses (src/bin/rledger.rs);
+# already in the tree through the loader.
+rayon.workspace = true
 rustledger-booking.workspace = true
 rustledger-validate.workspace = true
 rustledger-query.workspace = true

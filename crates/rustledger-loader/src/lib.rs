@@ -596,6 +596,21 @@ fn streamed_build_from(
     }
 }
 
+/// The most threads a load keeps busy at once: the larger of the parse's
+/// cap ([`rustledger_parser::PARALLEL_PARSE_THREADS`], `RLEDGER_PARSE_THREADS`,
+/// 1 under `RLEDGER_PARALLEL_PARSE=0`) and the booking pass's
+/// (`RLEDGER_BOOKING_THREADS`), each 4 by default.
+///
+/// For a binary that does little but load ledgers to size rayon's global
+/// pool by: the pool otherwise starts one thread per core, and the threads
+/// a load never gives work to still cost CPU time (their start-up, and the
+/// spinning an idle rayon worker does each time work is handed out before
+/// it sleeps again), for no wall time.
+#[must_use]
+pub fn load_threads() -> usize {
+    parse_threads().max(parallel_booking::configured_threads())
+}
+
 /// [`parse_threads`] from the two variables' values.
 fn parse_threads_from(parallel: Option<&str>, threads: Option<&str>) -> usize {
     if parallel.is_some_and(|v| v.trim() == "0") {

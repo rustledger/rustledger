@@ -45,6 +45,30 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Size rayon's global pool to what a load uses
+/// ([`rustledger_loader::load_threads`], 4 by default), unless
+/// `RAYON_NUM_THREADS` says otherwise, instead of rayon's one thread per core.
+///
+/// The parse and the booking pass never run more than that many tasks at
+/// once, but every worker of the pool is started, and each time work is
+/// handed out the idle ones wake and spin (`sched_yield`) before they sleep
+/// again. On a 16-core machine that was 40% of the system time and a fifth
+/// of the CPU time of `rledger check` on 10,000 transactions, for no wall
+/// time. The pool is started here, before anything uses it; a command that
+/// never uses it pays for starting the few threads, tens of microseconds.
+fn size_thread_pool() {
+    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = rustledger_loader::load_threads().clamp(1, cores);
+    // `Err` only if the pool were already started, and nothing before
+    // `main` starts it; the pool then keeps rayon's own size.
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global();
+}
+
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use rustledger::config::Config;
@@ -339,6 +363,8 @@ fn exit_with_error(e: &anyhow::Error, code: u8) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    size_thread_pool();
+
     // Load config early (before parsing) for alias expansion.
     //
     // A config file that exists but fails to parse must NOT be silently

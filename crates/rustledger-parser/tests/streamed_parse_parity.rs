@@ -137,8 +137,52 @@ fn differences(source: &str) -> Vec<String> {
     out
 }
 
+/// Set, to its name, in the child process [`in_own_process`] runs a test in.
+const OWN_PROCESS: &str = "STREAMED_PARITY_OWN_PROCESS";
+
+/// Runs `body` as the only test in a child process of this test binary (the
+/// test named `name`, which calls this).
+///
+/// For the tests that assert on the parser's process-wide counters
+/// (`treeless_parse_stats`, `direct_parse_stats`, `parallel_parse_stats`): a
+/// delta of a counter is only this test's work when nothing else runs in the
+/// process. nextest gives every test its own process, but `cargo test` runs
+/// a binary's tests on threads of one process, so another test's parses
+/// landed in the delta and satisfied assertions this test's own work no
+/// longer did (a mutant that stopped the direct parse reading the plain
+/// items here survived under `cargo test`, killed under nextest). The child
+/// must report exactly one test passed: a name that matches nothing would
+/// otherwise pass having run nothing.
+fn in_own_process(name: &str, body: fn()) {
+    if std::env::var_os(OWN_PROCESS).is_some_and(|own| own == name) {
+        body();
+        return;
+    }
+    let exe = std::env::current_exe().expect("the test binary's path");
+    let out = std::process::Command::new(exe)
+        .args([name, "--exact", "--test-threads=1"])
+        .env(OWN_PROCESS, name)
+        .output()
+        .expect("run the test binary");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{name} in its own process: {}\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn test_streamed_parse_simple_cases() {
+    in_own_process(
+        "test_streamed_parse_simple_cases",
+        streamed_parse_simple_cases,
+    );
+}
+
+/// [`test_streamed_parse_simple_cases`], run by it in a process of its own.
+fn streamed_parse_simple_cases() {
     let cases = [
         "",
         "\n",
@@ -362,6 +406,14 @@ fn build_differences(source: &str, a: StreamedBuild, b: StreamedBuild) -> Vec<St
 /// clean ledger, both happen, and every result is the tree path's.
 #[test]
 fn test_treeless_parse_equals_tree_parse_and_skips_the_tree() {
+    in_own_process(
+        "test_treeless_parse_equals_tree_parse_and_skips_the_tree",
+        treeless_parse_equals_tree_parse_and_skips_the_tree,
+    );
+}
+
+/// [`test_treeless_parse_equals_tree_parse_and_skips_the_tree`], run by it in a process of its own.
+fn treeless_parse_equals_tree_parse_and_skips_the_tree() {
     let clean = (1..=60).fold(String::new(), |mut acc, d| {
         use std::fmt::Write as _;
         let day = d % 28 + 1;
@@ -392,6 +444,14 @@ fn test_treeless_parse_equals_tree_parse_and_skips_the_tree() {
 /// is the tree-less and the tree path's.
 #[test]
 fn test_direct_parse_equals_treeless_parse_and_reads_plain_items() {
+    in_own_process(
+        "test_direct_parse_equals_treeless_parse_and_reads_plain_items",
+        direct_parse_equals_treeless_parse_and_reads_plain_items,
+    );
+}
+
+/// [`test_direct_parse_equals_treeless_parse_and_reads_plain_items`], run by it in a process of its own.
+fn direct_parse_equals_treeless_parse_and_reads_plain_items() {
     let clean = (1..=60).fold(String::new(), |mut acc, d| {
         use std::fmt::Write as _;
         let day = d % 28 + 1;
@@ -529,6 +589,14 @@ fn compare_on_big_stack(files: Vec<std::path::PathBuf>) -> Vec<String> {
 /// them too.
 #[test]
 fn test_parse_streamed_parallel_shares_names_across_regions() {
+    in_own_process(
+        "test_parse_streamed_parallel_shares_names_across_regions",
+        parse_streamed_parallel_shares_names_across_regions,
+    );
+}
+
+/// [`test_parse_streamed_parallel_shares_names_across_regions`], run by it in a process of its own.
+fn parse_streamed_parallel_shares_names_across_regions() {
     use rustledger_core::{Directive, IncompleteAmount};
     let source = (0..400)
         .map(|i| format!("2024-01-01 * \"t{i}\"\n  Assets:Cash  1 USD\n  Expenses:Food\n\n"))

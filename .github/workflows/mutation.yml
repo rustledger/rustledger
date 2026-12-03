@@ -132,9 +132,24 @@ jobs:
           #
           # Headroom is also better than it looks: 93 minutes against a
           # 240-minute cap. Revisit if a shard passes ~180.
+          #
+          # LOADER AND PLUGIN. "Everything else under 20" above was true of
+          # those two only because their baselines never passed (run
+          # 46590755327 tested no mutant of either), so their real cost was
+          # unknown. Measured on a 16-core machine with --jobs 2, after the
+          # baseline fixes below: a loader mutant takes 10-40s to build and
+          # 15-46s to test (its suite has one 8!-permutation test of ~40s), a
+          # viable plugin mutant ~37s to build and 3s to test, and the runner
+          # builds about 3x slower (parser baseline: 37s there, 113s here).
+          # With 1231 loader and 1607 plugin mutants that is many hours for one
+          # runner, so they are split like core and parser. These counts are
+          # an ESTIMATE, not a measurement of a full run: revisit them with the
+          # first complete run's shard durations.
           shards_for() {
             case "$1" in
               rustledger-core|rustledger-parser) echo 4 ;;
+              rustledger-loader) echo 8 ;;
+              rustledger-plugin) echo 6 ;;
               *) echo 1 ;;
             esac
           }
@@ -181,6 +196,14 @@ jobs:
     needs: select-packages
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    env:
+      # No debug info in the scratch builds: every mutant relinks each of the
+      # crate's test binaries (the loader has about seventy), and linking
+      # debug info is much of that. Measured roughly on the loader (same
+      # machine, other load not controlled): the same five mutants took 9
+      # minutes with debug info and 6 without. Mutation testing reads
+      # pass/fail only, never a backtrace.
+      CARGO_PROFILE_DEV_DEBUG: '0'
     strategy:
       # One package's timeout/failure must not cancel the others.
       fail-fast: false
@@ -191,6 +214,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+          # `rustledger-plugin`'s build.rs compiles the sample_stub fixture to
+          # wasm32 for `wasm_plugin_e2e`, which PANICS under `CI=true` when the
+          # fixture is missing (it skips only locally). Without the target the
+          # plugin baseline (and every crate that builds the plugin's tests)
+          # cannot pass.
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: mutants-${{ matrix.package }}
@@ -307,7 +336,7 @@ jobs:
           # runner down first, losing the whole shard's results including the
           # hundreds of mutants already tested.
           #
-          # RLIMIT_AS is inherited by every descendant (cargo, rustc, the test
+          # The limit is inherited by every descendant (cargo, rustc, the test
           # binaries), so the runaway hits an allocation failure and dies as a
           # FAILING TEST - which mutation testing scores as CAUGHT, the correct
           # outcome - instead of killing the VM.
@@ -330,8 +359,20 @@ jobs:
           # legitimately near the cap could still exhaust the VM - not seen in
           # practice (honest peak is ~0.65 GB), but it is why raising this
           # number and raising `jobs_for()` have to be considered together.
-          ulimit -v 6291456
-          echo "RESOURCE ulimit_v_kb=$(ulimit -v)"
+          #
+          # RLIMIT_DATA (`-d`), NOT RLIMIT_AS (`-v`). RLIMIT_AS counts address
+          # space merely RESERVED, and wasmtime reserves about 4 GiB of
+          # PROT_NONE guard region per linear memory: under `-v` the
+          # `rustledger-plugin` baseline failed eight wasm tests with "mmap
+          # failed to reserve 0x104000000 bytes" before any mutant ran.
+          # RLIMIT_DATA counts the private WRITABLE mappings, which is what an
+          # allocation (brk or anonymous mmap) is, and not a PROT_NONE
+          # reservation, so it still stops the runaway the cap exists for:
+          # measured, a 2 GB allocation under `ulimit -d 1048576` fails with
+          # "Cannot allocate memory", and the plugin baseline passes under
+          # this exact limit.
+          ulimit -d 6291456
+          echo "RESOURCE ulimit_d_kb=$(ulimit -d)"
 
           echo "RESOURCE baseline follows (before any mutant runs)"
           df -h / "${TMPDIR:-/tmp}" | sed 's/^/RESOURCE df /'
@@ -341,65 +382,106 @@ jobs:
           # `--shard k/n` splits the generated mutant list; every shard still
           # builds the crate once, so this trades a little repeated build time
           # for jobs that actually finish.
+          #
+          # `--all-features` is cargo-mutants' OWN flag, not `-- --all-features`.
+          # After `--` it reached `cargo test` only, so every build ran with
+          # default features and every test phase then REBUILT the crate and
+          # its dependencies with all of them, inside the test timeout. On run
+          # 46590755327 that alone put the loader and plugin baselines over
+          # 300s ("96s build + 300s test", most of the 300 compiling), so they
+          # tested nothing. (`.git` is copied by `copy_vcs` in
+          # `.cargo/mutants.toml`, which the parser baseline needs.)
+          #
+          # The exit code is read, not left to `set -e`, because that run also
+          # showed the step going GREEN on a failed baseline: cargo-mutants
+          # exits 4 for it, the log said "no mutants were tested", and the step
+          # still succeeded. 0, 2 (missed mutants) and 3 (timeouts) are a
+          # finished sweep, whose numbers the next steps score; anything else
+          # measured nothing and must fail the shard, so the summary job lists
+          # it as not measured rather than scoring zeros.
+          #
+          # Tests left out of a package's mutation runs, passed to the test
+          # harness as `--skip`. `--timeout` bounds the BASELINE's test phase
+          # too, and every mutant pays the whole suite again.
+          # `test_streamed_parse_equals_whole_on_files` sweeps every ledger in
+          # the repo through every streamed, parallel and tree-less parse
+          # configuration: about 135s on its own in a debug build, most of the
+          # parser suite, and enough to time the parser baseline out at 180s
+          # here (dispatch run 47175486481, the first in which the parser
+          # baseline got past `git ls-files`). The streamed parse stays under
+          # mutation through the same file's generated-ledger and simple-case
+          # tests, and the sweep still runs in every ordinary CI test job.
+          SKIP=()
+          case "${{ matrix.package }}" in
+            rustledger-parser) SKIP=(-- -- --skip test_streamed_parse_equals_whole_on_files) ;;
+          esac
+          set +e
           cargo mutants \
             --timeout "$TIMEOUT" \
             --jobs "${{ matrix.jobs }}" \
             --package "${{ matrix.package }}" \
             --shard "${{ matrix.shard }}/${{ matrix.shards }}" \
-            -- --all-features \
+            --all-features \
+            "${SKIP[@]}" \
             2>&1 | tee mutants-output.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "cargo-mutants exited $rc"
+          case "$rc" in
+            0|2|3) ;;
+            4)
+              echo "::error::[${{ matrix.package }} ${{ matrix.shard }}/${{ matrix.shards }}] the UNMUTATED baseline failed or timed out, so no mutant was tested. See mutants.out/log/baseline.log in the artifact."
+              exit 1
+              ;;
+            *)
+              echo "::error::[${{ matrix.package }} ${{ matrix.shard }}/${{ matrix.shards }}] cargo-mutants exited $rc: the sweep did not finish."
+              exit 1
+              ;;
+          esac
       - name: Parse results
         id: results
         run: |
-          # Extract summary statistics
-          if [ -f "mutants.out/caught.txt" ]; then
-            CAUGHT=$(wc -l < mutants.out/caught.txt | tr -d ' ')
-          else
-            CAUGHT=0
+          # Read cargo-mutants' own record, `outcomes.json`, rather than
+          # counting lines of caught.txt / missed.txt: it says whether the
+          # baseline passed, which the line files cannot.
+          OUT=mutants.out/outcomes.json
+          if [ ! -f "$OUT" ]; then
+            echo "::error::[${{ matrix.package }} ${{ matrix.shard }}/${{ matrix.shards }}] no $OUT: cargo-mutants recorded nothing."
+            exit 1
           fi
-
-          if [ -f "mutants.out/missed.txt" ]; then
-            MISSED=$(wc -l < mutants.out/missed.txt | tr -d ' ')
-          else
-            MISSED=0
-          fi
-
-          if [ -f "mutants.out/timeout.txt" ]; then
-            TIMEOUT=$(wc -l < mutants.out/timeout.txt | tr -d ' ')
-          else
-            TIMEOUT=0
-          fi
-
+          BASELINE=$(jq -r '[.outcomes[] | select(.scenario == "Baseline") | .summary] | first // "missing"' "$OUT")
+          CAUGHT=$(jq -r '.caught' "$OUT")
+          MISSED=$(jq -r '.missed' "$OUT")
+          TIMEOUT=$(jq -r '.timeout' "$OUT")
+          UNVIABLE=$(jq -r '.unviable' "$OUT")
           TOTAL=$((CAUGHT + MISSED + TIMEOUT))
+          echo "baseline=$BASELINE caught=$CAUGHT missed=$MISSED timeout=$TIMEOUT unviable=$UNVIABLE"
 
-          # A shard that tested NOTHING is a bug, not a clean bill of health.
-          # An out-of-range shard index produces exactly this: cargo-mutants
-          # exits 0 having run no mutants, so without the check the job is
-          # green and a slice of the crate goes unexamined. Unviable-only is
-          # possible in principle, so read the listed count too before failing.
+          # A shard that tested NOTHING is a bug, not a clean bill of health,
+          # and it must fail the job (AGENTS.md: availability-gated tests must
+          # fail loudly somewhere). Run 46590755327 reported success for every
+          # parser, loader and plugin shard with zero mutants tested, because
+          # each one's unmutated baseline had failed or timed out. The other
+          # known cause is an out-of-range shard index: indices are ZERO-based
+          # (0..n-1), and `n/n` runs nothing and exits 0. A shard of hundreds
+          # of mutants that are ALL unviable is not a real case either: it
+          # would mean the crate no longer builds the way the job builds it.
+          if [ "$BASELINE" != "Success" ]; then
+            echo "::error::[${{ matrix.package }} ${{ matrix.shard }}/${{ matrix.shards }}] unmutated baseline: $BASELINE (not Success). Nothing this shard reports was measured."
+            exit 1
+          fi
           if [ "$TOTAL" -eq 0 ]; then
-            LISTED=$(cargo mutants --package "${{ matrix.package }}" \
-              --shard "${{ matrix.shard }}/${{ matrix.shards }}" --list 2>/dev/null \
-              | grep -cE '^crates/.*\.rs:[0-9]+:[0-9]+:' || true)
-            if [ "${LISTED:-0}" -eq 0 ]; then
-              echo "::error::shard ${{ matrix.shard }}/${{ matrix.shards }} of \
-          ${{ matrix.package }} generated no mutants at all. Shard indices are \
-          ZERO-based (0..n-1); an out-of-range index runs nothing and exits 0."
-              exit 1
-            fi
+            echo "::error::[${{ matrix.package }} ${{ matrix.shard }}/${{ matrix.shards }}] tested 0 mutants ($UNVIABLE unviable). Shard indices are ZERO-based (0..n-1); an out-of-range index runs nothing and exits 0."
+            exit 1
           fi
 
-          if [ "$TOTAL" -gt 0 ]; then
-            SCORE=$((CAUGHT * 100 / TOTAL))
-          else
-            SCORE=0
-          fi
+          SCORE=$((CAUGHT * 100 / TOTAL))
 
-          echo "caught=$CAUGHT" >> $GITHUB_OUTPUT
-          echo "missed=$MISSED" >> $GITHUB_OUTPUT
-          echo "timeout=$TIMEOUT" >> $GITHUB_OUTPUT
-          echo "total=$TOTAL" >> $GITHUB_OUTPUT
-          echo "score=$SCORE" >> $GITHUB_OUTPUT
+          echo "caught=$CAUGHT" >> "$GITHUB_OUTPUT"
+          echo "missed=$MISSED" >> "$GITHUB_OUTPUT"
+          echo "timeout=$TIMEOUT" >> "$GITHUB_OUTPUT"
+          echo "total=$TOTAL" >> "$GITHUB_OUTPUT"
+          echo "score=$SCORE" >> "$GITHUB_OUTPUT"
       - name: Summary
         run: |
           echo "## Mutation Testing Results — ${{ matrix.package }}" >> $GITHUB_STEP_SUMMARY
@@ -424,6 +506,9 @@ jobs:
             echo '```' >> $GITHUB_STEP_SUMMARY
           fi
       - name: Upload mutation results
+        # Also when the sweep or the checks above failed: a failed baseline's
+        # log (mutants.out/log/baseline.log) is the one thing that says why.
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           # Per-package AND per-shard: `upload-artifact@v4+` REJECTS a
@@ -540,9 +625,10 @@ jobs:
               echo ""
               echo "Re-run these before reading the numbers as coverage: a shard"
               echo "that stopped early reports no surviving mutants simply because"
-              echo "it never reached them. Every occurrence so far has been the"
-              echo "runner terminating the job (exit 143), which is infrastructure"
-              echo "rather than a finding."
+              echo "it never reached them. The shard's log says which cause it was:"
+              echo "the runner terminating the job (exit 143, infrastructure), or an"
+              echo "unmutated baseline that failed or timed out (an annotation on the"
+              echo "shard names it; its baseline.log is in the shard's artifact)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

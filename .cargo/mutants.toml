@@ -8,6 +8,15 @@
 #
 # Phase 3 of the plugin-testing-quality plan (#992, #1003).
 
+# Copy `.git` into each scratch tree. cargo-mutants copies the source WITHOUT
+# it by default, and `rustledger-parser`'s `bc_lexer_drift` test enumerates
+# its inputs with `git ls-files`, so without this the UNMUTATED baseline
+# fails ("git ls-files failed") and no parser mutant is ever tested. That is
+# what the monthly CI run did for every parser shard until this was set
+# (run 46590755327). Here rather than on the command line so a local
+# `cargo mutants -p rustledger-parser` gets it too.
+copy_vcs = true
+
 # Files SKIPPED entirely. `kani_proofs.rs` is gated `#![cfg(kani)]`, so it
 # is not compiled under a normal `cargo test` / `cargo mutants` run — every
 # mutant in it is therefore "missed" by construction (no harness runs it),

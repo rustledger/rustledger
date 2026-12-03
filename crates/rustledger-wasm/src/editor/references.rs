@@ -435,35 +435,57 @@ mod tests {
     /// The currency walk is not quadratic in the number of matches: each
     /// match resolves its directive and its "first token" by binary search.
     /// This ledger has 60k matches across `commodity`, `price` and `open`
-    /// directives, which all paid the old per-match linear scan. In a debug
-    /// test build the walk takes about 90 ms; with the old scan put back it
-    /// took about 13 s and tripped the bound. The bound is loose on purpose so
-    /// a slow machine does not trip it.
+    /// directives, which all paid the old per-match linear scan. With the old
+    /// scan put back, 60k matches took about 13 s against 90 ms.
+    ///
+    /// Sizes are compared rather than one walk timed against a fixed bound,
+    /// which flaked on a loaded machine: four times the matches must cost
+    /// under nine times the time (linear is about four, quadratic about
+    /// sixteen), on some attempt of a few, since a scheduling stall is in one
+    /// measurement and a quadratic walk in every one.
     #[test]
     fn test_get_references_currency_is_not_quadratic() {
         use std::fmt::Write as _;
-        const N: usize = 20_000;
-        let mut source = String::from("2024-01-01 commodity USD\n");
-        for i in 0..N {
-            writeln!(source, "2024-01-01 open Assets:A{i} USD").unwrap();
-            writeln!(source, "2024-01-02 price USD 1 EUR").unwrap();
-            writeln!(source, "2024-01-03 commodity C{i}\n  quote: USD").unwrap();
+        use std::time::{Duration, Instant};
+        const N: usize = 5_000;
+        const ATTEMPTS: usize = 5;
+        let ledger = |n: usize| {
+            let mut source = String::from("2024-01-01 commodity USD\n");
+            for i in 0..n {
+                writeln!(source, "2024-01-01 open Assets:A{i} USD").unwrap();
+                writeln!(source, "2024-01-02 price USD 1 EUR").unwrap();
+                writeln!(source, "2024-01-03 commodity C{i}\n  quote: USD").unwrap();
+            }
+            let result = parse(&source);
+            assert!(result.errors.is_empty(), "{:?}", result.errors.first());
+            let cache = EditorCache::new(&source, &result);
+            (source, result, cache)
+        };
+        // The walk over the USD definition's references, checked, and its time.
+        let walk = |n: usize, (source, result, cache): &(String, ParseResult, EditorCache)| {
+            let started = Instant::now();
+            let refs = get_references_cached(source, 0, 21, result, cache).expect("references");
+            let elapsed = started.elapsed();
+            assert_eq!(refs.references.len(), 1 + 3 * n);
+            assert!(refs.references[0].is_definition);
+            assert_eq!(refs.references[2].context.as_deref(), Some("price"));
+            assert_eq!(refs.references[3].context.as_deref(), Some("commodity"));
+            assert!(!refs.references[3].is_definition, "a metadata currency");
+            elapsed
+        };
+        let (small, large) = (ledger(N), ledger(4 * N));
+        let mut attempts = Vec::new();
+        for _ in 0..ATTEMPTS {
+            let (ts, tl) = (walk(N, &small), walk(4 * N, &large));
+            if tl < ts * 9 + Duration::from_millis(20) {
+                return;
+            }
+            attempts.push(format!("{} matches in {ts:?}, {} in {tl:?}", 3 * N, 12 * N));
         }
-        let result = parse(&source);
-        assert!(result.errors.is_empty(), "{:?}", result.errors.first());
-        let cache = EditorCache::new(&source, &result);
-        let started = std::time::Instant::now();
-        let refs = get_references_cached(&source, 0, 21, &result, &cache).expect("references");
-        let elapsed = started.elapsed();
-        assert_eq!(refs.references.len(), 1 + 3 * N);
-        assert!(refs.references[0].is_definition);
-        assert_eq!(refs.references[2].context.as_deref(), Some("price"));
-        assert_eq!(refs.references[3].context.as_deref(), Some("commodity"));
-        assert!(!refs.references[3].is_definition, "a metadata currency");
-        assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "currency references took {elapsed:?} for {} matches",
-            refs.references.len()
+        panic!(
+            "currency references over 4x the matches took over 9x as long on all {ATTEMPTS} \
+             attempts (quadratic?):\n{}",
+            attempts.join("\n")
         );
     }
 }

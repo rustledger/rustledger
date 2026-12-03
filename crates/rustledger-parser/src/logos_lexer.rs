@@ -3975,7 +3975,9 @@ mod tests {
         // reference, and the reference slows with the machine), so a version
         // quadratic on it fails within seconds; the long one gets ten times
         // the linear ratio plus five seconds. Both run on their own thread,
-        // and fail once their budget runs out instead of hanging.
+        // and fail once their budget runs out instead of hanging. A budget
+        // run out is retried (`crate::linear_time`): one stall of a loaded
+        // machine is not a quadratic step, which runs every budget out.
         let shapes = |count: usize| {
             let run = bom.repeat(count);
             let accounts = format!("~{bom}1:A").repeat(count / 2);
@@ -4001,39 +4003,44 @@ mod tests {
             // A BOM-free input of the short run's size, timed just before it,
             // so the cap scales with the machine's load (the slowest linear
             // shape takes about 0.6 of it).
-            let reference = linear_bom_run_cost(&format!("x\n{}\n", "a b ".repeat(SHORT)));
-            let short_budget = reference * 4 + std::time::Duration::from_secs(1);
-            let short_took = cost_within(short, short_budget, &shape, "short");
-            let budget = short_took * u32::try_from(10 * LONG / SHORT).expect("a small ratio")
-                + std::time::Duration::from_secs(5);
-            let took = cost_within(long, budget, &shape, "1 MB");
-            assert!(took <= budget, "{shape:?}...: {took:?} over {budget:?}");
+            crate::linear_time::assert_on_some_attempt(&format!("{shape:?}..."), || {
+                let reference = linear_bom_run_cost(&format!("x\n{}\n", "a b ".repeat(SHORT)));
+                let short_budget = reference * 4 + std::time::Duration::from_secs(1);
+                let short_took = cost_within(short.clone(), short_budget, "short")?;
+                let budget = short_took * u32::try_from(10 * LONG / SHORT).expect("a small ratio")
+                    + std::time::Duration::from_secs(5);
+                let took = cost_within(long.clone(), budget, "1 MB")?;
+                if took <= budget {
+                    Ok(())
+                } else {
+                    Err(format!("the 1 MB run took {took:?}, over {budget:?}"))
+                }
+            });
         }
     }
 
-    /// `linear_bom_run_cost` of `source` on its own thread, failing once
+    /// `linear_bom_run_cost` of `source` on its own thread, an `Err` once
     /// `budget` runs out rather than waiting on a quadratic run; a panic of
     /// the worker (a counter assertion, say) is re-raised as the failure.
     fn cost_within(
         source: String,
         budget: std::time::Duration,
-        shape: &str,
         run: &str,
-    ) -> std::time::Duration {
+    ) -> Result<std::time::Duration, String> {
         let (done, wait) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let took = linear_bom_run_cost(&source);
-            // The receiver is gone only once the test has failed.
+            // The receiver is gone only once this attempt has failed.
             let _ = done.send(took);
         });
         match wait.recv_timeout(budget) {
-            Ok(took) => took,
+            Ok(took) => Ok(took),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
                 Err(panic) => std::panic::resume_unwind(panic),
-                Ok(()) => panic!("{shape:?}...: the {run} run sent no time"),
+                Ok(()) => panic!("the {run} run sent no time"),
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                panic!("{shape:?}...: the {run} run took over {budget:?}: quadratic")
+                Err(format!("the {run} run took over {budget:?}"))
             }
         }
     }

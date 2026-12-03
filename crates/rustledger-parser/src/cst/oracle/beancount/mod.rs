@@ -1122,17 +1122,23 @@ mod tests {
     }
 
     /// Asserts the work on `large` (four times `small`) is about four times
-    /// the work on `small`.
+    /// the work on `small`, on some attempt of a few (`crate::linear_time`:
+    /// one stall of a loaded machine is not a quadratic step).
     fn linear(label: &str, small: &str, es: &[ParseError], large: &str, el: &[ParseError]) {
-        let (ts, tl) = (cost(small, es), cost(large, el));
-        assert!(
-            tl < ts.mul_add(9.0, 0.02),
-            "{label}: {:.1} ms for {} bytes, {:.1} ms for {} bytes",
-            ts * 1e3,
-            small.len(),
-            tl * 1e3,
-            large.len()
-        );
+        crate::linear_time::assert_on_some_attempt(label, || {
+            let (ts, tl) = (cost(small, es), cost(large, el));
+            if tl < ts.mul_add(9.0, 0.02) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{:.1} ms for {} bytes, {:.1} ms for {} bytes",
+                    ts * 1e3,
+                    small.len(),
+                    tl * 1e3,
+                    large.len()
+                ))
+            }
+        });
     }
 
     /// A whole parse with the oracle does work linear in its input on every
@@ -1219,15 +1225,21 @@ mod tests {
         };
         for (label, make) in shapes {
             let (small, large) = (make(500), make(2000));
-            let (ts, tl) = (time(&small), time(&large));
-            assert!(
-                tl < ts.mul_add(9.0, 0.05),
-                "{label}: {:.1} ms for {} bytes, {:.1} ms for {} bytes",
-                ts * 1e3,
-                small.len(),
-                tl * 1e3,
-                large.len()
-            );
+            // On some attempt of a few (`crate::linear_time`).
+            crate::linear_time::assert_on_some_attempt(label, || {
+                let (ts, tl) = (time(&small), time(&large));
+                if tl < ts.mul_add(9.0, 0.05) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{:.1} ms for {} bytes, {:.1} ms for {} bytes",
+                        ts * 1e3,
+                        small.len(),
+                        tl * 1e3,
+                        large.len()
+                    ))
+                }
+            });
         }
     }
 

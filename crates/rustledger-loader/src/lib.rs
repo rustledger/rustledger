@@ -596,8 +596,10 @@ fn streamed_build_from(
     }
 }
 
-/// The most threads a load keeps busy at once: the larger of the parse's
-/// cap ([`rustledger_parser::PARALLEL_PARSE_THREADS`], `RLEDGER_PARSE_THREADS`,
+/// The most threads a load keeps busy at once (4 by default).
+///
+/// The larger of the parse's cap
+/// ([`rustledger_parser::PARALLEL_PARSE_THREADS`], `RLEDGER_PARSE_THREADS`,
 /// 1 under `RLEDGER_PARALLEL_PARSE=0`) and the booking pass's
 /// (`RLEDGER_BOOKING_THREADS`), each 4 by default.
 ///

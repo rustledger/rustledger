@@ -471,13 +471,20 @@ def scaling_chart(theme: str, series: list[Series], title: str, subtitles: list[
     end_label = {s.key: f"{s.label} {fmt_value(s.points[-1][1])}" for s in series if s.points}
     label_w = max((text_width(v, SMALL_PX, bold=True) for v in end_label.values()), default=80)
     axis_w = max(text_width(fmt_tick(v), SMALL_PX) for v in (ylo, yhi)) + 10
-    top = PAD + TITLE_PX + 6 + len(subtitles) * (SUB_PX + 6) + 38
+    top = PAD + TITLE_PX + 6 + len(subtitles) * (SUB_PX + 6) + 62
     plot_h = 300
     left = PAD + axis_w
     right = WIDTH - PAD - label_w - 30
     height = top + plot_h + 44 + 16 + FOOT_PX + PAD
     svg = Svg(WIDTH, height, t, title, " ".join(subtitles))
-    header(svg, title, subtitles)
+    y = header(svg, title, subtitles)
+    # Key: what the two line colors mean (each line is named at its end).
+    ly, x = y + 12, left
+    for color, name in (("accent", "rustledger"), ("neutral", "every other tool, named at its line's end")):
+        svg.add(f'<line x1="{x:.1f}" y1="{ly + BAR / 2:.1f}" x2="{x + 18:.1f}" y2="{ly + BAR / 2:.1f}" '
+                f'stroke="{t[color]}" stroke-width="2" stroke-linecap="round"/>')
+        svg.text(x + 24, ly + BAR - 2, name, SMALL_PX, ink="ink2")
+        x += 24 + text_width(name, SMALL_PX) + 20
 
     xlo, xhi = xs[0] / 1.6, xs[-1] * 1.6
 

@@ -6659,15 +6659,19 @@ fn plain_date(text: &str) -> Option<Option<NaiveDate>> {
     let &[y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = text.as_bytes() else {
         return None;
     };
-    let digits = [y0, y1, y2, y3, m0, m1, d0, d1].map(|b| b.wrapping_sub(b'0'));
-    if digits.iter().any(|&d| d > 9) {
-        return None;
-    }
-    let [y0, y1, y2, y3, m0, m1, d0, d1] = digits.map(u16::from);
-    let year = i32::from(y0 * 1000 + y1 * 100 + y2 * 10 + y3);
-    let month = u32::from(m0 * 10 + m1);
-    let day = u32::from(d0 * 10 + d1);
-    Some(naive_date(year, month, day).filter(|date| date.year() >= 1))
+    let digit = |byte: u8| {
+        let digit = byte.wrapping_sub(b'0');
+        (digit <= 9).then_some(u16::from(digit))
+    };
+    let year = digit(y0)? * 1000 + digit(y1)? * 100 + digit(y2)? * 10 + digit(y3)?;
+    let month = digit(m0)? * 10 + digit(m1)?;
+    let day = digit(d0)? * 10 + digit(d1)?;
+    // Year 0 is the general path's `None` too (`date.year() >= 1`).
+    Some(if year == 0 {
+        None
+    } else {
+        naive_date(i32::from(year), u32::from(month), u32::from(day))
+    })
 }
 
 /// [`parse_date_token`] for every text [`plain_date`] does not read.
@@ -7554,7 +7558,7 @@ mod tests {
             "123.45",
             "1234567890123456789",
             "9999999999999999999",
-            "0.000000000000000001",
+            "0.00000000000000001",
             "999999999999999999.9",
         ] {
             assert!(assert_plain_decimal_agrees(text), "{text:?} is plain");

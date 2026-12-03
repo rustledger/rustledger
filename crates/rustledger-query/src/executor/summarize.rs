@@ -43,19 +43,23 @@
 //!   AVERAGE, which beancount lacks, plain addition leaves a reduction booked
 //!   at the pooled cost as a dangling lot (#1985), and the engine gives the
 //!   holding the account actually has.
-//! - The conversion residual (`OPEN ON`, `CLOSE`) and the earnings `OPEN ON`
-//!   moves are summed exactly from the postings, where beancount sums in its
-//!   28-digit context and rounds every account it transfers (see
-//!   `exact_cost_totals`).
+//! - The conversion residual (`OPEN ON`, `CLOSE`), the earnings `OPEN ON`
+//!   moves, and the balance `CLOSE`'s `Conversion for (…)` narration names
+//!   are summed from the postings as beancount sums them, inventory by
+//!   inventory, but exactly, where beancount sums in its 28-digit context
+//!   and rounds every account it transfers (see `OrderedBalance`). Values,
+//!   scales and order are bean-query's run in a 200-digit context.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustledger_core::{
-    Amount, CostNumber, CostSpec, Currency, Decimal, Directive, Inventory, NaiveDate, Position,
-    Posting, Transaction, checked_add_exact_python_scale, checked_exact_sum_python_scale,
-    python_inventory_str,
+    Amount, Cost, CostNumber, CostSpec, Currency, Decimal, Directive, Inventory, NaiveDate,
+    Position, Posting, Transaction, checked_add_exact, checked_mul_exact,
+    decimal_from_big_python_scale, python_inventory_str, to_bigdecimal,
 };
+
+use bigdecimal::{BigDecimal, Zero};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -140,162 +144,189 @@ fn add_amount(inventory: &mut Inventory, amount: Amount) -> Result<(), QueryErro
         .map_err(|e| QueryError::Evaluation(format!("OPEN ON: {e}")))
 }
 
-/// A visitor over a set of postings, each with its transaction's date. Called
-/// once for the totals, and once more only when a total has to escalate.
-type EachPosting<'f> = dyn Fn(&mut dyn FnMut(&Posting, NaiveDate) -> Result<(), QueryError>) -> Result<(), QueryError>
-    + 'f;
-
-/// A posting's amount at cost, as [`cost_amount`] values its position;
-/// `None` for a posting with no amount.
-fn posting_cost(posting: &Posting, date: NaiveDate) -> Result<Option<Amount>, QueryError> {
-    posting
-        .amount()
-        .map(|units| {
-            cost_amount(&Position::from_posting(
-                units,
-                posting.cost.as_deref(),
-                date,
-            ))
-        })
-        .transpose()
+/// A number summed exactly: a `Decimal` while every step is exact, a
+/// `BigDecimal` from the first step a `Decimal` would have to round.
+#[derive(Clone)]
+enum Exact {
+    Fast(Decimal),
+    Big(BigDecimal),
 }
 
-/// Each currency's total at cost over the postings `each` visits, summed
-/// EXACTLY and rounded once, with
-/// [`add_python_scale`](rustledger_core::add_python_scale)'s scale rule.
-///
-/// The conversion residual and the earnings that `OPEN ON` and `CLOSE` book
-/// are differences of large balances, and the dust that is left is the whole
-/// answer. Summing per-account balances in a `Decimal` rounds each balance
-/// that needs more digits than the mantissa holds (three-way
-/// `split_expenses` shares make `312.966…663`, 30 digits), and then rounds
-/// the running total again: the issue #3216 ledger came to exactly zero, so
-/// `OPEN ON 2016-01-01` returned no rows, where the postings before it leave
-/// `-1.1E-26 USD` unbalanced.
-///
-/// Stricter than Python, deliberately (the #1240 exact-residual tier, and
-/// what `rustledger_ops::clamp`'s `pnl_totals` does for `report --from`):
-/// beancount's `summarize.open` and `close` add in its 28-digit context, and
-/// `transfer_balances` rounds each account's balance before moving it, so
-/// bean-query 3.2.3 books `+7E-26` conversions and `+1E-25` earnings on that
-/// ledger, and on `duxbury2015.beancount` leaves `-3E-28 USD` on three
-/// expense accounts it was meant to clear. Here the exact totals move, and no
-/// income or expense account is left with a balance.
-///
-/// Cheap path first: a left fold that stays exact gives the same value in any
-/// order. Only a currency whose fold had to round, or overflowed, is summed
-/// again through the canonical [`checked_exact_sum_python_scale`] (#2404).
-///
-/// # Errors
-///
-/// A cost out of range, or an exact total no `Decimal` can hold.
-fn exact_cost_totals(each: &EachPosting<'_>) -> Result<BTreeMap<Currency, Decimal>, QueryError> {
-    // `None`: that currency's fold had to round, or overflowed.
-    let mut folded: BTreeMap<Currency, Option<Decimal>> = BTreeMap::new();
-    each(&mut |posting, date| {
-        if let Some(cost) = posting_cost(posting, date)? {
-            let slot = folded.entry(cost.currency).or_insert(Some(Decimal::ZERO));
-            *slot = slot.and_then(|sum| checked_add_exact_python_scale(sum, cost.number));
+impl Exact {
+    fn add(&mut self, term: &Self) {
+        if let (Self::Fast(sum), Self::Fast(term)) = (&*self, term)
+            && let Some(next) = checked_add_exact(*sum, *term)
+        {
+            *self = Self::Fast(next);
+            return;
         }
-        Ok(())
-    })?;
-    let mut escalated: BTreeMap<Currency, Vec<Decimal>> = folded
-        .iter()
-        .filter(|(_, fast)| fast.is_none())
-        .map(|(currency, _)| (currency.clone(), Vec::new()))
-        .collect();
-    if !escalated.is_empty() {
-        each(&mut |posting, date| {
-            if let Some(cost) = posting_cost(posting, date)?
-                && let Some(terms) = escalated.get_mut(&cost.currency)
-            {
-                terms.push(cost.number);
+        *self = Self::Big(self.big() + term.big());
+    }
+
+    fn mul(&self, factor: Decimal) -> Self {
+        match self {
+            Self::Fast(number) => checked_mul_exact(*number, factor).map_or_else(
+                || Self::Big(to_bigdecimal(*number) * to_bigdecimal(factor)),
+                Self::Fast,
+            ),
+            Self::Big(number) => Self::Big(number * to_bigdecimal(factor)),
+        }
+    }
+
+    fn big(&self) -> BigDecimal {
+        match self {
+            Self::Fast(number) => to_bigdecimal(*number),
+            Self::Big(number) => number.clone(),
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        match self {
+            Self::Fast(number) => number.is_zero(),
+            Self::Big(number) => number.is_zero(),
+        }
+    }
+
+    /// The `Decimal` at Python's `scale`, padded once and, for a value a
+    /// `Decimal` cannot hold, rounded once
+    /// ([`decimal_from_big_python_scale`]).
+    fn decimal(&self, scale: u32) -> Option<Decimal> {
+        match self {
+            Self::Fast(number) => {
+                let mut number = *number;
+                if number.scale() < scale {
+                    number.rescale(scale);
+                }
+                Some(number)
             }
-            Ok(())
-        })?;
-    }
-    folded
-        .into_iter()
-        .map(|(currency, fast)| {
-            let total = match fast {
-                Some(total) => Some(total),
-                None => escalated
-                    .remove(&currency)
-                    .and_then(checked_exact_sum_python_scale),
-            };
-            total
-                .map(|total| (currency.clone(), total))
-                .ok_or_else(|| QueryError::Evaluation(format!("the total of {currency} overflows")))
-        })
-        .collect()
-}
-
-/// The non-zero `totals`, in the order `order` first names their currencies
-/// (the order the summaries list them in, as beancount does), then any other
-/// in currency order.
-fn ordered_amounts<'c>(
-    order: impl IntoIterator<Item = &'c Currency>,
-    mut totals: BTreeMap<Currency, Decimal>,
-) -> Vec<Amount> {
-    let mut amounts = Vec::new();
-    for currency in order {
-        if let Some(number) = totals.remove(currency) {
-            amounts.push(Amount::new(number, currency.clone()));
+            Self::Big(number) => decimal_from_big_python_scale(number, scale),
         }
     }
-    amounts.extend(
-        totals
-            .into_iter()
-            .map(|(currency, number)| Amount::new(number, currency)),
-    );
-    amounts.retain(|amount| !amount.number.is_zero());
-    amounts
 }
 
-/// A running balance with Python beancount's `Inventory` ordering: positions
-/// keyed by `(currency, cost)` in the order they first appear, a key DROPPED
-/// when its units reach zero and appended again if it comes back.
+/// A position's key in an [`OrderedBalance`]: beancount's
+/// `(currency, cost)`.
+type BalanceKey = (Currency, Option<Cost>);
+
+/// A running balance with Python beancount's `Inventory` semantics, in exact
+/// arithmetic: positions keyed by `(currency, cost)` in the order they first
+/// appear, a key DROPPED when its units reach zero and appended again, with
+/// the new term's scale, if it comes back.
 ///
 /// beancount's conversions entry lists its postings, and names its balance,
 /// in exactly this order, so bean-query's `C` rows come out in it (on the
 /// #2406 conversions ledger, the USD posting before the EUR one, although EUR
-/// appeared first: its balance crossed zero on the way).
+/// appeared first: its balance crossed zero on the way). The drop decides
+/// the SCALE too: a key's units carry Python's scale for an exact sum, the
+/// widest term's, but only since the key last came back. On #3216's ledger,
+/// `OPEN ON 2015-01-03 CLOSE ON 2016-01-01` books `1E-26` at 26 places: the
+/// summaries' 27-place `USD` terms sum to zero and drop the key, and the
+/// period's own postings, at 2 and 26 places, bring it back.
+///
+/// The conversion residual, the earnings `OPEN ON` moves, and the balance
+/// `CLOSE`'s narration names are differences of large balances, and the dust
+/// that is left is the whole answer. A `Decimal` running balance rounds a
+/// balance that needs more digits than the mantissa holds (three-way
+/// `split_expenses` shares make `312.966…663`, 30 digits): the #3216 ledger
+/// came to exactly zero, so `OPEN ON 2016-01-01` returned no rows, where the
+/// postings before it leave `-1.1E-26 USD` unbalanced, and the `C` narration
+/// named `-1E-26` next to a booked `1.1E-26`.
+///
+/// Stricter than Python, deliberately (the #1240 exact-residual tier, and
+/// what `rustledger_ops::clamp`'s `pnl_totals` does for `report --from`):
+/// beancount adds in its 28-digit context, and `transfer_balances` rounds
+/// each account's balance before moving it, so bean-query 3.2.3 books and
+/// names `+7E-26` conversions and books `+1E-25` earnings on that ledger,
+/// and on `duxbury2015.beancount` leaves `-3E-28 USD` on three expense
+/// accounts it was meant to clear. These are beancount's own steps with the
+/// rounding taken out: bean-query run in a 200-digit decimal context gives
+/// exactly these values, scales and orders.
 #[derive(Default)]
 struct OrderedBalance {
-    positions: Vec<Position>,
+    /// Each held key's position (its units number unused), its exact units
+    /// and their scale, by the sequence number of the key's arrival.
+    held: BTreeMap<u64, (Position, Exact, u32)>,
+    /// Each held key's sequence number.
+    slots: FxHashMap<BalanceKey, u64>,
+    next: u64,
 }
 
 impl OrderedBalance {
-    fn add(&mut self, position: &Position) -> Result<(), QueryError> {
-        let slot = self.positions.iter().position(|held| {
-            held.units.currency == position.units.currency && held.cost == position.cost
-        });
-        match slot {
-            Some(i) => {
-                let held = &mut self.positions[i];
-                held.units.number = rustledger_core::checked_add_python_scale(
-                    held.units.number,
-                    position.units.number,
-                )
-                .ok_or_else(|| {
-                    QueryError::Evaluation(format!(
-                        "CLOSE: the balance of {} overflows",
-                        position.units.currency
-                    ))
-                })?;
-                if held.units.number.is_zero() {
-                    self.positions.remove(i);
+    /// Add `position`'s units, as a posting adds to beancount's `Inventory`.
+    fn add(&mut self, position: &Position) {
+        let number = position.units.number;
+        self.add_exact(position, &Exact::Fast(number), number.scale());
+    }
+
+    fn add_exact(&mut self, position: &Position, number: &Exact, scale: u32) {
+        let key = (position.units.currency.clone(), position.cost.clone());
+        let held = self.slots.get(&key).copied();
+        if let Some(slot) = held {
+            if let Some((_, units, held_scale)) = self.held.get_mut(&slot) {
+                units.add(number);
+                *held_scale = (*held_scale).max(scale);
+                if units.is_zero() {
+                    self.held.remove(&slot);
+                    self.slots.remove(&key);
                 }
             }
-            None if position.units.number.is_zero() => {}
-            None => self.positions.push(position.clone()),
+        } else if !number.is_zero() {
+            self.held
+                .insert(self.next, (position.clone(), number.clone(), scale));
+            self.slots.insert(key, self.next);
+            self.next += 1;
         }
-        Ok(())
+    }
+
+    /// Add each of `other`'s positions at cost, in its order: its units times
+    /// its per-unit cost, exactly, at the product's scale (beancount's
+    /// `convert.get_cost`).
+    fn add_at_cost(&mut self, other: &Self) {
+        for (position, units, scale) in other.held.values() {
+            match &position.cost {
+                None => self.add_exact(position, units, *scale),
+                Some(cost) => self.add_exact(
+                    &Position::simple(Amount::new(Decimal::ZERO, cost.currency.clone())),
+                    &units.mul(cost.number),
+                    scale + cost.number.scale(),
+                ),
+            }
+        }
+    }
+
+    /// This balance at cost, beancount's `reduce(convert.get_cost)`.
+    fn at_cost(&self) -> Self {
+        let mut at_cost = Self::default();
+        at_cost.add_at_cost(self);
+        at_cost
+    }
+
+    /// The balance's positions, in key order, each rounded at most once.
+    ///
+    /// # Errors
+    ///
+    /// A balance no `Decimal` can hold.
+    fn positions(&self) -> Result<Vec<Position>, QueryError> {
+        self.held
+            .values()
+            .map(|(key, units, scale)| {
+                let number = units.decimal(*scale).ok_or_else(|| {
+                    QueryError::Evaluation(format!(
+                        "the balance of {} overflows",
+                        key.units.currency
+                    ))
+                })?;
+                let mut position = key.clone();
+                position.units.number = number;
+                Ok(position)
+            })
+            .collect()
     }
 
     /// Python's `str(Inventory)` of this balance; see [`python_inventory_str`].
+    #[cfg(test)]
     fn render(&self) -> String {
-        python_inventory_str(&self.positions)
+        python_inventory_str(&self.positions().expect("fits"))
     }
 }
 
@@ -346,74 +377,60 @@ impl Executor<'_> {
             .map(|(account, inventory)| (account.to_string(), inventory.clone()))
             .collect();
 
-        // Every posting before the date, for the exact totals below.
-        let before_open: &EachPosting<'_> = &|visit| {
-            for directive in self.resolved_directives() {
-                if let Directive::Transaction(txn) = directive
-                    && txn.date < open
-                {
-                    for posting in &txn.postings {
-                        visit(posting, txn.date)?;
+        // Every posting before the date, into the balance beancount's
+        // `conversions` sums and each income-statement account's own, which
+        // `transfer_balances` moves (see `OrderedBalance`).
+        let mut all = OrderedBalance::default();
+        let mut income_statement: BTreeMap<&str, OrderedBalance> = BTreeMap::new();
+        for directive in self.resolved_directives() {
+            if let Directive::Transaction(txn) = directive
+                && txn.date < open
+            {
+                for posting in &txn.postings {
+                    let Some(units) = posting.amount() else {
+                        continue;
+                    };
+                    let position = Position::from_posting(units, posting.cost.as_deref(), txn.date);
+                    all.add(&position);
+                    if self.account_types.is_income_statement(&posting.account) {
+                        income_statement
+                            .entry(posting.account.as_str())
+                            .or_default()
+                            .add(&position);
                     }
                 }
             }
-            Ok(())
-        };
-
-        // 1. Conversions: the balances' total at cost, booked negated to the
-        //    conversions account when it is not zero. The total is the exact
-        //    one (see `exact_cost_totals`); the balances only give the order.
-        let mut at_cost = Inventory::new();
-        for inventory in balances.values() {
-            for position in inventory.positions() {
-                add_amount(&mut at_cost, cost_amount(position)?)?;
-            }
         }
-        let order: Vec<Currency> = at_cost
-            .positions()
-            .map(|p| p.units.currency.clone())
-            .collect();
-        let residual = ordered_amounts(&order, exact_cost_totals(before_open)?);
+
+        // 1. Conversions: the balance at cost, booked negated to the
+        //    conversions account when it is not zero.
+        let residual = all.at_cost().positions()?;
         if !residual.is_empty() {
             let conversions = balances
                 .entry(self.summary_accounts.previous_conversions.clone())
                 .or_default();
-            for amount in residual {
-                add_amount(conversions, Amount::new(-amount.number, amount.currency))?;
+            for position in residual {
+                add_amount(
+                    conversions,
+                    Amount::new(-position.units.number, position.units.currency),
+                )?;
             }
         }
 
-        // 2. Clear: income and expenses move to earnings, at cost, their
-        //    exact total (as for the conversions).
-        let income_statement: Vec<String> = balances
-            .keys()
-            .filter(|account| self.account_types.is_income_statement(account))
-            .cloned()
-            .collect();
-        let mut order = Vec::new();
-        for account in income_statement {
-            if let Some(inventory) = balances.remove(&account) {
-                for position in inventory.positions() {
-                    order.push(cost_amount(position)?.currency);
-                }
-            }
+        // 2. Clear: each income and expense account's balance moves to
+        //    earnings, position by position at cost, in account order.
+        balances.retain(|account, _| !self.account_types.is_income_statement(account));
+        let mut earnings = OrderedBalance::default();
+        for balance in income_statement.values() {
+            earnings.add_at_cost(balance);
         }
-        let pnl = exact_cost_totals(&|visit| {
-            before_open(&mut |posting, date| {
-                if self.account_types.is_income_statement(&posting.account) {
-                    visit(posting, date)
-                } else {
-                    Ok(())
-                }
-            })
-        })?;
-        let earnings = ordered_amounts(&order, pnl);
+        let earnings = earnings.positions()?;
         if !earnings.is_empty() {
             let target = balances
                 .entry(self.summary_accounts.previous_earnings.clone())
                 .or_default();
-            for amount in earnings {
-                add_amount(target, amount)?;
+            for position in earnings {
+                add_amount(target, position.units)?;
             }
         }
 
@@ -538,56 +555,44 @@ impl Executor<'_> {
     /// cost negated into `account_current_conversions`, each posting priced
     /// at zero in `conversion_currency` as beancount prices it (the one
     /// place its balance rule is bent; see beancount's `conversions`).
-    /// `None` when the balance at cost is already zero. The balance is the
-    /// exact sum of the period's postings at cost ([`exact_cost_totals`]).
+    /// `None` when the balance at cost is already zero. The narration names
+    /// the balance, and the postings book it at cost, both exactly (see
+    /// [`OrderedBalance`]), so they agree.
     ///
     /// # Errors
     ///
-    /// A balance or cost that leaves the `Decimal` range.
+    /// A balance that leaves the `Decimal` range.
     pub(super) fn close_conversions(
         &self,
         stream: &[(Option<usize>, EntryRef<'_>)],
         date: NaiveDate,
     ) -> Result<Option<Arc<Transaction>>, QueryError> {
-        let in_stream: &EachPosting<'_> = &|visit| {
-            for txn in stream.iter().filter_map(|(_, entry)| entry.transaction()) {
-                for posting in &txn.postings {
-                    visit(posting, txn.date)?;
+        let mut balance = OrderedBalance::default();
+        for txn in stream.iter().filter_map(|(_, entry)| entry.transaction()) {
+            for posting in &txn.postings {
+                if let Some(units) = posting.amount() {
+                    balance.add(&Position::from_posting(
+                        units,
+                        posting.cost.as_deref(),
+                        txn.date,
+                    ));
                 }
             }
-            Ok(())
-        };
-        let mut balance = OrderedBalance::default();
-        in_stream(&mut |posting, date| {
-            if let Some(units) = posting.amount() {
-                balance.add(&Position::from_posting(
-                    units,
-                    posting.cost.as_deref(),
-                    date,
-                ))?;
-            }
-            Ok(())
-        })?;
-        let mut at_cost = OrderedBalance::default();
-        for position in &balance.positions {
-            at_cost.add(&Position::simple(cost_amount(position)?))?;
         }
-        // The balance gives the narration and the order; the amounts booked
-        // are the exact totals (see `exact_cost_totals`).
-        let residual = ordered_amounts(
-            at_cost.positions.iter().map(|p| &p.units.currency),
-            exact_cost_totals(in_stream)?,
-        );
+        let residual = balance.at_cost().positions()?;
         if residual.is_empty() {
             return Ok(None);
         }
-        let mut txn =
-            Transaction::new(date, format!("Conversion for {}", balance.render())).with_flag('C');
-        for amount in residual {
+        let narration = format!(
+            "Conversion for {}",
+            python_inventory_str(&balance.positions()?)
+        );
+        let mut txn = Transaction::new(date, narration).with_flag('C');
+        for position in residual {
             txn = txn.with_synthesized_posting(
                 Posting::new(
                     self.summary_accounts.current_conversions.as_str(),
-                    Amount::new(-amount.number, amount.currency),
+                    Amount::new(-position.units.number, position.units.currency),
                 )
                 .with_price(rustledger_core::PriceAnnotation::unit(Amount::new(
                     Decimal::ZERO,
@@ -674,10 +679,10 @@ mod tests {
     #[test]
     fn a_zero_position_never_enters_the_balance() {
         let mut balance = OrderedBalance::default();
-        balance.add(&amount(dec!(0), "USD")).unwrap();
-        balance.add(&amount(dec!(5.00), "EUR")).unwrap();
+        balance.add(&amount(dec!(0), "USD"));
+        balance.add(&amount(dec!(5.00), "EUR"));
         assert_eq!(balance.render(), "(5.00 EUR)");
-        balance.add(&amount(dec!(-5.00), "EUR")).unwrap();
+        balance.add(&amount(dec!(-5.00), "EUR"));
         assert_eq!(balance.render(), "()");
     }
 
@@ -693,7 +698,7 @@ mod tests {
             (dec!(4), "CHF"),
             (dec!(5), "USD"),
         ] {
-            balance.add(&amount(n, c)).unwrap();
+            balance.add(&amount(n, c));
         }
         assert_eq!(balance.render(), "(5 USD, 3 EUR, 4 CHF, 2 XYZ, 1 ABCD)");
     }

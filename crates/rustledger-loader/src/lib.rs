@@ -558,22 +558,42 @@ fn parse_threads() -> usize {
     })
 }
 
-/// Whether the load path converts clean items without building their tree
-/// (ADR-0012, the streamed parse's `treeless` setting): on by default,
+/// How far the load path builds each clean item ([`rustledger_parser::StreamedBuild`]).
+///
+/// Whether it converts clean items without building their tree
+/// (ADR-0012, the streamed parse's tree-less setting): on by default,
 /// off under `RLEDGER_TREELESS_PARSE=0`, an escape hatch for bisecting a
 /// suspected divergence. Both settings report the same result (the
 /// `streamed_parse_parity` tests and the `fuzz_streamed_eq_whole` target
 /// hold them to it). Read once per process.
-fn treeless_parse() -> bool {
-    static TREELESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TREELESS.get_or_init(|| {
-        treeless_parse_from(std::env::var("RLEDGER_TREELESS_PARSE").ok().as_deref())
+///
+/// And whether it converts plain items straight from the tokens (ADR-0013,
+/// [`StreamedBuild::Direct`](rustledger_parser::StreamedBuild::Direct)): on
+/// by default with the tree-less parse, off under `RLEDGER_DIRECT_PARSE=0`,
+/// the same kind of escape hatch, held to the same result by the same tests.
+fn streamed_build() -> rustledger_parser::StreamedBuild {
+    static BUILD: std::sync::OnceLock<rustledger_parser::StreamedBuild> =
+        std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        streamed_build_from(
+            std::env::var("RLEDGER_TREELESS_PARSE").ok().as_deref(),
+            std::env::var("RLEDGER_DIRECT_PARSE").ok().as_deref(),
+        )
     })
 }
 
-/// [`treeless_parse`] from the variable's value.
-fn treeless_parse_from(value: Option<&str>) -> bool {
-    value.is_none_or(|v| v.trim() != "0")
+/// [`streamed_build`] from the two variables' values.
+fn streamed_build_from(
+    treeless: Option<&str>,
+    direct: Option<&str>,
+) -> rustledger_parser::StreamedBuild {
+    use rustledger_parser::StreamedBuild;
+    let on = |value: Option<&str>| value.is_none_or(|v| v.trim() != "0");
+    match (on(treeless), on(direct)) {
+        (false, _) => StreamedBuild::Tree,
+        (true, false) => StreamedBuild::Treeless,
+        (true, true) => StreamedBuild::Direct,
+    }
 }
 
 /// [`parse_threads`] from the two variables' values.
@@ -594,7 +614,7 @@ fn parse_source(source: &SourceText) -> rustledger_parser::ParseResult {
         rustledger_parser::parse_without_occurrences(source)
     } else {
         // One thread is the sequential streamed parse, as is a small file.
-        rustledger_parser::parse_streamed_parallel(source, parse_threads(), treeless_parse())
+        rustledger_parser::parse_streamed_parallel(source, parse_threads(), streamed_build())
     };
     let invalid = invalid_utf8::invalid_utf8_errors(source);
     parsed.errors.extend(invalid);
@@ -1375,12 +1395,23 @@ pub fn recompute_balance_discrepancies(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn test_treeless_parse_from_defaults_on_and_turns_off_at_0() {
-        assert!(treeless_parse_from(None));
-        assert!(treeless_parse_from(Some("1")));
-        assert!(treeless_parse_from(Some("")));
-        assert!(!treeless_parse_from(Some("0")));
-        assert!(!treeless_parse_from(Some(" 0 ")));
+    fn test_streamed_build_from_defaults_to_direct_and_turns_stages_off_at_0() {
+        use super::streamed_build_from;
+        use rustledger_parser::StreamedBuild;
+        assert_eq!(streamed_build_from(None, None), StreamedBuild::Direct);
+        assert_eq!(
+            streamed_build_from(Some("1"), Some("")),
+            StreamedBuild::Direct
+        );
+        assert_eq!(
+            streamed_build_from(None, Some("0")),
+            StreamedBuild::Treeless
+        );
+        assert_eq!(streamed_build_from(Some(" 0 "), None), StreamedBuild::Tree);
+        assert_eq!(
+            streamed_build_from(Some("0"), Some("0")),
+            StreamedBuild::Tree
+        );
     }
 
     #[test]

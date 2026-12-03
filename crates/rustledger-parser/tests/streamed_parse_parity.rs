@@ -25,8 +25,16 @@
 
 use proptest::prelude::*;
 use rustledger_parser::{
-    ParseResult, parse_streamed_parallel_with, parse_streamed_with, parse_without_occurrences,
+    ParseResult, StreamedBuild, parse_streamed_parallel_with, parse_streamed_with,
+    parse_without_occurrences,
 };
+
+/// Every setting of the loader's streamed parse (ADR-0011, ADR-0012, ADR-0013).
+const BUILDS: [StreamedBuild; 3] = [
+    StreamedBuild::Tree,
+    StreamedBuild::Treeless,
+    StreamedBuild::Direct,
+];
 
 /// `(chunk_bytes, max_cached_tokens)`: one item per chunk with and without
 /// trimming the cache, small chunks, and the loader's default.
@@ -94,13 +102,13 @@ fn differences(source: &str) -> Vec<String> {
             }
         }
     };
-    // The tree-less loader parse (ADR-0012, the loader's default) and the
+    // The direct and tree-less loader parses (ADR-0013, ADR-0012) and the
     // tree path are each held to the whole-tree parse at every setting.
-    for treeless in [false, true] {
+    for build in BUILDS {
         for (chunk, max_tokens) in CONFIGS {
-            let streamed = parse_streamed_with(source, chunk, max_tokens, treeless);
+            let streamed = parse_streamed_with(source, chunk, max_tokens, build);
             compare(
-                format!("treeless={treeless} chunk={chunk} max_tokens={max_tokens}"),
+                format!("build={build:?} chunk={chunk} max_tokens={max_tokens}"),
                 &streamed,
             );
         }
@@ -113,12 +121,12 @@ fn differences(source: &str) -> Vec<String> {
                         max_tokens,
                         region,
                         max_threads,
-                        treeless,
+                        build,
                     )
                 });
                 compare(
                     format!(
-                        "treeless={treeless} parallel pool={} max_threads={max_threads} chunk={chunk} max_tokens={max_tokens} region={region}",
+                        "build={build:?} parallel pool={} max_threads={max_threads} chunk={chunk} max_tokens={max_tokens} region={region}",
                         pool.current_num_threads()
                     ),
                     &parallel,
@@ -171,8 +179,22 @@ fn test_streamed_parse_simple_cases() {
         "2024-01-01 balance Assets:A 1 USD\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-03 price A 1 USD\n",
         "\u{feff}; c\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n",
         "2024-01-01 * \"x\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n\r\n2024-01-02 * \"y\"\r\n  Assets:A 1 USD\r\n  Assets:B\r\n",
+        // Direct parse (ADR-0013): each shape it reads, next to the shapes
+        // just outside it, which take the tree-less or tree path.
+        // A `price` after a blank line of spaces: the green converter declines
+        // it (found by the property test).
+        "2024-01-01 * \"n\"\n  Assets:Bank  1 USD\n  Assets:Other\n   \n2024-01-01 price HOOL 0 USD\n\u{feff}2024-01-01 open Assets:Bank\n",
+        "2024-01-01 open Assets:A\n\n2024-01-02 * \"p\" \"n\" #a #a ^b\n  k: \"v\"\n  Assets:A  -1.50 USD ; c\n    m: 2024-01-01\n    n: TRUE\n  e: Assets:A\n  Assets:B  2 HOOL {} @@ 3 USD\n  Assets:C  1 HOOL {2 USD} @ 2 USD\n  Assets:D\n\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 txn\n  Assets:A -0 USD\n  Assets:B\n2024-01-03 ! #t\n  Assets:A 1,000.00 USD\n  Assets:B\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD\n    filename: \"f\"\n  Assets:B\n2024-01-03 * \"z\"\n  Assets:A 1 USD\n  Assets:B\n    m: 1\n    m: 2\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 HOOL {2 USD} @ 3 EUR\n  Assets:B\n2024-01-02 * \"y\"\n  Assets:A 1 USD @ -3 EUR\n  Assets:B\n2024-01-03 * \"z\"\n  Assets:A 1 U\n  Assets:B\n",
+        "2024-01-01 price HOOL 1 USD\n2024-01-02 price HOOL 1 USD \n  k: \"v\"\n2024-01-03 balance Assets:A 2 USD\n   \n2024-01-04 balance Assets:A -2 USD\n2024-01-05 price HOOL 1 USD\n  ; c\n2024-01-06 price HOOL 1 USD",
+        "2024-01-01 * \"a\" \"b\" \"c\"\n  Assets:A 1 USD\n2024-01-02 * #t \"n\"\n  Assets:A 1 USD\n2024-01-03 * \"m\nl\"\n  Assets:A 1 USD\n2024-01-04 * \"x\"\n  Assets:A 1 USD\n  k: \"m\nl\"\n2024-01-05 * \"x\"\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"x\"\n  n: 3\n  a: 445.15 USD\n  e: 2 * 3\n  c: USD\n  Assets:A  -2 HOOL {1 USD, 2024-01-01, \"lot\"} @ 2 USD\n    o: -1.5\n  Assets:B  1 HOOL {2024-01-01, 1 USD}\n  Assets:C\n2024-01-02 * \"y\"\n  z: 1/0\n  Assets:A 1 USD\n2024-01-03 * \"y\"\n  l: ^link\n  Assets:A 1 USD\n2024-01-04 * \"y\"\n  Assets:A 1 HOOL {1 USD, 2 USD}\n2024-01-05 * \"y\"\n  Assets:A 1 HOOL {2024-02-30}\n2024-01-06 * \"y\"\n  k: 1,,000\n  Assets:A 1 USD\n",
+        "2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n2024-01-01 * \"x\"\n  Assets:A 1 USD\n  Assets:B\n\u{feff}2024-01-02 * \"y\"\n  Assets:A 1 USD\n\n2024-02-30 * \"y\"\n  Assets:A 1 USD\n\n2024-01-03 * \"z\"\n  Assets:A 1 USD\n  Assets:B $x\n",
     ];
     let (direct_before, _) = rustledger_parser::treeless_parse_stats();
+    let (parsed_before, _) = rustledger_parser::direct_parse_stats();
     for source in cases {
         let diffs = differences(source);
         assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
@@ -181,6 +203,11 @@ fn test_streamed_parse_simple_cases() {
     assert!(
         direct_after > direct_before,
         "the tree-less parse converted no item without a tree"
+    );
+    let (parsed_after, _) = rustledger_parser::direct_parse_stats();
+    assert!(
+        parsed_after > parsed_before,
+        "the direct parse converted no item from its tokens"
     );
 }
 
@@ -231,6 +258,20 @@ fn item() -> impl Strategy<Value = String> {
             Just(format!("2024-01-{d:02} open {acct}\r \n")),
             Just(format!("2024-01-{d:02} note {acct} \"multi\nline\"\n")),
             Just(format!("2024-01-{d:02} * \"unterminated\n")),
+            // Direct parse (ADR-0013): its shapes, and the ones just outside it.
+            Just(format!(
+                "2024-01-{d:02} ! \"p\" \"n\" #t\n  k: \"v\"\n  {acct}  -{n}.5 USD ; c\n    m: TRUE\n  e: {acct}\n  Assets:Other  1 HOOL {{}} @@ {n} USD\n"
+            )),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  {n} HOOL {{2 USD}} @ 3 USD\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  {n} HOOL {{2 USD}} @ 3 EUR\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 USD\n    filename: \"x\"\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} * \"n\"\n  {acct}  1 USD\n  Assets:Other\n   \n")),
+            Just(format!("2024-01-{d:02} price HOOL {n} USD\n")),
+            Just(format!(
+                "2024-01-{d:02} * \"n\"\n  priority: {n}\n  a: {n}.5 USD\n  {acct}  -{n} HOOL {{2 USD, 2024-01-{d:02}, \"lot\"}} @ 3 USD\n    o: -1\n  Assets:Other\n"
+            )),
+            Just(format!("2024-01-{d:02} * \"n\"\n  z: {n}/0\n  {acct}  1 USD\n  Assets:Other\n")),
+            Just(format!("2024-01-{d:02} price HOOL {n} USD\n  k: \"v\"\n")),
         ]
     })
 }
@@ -266,25 +307,34 @@ proptest! {
         prop_assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
     }
 
-    /// The two settings of the loader's parse (ADR-0012) give the same
-    /// result as each other, directly: every observable, at one item per
+    /// The tree-less setting of the loader's parse (ADR-0012) gives the
+    /// tree path's result, directly: every observable, at one item per
     /// chunk and at the loader's chunk size, sequential and in regions.
     #[test]
     fn test_treeless_parse_equals_tree_parse_on_generated_ledgers(source in ledger()) {
-        let diffs = treeless_differences(&source);
+        let diffs = build_differences(&source, StreamedBuild::Tree, StreamedBuild::Treeless);
+        prop_assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
+    }
+
+    /// The direct parse (ADR-0013) on and off give the same result: direct
+    /// against tree-less, and against the tree path.
+    #[test]
+    fn test_direct_parse_equals_treeless_parse_on_generated_ledgers(source in ledger()) {
+        let mut diffs = build_differences(&source, StreamedBuild::Treeless, StreamedBuild::Direct);
+        diffs.extend(build_differences(&source, StreamedBuild::Tree, StreamedBuild::Direct));
         prop_assert!(diffs.is_empty(), "{source:?}:\n{}", diffs.join("\n"));
     }
 }
 
-/// The first field the tree-less parse reports differently from the tree
-/// path, per setting.
-fn treeless_differences(source: &str) -> Vec<String> {
+/// The first field setting `b` of the streamed parse reports differently
+/// from setting `a`, per chunk setting.
+fn build_differences(source: &str, a: StreamedBuild, b: StreamedBuild) -> Vec<String> {
     let mut out = Vec::new();
-    let mut compare = |config: String, tree: &ParseResult, treeless: &ParseResult| {
-        for ((name, a), (_, b)) in observables(tree).iter().zip(&observables(treeless)) {
-            if a != b {
+    let mut compare = |config: String, first: &ParseResult, second: &ParseResult| {
+        for ((name, x), (_, y)) in observables(first).iter().zip(&observables(second)) {
+            if x != y {
                 out.push(format!(
-                    "{config}: {name} differs\n tree:     {a}\n treeless: {b}"
+                    "{config}: {name} differs\n {a:?}: {x}\n {b:?}: {y}"
                 ));
                 break;
             }
@@ -293,16 +343,16 @@ fn treeless_differences(source: &str) -> Vec<String> {
     for (chunk, max_tokens) in [(0, 0), (2_048, 16_384)] {
         compare(
             format!("chunk={chunk}"),
-            &parse_streamed_with(source, chunk, max_tokens, false),
-            &parse_streamed_with(source, chunk, max_tokens, true),
+            &parse_streamed_with(source, chunk, max_tokens, a),
+            &parse_streamed_with(source, chunk, max_tokens, b),
         );
-        let (tree, treeless) = pools()[2].install(|| {
+        let (first, second) = pools()[2].install(|| {
             (
-                parse_streamed_parallel_with(source, chunk, max_tokens, 1, 4, false),
-                parse_streamed_parallel_with(source, chunk, max_tokens, 1, 4, true),
+                parse_streamed_parallel_with(source, chunk, max_tokens, 1, 4, a),
+                parse_streamed_parallel_with(source, chunk, max_tokens, 1, 4, b),
             )
         });
-        compare(format!("parallel chunk={chunk}"), &tree, &treeless);
+        compare(format!("parallel chunk={chunk}"), &first, &second);
     }
     out
 }
@@ -322,13 +372,50 @@ fn test_treeless_parse_equals_tree_parse_and_skips_the_tree() {
         acc
     });
     let (direct_before, offered_before) = rustledger_parser::treeless_parse_stats();
-    let diffs = treeless_differences(&format!("2024-01-01 open Assets:A\n{clean}"));
+    let diffs = build_differences(
+        &format!("2024-01-01 open Assets:A\n{clean}"),
+        StreamedBuild::Tree,
+        StreamedBuild::Treeless,
+    );
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     let (direct, offered) = rustledger_parser::treeless_parse_stats();
     assert!(direct > direct_before, "no item skipped the tree");
     assert!(
         offered - offered_before > direct - direct_before,
         "every item skipped the tree: the `open` must not"
+    );
+}
+
+/// The direct parse (ADR-0013) converts the plain items from their tokens and
+/// hands the others on (the `open` to the tree, the transaction with a
+/// comment and the negative balance to the tree-less path), and every result
+/// is the tree-less and the tree path's.
+#[test]
+fn test_direct_parse_equals_treeless_parse_and_reads_plain_items() {
+    let clean = (1..=60).fold(String::new(), |mut acc, d| {
+        use std::fmt::Write as _;
+        let day = d % 28 + 1;
+        let _ = write!(
+            acc,
+            "2024-01-{day:02} * \"p\" \"n\"\n  Assets:A  {d}.00 USD\n  Assets:B\n\n2024-01-{day:02} price HOOL {d} USD\n\
+             2024-01-{day:02} * \"c\"\n  ; c\n  Assets:A  1 USD\n  Assets:B\n2024-01-{day:02} balance Assets:A -{d} USD\n"
+        );
+        acc
+    });
+    let source = format!("2024-01-01 open Assets:A\n{clean}");
+    let (parsed_before, offered_before) = rustledger_parser::direct_parse_stats();
+    let mut diffs = build_differences(&source, StreamedBuild::Treeless, StreamedBuild::Direct);
+    diffs.extend(build_differences(
+        &source,
+        StreamedBuild::Tree,
+        StreamedBuild::Direct,
+    ));
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    let (parsed, offered) = rustledger_parser::direct_parse_stats();
+    assert!(parsed > parsed_before, "no item was read from its tokens");
+    assert!(
+        offered - offered_before > parsed - parsed_before,
+        "every item was read from its tokens: the commented one must not"
     );
 }
 
@@ -374,6 +461,10 @@ fn test_streamed_parse_equals_whole_on_files() {
     let (regions, reruns) = rustledger_parser::parallel_parse_stats();
     let (direct, offered) = rustledger_parser::treeless_parse_stats();
     eprintln!("tree-less parse: {direct} of {offered} items offered converted without a tree");
+    let (parsed, parsed_offered) = rustledger_parser::direct_parse_stats();
+    eprintln!(
+        "direct parse: {parsed} of {parsed_offered} items offered converted from their tokens"
+    );
     eprintln!(
         "streamed parity: {} files, {} differ; parallel parse: {regions} regions, {reruns} re-run",
         files.len(),
@@ -444,7 +535,8 @@ fn test_parse_streamed_parallel_shares_names_across_regions() {
         .collect::<Vec<_>>()
         .concat();
     let (regions_before, _) = rustledger_parser::parallel_parse_stats();
-    let result = pools()[2].install(|| parse_streamed_parallel_with(&source, 0, 0, 256, 4, false));
+    let result = pools()[2]
+        .install(|| parse_streamed_parallel_with(&source, 0, 0, 256, 4, StreamedBuild::Tree));
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     if cfg!(feature = "parallel") {
         let (regions_after, _) = rustledger_parser::parallel_parse_stats();
@@ -516,11 +608,11 @@ fn test_streamed_parse_keeps_a_multi_line_string_before_a_chunk() {
             .collect::<Vec<_>>()
     };
     assert_eq!(spans(&parse_without_occurrences(source)), [(0, 5), (6, 14)]);
-    for treeless in [false, true] {
+    for build in BUILDS {
         assert_eq!(
-            spans(&parse_streamed_with(source, 0, usize::MAX, treeless)),
+            spans(&parse_streamed_with(source, 0, usize::MAX, build)),
             [(0, 5), (6, 14)],
-            "treeless={treeless}"
+            "build={build:?}"
         );
     }
     let cases = [

@@ -184,20 +184,45 @@ const STREAMED_MAX_CACHED_TOKENS: usize = 16_384;
 /// read): for the loader, which reads neither. Peak memory no longer holds
 /// the file's tree.
 ///
-/// `treeless` (ADR-0012): build each top-level item into a flat buffer first
-/// and convert a clean transaction, price or balance straight from it, with
-/// no tree; every other item takes the tree path. The result is the same
-/// either way; tree-less costs about a quarter fewer instructions on a clean
-/// ledger. The caller chooses (the loader: on, unless
-/// `RLEDGER_TREELESS_PARSE=0`); the parser reads no setting of its own.
+/// `build` says how far each clean item is built ([`StreamedBuild`]). The
+/// result is the same at every setting. The caller chooses (the loader:
+/// [`StreamedBuild::Direct`], unless an environment variable turns a stage
+/// off); the parser reads no setting of its own.
 #[must_use]
-pub fn parse_streamed_without_occurrences(source: &str, treeless: bool) -> ParseResult {
+pub fn parse_streamed_without_occurrences(source: &str, build: StreamedBuild) -> ParseResult {
     parse_streamed_with(
         source,
         STREAMED_CHUNK_BYTES,
         STREAMED_MAX_CACHED_TOKENS,
-        treeless,
+        build,
     )
+}
+
+/// How far the loader's streamed parse builds each clean top-level item.
+///
+/// Every setting gives the same [`ParseResult`]; an item that is not clean,
+/// or of a shape the later stages do not read, takes the earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamedBuild {
+    /// Every item through the lossless tree (ADR-0011).
+    Tree,
+    /// A clean transaction, price or balance converted from a flat buffer
+    /// of the builder's calls, without a tree (ADR-0012).
+    Treeless,
+    /// A plain transaction, price or balance converted straight from the
+    /// tokens, in one pass, with no buffer and no line checks (ADR-0013,
+    /// `cst::direct`); every other item as [`Self::Treeless`].
+    Direct,
+}
+
+impl StreamedBuild {
+    /// Sets `conversion`'s stages for `stripped`, whose offsets must fit the
+    /// flat buffer's for either tree-less stage.
+    fn apply(self, conversion: &mut Conversion<'_>, stripped: &str) {
+        let fits = super::flat::FlatItem::fits(stripped);
+        conversion.treeless = fits && self != Self::Tree;
+        conversion.direct = fits && self == Self::Direct;
+    }
 }
 
 /// Tree-less items converted and items offered, process-wide
@@ -246,11 +271,28 @@ pub fn treeless_parse_stats() -> (usize, usize) {
     (TREELESS_DIRECT.load(Relaxed), TREELESS_ITEMS.load(Relaxed))
 }
 
+/// Items the direct parse converted and items offered to it
+/// ([`direct_parse_stats`]).
+static DIRECT_PARSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DIRECT_OFFERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `(items converted straight from the tokens, items offered)` of every
+/// direct parse (ADR-0013) so far, process-wide (for the parity tests, which
+/// assert that the direct path ran, and `examples/treeless_stats.rs`). An
+/// item is offered when it is a top-level item whose node holds its leading
+/// trivia; one it declines takes the tree-less path, and counts there.
+#[doc(hidden)]
+#[must_use]
+pub fn direct_parse_stats() -> (usize, usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (DIRECT_PARSED.load(Relaxed), DIRECT_OFFERED.load(Relaxed))
+}
+
 /// [`parse_streamed_without_occurrences`] with its settings given:
 /// `chunk_bytes`, the smallest chunk in bytes of source (0: every item is a
 /// chunk), `max_cached_tokens`, past which the tree builder's token cache is
 /// emptied between chunks (it otherwise keeps every distinct token of the
-/// file alive), and `treeless`. For the parity tests and the
+/// file alive), and `build`. For the parity tests and the
 /// `fuzz_streamed_eq_whole` target, which run it at the smallest chunks.
 #[doc(hidden)]
 #[must_use]
@@ -258,7 +300,7 @@ pub fn parse_streamed_with(
     source: &str,
     chunk_bytes: usize,
     max_cached_tokens: usize,
-    treeless: bool,
+    build: StreamedBuild,
 ) -> ParseResult {
     let nesting = super::oracle::NestingGuard::enter();
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
@@ -269,7 +311,7 @@ pub fn parse_streamed_with(
         /* collect_occurrences = */ false,
         /* use_green = */ true,
     );
-    conversion.treeless = treeless && super::flat::FlatItem::fits(stripped);
+    build.apply(&mut conversion, stripped);
     let (end, root) = convert_streamed_region::<false>(
         &mut conversion,
         0,
@@ -286,7 +328,8 @@ pub fn parse_streamed_with(
 /// `STOPS`: whether it ends a region before the end of the text (the
 /// parallel parse).
 /// `TREELESS`: the tree-less parse (ADR-0012, `cst::flat`).
-struct StreamedSink<'c, 's, const STOPS: bool, const TREELESS: bool> {
+/// `DIRECT`: the direct parse (ADR-0013, `cst::direct`), with `TREELESS`.
+struct StreamedSink<'c, 's, const STOPS: bool, const TREELESS: bool, const DIRECT: bool> {
     conversion: &'c mut Conversion<'s>,
     chunk_bytes: usize,
     max_cached_tokens: usize,
@@ -295,17 +338,20 @@ struct StreamedSink<'c, 's, const STOPS: bool, const TREELESS: bool> {
     stop: usize,
     /// The end of the last chunk converted.
     end: usize,
-    /// Tree-less parse: the item `try_direct` converted, its node start and
-    /// its content start (stripped frame), until `commit_direct`.
-    direct: Option<(Spanned<Directive>, usize, usize)>,
+    /// Tree-less parse: the item `try_direct` (or, `true`, `try_direct_parse`)
+    /// converted, its node start and its content start (stripped frame),
+    /// until `commit_direct`.
+    direct: Option<(Spanned<Directive>, usize, usize, bool)>,
 }
 
-impl<'s, const STOPS: bool, const TREELESS: bool>
-    super::parser::ChunkSink<line_checks::Recorder<'s>> for StreamedSink<'_, 's, STOPS, TREELESS>
+impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
+    super::parser::ChunkSink<line_checks::Recorder<'s>>
+    for StreamedSink<'_, 's, STOPS, TREELESS, DIRECT>
 {
     const ACTIVE: bool = true;
     const STOPS: bool = STOPS;
     const TREELESS: bool = TREELESS;
+    const DIRECT: bool = DIRECT;
     fn chunk_bytes(&self) -> usize {
         self.chunk_bytes
     }
@@ -381,18 +427,67 @@ impl<'s, const STOPS: bool, const TREELESS: bool>
                     &directive,
                     &recorder.peek_clean(node_start, end),
                 );
-                self.direct = Some((directive, node_start, content.start));
+                self.direct = Some((directive, node_start, content.start, false));
                 true
             }
             None => fallback(5),
         }
     }
+    fn try_direct_parse(
+        &mut self,
+        tokens: &[(crate::SyntaxKind, std::ops::Range<usize>)],
+        i: usize,
+        kind: crate::SyntaxKind,
+        node_start: usize,
+        leading: &[(crate::SyntaxKind, std::ops::Range<usize>)],
+        pinned: bool,
+        recorder: &mut line_checks::Recorder<'s>,
+    ) -> Option<usize> {
+        DIRECT_OFFERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // `try_direct`'s conditions, read off the tokens: the item can start
+        // a chunk of its own (`pinned`), nothing is carried into it, its
+        // first content starts its line, and (below) it ends on no line
+        // inside a string and the recorder recorded nothing in it.
+        let c = &mut *self.conversion;
+        if pinned || !c.no_meta_carried.is_empty() {
+            return None;
+        }
+        let content_start = tokens.get(i)?.1.start;
+        if content_start > 0 && c.stripped.as_bytes()[content_start - 1] != b'\n' {
+            return None;
+        }
+        let bom = c.bom_offset as usize;
+        let (directive, next) = super::direct::parse_item(
+            c.stripped,
+            tokens,
+            i,
+            kind,
+            node_start,
+            leading,
+            bom,
+            &mut c.strings,
+            &mut c.direct_scratch,
+        )?;
+        let end = tokens.get(next).map_or(c.stripped.len(), |(_, r)| r.start);
+        if super::parser::last_line_starts_in_a_string(c.stripped, &tokens[..next])
+            || !recorder.is_clean(node_start, end)
+        {
+            return None;
+        }
+        #[cfg(debug_assertions)]
+        debug_check_direct_parse(c, tokens, i, kind, node_start, leading, next, &directive);
+        DIRECT_PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.direct = Some((directive, node_start, content_start, true));
+        Some(next)
+    }
     fn commit_direct(&mut self, end: usize, recorder: &mut line_checks::Recorder<'s>) {
-        TREELESS_DIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        FALLBACKS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[allow(clippy::expect_used)]
-        let (directive, node_start, content_start) =
+        let (directive, node_start, content_start, parsed) =
             self.direct.take().expect("try_direct kept an item");
+        if !parsed {
+            TREELESS_DIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            FALLBACKS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let c = &mut *self.conversion;
         let bom = c.bom_offset as usize;
         let checks = recorder.take_chunk(end);
@@ -469,6 +564,72 @@ fn debug_check_direct(
     assert_eq!(tree.directive_starts, [content_start + bom]);
 }
 
+/// Direct parse, debug builds (ADR-0013): the item `try_direct_parse`
+/// converted, built by the builder's emit functions into a flat item with a
+/// fresh recorder, ends where the direct parse ended it, has nothing
+/// recorded, and converts (green converter, then the tree path,
+/// [`debug_check_direct`]) to the same directive.
+#[cfg(debug_assertions)]
+#[allow(clippy::too_many_arguments)]
+fn debug_check_direct_parse(
+    c: &Conversion<'_>,
+    tokens: &[(crate::SyntaxKind, std::ops::Range<usize>)],
+    i: usize,
+    kind: crate::SyntaxKind,
+    node_start: usize,
+    leading: &[(crate::SyntaxKind, std::ops::Range<usize>)],
+    next: usize,
+    directive: &Spanned<Directive>,
+) {
+    let mut recorder = line_checks::Recorder::new(c.stripped);
+    let mut flat = super::flat::FlatItem::new(c.stripped);
+    let built = super::parser::debug_build_flat_item(
+        &mut flat,
+        c.stripped,
+        tokens,
+        i,
+        kind,
+        node_start,
+        leading,
+        &mut recorder,
+    );
+    assert_eq!(
+        built, next,
+        "the direct parse ends the item where the builder does"
+    );
+    let end = tokens.get(next).map_or(c.stripped.len(), |(_, r)| r.start);
+    assert!(
+        recorder.is_clean(node_start, end),
+        "the recorder records something in a directly parsed item"
+    );
+    #[allow(clippy::expect_used)]
+    let root = flat.root().expect("the item is its node");
+    assert_eq!(root.range(), node_start..end, "the item is its node");
+    let base = node_start + c.bom_offset as usize;
+    let mut strings = super::green::ParseStrings::new();
+    let green = match kind {
+        crate::SyntaxKind::TRANSACTION => {
+            super::green::convert_transaction(root, base, &mut strings)
+        }
+        crate::SyntaxKind::PRICE_DIRECTIVE => super::green::convert_price(root, base, &mut strings),
+        _ => super::green::convert_balance(root, base, &mut strings),
+    };
+    assert_eq!(
+        format!("{green:?}"),
+        format!("{:?}", Some(directive)),
+        "the direct parse differs from the green converter"
+    );
+    let content_start = tokens[i].1.start;
+    debug_check_direct(
+        c,
+        &flat,
+        node_start,
+        content_start,
+        directive,
+        &recorder.peek_clean(node_start, end),
+    );
+}
+
 /// Streams the items from `start` (0, or an item boundary of the whole
 /// parse) into `conversion`, a chunk at a time, up to the first item
 /// boundary at or past `stop` where the parse can stop (`ChunkSink::stop_at`),
@@ -484,9 +645,18 @@ fn convert_streamed_region<const STOPS: bool>(
     chunk_bytes: usize,
     max_cached_tokens: usize,
 ) -> (usize, crate::SyntaxNode) {
-    // Two instances, so the tree path has no tree-less branch compiled in.
-    if conversion.treeless {
-        convert_streamed_region_as::<STOPS, true>(
+    // An instance per setting, so the tree path has no tree-less branch
+    // compiled in, and the tree-less one no direct branch.
+    if conversion.direct {
+        convert_streamed_region_as::<STOPS, true, true>(
+            conversion,
+            start,
+            stop,
+            chunk_bytes,
+            max_cached_tokens,
+        )
+    } else if conversion.treeless {
+        convert_streamed_region_as::<STOPS, true, false>(
             conversion,
             start,
             stop,
@@ -494,7 +664,7 @@ fn convert_streamed_region<const STOPS: bool>(
             max_cached_tokens,
         )
     } else {
-        convert_streamed_region_as::<STOPS, false>(
+        convert_streamed_region_as::<STOPS, false, false>(
             conversion,
             start,
             stop,
@@ -504,7 +674,7 @@ fn convert_streamed_region<const STOPS: bool>(
     }
 }
 
-fn convert_streamed_region_as<const STOPS: bool, const TREELESS: bool>(
+fn convert_streamed_region_as<const STOPS: bool, const TREELESS: bool, const DIRECT: bool>(
     conversion: &mut Conversion<'_>,
     start: usize,
     stop: usize,
@@ -513,7 +683,7 @@ fn convert_streamed_region_as<const STOPS: bool, const TREELESS: bool>(
 ) -> (usize, crate::SyntaxNode) {
     let stripped = conversion.stripped;
     let mut recorder = line_checks::Recorder::new(stripped);
-    let mut sink = StreamedSink::<STOPS, TREELESS> {
+    let mut sink = StreamedSink::<STOPS, TREELESS, DIRECT> {
         conversion,
         chunk_bytes,
         max_cached_tokens,
@@ -545,6 +715,10 @@ struct Conversion<'s> {
     /// Tree-less loader parse (ADR-0012, `cst::flat`): convert clean items
     /// without a tree (streamed parse only).
     treeless: bool,
+    /// Direct loader parse (ADR-0013, `cst::direct`): convert plain items
+    /// straight from the tokens (with `treeless` only), and its buffers.
+    direct: bool,
+    direct_scratch: super::direct::Scratch,
     directives: Vec<Spanned<Directive>>,
     /// Per converted directive (parallel to `directives`): its node's start,
     /// its content's start and its node's end, BOM frame, for the span
@@ -595,6 +769,8 @@ impl<'s> Conversion<'s> {
             collect_occurrences,
             use_green,
             treeless: false,
+            direct: false,
+            direct_scratch: super::direct::Scratch::default(),
             directives: Vec::new(),
             converted: Vec::new(),
             all_starts: Vec::new(),

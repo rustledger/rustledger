@@ -222,9 +222,33 @@ pub(super) trait ChunkSink<O> {
     ) -> bool {
         false
     }
-    /// Commits what [`Self::try_direct`] kept, after the chunk before the
-    /// item was handed over.
+    /// Commits what [`Self::try_direct`] or [`Self::try_direct_parse`] kept,
+    /// after the chunk before the item was handed over.
     fn commit_direct(&mut self, _end: usize, _observer: &mut O) {}
+    /// Direct loader parse (ADR-0013, `cst::direct`): whether each item is
+    /// offered to [`Self::try_direct_parse`] before it is built at all. Only
+    /// with [`Self::TREELESS`]; false compiles the branch out.
+    const DIRECT: bool = false;
+    /// Converts the item at `tokens[i]` (a top-level node of `kind` starting
+    /// at `node_start`, its leading trivia `leading` inside it) straight
+    /// from the tokens, and keeps the result for [`Self::commit_direct`];
+    /// returns the index past the item. `None` (nothing kept): the item
+    /// takes the tree-less path. `pinned`: the pending chunk may not end
+    /// before the item (it ends with an `open`, or on a line that starts
+    /// inside a multi-line string).
+    #[allow(clippy::too_many_arguments)]
+    fn try_direct_parse(
+        &mut self,
+        _tokens: &[Token],
+        _i: usize,
+        _kind: SyntaxKind,
+        _node_start: usize,
+        _leading: &[Token],
+        _pinned: bool,
+        _observer: &mut O,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 impl<O> ChunkSink<O> for () {}
@@ -494,7 +518,38 @@ fn parse_structured_from_sink<O: BuildObserver, S: ChunkSink<O>>(
         // Tree-less parse: whether this item's last line starts inside a
         // multi-line string (the tree path asks only where a chunk could end).
         let mut sealed = false;
-        if treeless {
+        // Direct loader parse (ADR-0013, `cst::direct`): a plain item is
+        // converted straight from the tokens, before it is built at all. Its
+        // node is the item (`leading_inside`), and it never ends on a line
+        // inside a string (the sink refuses one), so `sealed` stays false.
+        if treeless && S::DIRECT && leading_inside {
+            let pinned =
+                tree_pending && (last_tree_kind == SyntaxKind::OPEN_DIRECTIVE || last_tree_sealed);
+            if let Some(next) = sink.try_direct_parse(
+                &tokens,
+                i,
+                node_kind,
+                node_start,
+                &pending_leading,
+                pinned,
+                observer,
+            ) {
+                observer.item_end();
+                i = next;
+                let end = tokens.get(i).map_or(source.len(), |(_, r)| r.start);
+                if tree_pending {
+                    flush(&mut builder, observer, sink, &mut flushed, &mut padding);
+                    tree_pending = false;
+                    debug_assert_eq!(flushed, node_start, "the chunk ends at the item");
+                }
+                sink.commit_direct(end, observer);
+                flushed = end;
+                direct = true;
+            }
+        }
+        if direct {
+            // Converted above.
+        } else if treeless {
             // Tree-less loader parse (ADR-0012, `cst::flat`): the item is built
             // into the flat buffer by the same emit functions, then either
             // converted straight from it or replayed into the tree builder.
@@ -631,6 +686,28 @@ mod test_counters {
 /// Emit one top-level item starting at `tokens[i]`: its node of `node_kind`,
 /// with the leading trivia inside it (`leading_inside`) or before it.
 /// Returns the index past the item.
+///
+/// # A deliberate second reading (Canonical-Function Discipline, rule 2)
+///
+/// This function and the emit functions it calls (`emit_transaction_body`,
+/// `emit_posting_line`, `emit_amount`, `emit_cost_spec`,
+/// `emit_price_annotation`, `emit_directive_body`) are the canonical
+/// definition of which tokens form which node. For a subset of
+/// transactions, prices and balances, `cst::direct` (ADR-0013) re-reads
+/// these decisions from the tokens, without calling them, in the loader's
+/// direct parse. Its module docs name this site. The two are held equal by
+/// the debug replay (`convert::debug_check_direct_parse`: every directly
+/// parsed item is built again here, with a fresh recorder that must record
+/// nothing, and must convert to the same directive), the on-vs-off property
+/// test (`test_direct_parse_equals_treeless_parse_on_generated_ledgers`),
+/// `streamed_parse_parity` (every comparison at all three
+/// `StreamedBuild` settings) and the fuzz modes (`fuzz_streamed_eq_whole`
+/// runs all three settings).
+///
+/// Revisit when you change how a transaction, posting or metadata line is
+/// cut here, or when the recorder gains a line check: `cst::direct` must
+/// follow, decline the shape, or both paths must be generated from one
+/// grammar description (ADR-0013, "Alternatives").
 #[allow(clippy::inline_always, clippy::too_many_arguments)]
 #[inline(always)]
 fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(
@@ -664,6 +741,32 @@ fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(
     i
 }
 
+/// Direct loader parse, debug builds (ADR-0013): builds the item at
+/// `tokens[i]` into `flat` as the tree-less parse builds it, its leading
+/// trivia `leading` inside its node, telling `observer` (a fresh recorder)
+/// what the builder tells it. Returns the index past the item.
+#[cfg(debug_assertions)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn debug_build_flat_item<'s, O: BuildObserver>(
+    flat: &mut FlatItem<'s>,
+    source: &'s str,
+    tokens: &[Token],
+    i: usize,
+    node_kind: SyntaxKind,
+    node_start: usize,
+    leading: &[Token],
+    observer: &mut O,
+) -> usize {
+    for (kind, range) in leading.iter().chain(tokens.get(i..).unwrap_or_default()) {
+        observer.token(*kind, range);
+    }
+    flat.begin(leading.first().map_or(tokens[i].1.start, |(_, r)| r.start));
+    observer.item(node_kind, node_start);
+    let next = emit_item(flat, source, tokens, i, node_kind, true, leading, observer);
+    observer.item_end();
+    next
+}
+
 /// Whether the line before the one `tokens` end at (the line they end on,
 /// when the last is not a `NEWLINE`) starts inside a multi-line `STRING`:
 /// whether a `STRING` holding a `\n` stands after the `NEWLINE` token before
@@ -674,7 +777,7 @@ fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(
 /// line, so it cannot hold the line's start.
 ///
 /// Reads the last line's tokens, and the text of its strings only.
-fn last_line_starts_in_a_string(source: &str, tokens: &[Token]) -> bool {
+pub(super) fn last_line_starts_in_a_string(source: &str, tokens: &[Token]) -> bool {
     let line = match tokens.split_last() {
         Some(((SyntaxKind::NEWLINE, _), before)) => before,
         _ => tokens,

@@ -189,6 +189,7 @@ A ledger file of 128 KiB or more (a few hundred transactions) is parsed on up to
 | Variable | Effect |
 |----------|--------|
 | `RLEDGER_TREELESS_PARSE=0` | Build the syntax tree for every entry (for bisecting a suspected difference; the output is the same) |
+| `RLEDGER_DIRECT_PARSE=0` | Build every entry at least into the tree-less parse's flat buffer, never straight from its tokens (for bisecting; the output is the same) |
 
 ## Parallel Booking
 

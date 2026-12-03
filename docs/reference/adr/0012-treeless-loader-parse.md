@@ -10,6 +10,11 @@ verdict now also decides whether it gets a tree) and
 [ADR-0011](0011-streamed-loader-parse.md) (a chunk can end before any item
 the builder takes out of the tree).
 
+**Amended by [ADR-0013](0013-direct-transaction-parse.md):** a
+plain transaction, price or balance is converted straight from its tokens,
+before it is built even into the flat buffer, under the same conditions for
+skipping the tree; `RLEDGER_DIRECT_PARSE=0` turns that off.
+
 ## Context
 
 On hledger's benchmark shape at 10,000 transactions, single-threaded,

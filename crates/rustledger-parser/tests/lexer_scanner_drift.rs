@@ -360,6 +360,80 @@ fn test_lexer_scanners_match_reference_on_all_short_strings() {
     });
 }
 
+/// Every shape the first-byte fast path (`lex_fast`) takes, cut at every
+/// point and with every byte replaced in turn by one the rules it competes
+/// with decide on, then followed by each of a few bytes. The fast path takes
+/// a token only where it is certain to be logos's; the near misses here are
+/// where a slip in its word-at-a-time tests (the date's two words, the
+/// blank and string runs read eight bytes at a time, the thousands groups)
+/// would make it take one logos does not.
+#[test]
+fn test_lexer_fast_path_matches_reference_near_its_shapes() {
+    on_big_stack(|| {
+        let shapes = [
+            "2024-01-15",
+            "0001-01-01",
+            "9999-12-31",
+            "2024/1/5",
+            "20240-01-01",
+            "12345",
+            "1.5",
+            "1,000",
+            "12,345,678.25",
+            "999,999",
+            "Assets:Bank:Checking-01",
+            "A:B1:C",
+            "USD",
+            "TRUE",
+            "FALSE",
+            "NULL",
+            "\"0123456789abcdef\"",
+            "\"a\"",
+            "          x",
+            "\t \t \t \t \t \tx",
+            "#tag-1/x.y_z",
+            "^link",
+            "key-1_x:",
+            "ab:",
+            "txn",
+            "balance",
+            "commodity",
+            "pushmeta",
+            "; a comment",
+            "{{",
+            "{#",
+            "}}",
+            "@@",
+            "\r\n",
+        ];
+        let bytes = [
+            "0", "9", "/", ":", "-", ".", ",", "a", "z", "A", "Z", " ", "\t", "\n", "\r", "\"",
+            "\\", "é", "_", "#", "^", "{", "}", "@", "'", "!", "\u{7f}",
+        ];
+        let suffixes = ["", "x", "1", " ", "\n", "-", ":", "\"", "é", ",", "."];
+        for shape in shapes {
+            let cuts = (0..=shape.len()).filter(|&end| shape.is_char_boundary(end));
+            for end in cuts {
+                for suffix in suffixes {
+                    if let Err(d) = check(&format!("{}{suffix}", &shape[..end])) {
+                        panic!("{d}");
+                    }
+                }
+            }
+            for (at, ch) in shape.char_indices() {
+                for byte in bytes {
+                    let variant = format!("{}{byte}{}", &shape[..at], &shape[at + ch.len_utf8()..]);
+                    for suffix in suffixes {
+                        if let Err(d) = check(&format!("{variant}{suffix}")) {
+                            panic!("{d}");
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Fragments the generated inputs are made of: the characters the scanned
 /// rules turn on, and whole tokens of every kind they compete with.
 const ATOMS: &[&str] = &[

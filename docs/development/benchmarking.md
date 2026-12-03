@@ -267,6 +267,7 @@ The suite runs the real `rledger` binary (`--features mimalloc`, as released) ov
 | `check/errors`, `check-json/errors` | error recovery and diagnostics (~10% junk lines, BOMs, stray CRs), text and JSON |
 | `check/junkline`, `check-json/junkline` | one 8 KB junk line (text rendering was once quadratic in line length) |
 | `query/journal/simple`, `query/groupby/{simple,investment}` | BQL |
+| `report/register/hledger` | `rledger report register` on the `check/hledger` journal, as the cross-tool benchmark runs it: a running total over its 26 posted commodities after each of its 200,000 postings. Added after v0.24.0, so `perf-baseline.json` lists it under `excluded` until the v0.25.0 re-pin |
 | `lsp/open-diagnostics/{simple,metadata}` | `rledger-lsp`: `didOpen` of the ledger until its `publishDiagnostics` |
 | `lsp/format/{simple,metadata}` | `rledger-lsp`: open, then `textDocument/formatting` |
 | `lsp/edit/simple` | `rledger-lsp`: open, one single-line `didChange` (a narration edit mid-file), and the debounced re-validation it triggers |

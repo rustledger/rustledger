@@ -3,19 +3,185 @@
 use super::{OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
-use rustledger_core::{Directive, OverflowError, checked_add_exact};
+use rustledger_core::{Directive, OverflowError, Posting, checked_add_exact};
 use rustledger_ops::clamp::is_opening_summary;
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::fmt::Write as _;
+use std::io::{self, Write};
 
-/// The running inventory as `200.00 EUR, -220.00 USD` (#2741): every currency
-/// seen, sorted, zero balances dropped (hledger's mixed amount).
-fn format_inventory(inventory: &BTreeMap<String, Decimal>) -> String {
-    inventory
-        .iter()
-        .map(|(currency, number)| format!("{number} {currency}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// One currency of a [`RunningTotal`]: its number, its rendering
+/// (`{number} {currency}`), and where that rendering sits in the total shown.
+struct Balance<'a> {
+    currency: &'a str,
+    number: Decimal,
+    rendered: String,
+    /// The number moved since `rendered` was made.
+    stale: bool,
+    /// `rendered`'s byte range in [`RunningTotal::shown`].
+    start: usize,
+    end: usize,
+}
+
+/// The running total (#2741): the mixed inventory of the postings the account
+/// filter matched, shown as `200.00 EUR, -220.00 USD` — every currency seen,
+/// sorted, zero balances dropped (hledger's mixed amount).
+///
+/// The total shown is kept between rows and patched: a posting re-renders
+/// the one currency it moved and splices it in place. Rendering every
+/// currency on every row was two thirds of a register over hledger's
+/// benchmark journal, where a row moves one currency and shows up to 26. Only
+/// a currency appearing or dropping to zero rebuilds the line, from each
+/// currency's kept rendering.
+#[derive(Default)]
+struct RunningTotal<'a> {
+    /// Sorted by currency, as shown.
+    balances: Vec<Balance<'a>>,
+    /// The total as last rendered.
+    shown: String,
+    /// A posting moved the total since `shown` was rendered.
+    moved: bool,
+    /// A currency was added or removed since: `shown` is rebuilt, not patched.
+    rebuild: bool,
+}
+
+impl<'a> RunningTotal<'a> {
+    /// Move the total by `posting` if `account_filter` matched it (every
+    /// posting when there is no filter).
+    fn step(
+        &mut self,
+        posting: &'a Posting,
+        account_filter: Option<&str>,
+    ) -> Result<(), OverflowError> {
+        let Some(amount) = posting.amount() else {
+            return Ok(());
+        };
+        if account_filter.is_some_and(|f| !posting.account.starts_with(f)) {
+            return Ok(());
+        }
+        self.moved = true;
+        let currency = amount.currency.as_str();
+        let i = match self.balances.binary_search_by(|b| b.currency.cmp(currency)) {
+            Ok(i) => i,
+            Err(i) => {
+                self.balances.insert(
+                    i,
+                    Balance {
+                        currency,
+                        number: Decimal::ZERO,
+                        rendered: String::new(),
+                        stale: true,
+                        start: 0,
+                        end: 0,
+                    },
+                );
+                self.rebuild = true;
+                i
+            }
+        };
+        let balance = &mut self.balances[i];
+        // `Decimal`'s `+` PANICS past ±7.9e28 and rounds silently near the
+        // digit ceiling; report the overflow like every other balance path
+        // does (see `decimal_overflow_test`).
+        balance.number =
+            checked_add_exact(balance.number, amount.number).ok_or_else(|| OverflowError {
+                currency: amount.currency.clone(),
+            })?;
+        if balance.number.is_zero() {
+            self.balances.remove(i);
+            self.rebuild = true;
+        } else {
+            balance.stale = true;
+        }
+        Ok(())
+    }
+
+    /// [`step`](Self::step), then the total as shown after it.
+    fn after(
+        &mut self,
+        posting: &'a Posting,
+        account_filter: Option<&str>,
+    ) -> Result<&str, OverflowError> {
+        self.step(posting, account_filter)?;
+        Ok(self.render())
+    }
+
+    /// The total as shown after the last [`step`](Self::step).
+    fn render(&mut self) -> &str {
+        if !self.moved {
+            return &self.shown;
+        }
+        self.moved = false;
+        if self.rebuild {
+            self.rebuild = false;
+            self.shown.clear();
+            for (i, balance) in self.balances.iter_mut().enumerate() {
+                if balance.stale {
+                    balance.rerender();
+                }
+                if i > 0 {
+                    self.shown.push_str(", ");
+                }
+                balance.start = self.shown.len();
+                self.shown.push_str(&balance.rendered);
+                balance.end = self.shown.len();
+            }
+            return &self.shown;
+        }
+        // Splice each re-rendered currency over its old rendering, and move
+        // the ones after it by the change in length.
+        // The bytes the splices so far added and removed: every later
+        // rendering moved by `grown - shrunk`, which never takes a position
+        // below zero, since what was removed lay before it.
+        let (mut grown, mut shrunk) = (0, 0);
+        for balance in &mut self.balances {
+            balance.start = balance.start + grown - shrunk;
+            balance.end = balance.end + grown - shrunk;
+            if balance.stale {
+                balance.rerender();
+                self.shown
+                    .replace_range(balance.start..balance.end, &balance.rendered);
+                let old_len = balance.end - balance.start;
+                let new_len = balance.rendered.len();
+                grown += new_len.saturating_sub(old_len);
+                shrunk += old_len.saturating_sub(new_len);
+                balance.end = balance.start + new_len;
+            }
+        }
+        &self.shown
+    }
+}
+
+impl Balance<'_> {
+    /// Render the moved number.
+    fn rerender(&mut self) {
+        self.rendered.clear();
+        // Writing to a `String` cannot fail.
+        let _ = write!(self.rendered, "{} {}", self.number, self.currency);
+        self.stale = false;
+    }
+}
+
+/// Append `s` padded with spaces to `width` chars, as `{:width$}` (or, with
+/// `right`, `{:>width$}`) would: the width counts `char`s, and a longer `s`
+/// is never cut.
+fn push_padded(out: &mut String, s: &str, width: usize, right: bool) {
+    let fill = width.saturating_sub(s.chars().count());
+    if right {
+        push_spaces(out, fill);
+    }
+    out.push_str(s);
+    if !right {
+        push_spaces(out, fill);
+    }
+}
+
+/// Append `n` spaces, a slice at a time rather than a `char` at a time.
+fn push_spaces(out: &mut String, mut n: usize) {
+    const SPACES: &str = "                                                                ";
+    while n > 0 {
+        let k = n.min(SPACES.len());
+        out.push_str(&SPACES[..k]);
+        n -= k;
+    }
 }
 
 /// Generate a journal/register report.
@@ -25,6 +191,11 @@ fn format_inventory(inventory: &BTreeMap<String, Decimal>) -> String {
 /// shown after each posting. The totals walk the whole report before
 /// `--limit` drops rows from the top, so a limited report still shows the
 /// total as of each row.
+///
+/// # Errors
+///
+/// A running total past `Decimal`'s range ([`OverflowError`]), reported
+/// before anything is written, and any write error.
 pub(super) fn report_journal<W: Write>(
     directives: &[Directive],
     account_filter: Option<&str>,
@@ -55,36 +226,19 @@ pub(super) fn report_journal<W: Write>(
     // same-date order stays the order booking itself uses (#2093).
     entries.sort_by_key(|t| (t.date, !is_opening_summary(t)));
 
-    // The running balances (#2741), over the WHOLE report rather than the
+    // The running balances (#2741) are over the WHOLE report rather than the
     // rows `--limit` keeps: the column is the total as of each row, so a
     // limited register still shows real balances, not a subtotal of its own
     // tail. Only the postings the account filter matched move the total —
-    // without a filter that is every posting. Computed only when asked for.
-    let mut totals: Vec<Vec<String>> = Vec::new();
+    // without a filter that is every posting.
+    //
+    // Each row's total is rendered as the walk reaches it and written at
+    // once, so nothing per row is kept. A total past the range must still
+    // refuse the report before its first byte, so a first walk only sums.
     if running {
-        let mut inventory: BTreeMap<String, Decimal> = BTreeMap::new();
-        for txn in &entries {
-            let mut row = Vec::with_capacity(txn.postings.len());
-            for posting in &txn.postings {
-                if let Some(amount) = posting.amount()
-                    && account_filter.is_none_or(|f| posting.account.starts_with(f))
-                {
-                    let currency = amount.currency.to_string();
-                    let total = inventory.entry(currency.clone()).or_default();
-                    // `Decimal`'s `+` PANICS past ±7.9e28 and rounds silently
-                    // near the digit ceiling; report the overflow like every
-                    // other balance path does (see `decimal_overflow_test`).
-                    *total =
-                        checked_add_exact(*total, amount.number).ok_or_else(|| OverflowError {
-                            currency: amount.currency.clone(),
-                        })?;
-                    if total.is_zero() {
-                        inventory.remove(&currency);
-                    }
-                }
-                row.push(format_inventory(&inventory));
-            }
-            totals.push(row);
+        let mut probe = RunningTotal::default();
+        for posting in entries.iter().flat_map(|t| t.postings.iter()) {
+            probe.step(posting, account_filter)?;
         }
     }
 
@@ -99,18 +253,21 @@ pub(super) fn report_journal<W: Write>(
         Some(n) => entries.len().saturating_sub(n),
         None => 0,
     };
-    let entries_to_show = entries.split_off(skip);
-    let totals_to_show = if running {
-        totals.split_off(skip)
-    } else {
-        Vec::new()
-    };
-    let running_at = |i: usize, j: usize| -> &str {
-        totals_to_show
-            .get(i)
-            .and_then(|row| row.get(j))
-            .map_or("", String::as_str)
-    };
+    let (hidden, entries_to_show) = entries.split_at(skip);
+
+    // The rows `--limit` dropped still move the total.
+    let mut totals = RunningTotal::default();
+    if running {
+        for posting in hidden.iter().flat_map(|t| t.postings.iter()) {
+            totals.step(posting, account_filter)?;
+        }
+    }
+
+    // A register is one line per posting: the line-buffered stdout `run`
+    // hands in would make each its own `write` syscall. Nothing else is
+    // written to the terminal while it runs (any window warning was emitted
+    // before), so buffering cannot reorder it against stderr.
+    let mut writer = io::BufWriter::with_capacity(64 * 1024, writer);
 
     match format {
         OutputFormat::Csv => {
@@ -122,9 +279,14 @@ pub(super) fn report_journal<W: Write>(
             } else {
                 writeln!(writer, "date,flag,payee,narration,account,amount,currency")?;
             }
-            for (i, txn) in entries_to_show.iter().enumerate() {
+            for txn in entries_to_show {
                 let payee = txn.payee.as_deref().unwrap_or("");
-                for (j, posting) in txn.postings.iter().enumerate() {
+                for posting in &txn.postings {
+                    let col = if running {
+                        totals.after(posting, account_filter)?
+                    } else {
+                        ""
+                    };
                     let (amount, currency) = if let Some(amt) = posting.amount() {
                         (amt.number.to_string(), amt.currency.to_string())
                     } else {
@@ -133,7 +295,7 @@ pub(super) fn report_journal<W: Write>(
                     // The running total is a mixed amount (`200.00 EUR,
                     // -220.00 USD`), so it carries a comma and is escaped.
                     let running_col = if running {
-                        format!(",{}", csv_escape(running_at(i, j)))
+                        format!(",{}", csv_escape(col))
                     } else {
                         String::new()
                     };
@@ -172,6 +334,11 @@ pub(super) fn report_journal<W: Write>(
                 )?;
                 writeln!(writer, r#"    "postings": ["#)?;
                 for (j, posting) in txn.postings.iter().enumerate() {
+                    let col = if running {
+                        totals.after(posting, account_filter)?
+                    } else {
+                        ""
+                    };
                     let pcomma = if j < txn.postings.len() - 1 { "," } else { "" };
                     let (amount, currency) = if let Some(amt) = posting.amount() {
                         (amt.number.to_string(), amt.currency.to_string())
@@ -179,7 +346,7 @@ pub(super) fn report_journal<W: Write>(
                         (String::new(), String::new())
                     };
                     let running_col = if running {
-                        format!(r#", "running_total": "{}""#, json_escape(running_at(i, j)))
+                        format!(r#", "running_total": "{}""#, json_escape(col))
                     } else {
                         String::new()
                     };
@@ -208,11 +375,14 @@ pub(super) fn report_journal<W: Write>(
                 .iter()
                 .flat_map(|t| t.postings.iter())
                 .filter_map(|p| p.amount())
-                .map(|a| a.currency.to_string().chars().count())
+                .map(|a| a.currency.as_str().chars().count())
                 .max()
                 .unwrap_or(3);
 
-            for (i, txn) in entries_to_show.iter().enumerate() {
+            // Reused for every posting line of the running register.
+            let mut number = String::new();
+            let mut line = String::new();
+            for txn in entries_to_show {
                 let payee = txn.payee.as_ref().map_or("", |p| p.as_str());
                 let narration = txn.narration.as_str();
                 let desc = if payee.is_empty() {
@@ -224,25 +394,40 @@ pub(super) fn report_journal<W: Write>(
                 let desc = super::sanitize_display(&desc);
                 writeln!(writer, "{} {} {}", txn.date, txn.flag, desc)?;
 
-                for (j, posting) in txn.postings.iter().enumerate() {
+                for posting in &txn.postings {
                     if running {
-                        let (number, currency) = match posting.amount() {
+                        let col = totals.after(posting, account_filter)?;
+                        number.clear();
+                        let currency = match posting.amount() {
                             Some(amount) => {
-                                (amount.number.to_string(), amount.currency.to_string())
+                                // Writing to a `String` cannot fail.
+                                let _ = write!(number, "{}", amount.number);
+                                amount.currency.as_str()
                             }
-                            None => (String::new(), String::new()),
+                            None => "",
                         };
-                        // `trim_end`: an empty total would otherwise leave
-                        // the separator's trailing space on the line.
-                        let line = format!(
-                            "  {:50} {:>12} {:<width$} | {}",
-                            posting.account.as_str(),
-                            number,
-                            currency,
-                            running_at(i, j),
-                            width = currency_width
-                        );
-                        writeln!(writer, "{}", line.trim_end())?;
+                        // `  {:50} {:>12} {:<width$} | `, padded by hand:
+                        // `fmt` writes padding one `char` at a time.
+                        line.clear();
+                        line.push_str("  ");
+                        push_padded(&mut line, posting.account.as_str(), 50, false);
+                        line.push(' ');
+                        push_padded(&mut line, &number, 12, true);
+                        line.push(' ');
+                        push_padded(&mut line, currency, currency_width, false);
+                        line.push_str(" | ");
+                        // `trim_end` of the whole line: an empty total would
+                        // otherwise leave the separator's trailing space on
+                        // it. Trimming the line's two parts is the same thing
+                        // without copying the total into it.
+                        let total = col.trim_end();
+                        if total.is_empty() {
+                            writer.write_all(line.trim_end().as_bytes())?;
+                        } else {
+                            writer.write_all(line.as_bytes())?;
+                            writer.write_all(total.as_bytes())?;
+                        }
+                        writer.write_all(b"\n")?;
                     } else if let Some(amount) = posting.amount() {
                         writeln!(
                             writer,
@@ -260,5 +445,116 @@ pub(super) fn report_journal<W: Write>(
         }
     }
 
+    writer.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustledger_core::Amount;
+    use std::collections::BTreeMap;
+
+    /// The running column as it was rendered before it was patched in place:
+    /// every non-zero currency, sorted, `{number} {currency}`, joined.
+    fn naive(totals: &BTreeMap<String, Decimal>) -> String {
+        totals
+            .iter()
+            .map(|(currency, number)| format!("{number} {currency}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Drift guard for the spliced column: after every posting of a sequence
+    /// that grows and shrinks renderings, adds currencies before, between and
+    /// after the others, and drops them to zero (and brings them back), the
+    /// patched total is exactly the one rendered from scratch.
+    #[test]
+    fn test_running_total_render_matches_a_full_render_after_every_posting() {
+        let currencies = ["USD", "AA", "ZZZZ", "EUR", "B", "CHF"];
+        let numbers = [
+            "1",
+            "-1",
+            "123.45",
+            "-0.05",
+            "99999.999",
+            "-123.45",
+            "0.5",
+            "-99999.999",
+            "7",
+        ];
+        let mut postings = Vec::new();
+        // A deterministic walk that revisits each currency with different
+        // magnitudes, so the same total crosses zero and changes length.
+        for step in 0..400usize {
+            let currency = currencies[(step * 7 + step / 5) % currencies.len()];
+            let number: Decimal = numbers[(step * 3 + step / 7) % numbers.len()]
+                .parse()
+                .unwrap();
+            postings.push(Posting::new("Assets:X", Amount::new(number, currency)));
+        }
+        // Bring every currency back to zero at the end, one at a time.
+        let mut expected: BTreeMap<String, Decimal> = BTreeMap::new();
+        for p in &postings {
+            let a = p.amount().unwrap();
+            *expected.entry(a.currency.to_string()).or_default() += a.number;
+        }
+        for (currency, number) in &expected {
+            postings.push(Posting::new(
+                "Assets:X",
+                Amount::new(-number, currency.as_str()),
+            ));
+        }
+
+        let mut totals = RunningTotal::default();
+        let mut model: BTreeMap<String, Decimal> = BTreeMap::new();
+        let mut saw_zero_crossing = false;
+        for p in &postings {
+            let a = p.amount().unwrap();
+            let total = model.entry(a.currency.to_string()).or_default();
+            *total += a.number;
+            if total.is_zero() {
+                model.remove(a.currency.as_str());
+                saw_zero_crossing = true;
+            }
+            assert_eq!(totals.after(p, None).unwrap(), naive(&model));
+        }
+        assert!(saw_zero_crossing);
+        assert_eq!(totals.render(), "");
+    }
+
+    /// A posting the account filter skips leaves the column as it was, and
+    /// so does a posting without an amount.
+    #[test]
+    fn test_running_total_after_skipped_posting_is_unchanged() {
+        let bank = Posting::new("Assets:Bank", Amount::new(Decimal::from(5), "USD"));
+        let food = Posting::new("Expenses:Food", Amount::new(Decimal::from(-5), "USD"));
+        let elided = Posting::auto("Assets:Bank");
+        let mut totals = RunningTotal::default();
+        assert_eq!(totals.after(&bank, Some("Assets")).unwrap(), "5 USD");
+        assert_eq!(totals.after(&food, Some("Assets")).unwrap(), "5 USD");
+        assert_eq!(totals.after(&elided, Some("Assets")).unwrap(), "5 USD");
+        assert_eq!(totals.after(&food, None).unwrap(), "");
+    }
+
+    #[test]
+    fn test_push_padded_matches_fmt_padding() {
+        for s in [
+            "",
+            "USD",
+            "Assets:Bank",
+            "élan",
+            "exactly-twelve",
+            "-1234567.89",
+        ] {
+            for width in [0, 3, 12, 50, 64, 65, 150] {
+                let mut left = String::new();
+                push_padded(&mut left, s, width, false);
+                assert_eq!(left, format!("{s:width$}"));
+                let mut right = String::new();
+                push_padded(&mut right, s, width, true);
+                assert_eq!(right, format!("{s:>width$}"));
+            }
+        }
+    }
 }

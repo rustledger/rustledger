@@ -161,12 +161,19 @@ fn test_direct_parse_takes_every_documented_shape_and_declines_the_rest() {
             wrong.push(format!("{n} read from its tokens, not 1: {what}: {item:?}"));
         }
     }
-    // Several items, each its own.
-    let several = parsed_directly(
+    // Several items, each its own: a transaction's body ends at the next
+    // item, and at a line of blanks.
+    for source in [
         "2024-01-02 price HOOL 5 USD\n2024-01-03 balance Assets:A 1 USD\n2024-01-04 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n",
-    );
-    if several != 3 {
-        wrong.push(format!("{several} of three items read from their tokens"));
+        "2024-01-02 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n2024-01-03 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n2024-01-04 price HOOL 5 USD\n",
+        "2024-01-02 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n  \n2024-01-03 * \"n\"\n  Assets:A  1 USD\n    key: 1\n\n2024-01-04 * \"n\"\n  Assets:A  1 USD\n  Assets:B\n",
+    ] {
+        let several = parsed_directly(source);
+        if several != 3 {
+            wrong.push(format!(
+                "{several} of three items read from their tokens: {source:?}"
+            ));
+        }
     }
     // Pinned to the tree path by the item before it: an `open` (a chunk
     // never ends right after one), and an item whose last line starts

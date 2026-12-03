@@ -50,12 +50,18 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// `RAYON_NUM_THREADS` says otherwise, instead of rayon's one thread per core.
 ///
 /// The parse and the booking pass never run more than that many tasks at
-/// once, but every worker of the pool is started, and each time work is
-/// handed out the idle ones wake and spin (`sched_yield`) before they sleep
-/// again. On a 16-core machine that was 40% of the system time and a fifth
-/// of the CPU time of `rledger check` on 10,000 transactions, for no wall
-/// time. The pool is started here, before anything uses it; a command that
-/// never uses it pays for starting the few threads, tens of microseconds.
+/// once, but rayon starts every worker of its pool, each takes its own
+/// allocator heap, and each time work is handed out the idle ones wake and
+/// spin (`sched_yield`) before they sleep again. On a 16-core machine that
+/// was over a third of the system time of `rledger check --no-cache` on
+/// 10,000 transactions (23.7 ms of 49.6 ms CPU time, for 20.3 ms wall
+/// time; 14.9, 38.0 and 18.7 ms on four threads), and the extra threads
+/// bought no wall time at any size up to a million transactions, nor for
+/// `rledger query`.
+///
+/// `build_global` starts the threads now, where rayon would start them on
+/// first use: a command that never uses the pool (a small ledger,
+/// `--version`) pays about 0.35 ms for them (16-core machine, median).
 fn size_thread_pool() {
     if std::env::var_os("RAYON_NUM_THREADS").is_some() {
         return;

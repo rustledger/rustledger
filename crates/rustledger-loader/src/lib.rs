@@ -1443,6 +1443,17 @@ mod tests {
         assert_eq!(parse_threads_from(None, Some("lots")), default);
     }
 
+    /// A pool of `load_threads()` workers starves neither pass: it is at
+    /// least the parse's cap and the booking pass's, whatever the variables
+    /// say in this process.
+    #[test]
+    fn test_load_threads_covers_both_passes() {
+        let threads = super::load_threads();
+        assert!(threads >= super::parse_threads());
+        assert!(threads >= super::parallel_booking::configured_threads());
+        assert!(threads >= 1);
+    }
+
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;

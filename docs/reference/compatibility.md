@@ -144,7 +144,7 @@ parse-error mismatches) and #3234 (harness masks).
 | Q-3 | `FROM OPEN ON` residual and earnings | F | rounded at 28 digits per account (`7E-26`, `1E-25`) | exact (`1.1E-26`) | #3216, #3218, #3221 | `open_on_books_the_exact_residual_and_earnings` | yes |
 | Q-4 | `FROM CLOSE ON` conversion and its narration | F | rounded (`7E-26`) | exact (`1.1E-26`) | #3218, #3221 | `close_books_the_exact_residual` | yes |
 | Q-5 | `date + 30.0` | F | `operator not supported` | `date + 30` | #2324 | `date_arithmetic_test.rs` | yes |
-| Q-6 | A misspelled attribute (`entry.naration`) | F | compile error | NULL | #1796 | `missing_attribute_is_null` | yes |
+| Q-6 | An attribute of a metadata map (`entry.meta.note`) | F | `column type is not structured` | the key's value, `NULL` where the entry has no such key | #1796 | `test_attribute_known_and_dynamic_attributes_still_work` | yes |
 | Q-7 | `JOURNAL "account"` | F | rewritten to `account ~ account`, every posting | an account pattern, no rows | #2596 | `a_journal_account_pattern_stays_a_pattern` | yes |
 | Q-8 | `balance` in `BALANCES WHERE` | F | the running balance | refused, with how to filter totals | #2630 | `balance_in_where_is_refused` | yes |
 | Q-9 | Text after a `;` | F | ignored | syntax error | #2403, #2830 | `test_parse_still_refuses_text_after_a_semicolon` | yes |

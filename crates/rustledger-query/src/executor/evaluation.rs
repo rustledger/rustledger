@@ -259,70 +259,64 @@ impl Executor<'_> {
 
     /// Dotted attribute access (`entry.meta`, #1796). Upstream compiles
     /// attributes against structured dtypes and errors on non-structured
-    /// operands; rustledger's structured values are dynamic
-    /// [`Value::Object`]s, so lookup happens here at evaluation time.
+    /// operands; rustledger's transaction, `open`, `close` and cost values
+    /// are dynamic [`Value::Object`]s, so lookup happens here at evaluation
+    /// time.
     ///
-    /// Stricter-vs-looser note (Python Compatibility Policy): a MISSING
-    /// attribute returns `NULL`, where upstream distinguishes "field
-    /// exists but is None" (NULL) from "no such attribute" (compile
-    /// error). rustledger's `entry` object omits empty fields (e.g. an
-    /// absent payee), so the two cases are indistinguishable at runtime —
-    /// NULL reproduces upstream for the common case and is lenient for
-    /// typos. Pinned in `attribute_subscript_test.rs`.
+    /// An attribute a structured type does not have is refused before any
+    /// row is read, by [`check_attributes`] (Q-6): `entry.naration` is
+    /// bean-query's compile error `structured type has no attribute`, where
+    /// it used to be a NULL in every row, so a typo hid. That check knows
+    /// the operand's type from the table's column types; an operand whose
+    /// type it cannot know (a subquery's column, a function's result) is
+    /// judged here, where a key an object lacks is still NULL, because a
+    /// [`Value::Object`] is also a metadata map (`entry.meta`), whose keys
+    /// differ per entry.
     ///
-    /// An amount and a position are structured too, as in bean-query, whose
-    /// `Amount`, `Position` and `Cost` structures expose the fields of
-    /// beancount's namedtuples (#2702):
-    ///
-    /// | operand  | attributes                            |
-    /// |----------|---------------------------------------|
-    /// | amount   | `number`, `currency`                  |
-    /// | position | `units` (amount), `cost`              |
-    /// | cost     | `number`, `currency`, `date`, `label` |
-    /// | date     | `year`, `month`, `day`                |
-    ///
-    /// A date is bean-query's `Date` structure (`beanquery/query_env.py`), so
-    /// `open.date.year` reads the year, as `year(open.date)` does.
-    ///
-    /// These are typed values with a fixed set of fields, so an attribute
-    /// outside it is an error here, as upstream's compile error is. A
+    /// The structured types and their attributes are [`STRUCTURED_TYPES`],
+    /// bean-query's `Transaction`, `Open`, `Close`, `Amount`, `Position`,
+    /// `Cost` and `Date` structures. A date is bean-query's `Date` structure
+    /// (`beanquery/query_env.py`), so `open.date.year` reads the year, as
+    /// `year(open.date)` does. An amount, a position and a date are typed
+    /// values, so an attribute outside their set is an error here too. A
     /// position without a cost has a NULL `cost`, and so a NULL
     /// `cost.number`. A cost is returned as an object of its four fields
     /// (see [`Self::cost_object`]), the one structured cost value there is.
+    ///
+    /// Attribute names are matched without regard to case, as bean-query
+    /// matches them (`entry.NARRATION` is the narration); a metadata key is
+    /// matched exactly first, since its case is the user's.
     pub(super) fn eval_attribute(value: Value, name: &str) -> Result<Value, QueryError> {
+        let lower = name.to_ascii_lowercase();
         match value {
-            Value::Object(obj) => Ok(obj.get(name).cloned().unwrap_or(Value::Null)),
+            Value::Object(mut obj) => Ok(obj
+                .remove(name)
+                .or_else(|| obj.remove(&lower))
+                .unwrap_or(Value::Null)),
             Value::Null => Ok(Value::Null),
-            Value::Amount(amount) => match name {
+            Value::Amount(amount) => match lower.as_str() {
                 "number" => Ok(Value::Number(amount.number)),
                 "currency" => Ok(Value::String(amount.currency.to_string())),
-                _ => Err(Self::no_such_attribute("amount", name)),
+                _ => Err(no_such_attribute("amount", name)),
             },
-            Value::Date(date) => match name {
+            Value::Date(date) => match lower.as_str() {
                 "year" => Ok(Value::Integer(i64::from(date.year()))),
                 "month" => Ok(Value::Integer(i64::from(date.month()))),
                 "day" => Ok(Value::Integer(i64::from(date.day()))),
-                _ => Err(Self::no_such_attribute("date", name)),
+                _ => Err(no_such_attribute("date", name)),
             },
-            Value::Position(position) => match name {
+            Value::Position(position) => match lower.as_str() {
                 "units" => Ok(Value::Amount(position.units)),
                 "cost" => Ok(position
                     .cost
                     .as_ref()
                     .map_or(Value::Null, Self::cost_object)),
-                _ => Err(Self::no_such_attribute("position", name)),
+                _ => Err(no_such_attribute("position", name)),
             },
             other => Err(QueryError::Type(format!(
                 "cannot access attribute '{name}': operand {other:?} is not structured"
             ))),
         }
-    }
-
-    /// bean-query's compile error for an attribute its structure lacks.
-    fn no_such_attribute(type_name: &str, name: &str) -> QueryError {
-        QueryError::Type(format!(
-            "structured type {type_name} has no attribute '{name}'"
-        ))
     }
 
     /// A lot's cost as a structured value: bean-query's `Cost` structure,
@@ -686,6 +680,195 @@ impl Executor<'_> {
         }
         Ok(row)
     }
+}
+
+/// bean-query's structured types, each with its attributes and their types.
+///
+/// Types use the names [`ColumnInfo`](super::ColumnInfo) uses. These are the
+/// fields of beancount's `Transaction` (less `postings`, plus `accounts`), `Open`,
+/// `Close`, `Amount`, `Position` and `Cost` namedtuples
+/// (`beanquery/sources/beancount.py`), and the `Date` structure
+/// (`beanquery/query_env.py`).
+///
+/// The one list [`check_attributes`] judges an attribute by, and the one
+/// [`Executor::eval_attribute`] answers from: a test reads every attribute
+/// here off a real value of its type, so the two cannot drift.
+pub(super) const STRUCTURED_TYPES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "transaction",
+        &[
+            ("meta", "dict"),
+            ("date", "date"),
+            ("flag", "str"),
+            ("payee", "str"),
+            ("narration", "str"),
+            ("tags", "set"),
+            ("links", "set"),
+            ("accounts", "set[str]"),
+        ],
+    ),
+    (
+        "open",
+        &[
+            ("meta", "dict"),
+            ("date", "date"),
+            ("account", "str"),
+            ("currencies", "set"),
+            ("booking", "str"),
+        ],
+    ),
+    (
+        "close",
+        &[("meta", "dict"), ("date", "date"), ("account", "str")],
+    ),
+    ("amount", &[("number", "decimal"), ("currency", "str")]),
+    ("position", &[("units", "amount"), ("cost", "cost")]),
+    (
+        "cost",
+        &[
+            ("number", "decimal"),
+            ("currency", "str"),
+            ("date", "date"),
+            ("label", "str"),
+        ],
+    ),
+    ("date", &[("year", "int"), ("month", "int"), ("day", "int")]),
+];
+
+/// The attributes of the structured type `type_name`, or `None` when the
+/// type is not structured.
+fn struct_attributes(type_name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    STRUCTURED_TYPES
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map(|(_, attributes)| *attributes)
+}
+
+/// bean-query's compile error for an attribute its structure lacks.
+///
+/// As bean-query's `structured type has no attribute "naration"`, naming the type and,
+/// when it is one of [`STRUCTURED_TYPES`], the attributes it has.
+fn no_such_attribute(type_name: &str, name: &str) -> QueryError {
+    let known = struct_attributes(type_name).map_or_else(String::new, |attributes| {
+        let mut names: Vec<&str> = attributes.iter().map(|(n, _)| *n).collect();
+        names.sort_unstable();
+        format!("; its attributes are {}", names.join(", "))
+    });
+    QueryError::Type(format!(
+        "structured type {type_name} has no attribute '{name}'{known}"
+    ))
+}
+
+/// The declared types of a row source's columns, as far as they are known
+/// before any row is read.
+pub(super) enum ColumnTypes<'q> {
+    /// A table's columns: the default postings table or a system table.
+    Table(&'static [super::ColumnInfo]),
+    /// A subquery's: each target's type, under its alias or column name.
+    Subquery(&'q crate::ast::SelectQuery),
+}
+
+impl<'q> ColumnTypes<'q> {
+    /// The column types of the row source a `FROM` clause names: the
+    /// postings table without one, a system table, or a subquery. `None` for
+    /// a table `CREATE TABLE` made, whose columns are typed by their rows.
+    pub(super) fn of(from: Option<&'q crate::ast::FromClause>) -> Option<Self> {
+        match from {
+            Some(from) => match (&from.subquery, &from.table_name) {
+                (Some(subquery), _) => Some(Self::Subquery(subquery)),
+                (None, Some(table)) => super::system_table_columns(table).map(Self::Table),
+                (None, None) => Some(Self::Table(super::POSTING_COLUMNS)),
+            },
+            None => Some(Self::Table(super::POSTING_COLUMNS)),
+        }
+    }
+
+    /// The type of column `name` (any case), if known.
+    fn get(&self, name: &str) -> Option<&'static str> {
+        match self {
+            Self::Table(columns) => columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name))
+                .map(|c| c.type_name),
+            Self::Subquery(subquery) => {
+                let target =
+                    subquery
+                        .targets
+                        .iter()
+                        .find(|target| match (&target.alias, &target.expr) {
+                            (Some(alias), _) => alias.eq_ignore_ascii_case(name),
+                            (None, Expr::Column(column)) => column.eq_ignore_ascii_case(name),
+                            (None, _) => false,
+                        })?;
+                static_type(&target.expr, &Self::of(subquery.from.as_ref())?)
+            }
+        }
+    }
+}
+
+/// The type of `expr` as far as it is known before any row is read: a
+/// column of `columns` (its declared type), an attribute of a structured
+/// type, or `first`/`last` of either. `None` for anything else.
+fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
+    match expr {
+        Expr::Column(name) => columns.get(name),
+        Expr::Attribute { operand, name } => struct_attributes(static_type(operand, columns)?)?
+            .iter()
+            .find(|(attribute, _)| attribute.eq_ignore_ascii_case(name))
+            .map(|(_, ty)| *ty),
+        Expr::Paren(inner) => static_type(inner, columns),
+        Expr::Function(call)
+            if call.args.len() == 1
+                && (call.name.eq_ignore_ascii_case("first")
+                    || call.name.eq_ignore_ascii_case("last")) =>
+        {
+            static_type(&call.args[0], columns)
+        }
+        _ => None,
+    }
+}
+
+/// Refuse an attribute its structured operand does not have, before any
+/// row is read, as bean-query's compiler does (Q-6 of the deliberate
+/// differences, now gone).
+///
+/// `entry.naration` was a NULL in every row, so a misspelled attribute hid;
+/// it is now `structured type transaction has no attribute 'naration'`,
+/// even when no row matches. `columns` are the row source's column types:
+/// the operand's type is known when it is one of them (a subquery's column
+/// included: `SELECT e.naration FROM (SELECT entry AS e)`), or an attribute
+/// of a known structured type (`entry.date.yr`, `open.nope`). Anything else
+/// (most function results, a metadata map) is left to
+/// [`Executor::eval_attribute`]. An attribute that exists but holds nothing
+/// (a transaction with no payee) is NULL, not an error, as there.
+///
+/// # Errors
+///
+/// [`QueryError::Type`] for the first attribute, in clause order, that its
+/// operand's structured type lacks.
+pub(super) fn check_attributes<'e>(
+    exprs: impl IntoIterator<Item = &'e Expr>,
+    columns: &ColumnTypes<'_>,
+) -> Result<(), QueryError> {
+    let mut refused = None;
+    let mut note = |expr: &Expr| {
+        if refused.is_some() {
+            return;
+        }
+        if let Expr::Attribute { operand, name } = expr
+            && let Some(type_name) = static_type(operand, columns)
+            && let Some(attributes) = struct_attributes(type_name)
+            && !attributes
+                .iter()
+                .any(|(attribute, _)| attribute.eq_ignore_ascii_case(name))
+        {
+            refused = Some(no_such_attribute(type_name, name));
+        }
+    };
+    for expr in exprs {
+        super::visit_expr(expr, &mut note);
+    }
+    refused.map_or(Ok(()), Err)
 }
 
 /// Columns a `FROM` filter can read with one value per transaction: the

@@ -4082,7 +4082,10 @@ pub(super) fn unevaluable_value_error(what: &str, span: Span) -> crate::ParseErr
 /// Stricter than Python: beancount's arbitrary-precision `Decimal` reads such
 /// a number, and rledger cannot hold it (its coefficient ceiling, see
 /// AGENTS.md "Decimal Precision"), so it reports the number rather than load
-/// a different one, or none. Overlay `decimal-precision` (P10 in
+/// a different one, or none. That holds for an integer part past the
+/// ceiling, and for a non-zero number whose decimal places `rust_decimal`
+/// would round to zero (`1E-32 USD`, #3229); any other over-long fraction is
+/// rounded to fit. Overlay `decimal-precision` (P10 in
 /// `docs/reference/compatibility.md`) keeps it as rledger's own error.
 pub(super) fn beyond_precision_error(what: &str, span: Span) -> crate::ParseError {
     crate::ParseError::new(
@@ -4095,7 +4098,8 @@ pub(super) fn beyond_precision_error(what: &str, span: Span) -> crate::ParseErro
 }
 
 /// Whether the text of a `NUMBER` token holds more significant digits than
-/// `rust_decimal` holds, so [`parse_decimal_token`] has no value for it.
+/// `rust_decimal` holds in its integer part, or is a non-zero number that
+/// would round to zero, so [`parse_decimal_token`] has no value for it.
 ///
 /// A token of at most 28 bytes holds at most 28 digits, which always fit, so
 /// only a longer one is parsed: this runs on every number of a metadata line.
@@ -7244,6 +7248,27 @@ fn plain_decimal(text: &str) -> Option<Decimal> {
 }
 
 /// [`parse_decimal_token`] for every text [`plain_decimal`] does not read.
+///
+/// `None` for a number `rust_decimal` cannot hold: an integer part past its
+/// ~28-digit coefficient (an error in `Decimal::from_str`), or a non-zero
+/// number that rounding would turn into zero. `from_str` ROUNDS a fraction
+/// past the coefficient, so `0.00000000000000000000000000000001` read as
+/// `0E-28` and `1E-32 USD` loaded as zero with no diagnostic (#3229). A
+/// number with a non-zero digit that parses to zero is refused; the callers
+/// report it as they report an overflowing integer
+/// ([`beyond_precision_error`]).
+///
+/// Every other over-long fraction is rounded to fit, as before: the value
+/// keeps 28 or more significant digits (`0.99907999999999996809…` from a
+/// float repr), about what beancount's own arithmetic keeps under Python's
+/// 28-digit context. Zeros past the 28th place change nothing. Rounding
+/// cannot flip a sign: the `NUMBER` token is unsigned (a `-` is its own
+/// token) and rounding a positive magnitude never goes below zero, so zero is
+/// the only value it can wrongly reach.
+///
+/// Not fixable locally (AGENTS.md "Decimal Precision", P10): beancount's
+/// arbitrary-precision `Decimal` keeps every digit, and the value cannot be
+/// held here.
 fn parse_decimal_token_general(text: &str) -> Option<Decimal> {
     use std::str::FromStr;
     let cleaned: String;
@@ -7253,7 +7278,9 @@ fn parse_decimal_token_general(text: &str) -> Option<Decimal> {
     } else {
         text
     };
-    Decimal::from_str(s).ok()
+    let value = Decimal::from_str(s).ok()?;
+    let written_non_zero = s.bytes().any(|b| matches!(b, b'1'..=b'9'));
+    (!(value.is_zero() && written_non_zero)).then_some(value)
 }
 
 /// Choose `Int` vs `Number` for a numeric metadata literal.

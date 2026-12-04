@@ -758,8 +758,9 @@ which recomputes the residual in `BigDecimal` from each posting's exact
 hot-path speed for ordinary ledgers, with no change to the `Decimal` type.
 
 **Remaining limitation (a non-issue):** a single amount *literal* written with
-more than ~28–29 significant digits is still rounded when parsed, because the
-value itself cannot be held in `rust_decimal`. No legitimate ledger contains such
+more than ~28–29 significant digits is still rounded when parsed, unless
+rounding would turn a non-zero literal into zero or flip its sign, which is an
+error (#3229), because the value itself cannot be held in `rust_decimal`. No legitimate ledger contains such
 literals. A per-posting "side channel" to carry the exact literal into the
 precise residual was prototyped and **rejected** (`spike/decimal-exact-sidechannel`,
 PR #1613): recovering the value is not enough — the tolerance comparison,

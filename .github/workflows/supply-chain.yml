@@ -81,7 +81,8 @@ jobs:
   # - BSL-1.0: Permissive (Boost Software License, OSI-approved, GPL-compatible). Shipped in the
   #   Windows binary via error-code <- clipboard-win <- rustyline. It was already on main before
   #   it was listed here: this action only inspects dependencies whose version changes, and
-  #   cargo-deny's [graph] targets exclude Windows, so nothing had checked it until a bump. Allowed.
+  #   cargo-deny's [graph] targets excluded Windows, so nothing had checked it until a bump.
+  #   Allowed, here and (since the Windows targets joined deny.toml's [graph]) in deny.toml.
   # - Apache-2.0 WITH LLVM-exception: Permissive (used by Wasmtime/Cranelift), allowed
   # - Unicode-3.0, CDLA-Permissive-2.0: Data/content licenses, allowed
   # - MPL-2.0: Weak copyleft (file-level), allowed for dependencies

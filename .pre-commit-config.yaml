@@ -78,9 +78,13 @@ repos:
       # script-only push pay a full-workspace check, cold in a fresh worktree
       # (minutes, not the "2-30s" of a warm cache), and that cost is why
       # pushes kept bypassing it with --no-verify.
+      #
+      # Narrowed further by scripts/pre-push-check.sh: only the crates the
+      # push changes and their reverse dependencies, the whole workspace when
+      # a workspace-wide input changes. RLEDGER_PREPUSH=full|skip overrides.
       - id: cargo-check
-        name: cargo check --workspace --all-features --all-targets
-        entry: cargo check --workspace --all-features --all-targets
+        name: cargo check (changed crates + reverse deps, --all-features --all-targets)
+        entry: scripts/pre-push-check.sh
         language: system
         pass_filenames: false
         files: '^(crates/|tests/|docs/reference/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)|\.rs$'

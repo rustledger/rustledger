@@ -11,7 +11,11 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
+# The MAIN checkout, even when run from inside a linked worktree: the common
+# git dir is always the main checkout's `.git`. `--show-toplevel` returned the
+# worktree itself there, so new worktrees were named after it
+# (rustledger-feat-a-feat-b) and `clean` treated main as removable.
+REPO_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 REPO_NAME="$(basename "$REPO_ROOT")"
 WORKTREE_BASE="$(dirname "$REPO_ROOT")"
 
@@ -90,10 +94,17 @@ cmd_new() {
     local wt_path
     wt_path="$(worktree_path "$branch")"
 
-    # Check if branch exists
+    # Check if branch exists: locally, then on origin. A branch that exists
+    # only on origin (someone else's PR, a fresh clone) used to fall through
+    # to the last case and get a NEW branch of the same name off the default
+    # branch, unrelated to the remote one, so pushing it diverged.
+    git fetch --quiet origin "$branch" 2>/dev/null || true
     if git show-ref --verify --quiet "refs/heads/$branch" 2>/dev/null; then
         echo "Creating worktree for existing branch: $branch"
         git worktree add "$wt_path" "$branch"
+    elif git show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null; then
+        echo "Creating worktree tracking origin/$branch"
+        git worktree add --track -b "$branch" "$wt_path" "origin/$branch"
     else
         echo "Creating worktree with new branch: $branch (from $DEFAULT_BRANCH)"
         git worktree add -b "$branch" "$wt_path" "$DEFAULT_BRANCH"
@@ -140,18 +151,33 @@ cmd_remove() {
 }
 
 cmd_clean() {
-    echo "Removing all worktrees except $DEFAULT_BRANCH..."
+    echo "Removing all clean worktrees except the main checkout..."
 
-    # Use while read loop to properly handle paths with spaces
-    git worktree list --porcelain | grep "^worktree " | cut -d' ' -f2- | while IFS= read -r wt; do
-        if [[ -n "$wt" && "$wt" != "$REPO_ROOT" ]]; then
-            echo "Removing: $wt"
-            git worktree remove "$wt" --force 2>/dev/null || true
+    # A worktree with uncommitted or untracked changes is LEFT ALONE: parallel
+    # sessions keep work in progress in these, and this used to pass --force
+    # and discard it, with errors sent to /dev/null. Remove those by hand
+    # (`git worktree remove <path>`) once they are committed or not wanted.
+    local kept=0 failed=0 wt
+    # Process substitution, not a pipe, so the counters survive the loop.
+    while IFS= read -r wt; do
+        [[ -n "$wt" && "$wt" != "$REPO_ROOT" ]] || continue
+        if [[ ! -d "$wt" ]]; then
+            continue # missing directory: `git worktree prune` below handles it
         fi
-    done
+        if [[ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]]; then
+            echo "Keeping (uncommitted changes): $wt"
+            kept=$((kept + 1))
+            continue
+        fi
+        echo "Removing: $wt"
+        if ! git worktree remove "$wt"; then
+            failed=$((failed + 1))
+        fi
+    done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
 
     git worktree prune
-    echo "Done."
+    echo "Done: $kept kept with changes, $failed failed to remove."
+    [[ "$failed" -eq 0 ]]
 }
 
 cmd_cd() {

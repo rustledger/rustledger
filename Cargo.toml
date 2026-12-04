@@ -336,6 +336,11 @@ debug = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+# No debug info for dependencies (workspace crates keep `debug = 1` above).
+# Inherited `debug = 1` put line tables into every dependency, wasmtime and
+# cranelift included under --all-features: disk and link time in every cold
+# target dir (one per worktree), and nothing anyone steps through.
+debug = false
 
 [profile.bench]
 debug = true

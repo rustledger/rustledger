@@ -885,6 +885,8 @@ pub fn load_error_to_ledger_error(load_err: &LoadError, source_map: &SourceMap) 
 ///   9. re-merge                     (booked + failed → final Ledger.directives)
 /// ```
 pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, ProcessError> {
+    // The fast-path setting booking and validation read (`rustledger_core::fast_paths`).
+    crate::fast_paths::ensure_installed();
     let mut errors: Vec<LedgerError> = Vec::new();
 
     // Convert load errors to ledger errors (parse phase), through the one
@@ -1451,7 +1453,13 @@ impl crate::Directives<crate::RegularPluginsApplied> {
             }
             // What booking computed on this very stream, which late then
             // reads instead of recomputing (`rustledger_booking::BookingRecord`).
-            if let Some(record) = record {
+            // A fast path (`FastPath::ValidateBookingReuse`): off, late
+            // recomputes both.
+            if let Some(record) = record.filter(|_| {
+                rustledger_core::fast_paths::on(
+                    rustledger_core::fast_paths::FastPath::ValidateBookingReuse,
+                )
+            }) {
                 session.reuse_booking(record);
             }
             let (session, phase_errors) = session.run_late_spanned(self.as_slice(), today);
@@ -1608,6 +1616,44 @@ const fn booking_failure_code(e: &rustledger_booking::BookingError) -> &'static 
     }
 }
 
+/// Book `directives` with `book_one`: pipelined on `threads` threads when
+/// `pre_booker` is given (`crate::parallel_booking`), else in `order` on
+/// this thread.
+fn drive_booking<F>(
+    directives: &mut [Spanned<Directive>],
+    pre_booker: Option<&rustledger_booking::PreBooker>,
+    threads: usize,
+    order: &[usize],
+    mut book_one: F,
+) where
+    F: FnMut(usize, &mut Spanned<Directive>, Option<rustledger_booking::PreBooked>),
+{
+    if let Some(pre_booker) = pre_booker {
+        crate::parallel_booking::book_pipelined(directives, pre_booker, threads, book_one);
+    } else {
+        for &i in order {
+            book_one(i, &mut directives[i], None);
+        }
+    }
+}
+
+/// Verify mode: name the directive at `span` of file `file_id` (`path:line`)
+/// as where this thread works, for a drift guard's report
+/// (`rustledger_core::fast_paths::enter_context`). Out of line, so the
+/// booking loop that calls it keeps its shape when verify mode is off.
+#[cold]
+#[inline(never)]
+fn enter_directive_context(
+    source_map: &SourceMap,
+    file_id: u16,
+    span: rustledger_parser::Span,
+) -> rustledger_core::fast_paths::ContextGuard {
+    rustledger_core::fast_paths::enter_context(source_map.locate(file_id, span.start).map_or_else(
+        || format!("file #{file_id}, byte {}", span.start),
+        |at| format!("{}:{}", at.file.display(), at.line),
+    ))
+}
+
 /// Run booking and interpolation on transactions, returning the
 /// directives partitioned into `(booked, failed)`.
 ///
@@ -1659,7 +1705,12 @@ fn run_booking(
         // keeps inventories of its own. Unless the caller keeps them
         // (`LoadOptions::retain_balances`): then every account needs its
         // inventory, the ones booking never reads included.
-        .with_unread_inventories(if balances.is_some() {
+        // A fast path (`FastPath::UnreadInventories`): off, every account
+        // keeps its inventory.
+        .with_unread_inventories(if balances.is_some()
+            || !rustledger_core::fast_paths::on(
+                rustledger_core::fast_paths::FastPath::UnreadInventories,
+            ) {
             None
         } else {
             rustledger_booking::UnreadInventories::of(directives.iter().map(|s| &s.value))
@@ -1685,6 +1736,9 @@ fn run_booking(
     let threads = crate::parallel_booking::threads_for(directives.len());
     let pre_booker = (threads > 1 && order.iter().enumerate().all(|(k, &i)| k == i))
         .then(|| engine.pre_booker());
+    // Under verify mode each transaction is named as the location of a
+    // drift guard's report (`rustledger_core::fast_paths::enter_context`).
+    let locate_each = rustledger_core::fast_paths::verifying();
     let mut book_one = |i: usize,
                         spanned: &mut Spanned<Directive>,
                         pre: Option<rustledger_booking::PreBooked>| {
@@ -1752,12 +1806,31 @@ fn run_booking(
             }
         }
     };
-    if let Some(pre_booker) = &pre_booker {
-        crate::parallel_booking::book_pipelined(&mut directives, pre_booker, threads, book_one);
+    // Under verify mode each directive is booked with its location named for
+    // a drift guard's report; otherwise as it is, so the loop pays nothing for
+    // that being possible.
+    if locate_each {
+        let located = |i: usize,
+                       spanned: &mut Spanned<Directive>,
+                       pre: Option<rustledger_booking::PreBooked>| {
+            let _context = enter_directive_context(source_map, spanned.file_id, spanned.span);
+            book_one(i, spanned, pre);
+        };
+        drive_booking(
+            &mut directives,
+            pre_booker.as_ref(),
+            threads,
+            &order,
+            located,
+        );
     } else {
-        for &i in &order {
-            book_one(i, &mut directives[i], None);
-        }
+        drive_booking(
+            &mut directives,
+            pre_booker.as_ref(),
+            threads,
+            &order,
+            book_one,
+        );
     }
 
     // Partition into (booked, failed). Indices are valid in the current

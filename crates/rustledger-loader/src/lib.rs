@@ -40,6 +40,7 @@
 pub mod cache;
 mod dedup;
 pub mod discover;
+mod fast_paths;
 mod invalid_utf8;
 mod options;
 mod parallel_booking;
@@ -69,6 +70,7 @@ pub use discover::{
     RootScanLimitError, RootScanLimits, VCS_MARKERS, discover_include_roots_within,
     discover_journal_file, discover_journal_upward_within, root_search_ceiling,
 };
+pub use fast_paths::install_fast_paths_from_env;
 pub use options::{
     DEFAULT_CURRENT_CONVERSIONS, OptionSite, OptionWarning, Options, RejectedOption,
     is_read_only_option, known_options, option_value_kind, resolve_leaf_account,
@@ -108,6 +110,7 @@ pub use process::{
 #[cfg(feature = "plugins")]
 pub use process::{PluginPass, early_validation_view, plugin_error_to_ledger_error, run_plugins};
 
+use rustledger_core::fast_paths::FastPath;
 use rustledger_core::{Directive, DisplayContext};
 use rustledger_parser::{ParseError, Span, Spanned};
 use std::collections::{HashMap, HashSet};
@@ -573,22 +576,27 @@ pub(crate) fn declare_plugins(options: &mut Options, plugins: &[Plugin], source_
 /// Whether the load path builds each file's whole lossless tree before
 /// converting it, instead of streaming it (ADR-0011). A debugging escape
 /// hatch only, for bisecting a suspected streaming divergence:
-/// `RLEDGER_STREAMING_PARSE=0`. Both parses report the same result (the
-/// `streamed_parse_parity` tests and the `fuzz_streamed_eq_whole` target
-/// hold them to it); the streamed one does it without the tree in memory.
-/// Read once per process.
+/// `RLEDGER_STREAMING_PARSE=0` ([`FastPath::StreamingParse`]). Both parses
+/// report the same result (the `streamed_parse_parity` tests and the
+/// `fuzz_streamed_eq_whole` target hold them to it, and verify mode on every
+/// load); the streamed one does it without the tree in memory.
 fn whole_tree_parse() -> bool {
-    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WHOLE.get_or_init(|| std::env::var("RLEDGER_STREAMING_PARSE").is_ok_and(|v| v == "0"))
+    fast_paths::ensure_installed();
+    !rustledger_core::fast_paths::on(FastPath::StreamingParse)
 }
 
 /// How many regions of one large file the load path parses at once on the
 /// rayon pool (`parse_streamed_parallel`, same result; ADR-0011, "Parallel
 /// regions"): [`rustledger_parser::PARALLEL_PARSE_THREADS`] by default,
 /// `RLEDGER_PARSE_THREADS=N` for another cap, and 1 (the sequential
-/// streamed parse) under `RLEDGER_PARALLEL_PARSE=0`. Read once per process.
+/// streamed parse) under `RLEDGER_PARALLEL_PARSE=0`
+/// ([`FastPath::ParallelParse`]). Read once per process.
 fn parse_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    fast_paths::ensure_installed();
+    if !rustledger_core::fast_paths::on(FastPath::ParallelParse) {
+        return 1;
+    }
     *THREADS.get_or_init(|| {
         parse_threads_from(
             std::env::var("RLEDGER_PARALLEL_PARSE").ok().as_deref(),
@@ -601,38 +609,51 @@ fn parse_threads() -> usize {
 ///
 /// Whether it converts clean items without building their tree
 /// (ADR-0012, the streamed parse's tree-less setting): on by default,
-/// off under `RLEDGER_TREELESS_PARSE=0`, an escape hatch for bisecting a
-/// suspected divergence. Both settings report the same result (the
-/// `streamed_parse_parity` tests and the `fuzz_streamed_eq_whole` target
-/// hold them to it). Read once per process.
+/// off under `RLEDGER_TREELESS_PARSE=0` ([`FastPath::TreelessParse`]), an
+/// escape hatch for bisecting a suspected divergence. Both settings report
+/// the same result (the `streamed_parse_parity` tests and the
+/// `fuzz_streamed_eq_whole` target hold them to it).
 ///
 /// And whether it converts plain items straight from the tokens (ADR-0013,
 /// [`StreamedBuild::Direct`](rustledger_parser::StreamedBuild::Direct)): on
-/// by default with the tree-less parse, off under `RLEDGER_DIRECT_PARSE=0`,
-/// the same kind of escape hatch, held to the same result by the same tests.
+/// by default with the tree-less parse, off under `RLEDGER_DIRECT_PARSE=0`
+/// ([`FastPath::DirectParse`]), the same kind of escape hatch, held to the
+/// same result by the same tests.
 fn streamed_build() -> rustledger_parser::StreamedBuild {
-    static BUILD: std::sync::OnceLock<rustledger_parser::StreamedBuild> =
-        std::sync::OnceLock::new();
-    *BUILD.get_or_init(|| {
-        streamed_build_from(
-            std::env::var("RLEDGER_TREELESS_PARSE").ok().as_deref(),
-            std::env::var("RLEDGER_DIRECT_PARSE").ok().as_deref(),
-        )
-    })
+    fast_paths::ensure_installed();
+    streamed_build_of(
+        rustledger_core::fast_paths::on(FastPath::TreelessParse),
+        rustledger_core::fast_paths::on(FastPath::DirectParse),
+    )
 }
 
-/// [`streamed_build`] from the two variables' values.
-fn streamed_build_from(
-    treeless: Option<&str>,
-    direct: Option<&str>,
-) -> rustledger_parser::StreamedBuild {
+/// [`streamed_build`] from whether the tree-less and direct parses are on.
+const fn streamed_build_of(treeless: bool, direct: bool) -> rustledger_parser::StreamedBuild {
     use rustledger_parser::StreamedBuild;
-    let on = |value: Option<&str>| value.is_none_or(|v| v.trim() != "0");
-    match (on(treeless), on(direct)) {
+    match (treeless, direct) {
         (false, _) => StreamedBuild::Tree,
         (true, false) => StreamedBuild::Treeless,
         (true, true) => StreamedBuild::Direct,
     }
+}
+
+/// [`streamed_build`] from the two variables' values, as
+/// [`FastPaths::from_lookup`](rustledger_core::fast_paths::FastPaths::from_lookup)
+/// reads them.
+#[cfg(test)]
+fn streamed_build_from(
+    treeless: Option<&str>,
+    direct: Option<&str>,
+) -> rustledger_parser::StreamedBuild {
+    let settings = rustledger_core::fast_paths::FastPaths::from_lookup(|name| match name {
+        "RLEDGER_TREELESS_PARSE" => treeless.map(str::to_owned),
+        "RLEDGER_DIRECT_PARSE" => direct.map(str::to_owned),
+        _ => None,
+    });
+    streamed_build_of(
+        settings.is_on(FastPath::TreelessParse),
+        settings.is_on(FastPath::DirectParse),
+    )
 }
 
 /// The most threads a load keeps busy at once (4 by default).
@@ -665,13 +686,45 @@ fn parse_threads_from(parallel: Option<&str>, threads: Option<&str>) -> usize {
 /// Parse a file's text as the load path does: streamed (ADR-0011), without
 /// the LSP-only occurrences, and with its invalid UTF-8 reported
 /// (`invalid_utf8`).
-fn parse_source(source: &SourceText) -> rustledger_parser::ParseResult {
-    let mut parsed = if whole_tree_parse() {
+///
+/// Under verify mode the whole-tree parse runs too and must report the same
+/// ([`fast_paths::verify_streamed_parse`]); `path` names the file in a
+/// report.
+fn parse_source(source: &SourceText, path: &Path) -> rustledger_parser::ParseResult {
+    if rustledger_core::fast_paths::verifying() {
+        return parse_source_verified(source, path);
+    }
+    let mut parsed = parse_as_set(source);
+    let invalid = invalid_utf8::invalid_utf8_errors(source);
+    parsed.errors.extend(invalid);
+    parsed
+}
+
+/// The parser's result for `source`, as the fast-path setting has the parse.
+fn parse_as_set(source: &SourceText) -> rustledger_parser::ParseResult {
+    if whole_tree_parse() {
         rustledger_parser::parse_without_occurrences(source)
     } else {
         // One thread is the sequential streamed parse, as is a small file.
         rustledger_parser::parse_streamed_parallel(source, parse_threads(), streamed_build())
-    };
+    }
+}
+
+/// [`parse_source`] under verify mode: the parse as set, with `path` named
+/// as where a drift guard's report happened, then the lexer checked against
+/// itself without its first-byte path ([`rustledger_parser::verify_lexer`])
+/// and the streamed parse against the whole-tree one
+/// ([`fast_paths::verify_streamed_parse`]). Out of line, so the parse path
+/// pays nothing for it.
+#[cold]
+#[inline(never)]
+fn parse_source_verified(source: &SourceText, path: &Path) -> rustledger_parser::ParseResult {
+    let _context = rustledger_core::fast_paths::enter_context(path.display().to_string());
+    let mut parsed = parse_as_set(source);
+    rustledger_parser::verify_lexer(source);
+    if !whole_tree_parse() {
+        fast_paths::verify_streamed_parse(source, &parsed, streamed_build(), parse_threads());
+    }
     let invalid = invalid_utf8::invalid_utf8_errors(source);
     parsed.errors.extend(invalid);
     parsed
@@ -927,7 +980,13 @@ impl Loader {
         // and currency name (`ParseStrings`, `SharedNames` across parallel
         // regions): the walk leaves those, its no-op there, and shares the
         // rest (`reintern_directives_of_one_parse`).
-        if source_map.files().len() == 1 {
+        //
+        // A fast path (`FastPath::ReinternSkip`): off, every name is
+        // re-interned. Nothing to verify at run time: either way every string
+        // keeps its value, and only which allocation it points at differs
+        // (`parse_shares_names_drift_guard` pins the sharing).
+        if source_map.files().len() == 1 && rustledger_core::fast_paths::on(FastPath::ReinternSkip)
+        {
             dedup::reintern_directives_of_one_parse(&mut directives);
         } else {
             dedup::reintern_directives(&mut directives);
@@ -1034,7 +1093,7 @@ impl Loader {
             };
             // The processing pipeline never reads currency/account occurrences
             // (LSP-only); skip collecting them — see `parse_without_occurrences`.
-            let parsed = parse_source(&src);
+            let parsed = parse_source(&src, path);
             (src, parsed)
         };
 
@@ -1251,7 +1310,7 @@ impl Loader {
                             // through one code path (UTF-8 handling, error types, etc.)
                             let source = fs.read(p).ok()?;
                             // Occurrences are LSP-only; skip them on the load path.
-                            let parsed = parse_source(&source);
+                            let parsed = parse_source(&source, p);
                             Some((source, parsed))
                         })
                         .collect();

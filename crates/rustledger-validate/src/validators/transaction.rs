@@ -170,19 +170,16 @@ pub fn validate_transaction_late(
     // check's fast tier, which would return before reporting anything.
     // Interpolation computes that sum as a by-product, the same weights in
     // the same order (`rustledger_booking::Rollback::residual_zero`); the
-    // debug build recomputes it here and asserts agreement.
+    // drift guards (debug builds, and verify mode) recompute it here and
+    // assert agreement.
     let booked_zero = state
         .booking
         .as_ref()
-        .is_some_and(|reuse| reuse.record.residual_zero(index));
-    if booked_zero {
-        debug_assert!(
-            rustledger_booking::calculate_residual(txn)
-                .is_some_and(|residuals| residuals.values().all(rust_decimal::Decimal::is_zero)),
-            "booking recorded a zero residual the balance check does not find \
-             (the drift guard of rustledger_booking::Rollback::residual_zero): \
-             {txn:?}"
-        );
+        .filter(|reuse| reuse.record.residual_zero(index));
+    if let Some(reuse) = booked_zero {
+        if reuse.checking {
+            check_booked_zero_residual(txn);
+        }
     } else {
         let before = errors.len();
         validate_transaction_balance(
@@ -758,10 +755,9 @@ pub fn update_inventories(
     };
     let crate::BookingReuse {
         tracked,
-        #[cfg(debug_assertions)]
         shadow,
-        #[cfg(debug_assertions)]
         shadow_index,
+        checking,
         ..
     } = reuse;
     if !tracked.is_empty() {
@@ -775,26 +771,64 @@ pub fn update_inventories(
             |account| tracked.tracks(account),
         );
     }
-    // The drift guard: what was skipped, replayed as it used to be, must
-    // report nothing.
-    #[cfg(debug_assertions)]
-    {
-        let mut skipped_errors = Vec::new();
-        apply_postings(
-            shadow,
-            shadow_index,
-            accounts,
-            default_method,
-            txn,
-            &mut skipped_errors,
-            |account| !tracked.tracks(account),
-        );
-        assert!(
-            skipped_errors.is_empty(),
-            "an inventory update late skipped on booking's record would have \
-             reported {skipped_errors:?} (the drift guard of crate::BookingReuse): {txn:?}"
-        );
+    // The drift guard (debug builds, and verify mode): what was skipped,
+    // replayed as it used to be, must report nothing.
+    if *checking {
+        check_skipped_updates(shadow, shadow_index, accounts, default_method, txn, tracked);
     }
+}
+
+/// [`update_inventories`]' drift guard: the updates late skipped on
+/// booking's record (`crate::BookingReuse`), replayed on its shadow
+/// inventories, report nothing. Out of line, so the walk it guards keeps its
+/// shape when the guard does not run.
+#[cold]
+#[inline(never)]
+fn check_skipped_updates(
+    shadow: &mut FxHashMap<rustledger_core::Account, Inventory>,
+    shadow_index: &mut std::collections::BTreeSet<rustledger_core::Account>,
+    accounts: &FxHashMap<rustledger_core::Account, crate::AccountState>,
+    default_method: BookingMethod,
+    txn: &Transaction,
+    tracked: &mut crate::TrackedAccounts,
+) {
+    let mut skipped_errors = Vec::new();
+    apply_postings(
+        shadow,
+        shadow_index,
+        accounts,
+        default_method,
+        txn,
+        &mut skipped_errors,
+        |account| !tracked.tracks(account),
+    );
+    rustledger_core::verify_assert!(
+        rustledger_core::fast_paths::FastPath::ValidateBookingReuse,
+        skipped_errors.is_empty(),
+        "an inventory update late skipped on booking's record would have \
+         reported {skipped_errors:?} (the drift guard of crate::BookingReuse): \
+         the transaction of {} {:?}\n  {txn:?}",
+        txn.date,
+        txn.narration.as_str()
+    );
+}
+
+/// [`validate_transaction_late`]'s drift guard: a transaction booking
+/// recorded as balanced exactly (`rustledger_booking::Rollback::residual_zero`)
+/// has every currency's fast-tier residual zero. Out of line, as above.
+#[cold]
+#[inline(never)]
+fn check_booked_zero_residual(txn: &Transaction) {
+    rustledger_core::verify_assert!(
+        rustledger_core::fast_paths::FastPath::ValidateBookingReuse,
+        rustledger_booking::calculate_residual(txn)
+            .is_some_and(|residuals| residuals.values().all(rust_decimal::Decimal::is_zero)),
+        "booking recorded a zero residual the balance check does not find \
+         (the drift guard of rustledger_booking::Rollback::residual_zero): \
+         the transaction of {} {:?}\n  {txn:?}",
+        txn.date,
+        txn.narration.as_str()
+    );
 }
 
 /// [`update_inventories`]' walk over the postings `replays` admits, against

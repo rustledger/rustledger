@@ -316,7 +316,43 @@ pub fn to_bigdecimal(d: Decimal) -> bigdecimal::BigDecimal {
 /// zero numerator or a divisor equal to one (which `/` returns early from),
 /// and equal digit strings (which `/` answers as 1). `quotient_to_decimal_matches_bigdecimal`
 /// compares the two on a few hundred thousand quotients.
+///
+/// An AVERAGE fast path (`FastPath::Average` in [`crate::fast_paths`]):
+/// switched off, every quotient takes the expression; under verify mode both,
+/// held to the same `Decimal`, scale included.
 pub(crate) fn quotient_to_decimal(
+    num: &bigdecimal::BigDecimal,
+    den: &bigdecimal::BigDecimal,
+) -> Option<Decimal> {
+    use crate::fast_paths::{self, FastPath};
+    if fast_paths::plain(FastPath::Average) {
+        return quotient_to_decimal_fast(num, den);
+    }
+    let general = quotient_to_decimal_general(num, den);
+    if fast_paths::on(FastPath::Average) {
+        let fast = quotient_to_decimal_fast(num, den);
+        crate::verify_assert_eq!(
+            FastPath::Average,
+            format!("{fast:?}"),
+            format!("{general:?}"),
+            "quotient_to_decimal({num} / {den}) differs from the exact division"
+        );
+    }
+    general
+}
+
+/// What [`quotient_to_decimal`] replaces: `BigDecimal`'s division, through
+/// its plain string.
+fn quotient_to_decimal_general(
+    num: &bigdecimal::BigDecimal,
+    den: &bigdecimal::BigDecimal,
+) -> Option<Decimal> {
+    use core::str::FromStr;
+    Decimal::from_str(&(num.clone() / den.clone()).to_plain_string()).ok()
+}
+
+/// [`quotient_to_decimal`]'s fast path.
+fn quotient_to_decimal_fast(
     num: &bigdecimal::BigDecimal,
     den: &bigdecimal::BigDecimal,
 ) -> Option<Decimal> {
@@ -327,7 +363,7 @@ pub(crate) fn quotient_to_decimal(
     // The fraction digits the parse can read: 28 kept and one to round on.
     const FRACTION_DIGITS: i64 = 29;
 
-    let general = || Decimal::from_str(&(num.clone() / den.clone()).to_plain_string()).ok();
+    let general = || quotient_to_decimal_general(num, den);
     let (num_int, n_scale) = num.as_bigint_and_scale();
     let (den_int, d_scale) = den.as_bigint_and_scale();
     if num_int.is_zero()

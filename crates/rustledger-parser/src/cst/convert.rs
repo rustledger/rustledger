@@ -47,6 +47,7 @@ pub use parallel::{
 use rust_decimal::Decimal;
 use rustledger_core::cost::{CostNumber, CostSpec};
 use rustledger_core::directive::{PriceAnnotation, PriceKind};
+use rustledger_core::fast_paths::{self, FastPath};
 use rustledger_core::{
     Account, Amount, Currency, Directive, IncompleteAmount, InternedStr, Link, LinkSet, MetaValue,
     Metadata, MetadataBuilder, NaiveDate, Posting, Span, Spanned, Tag, TagSet, naive_date,
@@ -420,15 +421,17 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
         };
         match converted {
             Some(directive) => {
-                #[cfg(debug_assertions)]
-                debug_check_direct(
-                    c,
-                    item,
-                    node_start,
-                    content.start,
-                    &directive,
-                    &recorder.peek_clean(node_start, end),
-                );
+                if fast_paths::checking() {
+                    debug_check_direct(
+                        c,
+                        item,
+                        node_start,
+                        content.start,
+                        &directive,
+                        &recorder.peek_clean(node_start, end),
+                        FastPath::TreelessParse,
+                    );
+                }
                 self.direct = Some((directive, node_start, content.start, false));
                 true
             }
@@ -469,8 +472,13 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
             bom,
             &mut c.strings,
             &mut c.direct_scratch,
-            // The recorder read the item's date as the token left the lexer.
-            recorder.date_at(content_start),
+            // The recorder read the item's date as the token left the lexer
+            // (a fast path, `FastPath::RecorderDate`: off, it is read again).
+            if fast_paths::on(FastPath::RecorderDate) {
+                recorder.date_at(content_start)
+            } else {
+                None
+            },
         )?;
         let end = tokens.get(next).map_or(c.stripped.len(), |(_, r)| r.start);
         if super::parser::last_line_starts_in_a_string(c.stripped, &tokens[..next])
@@ -478,8 +486,9 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
         {
             return None;
         }
-        #[cfg(debug_assertions)]
-        debug_check_direct_parse(c, tokens, i, kind, node_start, leading, next, &directive);
+        if fast_paths::checking() {
+            debug_check_direct_parse(c, tokens, i, kind, node_start, leading, next, &directive);
+        }
         DIRECT_PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.direct = Some((directive, node_start, content_start, true));
         Some(next)
@@ -525,11 +534,21 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
     }
 }
 
-/// Tree-less parse, debug builds: the item `try_direct` converted, built into
-/// a tree and converted by [`Conversion::chunk`] on its own, as the tree path
-/// would, gives the same directive, starts and no error (the replay of
-/// ADR-0010's skipped checks, for the items that skip the tree).
-#[cfg(debug_assertions)]
+/// The 1-based line of byte `at` in `source`, for a drift guard's report.
+fn line_of(source: &str, at: usize) -> usize {
+    let at = at.min(source.len());
+    // One more piece than there are line breaks before `at`.
+    source.as_bytes()[..at].split(|&b| b == b'\n').count()
+}
+
+/// Tree-less parse, for the drift guards (debug builds, and verify mode):
+/// the item `try_direct` converted, built into a tree and converted by
+/// [`Conversion::chunk`] on its own, as the tree path would, gives the same
+/// directive, starts and no error (the replay of ADR-0010's skipped checks,
+/// for the items that skip the tree). `path` is the fast path that converted
+/// the item, named in a report.
+#[cold]
+#[inline(never)]
 fn debug_check_direct(
     c: &Conversion<'_>,
     item: &super::flat::FlatItem<'_>,
@@ -537,6 +556,7 @@ fn debug_check_direct(
     content_start: usize,
     directive: &Spanned<Directive>,
     checks: &line_checks::LineChecks,
+    path: FastPath,
 ) {
     let mut builder = super::tree_builder::TreeBuilder::new();
     builder.start_node(crate::SyntaxKind::SOURCE_FILE.into());
@@ -553,35 +573,44 @@ fn debug_check_direct(
     let mut tree = Conversion::new(c.source, c.stripped, c.has_leading_bom, false, true);
     tree.chunk(&file, Some(checks));
     let bom = c.bom_offset as usize;
-    assert_eq!(
+    let line = line_of(c.stripped, content_start);
+    rustledger_core::verify_assert_eq!(
+        path,
         format!("{:?}", tree.directives),
         format!("{:?}", [directive]),
-        "the tree-less conversion differs from the tree's"
+        "the item at line {line} converts differently through the tree"
     );
-    assert!(
+    rustledger_core::verify_assert!(
+        path,
         tree.errors.is_empty(),
-        "a clean item has errors: {:?}",
+        "the clean item at line {line} has errors through the tree: {:?}",
         tree.errors
     );
-    assert_eq!(
+    rustledger_core::verify_assert_eq!(
+        path,
         tree.all_starts.iter().collect::<Vec<_>>(),
-        [[node_start + bom, content_start + bom]]
+        [[node_start + bom, content_start + bom]],
+        "the item at line {line} starts elsewhere through the tree"
     );
-    assert_eq!(
+    rustledger_core::verify_assert_eq!(
+        path,
         tree.converted
             .iter()
             .map(|[_, content, _]| content)
             .collect::<Vec<_>>(),
-        [content_start + bom]
+        [content_start + bom],
+        "the item at line {line} has another content start through the tree"
     );
 }
 
-/// Direct parse, debug builds (ADR-0013): the item `try_direct_parse`
-/// converted, built by the builder's emit functions into a flat item with a
-/// fresh recorder, ends where the direct parse ended it, has nothing
-/// recorded, and converts (green converter, then the tree path,
-/// [`debug_check_direct`]) to the same directive.
-#[cfg(debug_assertions)]
+/// Direct parse, for the drift guards (debug builds, and verify mode;
+/// ADR-0013): the item `try_direct_parse` converted, built by the builder's
+/// emit functions into a flat item with a fresh recorder, ends where the
+/// direct parse ended it, has nothing recorded, and converts (green
+/// converter, then the tree path, [`debug_check_direct`]) to the same
+/// directive.
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn debug_check_direct_parse(
     c: &Conversion<'_>,
@@ -593,6 +622,9 @@ fn debug_check_direct_parse(
     next: usize,
     directive: &Spanned<Directive>,
 ) {
+    let path = FastPath::DirectParse;
+    let content_start = tokens[i].1.start;
+    let line = line_of(c.stripped, content_start);
     let mut recorder = line_checks::Recorder::new(c.stripped);
     let mut flat = super::flat::FlatItem::new(c.stripped);
     let built = super::parser::debug_build_flat_item(
@@ -605,18 +637,26 @@ fn debug_check_direct_parse(
         leading,
         &mut recorder,
     );
-    assert_eq!(
-        built, next,
-        "the direct parse ends the item where the builder does"
+    rustledger_core::verify_assert_eq!(
+        path,
+        built,
+        next,
+        "the direct parse ends the item at line {line} elsewhere than the builder"
     );
     let end = tokens.get(next).map_or(c.stripped.len(), |(_, r)| r.start);
-    assert!(
+    rustledger_core::verify_assert!(
+        path,
         recorder.is_clean(node_start, end),
-        "the recorder records something in a directly parsed item"
+        "the recorder records something in the directly parsed item at line {line}"
     );
     #[allow(clippy::expect_used)]
     let root = flat.root().expect("the item is its node");
-    assert_eq!(root.range(), node_start..end, "the item is its node");
+    rustledger_core::verify_assert_eq!(
+        path,
+        root.range(),
+        node_start..end,
+        "the item at line {line} is not its node"
+    );
     let base = node_start + c.bom_offset as usize;
     let mut strings = super::green::ParseStrings::new();
     let green = match kind {
@@ -626,12 +666,12 @@ fn debug_check_direct_parse(
         crate::SyntaxKind::PRICE_DIRECTIVE => super::green::convert_price(root, base, &mut strings),
         _ => super::green::convert_balance(root, base, &mut strings),
     };
-    assert_eq!(
+    rustledger_core::verify_assert_eq!(
+        path,
         format!("{green:?}"),
         format!("{:?}", Some(directive)),
-        "the direct parse differs from the green converter"
+        "the direct parse of the item at line {line} differs from the green converter"
     );
-    let content_start = tokens[i].1.start;
     debug_check_direct(
         c,
         &flat,
@@ -639,6 +679,7 @@ fn debug_check_direct_parse(
         content_start,
         directive,
         &recorder.peek_clean(node_start, end),
+        path,
     );
 }
 
@@ -813,6 +854,14 @@ impl<'s> Conversion<'s> {
     /// same (an error lies in its own item's text).
     #[allow(clippy::too_many_lines)]
     fn chunk(&mut self, source_file: &SourceFile, checks: Option<&line_checks::LineChecks>) {
+        // What the recorder found lets the line checks and the descendants
+        // walk skip the items it says they cannot report on: a fast path
+        // (`FastPath::LineChecks`). Off, nothing is skipped, as on the red
+        // path, which records nothing.
+        let checks = checks.filter(|_| fast_paths::on(FastPath::LineChecks));
+        // The drift guards run every line check on every item too and assert
+        // that a skipped one reports nothing (debug builds, and verify mode).
+        let check_all = fast_paths::checking();
         let stripped = self.stripped;
         let bom_offset = self.bom_offset;
         let collect_occurrences = self.collect_occurrences;
@@ -860,15 +909,15 @@ impl<'s> Conversion<'s> {
                         link_meta_errors: Vec::new(),
                         custom_pushmeta_errors: Vec::new(),
                     };
-                    #[cfg(debug_assertions)]
-                    {
+                    if fast_paths::checking() {
                         let walked = super::green::walk_descendants(
                             source_file.syntax(),
                             stripped,
                             bom_offset,
                             false,
                         );
-                        debug_assert_eq!(
+                        rustledger_core::verify_assert_eq!(
+                            FastPath::LineChecks,
                             (
                                 &walked.inline_errors,
                                 &walked.top_level_comments,
@@ -1139,7 +1188,7 @@ impl<'s> Conversion<'s> {
             let header_check = line_checks::must_check(checks, node_start, line_checks::HEADER);
             if converted_or_stateful
                 && (errors.len() == errors_before || only_tag_rejections)
-                && (header_check || cfg!(debug_assertions))
+                && (header_check || check_all)
                 && let Some(err) = directive_header_check(
                     &cst_node,
                     stripped,
@@ -1148,7 +1197,8 @@ impl<'s> Conversion<'s> {
                     header_tokens,
                 )
             {
-                debug_assert!(
+                rustledger_core::verify_assert!(
+                    rustledger_core::fast_paths::FastPath::LineChecks,
                     header_check,
                     "the line-check recorder missed a header defect: {err:?}"
                 );
@@ -1162,7 +1212,7 @@ impl<'s> Conversion<'s> {
             let posting_check = line_checks::must_check(checks, node_start, line_checks::POSTING);
             if pushed_directive.is_some()
                 && cst_node.kind() == crate::SyntaxKind::TRANSACTION
-                && (posting_check || cfg!(debug_assertions))
+                && (posting_check || check_all)
             {
                 let before = errors.len();
                 posting_line_check(
@@ -1174,14 +1224,15 @@ impl<'s> Conversion<'s> {
                     &mut errors,
                     header_tokens,
                 );
-                debug_assert!(
+                rustledger_core::verify_assert!(
+                    rustledger_core::fast_paths::FastPath::LineChecks,
                     posting_check || errors.len() == before,
                     "the line-check recorder missed a posting defect: {:?}",
                     &errors[before..]
                 );
             }
             let meta_check = line_checks::must_check(checks, node_start, line_checks::META);
-            if converted_or_stateful && (meta_check || cfg!(debug_assertions)) {
+            if converted_or_stateful && (meta_check || check_all) {
                 let before = errors.len();
                 meta_entry_check(
                     &cst_node,
@@ -1192,7 +1243,8 @@ impl<'s> Conversion<'s> {
                     &mut errors,
                     header_tokens,
                 );
-                debug_assert!(
+                rustledger_core::verify_assert!(
+                    rustledger_core::fast_paths::FastPath::LineChecks,
                     meta_check || errors.len() == before,
                     "the line-check recorder missed a metadata defect: {:?}",
                     &errors[before..]
@@ -1247,7 +1299,7 @@ impl<'s> Conversion<'s> {
         // Only a `DATE` token that is no calendar date gives this pass anything
         // to report, and the recorder saw every token.
         let dates_check = checks.is_none_or(line_checks::LineChecks::has_bad_date);
-        if dates_check || cfg!(debug_assertions) {
+        if dates_check || check_all {
             let before = errors.len();
             report_invalid_dates(
                 source_file.syntax(),
@@ -1257,7 +1309,8 @@ impl<'s> Conversion<'s> {
                 &mut errors,
                 &mut self.dates_carry,
             );
-            debug_assert!(
+            rustledger_core::verify_assert!(
+                rustledger_core::fast_paths::FastPath::LineChecks,
                 dates_check || errors.len() == before,
                 "the line-check recorder missed an invalid date: {:?}",
                 &errors[before..]
@@ -6658,13 +6711,43 @@ fn section_marker_check(
 /// date a ledger holds, is read from its bytes ([`plain_date_fields`]) without the
 /// general path below; `test_parse_date_token_plain_matches_general` and its
 /// property test hold the two equal.
+///
+/// The byte read is a fast path (`FastPath::ValueTokens` in
+/// [`rustledger_core::fast_paths`]): switched off, every date takes the
+/// general path; under verify mode both, held to the same date.
+#[inline]
 pub fn parse_date_token(text: &str) -> Option<NaiveDate> {
+    if fast_paths::plain(FastPath::ValueTokens) {
+        return parse_date_token_fast(text);
+    }
+    parse_date_token_switched(text)
+}
+
+/// [`parse_date_token`] with its fast path.
+#[inline]
+fn parse_date_token_fast(text: &str) -> Option<NaiveDate> {
     match plain_date_fields(text) {
         // Year 0 is the general path's `None` too (`date.year() >= 1`).
         Some((0, _, _)) => None,
         Some((year, month, day)) => naive_date(i32::from(year), u32::from(month), u32::from(day)),
         None => parse_date_token_general(text),
     }
+}
+
+/// [`parse_date_token`] with its fast path switched off, or verified.
+#[cold]
+#[inline(never)]
+fn parse_date_token_switched(text: &str) -> Option<NaiveDate> {
+    let general = parse_date_token_general(text);
+    if fast_paths::on(FastPath::ValueTokens) {
+        rustledger_core::verify_assert_eq!(
+            FastPath::ValueTokens,
+            parse_date_token_fast(text),
+            general,
+            "the date {text:?} read from its bytes differs from the general reader"
+        );
+    }
+    general
 }
 
 /// The year, month and day fields of a `YYYY-MM-DD` date of ASCII digits,
@@ -7216,9 +7299,35 @@ pub(super) fn decode_string_token(text: &str) -> Option<String> {
 /// which is nearly every number a ledger holds, is built from its bytes
 /// without the general path; `test_parse_decimal_token_plain_matches_general`
 /// and its property test hold the two to the same `Decimal`, scale included.
+///
+/// The byte read is a fast path (`FastPath::ValueTokens` in
+/// [`rustledger_core::fast_paths`]): switched off, every number takes the
+/// general path; under verify mode both, held to the same `Decimal`, scale
+/// included.
 #[inline]
 pub(super) fn parse_decimal_token(text: &str) -> Option<Decimal> {
-    plain_decimal(text).or_else(|| parse_decimal_token_general(text))
+    if fast_paths::plain(FastPath::ValueTokens) {
+        return plain_decimal(text).or_else(|| parse_decimal_token_general(text));
+    }
+    parse_decimal_token_switched(text)
+}
+
+/// [`parse_decimal_token`] with its fast path switched off, or verified.
+#[cold]
+#[inline(never)]
+fn parse_decimal_token_switched(text: &str) -> Option<Decimal> {
+    let general = parse_decimal_token_general(text);
+    if fast_paths::on(FastPath::ValueTokens)
+        && let Some(fast) = plain_decimal(text)
+    {
+        rustledger_core::verify_assert_eq!(
+            FastPath::ValueTokens,
+            format!("{:?}", Some(fast)),
+            format!("{general:?}"),
+            "the number {text:?} read from its bytes differs from the general reader"
+        );
+    }
+    general
 }
 
 /// The value of a plain number: one to nineteen bytes of ASCII digits with at
@@ -11489,7 +11598,8 @@ fn report_duplicate_metadata(
     }
     // Only a transaction whose metadata repeats a key (the recorder's
     // `DUP_META`) can report; debug builds walk every one and assert so.
-    if !cfg!(debug_assertions) && checks.is_some_and(|c| !c.any(line_checks::DUP_META)) {
+    let check_all = rustledger_core::fast_paths::checking();
+    if !check_all && checks.is_some_and(|c| !c.any(line_checks::DUP_META)) {
         return;
     }
     let bom = bom_offset as usize;
@@ -11506,7 +11616,7 @@ fn report_duplicate_metadata(
         let repeats_here = line_checks::must_check(checks, offset, line_checks::DUP_META);
         if let NodeOrToken::Node(txn) = child
             && crate::BeancountLanguage::kind_from_raw(txn.kind()) == K::TRANSACTION
-            && (repeats_here || cfg!(debug_assertions))
+            && (repeats_here || check_all)
         {
             // The header line: from the first non-trivia token to the end of
             // its NEWLINE.
@@ -11547,7 +11657,8 @@ fn report_duplicate_metadata(
                 }
                 at += part_len;
             }
-            debug_assert!(
+            rustledger_core::verify_assert!(
+                rustledger_core::fast_paths::FastPath::LineChecks,
                 repeats_here || messages.is_empty(),
                 "the line-check recorder missed a repeated metadata key: {messages:?}"
             );

@@ -299,7 +299,15 @@ fn map_in_order<T: Send>(
         .map(|_| parking_lot::Mutex::new(None))
         .collect();
     let next = AtomicUsize::new(first);
+    // The caller's place in the input, for a drift guard's report on a pool
+    // thread (`rustledger_core::fast_paths::enter_context`).
+    let context = rustledger_core::fast_paths::verifying()
+        .then(rustledger_core::fast_paths::current_context)
+        .flatten();
     (0..threads.min(range.len())).into_par_iter().for_each(|_| {
+        let _context = context
+            .clone()
+            .map(rustledger_core::fast_paths::enter_context);
         loop {
             let k = next.fetch_add(1, Ordering::Relaxed);
             if k >= range.end {

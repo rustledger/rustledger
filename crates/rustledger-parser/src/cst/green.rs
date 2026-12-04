@@ -1434,6 +1434,9 @@ pub(super) fn walk_top_level(
     let mut errors = Vec::new();
     let mut section_marker_comments = Vec::new();
     let green = root.green();
+    // The drift guards run each skipped check too (debug builds, and verify
+    // mode).
+    let check_all = rustledger_core::fast_paths::checking();
     let mut offset = 0usize;
     for child in green.children() {
         let len = child_len(child);
@@ -1451,20 +1454,22 @@ pub(super) fn walk_top_level(
                 // reports on; debug builds run it everywhere and assert so.
                 K::TRANSACTION => {
                     let header = must_check(checks, offset, HEADER);
-                    if header || cfg!(debug_assertions) {
+                    if header || check_all {
                         let before = errors.len();
                         tl_transaction_header_check(n, offset, bom_offset, stripped, &mut errors);
-                        debug_assert!(
+                        rustledger_core::verify_assert!(
+                            rustledger_core::fast_paths::FastPath::LineChecks,
                             header || errors.len() == before,
                             "the line-check recorder missed a header defect: {:?}",
                             &errors[before..]
                         );
                     }
                     let body = must_check(checks, offset, BODY);
-                    if body || cfg!(debug_assertions) {
+                    if body || check_all {
                         let before = errors.len();
                         tl_transaction_body_check(n, offset, bom_offset, &mut errors);
-                        debug_assert!(
+                        rustledger_core::verify_assert!(
+                            rustledger_core::fast_paths::FastPath::LineChecks,
                             body || errors.len() == before,
                             "the line-check recorder missed a body line: {:?}",
                             &errors[before..]

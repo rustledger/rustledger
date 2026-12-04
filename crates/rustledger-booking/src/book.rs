@@ -140,6 +140,30 @@ pub enum BookingError {
         /// The units, unsigned.
         units: Decimal,
     },
+
+    /// A posting of a transaction failed to apply after earlier postings of
+    /// it had, and no undo log was open to take them back
+    /// ([`BookingEngine::apply`]'s rollback guard answered "cannot fail").
+    ///
+    /// The guard is meant to make this unreachable: every way a posting can
+    /// fail is one it answers "may fail" for. It was not always so (#3260), so
+    /// a hole in it is reported rather than panicking, and named apart from
+    /// the posting's own error: the engine's inventories still hold the
+    /// transaction's earlier postings, so nothing the engine computes after
+    /// this can be trusted.
+    #[error(
+        "{error} (the transaction's earlier postings were applied and could not be undone, \
+         so the inventories no longer reflect the ledger)"
+    )]
+    PartiallyApplied {
+        /// The posting's own failure. A field, not the `source()`: the
+        /// message already names it, and a `{:#}` chain would print it twice
+        /// (#2574).
+        error: Box<Self>,
+        /// The account the posting's failure names, copied out of `error` so
+        /// [`Self::account`] stays a `const fn`.
+        account: Option<rustledger_core::Account>,
+    },
 }
 
 impl From<InterpolationError> for BookingError {
@@ -149,6 +173,15 @@ impl From<InterpolationError> for BookingError {
 }
 
 impl BookingError {
+    /// [`Self::PartiallyApplied`] around `error`.
+    fn partially_applied(error: Self) -> Self {
+        let account = error.account().cloned();
+        Self::PartiallyApplied {
+            error: Box::new(error),
+            account,
+        }
+    }
+
     /// The account this failure is about, when it names one.
     ///
     /// One place that knows which account each variant is about, so a
@@ -164,6 +197,7 @@ impl BookingError {
             | Self::NoLotInInferredCostCurrency { account, .. }
             | Self::PerUnitCostUnderflow { account, .. } => Some(account),
             Self::Interpolation(e) => e.account(),
+            Self::PartiallyApplied { account, .. } => account.as_ref(),
         }
     }
 
@@ -2083,8 +2117,9 @@ impl BookingEngine {
         // can reject is a cost-bearing reduction, which is exactly what
         // `has_reduction` counts, so the undo log is open whenever the check
         // reports. Without the gate, a positive-units `{*}` posting could fail
-        // where `rollback_needed` said failure was impossible — an assert, not
-        // an error.
+        // where `rollback_needed` said failure was impossible, leaving the
+        // transaction half applied (`BookingError::PartiallyApplied`; an
+        // `assert!` until #3260).
         let method = self.method_for(&posting.account);
         if !posting.reduces(units, Some(inv), method) {
             return Ok(());
@@ -2535,9 +2570,22 @@ impl BookingEngine {
             // sign (covering a short has positive units), and `apply` now
             // reduces it on that word (#2390), so it can fail the way a
             // reduction fails.
+            //
+            // So can a positive posting with NO recorded decision: `apply`
+            // then asks live state ([`Posting::reduces`]), and a buy into an
+            // account holding a short of the commodity reads as covering it.
+            // The decision is missing wherever the posting did not come
+            // straight from booking: a plugin's round-trip resets it
+            // (`from_wrapper`), as does a stream built outside the loader. A
+            // window replayed with a day's sale ahead of the buy of its lot
+            // (#3260) reached that state: the sale, undecided, opened a short,
+            // the buy then reduced it by more than it held, and this answered
+            // "no reduction", so the failure hit the rollback assert with no
+            // log open and the report panicked. Only a recorded augmentation
+            // is known never to reduce.
             spec.merge
                 || units.number.is_sign_negative()
-                || posting.booking == BookingDecision::Reduce
+                || posting.booking != BookingDecision::Augment
         })
     }
 
@@ -2699,19 +2747,30 @@ impl BookingEngine {
         // its postings rather than by sweeping every inventory the engine
         // holds. `undo_is_open` guards the repeat visit when a transaction has
         // two postings on one account.
-        let rollback =
-            |engine: &mut Self, txn: &Transaction, created: &[rustledger_core::Account]| {
-                for posting in &txn.postings {
-                    if let Some(inv) = engine.inventories.get_mut(&posting.account)
-                        && inv.undo_is_open()
-                    {
-                        std::sync::Arc::make_mut(inv).rollback_undo();
-                    }
+        //
+        // With no log open (`recording` false) nothing can be taken back.
+        // `rollback_needed` answers "may fail" for every way a posting can
+        // fail, so that is meant to be unreachable; it was not (#3260: an
+        // undecided buy covering a short), and it used to be an `assert!`,
+        // which turned the hole into a panic. It is reported as an error
+        // instead, one that says the inventories now hold a partial
+        // transaction.
+        let fail = |engine: &mut Self, error: BookingError| -> BookingError {
+            if !recording {
+                return BookingError::partially_applied(error);
+            }
+            for posting in &txn.postings {
+                if let Some(inv) = engine.inventories.get_mut(&posting.account)
+                    && inv.undo_is_open()
+                {
+                    std::sync::Arc::make_mut(inv).rollback_undo();
                 }
-                for account in created {
-                    engine.inventories.remove(account);
-                }
-            };
+            }
+            for account in &created {
+                engine.inventories.remove(account);
+            }
+            error
+        };
 
         // Accounts this transaction has already mutated. Booking books every
         // posting against the inventory as it stood BEFORE the transaction,
@@ -2817,14 +2876,7 @@ impl BookingEngine {
                 }
             };
             if let Err(e) = result {
-                assert!(
-                    recording,
-                    "rollback_needed() returned false but posting application \
-                     failed ({e}): the guard is unsound and the earlier \
-                     postings of this transaction cannot be rolled back"
-                );
-                rollback(self, txn, &created);
-                return Err(e);
+                return Err(fail(self, e));
             }
         }
         for posting in deferred.into_iter().map(|i| &txn.postings[i]) {
@@ -2840,14 +2892,7 @@ impl BookingEngine {
             // shorts they opened, which `book` never saw when it decided this
             // was an augmentation.
             if let Err(e) = checked.and_then(|()| self.augment_posting(posting, txn.date)) {
-                assert!(
-                    recording,
-                    "rollback_needed() returned false but posting application \
-                     failed ({e}): the guard is unsound and the earlier \
-                     postings of this transaction cannot be rolled back"
-                );
-                rollback(self, txn, &created);
-                return Err(e);
+                return Err(fail(self, e));
             }
         }
 
@@ -2904,7 +2949,8 @@ impl BookingEngine {
     /// The overflow half is still asked ([`Self::overflow_is_possible`]),
     /// and a transaction it cannot clear goes to `apply` itself, which opens
     /// the undo logs. So an `add` cannot fail here, as in `apply` when it
-    /// records nothing; the same assertion holds that.
+    /// records nothing; one that fails anyway is reported as
+    /// [`BookingError::PartiallyApplied`], as there.
     ///
     /// Keep in step with `apply`: a change to how it adds a cost-less posting
     /// is a change here. In debug builds every call also runs `apply` on a
@@ -2948,26 +2994,32 @@ impl BookingEngine {
         }
         if self.checking {
             let general = self.debug_general_apply(txn);
-            self.augment_simple(txn);
+            self.augment_simple(txn)?;
             self.debug_assert_apply_agrees(txn, general, FastPath::BookingSimple);
+            Ok(())
         } else {
-            self.augment_simple(txn);
+            self.augment_simple(txn)
         }
-        Ok(())
     }
 
     /// [`Self::apply_simple`]'s adds: every posting of `txn` to its account,
     /// which `overflow_is_possible` has shown cannot fail.
+    ///
+    /// # Errors
+    ///
+    /// [`BookingError::PartiallyApplied`] if an add fails anyway: no undo log
+    /// is open, so the earlier adds stay (#3260; a `panic!` before).
     #[inline]
-    fn augment_simple(&mut self, txn: &Transaction) {
+    fn augment_simple(&mut self, txn: &Transaction) -> Result<(), BookingError> {
         for posting in &txn.postings {
-            if let Err(e) = self.augment_posting(posting, txn.date) {
-                panic!(
-                    "overflow_is_possible() returned false but posting application \
-                     failed ({e}): the guard is unsound"
-                );
+            if let Err(error) = self.augment_posting(posting, txn.date) {
+                // `overflow_is_possible` answered "cannot fail", so no log is
+                // open: reported as `apply` reports a hole in its own guard
+                // (#3260), not a panic.
+                return Err(BookingError::partially_applied(error));
             }
         }
+        Ok(())
     }
 
     /// The drift guard's first half: an engine holding a copy of each account

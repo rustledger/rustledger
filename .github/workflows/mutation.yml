@@ -29,6 +29,9 @@ on:
       # Critical pipeline crates (#774, #775, #776)
       - 'crates/rustledger-loader/src/**'
       - 'crates/rustledger-plugin/src/**'
+      # A change to this file runs the selection: with no audit-set source
+      # in the diff it selects nothing and the mutants job skips.
+      - '.github/workflows/mutation.yml'
   workflow_dispatch:
     inputs:
       packages:
@@ -95,6 +98,13 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
+      # Pull requests only: the merge commit and its first parent, for the
+      # list of changed files (`git diff HEAD^1 HEAD` is exactly the PR).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - id: select
         env:
           INPUT: ${{ github.event.inputs.packages || '' }}
@@ -119,8 +129,28 @@ jobs:
           elif [ -n "$INPUT" ]; then
             PACKAGES=$(printf '%s' "$INPUT" | tr ',' ' ')
           else
-            # pull_request (path-triggered): curated default.
-            PACKAGES='rustledger-core'
+            # pull_request: only the audit-set packages this PR touches, and
+            # only the lines it touches (`--in-diff`, one shard each). It used
+            # to mutate ALL of rustledger-core on every path-matched PR,
+            # whatever the PR changed: 4 shards x ~60 min, 31% of all PR
+            # runner time, 29 of 38 runs cancelled by the next push, and a
+            # loader-only PR measured core. The monthly and dispatch runs
+            # above still sweep whole crates.
+            PACKAGES=$(git diff --name-only HEAD^1 HEAD \
+              | sed -n 's|^crates/\([^/]*\)/src/.*\.rs$|\1|p' | sort -u \
+              | while read -r p; do case " $ALL " in *" $p "*) echo "$p";; esac; done)
+            if [ -z "$PACKAGES" ]; then
+              echo "No audit-set package source changed; nothing to mutate."
+              echo "matrix=[]" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            for pkg in $PACKAGES; do
+              ENTRIES="${ENTRIES:-}{\"package\":\"$pkg\",\"shard\":0,\"shards\":1,\"jobs\":4,\"in_diff\":true},"
+            done
+            MATRIX="[${ENTRIES%,}]"
+            echo "Selected (in-diff): $MATRIX"
+            echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           # SHARD COUNT PER PACKAGE, from measured wall-clock on the
@@ -207,6 +237,7 @@ jobs:
   mutants:
     name: Mutate ${{ matrix.package }} ${{ matrix.shard }}/${{ matrix.shards }}
     needs: select-packages
+    if: needs.select-packages.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
@@ -226,6 +257,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The PR's diff (`HEAD^1..HEAD` of the merge commit) for --in-diff.
+          fetch-depth: ${{ matrix.in_diff && 2 || 1 }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
@@ -241,6 +274,7 @@ jobs:
       - name: Install cargo-mutants
         run: cargo install cargo-mutants --locked
       - name: Run mutation testing
+        id: run
         env:
           TIMEOUT: ${{ github.event.inputs.timeout || '300' }}
         run: |
@@ -435,12 +469,28 @@ jobs:
             rustledger-parser) SKIP=(-- -- --skip test_streamed_parse_equals_whole_on_files) ;;
           esac
           set +e
+          # Pull requests mutate only the lines the PR changed.
+          IN_DIFF=()
+          if [ "${{ matrix.in_diff || false }}" = "true" ]; then
+            git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+            IN_DIFF=(--in-diff "$RUNNER_TEMP/pr.diff")
+            # Count first (source parsing only, no build). A PR whose changed
+            # lines hold no mutants (comments, tests only) has nothing to
+            # measure, which is a result, not a failure.
+            n=$(cargo mutants --list --package "${{ matrix.package }}" --all-features "${IN_DIFF[@]}" | grep -c . || true)
+            echo "mutants in this PR's diff: $n"
+            if [ "$n" -eq 0 ]; then
+              echo "no_mutants=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           cargo mutants \
             --timeout "$TIMEOUT" \
             --jobs "${{ matrix.jobs }}" \
             --package "${{ matrix.package }}" \
             --shard "${{ matrix.shard }}/${{ matrix.shards }}" \
             --all-features \
+            "${IN_DIFF[@]}" \
             "${SKIP[@]}" \
             2>&1 | tee mutants-output.txt
           rc=${PIPESTATUS[0]}
@@ -459,6 +509,7 @@ jobs:
           esac
       - name: Parse results
         id: results
+        if: steps.run.outputs.no_mutants != 'true'
         run: |
           # Read cargo-mutants' own record, `outcomes.json`, rather than
           # counting lines of caught.txt / missed.txt: it says whether the
@@ -503,6 +554,7 @@ jobs:
           echo "total=$TOTAL" >> "$GITHUB_OUTPUT"
           echo "score=$SCORE" >> "$GITHUB_OUTPUT"
       - name: Summary
+        if: steps.run.outputs.no_mutants != 'true'
         run: |
           # shellcheck disable=SC2129 # one append per line is easier to read in a summary block
           echo "## Mutation Testing Results — ${{ matrix.package }}" >> "$GITHUB_STEP_SUMMARY"
@@ -530,7 +582,7 @@ jobs:
       - name: Upload mutation results
         # Also when the sweep or the checks above failed: a failed baseline's
         # log (mutants.out/log/baseline.log) is the one thing that says why.
-        if: always()
+        if: always() && steps.run.outputs.no_mutants != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           # Per-package AND per-shard: `upload-artifact@v4+` REJECTS a
@@ -544,6 +596,7 @@ jobs:
             mutants-output.txt
           retention-days: 30
       - name: Check mutation score threshold
+        if: steps.run.outputs.no_mutants != 'true'
         run: |
           SCORE="${{ steps.results.outputs.score }}"
           MISSED="${{ steps.results.outputs.missed }}"
@@ -582,7 +635,7 @@ jobs:
       # `::warning::` annotation on the PR diff, satisfying the
       # "PR inline comments for surviving mutants" criterion of #1003.
       - name: Per-plugin mutation floor check
-        if: matrix.package == 'rustledger-plugin'
+        if: matrix.package == 'rustledger-plugin' && steps.run.outputs.no_mutants != 'true'
         env:
           GITHUB_ANNOTATIONS: '1'
           MUTATION_FLOOR: '10'

@@ -19,13 +19,16 @@
 # fixed bug cannot silently return. They are seeded into every run below.
 name: Fuzz
 on:
+  # Any crate: the `select` job narrows this to the targets whose crate or
+  # its workspace dependencies changed. The old list named only the five
+  # crates that own a fuzz/ dir, so a rustledger-core change, which every
+  # target links, fuzzed nothing.
   pull_request:
     paths:
-      - 'crates/rustledger-parser/**'
-      - 'crates/rustledger-query/**'
-      - 'crates/rustledger-booking/**'
-      - 'crates/rustledger-loader/**'
-      - 'crates/rustledger-ffi-wasi/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - '.github/workflows/fuzz.yml'
   schedule:
     # Nightly at 4 AM UTC
@@ -83,6 +86,114 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Picks the targets to run and emits them as the `fuzz` matrix.
+  #
+  # Scheduled and dispatched runs take every target. A pull request takes only
+  # the targets whose crate, or a workspace crate that crate depends on, the PR
+  # changed: a query-only PR used to replay all 11 corpora, including the
+  # parser oracles' 10-30 minute loads, for code they never reach. 39 of 53 PR
+  # runs were then cancelled by the next push. A change to this workflow, the
+  # lockfile, the root manifest or the toolchain still selects everything.
+  select:
+    name: Select targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its first parent: `HEAD^1..HEAD` is the PR.
+          fetch-depth: 2
+      - name: Select fuzz targets
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # One job per target; the crate travels with it because `cargo fuzz`
+          # must run inside the crate that owns `fuzz/`. This replaced four
+          # near-identical job blocks that each carried their own copy of the
+          # duration logic, crash check and upload steps — four places to keep in
+          # step, which is three too many.
+          #
+          # Optional keys:
+          #   seed_from       other targets' corpora, added to this one on EVERY
+          #                   run.
+          #   bootstrap_from  the same, but only while the `fuzz-corpus` branch
+          #                   holds nothing for this target yet.
+          #   replay_budget   seconds a discovery run allows for loading the
+          #                   corpus, ON TOP of the mutation budget (default 300;
+          #                   the other targets load in 0-170 s). libFuzzer's
+          #                   `-max_total_time` counts from process start and
+          #                   does not interrupt the load, so without this
+          #                   allowance the load comes out of the mutation time.
+          #   timeout         job minutes (default 50). Must hold the build, the
+          #                   fuzz step (replay_budget + mutation budget) and
+          #                   `cmin`, which costs about one more corpus replay.
+          #
+          # Per-target notes:
+          #   fuzz_streamed_eq_whole:
+          #     The streamed parse against the whole-tree one (ADR-0011).
+          #     Seeded from the two parser corpora until the nightly run has
+          #     built its own. Each input runs eighteen streamed and parallel
+          #     parse configurations, so the ~33k-input bootstrap seed takes
+          #     ~32 minutes to load on a hosted runner, and `cmin` as long
+          #     again. In a flat 45-minute job it never reached mutation and
+          #     never published a corpus of its own, so it was re-seeded from
+          #     scratch every night.
+          #   fuzz_format_roundtrip:
+          #     Seeded from `fuzz_parse` on every run, deliberately (see the
+          #     seed step). The formatter's certifier re-parses and re-emits
+          #     each input, so its ~25k-input corpus takes ~9 minutes to load.
+          targets='[
+              {"target": "fuzz_parse", "crate": "rustledger-parser"},
+              {"target": "fuzz_parse_line", "crate": "rustledger-parser"},
+              {"target": "fuzz_green_eq_red", "crate": "rustledger-parser"},
+              {"target": "fuzz_streamed_eq_whole", "crate": "rustledger-parser", "bootstrap_from": "fuzz_parse fuzz_green_eq_red", "replay_budget": 2700, "timeout": 150},
+              {"target": "fuzz_format_roundtrip", "crate": "rustledger-parser", "seed_from": "fuzz_parse", "replay_budget": 1200, "timeout": 90},
+              {"target": "fuzz_query_parse", "crate": "rustledger-query"},
+              {"target": "fuzz_query_execute", "crate": "rustledger-query"},
+              {"target": "fuzz_booking", "crate": "rustledger-booking"},
+              {"target": "fuzz_options", "crate": "rustledger-loader"},
+              {"target": "fuzz_include_path", "crate": "rustledger-loader"},
+              {"target": "fuzz_input_entry", "crate": "rustledger-ffi-wasi"}
+          ]'
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "matrix=$(jq -c . <<<"$targets")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          # Workspace path-dependency graph from cargo itself, not a copy.
+          cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/meta.json"
+          python3 -I - "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/meta.json" "$targets" > "$RUNNER_TEMP/matrix.json" <<'PY'
+          import json, re, sys
+          changed = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+          meta = json.load(open(sys.argv[2]))
+          targets = json.loads(sys.argv[3])
+          everything = any(
+              f in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/fuzz.yml")
+              for f in changed)
+          touched = {m.group(1) for f in changed if (m := re.match(r"crates/([^/]+)/", f))}
+          dirs = {p["name"]: p["manifest_path"].split("/crates/")[-1].split("/")[0]
+                  for p in meta["packages"] if "/crates/" in p["manifest_path"]}
+          deps = {p["name"]: [d["name"] for d in p["dependencies"] if d.get("path")]
+                  for p in meta["packages"]}
+          def reach(name):
+              seen, todo = set(), [name]
+              while todo:
+                  n = todo.pop()
+                  if n not in seen:
+                      seen.add(n)
+                      todo += deps.get(n, [])
+              return {dirs.get(n, n) for n in seen}
+          picked = [t for t in targets if everything or reach(t["crate"]) & touched]
+          print(json.dumps(picked, separators=(",", ":")))
+          PY
+          echo "selected: $(jq -r 'map(.target) | join(" ")' "$RUNNER_TEMP/matrix.json")"
+          echo "matrix=$(cat "$RUNNER_TEMP/matrix.json")" >> "$GITHUB_OUTPUT"
+
   fuzz:
     name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -90,68 +201,15 @@ jobs:
     # most targets replay theirs in under three minutes, the two seeded parser
     # oracles below take ten to thirty. See `replay_budget`.
     timeout-minutes: ${{ matrix.timeout || 50 }}
+    needs: select
+    # Nothing selected: a PR whose changes reach no fuzz target's crate.
+    if: needs.select.outputs.matrix != '[]'
     strategy:
       fail-fast: false
       matrix:
-        # One job per target; the crate travels with it because `cargo fuzz`
-        # must run inside the crate that owns `fuzz/`. This replaced four
-        # near-identical job blocks that each carried their own copy of the
-        # duration logic, crash check and upload steps — four places to keep in
-        # step, which is three too many.
-        #
-        # Optional keys:
-        #   seed_from       other targets' corpora, added to this one on EVERY
-        #                   run.
-        #   bootstrap_from  the same, but only while the `fuzz-corpus` branch
-        #                   holds nothing for this target yet.
-        #   replay_budget   seconds a discovery run allows for loading the
-        #                   corpus, ON TOP of the mutation budget (default 300;
-        #                   the other targets load in 0-170 s). libFuzzer's
-        #                   `-max_total_time` counts from process start and
-        #                   does not interrupt the load, so without this
-        #                   allowance the load comes out of the mutation time.
-        #   timeout         job minutes (default 50). Must hold the build, the
-        #                   fuzz step (replay_budget + mutation budget) and
-        #                   `cmin`, which costs about one more corpus replay.
-        include:
-          - target: fuzz_parse
-            crate: rustledger-parser
-          - target: fuzz_parse_line
-            crate: rustledger-parser
-          - target: fuzz_green_eq_red
-            crate: rustledger-parser
-          # The streamed parse against the whole-tree one (ADR-0011). Seeded
-          # from the two parser corpora until the nightly run has built its own.
-          # Each input runs eighteen streamed and parallel parse configurations,
-          # so the ~33k-input bootstrap seed takes ~32 minutes to load on a
-          # hosted runner, and `cmin` as long again. In a flat 45-minute job it
-          # never reached mutation and never published a corpus of its own, so
-          # it was re-seeded from scratch every night.
-          - target: fuzz_streamed_eq_whole
-            crate: rustledger-parser
-            bootstrap_from: fuzz_parse fuzz_green_eq_red
-            replay_budget: 2700
-            timeout: 150
-          # Seeded from `fuzz_parse` on every run, deliberately (see the seed
-          # step). The formatter's certifier re-parses and re-emits each input,
-          # so its ~25k-input corpus takes ~9 minutes to load.
-          - target: fuzz_format_roundtrip
-            crate: rustledger-parser
-            seed_from: fuzz_parse
-            replay_budget: 1200
-            timeout: 90
-          - target: fuzz_query_parse
-            crate: rustledger-query
-          - target: fuzz_query_execute
-            crate: rustledger-query
-          - target: fuzz_booking
-            crate: rustledger-booking
-          - target: fuzz_options
-            crate: rustledger-loader
-          - target: fuzz_include_path
-            crate: rustledger-loader
-          - target: fuzz_input_entry
-            crate: rustledger-ffi-wasi
+        # Built by the `select` job above; the target list and what each key
+        # means live there.
+        include: ${{ fromJSON(needs.select.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -518,9 +576,11 @@ jobs:
               echo "# fuzz-corpus"
               echo ""
               echo "libFuzzer corpora, one directory per target, published nightly by"
+              # shellcheck disable=SC2016 # literal Markdown backticks
               echo '`.github/workflows/fuzz.yml` and replayed by every PR run.'
               echo ""
               echo "Machine-maintained; do not hand-edit. Crash regressions belong in-tree"
+              # shellcheck disable=SC2016 # literal Markdown backticks
               echo 'under `crates/<crate>/fuzz/regressions/<target>/`, not here.'
             } > "$CORPUS/README.md"
           fi

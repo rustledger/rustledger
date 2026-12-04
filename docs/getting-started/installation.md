@@ -75,6 +75,29 @@ Download from [GitHub Releases](https://github.com/rustledger/rustledger/release
 
 Replace `<VERSION>` with the release version (e.g., `0.15.0`).
 
+#### Verify a download
+
+Every release carries `SHA256SUMS`, covering all of its assets:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+Every asset, and every binary inside the archives, also has a signed
+[build provenance attestation](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds):
+proof that it was built by this repository's release workflow from the tagged
+source. Check one with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify rustledger-v<VERSION>-x86_64-unknown-linux-gnu.tar.gz --repo rustledger/rustledger
+gh attestation verify rledger --repo rustledger/rustledger   # an extracted binary works too
+```
+
+To verify offline, download the release's `rustledger-v<VERSION>.sigstore.json`
+bundle and add `--bundle rustledger-v<VERSION>.sigstore.json`. The release also
+carries a CycloneDX SBOM, `rustledger-v<VERSION>.cdx.json`, listing every crate
+`rledger` links.
+
 ## Plugin Runtimes
 
 The install routes above do not all give the same `rledger`. Release binaries are built without the WASM and Python plugin runtimes, on purpose (smaller, and no plugin sandbox to trust). They run every [built-in native plugin](../reference/plugins.md#built-in-plugins), but not:

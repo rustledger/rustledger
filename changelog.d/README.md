@@ -43,6 +43,14 @@ CI runs the same check, and fails a PR that edits `CHANGELOG.md` directly. A
 deliberate direct edit, such as correcting an entry already in
 `CHANGELOG.md`, needs the `changelog-direct` label on the PR.
 
+## Release notes
+
+Your fragment is also your change's entry in the release notes: the release PR
+renders the pending fragments with `scripts/changelog.py notes` (Breaking
+first, then Added, Fixed, Performance and the rest) before assembling them, and
+that text is the GitHub release's body. A Breaking fragment should say what a
+user has to change.
+
 ## Assembling
 
 The maintainer folds the fragments into `CHANGELOG.md` in the release PR (see

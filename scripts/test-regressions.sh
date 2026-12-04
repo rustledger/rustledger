@@ -172,8 +172,10 @@ run_assertion() {
 
 for f in "$TESTS_DIR"/issue-*.beancount; do
   if [ ! -f "$f" ]; then
-    echo "No regression tests found in $TESTS_DIR"
-    exit 0
+    # The glob matched nothing. A regression suite that finds no tests must
+    # not pass (AGENTS.md: availability-gated tests fail loudly).
+    echo "No regression tests found in $TESTS_DIR" >&2
+    exit 1
   fi
 
   BASENAME=$(basename "$f")

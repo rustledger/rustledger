@@ -29,9 +29,13 @@ build-wasm-pack:
 # TEST
 # ============================================================================
 
-# Run all tests
+# Run all tests, as CI's `Test` and `Doctests` jobs do (ci.yml): the whole
+# workspace (without `--workspace` cargo stops at default-members, which
+# leaves out rustledger-wasm and the FFI crates), all features. The component
+# parity tests need the wasip2 build; CI runs them in `Component Parity`.
 test:
-    cargo nextest run
+    cargo nextest run --workspace --all-features --exclude rustledger-ffi-component-tests
+    cargo test --workspace --doc --all-features
 
 # Run tests with standard cargo test
 test-cargo:
@@ -43,8 +47,10 @@ test-cov:
     cargo llvm-cov report --html
 
 # Run property tests with more iterations
+# (No crate has a `proptest` feature: the property tests are ordinary tests,
+# and PROPTEST_CASES raises their case count.)
 test-prop iterations="10000":
-    PROPTEST_CASES={{iterations}} cargo test --features proptest
+    PROPTEST_CASES={{iterations}} cargo test --workspace --all-features
 
 # Run tests only for crates with uncommitted changes (fast pre-push check)
 test-changed:
@@ -88,9 +94,9 @@ test-one name:
 # LINT & FORMAT
 # ============================================================================
 
-# Run clippy
+# Run clippy, as CI's `Clippy` job does
 clippy:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --all-features --all-targets -- -D warnings
 
 # Format code
 fmt:
@@ -102,7 +108,7 @@ fmt-check:
 
 # Run all lints
 lint: clippy fmt-check
-    cargo doc --no-deps --all-features
+    RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --all-features --no-deps
     @echo "✓ All lints passed"
 
 # ============================================================================
@@ -160,7 +166,10 @@ fuzz target duration="60":
 #
 # These recipes are the local counterpart to the scheduled `Mutation
 # Testing` workflow (.github/workflows/mutation.yml); see issue #1238.
-# `--all-features` mirrors that job so local results match CI (e.g. the
+# `--all-features` (cargo-mutants' own flag, NOT after `--`: there it reached
+# only `cargo test`, so every mutant built with default features and then
+# rebuilt for its test phase; see mutation.yml) mirrors that job so local
+# results match CI (e.g. the
 # `fuzz`-gated constructors in rustledger-core are mutated). Filtering
 # config lives in .cargo/mutants.toml.
 
@@ -169,11 +178,11 @@ fuzz target duration="60":
 # are reviewed by hand — add a test, or annotate why un-killable. Pass extra
 # cargo-mutants args through, e.g. `just mutants --file src/inventory/booking.rs`.
 mutants *ARGS:
-    cargo mutants --package rustledger-core --package rustledger-parser {{ARGS}} -- --all-features
+    cargo mutants --all-features --package rustledger-core --package rustledger-parser {{ARGS}}
 
 # Same audit scoped to a single crate, e.g. `just mutants-crate rustledger-core`.
 mutants-crate package *ARGS:
-    cargo mutants --package {{package}} {{ARGS}} -- --all-features
+    cargo mutants --all-features --package {{package}} {{ARGS}}
 
 # ============================================================================
 # TLA+

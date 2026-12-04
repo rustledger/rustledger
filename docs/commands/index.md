@@ -23,7 +23,8 @@ rustledger provides several commands for working with beancount ledgers.
 | [split](split.md) | Split a file into one file per year or month |
 | [merge](merge.md) | Inline a ledger's includes back into one file |
 | compat | Install or uninstall bean-* compatibility wrapper scripts |
-| [lint](lint.md) | Non-fatal advisory passes (transfer pairs, linked transit transfers, closed accounts with a balance, control characters) |
+| explain | Explain a validation error code (e.g. `E2001`), or list all codes |
+| [lint](lint.md) | Non-fatal advisory passes (transfer pairs, linked transit transfers, transactions across account groups, closed accounts with a balance, control characters) |
 | completions | Generate shell completions |
 
 ## Global Options
@@ -31,10 +32,14 @@ rustledger provides several commands for working with beancount ledgers.
 These options work with all commands:
 
 ```
--P, --profile <PROFILE>  Use a specific profile from config
--h, --help               Print help information
--V, --version            Print version information
+-P, --profile <PROFILE>            Use a specific profile from config
+    --plugin-max-time-secs <SECS>  Time budget for each WASM or Python plugin call and WASM importer call (default: 30, or `[plugins] max_time_secs`)
+    --plugin-max-memory-mb <MB>    Memory cap, in MiB, for each WASM or Python plugin or WASM importer call (default: 256, or `[plugins] max_memory_mb`; at most 4096)
+-h, --help                         Print help
+-V, --version                      Print version
 ```
+
+See [Plugin Time Budget](../getting-started/configuration.md#plugin-time-budget) and [Plugin Memory Cap](../getting-started/configuration.md#plugin-memory-cap).
 
 ## Specifying the Ledger File
 
@@ -57,8 +62,8 @@ rledger check -P personal
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Error (validation errors, file not found, etc.) |
-| 2 | Invalid usage (bad arguments) |
+| 1 | Error (validation errors, a query or report that failed, etc.) |
+| 2 | Invalid usage (bad arguments, no `FILE` and no configured default), or a command that could not run on its input: `check` on a file it cannot read, `format` on a file with parse errors, a `lint` that cannot answer, a `split` or `merge` that failed |
 
 ## Bean-\* Aliases
 

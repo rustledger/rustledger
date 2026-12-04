@@ -75,5 +75,5 @@
 ## Custom
 
 ```beancount
-2024-01-01 custom "budget" "Expenses:Food" 500 USD
+2024-01-01 custom "budget" Expenses:Food "monthly" 500.00 USD
 ```

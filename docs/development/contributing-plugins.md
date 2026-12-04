@@ -91,10 +91,9 @@ impl NativePlugin for MyPlugin {
     }
 }
 
-// Mark the plugin's pass — runs post-booking, like most plugins.
-// If your plugin synthesizes directives (e.g. injected `Open`s) that the
-// loader's pre-booking Early validation depends on, implement `SynthPlugin`
-// instead.
+// Mark the plugin's pass — runs post-booking, where it is declared, like
+// every plugin but document discovery (the one `SynthPlugin`, which
+// beancount runs ahead of every declared plugin).
 impl RegularPlugin for MyPlugin {}
 ````
 
@@ -117,14 +116,12 @@ separately-typed `Vec`s, one per pass — add your plugin to the
 
 ```rust
 static GLOBAL_REGISTRY: LazyLock<NativePluginRegistry> = LazyLock::new(|| {
-    let synth: Vec<Box<dyn SynthPlugin>> = vec![
-        Box::new(AutoAccountsPlugin),
-        // ... other synth plugins ...
-    ];
+    let synth: Vec<Box<dyn SynthPlugin>> = vec![Box::new(DocumentDiscoveryPlugin)];
     let regular: Vec<Box<dyn RegularPlugin>> = vec![
-        // ... existing regular plugins ...
+        Box::new(AutoAccountsPlugin),
         Box::new(ImplicitPricesPlugin),
         Box::new(CheckCommodityPlugin),
+        // ... other regular plugins ...
         // Add your plugin to the appropriate list
         Box::new(MyPlugin),
     ];
@@ -132,13 +129,20 @@ static GLOBAL_REGISTRY: LazyLock<NativePluginRegistry> = LazyLock::new(|| {
 });
 ```
 
-### 3. Prefix Aliases (Automatic)
+### 3. Module Paths
 
-Plugin name lookups automatically strip well-known prefixes — short
-names (`"my_plugin"`) and fully-qualified module paths
-(`"beancount.plugins.my_plugin"`, `"beancount_reds_plugins.my_plugin.my_plugin"`)
-both resolve through the same `find_synth` / `find_regular` calls.
-No explicit alias registration is needed.
+`find_synth` / `find_regular` resolve a `plugin` reference through
+`rustledger_plugin::native_plugin_name`, which accepts exactly three forms:
+the bare name (`"my_plugin"`), beancount's module path for it
+(`"beancount.plugins.my_plugin"`), and the exact module path of a
+third-party plugin the native one stands in for. Any other dotted name is
+not native, as in beancount, where a misspelled module fails to import.
+
+If your plugin replaces a third-party Python plugin, add its module path to
+`THIRD_PARTY_MODULES` in `crates/rustledger-plugin/src/native/mod.rs`
+(for example `("beancount_reds_plugins.zerosum.zerosum", "zerosum")`), and
+list it in `docs/reference/plugins.md`. A reference is never matched by its
+last dotted segment alone.
 
 ### 4. Write Tests
 
@@ -232,7 +236,7 @@ fn make_input(directives: Vec<DirectiveWrapper>) -> PluginInput {
         directives,
         options: PluginOptions {
             operating_currencies: vec!["USD".to_string()],
-            title: None,
+            ..PluginOptions::default()
         },
         config: None,
     }
@@ -364,10 +368,12 @@ them with none, and the LSP publishes them on the edited document. The
 `surface_parity` test allowlists that difference, by contract, with its
 reason. With no `filename` and `lineno` it gets
 `SYNTHESIZED_FILE_ID` and a zero span, and its errors have no location.
-If your plugin synthesizes `Open` or `Document`
-directives that the loader's pre-booking Early validation depends on,
-implement `SynthPlugin` (instead of `RegularPlugin`) so the loader runs it
-in the synth pass:
+A plugin that inserts directives, `Open`s included, is still a
+`RegularPlugin`, run where it is declared after booking, as beancount runs
+it: `auto_accounts` is one, and the loader's Early validation reads the
+opens it will insert from a provisional view (`early_validation_view`).
+`SynthPlugin` is only for a plugin beancount runs ahead of every declared
+plugin, which today is document discovery alone:
 
 ```rust
 impl SynthPlugin for MyPlugin {}
@@ -494,12 +500,25 @@ fn parse_config(config: &Option<String>) -> PluginConfig {
             match key.trim() {
                 "threshold" => result.threshold = value.parse().unwrap_or(1000.0),
                 "strict" => result.strict = value == "true",
-                _ => {} // Ignore unknown keys
+                _ => {} // Unknown key: see below
             }
         }
     }
     result
 }
+```
+
+A config the plugin cannot use is reported, not silently replaced by
+defaults, as beancount's plugins report theirs: return the input unchanged
+(every index as `PluginOp::Keep`) with an error marked
+`PluginError::mark_failed()`, which the host reports as the plugin failing
+rather than as a finding about the ledger.
+
+```rust
+return PluginOutput {
+    ops: (0..input.directives.len()).map(PluginOp::Keep).collect(),
+    errors: vec![PluginError::error(format!("invalid config: {config_str}")).mark_failed()],
+};
 ```
 
 ## Documentation Requirements

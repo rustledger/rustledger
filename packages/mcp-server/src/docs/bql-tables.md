@@ -1,10 +1,11 @@
 # BQL Tables
 
-BQL queries run against these implicit tables:
+A query with no `FROM` reads the postings table. `FROM #name` reads one of the
+system tables instead.
 
-## entries (default)
+## Postings (default)
 
-The main table containing all postings from transactions.
+One row per posting of every transaction. Common columns:
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -18,11 +19,23 @@ The main table containing all postings from transactions.
 | tags | set | Transaction tags |
 | links | set | Transaction links |
 
-## balances
+`FROM #postings` reads the same rows.
 
-Pre-aggregated account balances.
+## System Tables
 
-| Column | Type | Description |
-|--------|------|-------------|
-| account | string | Account name |
-| balance | inventory | Total balance |
+| Table | Rows |
+|-------|------|
+| `#entries` | Every directive |
+| `#transactions` | Every transaction |
+| `#accounts` | Every account, with its `open` and `close` directives |
+| `#balances` | `balance` assertions: `date`, `account`, `amount`, `tolerance`, `discrepancy` |
+| `#commodities` | `commodity` directives |
+| `#documents` | `document` directives |
+| `#events` | `event` directives |
+| `#notes` | `note` directives |
+| `#prices` | `price` directives |
+
+In the `rledger query` shell, `.describe <table>` lists a table's columns.
+
+For account balances, use the `BALANCES` statement or
+`SELECT account, sum(position) GROUP BY account`.

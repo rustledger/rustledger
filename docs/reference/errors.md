@@ -5,32 +5,101 @@ description: Validation errors and how to fix them
 
 # Error Codes Reference
 
-This page documents validation errors that `rledger check` can report.
+This page documents the diagnostics `rledger check` can report: load, parse, validation, booking, option and plugin errors. `rledger explain CODE` prints the explanation of any code `rledger check` prints (`rledger explain` lists them all).
 
 ## Error Format
 
-Errors are displayed as:
+`rledger check` prints each error with its code, its message, and the source lines it points at:
 
-```
-file.beancount:42: error[E1001]: Account not opened
+```text
+E1001
+
+  x Account Expenses:X was never opened
+   ,-[ledger.beancount:2:1]
+ 1 |     2024-01-01 open Assets:A
+ 2 | ,-> 2024-01-02 * "x"
+ 3 | |     Assets:A  1 USD
+ 4 | |->   Expenses:X
+   : `---- here
+   `----
+✗ 1 error
 ```
 
-Format: `file:line: error[code]: message`
+Some diagnostics, such as option and plugin errors, are printed on one line:
+
+```text
+ledger.beancount:2: warning[E7010]: Option "account_previous_balances" names a leaf under the equity root, ...
+```
+
+`rledger check --format json` gives every diagnostic as a record with its file, line and column range, severity, phase, code and message.
+
+Errors are listed in the order the pipeline raises them, as beancount lists them: load and parse errors first, then a missing document (`E8001`), then the plugins' errors, then the other validation findings. Columns count characters, not bytes.
 
 ## Error Code Categories
 
 | Range | Category |
 |-------|----------|
+| E0xxx | Load errors (files and includes) |
+| Pxxxx | Parse errors |
 | E1xxx | Account errors |
 | E2xxx | Balance errors |
 | E3xxx | Transaction errors |
 | E4xxx | Booking/lot errors |
 | E5xxx | Currency errors |
-| E6xxx | Metadata errors |
 | E7xxx | Option errors |
-| E8xxx | Document errors |
+| E8xxx | Document and plugin errors |
 | E10xxx | Date warnings/info |
 | E11xxx | Budget errors |
+| `BOOK` | Booking or interpolation failures no E4xxx code describes |
+| `PLUGIN` | Errors and warnings a plugin reports |
+| `LOAD` | A file's parse errors folded into one, from a program that runs the pipeline without taking them out first |
+
+## Load Errors (E0xxx)
+
+Raised while reading the ledger file and the files it `include`s. An error about an included file is reported at its `include` line.
+
+| Code | Meaning |
+|------|---------|
+| E0001 | A file cannot be read: missing, unreadable, or a directory |
+| E0002 | Include cycle, reported at the `include` that closed it |
+| E0003 | An `include` path escapes the ledger directory |
+| E0004 | A file included more than once ("Duplicate filename", as in beancount), or an encrypted file that cannot be decrypted |
+| E0005 | A glob `include` matches no files |
+| E0006 | A glob `include` pattern is invalid |
+| E0007 | The include tree loads more files than the loader's limit |
+
+## Parse Errors (Pxxxx)
+
+Parse errors follow beancount's grammar: a line beancount reports gets as many errors as `bean-check` gives it, and a line its error recovery swallows gets none. A directive beancount's grammar discards is left out of the loaded ledger, so it causes no follow-on balance or account errors. Most syntax errors are `P0012`, whose message names the offending token. Run `rledger explain P0012` (or any other code) for the details.
+
+| Code | Meaning |
+|------|---------|
+| P0001 | Unexpected character |
+| P0002 | Unexpected end of file |
+| P0003 | Expected a different token |
+| P0004 | Invalid date |
+| P0005 | Invalid number |
+| P0006 | Invalid account |
+| P0007 | Invalid currency |
+| P0008 | Unclosed string |
+| P0009 | Invalid escape sequence |
+| P0010 | Missing required field |
+| P0011 | Indentation error |
+| P0012 | Syntax error (also bytes that are not UTF-8, one error per invalid run) |
+| P0013 | Missing final newline |
+| P0014 | Expected an account name |
+| P0015 | Invalid date value |
+| P0016 | Expected an amount |
+| P0017 | Expected a currency after a number |
+| P0018 | Invalid account format |
+| P0019 | Expected a directive after the date |
+| P0020 | `poptag` of a tag never pushed |
+| P0021 | `pushtag` never popped |
+| P0022 | `popmeta` of a key never pushed |
+| P0023 | `pushmeta` never popped |
+| P0024 | Deprecated pipe symbol |
+| P0025 | Invalid booking method |
+| P0026 | Byte-order mark inside the file |
 
 ## Account Errors (E1xxx)
 
@@ -64,7 +133,7 @@ Or use `rledger doctor missing-open` to generate them.
 
 ### E1003: Account Used After Close
 
-**Cause**: Transaction on an account after its `close` date.
+**Cause**: A transaction, or a `pad` (its target or its source account), dated after the account's `close` date. On the close date itself the account is still active.
 
 **Example**:
 
@@ -117,7 +186,7 @@ Or use `rledger doctor missing-open` to generate them.
 
 ### E2002: Balance Exceeds Tolerance
 
-**Cause**: Balance is off by more than the allowed tolerance.
+**Cause**: A balance assertion written with an explicit tolerance (`2024-01-31 balance Assets:Bank  100.00 ~ 0.05 USD`) is off by more than that tolerance. An assertion without one that fails is `E2001`.
 
 **Fix**: Adjust the balance assertion or find the discrepancy.
 
@@ -490,6 +559,14 @@ matching `bean-check`, so this is a warning rather than an error.
 
 **Fix**: Remove duplicate option directives, or rely on the last one deliberately.
 
+### E7004: Deprecated Option
+
+**Cause**: A deprecated option was set: `inferred_tolerance_multiplier` (renamed
+`tolerance_multiplier`), `allow_pipe_separator`, or
+`allow_deprecated_none_for_tags_and_links`. The message names what replaces it.
+
+**Fix**: Use the replacement the message names, or remove the option.
+
 ### E7005: Option May Not Be Set
 
 **Cause**: A read-only option was set: `filename`, or `plugin`
@@ -497,6 +574,13 @@ matching `bean-check`, so this is a warning rather than an error.
 top-level file or an included one.
 
 **Fix**: Load a plugin with the `plugin` directive: `plugin "module.name"`.
+
+### E7006: Documents Directory Does Not Exist
+
+**Cause**: An `option "documents"` names a directory that does not exist. A
+relative path resolves against the directory of the top-level ledger.
+
+**Fix**: Create the directory or correct the path.
 
 ### E7008: Invalid Account Type Name
 
@@ -605,6 +689,18 @@ A relative document path is resolved next to the file the `document` directive i
 **Cause**: A Python plugin was referenced in a build without the plugin runtimes. Release binaries (GitHub Releases, Homebrew, Scoop, `cargo binstall`) are built that way on purpose. A WASM plugin in such a build is the same error under the code `PLUGIN` ("requires the wasm-plugins feature"), and `check --plugin` and `extract --wasm-importer` stop with a message saying the runtimes are missing.
 
 **Fix**: Install with `cargo install rustledger` (or build from source with default features), which includes the Python and WASM plugin runtimes; or use a built-in native plugin. See [Plugin Runtimes](../getting-started/installation.md#plugin-runtimes).
+
+### E8006: Plugin Skipped in the Editor (Information)
+
+**Cause**: The language server does not run WASM or Python plugins, in any build. It marks each such `plugin` line with this information diagnostic, since its verdict on the ledger can differ from `rledger check`.
+
+**Fix**: None needed; run `rledger check` for the full result.
+
+### PLUGIN: Plugin Error
+
+**Cause**: A plugin reported an error or a warning, failed, or returned an entry that is not valid (its changes are then discarded). Also used for a WASM plugin in a build without the WASM runtime, and for a plugin path outside the ledger directory. The native validation plugins report beancount's messages, as errors, at the entries beancount reports them on.
+
+**Fix**: Read the message, which names the plugin; for a built-in plugin, see the [Plugins Reference](plugins.md) for what it checks.
 
 ## Date Warnings (E10xxx)
 

@@ -209,10 +209,18 @@ include "transactions.beancount"
 rledger check main.beancount
 ```
 
-Errors show file paths:
+Errors name the file and line they are in:
 
 ```
-accounts.beancount:15: error: Duplicate account open
+E1002
+
+  x Account Assets:Bank is already open (opened on 2020-01-01)
+   ,-[accounts.beancount:2:1]
+ 1 | 2020-01-01 open Assets:Bank
+ 2 | 2020-01-02 open Assets:Bank
+   : ^^^^^^^^^^^^^^|^^^^^^^^^^^^^
+   :               `-- here
+   `----
 ```
 
 ### Query Across Files
@@ -252,11 +260,8 @@ Point your editor to `main.beancount`. The LSP follows includes automatically.
 
 ### Duplicate Definitions
 
-If you get duplicate account errors, ensure accounts are only opened once:
-
-```bash
-rledger query main.beancount "SELECT DISTINCT account" | sort | uniq -d
-```
+If you get duplicate account errors (`E1002`), ensure accounts are only opened
+once. `rledger check` reports each second `open` at its file and line, as above.
 
 ### Missing Includes
 
@@ -264,7 +269,7 @@ Check for typos in include paths:
 
 ```bash
 rledger check main.beancount
-# Will error on missing files
+# E0001: failed to read included file …, at the include directive
 ```
 
 ### Circular Includes
@@ -278,6 +283,9 @@ include "b.beancount"  ; DON'T if b includes a
 ; b.beancount
 include "a.beancount"  ; Creates circular dependency
 ```
+
+`rledger check` reports a cycle (`E0002`) at the `include` that closes it,
+naming the whole chain of files.
 
 ## See Also
 

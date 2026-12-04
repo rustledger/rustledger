@@ -284,6 +284,21 @@ Select which importer to use:
 rledger extract --importer credit_card chase-card.csv
 ```
 
+Without `--importer`, an entry is chosen by its `filename_pattern`. When several
+entries match a file, extract reads the file's header and keeps only the entries
+whose named columns are all present, so two exports that share a file name but
+differ in their columns (`Amount (GBP)` and `Amount (EUR)`) each find their own
+entry. If more than one entry is still left, or an entry cannot be judged by the
+header (index or default columns only, no header, OFX, `preprocess`), extract
+refuses and lists, per entry, which of its columns the header lacks; pass
+`--importer` then.
+
+Flags given on the command line override the entry: the precedence is built-in
+default, then the entry, then the flag, so `--account`, `--currency`,
+`--invert-sign`, `--skip-rows` and every column flag behave exactly as if their
+key were written in the entry. One entry can therefore serve several accounts at
+the same bank (`--importer chase --account Assets:Bank:Chase:Savings`).
+
 Or specify a custom config path:
 
 ```bash
@@ -357,7 +372,8 @@ Only transactions posting to the importer's account, in the same commodity,
 are compared. A new transaction is a duplicate when:
 
 1. it shares an id link (`^ofx-…` from OFX, `^csv-…` from
-   `transaction_id_column`) with an existing transaction and moves the same
+   `transaction_id_column`, `^wasm-<importer>/…` from a WASM importer) with an
+   existing transaction and moves the same
    amount, whatever the date or text say; or
 1. it has the same date and amount as an existing transaction and the same
    or a similar payee/narration — unless both carry ids of the same kind and
@@ -372,9 +388,10 @@ with no payee or narration match when date and amount do, so a statement with
 no description column still re-imports to nothing; such a skip is flagged on
 stderr (`-- check: nothing but the date and amount ties these together`),
 because two different description-less rows on one day for one amount cannot
-be told apart. Text is compared case-insensitively but is not Unicode
-normalized: `é` written as one character and as `e` plus a combining accent
-differ. Which rows are kept does
+be told apart. Text is compared case-insensitively and in either Unicode
+normalization form: `é` written as one character and as `e` plus a combining
+accent match. Compatibility forms (`ﬁ` and `fi`, `²` and `2`, full-width
+letters) deliberately do not. Which rows are kept does
 not depend on the order the statement or the ledger lists them in.
 
 Each existing transaction absorbs at most one new one, so two identical

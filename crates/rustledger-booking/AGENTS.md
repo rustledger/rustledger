@@ -10,9 +10,14 @@ This crate handles transaction interpolation, balancing, and padding. It impleme
 
 | File | Purpose |
 |------|---------|
-| `lib.rs` | Public API, tolerance/residual calculations |
+| `lib.rs` | Public API, tolerance/residual calculations (`transaction_tolerances`, `calculate_residual`, `calculate_residual_precise`) |
+| `book.rs` | `BookingEngine`: lot matching, cost resolution, capital gains, applying transactions to the running inventories |
 | `interpolate.rs` | Fill in missing amounts to balance transactions |
 | `pad.rs` | Expand pad directives into balance adjustments |
+| `record.rs` | `BookingRecord`: what booking computed, for Late validation to read instead of recomputing |
+| `unread.rs` | `UnreadInventories`: the accounts whose running inventory booking never reads |
+
+The parallel booking of large ledgers lives in the loader (`rustledger-loader/src/parallel_booking.rs`); the lot-matching methods themselves are on `rustledger_core::Inventory` (`crates/rustledger-core/src/inventory/booking.rs`).
 
 ## Core Concepts
 
@@ -83,18 +88,20 @@ let amount = 5.00_f64;
 # Unit tests
 cargo test -p rustledger-booking
 
-# Run against Python beancount test files
-./scripts/compare-with-beancount.sh
+# Differential booking fuzz against Python beancount (needs beancount
+# importable and a release rledger; see the script's docstring). The
+# semantic differential, scripts/compat-semantic-parity.py, runs in CI.
+python3 scripts/compat-booking-fuzz.py --rledger target/release/rledger
 ```
 
 ## Common Tasks
 
 ### Adding a New Booking Method
 
-1. Add variant to booking method enum
-1. Implement interpolation logic in `interpolate.rs`
+1. Add a variant to `rustledger_core::BookingMethod`
+1. Implement its lot selection in `rustledger-core/src/inventory/booking.rs`
 1. Add comprehensive test cases
-1. Compare with Python beancount output
+1. Compare with Python beancount (`scripts/compat-booking-fuzz.py`)
 
 ### Debugging Balance Errors
 

@@ -9,12 +9,15 @@ Drop-in replacement for Beancount CLI tools. Pure Rust, more than 10x faster tha
 | `rledger check` | Validate ledger files |
 | `rledger query` | Run BQL queries |
 | `rledger format` | Auto-format beancount files |
+| `rledger split` | Split a file into one file per year or month, plus a root of includes |
+| `rledger merge` | Merge a file and everything it includes back into one file |
 | `rledger report` | Generate reports (balances, stats) |
 | `rledger doctor` | Debug ledger issues |
 | `rledger extract` | Import from CSV/OFX |
 | `rledger price` | Fetch commodity prices |
 | `rledger add` | Add transactions to beancount files |
 | `rledger lint` | Non-fatal advisory passes (e.g. detect transfer pairs) |
+| `rledger explain` | Explain an error code (e.g. `E2001`), or list all codes |
 | `rledger config` | Manage configuration |
 | `rledger compat` | Install/uninstall bean-* wrapper scripts |
 | `rledger completions` | Generate shell completions |

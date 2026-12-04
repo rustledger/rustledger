@@ -29,8 +29,9 @@ println!("Processed {} directives", ledger.directives.len());
 ## Cargo Features
 
 - `cache` (default) - Enable rkyv-based binary caching for faster loads
-- `full` (default) - Full processing pipeline (booking + plugins + validation); required for the `load` / `process` API used in the example above
-- `booking` / `plugins` / `validation` - Individual processing features (enabled together by `full`)
+- `full` (default) - Plugins and validation on top of booking, as Python's `loader.load_file()` runs them
+- `plugins` / `validation` - Individual processing features (enabled together by `full`). Booking is not optional: `load` and `process` always book
+- `native-plugins` / `wasm-plugins` / `python-plugins` - Plugin runtimes, passed through to `rustledger-plugin`
 
 ## License
 

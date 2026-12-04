@@ -16,6 +16,8 @@ rustledger can be configured via environment variables, config files, and comman
 | `RLEDGER_PROFILE`    | Active profile name                                                     | `business`           |
 | `NO_COLOR`           | Disable colored output                                                  | `1`                  |
 
+Variables that turn off or tune loading are listed with `rledger check`, and apply to every command that loads a ledger: the load cache (`BEANCOUNT_DISABLE_LOAD_CACHE`, `BEANCOUNT_LOAD_CACHE_FILENAME`; see [Cache File](../commands/check.md#cache-file)), and the parallel and tree-less parse and parallel booking (`RLEDGER_PARALLEL_PARSE`, `RLEDGER_PARSE_THREADS`, `RAYON_NUM_THREADS`, `RLEDGER_TREELESS_PARSE`, `RLEDGER_DIRECT_PARSE`, `RLEDGER_BOOKING_THREADS`; see [Parallel Parsing](../commands/check.md#parallel-parsing)).
+
 Set in your shell profile (`~/.bashrc`, `~/.zshrc`):
 
 ```bash

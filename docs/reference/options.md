@@ -330,7 +330,9 @@ option "plugin_processing_mode" "raw"
 Values:
 
 - `default`: Normal processing
-- `raw`: Skip some validations
+- `raw`: Accepted and recorded for compatibility; rledger does not read it, so plugins run as under `default`
+
+Any other value is `E7002`, and the option keeps its previous mode.
 
 ## File Options
 
@@ -379,7 +381,7 @@ directory below the filesystem root.
 | `account_previous_earnings` | string | Equity:Earnings:Previous | Retained earnings account |
 | `account_previous_conversions` | string | Equity:Conversions:Previous | Previous conversions account |
 | `account_current_earnings` | string | Equity:Earnings:Current | Current earnings account |
-| `account_current_conversions` | string | - | Current conversions account |
+| `account_current_conversions` | string | Equity:Conversions:Current | Current conversions account |
 | `account_unrealized_gains` | string | - | Unrealized gains account |
 | `account_rounding` | string | - | Rounding errors account (accepted; inert, as in beancount 3) |
 | `conversion_currency` | string | - | Currency for conversions |
@@ -410,8 +412,7 @@ option "operating_currency" "USD"
 option "booking_method" "FIFO"
 option "render_commas" "TRUE"
 
-option "account_previous_balances" "Equity:Opening-Balances"
-option "account_unrealized_gains" "Income:Capital-Gains:Unrealized"
+option "account_previous_balances" "Opening-Balances"
 
 option "documents" "/home/user/finances/receipts"
 

@@ -15,6 +15,8 @@ A beancount file is a plain text file (typically `.beancount` extension) contain
 - Options (configuration)
 - Comments
 
+The file must be UTF-8. Bytes that are not valid UTF-8 are an error where beancount reports one: outside a string, each invalid run is an invalid token (`P0012`); inside a string, an error on the line the string ends on. Only a comment may hold them. Convert an older file with `iconv -f latin1 -t utf-8 old.beancount > new.beancount`.
+
 ```beancount
 ; This is a comment
 option "title" "My Finances"
@@ -33,6 +35,8 @@ option "title" "My Finances"
 ; Semicolon comment (anywhere on line)
 * Org-mode header (treated as comment at start of line)
 ```
+
+As in beancount, a line that starts at column 0 with `*`, `:`, `#`, `!`, `&`, `?` or `%` followed by more text is ignored like a comment. A marker alone on its line (a bare `#`, `%` or `*`) is a parse error, as it is in beancount.
 
 ## Directives
 
@@ -94,7 +98,7 @@ Record a financial transaction.
 Full syntax:
 
 ```
-DATE [FLAG] ["PAYEE"] "NARRATION" [TAGS] [LINKS]
+DATE FLAG ["PAYEE"] "NARRATION" [TAGS] [LINKS]
   [METADATA]
   ACCOUNT  [AMOUNT] [COST] [PRICE]
   ACCOUNT  [AMOUNT] [COST] [PRICE]
@@ -114,6 +118,8 @@ account already holds, as in Python beancount; see
 | `*` | Cleared/completed transaction |
 | `!` | Pending/flagged transaction |
 
+The flag is required, as in beancount: write `txn` for `*` if you prefer a keyword. A transaction with no flag after its date (`2024-01-15 "Coffee"`) is a parse error.
+
 #### Tags and Links
 
 ```beancount
@@ -124,6 +130,8 @@ account already holds, as in Python beancount; see
 
 - **Tags**: `#tagname` - categorize transactions
 - **Links**: `^linkname` - connect related transactions
+
+Tags and links may also go on indented lines between the header and the first posting. A tags-and-links line after the first posting is a parse error, and its tags are not kept, as in beancount.
 
 ### Balance
 
@@ -266,6 +274,8 @@ Assets:Bank      1750.00 USD
 Income:CapitalGains
 ```
 
+The cost and the price must be in the same currency when both are written: `10 HOOL {100 USD} @ 120 EUR` is a parse error, as in beancount. A price number written without a currency (`@ 175.00`) takes the cost's currency. A price left for booking to compute beside a cost (`{150.00 USD} @ USD`, or a bare `@` or `@@`) is refused, as beancount refuses it.
+
 ### Reducing Positions
 
 ```beancount
@@ -307,6 +317,8 @@ Add key-value pairs to any directive or posting.
   Assets:Cash
 ```
 
+A key written twice on one transaction, or on one posting, is a parse error, and the first value stands, as in beancount. On any other directive the last value is kept, with no error.
+
 ### Value Types
 
 ```beancount
@@ -318,6 +330,8 @@ currency-value: USD
 tag-value: #tagname
 boolean-value: TRUE
 ```
+
+Booleans are written `TRUE` or `FALSE`; `true` or `True` is an invalid token, as in beancount.
 
 ### `returns-group:` metadata
 

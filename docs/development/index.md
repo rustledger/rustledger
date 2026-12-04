@@ -14,6 +14,9 @@ Guides for contributing to rustledger development.
 1. Run `cargo build --all-features`
 1. Run `cargo test --all-features`
 
+A change adds its changelog entry as a file under `changelog.d/`, never by editing
+`CHANGELOG.md`; see [changelog.d/README.md](https://github.com/rustledger/rustledger/blob/main/changelog.d/README.md).
+
 See [CONTRIBUTING.md](https://github.com/rustledger/rustledger/blob/main/CONTRIBUTING.md) for detailed setup.
 
 ## Where the Docs Are Published
@@ -34,6 +37,8 @@ A docs change merged to `main` appears under `/next/` right away and under `/` w
 | [Contributing Plugins](contributing-plugins.md) | Adding native plugins to rustledger |
 | [Testing](testing.md) | Running tests, adding test cases |
 | [Benchmarking](benchmarking.md) | Performance testing and profiling |
+| [LSP Support](lsp-support.md) | LSP test layers and supported editor clients |
+| [Import Architecture](import-architecture.md) | Design of the import framework |
 
 ## Roadmaps
 
@@ -53,10 +58,10 @@ cargo build --all-features
 cargo test --all-features
 
 # Lint
-cargo clippy --all-features -- -D warnings
+cargo clippy --all-features --all-targets -- -D warnings
 
-# Format
-cargo fmt --all
+# Format all files (Rust, Markdown, Nix, ...)
+treefmt
 
 # Benchmark
 cargo bench
@@ -81,10 +86,14 @@ rustledger/
 │   ├── rustledger-plugin-types/ # Shared plugin types
 │   ├── rustledger-importer/     # Import framework
 │   ├── rustledger-ops/          # Pure directive operations
+│   ├── rustledger-returns/      # Investment returns math (XIRR)
+│   ├── rustledger-budget/       # Fava-compatible budget model
 │   ├── rustledger-lsp/          # LSP server
 │   ├── rustledger-wasm/         # WASM target
 │   ├── rustledger-ffi-component/ # Primary embedding surface (wasip2 / Component Model)
-│   ├── rustledger-ffi-wasi/     # WASI FFI (wasip1 JSON-RPC) — legacy
+│   ├── rustledger-ffi-component-tests/ # Parity tests for the WIT component
+│   ├── rustledger-ffi-wasi/     # FFI helpers reused by the component
+│   ├── rustledger-surface-parity-tests/ # Every diagnostic surface against `rledger check`
 │   └── rustledger/              # CLI binary
 ├── spec/                     # Specifications
 └── tests/                    # Integration tests

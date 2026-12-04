@@ -7,6 +7,24 @@ description: Track budgets and compare against actual spending
 
 Methods for tracking budgets and comparing against actual spending in beancount.
 
+## Built in: `rledger report budget`
+
+If you budget in Fava, or want a report without scripting, declare budgets with
+Fava's `custom "budget"` directive and run `rledger report budget`:
+
+```beancount
+2024-01-01 custom "budget" Expenses:Food      "monthly" 400.00 USD
+2024-01-01 custom "budget" Expenses:Transport "weekly"   70.00 USD
+```
+
+```bash
+rledger report ledger.beancount budget --from 2024-02-01 --to 2024-03-01
+```
+
+It prints each account's budgeted, actual and remaining amounts for the window,
+pro-rated per day. See [report budget](../commands/report.md#budget) for the
+options. The approaches below need no special directives.
+
 ## Approach 1: Query-Based Budgeting
 
 The simplest approach - define budgets externally and query actuals.

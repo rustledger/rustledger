@@ -83,15 +83,15 @@ This document describes rustledger's crate structure and data flow.
 | Crate | Purpose | Key Types |
 |-------|---------|-----------|
 | `rustledger-core` | Fundamental types | `Amount`, `Position`, `Inventory`, `Decimal`, `Account`, `Currency` |
-| `rustledger-parser` | Logos lexer + Winnow parser | `Directive`, `Transaction`, `Posting`, `ParseError` |
+| `rustledger-parser` | Logos lexer + lossless (rowan) CST parser, with a tree-less fast path for clean entries | `Directive`, `Transaction`, `Posting`, `ParseError` |
 
 ### Processing Layer
 
 | Crate | Purpose | Key Types |
 |-------|---------|-----------|
-| `rustledger-loader` | File loading, includes, caching | `Loader`, `LoadedLedger`, `Options` |
+| `rustledger-loader` | File loading, includes, caching, the processing pipeline | `Loader`, `LoadOptions`, `Ledger`, `Options` |
 | `rustledger-booking` | Cost basis and lot matching | `BookingMethod` (FIFO, LIFO, HIFO, etc.) |
-| `rustledger-validate` | Validation rules | `ValidationError`, 26 error codes (E1001-E10002) |
+| `rustledger-validate` | Validation rules | `ValidationError`, 30 error codes (E1001-E11001) |
 
 ### Feature Layer
 
@@ -124,8 +124,13 @@ Input File
 ┌─────────────────────────────────────┐
 │ PARSE (rustledger-parser)           │
 │    - Lexer tokenizes input          │
-│    - Parser builds AST              │
+│    - Clean entries convert straight │
+│      from tokens; others through    │
+│      the lossless tree (ADR 12, 13) │
+│    - Streamed by chunks, large      │
+│      files in parallel (ADR 11)     │
 │    - Recovers from syntax errors    │
+│      as beancount's grammar does    │
 └─────────────────────────────────────┘
     │
     ▼
@@ -148,10 +153,10 @@ Input File
 ┌─────────────────────────────────────┐
 │ 2. SYNTH PLUGINS                    │
 │    (rustledger-plugin)              │
-│    - Account-injecting plugins      │
-│      run BEFORE Early validation    │
-│    - e.g. auto_accounts,            │
-│      document_discovery             │
+│    - document_discovery runs        │
+│      BEFORE Early validation        │
+│      (beancount runs it before      │
+│      every other plugin)            │
 │    - Plugins declare their pass via │
 │      the SynthPlugin marker trait;  │
 │      the registry's typed Vec       │
@@ -186,10 +191,11 @@ Input File
 ┌─────────────────────────────────────┐
 │ 5. PARTITION + REGULAR PLUGINS      │
 │    (rustledger-plugin)              │
-│    - All non-synth plugins run      │
-│      AFTER booking, so cost-spec-   │
-│      reading plugins see filled-in  │
-│      number_per                     │
+│    - Every declared plugin, auto_   │
+│      accounts included, runs AFTER  │
+│      booking, in declared order, so │
+│      cost-spec-reading plugins see  │
+│      filled-in number_per           │
 │    - Native + WASM + Python         │
 └─────────────────────────────────────┘
     │
@@ -286,9 +292,9 @@ Plugins are executed by `run_plugins()` in `rustledger-loader`, the single sourc
 
 Plugin execution is **split across two passes** of the pipeline (see the seven-step diagram above). Native plugins declare which pass they belong to via marker subtraits — `SynthPlugin` or `RegularPlugin` — each of which extends the base `NativePlugin` capability. The registry stores them in two separately-typed `Vec`s, and the loader looks up the pass-appropriate kind directly through `find_synth` / `find_regular`. This selects between the two `PluginPass` variants:
 
-- **Synth plugins** (`PluginPass::PreBookingSynth`) run **before Early validation**. These are account- or directive-injecting plugins like `auto_accounts` and `document_discovery`. Running them first means the Opens they inject are in the stream before booking, so the Early validator's held posting judgments (and booking itself) see them.
+- **Synth plugins** (`PluginPass::PreBookingSynth`) run **before Early validation**. The one synth plugin is `document_discovery`, which beancount runs before every other plugin and whose `document` entries carry no amounts.
 
-- **Regular plugins** (`PluginPass::PostBooking`) — every plugin implementing `RegularPlugin` — run **after booking**. This is the right phase for plugins that consume booked output, particularly cost-spec readers that need `cost.number_per` filled in from a total cost spec (the booking engine computes this). Validators that need post-interpolation amounts also belong here.
+- **Regular plugins** (`PluginPass::PostBooking`) — every plugin implementing `RegularPlugin`, `auto_accounts` included — run **after booking**, in the order the file declares them, as beancount runs them. The Early validator judges posting accounts against the stream plus the Opens `auto_accounts` will insert (`early_validation_view`), so it sees those accounts without the plugin running out of order. This is the right phase for plugins that consume booked output, particularly cost-spec readers that need `cost.number_per` filled in from a total cost spec (the booking engine computes this). Validators that need post-interpolation amounts also belong here.
 
 After the regular pass, **Late validation** runs on what the plugins produced, matching beancount's order (plugins, then validation): every account-name check (`open`, `close`, `pad`, `balance`, `note`, `document`, posting presence and dates), balance assertions, commodity checks and post-booking invariants. A renaming plugin is therefore validated under its new names, and a directive a plugin inserts gets the same checks as a written one. Then the loader finalizes the ledger by re-merging plugin-emitted directives into the sorted stream.
 
@@ -300,6 +306,8 @@ The cache header stores a BLAKE3 hash over every source file's path, modificatio
 
 Two environment variables, both compatible with Python beancount, control the cache: `BEANCOUNT_DISABLE_LOAD_CACHE` to opt out entirely, and `BEANCOUNT_LOAD_CACHE_FILENAME` to redirect to a custom path (with `{filename}` substitution). See [`rledger check`](../commands/check.md#cache-file) for usage details.
 
+The cache is written atomically: the archive is streamed to a temporary file beside the cache (`<cache>.<pid>.<n>.tmp`) and renamed over the cache only once complete, so a concurrent reader never sees a half-written cache, and a failed write leaves the previous cache in place.
+
 ## Performance Characteristics
 
 | Operation | Complexity | Notes |
@@ -310,7 +318,7 @@ Two environment variables, both compatible with Python beancount, control the ca
 | Account lookup | O(1) | Hash map |
 | Lot matching | O(m) | m = lots in inventory |
 
-Memory usage is proportional to ledger size, typically 3-5x smaller than Python beancount due to:
+Memory usage is proportional to ledger size. Peak memory is below Beancount 3's at every size [measured](performance.md#results): on the flat balance report, about half of it at 10K transactions and two thirds at 100K and 1M on a first run, and under a third on a load-cache hit, due to:
 
 - No Python object overhead
 - Efficient string interning

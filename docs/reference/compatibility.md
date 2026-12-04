@@ -1,12 +1,12 @@
 # Beancount Compatibility Report
 
-This document describes the compatibility between rustledger and Python beancount, based on testing 792 real-world beancount files from multiple sources.
+This document describes the compatibility between rustledger and Python beancount, based on testing 1,278 real-world beancount files from multiple sources (the nightly compatibility run of 2026-12-03; its latest results are on the `compatibility` branch).
 
 ## Summary
 
 | Metric | Value |
 |--------|-------|
-| Files tested | 792 |
+| Files tested | 1,278 |
 | Check exit match | **100%** |
 | BQL query data match | **100%** |
 | Full-AST match | **100%** |
@@ -25,7 +25,7 @@ Files were collected from:
 
 ## Compatibility Status
 
-With 100% check compatibility on 792 files, rustledger matches Python beancount's validation behavior on the tested corpus. The test suite includes files from:
+With 100% check compatibility on 1,278 files, rustledger matches Python beancount's validation behavior on the tested corpus. The test suite includes files from:
 
 - Official beancount v2/v3 repositories
 - Parser conformance tests
@@ -289,11 +289,11 @@ gives one `E3001` per unbalanced currency, on the same line.
 
 ### 2. Python Plugin Loading
 
-Rustledger does not execute Python plugins. Files using `plugin "some_python_plugin"` will:
+rustledger runs a Python plugin file in a sandbox (see [Python Plugin Compatibility](plugins.md#python-plugin-compatibility)), but it does not import Python modules by name. A `plugin` line that names no native plugin:
 
-- Parse successfully
-- Report error E8001 "Plugin not found" for unknown plugins
-- This matches Python beancount's behavior of failing on missing plugins
+- Parses successfully
+- Reports `E8004` for a dotted module name (`plugin "mypackage.mymodule"`), or `E8005` in a build without the plugin runtimes, and `E8001` "Plugin not found" for a bare name no plugin has
+- Matches Python beancount's behavior of failing on a plugin it cannot import
 
 Rustledger has 33 native plugins. These 30 match Python beancount behavior:
 
@@ -321,8 +321,8 @@ beancount's module path for it (`beancount.plugins.zerosum`), or the exact
 module path of the third-party plugin it replaces
 (`beancount_reds_plugins.zerosum.zerosum`; the list is
 `rustledger_plugin::THIRD_PARTY_MODULES`). Any other module path is not
-native, so a misspelled one (`beancount.plugin.unrealized`) is not found, as
-beancount does not find it either.
+native, so a misspelled one (`beancount.plugin.unrealized`) is reported, not
+run, as beancount fails to import it too.
 
 Additionally, `document_discovery` auto-discovers documents from `option "documents"` directories.
 

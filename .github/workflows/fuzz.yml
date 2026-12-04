@@ -459,7 +459,7 @@ jobs:
           loaded=$(sed -n 's/^#\([0-9]*\)[[:space:]]*INITED.*/\1/p' fuzz-output.txt | head -1)
           executed=$(sed -n 's/^stat::number_of_executed_units: *//p' fuzz-output.txt | head -1)
           runs=$(( ${executed:-0} - ${loaded:-0} ))
-          report="corpus load ${load}s (${loaded:-?} inputs, budget ${{ matrix.replay_budget || 300 }}s); mutation ${mutation}s, $runs runs (budget ${seconds}s)"
+          report="build and corpus load ${load}s (${loaded:-?} inputs, load budget ${{ matrix.replay_budget || 300 }}s); mutation ${mutation}s, $runs runs (budget ${seconds}s)"
           echo "$report"
           echo "$report" >> "$GITHUB_STEP_SUMMARY"
           if [ "$runs" -le 0 ] || [ "$mutation" -lt $(( seconds / 2 )) ]; then

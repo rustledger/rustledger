@@ -115,8 +115,19 @@ lint: clippy fmt-check
 # CHECK
 # ============================================================================
 
-# Run all checks (like CI)
-check:
+# Run the Rust legs of CI's `build` gate, as ci.yml runs them: format,
+# clippy, tests + doctests, rustdoc with warnings as errors. (It used to run
+# `nix flake check`, which CI never runs; that is `check-flake` now.)
+check: fmt-check-rust clippy test
+    RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --all-features --no-deps
+
+# `cargo fmt --check`, exactly ci.yml's Format step (`fmt-check` runs every
+# treefmt formatter instead).
+fmt-check-rust:
+    cargo fmt --all -- --check
+
+# The flake's own checks (crane builds). Not what CI runs; see `check`.
+check-flake:
     nix flake check
 
 # Quick check
@@ -131,9 +142,11 @@ audit:
 deny:
     cargo deny check
 
-# Check for unused dependencies
+# Check for unused dependencies. cargo-udeps needs a nightly compiler, and
+# the dev shell has no rustup for `cargo +nightly`, so this enters the
+# flake's nightly shell.
 udeps:
-    cargo +nightly udeps --all-targets
+    nix develop .#nightly -c cargo udeps --workspace --all-targets
 
 # ============================================================================
 # BENCHMARK
@@ -155,13 +168,20 @@ bench-compare baseline="main":
 # FUZZ
 # ============================================================================
 
-# List fuzz targets
+# List fuzz targets, per crate (each crate that has one owns its fuzz/ dir)
 fuzz-list:
-    cargo +nightly fuzz list
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for dir in crates/*/fuzz; do
+      crate=$(basename "$(dirname "$dir")")
+      echo "$crate:"
+      (cd "crates/$crate" && nix develop ../..#nightly -c cargo fuzz list | sed 's/^/  /')
+    done
 
-# Run fuzzer (requires nightly)
-fuzz target duration="60":
-    cargo +nightly fuzz run {{target}} -- -max_total_time={{duration}}
+# Run a fuzz target in its crate on nightly, e.g. `just fuzz rustledger-parser fuzz_parse 120`
+# (`cargo fuzz` must run inside the crate that owns `fuzz/`, as fuzz.yml does).
+fuzz crate target duration="60":
+    cd crates/{{crate}} && nix develop ../..#nightly -c cargo fuzz run {{target}} -- -max_total_time={{duration}}
 
 #
 # These recipes are the local counterpart to the scheduled `Mutation
@@ -255,13 +275,10 @@ tla-gen-all-tests:
 doc:
     cargo doc --no-deps --all-features --open
 
-# Build mdbook documentation
-doc-book:
-    mdbook build docs/
-
-# Serve mdbook with live reload
-doc-serve:
-    mdbook serve docs/
+# Check docs/ as the Docs Validation workflow does before its site build
+# (the site itself is built with VitePress in rustledger.github.io).
+docs-check:
+    python3 scripts/check-docs-vue.py docs
 
 # ============================================================================
 # DEV

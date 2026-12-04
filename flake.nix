@@ -59,8 +59,25 @@
         , ...
         }:
         let
+          # The Rust toolchain is the one rust-toolchain.toml pins, read from
+          # that file, so the dev shell, the pre-push hook and CI build with
+          # the same compiler. It used to be fenix's floating `stable`, which
+          # matched the pin only while flake.lock happened to resolve to it;
+          # `nix flake update` moved it past the pin silently (the #1745
+          # failure mode, locally). `toolchainHash` is the hash of that
+          # channel's manifest: bump it in lockstep with the channel (a wrong
+          # hash fails loudly and prints the right one). See AGENTS.md
+          # "Toolchain Bumps".
+          toolchainChannel = (lib.importTOML ./rust-toolchain.toml).toolchain.channel;
+          toolchainHash = "sha256-MFHoWVcPZKjFrLnQnodCXbUsfZcofGfo9tV9fTTvklg=";
+          pinned = {
+            name = toolchainChannel;
+            sha256 = toolchainHash;
+          };
+          pinnedTarget = target: (inputs'.fenix.packages.targets.${target}.fromToolchainName pinned).rust-std;
+
           # Rust toolchain with all needed components
-          rustToolchain = inputs'.fenix.packages.stable.withComponents [
+          rustToolchain = (inputs'.fenix.packages.fromToolchainName pinned).withComponents [
             "cargo"
             "clippy"
             "rust-src"
@@ -77,13 +94,13 @@
           ];
 
           # WASM target (for wasm-bindgen/browser)
-          rustWasm = inputs'.fenix.packages.targets.wasm32-unknown-unknown.stable.rust-std;
+          rustWasm = pinnedTarget "wasm32-unknown-unknown";
 
           # WASI target (for wasmtime/Python)
-          rustWasi = inputs'.fenix.packages.targets.wasm32-wasip1.stable.rust-std;
+          rustWasi = pinnedTarget "wasm32-wasip1";
 
           # WASI Preview 2 / Component Model target (rustledger-ffi-component, #1384)
-          rustWasi2 = inputs'.fenix.packages.targets.wasm32-wasip2.stable.rust-std;
+          rustWasi2 = pinnedTarget "wasm32-wasip2";
 
           # Combined toolchain with WASM + WASI (p1 + p2)
           rustToolchainWithWasm = inputs'.fenix.packages.combine [
@@ -299,11 +316,13 @@
             tokei # Code stats
             git-cliff # Changelog generation
             uv # Python package manager for compat testing
+            # Plain python3 for the repo's stdlib-only scripts
+            # (scripts/changelog.py, behind `just changelog` and
+            # `just release-prep`, the tla-gen recipes, pgo-build.sh,
+            # bench.sh): none of them ran inside `nix develop` before.
+            python3
             tmux
             gh
-
-            # Documentation
-            mdbook
 
             # LSP and editor support
             rust-analyzer
@@ -547,15 +566,38 @@
             RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
           };
 
+          # The MSRV toolchain (`rust-version` in Cargo.toml, checked in CI by
+          # quality.yml's MSRV job), for AGENTS.md "Toolchain Bumps" step 2:
+          #   nix develop .#msrv -c cargo check --workspace --all-features
+          # Bump `msrvHash` with `rust-version`, as with `toolchainHash`.
+          devShells.msrv =
+            let
+              msrvHash = "sha256-A1abGIbOtcBSdrUMhDGrER3pRM1hQP4fp9gh3Y4PKc8=";
+              msrv = inputs'.fenix.packages.fromToolchainName {
+                name = (lib.importTOML ./Cargo.toml).workspace.package.rust-version;
+                sha256 = msrvHash;
+              };
+            in
+            pkgs.mkShell {
+              packages = [
+                (msrv.withComponents [ "cargo" "clippy" "rustc" "rust-src" ])
+                pkgs.pkg-config
+              ];
+              RUST_MIN_STACK = "8388608";
+            };
+
           # Nightly shell for fuzzing
           devShells.nightly = pkgs.mkShell {
             packages = [
               rustNightly
               pkgs.cargo-fuzz
+              pkgs.cargo-udeps
             ];
+            # No rustup here, so no `cargo +nightly`: this shell's cargo IS
+            # nightly. `just fuzz <crate> <target>` / `just udeps` enter it.
             shellHook = ''
               echo "🔬 Nightly shell for fuzzing"
-              echo "Run: cargo +nightly fuzz run <target>"
+              echo "Run, inside the crate that owns fuzz/: cargo fuzz run <target>"
             '';
           };
 

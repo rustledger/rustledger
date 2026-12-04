@@ -588,17 +588,20 @@ release broke every open PR overnight (#1745: new lints plus a
 debug-frame-size change that overflowed the BQL parser's test-thread
 stack). To bump:
 
-1. Update the version in **BOTH places in lockstep**: every stable-channel
-   `toolchain:` pin in `.github/workflows/*.yml` (grep for the `pinned
-   stable` comment; leave MSRV/nightly pins alone) AND
-   `rust-toolchain.toml`'s `channel`. rustup's file-based override beats the workflow-installed
-   toolchain, so splitting them silently strands wasm targets on the wrong
-   install (#1751 — every wasip2 job failed with "can't find crate for
+1. Update the version in **all three places in lockstep**: every
+   stable-channel `toolchain:` pin in `.github/workflows/*.yml` (grep for the
+   `pinned stable` comment; leave MSRV/nightly pins alone),
+   `rust-toolchain.toml`'s `channel`, and `toolchainHash` in `flake.nix`.
+   The flake reads its channel from `rust-toolchain.toml`; the hash is that
+   channel's manifest hash, and a stale one fails evaluation with the right
+   value in the error. (An MSRV bump likewise updates `msrvHash`.)
+   rustup's file-based override beats the workflow-installed toolchain, so
+   splitting them silently strands wasm targets on the wrong install (#1751 — every wasip2 job failed with "can't find crate for
    `std`").
 1. Before pushing, run clippy + the full test suite under the NEW version
    (`rustup toolchain install <ver>`, `RUSTUP_TOOLCHAIN=<ver> cargo clippy
    --all-features --all-targets -- -D warnings`) and under the nix-pinned
-   MSRV. New-lint fixes and behavioral breakage land in the bump PR itself.
+   MSRV (`nix develop .#msrv`). New-lint fixes and behavioral breakage land in the bump PR itself.
 1. Note that workflow-only PRs skip the component-build jobs via the
    `should_build` path gate — a toolchain bump PR should touch a Rust file
    (or dispatch the jobs manually) so the gated jobs actually validate it.
@@ -664,7 +667,7 @@ cargo llvm-cov --html                      # Coverage report
 
 ## Pre-push Hooks & Fast Testing
 
-The pre-push hook runs `cargo check` (2-30s) but intentionally **does not** run `cargo test` (full workspace takes 10-30 min). This means compilation-correct but semantically-wrong changes can be pushed and only caught in CI.
+The pre-push hook runs `cargo check --all-features --all-targets` (`scripts/pre-push-check.sh`) on the crates the push changes plus every crate that depends on them, the whole workspace when the root manifest, lockfile, toolchain, `.cargo/`, `tests/` or `docs/reference/` change, and nothing for a push that touches no crate. `RLEDGER_PREPUSH=full` checks everything; `RLEDGER_PREPUSH=skip` skips it. It intentionally **does not** run `cargo test` (full workspace takes 10-30 min). This means compilation-correct but semantically-wrong changes can be pushed and only caught in CI.
 
 **Before pushing, test the crates you changed:**
 

@@ -12,7 +12,7 @@
 # Jobs:
 #
 # - build: rledger exactly as the release ships it on x86_64 Linux, by the
-#   release's own recipe (scripts/pgo-build.sh: release profile, mimalloc,
+#   release's own recipe (scripts/pgo-build.sh: release-linux profile, mimalloc,
 #   PGO), so the charts time the binary users download. Both timing jobs
 #   download it; the charts' footer line says what was built.
 # - nightly: 10K and 100K transactions, every command, cold and warm, plus the
@@ -78,14 +78,15 @@ env:
   # for byte (run_bench.py --hledger-example), or the job fails.
   HLEDGER_COMMIT: 30d558d27a011a721d5c279b5aa8df2e38ea89f7
   # What the `build` job made, recorded in every result and on the charts.
-  RLEDGER_BUILD: release + mimalloc + PGO, as shipped
+  RLEDGER_BUILD: release-linux (fat LTO) + mimalloc + PGO, as shipped
 jobs:
   build:
     # The binary the release ships on x86_64 Linux, not a plainer local build:
     # scripts/pgo-build.sh is the release's own PGO recipe (release-build.yml,
-    # "Build with PGO (Unix)"): `[profile.release]` (thin LTO, codegen-units =
-    # 1), `--no-default-features --features mimalloc`, profile-guided. Built
-    # once here, in its own job and timeout, and shared by both timing jobs.
+    # "Build with PGO (Unix)"): `[profile.release-linux]` (fat LTO,
+    # codegen-units = 1), `--no-default-features --features mimalloc`,
+    # profile-guided, linked by cargo-zigbuild against glibc 2.28. Built once
+    # here, in its own job and timeout, and shared by both timing jobs.
     name: Build rledger (as released)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -99,14 +100,23 @@ jobs:
         with:
           cache-on-failure: true
           prefix-key: bench
-      - name: Install cargo-pgo
-        run: cargo install cargo-pgo --locked
+      # The release builds its Linux binaries with cargo-zigbuild against
+      # glibc 2.28; the same versions as release-build.yml.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-zigbuild@0.23.4
       - name: Build rledger with PGO, as the release does
         run: |
           set -euo pipefail
-          scripts/pgo-build.sh x86_64-unknown-linux-gnu
+          # The script prints the binary's path last (its profile directory
+          # follows the release's Linux profile).
+          bin=$(scripts/pgo-build.sh x86_64-unknown-linux-gnu | tail -1)
           mkdir -p dist
-          cp target/x86_64-unknown-linux-gnu/release/rledger dist/rledger
+          cp "$bin" dist/rledger
           dist/rledger --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

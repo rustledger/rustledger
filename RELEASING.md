@@ -254,16 +254,32 @@ pin are listed under `excluded` until this is done (see
 
 ### Binaries
 
-| Platform | Target |
-|----------|--------|
-| Linux x64 | `x86_64-unknown-linux-gnu` |
-| Linux x64 (static) | `x86_64-unknown-linux-musl` |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` |
-| Linux ARM64 (static) | `aarch64-unknown-linux-musl` |
-| macOS x64 | `x86_64-apple-darwin` |
-| macOS ARM64 | `aarch64-apple-darwin` |
-| Windows x64 | `x86_64-pc-windows-msvc` |
-| Windows ARM64 | `aarch64-pc-windows-msvc` |
+| Platform | Target | Runner | Built with | Profile (LTO) | PGO | mimalloc | Needs |
+|----------|--------|--------|------------|---------------|-----|----------|-------|
+| Linux x64 | `x86_64-unknown-linux-gnu` | ubuntu-latest | cargo-zigbuild | `release-linux` (fat) | yes | yes | glibc 2.28 |
+| Linux x64 (static) | `x86_64-unknown-linux-musl` | ubuntu-latest | cargo-zigbuild | `release-linux` (fat) | no | yes | — |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | ubuntu-24.04-arm | cargo-zigbuild | `release-linux` (fat) | yes | yes | glibc 2.28 |
+| Linux ARM64 (static) | `aarch64-unknown-linux-musl` | ubuntu-24.04-arm | cargo-zigbuild | `release-linux` (fat) | no | yes | — |
+| macOS x64 | `x86_64-apple-darwin` | macos-latest (arm64) | cargo | `release` (thin) | no | yes | — |
+| macOS ARM64 | `aarch64-apple-darwin` | macos-latest | cargo | `release` (thin) | yes | yes | — |
+| Windows x64 | `x86_64-pc-windows-msvc` | windows-latest | cargo (cargo-pgo) | `release` (thin) | yes | yes | — |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | windows-latest (x64) | cargo | `release` (thin) | no | yes | — |
+
+**glibc floor.** The Linux glibc binaries are linked by cargo-zigbuild against
+glibc 2.28 (`--target <triple>.2.28`), so they run on RHEL/Rocky 8, Debian 10,
+Ubuntu 20.04 and anything newer. A native `cargo build` would link the runner's
+glibc instead: v0.24.0's x86_64 binary, built on ubuntu-latest, needed
+GLIBC_2.39 and did not start on Ubuntu 22.04, Debian 12 or RHEL 9. Three checks
+keep it: `scripts/check-glibc-floor.sh` reads every Linux binary's symbol
+versions in the build (`GLIBC_FLOOR` in `release-build.yml`); the
+`test-old-glibc` job runs the binaries in Debian 10 and Rocky Linux 8 before
+the release is created (dry runs too); and the `glibc floor` PR workflow does a
+fast x86_64 build and both checks whenever a dependency or the release recipe
+changes. The Linux PGO recipe instruments with plain `cargo` and optimizes
+through zigbuild (see `scripts/pgo-build.sh`).
+
+Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
+asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
 asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).

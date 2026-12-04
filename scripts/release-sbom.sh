@@ -23,7 +23,9 @@ features=(--no-default-features --features mimalloc)
 cd "$(dirname "$0")/.."
 
 # The exact package set of the shipped binary, as "name version" lines.
-keep=$(cargo tree --locked -q -p rustledger "${features[@]}" -e normal \
+# `--color never`: CI sets CARGO_TERM_COLOR=always, and color codes in the
+# output would break the parsing below.
+keep=$(cargo tree --locked -q --color never -p rustledger "${features[@]}" -e normal \
   --target "$target" --prefix none --format '{p}' |
   sed -E 's/ \(.*//; s/ v/ /' | sort -u)
 

@@ -143,37 +143,24 @@ def flatten(root: Path) -> list[tuple[str, str]]:
 
 
 def ddmin(units, still_fails, budget_s: float):
-    """Remove chunks of `units` while `still_fails(units)`; time-bounded."""
+    """Remove chunks of `units` while `still_fails(units)`: halving chunk
+    sizes, one greedy pass each, then single units until nothing goes.
+    Time-bounded; returns the smallest failing list found."""
     deadline = time.monotonic() + budget_s
-    n = 2
-    while len(units) >= 2 and time.monotonic() < deadline:
-        chunk = max(1, len(units) // n)
-        reduced = False
-        for start in range(0, len(units), chunk):
-            if time.monotonic() >= deadline:
-                break
-            candidate = units[:start] + units[start + chunk:]
+    chunk = max(1, len(units) // 2)
+    while time.monotonic() < deadline:
+        i, removed = 0, False
+        while i < len(units) and time.monotonic() < deadline:
+            candidate = units[:i] + units[i + chunk:]
             if candidate and still_fails(candidate):
-                units = candidate
-                n = max(n - 1, 2)
-                reduced = True
-                break
-        if not reduced:
-            if chunk == 1:
-                break
-            n = min(len(units), n * 2)
+                units, removed = candidate, True
+            else:
+                i += chunk
+        if chunk > 1:
+            chunk = max(1, chunk // 2)
+        elif not removed:
+            break
     return units
-
-
-# ------------------------------------------------------------ fastpath
-POSTING_DUMP = (
-    "SELECT filename, lineno, date, flag, payee, narration, tags, links, account, "
-    "number, currency, cost_number, cost_currency, cost_date, cost_label, price, "
-    "weight, balance, position"
-)
-REPORTS = ("balances", "balsheet", "income", "register", "holdings")
-PANIC_THREAD = re.compile(r"thread ('[^']*') \(\d+\)")
-POSTING_DUMP_LARGE = POSTING_DUMP.replace(", balance, position", ", position")
 
 
 def base_env(home: Path) -> dict[str, str]:
@@ -441,6 +428,10 @@ def _engine(opts: dict):
     global _ENGINE
     if _ENGINE is None:
         home = Path(tempfile.mkdtemp(prefix="rl-diff-home-"))
+        # Removed when the process ends, pool workers included (they run
+        # multiprocessing finalizers, not atexit handlers).
+        from multiprocessing import util
+        util.Finalize(None, shutil.rmtree, args=(home, True), exitpriority=10)
         if opts["check"] == "fastpath":
             _ENGINE = FastPath(opts["binary"], opts["switches"], home, each=opts["each"])
         else:
@@ -563,12 +554,23 @@ def main() -> int:
         engine = _engine(opts)
         for res in results["findings"][: args.max_findings]:
             key, manifest = res["divergences"][0]["key"], res["manifest"]
+            env = engine.on if isinstance(engine, FastPath) else dict(os.environ)
+
+            def valid(m, env=env):
+                return subprocess.run([binary, "check", "--no-cache", str(m)], env=env,
+                                      capture_output=True).returncode == 0
+
+            # A ledger generated valid is minimized to a VALID ledger: a
+            # divergence that needs an invalid ledger is a different finding.
+            need_valid = res["error"] is None
             if args.check == "fastpath":
                 def still(m, key=key, manifest=manifest):
-                    return any(k == key for k, _, _, _ in engine.diverging(m, manifest, {key}))
+                    return (any(k == key for k, _, _, _ in engine.diverging(m, manifest, {key}))
+                            and (not need_valid or valid(m)))
             else:
                 def still(m, key=key, manifest=manifest):
-                    return any(k == key for k, _ in engine.diverging(m, manifest)[0])
+                    return (any(k == key for k, _ in engine.diverging(m, manifest)[0])
+                            and (not need_valid or valid(m)))
             scratch = Path(tempfile.mkdtemp(prefix="rl-diff-min-"))
             mdir = minimize(Path(res["dir"]), manifest, still, scratch / "l", args.minimize_budget)
             shutil.rmtree(scratch, ignore_errors=True)

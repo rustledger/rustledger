@@ -101,24 +101,24 @@ jobs:
           # Always build on push to main, merge queue, or manual dispatch
           if [[ "$EVENT_NAME" != "pull_request" ]]; then
             echo "Non-PR event ($EVENT_NAME) - will build"
-            echo "should_build=true" >> $GITHUB_OUTPUT
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           # Always build on release PRs
           if [[ "$HEAD_REF" == release/* ]]; then
             echo "Release PR detected - will build"
-            echo "should_build=true" >> $GITHUB_OUTPUT
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           # Build if code changed
           if [[ "$CODE_CHANGED" == "true" ]]; then
             echo "Code changes detected - will build"
-            echo "should_build=true" >> $GITHUB_OUTPUT
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
             echo "No code changes - skipping build"
-            echo "should_build=false" >> $GITHUB_OUTPUT
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
   # Fast format check (only on code changes)
   fmt:
@@ -751,14 +751,16 @@ jobs:
         run: ./scripts/test-regressions.sh ./target/release/rledger
       - name: Summary
         run: |
-          echo "## Regression Test Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Tested beancount files from user-reported issues:" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          for f in tests/regressions/issue-*.beancount; do
-            issue=$(basename "$f" .beancount | sed 's/issue-//')
-            echo "- [#$issue](https://github.com/rustledger/rustledger/issues/$issue)" >> $GITHUB_STEP_SUMMARY
-          done
+          {
+            echo "## Regression Test Results"
+            echo ""
+            echo "Tested beancount files from user-reported issues:"
+            echo ""
+            for f in tests/regressions/issue-*.beancount; do
+              issue=$(basename "$f" .beancount | sed 's/issue-//')
+              echo "- [#$issue](https://github.com/rustledger/rustledger/issues/$issue)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
   # Criterion benches must keep COMPILING so they don't bitrot. Nothing else
   # builds them: `bench-pr.yml` runs a separate custom timing benchmark, and
   # ci.yml never referenced the criterion targets despite a stale comment in
@@ -952,6 +954,25 @@ jobs:
     steps:
       - name: Check results
         run: |
+          set -euo pipefail
+          # Every check below trusts `changes`. If that job fails or is
+          # cancelled, `should_build` is EMPTY, so neither the "false" early
+          # exit nor the full check applies the way it reads: every gated job
+          # is `skipped`, none is failure or cancelled, and this gate printed
+          # "All core checks passed!" having built nothing. Require the job,
+          # and require the output to be one of the two values it writes.
+          changes="${{ needs.changes.result }}"
+          should_build="${{ needs.changes.outputs.should_build }}"
+          echo "changes result: $changes, should_build: '$should_build'"
+          if [[ "$changes" != "success" ]]; then
+            echo "Detect changes must succeed: without it, nothing below is known to have run"
+            exit 1
+          fi
+          if [[ "$should_build" != "true" && "$should_build" != "false" ]]; then
+            echo "should_build must be 'true' or 'false', got '$should_build'"
+            exit 1
+          fi
+
           # plugin-test-quality always runs (no should_build gate), so its
           # result is always required.
           plugin_quality="${{ needs.plugin-test-quality.result }}"
@@ -1060,9 +1081,15 @@ jobs:
           results="${{ needs.format-ratchet.result }} ${{ needs.fmt.result }} ${{ needs.unsafe-invariant.result }} ${{ needs.sync-primitives.result }} ${{ needs.hot-path-collections.result }} ${{ needs.lsp-platform.result }} ${{ needs.ci.result }} ${{ needs.doctest.result }} ${{ needs.regressions.result }} ${{ needs.bench-build.result }} ${{ needs.bindings-fresh.result }} ${{ needs.component-parity.result }}"
           echo "Job results: $results"
 
-          if echo "$results" | grep -qE '(failure|cancelled)'; then
-            echo "Some jobs failed or were cancelled"
-            exit 1
-          fi
+          # Every job in this list is gated on `should_build == 'true'` and
+          # nothing else, so here each one must have RUN: `skipped` is as
+          # wrong as `failure`. Matching only failure|cancelled let a job that
+          # never ran count as a pass.
+          for r in $results; do
+            if [[ "$r" != "success" ]]; then
+              echo "Some jobs did not pass (failed, cancelled, or skipped despite code changes)"
+              exit 1
+            fi
+          done
 
           echo "All core checks passed!"

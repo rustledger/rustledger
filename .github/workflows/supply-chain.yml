@@ -14,6 +14,9 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'supply-chain/**'
+      # The SBOM job's own inputs, so a change to them is exercised here.
+      - 'scripts/release-sbom.sh'
+      - '.github/workflows/supply-chain.yml'
   schedule:
     # Weekly on Mondays at 00:00 UTC
     - cron: '0 0 * * 1'
@@ -49,12 +52,22 @@ jobs:
         run: cargo install cargo-vet --version 0.10.2 --locked
       - name: Run cargo vet
         run: cargo vet --locked
-  # Generate SBOM on push to main
+  # CycloneDX SBOM of what the release binaries link, made by the same script
+  # the release uses (scripts/release-sbom.sh), so the two cannot drift.
+  #
+  # It used to be `cargo cyclonedx --format json > sbom.cdx.json`. cargo-cyclonedx
+  # writes its BOM to files next to each manifest, not to stdout, so the
+  # uploaded artifact was 0 bytes on every run, and nothing noticed. It also
+  # described the feature-unified workspace (wasmtime and all), not the
+  # shipped binary.
+  #
+  # No `if:` on the event any more: the workflow's path filters already limit
+  # it to dependency changes, and running on PRs is the only way a change to
+  # the script or this job gets tried before main.
   sbom:
     name: Generate SBOM
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,14 +77,25 @@ jobs:
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-cyclonedx@0.5.10 # same pin as release-build.yml
       - name: Generate SBOM (CycloneDX)
-        run: cargo cyclonedx --format json > sbom.cdx.json
+        run: |
+          set -euo pipefail
+          scripts/release-sbom.sh x86_64-unknown-linux-gnu sbom.cdx.json
+          # Never upload an empty or component-less BOM again.
+          n=$(jq '.components | length' sbom.cdx.json)
+          if [ "$n" -lt 1 ]; then
+            echo "::error::SBOM has no components"
+            exit 1
+          fi
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-cyclonedx
           path: sbom.cdx.json
+          if-no-files-found: error
           retention-days: 90
   # Dependency review for PRs (catches new vulnerable deps)
   #

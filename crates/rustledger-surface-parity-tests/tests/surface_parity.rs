@@ -188,9 +188,9 @@ const ALLOWED: &[Allowed] = &[
             (INCLUDE_CYCLE_INCLUDED, "E1001", 3),
         ],
         surface: &[
-            (PATH_TRAVERSAL, "E0003", 0),
-            (INCLUDE_ABSOLUTE, "E0003", 0),
-            (INCLUDE_CYCLE_INCLUDED, "E0003", 0),
+            (PATH_TRAVERSAL, "E0003", 5),
+            (INCLUDE_ABSOLUTE, "E0003", 1),
+            (INCLUDE_CYCLE_INCLUDED, "E0003", 1),
         ],
         reason: "`validate-file` confines includes to the ledger's directory, the \
                  component's safe default; `check` does not. (`load-file` is run with \

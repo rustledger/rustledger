@@ -1174,7 +1174,7 @@ mod tests {
         fs::write(
             &path,
             format!(
-                "plugin \"beancount.plugins.forecast\"\n{OPENS}{}",
+                "plugin \"forecast\"\n{OPENS}{}",
                 concat!(
                     "2026-01-02 # \"Send [MONTHLY REPEAT 2 TIMES]\" ^xfer-f\n",
                     "  Assets:Cash     -10 USD\n",
@@ -1471,7 +1471,7 @@ mod tests {
         let path = dir.path().join("main.bean");
         let ledger = |pattern: &str| {
             format!(
-                "plugin \"beancount.plugins.rename_accounts\" \"{{'{pattern}': 'Assets:Transit'}}\"\n\
+                "plugin \"rename_accounts\" \"{{'{pattern}': 'Assets:Transit'}}\"\n\
                  {OPENS}{}{}",
                 transaction("xfer-a", "Assets:Transit 5 USD", "Assets:Cash"),
                 transaction("xfer-a", "Assets:Transit -5 USD", "Assets:Cash"),

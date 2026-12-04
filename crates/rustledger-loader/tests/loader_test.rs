@@ -2646,7 +2646,7 @@ fn test_forecast_copies_report_at_the_template() {
     let path = dir.path().join("ledger.beancount");
     std::fs::write(
         &path,
-        "plugin \"beancount.plugins.forecast\"\n\
+        "plugin \"forecast\"\n\
          2026-01-01 open Assets:Cash\n\
          2026-01-05 # \"Rent [MONTHLY REPEAT 2 TIMES]\"\n  \
          Expenses:Rent  100 USD\n  Assets:Cash\n",
@@ -3078,6 +3078,93 @@ fn native_plugins_only_skips_wasm_and_python_plugins_2486() {
         "by default the WASM plugin is resolved and reported: {:?}",
         ledger.errors
     );
+}
+
+/// #3230: `beancount.plugins.<name>` runs the native plugin only when
+/// beancount 3.2.3 ships that module. `beancount.plugins.unrealized` and
+/// `beancount.plugins.zerosum` fail to import in beancount, so they are E8001
+/// here too, naming the bare name to use, the same in every build and with or
+/// without `native_plugins_only` (the LSP's mode), and the plugin does not
+/// run. A shipped module path (`beancount.plugins.leafonly`) still runs.
+#[test]
+fn test_load_unshipped_beancount_module_is_not_found_3230() {
+    use rustledger_loader::{LoadOptions, load};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.beancount");
+    let body = "plugin \"beancount.plugins.leafonly\"\n\
+                2024-01-01 open Assets:Bank\n\
+                2024-01-01 open Assets:Bank:Sub\n\
+                2024-01-01 open Assets:Stock\n\
+                2024-01-01 open Equity:Opening\n\
+                2024-01-02 * \"x\"\n  Assets:Bank  1 USD\n  Assets:Bank:Sub  -1 USD\n\
+                2024-01-03 * \"buy\"\n  Assets:Stock  1 HOOL {10 USD}\n  Equity:Opening\n\
+                2024-01-04 price HOOL 12 USD\n";
+    // The control: by their bare names both plugins run, and unrealized
+    // reports the gain on the `HOOL` lot, so the assertion that it did not
+    // run below is not vacuous.
+    std::fs::write(
+        &path,
+        format!("plugin \"unrealized\" \"Unrealized\"\nplugin \"zerosum\"\n{body}"),
+    )
+    .unwrap();
+    let ledger = load(&path, &LoadOptions::default()).expect("load");
+    assert!(
+        !ledger.errors.iter().any(|e| e.code == "E8001"),
+        "{:?}",
+        ledger.errors
+    );
+    let reports_gain = |errors: &[rustledger_loader::LedgerError]| {
+        errors.iter().any(|e| e.message.contains("Unrealized gain"))
+    };
+    assert!(reports_gain(&ledger.errors), "{:?}", ledger.errors);
+
+    std::fs::write(
+        &path,
+        format!(
+            "plugin \"beancount.plugins.unrealized\" \"Unrealized\"\n\
+             plugin \"beancount.plugins.zerosum\"\n{body}"
+        ),
+    )
+    .unwrap();
+    for native_plugins_only in [false, true] {
+        let options = LoadOptions {
+            native_plugins_only,
+            ..LoadOptions::default()
+        };
+        let ledger = load(&path, &options).expect("load");
+        let not_found: Vec<_> = ledger
+            .errors
+            .iter()
+            .filter(|e| e.code == "E8001")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            not_found,
+            [
+                "Plugin not found: \"beancount.plugins.unrealized\": beancount 3 ships no \
+                 such module; name the native plugin by its bare name: plugin \"unrealized\"",
+                "Plugin not found: \"beancount.plugins.zerosum\": beancount 3 ships no \
+                 such module; name the native plugin by its bare name: plugin \"zerosum\"",
+            ],
+            "native_plugins_only = {native_plugins_only}: {:?}",
+            ledger.errors
+        );
+        // leafonly ran: the posting to the parent account is reported.
+        assert!(
+            ledger
+                .errors
+                .iter()
+                .any(|e| e.code != "E8001" && e.message.contains("Assets:Bank")),
+            "native_plugins_only = {native_plugins_only}: leafonly must run: {:?}",
+            ledger.errors
+        );
+        // unrealized did not run: no gain is reported.
+        assert!(
+            !reports_gain(&ledger.errors),
+            "native_plugins_only = {native_plugins_only}: unrealized must not run"
+        );
+    }
 }
 
 // ============================================================================
@@ -3964,11 +4051,7 @@ fn test_valuation_plugin_commodity_is_not_a_duplicate_commodity() {
         } else {
             ""
         };
-        std::fs::write(
-            &path,
-            format!("plugin \"beancount.plugins.valuation\"\n{declaration}{body}"),
-        )
-        .unwrap();
+        std::fs::write(&path, format!("plugin \"valuation\"\n{declaration}{body}")).unwrap();
         let ledger = load(&path, &LoadOptions::default()).expect("load");
         let declarations = ledger
             .directives

@@ -64,9 +64,10 @@ pub use dispatch::{
     ResolvedPlugin, classify_external_plugin, find_native_plugin, plugin_parts, resolve_plugin,
 };
 pub use native::{
-    AUTO_ACCOUNTS_NAME, DOCUMENT_DISCOVERY_NAME, NativePlugin, NativePluginRegistry, RegularPlugin,
-    SynthPlugin, THIRD_PARTY_MODULES, document_discovery_config,
-    document_discovery_config_with_main_file, native_plugin_name,
+    AUTO_ACCOUNTS_NAME, BEANCOUNT_MODULES, DOCUMENT_DISCOVERY_NAME, NativePlugin,
+    NativePluginRegistry, RegularPlugin, SynthPlugin, THIRD_PARTY_MODULES,
+    document_discovery_config, document_discovery_config_with_main_file, native_plugin_name,
+    unshipped_beancount_module,
 };
 #[cfg(feature = "wasm-runtime")]
 pub use runtime::{

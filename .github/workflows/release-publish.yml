@@ -36,10 +36,12 @@ on:
         description: 'Release tag to publish (e.g., v0.1.0)'
         required: true
         type: string
+# Read-only by default. The three registry publishes take `id-token: write`
+# and the Docker push takes `packages: write`, each on its own job, so the jobs
+# that hold third-party credentials (COPR, AUR) or only dispatch to other repos
+# with the GitHub App token can neither mint an OIDC token nor push a package.
 permissions:
   contents: read
-  id-token: write # Required for trusted publishing (OIDC) - npm and crates.io
-  packages: write # Required for GitHub Container Registry
 env:
   CARGO_TERM_COLOR: always
   # Use input tag for workflow_dispatch, otherwise use the release tag
@@ -48,6 +50,9 @@ jobs:
   # Publish Rust crates to crates.io
   publish-crates:
     name: Publish to crates.io
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing (OIDC)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,6 +147,9 @@ jobs:
   # Publish WASM package to npm
   publish-npm-wasm:
     name: Publish to npm (@rustledger/wasm)
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and --provenance (OIDC)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,6 +252,9 @@ jobs:
   # Publish MCP server to npm
   publish-npm-mcp:
     name: Publish MCP server to npm
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and --provenance (OIDC)
     needs: publish-npm-wasm
     runs-on: ubuntu-latest
     steps:
@@ -260,7 +271,7 @@ jobs:
           VERSION=${RELEASE_TAG#v}
           echo "Waiting for @rustledger/wasm@$VERSION to be available on npm..."
           for i in {1..12}; do
-            if npm view @rustledger/wasm@$VERSION version 2>/dev/null; then
+            if npm view "@rustledger/wasm@$VERSION" version 2>/dev/null; then
               echo "Package available!"
               exit 0
             fi
@@ -426,6 +437,9 @@ jobs:
   # Build and push Docker images
   publish-docker:
     name: Build Docker images
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
     needs: wait-for-assets
     runs-on: ubuntu-latest
     steps:
@@ -437,8 +451,8 @@ jobs:
           VERSION=$RELEASE_TAG
           mkdir -p artifacts
           # Download musl binaries from GitHub Release
-          curl -sL "https://github.com/rustledger/rustledger/releases/download/${VERSION}/rustledger-${VERSION}-x86_64-unknown-linux-musl.tar.gz" -o "artifacts/rustledger-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          curl -sL "https://github.com/rustledger/rustledger/releases/download/${VERSION}/rustledger-${VERSION}-aarch64-unknown-linux-musl.tar.gz" -o "artifacts/rustledger-${VERSION}-aarch64-unknown-linux-musl.tar.gz"
+          curl -fsSL "https://github.com/rustledger/rustledger/releases/download/${VERSION}/rustledger-${VERSION}-x86_64-unknown-linux-musl.tar.gz" -o "artifacts/rustledger-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL "https://github.com/rustledger/rustledger/releases/download/${VERSION}/rustledger-${VERSION}-aarch64-unknown-linux-musl.tar.gz" -o "artifacts/rustledger-${VERSION}-aarch64-unknown-linux-musl.tar.gz"
       - name: Extract binaries
         run: |
           VERSION=$RELEASE_TAG

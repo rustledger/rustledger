@@ -92,10 +92,12 @@ pub struct LoadResult {
     /// ([`rustledger_loader::Ledger::query_option_errors`], #2911, #2929).
     pub query_option_errors: Vec<Error>,
     pub options: LedgerOptions,
-    /// The ledger's `tolerance_multiplier` option, for the padding
+    /// The ledger's padding (`rustledger_loader::Options::padding`): its
+    /// `tolerance_multiplier` option, and whether it pads at all (not in raw
+    /// mode unless declared, #3239), for the padding
     /// [`expand_pads`] inserts (a difference within a balance's tolerance is
     /// not padded, #2901).
-    pub tolerance_multiplier: rustledger_core::Decimal,
+    pub padding: rustledger_booking::Padding,
     /// The options a semantic validation of this load runs with: the ones
     /// `rledger check` builds from the ledger's options
     /// ([`rustledger_loader::validation_options_from_options`], so
@@ -192,7 +194,7 @@ pub fn load_source(source: &str) -> LoadResult {
                 option_errors: Vec::new(),
                 query_option_errors: Vec::new(),
                 options: LedgerOptions::default(),
-                tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+                padding: rustledger_booking::Padding::DEFAULT,
                 validation_options: rustledger_validate::ValidationOptions::default(),
                 plugins: Vec::new(),
                 includes,
@@ -322,7 +324,7 @@ pub fn load_source(source: &str) -> LoadResult {
         option_errors,
         query_option_errors,
         options,
-        tolerance_multiplier: ledger.options.inferred_tolerance_multiplier,
+        padding: ledger.options.padding(),
         validation_options,
         plugins,
         includes,
@@ -449,8 +451,8 @@ pub struct FileLoad {
     /// list this as well.
     pub query_refusal: Option<Error>,
     pub options: LedgerOptions,
-    /// See [`LoadResult::tolerance_multiplier`].
-    pub tolerance_multiplier: rustledger_core::Decimal,
+    /// See [`LoadResult::padding`].
+    pub padding: rustledger_booking::Padding,
     pub plugins: Vec<Plugin>,
     pub loaded_files: Vec<String>,
 }
@@ -459,14 +461,12 @@ pub struct FileLoad {
 /// balance-computing consumers, preserving each directive's parallel tag
 /// (line, or line+file).
 ///
-/// Mirrors `Ledger::balance_view`, which merges via
-/// [`rustledger_booking::merge_with_padding_owned`]. This cannot call that
-/// directly: it carries a parallel tag per directive (line, or line+file), and
-/// a synth has no source location so it takes `synth_tag`. It therefore sorts
-/// the tagged pairs itself and places the synths with
-/// [`rustledger_booking::merge_padding_into_sorted`], the shared rule, not a
-/// second copy of it. An earlier copy here prepended the synths instead, and
-/// silently kept doing so after the shared rule changed.
+/// The canonical balance view, [`rustledger_booking::pad_view`], over the
+/// tagged pairs: a synth has no source location, so it takes `synth_tag`.
+/// `padding` is the ledger's ([`LoadResult::padding`]), so a raw-mode
+/// ledger is not padded here either (#3239). An earlier copy of the view
+/// here prepended the synths, and silently kept doing so after the shared
+/// rule changed.
 ///
 /// Source-faithful callers skip this; only the `load`/`load-file` consumers
 /// that opt in (#1628) expand. The input must not already contain synth pad
@@ -476,20 +476,17 @@ pub fn expand_pads<T: Clone>(
     directives: Vec<Directive>,
     tags: Vec<T>,
     synth_tag: &T,
-    tolerance_multiplier: rustledger_core::Decimal,
+    padding: rustledger_booking::Padding,
 ) -> (Vec<Directive>, Vec<T>) {
-    let pads =
-        rustledger_booking::process_pads(&directives, tolerance_multiplier).padding_transactions;
-    let mut pairs: Vec<(Directive, T)> = directives.into_iter().zip(tags).collect();
-    pairs.sort_by_key(|(d, _)| d.date());
-
-    let synths = pads
-        .into_iter()
-        .map(|txn| (Directive::Transaction(txn), synth_tag.clone()))
-        .collect();
-    let pairs = rustledger_booking::merge_padding_into_sorted(pairs, synths, |(d, _)| d.date());
-
-    pairs.into_iter().unzip()
+    let pairs: Vec<(Directive, T)> = directives.into_iter().zip(tags).collect();
+    rustledger_booking::pad_view(
+        pairs,
+        padding,
+        |(d, _)| d,
+        |txn, _, _| (Directive::Transaction(txn), synth_tag.clone()),
+    )
+    .into_iter()
+    .unzip()
 }
 
 /// Load a ledger from a file path, resolving `include` directives and booking
@@ -647,7 +644,7 @@ pub fn load_file_with_fs(
         query_option_errors,
         query_refusal,
         options,
-        tolerance_multiplier: ledger.options.inferred_tolerance_multiplier,
+        padding: ledger.options.padding(),
         plugins,
         loaded_files,
     })
@@ -940,12 +937,8 @@ option \"operating_currency\" \"USD\"
         )));
         let raw_len = load.directives.len();
 
-        let (expanded, lines) = expand_pads(
-            load.directives,
-            load.directive_lines,
-            &0u32,
-            load.tolerance_multiplier,
-        );
+        let (expanded, lines) =
+            expand_pads(load.directives, load.directive_lines, &0u32, load.padding);
         // Exactly one synthesized Padding transaction is inserted, tags aligned.
         assert_eq!(expanded.len(), raw_len + 1);
         assert_eq!(expanded.len(), lines.len());
@@ -1006,6 +999,30 @@ option \"operating_currency\" \"USD\"
 2024-06-15 balance Assets:A 100.00 USD
 ";
 
+    /// The load's padding follows the mode (#3239): in raw mode beancount's
+    /// `pad` plugin does not run, so `expand_pads` inserts nothing, unless
+    /// the file declares `beancount.ops.pad`.
+    #[test]
+    fn expand_pads_follows_raw_mode() {
+        let raw = "option \"plugin_processing_mode\" \"raw\"\n";
+        let synths = |source: &str| {
+            let load = load_source(source);
+            let (expanded, lines) =
+                expand_pads(load.directives, load.directive_lines, &0u32, load.padding);
+            assert_eq!(expanded.len(), lines.len());
+            expanded
+                .iter()
+                .filter(|d| matches!(d, Directive::Transaction(t) if rustledger_booking::is_synthesized_pad(t)))
+                .count()
+        };
+        assert_eq!(synths(PAD_LEDGER), 1);
+        assert_eq!(synths(&format!("{raw}{PAD_LEDGER}")), 0);
+        assert_eq!(
+            synths(&format!("{raw}plugin \"beancount.ops.pad\"\n{PAD_LEDGER}")),
+            1
+        );
+    }
+
     #[test]
     fn expand_pads_synthesizes_nothing_for_a_same_date_pad_balance() {
         // beancount checks a balance at the start of its day, so a same-date
@@ -1013,12 +1030,8 @@ option \"operating_currency\" \"USD\"
         // agree with the CLI here: before #2150 both padded, leaving the
         // account 60.00 richer than beancount reports.
         let load = load_source(SAME_DATE_PAD_BALANCE_LEDGER);
-        let (expanded, _lines) = expand_pads(
-            load.directives,
-            load.directive_lines,
-            &0u32,
-            load.tolerance_multiplier,
-        );
+        let (expanded, _lines) =
+            expand_pads(load.directives, load.directive_lines, &0u32, load.padding);
 
         let synths = expanded
             .iter()
@@ -1035,20 +1048,15 @@ option \"operating_currency\" \"USD\"
     #[test]
     fn expand_pads_puts_the_synth_after_an_unrelated_same_date_balance() {
         // The FFI copy of the placement rule (#2188). `expand_pads` shares
-        // `merge_padding_into_sorted` with the CLI merge, but reaches it by a
-        // different route -- it carries parallel provenance tags and so cannot
-        // call either merge -- and two of the three consumers were still
+        // `pad_view` with the CLI merge, over its own element type (it carries
+        // parallel provenance tags), and two of the three consumers were still
         // prepending the last time this rule changed. Pinned per consumer for
         // that reason.
         //
         // bean-query reports this date group as `balance pad transaction`.
         let load = load_source(UNRELATED_SAME_DATE_BALANCE_LEDGER);
-        let (expanded, lines) = expand_pads(
-            load.directives,
-            load.directive_lines,
-            &0u32,
-            load.tolerance_multiplier,
-        );
+        let (expanded, lines) =
+            expand_pads(load.directives, load.directive_lines, &0u32, load.padding);
 
         let group: Vec<&str> = expanded
             .iter()
@@ -1078,12 +1086,8 @@ option \"operating_currency\" \"USD\"
     #[test]
     fn expand_pads_does_not_displace_unrelated_same_date_directives() {
         let load = load_source(SAME_DATE_LEDGER);
-        let (expanded, lines) = expand_pads(
-            load.directives,
-            load.directive_lines,
-            &0u32,
-            load.tolerance_multiplier,
-        );
+        let (expanded, lines) =
+            expand_pads(load.directives, load.directive_lines, &0u32, load.padding);
 
         let synth_at = expanded
             .iter()

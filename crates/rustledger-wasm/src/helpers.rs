@@ -576,10 +576,8 @@ pub fn run_validation(load: &ProcessedLedger) -> Vec<Error> {
     // ledger's tolerance was reported as one `check` passes (#2901). And the
     // source map's positions, for beancount's entry order.
     let session = ValidationSession::new(
-        rustledger_loader::validation_options_from_options(&options_from_raw(
-            &load.parse_result.options,
-        ))
-        .with_source_lines(rustledger_loader::source_lines(&load.source_map)),
+        rustledger_loader::validation_options_from_options(&options_from_parse(&load.parse_result))
+            .with_source_lines(rustledger_loader::source_lines(&load.source_map)),
     );
     // With the kept spans, as `rledger check` and the FFI validate: the pad
     // rule reads them as beancount's line order, so an "Attempt to pad an
@@ -739,14 +737,32 @@ pub fn summary_accounts_from_raw(
     rustledger_query::executor::SummaryAccounts::from_options(&options_from_raw(options))
 }
 
-/// The `tolerance_multiplier` a single-source ledger's raw option tuples
-/// set, which the padding a query inserts measures a balance's tolerance with
-/// (#2901). Read through the loader's [`rustledger_loader::Options`], like
-/// [`booking_method_from_raw`].
-pub fn tolerance_multiplier_from_raw(
-    options: &[(String, String, rustledger_parser::Span)],
-) -> rustledger_core::Decimal {
-    options_from_raw(options).inferred_tolerance_multiplier
+/// The padding a single-source ledger's queries insert
+/// ([`rustledger_loader::Options::padding`]): the `tolerance_multiplier` its
+/// option tuples set, which a balance's tolerance is measured with (#2901),
+/// and none in raw mode unless its `plugin` directives declare
+/// `beancount.ops.pad` (#3239). Read through [`options_from_parse`].
+#[must_use]
+pub fn padding_from_parse(
+    parse_result: &rustledger_parser::ParseResult,
+) -> rustledger_booking::Padding {
+    options_from_parse(parse_result).padding()
+}
+
+/// The loader's [`rustledger_loader::Options`] for a single source: its
+/// option tuples ([`options_from_raw`]) and the plugins it declares
+/// ([`rustledger_loader::Options::declare_plugins`]), which say what the
+/// built-in checks and the padding do. One file, so its declaration order
+/// is the order the load runs them in.
+fn options_from_parse(parse_result: &rustledger_parser::ParseResult) -> rustledger_loader::Options {
+    let mut options = options_from_raw(&parse_result.options);
+    options.declare_plugins(
+        parse_result
+            .plugins
+            .iter()
+            .map(|(name, config, _)| (name.as_str(), config.as_deref())),
+    );
+    options
 }
 
 /// The loader's [`rustledger_loader::Options`] for raw option tuples, applied
@@ -798,17 +814,19 @@ pub fn spanned_directives(
 /// with cost" lists tied positions in the order the validation does
 /// (#2901). `positions` runs parallel to `directives`: [`source_positions`]
 /// of the kept spans, or a restored ledger's kept positions. A ledger
-/// restored from a cache that kept none pads by its stream order.
+/// restored from a cache that kept none pads by its stream order. `padding` is
+/// the ledger's: a raw-mode ledger pads nothing and reports nothing here
+/// unless it declares `beancount.ops.pad` (#3239).
 #[must_use]
 pub fn pad_expansion(
     directives: &[Directive],
     positions: &[rustledger_booking::SourcePosition],
-    tolerance_multiplier: rustledger_core::Decimal,
+    padding: rustledger_booking::Padding,
 ) -> rustledger_booking::PadResult {
     if positions.len() == directives.len() {
-        rustledger_booking::process_pads_at(directives, positions, tolerance_multiplier)
+        rustledger_booking::process_pads_at(directives, positions, padding)
     } else {
-        rustledger_booking::process_pads(directives, tolerance_multiplier)
+        rustledger_booking::process_pads(directives, padding)
     }
 }
 

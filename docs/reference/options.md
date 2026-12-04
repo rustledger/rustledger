@@ -332,7 +332,9 @@ Values:
 - `default`: Normal processing. Pads are padded, `balance` assertions are checked, `document` files are looked for, `option "documents"` directories are searched, and `check --auto` adds its plugins.
 - `raw`: Only the plugins the file declares run, as in beancount. A `pad` pads nothing and is never reported unused (`E2003`) or padding a lot held at cost (`E2005`). A `balance` is not checked (`E2001`, `E2002`). A `document`'s file is not looked for (`E8001`). No documents are discovered, and `--auto` adds nothing. The rest of validation still runs: the accounts these directives name, a balance's currency, and duplicate balance assertions (`E2006`).
 
-  `rledger check` follows `raw`. The balance views (`query`, `report`, and the WASM and FFI queries) still add each pad's padding to its account, which beancount does not do in `raw` mode.
+  Every surface follows `raw`: `check`, `query`, `report`, `lint`, the LSP, and the WASM and FFI validation and queries. None of them adds a pad's padding to its account, as `bean-query` adds none in `raw` mode. The one exception is the FFI's queries over entries the host hands in (`query-entries`, `session.from-entries-with-options`): the WIT options carry no mode, so they pad as the default mode does.
+
+A raw ledger can still run one of these built-ins by declaring it, as in beancount: `plugin "beancount.ops.pad"`, `plugin "beancount.ops.balance"` or `plugin "beancount.ops.documents"` runs rledger's own padding, balance check or document discovery and check. See [beancount's own plugins](plugins.md#beancounts-own-plugins-beancountops) for what each does in either mode.
 
 Like most options, it applies only in the top-level file; set in an included file, it is ignored (`E7009`).
 

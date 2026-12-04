@@ -40,10 +40,10 @@ pub use interpolate::{
     interpolate_with_tolerance_map, interpolate_with_tolerances,
 };
 pub use pad::{
-    PadError, PadOrigin, PadPlan, PadResult, PaddedAtCost, PlannedPadding,
+    PadError, PadOrigin, PadPlan, PadResult, PaddedAtCost, Padding, PlannedPadding,
     SYNTH_PAD_NARRATION_PREFIX, SourcePosition, UnusedPad, balance_tolerance, is_synthesized_pad,
-    merge_padding_into_sorted, merge_with_padding, merge_with_padding_owned,
-    merge_with_padding_spanned, pad_plan_reads_positions, plan_pads, process_pads, process_pads_at,
+    merge_with_padding, merge_with_padding_owned, merge_with_padding_spanned,
+    pad_plan_reads_positions, pad_view, plan_pads, process_pads, process_pads_at,
 };
 pub use record::BookingRecord;
 pub use unread::UnreadInventories;

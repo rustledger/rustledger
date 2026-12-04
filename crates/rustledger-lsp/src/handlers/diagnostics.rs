@@ -67,9 +67,14 @@ fn build_validation_options_from_loader<'a>(
 /// `None` (a buffer without an on-disk path), they cannot be resolved and
 /// are reported missing; the process CWD is never used.
 ///
+/// `plugins` are the buffer's `plugin` declarations: a built-in one
+/// (`beancount.ops.balance`, ...) says what the built-in checks do, as for
+/// `check` (#3239).
+///
 /// See issues #572 and #1648.
 fn build_validation_options_from_file(
     file_options: &[(String, String, Span)],
+    plugins: &[(String, Option<String>, Span)],
     base_dir: Option<&std::path::Path>,
 ) -> ValidationOptions {
     // Replay the file's parsed `option` directives into a loader `Options` (the
@@ -77,10 +82,7 @@ fn build_validation_options_from_file(
     // converter — so a standalone buffer honors the same options as `check`,
     // including `inferred_tolerance_default` and the `name_*` account-type
     // overrides, instead of a hand-maintained subset (issue #1648).
-    let mut options = LoaderOptions::new();
-    for (key, value, _span) in file_options {
-        options.set(key, value);
-    }
+    let options = loader_options_from_buffer(file_options, plugins);
 
     let vo = rustledger_loader::validation_options_from_options(&options).with_document_roots(
         rustledger_loader::resolve_document_dirs(&options.documents, base_dir),
@@ -89,6 +91,26 @@ fn build_validation_options_from_file(
         Some(dir) => vo.with_document_base(dir),
         None => vo,
     }
+}
+
+/// A standalone buffer's loader options: its `option` directives replayed
+/// through [`LoaderOptions::set`], and its `plugin` declarations recorded
+/// ([`LoaderOptions::declare_plugins`]; one buffer, so in the order a load
+/// runs them). Both the buffer's validation and its plugin pass read these.
+fn loader_options_from_buffer(
+    file_options: &[(String, String, Span)],
+    plugins: &[(String, Option<String>, Span)],
+) -> LoaderOptions {
+    let mut options = LoaderOptions::new();
+    for (key, value, _span) in file_options {
+        options.set(key, value);
+    }
+    options.declare_plugins(
+        plugins
+            .iter()
+            .map(|(name, config, _)| (name.as_str(), config.as_deref())),
+    );
+    options
 }
 
 /// Convert parse errors to LSP diagnostics.
@@ -768,7 +790,11 @@ pub(crate) fn map_validation_to_diagnostics(
                         .is_some()
                     })
                 });
-            if is_native {
+            // Beancount's built-ins (`beancount.ops.pad`, ...) are rledger's own
+            // checks, which the LSP runs as `check` does (#3239).
+            let builtin = !plugin.force_python
+                && rustledger_core::BuiltinPlugin::from_module(&plugin.name).is_some();
+            if is_native || builtin {
                 continue;
             }
             let kind = match rustledger_plugin::classify_external_plugin(
@@ -1200,7 +1226,7 @@ pub fn all_diagnostics(
             // The buffer's own text, as file 0, for its lines and for the
             // balance check's error-recovery read (#2954), as the loaded
             // path reads them from the ledger's files.
-            build_validation_options_from_file(&result.options, base_dir)
+            build_validation_options_from_file(&result.options, &result.plugins, base_dir)
                 .with_source_lines(rustledger_loader::source_lines_of_text(source))
         };
         // Where the current buffer's parse errors are, from its fresh parse:
@@ -1260,13 +1286,7 @@ pub fn all_diagnostics(
         } else {
             // Single-file mode: build plugin list from ParseResult
             merged_plugins = parse_result_to_plugins(&result.plugins, 0);
-            single_file_options = {
-                let mut opts = LoaderOptions::new();
-                for (key, value, _span) in &result.options {
-                    opts.set(key, value);
-                }
-                opts
-            };
+            single_file_options = loader_options_from_buffer(&result.options, &result.plugins);
             // As for a loaded ledger above: `option "documents"` alone runs
             // document discovery too.
             if merged_plugins.is_empty() && single_file_options.documents.is_empty() {
@@ -1685,7 +1705,7 @@ mod tests {
         assert_eq!(vo.default_booking_method, BookingMethod::Fifo);
 
         let file_options = vec![("booking_method".to_string(), "FIFO".to_string(), Span::ZERO)];
-        let vo = build_validation_options_from_file(&file_options, None);
+        let vo = build_validation_options_from_file(&file_options, &[], None);
         assert_eq!(vo.default_booking_method, BookingMethod::Fifo);
     }
 
@@ -1698,7 +1718,7 @@ mod tests {
             "CLP:0.5".to_string(),
             Span::ZERO,
         )];
-        let vo = build_validation_options_from_file(&file_options, None);
+        let vo = build_validation_options_from_file(&file_options, &[], None);
         assert_eq!(
             vo.inferred_tolerance_default.get("CLP"),
             Some(&rust_decimal::Decimal::new(5, 1))
@@ -1776,7 +1796,8 @@ mod tests {
                       2020-01-01 open Assets:Bank\n\
                       2024-01-01 document Assets:Bank \"stmt.pdf\"\n";
         let result = parse(source);
-        let vo = build_validation_options_from_file(&result.options, Some(dir.path()));
+        let vo =
+            build_validation_options_from_file(&result.options, &result.plugins, Some(dir.path()));
         let today = rustledger_core::naive_date(2999, 12, 31).unwrap();
         let session = ValidationSession::new(vo);
         let (session, mut errors) = session.run_early_spanned(&result.directives, today);

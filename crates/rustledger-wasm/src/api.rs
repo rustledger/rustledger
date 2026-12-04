@@ -201,7 +201,7 @@ pub fn query(source: &str, query_str: &str) -> Result<JsValue, JsError> {
     let spanned = crate::helpers::spanned_directives(&load.directives, &load.directive_spans);
     let directives = merge_with_padding_spanned(
         &spanned,
-        crate::helpers::tolerance_multiplier_from_raw(&load.parse_result.options),
+        crate::helpers::padding_from_parse(&load.parse_result),
     );
     let options = &load.parse_result.options;
     let memo = std::sync::OnceLock::new();
@@ -308,7 +308,7 @@ pub fn expand_pads(source: &str) -> Result<JsValue, JsError> {
     let pad_result = crate::helpers::pad_expansion(
         &load.directives,
         &crate::helpers::source_positions(&load.directive_spans, &load.source_map),
-        crate::helpers::tolerance_multiplier_from_raw(&load.parse_result.options),
+        crate::helpers::padding_from_parse(&load.parse_result),
     );
     errors.extend(
         pad_result
@@ -939,10 +939,7 @@ fn query_with_filesystem(
     // Pad-expanded and spanned, so the source columns resolve (#2825); the
     // context carries the validating load's discrepancies (#2823). The same
     // constructor as the CLI and the FFI component.
-    let directives = merge_with_padding_spanned(
-        &ledger.directives,
-        ledger.options.inferred_tolerance_multiplier,
-    );
+    let directives = merge_with_padding_spanned(&ledger.directives, ledger.options.padding());
     let mut executor = Executor::for_ledger(
         &directives,
         &ledger.source_map,

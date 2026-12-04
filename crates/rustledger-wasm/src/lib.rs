@@ -1228,7 +1228,7 @@ include "accounts.beancount"
         let wasm = helpers::pad_expansion(
             &load.directives,
             &helpers::source_positions(&load.directive_spans, &load.source_map),
-            helpers::tolerance_multiplier_from_raw(&load.parse_result.options),
+            helpers::padding_from_parse(&load.parse_result),
         );
         assert_eq!(
             at_cost(wasm.errors.iter().map(|e| e.message.clone()).collect()),
@@ -1279,7 +1279,7 @@ include "accounts.beancount"
                 ffi.directives,
                 ffi.directive_lines,
                 &0u32,
-                ffi.tolerance_multiplier,
+                ffi.padding,
             );
             assert_eq!(padding(&expanded), view, "ffi-wasi padding");
         }
@@ -1463,6 +1463,37 @@ include "accounts.beancount"
         );
     }
 
+    /// The WASM pad expansion (`expandPads`, and the query view it shares
+    /// the padding with) follows the mode as `rledger check` and the CLI
+    /// views do (#3239): in raw mode beancount's `pad` plugin does not run,
+    /// so nothing is padded or reported, unless the source declares
+    /// `beancount.ops.pad`.
+    #[test]
+    fn test_wasm_pad_expansion_follows_raw_mode() {
+        let body = "2024-01-01 open Assets:A\n\
+                    2024-01-01 open Equity:O\n\
+                    2024-01-02 pad Assets:A Equity:O\n\
+                    2024-01-03 balance Assets:A 10 USD\n\
+                    2024-01-05 pad Assets:A Equity:O\n";
+        let expansion = |source: &str| {
+            let load = helpers::load_and_book(source);
+            let pads = helpers::pad_expansion(
+                &load.directives,
+                &helpers::source_positions(&load.directive_spans, &load.source_map),
+                helpers::padding_from_parse(&load.parse_result),
+            );
+            (pads.padding_transactions.len(), pads.errors.len())
+        };
+        let raw = "option \"plugin_processing_mode\" \"raw\"\n";
+        // One padding entry, and the second pad unused.
+        assert_eq!(expansion(body), (1, 1));
+        assert_eq!(expansion(&format!("{raw}{body}")), (0, 0));
+        assert_eq!(
+            expansion(&format!("{raw}plugin \"beancount.ops.pad\"\n{body}")),
+            (1, 1)
+        );
+    }
+
     /// Parity: CLI and WASM processing paths produce identical
     /// merged views for a single pad+balance source. Asserts the
     /// full directive vectors match, not just length — a length-
@@ -1483,9 +1514,8 @@ include "accounts.beancount"
         let cli = cli_process(source);
         let wasm = wasm_process(source);
 
-        let cli_merged = merge_with_padding(&cli, rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER);
-        let wasm_merged =
-            merge_with_padding(&wasm, rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER);
+        let cli_merged = merge_with_padding(&cli, rustledger_booking::Padding::DEFAULT);
+        let wasm_merged = merge_with_padding(&wasm, rustledger_booking::Padding::DEFAULT);
 
         assert_eq!(
             cli_merged, wasm_merged,
@@ -1585,6 +1615,7 @@ option "operating_currency" "EUR"
             account_type_names: Vec::new(),
             booking_method: "STRICT".to_string(),
             tolerance_multiplier: "0.5".to_string(),
+            pads: true,
             directive_lines: Vec::new(),
             directive_file_ranks: Vec::new(),
             summary_account_names: Vec::new(),

@@ -377,10 +377,7 @@ fn snapshot(root: &Path, main: &Path) -> Result<Value, String> {
         .filter(|(n, _)| !refused.contains(n))
         .map(|(_, s)| s.clone())
         .collect();
-    let merged = rustledger_booking::merge_with_padding_spanned(
-        &kept,
-        ledger.options.inferred_tolerance_multiplier,
-    );
+    let merged = rustledger_booking::merge_with_padding_spanned(&kept, ledger.options.padding());
     let mut entries: Vec<Value> = merged.iter().map(|s| ctx.entry(s)).collect();
     entries.extend(
         ledger

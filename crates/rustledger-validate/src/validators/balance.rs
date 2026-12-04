@@ -75,9 +75,14 @@ pub fn validate_pad(
     // (`crate::PadState`).
     // Neither when the built-in `pad` plugin does not run (raw mode,
     // #3239): beancount inserts no padding and reports no unused pad then.
-    if !state.options.builtin_plugins {
+    let runs = state.options.builtin_plugins;
+    if !runs.pads() {
         return;
     }
+    // A `balance` run before the first `pad` run compares unpadded: what the
+    // padding added is kept apart to take back out, only when one does.
+    let tally_padding = runs.unpadded_balance_runs > 0;
+    let mut applied = Vec::new();
     let LedgerState {
         pads,
         inventories,
@@ -111,9 +116,21 @@ pub fn validate_pad(
                 ValidationError::new(ErrorCode::ArithmeticOverflow, e.to_string(), pad.date)
                     .with_context(format!("account: {}", padding.target)),
             );
+        } else if tally_padding {
+            applied.push((padding.target.clone(), currency.clone(), number));
+            applied.push((padding.source.clone(), currency.clone(), -number));
         }
     }
-    if pads.is_unused(index) {
+    for (account, currency, number) in applied {
+        let tally = pads.applied.entry((account, currency)).or_default();
+        *tally = tally.saturating_add(number);
+    }
+    // Unused in the first run. Each later run finds every balance this pad
+    // served already met (the first run padded it exactly), so it reports
+    // the pad unused once more, as bean-check 3.2.3 does when the file
+    // declares `beancount.ops.pad` in the default mode.
+    let unused = u32::from(pads.is_unused(index)) + (runs.pad_runs - 1);
+    for _ in 0..unused {
         pads.unused_found.push(crate::UnusedPadFound {
             date: pad.date,
             target: pad.account.clone(),
@@ -199,85 +216,126 @@ pub fn validate_balance_duplicate(
     }
 }
 
-/// Late-phase balance validation — runs after booking + plugins.
+/// Late-phase balance validation — runs after booking + plugins: what
+/// beancount's `pad` and `balance` plugins report at a `balance`, as many
+/// times as each runs (`ValidationOptions::builtin_plugins`, #3239).
 ///
 /// Compares the asserted balance against the accumulated inventory state,
 /// which already holds any padding (applied at its `pad`, see
-/// [`validate_pad`]).
+/// [`validate_pad`]). A `balance` run before the first `pad` run compares
+/// without it, as beancount's does.
 pub fn validate_balance_late(
     state: &mut LedgerState,
     bal: &Balance,
     index: usize,
     errors: &mut Vec<ValidationError>,
 ) {
+    let runs = state.options.builtin_plugins;
     // `validate_balance_account`, called just before this, already reported
     // an account that is not open. The balance is still compared whatever
     // the account's state, as beancount compares it (it reports both the
     // account and a `Balance failed`): an unopened account's postings are in
     // its inventory (`crate::account_inventory`).
-    //
-    // Padding a currency held at cost is reported first, whatever the
-    // balance comes to: one pad group can pad it while another fails, and
-    // `process_pads` reports it either way.
-    check_padding_at_cost(state, bal, index, errors);
+    if runs.pads() {
+        // Padding a currency held at cost is reported first, whatever the
+        // balance comes to: one pad group can pad it while another fails,
+        // and `process_pads` reports it either way. It is the `pad`
+        // plugin's, so it is reported once, however many times that runs:
+        // a later run has nothing left to pad.
+        check_padding_at_cost(state, bal, index, errors);
 
-    // A pad amount for this balance that could not be computed or applied is
-    // reported, not clamped, and nothing was padded; comparing would only
-    // add a balance failure for the same cause (#1863).
-    if let Some(failure) = state.pads.failure_of(index) {
-        errors.push(
-            ValidationError::new(
-                ErrorCode::ArithmeticOverflow,
-                failure.message.clone(),
-                bal.date,
-            )
-            .with_context(format!("account: {}", bal.account)),
-        );
+        // A pad amount for this balance that could not be computed or
+        // applied is reported, not clamped, and nothing was padded;
+        // comparing would only add a balance failure for the same cause
+        // (#1863).
+        if let Some(failure) = state.pads.failure_of(index) {
+            errors.push(
+                ValidationError::new(
+                    ErrorCode::ArithmeticOverflow,
+                    failure.message.clone(),
+                    bal.date,
+                )
+                .with_context(format!("account: {}", bal.account)),
+            );
+            return;
+        }
+    }
+    // The comparison is beancount's `balance` plugin, which raw mode does
+    // not run unless the file declares it.
+    if !runs.checks_balances() {
         return;
     }
 
     // Get inventory and check balance (no padding case).
     // In beancount, balance assertions include sub-accounts
     // e.g., balance Assets:Checking includes Assets:Checking:Sub1, etc.
-    let actual = crate::sum_account_subtree(
+    let padded = crate::sum_account_subtree(
         &state.inventories,
         &state.inventory_accounts,
         &bal.account,
         &bal.amount.currency,
+    );
+    // What a run before the first `pad` run sees: the padding taken back
+    // out (`PadState::applied`, kept only when such a run exists).
+    // Saturating: a sum past the decimal range is no reason to panic, and
+    // a figure that large fails the comparison either way.
+    let unpadded = padded.saturating_sub(
+        state
+            .pads
+            .applied
+            .iter()
+            .filter(|((account, currency), _)| {
+                *currency == bal.amount.currency
+                    && rustledger_core::is_subaccount_or_equal(account, &bal.account)
+            })
+            .fold(rust_decimal::Decimal::ZERO, |sum, (_, number)| {
+                sum.saturating_add(*number)
+            }),
     );
 
     // Always check balance assertions, even for accounts with no transactions.
     // This matches Python beancount behavior where `balance Account 1 USD` fails
     // if the account has 0 USD (no transactions).
     let expected = bal.amount.number;
-    let difference = (actual - expected).abs();
 
     // Determine tolerance via the shared helper so out-of-pipeline
     // consumers (LSP code lens) and the validator stay in lockstep.
     let is_explicit = bal.tolerance.is_some();
     let tolerance = balance_tolerance(expected, bal.tolerance, state.options.tolerance_multiplier);
-    let exceeds_tolerance = difference > tolerance;
 
     // Record the computed result so consumers can render per-assertion pass/fail
     // without re-deriving the balance (#1663). `diff` is signed (`computed −
     // asserted`); this is the validator's own `actual`, so the load/validate
-    // surfaces can't diverge from the check.
+    // surfaces can't diverge from the check. Once, from the last run: the
+    // padded comparison when one runs.
     //
     // Recorded AFTER the tolerance is resolved so `exceeds_tolerance` comes
     // from the same comparison that raises the error below. A consumer that
     // re-derived "did this fail" from `diff` alone would be a second
     // implementation of the tolerance rule, and would disagree the moment
     // either changed (#2180).
+    let recorded = if runs.padded_balance_runs > 0 {
+        padded
+    } else {
+        unpadded
+    };
     state.balance_actuals.push(crate::BalanceActual {
         date: bal.date,
         account: bal.account.clone(),
         currency: bal.amount.currency.clone(),
         asserted: expected,
-        diff: actual - expected,
-        exceeds_tolerance,
+        diff: recorded - expected,
+        exceeds_tolerance: (recorded - expected).abs() > tolerance,
     });
 
-    if exceeds_tolerance {
+    for (actual, times) in [
+        (unpadded, runs.unpadded_balance_runs),
+        (padded, runs.padded_balance_runs),
+    ] {
+        let difference = (actual - expected).abs();
+        if times == 0 || difference <= tolerance {
+            continue;
+        }
         // Use E2002 for explicit tolerance, E2001 for inferred
         let error_code = if is_explicit {
             ErrorCode::BalanceToleranceExceeded
@@ -303,10 +361,12 @@ pub fn validate_balance_late(
             )
         };
 
-        errors.push(
-            ValidationError::new(error_code, message, bal.date)
-                .with_context(format!("difference: {difference}, tolerance: {tolerance}")),
-        );
+        let error = ValidationError::new(error_code, message, bal.date)
+            .with_context(format!("difference: {difference}, tolerance: {tolerance}"));
+        for _ in 1..times {
+            errors.push(error.clone());
+        }
+        errors.push(error);
     }
 }
 

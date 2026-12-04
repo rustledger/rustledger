@@ -181,6 +181,59 @@ rustledger includes 33 native plugins. Here are the most commonly used:
 | `valuation` | Track opaque fund values |
 | `zerosum` | Match zero-sum postings within date ranges |
 
+### Beancount's own plugins: `beancount.ops`
+
+Beancount implements padding, balance assertions and document handling as
+three plugins of its own. rledger implements them as built-in checks, and a
+`plugin` line naming one by its module runs that check:
+
+| Module | rledger's check |
+|--------|-----------------|
+| `beancount.ops.pad` | Inserts each `pad`'s padding; reports an unused pad (`E2003`) and padding a lot held at cost (`E2005`) |
+| `beancount.ops.balance` | Compares each `balance` with its account (`E2001`, `E2002`) |
+| `beancount.ops.documents` | Discovers the files under `option "documents"`; reports a `document` whose file does not exist (`E8001`) |
+
+In beancount's default [`plugin_processing_mode`](options.md#plugin_processing_mode)
+all three run on every load: `documents` before the file's plugins, then
+`pad` and `balance` after them. Under `option "plugin_processing_mode" "raw"`
+none runs unless the file declares it, as in beancount:
+
+```beancount
+option "plugin_processing_mode" "raw"
+plugin "beancount.ops.pad"      ; pads are padded again
+plugin "beancount.ops.balance"  ; and balances checked
+```
+
+A declared module runs the same check in either mode, and the checks match
+what bean-check 3.2.3 does with the same declarations:
+
+- **Declared in raw mode**, the module runs once. Declared `balance` before
+  `pad`, the balances are compared before any padding, as beancount runs
+  them in that order.
+- **Declared in the default mode**, the module runs a second time, as in
+  beancount, and reports its findings twice. A second `pad` run finds every
+  balance already padded, so it reports every `pad` unused (`E2003`). A
+  declared `balance` runs before the default `pad`, so it compares each
+  balance with the unpadded account and then again with the padded one. A
+  second `documents` run reports a missing file twice; it discovers no file
+  twice, where beancount adds each discovered file again (see
+  [compatibility](compatibility.md#plugins), G-21).
+- **Given a config** (`plugin "beancount.ops.balance" "x"`), the module does
+  not run and the load reports `Error applying plugin`, as beancount fails to
+  call it with one.
+
+Unlike beancount, which runs each module at its place among the file's
+plugins, rledger runs these checks after every declared plugin, in
+beancount's order among themselves. A plugin declared after
+`beancount.ops.pad` does not see the padding as entries, since rledger
+computes it inside its checks.
+
+The other modules in `beancount.ops` (`validation`, `basicops`, `compress`,
+`find_prices`, `lifetimes`, `summarize`) are not plugins: beancount imports
+one named in a `plugin` line and runs nothing. rledger has no such module and
+reports the name like any other module name (`E8004`, or `E8005` in a build
+without the plugin runtimes).
+
 ### All Built-in Plugins
 
 <details>
@@ -886,7 +939,7 @@ Python plugins need a build with the plugin runtimes: `cargo install rustledger`
 
 How a plugin name resolves depends on whether it matches a built-in:
 
-- **Built-in name → native implementation.** A reference names a native plugin by exactly one of three forms: its bare name (`auto_accounts`), beancount's module path for it (`beancount.plugins.auto_accounts`), or the exact module path of the third-party plugin it stands in for (`beancount_reds_plugins.zerosum.zerosum`, listed under [Supported Python Plugins](#supported-python-plugins)). So `plugin "beancount.plugins.auto_accounts"` "just works": it resolves to the native `auto_accounts`, _not_ to Python. Any other dotted name is not native, as in beancount, where it fails to import: a misspelled path such as `beancount.plugin.unrealized` or `anything.zerosum` is reported as a module name (`E8004`, or `E8005` in a build without the plugin runtimes), where it used to run the native plugin named by its last segment.
+- **Built-in name → native implementation.** A reference names a native plugin by exactly one of three forms: its bare name (`auto_accounts`), beancount's module path for it (`beancount.plugins.auto_accounts`), or the exact module path of the third-party plugin it stands in for (`beancount_reds_plugins.zerosum.zerosum`, listed under [Supported Python Plugins](#supported-python-plugins)). So `plugin "beancount.plugins.auto_accounts"` "just works": it resolves to the native `auto_accounts`, _not_ to Python. Any other dotted name is not native, as in beancount, where it fails to import: a misspelled path such as `beancount.plugin.unrealized` or `anything.zerosum` is reported as a module name (`E8004`, or `E8005` in a build without the plugin runtimes), where it used to run the native plugin named by its last segment. Beancount's own `beancount.ops.pad`, `beancount.ops.balance` and `beancount.ops.documents` resolve to rledger's built-in checks ([above](#beancounts-own-plugins-beancountops)).
 
 - **Custom Python plugin → file path required.** A plugin with no native equivalent must be referenced by **file path**, not by module name. beancount's `plugin "mypackage.mymodule"` form is **not** supported:
 

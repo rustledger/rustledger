@@ -796,7 +796,10 @@ fn test_validator_padding_matches_process_pads_and_beancount() {
         let directives = parse(&shape.source);
 
         // The canonical padding.
-        let pads = rustledger_booking::process_pads(&directives, shape.tolerance_multiplier);
+        let pads = rustledger_booking::process_pads(
+            &directives,
+            rustledger_booking::Padding::new(shape.tolerance_multiplier, true),
+        );
         let padding: Vec<(&str, Decimal)> = pads
             .padding_transactions
             .iter()
@@ -896,7 +899,10 @@ fn test_validator_reports_padding_at_cost_beside_an_unrepresentable_group() {
          2024-01-10 balance Assets:P:B 2 STK\n"
     );
     let directives = parse(&source);
-    let pads = rustledger_booking::process_pads(&directives, DEFAULT);
+    let pads = rustledger_booking::process_pads(
+        &directives,
+        rustledger_booking::Padding::new(DEFAULT, true),
+    );
     let canonical = pads
         .errors
         .iter()

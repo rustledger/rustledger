@@ -457,24 +457,28 @@ impl Ledger {
     /// repeatedly should hoist the result above their loop.
     /// `TODO(perf):` memoize internally once a benchmark shows it
     /// matters.
+    ///
+    /// # Raw mode
+    ///
+    /// The padding is the ledger's ([`Options::padding`]): under
+    /// `option "plugin_processing_mode" "raw"`, unless the file declares
+    /// `plugin "beancount.ops.pad"`, beancount inserts none, and this view
+    /// is the directives in date order (#3239).
     #[must_use]
     pub fn balance_view(&self) -> Vec<Directive> {
         let booked: Vec<Directive> = self.directives.iter().map(|s| s.value.clone()).collect();
 
-        // Call the canonical placement rule rather than re-deriving it.
-        // This used to inline the merge so `booked` could be moved instead of
-        // cloned a second time; `merge_with_padding_owned` gives the same
-        // saving without the copy. The copy had already drifted: it still
-        // prepended synths after the shared rule learned to place them
-        // relative to a same-date `Balance`.
+        // Call the canonical view rather than re-deriving it. This used to
+        // inline the merge so `booked` could be moved instead of cloned a
+        // second time; `merge_with_padding_owned` gives the same saving
+        // without the copy. The copy had already drifted: it still prepended
+        // synths after the shared rule learned to place them relative to a
+        // same-date `Balance`.
         debug_assert!(
             !booked.iter().any(|d| matches!(d, Directive::Transaction(t) if rustledger_booking::is_synthesized_pad(t))),
             "balance_view called on a Ledger whose directives already contain synth pad transactions",
         );
-        rustledger_booking::merge_with_padding_owned(
-            booked,
-            self.options.inferred_tolerance_multiplier,
-        )
+        rustledger_booking::merge_with_padding_owned(booked, self.options.padding())
     }
 }
 
@@ -1988,7 +1992,7 @@ pub fn early_validation_view(
 /// plugins the file declares, `--auto`'s left out too (#3239).
 #[cfg(feature = "plugins")]
 fn runs_auto(options: &LoadOptions, file_options: &Options) -> bool {
-    options.auto_accounts && file_options.runs_builtin_plugins()
+    options.auto_accounts && file_options.adds_default_plugins()
 }
 
 /// [`run_plugins`] without the removal of the interpolation marks.
@@ -2041,10 +2045,13 @@ fn dispatch_plugins(
         // Implicit synth: document_discovery, driven by `option "documents"`.
         // The plugin sits in the registry as a ZST; we hand it the
         // resolved directories + base_dir via its config JSON.
-        // Not in raw mode (#3239): beancount's `documents` plugin, which
-        // discovers them, is one it adds, and raw adds none.
+        // Only when beancount's `documents` plugin runs, which raw mode
+        // (#3239) does not add: the file must declare it there
+        // (`beancount.ops.documents`). Once however many times it runs: a
+        // second discovery would add nothing, as it skips a file a
+        // `document` already names.
         if options.run_plugins
-            && file_options.runs_builtin_plugins()
+            && file_options.builtin_plugins().handles_documents()
             && !file_options.documents.is_empty()
         {
             let resolved: Vec<String> = file_options
@@ -2091,6 +2098,33 @@ fn dispatch_plugins(
     // `crate::plugins_in_run_order`, the one place this is decided.
     if options.run_plugins {
         for plugin in crate::plugins_in_run_order(file_plugins, source_map) {
+            // Beancount's built-ins (`beancount.ops.pad`, `.balance`,
+            // `.documents`) are rledger's own checks, which follow
+            // `Options::builtin_plugins` (recorded by
+            // `Options::declare_plugins`). Run as a plugin, the module name
+            // would be rejected (E8004).
+            if !plugin.force_python
+                && rustledger_core::BuiltinPlugin::from_module(&plugin.name).is_some()
+            {
+                // Given a config, beancount fails to apply it ("Error
+                // applying plugin", its functions take none) and it does not
+                // run; `declare_plugins` did not count it. Reported once, in
+                // the pass that runs the regular plugins.
+                if plugin.config.is_some() && pass == PluginPass::PostBooking && only.is_none() {
+                    errors.push(
+                        LedgerError::error(
+                            "PLUGIN",
+                            format!(
+                                "Error applying plugin \"{}\": it takes no configuration",
+                                plugin.name
+                            ),
+                        )
+                        .with_phase("plugin")
+                        .with_plugin_failure(),
+                    );
+                }
+                continue;
+            }
             // `auto` runs its parts, each in its own pass.
             for name in rustledger_plugin::plugin_parts(&plugin.name, plugin.force_python) {
                 if selected(name, plugin.force_python) {
@@ -2761,8 +2795,9 @@ pub fn validation_options_from_options(
         )
         // Not read by the validator: the LSP books with it, as `check` does.
         .with_total_cost_lot_matching(options.use_total_cost_lot_matching)
-        // Raw mode (#3239): the checks of beancount's built-in plugins.
-        .with_builtin_plugins(options.runs_builtin_plugins())
+        // Raw mode and declared built-ins (#3239): the checks of beancount's
+        // built-in plugins.
+        .with_builtin_plugins(options.builtin_plugins())
 }
 
 /// Resolve `documents` option directories to filesystem paths.

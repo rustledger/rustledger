@@ -38,8 +38,11 @@ jobs:
   test-node:
     name: Test (Node.js)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
@@ -53,37 +56,15 @@ jobs:
         run: |
           cd crates/rustledger-wasm
           wasm-pack test --node
-  # Test in headless browser (more realistic but slower)
-  # DISABLED: Tests timeout after ~6/21 complete. See Issue #261.
-  # Node.js tests provide equivalent coverage.
-  test-browser:
-    name: Test (Browser)
-    runs-on: ubuntu-latest
-    if: false # Disabled - see Issue #261
-    continue-on-error: true
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: wasm
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
-      - name: Run WASM tests (headless Chrome)
-        run: |
-          cd crates/rustledger-wasm
-          # Increase timeout for slow CI environments
-          WASM_BINDGEN_TEST_TIMEOUT=120 wasm-pack test --headless --chrome
   # Build the npm package and verify it's valid
   build-package:
     name: Build Package
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
@@ -124,7 +105,7 @@ jobs:
       - name: Check WASM binary size
         run: |
           cd crates/rustledger-wasm/pkg
-          WASM_SIZE=$(stat -c%s *.wasm 2>/dev/null || stat -f%z *.wasm)
+          WASM_SIZE=$(stat -c%s ./*.wasm 2>/dev/null || stat -f%z ./*.wasm)
           WASM_SIZE_KB=$((WASM_SIZE / 1024))
           echo "WASM binary size: ${WASM_SIZE_KB} KB"
 
@@ -143,14 +124,15 @@ jobs:
           retention-days: 7
       - name: Summary
         run: |
-          echo "## WASM Build Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Package Targets Built" >> $GITHUB_STEP_SUMMARY
-          echo "- bundler (default)" >> $GITHUB_STEP_SUMMARY
-          echo "- web" >> $GITHUB_STEP_SUMMARY
-          echo "- nodejs" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Binary Sizes" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          ls -lh crates/rustledger-wasm/pkg/*.wasm >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          # shellcheck disable=SC2129 # one append per line is easier to read in a summary block
+          echo "## WASM Build Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Package Targets Built" >> "$GITHUB_STEP_SUMMARY"
+          echo "- bundler (default)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- web" >> "$GITHUB_STEP_SUMMARY"
+          echo "- nodejs" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Binary Sizes" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ls -lh crates/rustledger-wasm/pkg/*.wasm >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

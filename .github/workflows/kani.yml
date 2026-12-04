@@ -50,6 +50,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Install Kani inline rather than via `model-checking/kani-github-action`.
       # That action's repo HEAD hasn't moved since 2024-01-10 (~16 months at
       # time of writing); its internal `action.yml` pulls in
@@ -88,17 +90,19 @@ jobs:
           cargo-kani setup
       - name: Determine packages to verify
         id: packages
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT: ${{ github.event.inputs.packages }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            INPUT="${{ github.event.inputs.packages }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$INPUT" = "all" ]; then
-              echo "packages=rustledger-core,rustledger-booking" >> $GITHUB_OUTPUT
+              echo "packages=rustledger-core,rustledger-booking" >> "$GITHUB_OUTPUT"
             else
-              echo "packages=$INPUT" >> $GITHUB_OUTPUT
+              echo "packages=$INPUT" >> "$GITHUB_OUTPUT"
             fi
           else
             # Default: just core for scheduled/PR runs
-            echo "packages=rustledger-core" >> $GITHUB_OUTPUT
+            echo "packages=rustledger-core" >> "$GITHUB_OUTPUT"
           fi
       - name: Run Kani on rustledger-core
         if: contains(steps.packages.outputs.packages, 'rustledger-core')
@@ -125,21 +129,22 @@ jobs:
         # red, but reviewers can see why without digging through logs).
         if: always()
         run: |
-          echo "## Kani Verification Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Kani is a bit-precise model checker that proves properties hold for all possible inputs." >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Packages Verified" >> $GITHUB_STEP_SUMMARY
-          echo "- ${{ steps.packages.outputs.packages }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          # shellcheck disable=SC2129 # one append per line is easier to read in a summary block
+          echo "## Kani Verification Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Kani is a bit-precise model checker that proves properties hold for all possible inputs." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Packages Verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ${{ steps.packages.outputs.packages }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
 
           # Extract verification results
           for output in crates/*/kani-*-output.txt; do
             if [ -f "$output" ]; then
-              echo "### $(basename $(dirname $output))" >> $GITHUB_STEP_SUMMARY
-              echo '```' >> $GITHUB_STEP_SUMMARY
-              grep -E "(VERIFICATION|Checking harness|SUCCESS|FAILURE)" "$output" | tail -20 >> $GITHUB_STEP_SUMMARY || echo "No results found" >> $GITHUB_STEP_SUMMARY
-              echo '```' >> $GITHUB_STEP_SUMMARY
+              echo "### $(basename "$(dirname "$output")")" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              grep -E "(VERIFICATION|Checking harness|SUCCESS|FAILURE)" "$output" | tail -20 >> "$GITHUB_STEP_SUMMARY" || echo "No results found" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
             fi
           done
       - name: Upload Kani output

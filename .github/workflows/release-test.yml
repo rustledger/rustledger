@@ -29,6 +29,7 @@ jobs:
   # Extract version and validate before running tests
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Runs whenever Release Publish finished, success or failure — not only
     # on success.
     #
@@ -105,6 +106,7 @@ jobs:
     name: Test Cargo (crates.io)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: rust:latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -159,6 +161,7 @@ jobs:
     name: Test Homebrew install (Linux)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: homebrew/brew:latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -187,6 +190,7 @@ jobs:
     name: Test Homebrew (macOS)
     needs: prepare
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -214,6 +218,7 @@ jobs:
     name: Test Scoop (Windows)
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -256,6 +261,7 @@ jobs:
     name: Test AUR (Arch Linux)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container: archlinux:latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -308,6 +314,7 @@ jobs:
     name: Test npm (@rustledger/wasm)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: node:lts
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -338,6 +345,7 @@ jobs:
     name: Test npm (@rustledger/mcp-server)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: node:lts
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -372,6 +380,7 @@ jobs:
     name: Test Docker (ghcr.io)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -407,6 +416,7 @@ jobs:
     name: Test Nix
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -417,7 +427,7 @@ jobs:
       - name: Test nix run
         run: |
           # Run rledger from the flake and capture output
-          OUTPUT=$(nix run github:rustledger/rustledger/v${VERSION} -- --version)
+          OUTPUT=$(nix run "github:rustledger/rustledger/v${VERSION}" -- --version)
           echo "$OUTPUT"
           INSTALLED=$(echo "$OUTPUT" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?' | head -1)
           echo "Installed: $INSTALLED, Expected: $VERSION"
@@ -443,11 +453,12 @@ jobs:
         run: echo '${{ env.TEST_BEANCOUNT }}' > /tmp/test.beancount
       - name: Test rledger check
         run: |
-          nix run github:rustledger/rustledger/v${VERSION} -- check /tmp/test.beancount
+          nix run "github:rustledger/rustledger/v${VERSION}" -- check /tmp/test.beancount
   test-copr:
     name: Test COPR (Fedora)
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: fedora:latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -488,6 +499,7 @@ jobs:
     name: Test cargo-binstall
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -502,7 +514,7 @@ jobs:
           echo "Waiting for rustledger $VERSION binaries..."
           for i in $(seq 1 15); do
             # Try to fetch the binary
-            if cargo binstall rustledger@$VERSION --no-confirm --dry-run 2>&1 | grep -q "would install"; then
+            if cargo binstall "rustledger@$VERSION" --no-confirm --dry-run 2>&1 | grep -q "would install"; then
               echo "Binary available for binstall"
               exit 0
             fi
@@ -512,7 +524,7 @@ jobs:
           echo "Proceeding with install attempt..."
       - name: Install via cargo-binstall
         run: |
-          cargo binstall rustledger@$VERSION --no-confirm
+          cargo binstall "rustledger@$VERSION" --no-confirm
       - name: Verify version
         run: |
           INSTALLED=$(rledger --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?' | head -1)
@@ -529,6 +541,7 @@ jobs:
     name: Test GitHub Release (${{ matrix.target }})
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -590,6 +603,7 @@ jobs:
     name: Test GitHub Release (macOS ${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -639,6 +653,7 @@ jobs:
     name: Test GitHub Release (Windows)
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -776,6 +791,7 @@ jobs:
       - test-github-release-windows
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -792,39 +808,40 @@ jobs:
             esac
           }
 
-          echo "# Release Channel Test Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Version:** $VERSION" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "## Package Managers" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Channel | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Cargo (crates.io) | $(status "${{ needs.test-cargo.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| cargo-binstall | $(status "${{ needs.test-cargo-binstall.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| Homebrew (Linux) | $(status "${{ needs.test-homebrew.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| Homebrew (macOS) | $(status "${{ needs.test-homebrew-macos.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| Scoop (Windows) | $(status "${{ needs.test-scoop.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| AUR (rustledger-bin) | $(status "${{ needs.test-aur.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| AUR (rustledger) | $(status "${{ needs.test-aur-source.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| COPR (Fedora) | $(status "${{ needs.test-copr.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| Nix | $(status "${{ needs.test-nix.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "## npm Packages" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Package | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| @rustledger/wasm | $(status "${{ needs.test-npm.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| @rustledger/mcp-server | $(status "${{ needs.test-npm-mcp.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "## Container & Binaries" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Channel | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Docker (ghcr.io) | $(status "${{ needs.test-docker.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| GitHub Release (Linux) | $(status "${{ needs.test-github-release.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| GitHub Release (macOS) | $(status "${{ needs.test-github-release-macos.result }}") |" >> $GITHUB_STEP_SUMMARY
-          echo "| GitHub Release (Windows) | $(status "${{ needs.test-github-release-windows.result }}") |" >> $GITHUB_STEP_SUMMARY
+          # shellcheck disable=SC2129
+          echo "# Release Channel Test Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Version:** $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Package Managers" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Channel | Status |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---------|--------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Cargo (crates.io) | $(status "${{ needs.test-cargo.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| cargo-binstall | $(status "${{ needs.test-cargo-binstall.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Homebrew (Linux) | $(status "${{ needs.test-homebrew.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Homebrew (macOS) | $(status "${{ needs.test-homebrew-macos.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Scoop (Windows) | $(status "${{ needs.test-scoop.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| AUR (rustledger-bin) | $(status "${{ needs.test-aur.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| AUR (rustledger) | $(status "${{ needs.test-aur-source.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| COPR (Fedora) | $(status "${{ needs.test-copr.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Nix | $(status "${{ needs.test-nix.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "## npm Packages" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Package | Status |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---------|--------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| @rustledger/wasm | $(status "${{ needs.test-npm.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| @rustledger/mcp-server | $(status "${{ needs.test-npm-mcp.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Container & Binaries" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Channel | Status |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---------|--------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Docker (ghcr.io) | $(status "${{ needs.test-docker.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| GitHub Release (Linux) | $(status "${{ needs.test-github-release.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| GitHub Release (macOS) | $(status "${{ needs.test-github-release-macos.result }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| GitHub Release (Windows) | $(status "${{ needs.test-github-release-windows.result }}") |" >> "$GITHUB_STEP_SUMMARY"
       - name: Check for failures
         if: contains(needs.*.result, 'failure')
         run: |

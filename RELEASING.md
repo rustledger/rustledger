@@ -277,6 +277,9 @@ through zigbuild (see `scripts/pgo-build.sh`).
 Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
 asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
 
+Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
+asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
+
 ### VS Code extension
 
 `rustledger-vscode.vsix` is built and attached to the release. The extension version is auto-synced from the release tag (e.g., `v0.14.0` → extension version `0.14.0`).

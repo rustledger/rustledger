@@ -68,19 +68,22 @@ repos:
 
       # Cargo check - fast compile verification before push.
       #
-      # `always_run: true` is deliberate: a `Cargo.toml` or
-      # `Cargo.lock` change can introduce compile errors (dependency
-      # version bumps, feature flag changes, removed crates) without
-      # touching any `.rs` file. If we gated this hook on
-      # `types: [rust]`, a `Cargo.toml`-only push would skip it and
-      # the errors would only surface in CI. Running on every push
-      # catches the whole class early at ~2-30s on a warm cache.
+      # Gated on the files the COMPILER reads, not `types: [rust]`: a
+      # `Cargo.toml` or `Cargo.lock` change can introduce compile errors
+      # (dependency bumps, feature flags, removed crates) without touching a
+      # `.rs` file, and so can the non-Rust files pulled in at compile time
+      # (`include_str!`/`include_bytes!` of fixtures under `crates/` and
+      # `tests/`, `docs/reference/compatibility.md`, `.wit` contracts).
+      # It used to be `always_run: true`, which made a docs-, workflow- or
+      # script-only push pay a full-workspace check, cold in a fresh worktree
+      # (minutes, not the "2-30s" of a warm cache), and that cost is why
+      # pushes kept bypassing it with --no-verify.
       - id: cargo-check
         name: cargo check --workspace --all-features --all-targets
         entry: cargo check --workspace --all-features --all-targets
         language: system
         pass_filenames: false
-        always_run: true
+        files: '^(crates/|tests/|docs/reference/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)|\.rs$'
         stages: [pre-push]
       # Forbid-unsafe-code invariant check - grep-level, runs in ms.
       # Complements the cargo-check hook above. cargo-check catches the

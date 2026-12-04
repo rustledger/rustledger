@@ -9,12 +9,17 @@ jobs:
   validate:
     name: Validate branch name
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Skip validation for bot PRs (they use their own naming conventions)
     if: github.actor != 'dependabot[bot]' && github.actor != 'github-actions[bot]'
     steps:
       - name: Check branch name
+        env:
+          # Through the environment, not `${{ }}` in the script: a branch name
+          # is chosen by the PR author, and `$(...)` is a legal ref character
+          # sequence, so an inline expansion is shell injection.
+          BRANCH: ${{ github.head_ref }}
         run: |
-          BRANCH="${{ github.head_ref }}"
 
           PATTERN="^(feat|feature|fix|docs|chore|refactor|release|hotfix|claude|dependabot|copilot|perf|test|ci)/[a-zA-Z0-9][a-zA-Z0-9/_.-]*$"
 

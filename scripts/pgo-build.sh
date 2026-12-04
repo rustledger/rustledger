@@ -37,6 +37,14 @@
 # Must stay bash-3.2 compatible: the release runs it on macOS.
 set -euo pipefail
 
+# No rustc wrapper. Every PGO step passes `-Cprofile-use=<same path>` while
+# the .profdata behind that path changes, and a caching wrapper (sccache,
+# kache) can hand back a binary built against an older profile, or none.
+# CARGO_BUILD_RUSTC_WRAPPER= also overrides a `build.rustc-wrapper` set in a
+# user's ~/.cargo/config.toml, which RUSTC_WRAPPER= alone does not. CI builds
+# here without a wrapper already, so this only makes local builds match.
+export RUSTC_WRAPPER='' CARGO_BUILD_RUSTC_WRAPPER=''
+
 cd "$(dirname "$0")/.."
 
 host=$(rustc -vV | sed -n 's/^host: //p')

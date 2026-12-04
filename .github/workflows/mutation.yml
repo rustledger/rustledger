@@ -653,7 +653,11 @@ jobs:
   summarize:
     name: Mutation summary
     needs: [select-packages, mutants]
-    if: always()
+    # Not when the select job chose nothing (a PR with no audit-set source
+    # change): the run then lists one placeholder `Mutate` job, skipped and
+    # stepless, which the classification below would count as a shard that
+    # "did not complete".
+    if: always() && needs.select-packages.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

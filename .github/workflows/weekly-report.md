@@ -72,7 +72,7 @@ Generate a single comprehensive weekly report covering ALL of the following sect
 - Check recent CI runs for failures
 - Report test pass rates across platforms
 - Note any flaky tests
-- Check dependency update status (Dependabot PRs)
+- Check dependency update status (the "Dependency updates available" issue)
 - Security advisory status (cargo deny)
 
 ### 5. Documentation Status

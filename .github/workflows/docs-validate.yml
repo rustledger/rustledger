@@ -57,7 +57,7 @@ jobs:
           # Pinned, not `latest`. An unpinned toolchain turns an unrelated
           # contributor's PR red the day upstream ships a change, which is
           # exactly how the ruff formatter took out pta-standards' CI. Nothing
-          # bumps this automatically -- dependabot updates the action SHA
+          # bumps this automatically -- dependency-updates.yml reports the action SHA
           # above, not this input -- so raise it deliberately when there is a
           # reason to.
           bun-version: 1.4.2

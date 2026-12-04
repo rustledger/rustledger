@@ -108,13 +108,13 @@ Software Bill of Materials (CycloneDX format) is generated for each release.
 
 - All PRs require passing security checks
 - Main branch is protected
-- Automated dependency updates via Dependabot
+- Nightly dependency-update report (`dependency-updates.yml`, one tracking issue); daily `cargo deny` and `npm audit` advisory checks (`security.yml`)
 
 ### GitHub Security Features
 
 - Secret scanning enabled
 - Push protection enabled
-- Dependabot alerts enabled
+- Dependabot alerts and Dependabot security updates enabled
 - Branch protection on `main`
 
 ## Safe Harbor

@@ -147,6 +147,16 @@ WORKLOADS: tuple[Workload, ...] = (
         why="`rledger check`, cold, on hledger's 100k-transaction benchmark journal "
         "(many commodities, a price per transaction, priced postings)",
     ),
+    *(
+        Workload(
+            f"check/booking-{m}",
+            f"booking-{m}",
+            ("check", "{file}"),
+            why=f"`rledger check`, cold, on the booking benchmark's lot-heavy ledger under "
+            f"{m.upper()}: one booking method against the same trades as the others",
+        )
+        for m in ("fifo", "strict", "average")
+    ),
     Workload(
         "check-warm/simple",
         "simple",

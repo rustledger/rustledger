@@ -12,6 +12,7 @@ use smallvec::{SmallVec, smallvec};
 
 use super::{
     BookingError, BookingMethod, BookingResult, Inventory, LotOrder, MatchedLots, OverflowError,
+    check_average_spec_date_or_label,
 };
 use crate::{Amount, Cost, CostSpec, Currency, Position};
 
@@ -149,6 +150,18 @@ fn weighted_average_cost(
     total_units: Decimal,
     total_units_exact: bool,
 ) -> Result<Option<(Decimal, Currency)>, BookingError> {
+    weighted_average_cost_with(positions, total_units, total_units_exact, true)
+}
+
+/// [`weighted_average_cost`], with the `Decimal` tier's skip
+/// ([`provably_escalates`]) on or off: off only in the test holding the two
+/// together.
+fn weighted_average_cost_with(
+    positions: &[&Position],
+    total_units: Decimal,
+    total_units_exact: bool,
+    allow_skip: bool,
+) -> Result<Option<(Decimal, Currency)>, BookingError> {
     let mut currency: Option<Currency> = None;
     let mut sum = Decimal::ZERO;
     // The DENOMINATOR can round as well: the caller builds `total_units` with
@@ -166,7 +179,19 @@ fn weighted_average_cost(
     // total round, and a tiny unit times a cost tends to underflow. It stays
     // because the precondition is either checked or it is not.
     let mut all_exact = total_units_exact;
-    for pos in positions {
+    // When the loop below can only end in escalation, skip it: see
+    // `provably_escalates`. Its result, or its error, is what the loop's
+    // would have been.
+    let skipped = match provably_escalates(positions).filter(|_| allow_skip) {
+        Some(Ok(first)) => {
+            currency = Some(first);
+            all_exact = false;
+            true
+        }
+        Some(Err(mismatch)) => return Err(mismatch),
+        None => false,
+    };
+    for pos in positions.iter().filter(|_| !skipped) {
         let Some(cost) = &pos.cost else { continue };
         match &currency {
             Some(cc) if *cc != cost.currency => {
@@ -246,19 +271,124 @@ fn weighted_average_cost(
     if bigdecimal::num_traits::Zero::is_zero(&exact_total) {
         return Err(overflow());
     }
-    let exact = positions
-        .iter()
-        .filter_map(|p| p.cost.as_ref().map(|c| (p.units.number, c.number)))
-        .map(|(units, cost)| crate::to_bigdecimal(units) * crate::to_bigdecimal(cost))
-        .sum::<bigdecimal::BigDecimal>()
-        / exact_total;
-    // `to_plain_string`, not `Display`: `Display` switches to exponent form,
-    // which `Decimal::from_str` accepts only by coincidence. Parsing rounds to
-    // what a `Decimal` can hold and fails when the magnitude cannot fit at all,
-    // which is the overflow the checked path would have reported.
-    let rounded = <Decimal as core::str::FromStr>::from_str(&exact.to_plain_string())
-        .map_err(|_| overflow())?;
+    let terms = || {
+        positions
+            .iter()
+            .filter_map(|p| p.cost.as_ref().map(|c| (p.units.number, c.number)))
+    };
+    let numerator = average_numerator_i128(terms()).unwrap_or_else(|| {
+        terms()
+            .map(|(units, cost)| crate::to_bigdecimal(units) * crate::to_bigdecimal(cost))
+            .sum::<bigdecimal::BigDecimal>()
+    });
+    // `numerator / exact_total` rounded into a `Decimal` through its plain
+    // string, as before, without the 100-digit division (see
+    // `quotient_to_decimal`). The parse rounds to what a `Decimal` can hold
+    // and fails when the magnitude cannot fit at all, which is the overflow
+    // the checked path would have reported.
+    let rounded =
+        crate::decimal::quotient_to_decimal(&numerator, &exact_total).ok_or_else(overflow)?;
     Ok(Some((rounded, currency)))
+}
+
+/// Whether `weighted_average_cost`'s `Decimal` tier is certain to escalate, in
+/// which case it is skipped: `Some(Ok(cost currency))`, or `Some(Err(..))`
+/// with the currency mismatch the tier would have reported first. `None`
+/// when that cannot be shown cheaply, and the tier runs as written.
+///
+/// The tier multiplies and sums in `Decimal`, checked, and escalates unless
+/// every product kept the sum of its factors' scales. A product can keep that
+/// scale only if `units.mantissa × cost.mantissa` fits a `Decimal`'s 96 bits
+/// at a scale of at most 28; one that does not shows the tier will escalate.
+/// The tier can also fail, on an overflowing product or partial sum, so the
+/// skip also needs a bound showing it cannot: the integer parts of the
+/// products, each rounded up, summed, under 2^95 (half of `Decimal::MAX`).
+/// With both shown, the tier's only possible outcomes are escalation and the
+/// first currency mismatch, which are this function's two answers.
+///
+/// Worth it because it is the common case on an AVERAGE account: past the
+/// first sale the pool's remainder carries a 28-place average cost, and
+/// `rust_decimal`'s products of those take its slow rescaling path, only for
+/// the result to be discarded by the escalation.
+fn provably_escalates(positions: &[&Position]) -> Option<Result<Currency, BookingError>> {
+    const HALF_DECIMAL_MAX: u128 = 1 << 95;
+    let mut currency: Option<&Currency> = None;
+    let mut mismatch: Option<&Currency> = None;
+    let mut inexact = false;
+    let mut bound: u128 = 0;
+    for pos in positions {
+        let Some(cost) = &pos.cost else { continue };
+        match currency {
+            Some(cc) if *cc != cost.currency => {
+                mismatch = mismatch.or(Some(&cost.currency));
+            }
+            Some(_) => {}
+            None => currency = Some(&cost.currency),
+        }
+        let scale = pos.units.number.scale() + cost.number.scale();
+        let magnitude = pos
+            .units
+            .number
+            .mantissa()
+            .checked_mul(cost.number.mantissa())?
+            .unsigned_abs();
+        inexact |= scale > 28 || magnitude >= 1 << 96;
+        let integer_part = 10u128.checked_pow(scale).map_or(0, |unit| magnitude / unit);
+        bound = bound.checked_add(integer_part + 1)?;
+    }
+    if !inexact || bound >= HALF_DECIMAL_MAX {
+        return None;
+    }
+    let currency = currency?;
+    Some(match mismatch {
+        Some(got) => Err(BookingError::CurrencyMismatch {
+            expected: currency.clone(),
+            got: got.clone(),
+        }),
+        None => Ok(currency.clone()),
+    })
+}
+
+/// `Σ units × cost` over `terms` as `BigDecimal`'s `*` and `Sum` build it
+/// (the same digits and the same scale), in `i128`; `None` when that cannot
+/// be done exactly, and the caller builds it in `BigDecimal` instead.
+///
+/// `BigDecimal`'s product is `units.mantissa × cost.mantissa` at the sum of
+/// the scales, and its sum aligns every term to the largest scale (zeros
+/// included) without trimming. So this is that, checked. Two exceptions hand
+/// back `None`: an overflow of `i128`, and a factor whose value is exactly 1,
+/// because `*` returns the OTHER factor unchanged then, skipping the scale
+/// addition (`1.00 × 2.5` is `2.5`, not `2.500`).
+///
+/// It matters because the average escalates on every sale from a pool whose
+/// remainder carries a long average cost, and building this in `BigDecimal`
+/// (two conversions, a product and an aligned add per lot, each allocating)
+/// was most of what the escalation cost once the division stopped dominating.
+/// `average_numerator_i128_matches_bigdecimal` holds the two together.
+fn average_numerator_i128(
+    terms: impl Iterator<Item = (Decimal, Decimal)>,
+) -> Option<bigdecimal::BigDecimal> {
+    let is_one = |d: Decimal| u128::try_from(d.mantissa()).ok() == 10u128.checked_pow(d.scale());
+    let mut products: SmallVec<[(i128, u32); 4]> = SmallVec::new();
+    let mut scale = 0u32;
+    for (units, cost) in terms {
+        if is_one(units) || is_one(cost) {
+            return None;
+        }
+        let product = units.mantissa().checked_mul(cost.mantissa())?;
+        let product_scale = units.scale() + cost.scale();
+        scale = scale.max(product_scale);
+        products.push((product, product_scale));
+    }
+    let mut sum: i128 = 0;
+    for (product, product_scale) in products {
+        let aligned = product.checked_mul(10i128.checked_pow(scale - product_scale)?)?;
+        sum = sum.checked_add(aligned)?;
+    }
+    Some(bigdecimal::BigDecimal::new(
+        bigdecimal::num_bigint::BigInt::from(sum),
+        i64::from(scale),
+    ))
 }
 
 /// A reduction computed from `&Inventory` but not yet applied.
@@ -277,6 +407,35 @@ pub(super) enum ReductionPlan {
     },
     /// `(index, new units number)` pairs, applied in order.
     Updates(SmallVec<[(usize, Decimal); 1]>),
+}
+
+/// Whether `p` is in the pool an AVERAGE reduction of `units` draws from.
+///
+/// The pool is the SIDE being reduced: the lots whose sign is opposite the
+/// reduction's, as every other method matches (`plan_merge` says so for
+/// `{*}`). It used to be every lot of the currency, so on an account holding
+/// both a long and a short, a sale from the long side averaged the short into
+/// its basis, and the short vanished into the merged remainder (#2393). The
+/// other side is not touched.
+///
+/// And only lots held at cost (#2396). A cost-less position has no basis:
+/// counted into `total_units` but not the numerator, it pulled the average
+/// down as if it cost nothing (10 at 100 plus 10 cost-less units booked a sale
+/// at 50), and the pooled remainder then gave those units a cost they never
+/// had. They stay out, untouched.
+fn on_average_reduced_side(p: &Position, units: &Amount) -> bool {
+    p.units.currency == units.currency
+        && p.cost.is_some()
+        && !p.is_empty()
+        && p.units.number.is_sign_positive() != units.number.is_sign_positive()
+}
+
+/// What an AVERAGE reduction does to the inventory, computed without doing it
+/// ([`Inventory::plan_average`]): the pool's lots go, and this comes back.
+pub(super) struct AveragePlan {
+    /// The pool's remainder, one lot at the average cost, with the exact total
+    /// it keeps; `None` when the sale empties the pool.
+    remainder: Option<(Position, Option<Decimal>)>,
 }
 
 /// What a `{*}` merge would do, computed without doing it.
@@ -600,9 +759,12 @@ impl Inventory {
             BookingMethod::StrictWithSize => self
                 .plan_strict_with_size(units, &spec, costs)
                 .map(|(r, _)| r),
-            BookingMethod::Average | BookingMethod::None => {
-                self.clone().reduce(units, cost_spec, method)
+            // The spec check `reduce` makes for AVERAGE first, then the plan.
+            BookingMethod::Average => {
+                check_average_spec_date_or_label(&spec, units)?;
+                self.plan_average(units).map(|(r, _)| r)
             }
+            BookingMethod::None => self.clone().reduce(units, cost_spec, method),
         }
     }
 
@@ -1371,24 +1533,28 @@ impl Inventory {
     ///   and no differential test could see it. The internal parity guard
     ///   (`query_report_realization_parity_test`) is what caught it.
     pub(super) fn reduce_average(&mut self, units: &Amount) -> Result<BookingResult, BookingError> {
-        // The pool is the SIDE being reduced: the lots whose sign is opposite
-        // the reduction's, as every other method matches (`plan_merge` says
-        // so for `{*}`). It used to be every lot of the currency, so on an
-        // account holding both a long and a short, a sale from the long side
-        // averaged the short into its basis, and the short vanished into the
-        // merged remainder (#2393). The other side is not touched.
-        //
-        // And only lots held at cost (#2396). A cost-less position has no
-        // basis: counted into `total_units` but not the numerator, it pulled
-        // the average down as if it cost nothing (10 at 100 plus 10 cost-less
-        // units booked a sale at 50), and the pooled remainder then gave those
-        // units a cost they never had. They stay out, untouched.
-        let on_reduced_side = |p: &Position| {
-            p.units.currency == units.currency
-                && p.cost.is_some()
-                && !p.is_empty()
-                && p.units.number.is_sign_positive() != units.number.is_sign_positive()
-        };
+        let (result, plan) = self.plan_average(units)?;
+        self.commit_average(units, plan);
+        Ok(result)
+    }
+
+    /// The read-only half of [`Self::reduce_average`]: the pool, its average,
+    /// the basis taken and what remains, without touching a position.
+    ///
+    /// Split out so `try_reduce` previews an AVERAGE sale from `&self`, as it
+    /// does every planned method. It used to preview by `self.clone().reduce()`:
+    /// a copy of the account, the whole mutating reduction on it (the
+    /// `retain`, the remainder lot and a `rebuild_index` of every cache), then
+    /// the copy dropped. Booking previews every AVERAGE sale before applying
+    /// it, so that was paid on every sale, and was a quarter of `rledger
+    /// check` on the booking benchmark's 10K AVERAGE ledger. See
+    /// [`Self::plan_from_lot`] for why the selection must not be duplicated
+    /// into `try_reduce` instead.
+    pub(super) fn plan_average(
+        &self,
+        units: &Amount,
+    ) -> Result<(BookingResult, AveragePlan), BookingError> {
+        let on_reduced_side = |p: &Position| on_average_reduced_side(p, units);
         let matching_slots: Vec<usize> = self
             .positions
             .iter_slots()
@@ -1497,32 +1663,78 @@ impl Inventory {
             return Err(overflow());
         }
 
-        // Remove the reduced side, and any emptied lot of this currency;
-        // leave the other side as it was.
-        self.positions.retain(|p| {
-            !(on_reduced_side(p) || (p.units.currency == units.currency && p.is_empty()))
-        });
-
-        // Add back the remainder (if non-zero) at the average cost, so a later
+        // The remainder (if non-zero) at the average cost, so a later
         // reduction sees the correct basis instead of a costless position.
-        if !new_units.is_zero() {
-            let slot = self.positions.push_slot(at_avg_cost(new_units));
-            // The remainder keeps what the pool cost less what this sale took,
-            // so the sale that empties it takes exactly the rest (#2425).
+        let remainder = (!new_units.is_zero()).then(|| {
+            // It keeps what the pool cost less what this sale took, so the
+            // sale that empties it takes exactly the rest (#2425).
             let rest = pool_cost
                 .zip(cost_basis.as_ref())
                 .and_then(|(pool, taken)| pool.checked_sub(taken.number * total_units.signum()));
-            self.set_lot_total(slot, rest);
-        }
-
-        self.rebuild_index();
+            (at_avg_cost(new_units), rest)
+        });
 
         let matched_basis = smallvec![cost_basis.as_ref().map(|b| b.number)];
-        Ok(BookingResult {
-            matched,
-            cost_basis,
-            matched_basis,
-        })
+        Ok((
+            BookingResult {
+                matched,
+                cost_basis,
+                matched_basis,
+            },
+            AveragePlan { remainder },
+        ))
+    }
+
+    /// Apply an [`AveragePlan`] from [`Self::plan_average`] for `units`.
+    ///
+    /// The pool's lots go and the remainder comes back, each kept in the cost
+    /// index as it moves. This used to `rebuild_index()` instead, re-hashing
+    /// every lot of every commodity in the account into a fresh cost index on
+    /// every AVERAGE sale (a tenth of `rledger check` on the booking
+    /// benchmark's 10K AVERAGE ledger). The
+    /// running totals ARE recomputed, as the rebuild did, because the rebuild
+    /// also gave every currency's total the scale of the lots now held, which
+    /// a running total need not have; skipping that would change what a
+    /// later balance check prints. An account with an ordered index (one an
+    /// ordered method reduced) still rebuilds: AVERAGE never builds one.
+    fn commit_average(&mut self, units: &Amount, plan: AveragePlan) {
+        // The reduced side, and any emptied lot of this currency; the other
+        // side stays as it was.
+        let gone = |p: &Position| {
+            on_average_reduced_side(p, units)
+                || (p.units.currency == units.currency && p.is_empty())
+        };
+        if self.ordered_index.is_some() || !self.positions.is_owned() {
+            self.positions.retain(|p| !gone(p));
+            if let Some((remainder, rest)) = plan.remainder {
+                let slot = self.positions.push_slot(remainder);
+                self.set_lot_total(slot, rest);
+            }
+            self.rebuild_index();
+            return;
+        }
+        let slots: SmallVec<[usize; 8]> = self
+            .positions
+            .iter_slots()
+            .filter(|(_, p)| gone(p))
+            .map(|(i, _)| i)
+            .collect();
+        for slot in slots {
+            self.cost_index_remove(slot);
+            self.positions.remove(slot);
+        }
+        if let Some((remainder, rest)) = plan.remainder {
+            let key = super::cost_key(&remainder);
+            let slot = self.positions.push_slot(remainder);
+            self.set_lot_total(slot, rest);
+            if let Some(key) = key
+                && !self.indexless
+            {
+                self.scratch_record_bucket(&key);
+                self.cost_index.push(key, slot);
+            }
+        }
+        self.recompute_units_cache();
     }
 
     /// Collapse the cost-bearing lots of each POOL into a single
@@ -4395,5 +4607,136 @@ mod reduction_tests {
             result.matched[0].cost.as_ref().unwrap().number,
             dec!(100.004)
         );
+    }
+}
+
+#[cfg(test)]
+mod average_numerator_tests {
+    use super::{average_numerator_i128, pool_units, weighted_average_cost_with};
+    use crate::{Amount, Cost, Position};
+    use rust_decimal::Decimal;
+
+    /// The `i128` numerator is `BigDecimal`'s, digits AND scale, whenever it
+    /// answers, and it declines the shapes `BigDecimal` treats specially (a
+    /// factor equal to 1 in any representation) or that overflow.
+    #[test]
+    fn average_numerator_i128_matches_bigdecimal() {
+        let reference = |terms: &[(Decimal, Decimal)]| {
+            terms
+                .iter()
+                .map(|&(u, c)| crate::to_bigdecimal(u) * crate::to_bigdecimal(c))
+                .sum::<bigdecimal::BigDecimal>()
+                .into_bigint_and_scale()
+        };
+        let lit = |s: &str| Decimal::from_str_exact(s).expect("literal");
+        // Factors equal to 1 are declined; the reference's `*` skips the scale
+        // addition for them.
+        for one in ["1", "1.0", "1.000"] {
+            assert!(average_numerator_i128([(lit(one), lit("2.5"))].into_iter()).is_none());
+            assert!(average_numerator_i128([(lit("2.5"), lit(one))].into_iter()).is_none());
+        }
+        assert!(
+            average_numerator_i128([(Decimal::MAX, Decimal::MAX)].into_iter()).is_none(),
+            "an overflowing product is declined"
+        );
+
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut answered = 0;
+        for _ in 0..50_000 {
+            let lots = 1 + next() % 5;
+            let terms: Vec<(Decimal, Decimal)> = (0..lots)
+                .map(|_| {
+                    let (ud, us, cd, cs) =
+                        (1 + next() % 6, next() % 4, 1 + next() % 18, next() % 28);
+                    let mut draw = |digits: u64, scale: u64| {
+                        let m = i64::try_from(
+                            next() % 10u64.pow(u32::try_from(digits).expect("small")),
+                        )
+                        .expect("fits");
+                        let sign = if next().is_multiple_of(5) { -1 } else { 1 };
+                        Decimal::new(m * sign, u32::try_from(scale).expect("small"))
+                    };
+                    let units = draw(ud, us);
+                    let cost = draw(cd, cs);
+                    (units, cost)
+                })
+                .collect();
+            if let Some(fast) = average_numerator_i128(terms.iter().copied()) {
+                answered += 1;
+                assert_eq!(fast.into_bigint_and_scale(), reference(&terms), "{terms:?}");
+            }
+        }
+        assert!(answered > 40_000, "the i128 path answered only {answered}");
+    }
+
+    /// Skipping the `Decimal` tier (`provably_escalates`) changes nothing:
+    /// same average, same scale, same error, on pools of long average costs
+    /// (where it skips), ordinary prices (where it does not), magnitudes near
+    /// `Decimal::MAX` (where the tier can overflow), and mixed cost currencies.
+    #[test]
+    fn skipping_the_decimal_tier_changes_no_average() {
+        let mut state: u64 = 0x9FB2_1C65_1E98_DF25;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut skipped = 0;
+        for i in 0..60_000u32 {
+            let lots = 1 + next() % 5;
+            let positions: Vec<Position> = (0..lots)
+                .map(|_| {
+                    let (ud, us, cd, cs, neg, eur) = (
+                        1 + next() % if i.is_multiple_of(7) { 28 } else { 6 },
+                        next() % 4,
+                        1 + next() % if i.is_multiple_of(3) { 28 } else { 8 },
+                        next() % 29,
+                        next().is_multiple_of(9),
+                        next().is_multiple_of(40),
+                    );
+                    let mut mantissa = |digits: u64| {
+                        let m = (u128::from(next()) << 64 | u128::from(next()))
+                            % 10u128.pow(u32::try_from(digits).expect("small"))
+                            % (1u128 << 96);
+                        i128::try_from(m).expect("96 bits")
+                    };
+                    let units = Decimal::from_i128_with_scale(
+                        mantissa(ud) * if neg { -1 } else { 1 },
+                        u32::try_from(us).expect("small"),
+                    );
+                    let cost = Decimal::from_i128_with_scale(
+                        mantissa(cd),
+                        u32::try_from(cs).expect("small"),
+                    );
+                    Position::with_cost(
+                        Amount::new(units, "X"),
+                        Cost::new(cost, if eur { "EUR" } else { "USD" }),
+                    )
+                })
+                .collect();
+            let refs: Vec<&Position> = positions.iter().collect();
+            let Some((total, exact)) = pool_units(refs.iter().copied()) else {
+                continue;
+            };
+            if super::provably_escalates(&refs).is_some() {
+                skipped += 1;
+            }
+            let repr = |r: Result<Option<(Decimal, crate::Currency)>, crate::BookingError>| {
+                r.map(|o| o.map(|(d, c)| (d.mantissa(), d.scale(), c)))
+            };
+            assert_eq!(
+                repr(weighted_average_cost_with(&refs, total, exact, true)),
+                repr(weighted_average_cost_with(&refs, total, exact, false)),
+                "{positions:?}"
+            );
+        }
+        assert!(skipped > 10_000, "the skip was taken only {skipped} times");
     }
 }

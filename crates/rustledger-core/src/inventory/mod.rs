@@ -411,6 +411,20 @@ fn spec_date_or_label(spec: &CostSpec) -> Option<String> {
     }
 }
 
+/// Refuse a date or label on the spec of an AVERAGE sale (#2627): the pool is
+/// one undated, unlabeled lot, so either describes no lot. The one check
+/// behind `reduce` and `try_reduce`, so a preview refuses what the reduction
+/// would.
+fn check_average_spec_date_or_label(spec: &CostSpec, units: &Amount) -> Result<(), BookingError> {
+    match spec_date_or_label(spec) {
+        Some(stated) => Err(BookingError::AverageSpecDateOrLabel {
+            currency: units.currency.clone(),
+            stated,
+        }),
+        None => Ok(()),
+    }
+}
+
 impl fmt::Display for MergeSpecMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1411,6 +1425,69 @@ pub struct Inventory {
     #[cfg(debug_assertions)]
     #[serde(skip)]
     undo_witness: Option<Box<Self>>,
+    /// The open scratch session, if any: see [`Self::begin_scratch`].
+    #[serde(skip)]
+    scratch: Option<Box<ScratchLog>>,
+}
+
+/// What a scratch session ([`Inventory::begin_scratch`]) changed in an
+/// inventory's DERIVED state, so [`Inventory::end_scratch`] can put back
+/// exactly what was there. The positions and their totals are logged by the
+/// backing's own undo log ([`Slots`]), which `apply` already relies on.
+///
+/// Exactly, not equivalently: the scratch session runs on the engine's live
+/// inventory where a throwaway copy used to, so the inventory that comes out
+/// must be the one that went in, down to the scale of a cached total and the
+/// order of an index. Rebuilding the caches instead (what `rollback_undo`
+/// does on its failure path) is O(lots), which is the copy this replaces, and
+/// a rebuilt running total need not carry the incremental one's scale.
+#[derive(Debug, Clone, Default)]
+struct ScratchLog {
+    /// Applied in reverse by `end_scratch`. An entry may name what an earlier
+    /// one already captured; reverse order applies the earliest capture last,
+    /// so it wins, as in `Slots::rollback_undo`.
+    undo: Vec<ScratchUndo>,
+    /// Debug builds: the inventory as it was at `begin_scratch`, compared
+    /// field by field against the restored one, so a mutation path that
+    /// bypasses the log fails the test that reaches it.
+    #[cfg(debug_assertions)]
+    witness: Option<Box<Inventory>>,
+}
+
+/// One entry of a [`ScratchLog`]: the prior value of one piece of derived
+/// state, captured before a scratch mutation changed it.
+#[derive(Debug, Clone)]
+enum ScratchUndo {
+    /// `units_cache[currency]` as it was (`None`: absent).
+    Stats(crate::Currency, Option<CurrencyStats>),
+    /// A `cost_index` bucket as it was, under the key object the map held
+    /// (`None`: absent).
+    Bucket(CostKey, Option<CostSlots>),
+    /// `cost_index.by_cost_currency` as it was; small, and order-sensitive.
+    CostCurrencies(SmallVec<[(crate::Currency, u32); 1]>),
+    /// `slot` was removed from position `at` of the currency's ordered list.
+    OrderedRemoved {
+        currency: crate::Currency,
+        at: usize,
+        slot: usize,
+    },
+    /// A slot was inserted at position `at` of the currency's ordered list,
+    /// `created` when the list did not exist before.
+    OrderedInserted {
+        currency: crate::Currency,
+        at: usize,
+        created: bool,
+    },
+    /// The whole ordered index as it was, before a (re)build replaced it.
+    OrderedIndex(Option<Box<OrderedIndex>>),
+    /// `units_cache` as it was, before `commit_average` recomputed it.
+    UnitsCache(FxHashMap<crate::Currency, CurrencyStats>),
+    /// Every derived cache as it was, before a wholesale rebuild replaced it.
+    Whole {
+        units_cache: FxHashMap<crate::Currency, CurrencyStats>,
+        cost_index: CostIndex,
+        ordered_index: Option<Box<OrderedIndex>>,
+    },
 }
 
 /// The order a booking method consumes lots in.
@@ -1559,6 +1636,41 @@ impl CostIndex {
     }
 
     /// Record `slot` under `key`, after the slots already there.
+    /// The bucket of `key` with the key object the map holds, which may carry
+    /// a different scale than `key` for the same value.
+    fn get_key_value(&self, key: &CostKey) -> Option<(&CostKey, &CostSlots)> {
+        match &self.map {
+            CostMap::Owned(m) => m.get_key_value(key),
+            CostMap::Shared(m) => m.get_key_value(key),
+        }
+    }
+
+    /// Put back a bucket captured by `Inventory::scratch_record_bucket`:
+    /// `prior` under the key object it was held by, or no bucket at all.
+    fn restore_bucket(&mut self, key: CostKey, prior: Option<CostSlots>) {
+        match &mut self.map {
+            CostMap::Owned(m) => match prior {
+                Some(slots) => match m.get_mut(&key) {
+                    Some(held) => *held = slots,
+                    None => {
+                        m.insert(key, slots);
+                    }
+                },
+                None => {
+                    m.remove(&key);
+                }
+            },
+            CostMap::Shared(m) => match prior {
+                Some(slots) => {
+                    m.insert(key, slots);
+                }
+                None => {
+                    m.remove(&key);
+                }
+            },
+        }
+    }
+
     fn push(&mut self, key: CostKey, slot: usize) {
         self.count_cost_currency(&key.2, 1);
         match &mut self.map {
@@ -1815,6 +1927,7 @@ impl TryFrom<InventoryWire> for Inventory {
             undo_open: false,
             #[cfg(debug_assertions)]
             undo_witness: None,
+            scratch: None,
         };
         // UNTRUSTED: the payload is input, not something this type produced, so
         // it may carry two cost-less lots for one currency — a state the
@@ -1881,7 +1994,7 @@ impl Inventory {
     /// Panics in debug builds if an undo log is open.
     pub fn compact_if_sparse(&mut self) {
         debug_assert!(
-            !self.undo_open,
+            !self.undo_open && self.scratch.is_none(),
             "compact_if_sparse would renumber slots the open undo log refers to",
         );
         if self.positions.dead() > self.positions.len() {
@@ -1910,6 +2023,10 @@ impl Inventory {
         debug_assert!(
             !self.undo_open,
             "begin_undo called twice without commit or rollback",
+        );
+        debug_assert!(
+            self.scratch.is_none(),
+            "begin_undo inside a scratch session: both would own the backing's log",
         );
         // Recording only exists on the owned backing. A shared inventory would
         // set `undo_open` while capturing nothing, and rollback would then
@@ -1980,12 +2097,232 @@ impl Inventory {
         }
     }
 
+    /// Open a scratch session: reductions made until [`Self::end_scratch`] are
+    /// undone by it EXACTLY, derived state included, in time proportional to
+    /// what they touched. Returns `false`, opening nothing, when this
+    /// inventory cannot host one; the caller then works on a copy instead.
+    ///
+    /// This is how booking previews a transaction with several reducing
+    /// postings on one account, where each posting must see what the earlier
+    /// ones took. It used to reduce a full copy of the account and discard
+    /// it, which is O(lots) per such transaction: on a STRICT ledger, where a
+    /// sale names one posting per lot it takes, the copy was a third of
+    /// `rledger check`. The session gives the same answers from the live
+    /// inventory, because nothing else can observe it while it is open.
+    ///
+    /// Only reductions ([`Self::reduce`], [`Self::reduce_among`]) and adds are
+    /// covered. Compaction does not run inside a session, as it does not run
+    /// under `begin_undo`: it renumbers slots the log refers to. A copy
+    /// reducing in its place could compact itself, which renumbers the lots
+    /// but keeps their order, the only thing a reduction reads of a slot
+    /// number.
+    ///
+    /// Unavailable on a `Shared` store, which keeps no undo log, and while an
+    /// undo log or another session is open.
+    pub fn begin_scratch(&mut self) -> bool {
+        if self.undo_open || self.scratch.is_some() || !self.positions.is_owned() {
+            return false;
+        }
+        #[cfg(debug_assertions)]
+        let witness = Some(Box::new(self.clone_for_witness()));
+        self.positions.begin_undo();
+        self.scratch = Some(Box::new(ScratchLog {
+            undo: Vec::new(),
+            #[cfg(debug_assertions)]
+            witness,
+        }));
+        true
+    }
+
+    /// Close the scratch session opened by [`Self::begin_scratch`], putting
+    /// back exactly the inventory it started from. A no-op when none is open.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if the restored inventory differs from the one
+    /// the session started from in any field, derived caches included: that
+    /// means a mutation path bypassed the log.
+    pub fn end_scratch(&mut self) {
+        let Some(log) = self.scratch.take() else {
+            return;
+        };
+        self.positions.rollback_undo();
+        for entry in log.undo.into_iter().rev() {
+            match entry {
+                ScratchUndo::Stats(currency, prior) => match prior {
+                    Some(stats) => match self.units_cache.get_mut(&currency) {
+                        Some(held) => *held = stats,
+                        None => {
+                            self.units_cache.insert(currency, stats);
+                        }
+                    },
+                    None => {
+                        self.units_cache.remove(&currency);
+                    }
+                },
+                ScratchUndo::Bucket(key, prior) => self.cost_index.restore_bucket(key, prior),
+                ScratchUndo::CostCurrencies(prior) => self.cost_index.by_cost_currency = prior,
+                ScratchUndo::OrderedRemoved { currency, at, slot } => {
+                    if let Some(index) = self.ordered_index.as_mut() {
+                        index
+                            .by_currency
+                            .entry(currency)
+                            .or_default()
+                            .insert(at, slot);
+                    }
+                }
+                ScratchUndo::OrderedInserted {
+                    currency,
+                    at,
+                    created,
+                } => {
+                    if let Some(index) = self.ordered_index.as_mut()
+                        && let Some(slots) = index.by_currency.get_mut(&currency)
+                    {
+                        slots.remove(at);
+                        if created {
+                            index.by_currency.remove(&currency);
+                        }
+                    }
+                }
+                ScratchUndo::OrderedIndex(prior) => self.ordered_index = prior,
+                ScratchUndo::UnitsCache(prior) => self.units_cache = prior,
+                ScratchUndo::Whole {
+                    units_cache,
+                    cost_index,
+                    ordered_index,
+                } => {
+                    self.units_cache = units_cache;
+                    self.cost_index = cost_index;
+                    self.ordered_index = ordered_index;
+                }
+            }
+        }
+        #[cfg(debug_assertions)]
+        if let Some(witness) = log.witness {
+            assert_eq!(
+                self.debug_state(),
+                witness.debug_state(),
+                "end_scratch did not restore the inventory: some mutation path \
+                 bypassed the scratch log",
+            );
+        }
+    }
+
+    /// Record, inside a scratch session, the prior value of some derived
+    /// state about to change. Builds nothing outside one.
+    ///
+    /// Inline, so outside a session (every `add` and reduction of every
+    /// ledger) it costs one test; the recording itself is out of line.
+    #[inline]
+    fn scratch_record(&mut self, entry: impl FnOnce(&Self) -> ScratchUndo) {
+        if self.scratch.is_some() {
+            self.scratch_push(entry(self));
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn scratch_push(&mut self, entry: ScratchUndo) {
+        if let Some(log) = self.scratch.as_mut() {
+            log.undo.push(entry);
+        }
+    }
+
+    /// [`Self::scratch_record`] for `units_cache[currency]`.
+    #[inline]
+    fn scratch_record_stats(&mut self, currency: &crate::Currency) {
+        if self.scratch.is_some() {
+            self.scratch_record_stats_cold(currency);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn scratch_record_stats_cold(&mut self, currency: &crate::Currency) {
+        self.scratch_record(|inv| {
+            ScratchUndo::Stats(currency.clone(), inv.units_cache.get(currency).copied())
+        });
+    }
+
+    /// [`Self::scratch_record`] for the `cost_index` bucket of `key`, and the
+    /// per-cost-currency counts a push or removal there also moves.
+    #[inline]
+    fn scratch_record_bucket(&mut self, key: &CostKey) {
+        if self.scratch.is_some() {
+            self.scratch_record_bucket_cold(key);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn scratch_record_bucket_cold(&mut self, key: &CostKey) {
+        self.scratch_record(|inv| {
+            let (key, prior) = match inv.cost_index.get_key_value(key) {
+                Some((held, slots)) => (held.clone(), Some(slots.clone())),
+                None => (key.clone(), None),
+            };
+            ScratchUndo::Bucket(key, prior)
+        });
+        self.scratch_record(|inv| {
+            ScratchUndo::CostCurrencies(inv.cost_index.by_cost_currency.clone())
+        });
+    }
+
+    /// Everything a scratch session must restore, rendered so that a scale
+    /// (`1.00` against `1`) or an index order counts as a difference. Debug
+    /// builds only, for `end_scratch`'s witness.
+    #[cfg(debug_assertions)]
+    fn debug_state(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        match &self.positions {
+            PositionStore::Owned(v) => {
+                let _ = write!(
+                    out,
+                    "live {} entries {:?} totals {:?}",
+                    v.live, v.entries, v.totals
+                );
+            }
+            PositionStore::Shared(v) => {
+                let _ = write!(out, "shared {v:?}");
+            }
+        }
+        let mut stats: Vec<String> = self
+            .units_cache
+            .iter()
+            .map(|(currency, stats)| format!("{currency:?}={stats:?}"))
+            .collect();
+        stats.sort();
+        let mut buckets: Vec<String> = match &self.cost_index.map {
+            CostMap::Owned(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+            CostMap::Shared(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+        };
+        buckets.sort();
+        let _ = write!(
+            out,
+            " stats {stats:?} buckets {buckets:?} by_cost_currency {:?}",
+            self.cost_index.by_cost_currency
+        );
+        if let Some(index) = &self.ordered_index {
+            let mut lists: Vec<String> = index
+                .by_currency
+                .iter()
+                .map(|(currency, slots)| format!("{currency:?}={slots:?}"))
+                .collect();
+            lists.sort();
+            let _ = write!(out, " ordered {:?} {lists:?}", index.order);
+        }
+        out
+    }
+
     /// A copy for the debug-only rollback witness.
     #[cfg(debug_assertions)]
     fn clone_for_witness(&self) -> Self {
         let mut copy = self.clone();
         copy.undo_witness = None;
         copy.undo_open = false;
+        copy.scratch = None;
         copy
     }
 
@@ -2721,6 +3058,10 @@ impl Inventory {
             currency: position.units.currency.clone(),
         };
 
+        // An add moves only this currency's cache entry (and the cost index
+        // and ordered index, which record for themselves).
+        self.scratch_record_stats(&position.units.currency);
+
         // The currency's cache entry, looked up ONCE and held for the whole
         // add: the running total, the cost-less merge target and the counts
         // below all live in it. This was a `get` for the total, a second `get`
@@ -2952,6 +3293,7 @@ impl Inventory {
         if let Some(key) = key
             && !self.indexless
         {
+            self.scratch_record_bucket(&key);
             self.cost_index.push(key, slot);
         }
         self.ordered_index_insert(&ordering, slot);
@@ -2997,6 +3339,7 @@ impl Inventory {
             .is_some()
             .then(|| position.units.currency.clone());
         if let Some(key) = cost_key(position) {
+            self.scratch_record_bucket(&key);
             self.cost_index.remove_slot(&key, idx);
         }
         // The list is ordered, so find the entry rather than scanning for it:
@@ -3029,6 +3372,13 @@ impl Inventory {
             };
             if let Some(at) = at {
                 slots.remove(at);
+                // The position it held, so `end_scratch` puts it back there.
+                // An emptied list is removed below and re-created by the undo.
+                self.scratch_record(|_| ScratchUndo::OrderedRemoved {
+                    currency: currency.clone(),
+                    at,
+                    slot: idx,
+                });
             }
             if slots.is_empty() {
                 index.by_currency.remove(&currency);
@@ -3059,10 +3409,18 @@ impl Inventory {
         // read `self.positions` for each probe. Materializing the keys instead
         // — the obvious way around the borrow — makes every `add` walk the
         // whole currency, which is the quadratic this index exists to remove.
+        // Asked only inside a scratch session: it is a second hash of the
+        // currency on every add.
+        let created = self.scratch.is_some() && !index.by_currency.contains_key(currency);
         let entry = index.by_currency.entry(currency.clone()).or_default();
         let at =
             entry.partition_point(|&existing| (self.order_key(order, existing), existing) < key);
         entry.insert(at, slot);
+        self.scratch_record(|_| ScratchUndo::OrderedInserted {
+            currency: currency.clone(),
+            at,
+            created,
+        });
         self.ordered_index = Some(index);
     }
 
@@ -3104,6 +3462,11 @@ impl Inventory {
     pub(super) fn build_ordered_index(&mut self, order: LotOrder) {
         if !matches!(self.positions, PositionStore::Owned(_)) {
             return;
+        }
+        // Replaced wholesale below, so a scratch session keeps the old one.
+        if self.scratch.is_some() {
+            let prior = self.ordered_index.take();
+            self.scratch_record(|_| ScratchUndo::OrderedIndex(prior));
         }
         let mut by_currency: FxHashMap<crate::Currency, VecDeque<usize>> = FxHashMap::default();
         for (idx, pos) in self.positions.iter_slots() {
@@ -3271,14 +3634,8 @@ impl Inventory {
         // elided never reaches booking's lot matching, and is reduced first
         // by `apply`. A booked AVERAGE sale carries the pool's undated cost,
         // so replaying one never trips this.
-        if method == BookingMethod::Average
-            && !spec.merge
-            && let Some(stated) = spec_date_or_label(&spec)
-        {
-            return Err(BookingError::AverageSpecDateOrLabel {
-                currency: units.currency.clone(),
-                stated,
-            });
+        if method == BookingMethod::Average && !spec.merge {
+            check_average_spec_date_or_label(&spec, units)?;
         }
 
         // Force a uniquely-owned positions Vector before any reduction mutates
@@ -3331,9 +3688,14 @@ impl Inventory {
         // No assertion about the tombstone ratio: a `{*}` merge legitimately
         // tombstones every matched lot and pushes one, so dead slots CAN
         // outnumber live ones mid-transaction.
-        if !self.undo_open {
+        // A scratch session holds slot indices in its log just as an undo log
+        // does (see `begin_scratch`).
+        if !self.undo_open && self.scratch.is_none() {
             self.compact_if_sparse();
         }
+        // A reduction moves only its own currency's cache entry; a method that
+        // rebuilds every cache records them whole (`try_rebuild_index_from`).
+        self.scratch_record_stats(&units.currency);
 
         // Ordered selection walks lots in date order, so give it the index
         // that holds them that way — built here, on the first reduction that
@@ -3403,6 +3765,21 @@ impl Inventory {
     }
 
     fn try_rebuild_index_from(&mut self, source: CacheSource) -> Result<(), OverflowError> {
+        // Read before anything moves; see `ordered_was_built` below.
+        let ordered_was_built = self.ordered_index.as_ref().map(|i| i.order);
+        // Every cache is replaced below. Inside a scratch session the old ones
+        // are kept whole, by move, for `end_scratch` to put back: a rebuilt
+        // running total need not carry the scale the incremental one had.
+        if self.scratch.is_some() {
+            let units_cache = std::mem::take(&mut self.units_cache);
+            let cost_index = std::mem::take(&mut self.cost_index);
+            let ordered_index = self.ordered_index.take();
+            self.scratch_record(|_| ScratchUndo::Whole {
+                units_cache,
+                cost_index,
+                ordered_index,
+            });
+        }
         self.units_cache.clear();
         // A fresh map in the representation the store wants (#2388), rather
         // than clearing the old one: `modify_positions` and the deserializer
@@ -3414,7 +3791,6 @@ impl Inventory {
         // unconditionally handed the index (and its maintenance cost) to every
         // ledger, including the ones whose reductions all resolve through
         // `cost_index`.
-        let ordered_was_built = self.ordered_index.as_ref().map(|i| i.order);
         self.ordered_index = None;
 
         // The cost index is COMPLETE on both stores, because `add` finds its
@@ -3430,10 +3806,6 @@ impl Inventory {
         // The ordered index is for booking's ordered selection, which only the
         // owned store does: `reduce` converts a shared store first.
         let index_order = index_costs && self.positions.is_owned();
-
-        // Currencies whose slot-order total overflowed; totaled exactly below.
-        // Empty on every ledger with ordinary magnitudes.
-        let mut overflowed: SmallVec<[crate::Currency; 1]> = SmallVec::new();
 
         for (idx, pos) in self.positions.iter_slots() {
             if index_costs && let Some(key) = cost_key(pos) {
@@ -3452,6 +3824,32 @@ impl Inventory {
                     .or_default()
                     .push_back(idx);
             }
+        }
+
+        self.rebuild_units_cache(source)?;
+
+        // The rebuilt ordered lists are in slot order; sort each into the
+        // order its method consumes.
+        self.sort_ordered_index(ordered_was_built);
+        Ok(())
+    }
+
+    /// Recompute `units_cache` from the positions: every currency's running
+    /// total, sign counts and cost-less merge target, as
+    /// [`Self::try_rebuild_index_from`] does as part of a full rebuild.
+    ///
+    /// On its own for `commit_average`, which keeps the cost index in step
+    /// itself but must leave the totals as a rebuild leaves them: summed
+    /// afresh over the lots now held, which can carry a narrower scale than a
+    /// running total that once included a wider lot.
+    fn rebuild_units_cache(&mut self, source: CacheSource) -> Result<(), OverflowError> {
+        self.units_cache.clear();
+
+        // Currencies whose slot-order total overflowed; totaled exactly below.
+        // Empty on every ledger with ordinary magnitudes.
+        let mut overflowed: SmallVec<[crate::Currency; 1]> = SmallVec::new();
+
+        for (idx, pos) in self.positions.iter_slots() {
             // Update units cache for all positions. Checked, not `+=`:
             // `Decimal`'s `+` panics on overflow, and this runs over payloads.
             //
@@ -3524,7 +3922,54 @@ impl Inventory {
                 stats.total = total;
             }
         }
+        Ok(())
+    }
 
+    /// [`Self::rebuild_units_cache`] for an internal caller that keeps the
+    /// cost index in step itself (`commit_average`). Debug builds check that
+    /// it did: the index must equal the one a full rebuild would make.
+    pub(super) fn recompute_units_cache(&mut self) {
+        if self.scratch.is_some() {
+            let prior = std::mem::take(&mut self.units_cache);
+            self.scratch_record(|_| ScratchUndo::UnitsCache(prior));
+        }
+        // Internal positions came through `add`, as for `rebuild_index`.
+        let rebuilt = self.rebuild_units_cache(CacheSource::Internal);
+        debug_assert!(
+            rebuilt.is_ok(),
+            "internal positions total past the Decimal range; `add` should \
+             have rejected them",
+        );
+        #[cfg(debug_assertions)]
+        {
+            let mut fresh = self.clone_for_witness();
+            fresh.rebuild_index();
+            let sorted = |inv: &Self| {
+                let mut buckets: Vec<String> = match &inv.cost_index.map {
+                    CostMap::Owned(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+                    CostMap::Shared(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+                };
+                buckets.sort();
+                let mut counts: Vec<String> = inv
+                    .cost_index
+                    .by_cost_currency
+                    .iter()
+                    .map(|c| format!("{c:?}"))
+                    .collect();
+                counts.sort();
+                (buckets, counts)
+            };
+            assert_eq!(
+                sorted(self),
+                sorted(&fresh),
+                "the cost index kept in step differs from a rebuilt one",
+            );
+        }
+    }
+
+    /// The second half of a rebuilt ordered index (see
+    /// [`Self::try_rebuild_index_from`]).
+    fn sort_ordered_index(&mut self, ordered_was_built: Option<LotOrder>) {
         // The walk above pushed in slot order; ordered selection wants date
         // order with slot as the tiebreak. `sort_by_key` is stable, so the
         // slot order already there survives — the same two-level order
@@ -3549,7 +3994,6 @@ impl Inventory {
                 }
             }
         }
-        Ok(())
     }
 
     /// Merge this inventory with another.
@@ -8108,5 +8552,240 @@ mod tests {
             )
             .expect("the deserialized lot is reachable");
         assert_eq!(round_tripped.units("AAPL"), dec!(0));
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    //! The scratch session (`begin_scratch` / `end_scratch`) and the AVERAGE
+    //! plan/commit split. In debug builds `end_scratch` also compares every
+    //! field, derived caches included, against a copy taken at the start, and
+    //! `commit_average` compares its cost index against a rebuilt one, so each
+    //! test here exercises those witnesses too.
+    use super::{BookingMethod, Inventory};
+    use crate::{Amount, Cost, CostSpec, NaiveDate, Position};
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
+
+    fn day(d: u8) -> NaiveDate {
+        crate::naive_date(2024, 1, u32::from(d)).expect("valid date")
+    }
+
+    fn lot(units: Decimal, currency: &str, cost: Decimal, d: u8) -> Position {
+        Position::with_cost(
+            Amount::new(units, currency),
+            Cost::new(cost, "USD").with_date(day(d)),
+        )
+    }
+
+    /// An account holding lots of three commodities at assorted costs, as an
+    /// investment account does, with a few already drained (tombstones).
+    fn account() -> Inventory {
+        let mut inv = Inventory::new();
+        for d in 1..=12u8 {
+            for (i, currency) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
+                let cost = Decimal::from(100 + u32::from(d) * 3 + u32::try_from(i).expect("small"));
+                inv.add(lot(dec!(10.0), currency, cost, d)).expect("fits");
+            }
+        }
+        inv.reduce(
+            &Amount::new(dec!(-10), "BBB"),
+            Some(&spec(dec!(104), 1)),
+            BookingMethod::Strict,
+        )
+        .expect("drains a lot");
+        inv
+    }
+
+    fn spec(cost: Decimal, d: u8) -> CostSpec {
+        CostSpec::empty()
+            .with_number(crate::CostNumber::PerUnit { value: cost })
+            .with_currency("USD")
+            .with_date(day(d))
+    }
+
+    /// What every later observer sees: the positions, scale included, and the
+    /// running total per currency.
+    fn observed(inv: &Inventory) -> String {
+        let totals: Vec<String> = ["AAA", "BBB", "CCC"]
+            .iter()
+            .map(|c| inv.units(c).to_string())
+            .collect();
+        format!("{:?} {totals:?}", inv.positions().collect::<Vec<_>>())
+    }
+
+    /// The same reductions on the restored inventory and on an untouched copy
+    /// give the same results, so the restored one also BEHAVES as before.
+    fn assert_behaves_like(restored: &mut Inventory, copy: &mut Inventory, method: BookingMethod) {
+        for (units, currency, spec) in [
+            (dec!(-15), "AAA", None),
+            (dec!(-10), "CCC", Some(spec(dec!(108), 2))),
+            (dec!(-3), "BBB", None),
+        ] {
+            let spec = spec.unwrap_or_else(CostSpec::empty);
+            let a = restored.reduce(&Amount::new(units, currency), Some(&spec), method);
+            let b = copy.reduce(&Amount::new(units, currency), Some(&spec), method);
+            assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        }
+        assert_eq!(observed(restored), observed(copy));
+    }
+
+    #[test]
+    fn test_end_scratch_undoes_strict_reductions_exactly() {
+        let mut inv = account();
+        let mut copy = inv.clone();
+        let before = observed(&inv);
+        assert!(inv.begin_scratch());
+        // A sale naming three lots, the first two drained, the third partly:
+        // what a STRICT ledger writes for a sale spanning lots.
+        for (units, cost, d) in [
+            (dec!(-10), dec!(103), 1),
+            (dec!(-10), dec!(106), 2),
+            (dec!(-4), dec!(109), 3),
+        ] {
+            inv.reduce(
+                &Amount::new(units, "AAA"),
+                Some(&spec(cost, d)),
+                BookingMethod::Strict,
+            )
+            .expect("names a lot");
+        }
+        // And a failed one, which must not disturb the undo either.
+        assert!(
+            inv.reduce(
+                &Amount::new(dec!(-1), "AAA"),
+                Some(&spec(dec!(103), 1)),
+                BookingMethod::Strict
+            )
+            .is_err()
+        );
+        assert_ne!(observed(&inv), before, "the session reduced the account");
+        inv.end_scratch();
+        assert_eq!(observed(&inv), before);
+        assert_behaves_like(&mut inv, &mut copy, BookingMethod::Strict);
+    }
+
+    #[test]
+    fn test_end_scratch_undoes_ordered_reductions_and_adds() {
+        let mut inv = account();
+        // Builds the ordered index, which the session must then restore.
+        inv.reduce(
+            &Amount::new(dec!(-1), "CCC"),
+            Some(&CostSpec::empty()),
+            BookingMethod::Fifo,
+        )
+        .expect("fifo sale");
+        let mut copy = inv.clone();
+        let before = observed(&inv);
+        assert!(inv.begin_scratch());
+        inv.reduce(
+            &Amount::new(dec!(-25), "AAA"),
+            Some(&CostSpec::empty()),
+            BookingMethod::Fifo,
+        )
+        .expect("fifo sale");
+        inv.add(lot(dec!(7), "AAA", dec!(1), 30)).expect("fits");
+        inv.add(lot(dec!(7), "DDD", dec!(2), 31)).expect("fits");
+        inv.reduce(
+            &Amount::new(dec!(-9), "CCC"),
+            Some(&CostSpec::empty()),
+            BookingMethod::Lifo,
+        )
+        .expect("lifo sale rebuilds the index in another order");
+        inv.end_scratch();
+        assert_eq!(observed(&inv), before);
+        assert_eq!(inv.units("DDD"), Decimal::ZERO);
+        assert_behaves_like(&mut inv, &mut copy, BookingMethod::Fifo);
+    }
+
+    #[test]
+    fn test_end_scratch_undoes_an_average_reduction() {
+        let mut inv = account();
+        let mut copy = inv.clone();
+        let before = observed(&inv);
+        assert!(inv.begin_scratch());
+        inv.reduce(
+            &Amount::new(dec!(-33), "BBB"),
+            Some(&CostSpec::empty()),
+            BookingMethod::Average,
+        )
+        .expect("average sale");
+        inv.reduce(
+            &Amount::new(dec!(-5), "BBB"),
+            Some(&CostSpec::empty()),
+            BookingMethod::Average,
+        )
+        .expect("a second sale from the merged pool");
+        inv.end_scratch();
+        assert_eq!(observed(&inv), before);
+        assert_behaves_like(&mut inv, &mut copy, BookingMethod::Average);
+    }
+
+    #[test]
+    fn test_begin_scratch_refuses_inside_an_undo_log_or_a_session() {
+        let mut inv = account();
+        assert!(inv.begin_scratch());
+        assert!(!inv.begin_scratch(), "one session at a time");
+        inv.end_scratch();
+        inv.end_scratch(); // a no-op with none open
+        inv.begin_undo();
+        assert!(
+            !inv.begin_scratch(),
+            "an open undo log owns the backing's log"
+        );
+        inv.commit_undo();
+        assert!(inv.begin_scratch());
+        inv.end_scratch();
+    }
+
+    /// The AVERAGE preview (`try_reduce`, from `&self`) answers what the
+    /// reduction does, and the reduction's incremental commit leaves the
+    /// account as a full rebuild would.
+    #[test]
+    fn test_average_preview_and_commit_match_the_reduction() {
+        let mut inv = Inventory::new();
+        for (units, cost) in [
+            (dec!(10), dec!(100)),
+            (dec!(3), dec!(101.5)),
+            (dec!(7), dec!(99.25)),
+        ] {
+            inv.add(Position::with_cost(
+                Amount::new(units, "X"),
+                Cost::new(cost, "USD"),
+            ))
+            .expect("fits");
+        }
+        inv.add(Position::simple(Amount::new(dec!(5.000), "USD")))
+            .expect("fits");
+        for sale in [dec!(-4), dec!(-6.5), dec!(-1), dec!(-8.5)] {
+            let units = Amount::new(sale, "X");
+            let spec = CostSpec::empty();
+            let preview = inv.try_reduce(&units, Some(&spec), BookingMethod::Average);
+            let done = inv.reduce(&units, Some(&spec), BookingMethod::Average);
+            assert_eq!(format!("{preview:?}"), format!("{done:?}"));
+            let mut rebuilt = inv.clone();
+            rebuilt.rebuild_index();
+            assert_eq!(observed(&inv), observed(&rebuilt));
+            assert_eq!(inv.units("X").to_string(), rebuilt.units("X").to_string());
+            assert_eq!(
+                inv.units("USD").to_string(),
+                rebuilt.units("USD").to_string()
+            );
+        }
+        assert!(inv.units("X").is_zero(), "the pool is sold out");
+        // A refused spec is refused by the preview as by the reduction.
+        let dated = CostSpec::empty().with_date(day(1));
+        let units = Amount::new(dec!(-1), "X");
+        assert_eq!(
+            format!(
+                "{:?}",
+                inv.try_reduce(&units, Some(&dated), BookingMethod::Average)
+            ),
+            format!(
+                "{:?}",
+                inv.clone()
+                    .reduce(&units, Some(&dated), BookingMethod::Average)
+            ),
+        );
     }
 }

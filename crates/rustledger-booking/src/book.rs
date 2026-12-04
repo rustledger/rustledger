@@ -815,13 +815,159 @@ impl BookingEngine {
         self.book_with(txn, &costs)
     }
 
+    /// The accounts of `txn` that need a working inventory while it is booked:
+    /// those with MORE THAN ONE reducing posting, deduplicated, in posting
+    /// order.
+    ///
+    /// The working inventory exists so a second posting on the same account
+    /// sees what the first one took; with a single posting nothing ever reads
+    /// the mutation back, and `Inventory::try_reduce` answers from `&self`
+    /// without copying (it stopped being `self.clone().reduce(..)` in #2061).
+    ///
+    /// The gate must stay in step with the reduction path's own gate
+    /// (`Complete` units + a cost spec). If it ever drifts toward MORE
+    /// accounts, the result is only wasted work; drifting toward fewer would
+    /// silently drop a second posting's view of the first, which is what
+    /// `two_reducing_postings_on_one_account_*` pins.
+    ///
+    /// Counted only when two postings could need one: no account has two
+    /// reducing postings in a transaction with fewer than two, which is nearly
+    /// every transaction, so those skip building the count map.
+    fn accounts_reduced_more_than_once(
+        txn: &Transaction,
+    ) -> SmallVec<[&rustledger_core::Account; 1]> {
+        let may_reduce = |posting: &Posting| {
+            matches!(posting.units, Some(IncompleteAmount::Complete(_))) && posting.cost.is_some()
+        };
+        let mut accounts = SmallVec::new();
+        if txn
+            .postings
+            .iter()
+            .filter(|p| may_reduce(p))
+            .nth(1)
+            .is_none()
+        {
+            return accounts;
+        }
+        let mut reducing_postings: FxHashMap<&rustledger_core::Account, usize> =
+            FxHashMap::with_capacity_and_hasher(txn.postings.len(), Default::default());
+        for posting in &txn.postings {
+            if may_reduce(posting) {
+                *reducing_postings.entry(&posting.account).or_default() += 1;
+            }
+        }
+        for posting in &txn.postings {
+            if reducing_postings
+                .get(&posting.account)
+                .is_some_and(|n| *n > 1)
+                && !accounts.contains(&&posting.account)
+            {
+                accounts.push(&posting.account);
+            }
+        }
+        accounts
+    }
+
     /// [`Self::book`], with the currencies of the cost specs written without
     /// one already resolved from the transaction as written (`cost_currencies`,
     /// by posting index).
+    ///
+    /// Each account reduced more than once books against a COPY of its
+    /// inventory, as `&self` cannot do otherwise. The booking pipeline, which
+    /// holds `&mut self`, goes through [`Self::book_with_live`] instead.
     fn book_with(
         &self,
         txn: &Transaction,
         cost_currencies: &crate::interpolate::ElidedCosts,
+    ) -> Result<BookedTransaction, BookingError> {
+        let mut working_inventories: FxHashMap<rustledger_core::Account, Inventory> =
+            FxHashMap::default();
+        for account in Self::accounts_reduced_more_than_once(txn) {
+            if let Some(inv) = self.held(account) {
+                working_inventories.insert(account.clone(), inv.clone());
+            }
+        }
+        self.book_with_working(txn, cost_currencies, &mut working_inventories)
+    }
+
+    /// [`Self::book_with`] without the copies: each account reduced more than
+    /// once books against its LIVE inventory inside a scratch session
+    /// ([`Inventory::begin_scratch`]), which puts the inventory back exactly
+    /// as it was when booking returns, whether it succeeded or not.
+    ///
+    /// The copy was O(lots) per such transaction, and on a STRICT ledger that
+    /// is most sales: STRICT refuses to guess, so a sale spanning two lots is
+    /// written as one posting per lot, `{cost, date}` each, all on one
+    /// account. Copying that account's lots for every such sale was a third
+    /// of `rledger check` on the booking benchmark's 10K STRICT ledger, and
+    /// what made STRICT 2.5x slower than FIFO there.
+    ///
+    /// Same answers as the copy: the session reduces the same lots in the
+    /// same order, and nothing reads the inventory while it is moved out of
+    /// the engine (every read in [`Self::book_with_working`] asks the working
+    /// map first). An inventory a caller holds a snapshot of (its `Arc` is
+    /// shared), or one that cannot host a session, is copied as before.
+    fn book_with_live(
+        &mut self,
+        txn: &Transaction,
+        cost_currencies: &crate::interpolate::ElidedCosts,
+    ) -> Result<BookedTransaction, BookingError> {
+        let mut working_inventories: FxHashMap<rustledger_core::Account, Inventory> =
+            FxHashMap::default();
+        // The accounts whose live inventory was moved into the working map,
+        // to be put back below.
+        let mut moved: SmallVec<[rustledger_core::Account; 1]> = SmallVec::new();
+        let accounts = Self::accounts_reduced_more_than_once(txn);
+        if accounts.is_empty() {
+            return self.book_with_working(txn, cost_currencies, &mut working_inventories);
+        }
+        for account in accounts {
+            if self.held(account).is_none() {
+                continue;
+            }
+            let Some(slot) = self.inventories.get_mut(account) else {
+                continue;
+            };
+            let inv = if let Some(live) = std::sync::Arc::get_mut(slot) {
+                if live.begin_scratch() {
+                    // Moved out by `take`, which leaves an empty inventory
+                    // in the engine (no allocation) that nothing reads
+                    // meanwhile.
+                    moved.push(account.clone());
+                    std::mem::take(live)
+                } else {
+                    live.clone()
+                }
+            } else {
+                (**slot).clone()
+            };
+            working_inventories.insert(account.clone(), inv);
+        }
+        let booked = self.book_with_working(txn, cost_currencies, &mut working_inventories);
+        for account in moved {
+            let mut inv = working_inventories
+                .remove(&account)
+                .expect("a moved inventory stays in the working map");
+            inv.end_scratch();
+            let slot = self
+                .inventories
+                .get_mut(&account)
+                .and_then(std::sync::Arc::get_mut)
+                .expect("nothing shares an inventory while booking holds it");
+            *slot = inv;
+        }
+        booked
+    }
+
+    /// The body of [`Self::book_with`] and [`Self::book_with_live`]: books
+    /// `txn`, reducing `working_inventories` for the accounts it holds (each
+    /// reduced more than once, see [`Self::accounts_reduced_more_than_once`])
+    /// and previewing against the engine's inventories for every other.
+    fn book_with_working(
+        &self,
+        txn: &Transaction,
+        cost_currencies: &crate::interpolate::ElidedCosts,
+        working_inventories: &mut FxHashMap<rustledger_core::Account, Inventory>,
     ) -> Result<BookedTransaction, BookingError> {
         // Fast path: if no postings have cost specs, no booking is needed.
         // This avoids expensive inventory cloning for simple transactions.
@@ -847,74 +993,6 @@ impl BookingEngine {
         let mut booked_indices: Vec<usize> = Vec::new();
         // Track posting expansions: (original_idx, expanded_postings)
         let mut expansions: Vec<(usize, Vec<rustledger_core::Spanned<Posting>>)> = Vec::new();
-
-        // Create working copies of inventories for this transaction.
-        // This allows us to track inventory changes across multiple postings
-        // within the same transaction (e.g., main sale + fee posting).
-        //
-        // Clone only the inventories we actually need for this transaction's
-        // accounts. Use `entry().or_insert_with(...)` so that a posting list
-        // with repeated accounts (e.g., two postings on `Assets:Stock`) only
-        // triggers one clone per unique account instead of cloning the same
-        // inventory every time it appears. Without deduping, the optimization
-        // would be silently undone by transactions that list the same
-        // account more than once.
-        let mut working_inventories: FxHashMap<rustledger_core::Account, Inventory> =
-            FxHashMap::default();
-        //
-        // Only accounts with MORE THAN ONE reducing posting need a working
-        // copy at all. The copy exists so a second posting on the same account
-        // sees what the first one took; with a single posting nothing ever
-        // reads the mutation back, and `Inventory::try_reduce` answers from
-        // `&self` without copying (it stopped being `self.clone().reduce(..)`
-        // in this same change).
-        //
-        // That matters because the copy is O(lots): the engine's stores are
-        // `PositionStore::Owned`, so a long-lived investment account copied
-        // its entire lot list on every transaction that touched it.
-        // `Position::clone` grew 104x for 10x the input on the `investment`
-        // profiling shape — the dominant superlinear term left in the
-        // pipeline.
-        //
-        // The gate below must stay in step with the reduction path's own
-        // gate (`Complete` units + a cost spec). If it ever drifts toward
-        // cloning MORE, the result is only wasted work; drifting toward
-        // cloning less would silently drop a second posting's view of the
-        // first, which is what `two_reducing_postings_on_one_account_*`
-        // pins.
-        //
-        // Counted only when two postings could need one: no account has two
-        // reducing postings in a transaction with fewer than two, which is
-        // nearly every transaction, so those skip building the count map.
-        let may_reduce = |posting: &Posting| {
-            matches!(posting.units, Some(IncompleteAmount::Complete(_))) && posting.cost.is_some()
-        };
-        if txn
-            .postings
-            .iter()
-            .filter(|p| may_reduce(p))
-            .nth(1)
-            .is_some()
-        {
-            let mut reducing_postings: FxHashMap<&rustledger_core::Account, usize> =
-                FxHashMap::with_capacity_and_hasher(txn.postings.len(), Default::default());
-            for posting in &txn.postings {
-                if may_reduce(posting) {
-                    *reducing_postings.entry(&posting.account).or_default() += 1;
-                }
-            }
-            for posting in &txn.postings {
-                if reducing_postings
-                    .get(&posting.account)
-                    .is_some_and(|n| *n > 1)
-                    && let Some(inv) = self.held(&posting.account)
-                {
-                    working_inventories
-                        .entry(posting.account.clone())
-                        .or_insert_with(|| inv.clone());
-                }
-            }
-        }
 
         // First pass: identify postings that need lot matching (reductions)
         for (idx, posting) in txn.postings.iter().enumerate() {
@@ -3239,9 +3317,9 @@ impl BookingEngine {
         // Slow path: `book` already produces an owned transaction, so work on
         // that and commit only once apply has succeeded. Nothing needs undoing
         // — `txn` is not touched until the end.
-        let mut booked = self.book_with(txn, cost_currencies)?;
+        let mut booked = self.book_with_live(txn, cost_currencies)?;
         if let Some(written) = Self::with_solved_units(txn, &booked.transaction, tolerances)? {
-            booked = self.book_with(&written, cost_currencies)?;
+            booked = self.book_with_live(&written, cost_currencies)?;
         }
         let mut candidate = booked.transaction;
         if self.mark_interpolated {
@@ -6630,6 +6708,94 @@ mod tests {
             engine.book(&exact).is_ok(),
             "6 + 4 exactly drains the lot and must book",
         );
+    }
+
+    /// `book_with_live` (the pipeline's path: the live inventory under a
+    /// scratch session) books exactly what `book` (a copy) books, success or
+    /// failure, and leaves the engine's inventory as it found it, under STRICT
+    /// sales that name one posting per lot and under FIFO.
+    #[test]
+    fn test_book_with_live_matches_the_copying_path() {
+        let per_unit = |cost: Decimal, day: u32| {
+            CostSpec::empty()
+                .with_number(rustledger_core::CostNumber::PerUnit { value: cost })
+                .with_currency("USD")
+                .with_date(date(2024, 1, day))
+        };
+        for method in [BookingMethod::Strict, BookingMethod::Fifo] {
+            let mut engine = BookingEngine::with_method(method);
+            for (day, cost) in [
+                (1, dec!(100)),
+                (2, dec!(110)),
+                (3, dec!(120)),
+                (4, dec!(130)),
+            ] {
+                let buy = Transaction::new(date(2024, 1, day), "buy")
+                    .with_synthesized_posting(
+                        Posting::new("Assets:Stocks", Amount::new(dec!(10), "AAPL")).with_cost(
+                            CostSpec::empty()
+                                .with_number(rustledger_core::CostNumber::PerUnit { value: cost })
+                                .with_currency("USD"),
+                        ),
+                    )
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Cash",
+                        Amount::new(-cost * dec!(10), "USD"),
+                    ));
+                engine.apply(&buy).expect("buy applies");
+            }
+            let sell = |postings: &[(Decimal, Decimal, u32)]| {
+                let mut txn = Transaction::new(date(2024, 2, 1), "sell");
+                for &(units, cost, day) in postings {
+                    txn = txn.with_synthesized_posting(
+                        Posting::new("Assets:Stocks", Amount::new(-units, "AAPL"))
+                            .with_cost(per_unit(cost, day)),
+                    );
+                }
+                txn.with_synthesized_posting(Posting::new(
+                    "Assets:Cash",
+                    Amount::new(dec!(1), "USD"),
+                ))
+                .with_synthesized_posting(Posting::auto("Income:Gains"))
+            };
+            let cases = [
+                // Drains one lot and part of the next.
+                sell(&[(dec!(10), dec!(100), 1), (dec!(4), dec!(110), 2)]),
+                // Three lots, the last partly.
+                sell(&[
+                    (dec!(10), dec!(110), 2),
+                    (dec!(10), dec!(120), 3),
+                    (dec!(1), dec!(130), 4),
+                ]),
+                // The second posting oversells the lot the first drained.
+                sell(&[(dec!(10), dec!(100), 1), (dec!(1), dec!(100), 1)]),
+                // The third posting names no lot.
+                sell(&[
+                    (dec!(5), dec!(100), 1),
+                    (dec!(5), dec!(110), 2),
+                    (dec!(1), dec!(999), 9),
+                ]),
+            ];
+            let account: rustledger_core::Account = "Assets:Stocks".into();
+            let mut failed = 0;
+            for txn in &cases {
+                let before = format!("{:?}", engine.inventory(&account));
+                let copied = engine.book(txn);
+                let live = engine.book_with_live(txn, &crate::interpolate::ElidedCosts::default());
+                failed += usize::from(live.is_err());
+                assert_eq!(
+                    format!("{copied:?}"),
+                    format!("{live:?}"),
+                    "{method:?}: {txn:?}"
+                );
+                assert_eq!(
+                    format!("{:?}", engine.inventory(&account)),
+                    before,
+                    "{method:?}: the live inventory changed: {txn:?}",
+                );
+            }
+            assert_eq!(failed, 2, "{method:?}: the two bad sales must fail");
+        }
     }
 
     #[test]

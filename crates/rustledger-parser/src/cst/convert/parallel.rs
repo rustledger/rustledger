@@ -353,8 +353,6 @@ impl Conversion<'_> {
         self.directives.reserve(estimate(self.directives.len()));
         self.converted.reserve(estimate(self.converted.len()));
         self.all_starts.reserve(estimate(self.all_starts.len()));
-        self.directive_starts
-            .reserve(estimate(self.directive_starts.len()));
     }
 
     /// Whether the next chunk is handed nothing (`dates_carry`,
@@ -379,14 +377,13 @@ impl Conversion<'_> {
             currency_occurrences,
             account_occurrences,
             state_nodes,
-            directive_starts,
             dates_carry,
             no_meta_carried,
             ..
         } = part;
         self.directives.extend(directives);
-        self.converted.extend(converted);
-        self.all_starts.extend(all_starts);
+        self.converted.append(converted);
+        self.all_starts.append(all_starts);
         self.options.extend(options);
         self.includes.extend(includes);
         self.plugins.extend(plugins);
@@ -395,7 +392,6 @@ impl Conversion<'_> {
         self.currency_occurrences.extend(currency_occurrences);
         self.account_occurrences.extend(account_occurrences);
         self.state_nodes.extend(state_nodes);
-        self.directive_starts.extend(directive_starts);
         self.dates_carry = dates_carry;
         self.no_meta_carried = no_meta_carried;
     }

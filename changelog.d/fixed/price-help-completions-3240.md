@@ -1,0 +1,1 @@
+- **`rledger price --help` no longer lists `--generate-completions`**: every other command hides the flag, which is there for the `bean-*` wrappers (#3240).

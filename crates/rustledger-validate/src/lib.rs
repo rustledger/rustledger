@@ -229,6 +229,25 @@ pub struct ValidationOptions {
     /// directive is line 0: the line a plugin gave it is kept in the source
     /// map, which this crate does not see.
     pub source_lines: Option<SourceLines>,
+    /// Whether to run the checks beancount implements as the plugins it adds
+    /// to every load in its default `plugin_processing_mode` (default: true).
+    ///
+    /// Those are `beancount.ops.pad`, `beancount.ops.documents` and
+    /// `beancount.ops.balance`. With `option "plugin_processing_mode" "raw"`
+    /// beancount runs only the plugins the file declares, so none of them
+    /// runs (#3239). False here does what that does to validation, as
+    /// bean-check 3.2.3 behaves:
+    ///
+    /// - a `pad` inserts no padding, and is not reported unused (E2003) or
+    ///   padding a currency held at cost (E2005);
+    /// - a `balance` is not compared with the account (E2001, E2002);
+    /// - a `document`'s file is not looked for (E8001), whatever
+    ///   [`Self::check_documents`] says.
+    ///
+    /// Everything beancount's validation checks still runs: the accounts a
+    /// `pad`, `balance` or `document` names, a balance's currency against
+    /// its account's, and duplicate balance assertions (E2006).
+    pub builtin_plugins: bool,
 }
 
 /// A located directive's place in beancount's entry order from its file id
@@ -405,6 +424,7 @@ impl Default for ValidationOptions {
             default_booking_method: BookingMethod::default(),
             total_cost_lot_matching: false,
             source_lines: None,
+            builtin_plugins: true,
         }
     }
 }
@@ -429,6 +449,22 @@ impl ValidationOptions {
     pub const fn with_check_documents(mut self, check: bool) -> Self {
         self.check_documents = check;
         self
+    }
+
+    /// Set whether to run the checks of beancount's built-in plugins; see
+    /// [`Self::builtin_plugins`].
+    #[must_use]
+    pub const fn with_builtin_plugins(mut self, run: bool) -> Self {
+        self.builtin_plugins = run;
+        self
+    }
+
+    /// Whether a `document`'s file is looked for: [`Self::check_documents`],
+    /// and only when the built-in `documents` plugin runs
+    /// ([`Self::builtin_plugins`]).
+    #[must_use]
+    pub const fn looks_for_documents(&self) -> bool {
+        self.check_documents && self.builtin_plugins
     }
 
     /// Set whether to warn about future-dated entries.
@@ -1176,7 +1212,11 @@ fn validate_phase_inner<D: ValidatableDirective>(
     // where beancount inserts it, so a balance on the source account between
     // the pad and the balance it satisfies sees it too, as in beancount. Only
     // when the stream has a pad: the plan is a second pass over it.
+    //
+    // Not when the built-in `pad` plugin does not run (raw mode, #3239):
+    // beancount inserts no padding then, and the walk applies none.
     if phase == Phase::Late
+        && state.options.builtin_plugins
         && keyed
             .iter()
             .any(|(_, _, d)| matches!(d.directive(), Directive::Pad(_)))
@@ -1291,7 +1331,11 @@ fn validate_phase_inner<D: ValidatableDirective>(
             (Phase::Late, Directive::Balance(bal)) => {
                 validate_balance_account(state, bal, &mut errors);
                 let before = errors.len();
-                validate_balance_late(state, bal, index, &mut errors);
+                // The comparison is beancount's built-in `balance` plugin,
+                // which raw mode does not run (#3239).
+                if state.options.builtin_plugins {
+                    validate_balance_late(state, bal, index, &mut errors);
+                }
                 // A `balance` beancount's grammar discards (`1 USD ~ 0.1`,
                 // the tolerance after the currency) is checked nowhere
                 // there: its comparison here would be a finding about a
@@ -1430,13 +1474,14 @@ fn check_unused_pads(state: &LedgerState) -> Vec<ValidationError> {
 /// [`PARALLEL_DOC_EXISTS_THRESHOLD`]; below that, the dispatch
 /// overhead outweighs the I/O parallelism.
 ///
-/// When `check_documents` is disabled the function short-circuits to
-/// an empty map.
+/// When documents are not looked for
+/// ([`ValidationOptions::looks_for_documents`]) the function short-circuits
+/// to an empty map.
 fn build_document_exists_cache<'a, D: ValidatableDirective>(
     directives: &'a [D],
     options: &ValidationOptions,
 ) -> FxHashMap<(&'a str, Option<u16>), bool> {
-    if !options.check_documents {
+    if !options.looks_for_documents() {
         return FxHashMap::default();
     }
 
@@ -2352,6 +2397,53 @@ mod tests {
                 .iter()
                 .any(|e| e.code == ErrorCode::BalanceAssertionFailed)
         );
+    }
+
+    /// #3239: without beancount's built-in plugins (raw mode) a balance is
+    /// not compared, a pad neither pads nor is reported unused, and a
+    /// document's file is not looked for; the accounts they name are still
+    /// checked, and a duplicate balance assertion is still reported.
+    #[test]
+    fn test_validate_without_builtin_plugins_skips_their_checks() {
+        let directives = vec![
+            Directive::Open(Open::new(date(2024, 1, 1), "Assets:Bank")),
+            Directive::Open(Open::new(date(2024, 1, 1), "Equity:Opening")),
+            Directive::Pad(Pad::new(date(2024, 1, 2), "Assets:Bank", "Equity:Opening")),
+            Directive::Document(Document::new(
+                date(2024, 1, 2),
+                "Assets:Bank",
+                "/nonexistent/statement.pdf",
+            )),
+            Directive::Balance(Balance::new(
+                date(2024, 1, 3),
+                "Assets:Bank",
+                Amount::new(dec!(500.00), "USD"),
+            )),
+            Directive::Balance(Balance::new(
+                date(2024, 1, 3),
+                "Assets:Bank",
+                Amount::new(dec!(600.00), "USD"),
+            )),
+            Directive::Balance(Balance::new(
+                date(2024, 1, 4),
+                "Assets:Unopened",
+                Amount::new(dec!(1.00), "USD"),
+            )),
+        ];
+        let codes = |builtin| {
+            let options = ValidationOptions::default().with_builtin_plugins(builtin);
+            let mut codes: Vec<&str> = validate_with_options(&directives, options)
+                .iter()
+                .map(|e| e.code.code())
+                .collect();
+            codes.sort_unstable();
+            codes
+        };
+        assert_eq!(codes(false), ["E1001", "E2006"]);
+        let with = codes(true);
+        for code in ["E1001", "E2001", "E2006", "E8001"] {
+            assert!(with.contains(&code), "{code} in {with:?}");
+        }
     }
 
     /// Test that balance assertions use inferred tolerance (matching Python beancount).

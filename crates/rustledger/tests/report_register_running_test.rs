@@ -448,3 +448,200 @@ fn a_running_total_past_the_ceiling_writes_no_partial_report() {
         );
     }
 }
+
+/// #3237: three-way `split_expenses` shares, written to 26-27 places. From
+/// the second transaction the total needs 30 significant digits, more than a
+/// `Decimal` holds, though it is nowhere near the range.
+const SPLIT: &str = r#"2015-01-01 open Income:Pay
+2015-01-01 open Expenses:A
+2015-01-01 open Expenses:B
+2015-01-01 open Expenses:C
+
+2015-01-02 * "Split three ways"
+  Income:Pay    -38.59 USD
+  Expenses:A     12.863333333333333333333333333 USD
+  Expenses:B     12.863333333333333333333333333 USD
+  Expenses:C     12.863333333333333333333333333 USD
+
+2015-01-03 * "Split three ways"
+  Income:Pay   -900.31 USD
+  Expenses:A    300.10333333333333333333333333 USD
+  Expenses:B    300.10333333333333333333333333 USD
+  Expenses:C    300.10333333333333333333333333 USD
+"#;
+
+/// A total that only needs more digits than a `Decimal` holds is no overflow
+/// (#3237): it is summed exactly and every digit is shown, as for a total a
+/// `Decimal` holds. bean-query 3.2.3's running `balance` sums in a 28-digit
+/// context and shows `-600.206666666666666666666666700 USD` where the
+/// postings' exact sum is `...671` (stricter than Python, the #1240 exact
+/// tier).
+#[test]
+fn a_running_total_needing_more_digits_than_a_decimal_is_shown_exactly() {
+    let bin = require_rledger!();
+    let f = write_fixture(SPLIT);
+    let path = f.path().to_str().unwrap();
+
+    let register = run(&bin, &["report", path, "register"]);
+    let expected = "\
+Transaction Register
+================================================================================
+
+2015-01-02 * Split three ways
+  Income:Pay                                               -38.59 USD | -38.59 USD
+  Expenses:A                                         12.863333333333333333333333333 USD | -25.726666666666666666666666667 USD
+  Expenses:B                                         12.863333333333333333333333333 USD | -12.863333333333333333333333334 USD
+  Expenses:C                                         12.863333333333333333333333333 USD | -0.000000000000000000000000001 USD
+
+2015-01-03 * Split three ways
+  Income:Pay                                              -900.31 USD | -900.310000000000000000000000001 USD
+  Expenses:A                                         300.10333333333333333333333333 USD | -600.206666666666666666666666671 USD
+  Expenses:B                                         300.10333333333333333333333333 USD | -300.103333333333333333333333341 USD
+  Expenses:C                                         300.10333333333333333333333333 USD | -0.000000000000000000000000011 USD
+
+";
+    assert_eq!(register, expected);
+
+    // `journal --running` is the same report under its other title.
+    let journal = run(&bin, &["report", path, "journal", "--running"]);
+    assert_eq!(
+        journal,
+        expected.replace("Transaction Register", "Transaction Journal")
+    );
+
+    let csv = run(&bin, &["report", path, "-f", "csv", "register"]);
+    assert!(
+        csv.contains(
+            "2015-01-03,*,,Split three ways,Expenses:A,300.10333333333333333333333333,USD,\
+             -600.206666666666666666666666671 USD\n"
+        ),
+        "{csv}"
+    );
+
+    // Filtered, every posting of a matching transaction is a row and only
+    // `Expenses:A` moves the total: `12.863...333 + 300.103...33` needs 30
+    // digits too.
+    let v = json(
+        &bin,
+        &["report", path, "-f", "json", "register", "-a", "Expenses:A"],
+    );
+    assert_eq!(
+        running_rows(&v),
+        rows(&[
+            ("Income:Pay", ""),
+            ("Expenses:A", "12.863333333333333333333333333 USD"),
+            ("Expenses:B", "12.863333333333333333333333333 USD"),
+            ("Expenses:C", "12.863333333333333333333333333 USD"),
+            ("Income:Pay", "12.863333333333333333333333333 USD"),
+            ("Expenses:A", "312.966666666666666666666666663 USD"),
+            ("Expenses:B", "312.966666666666666666666666663 USD"),
+            ("Expenses:C", "312.966666666666666666666666663 USD"),
+        ])
+    );
+}
+
+/// The exact tier does not hide a real overflow: a total that went through
+/// it and then leaves the range still refuses the report before its first
+/// byte.
+#[test]
+fn a_running_total_past_the_range_after_the_exact_tier_writes_nothing() {
+    let bin = require_rledger!();
+    // `--account Expenses` sums the shares to `938.899...989 USD`, 30
+    // digits, then adds 7.9e28, still in range.
+    let big = format!(
+        "{SPLIT}\n\
+         2015-01-01 open Expenses:Z\n\
+         2015-01-01 open Equity:E\n\
+         2015-02-01 * \"big\"\n\
+        \x20 Expenses:Z   79228162514264337593543000000 USD\n\
+        \x20 Equity:E    -79228162514264337593543000000 USD\n"
+    );
+    let f = write_fixture(&big);
+    let path = f.path().to_str().unwrap();
+    let register = run(&bin, &["report", path, "register", "-a", "Expenses"]);
+    assert!(
+        register.contains("| 79228162514264337593543000938.899999999999999999999999989 USD\n"),
+        "{register}"
+    );
+
+    // A million more leaves the range.
+    let f = write_fixture(&format!(
+        "{big}\n\
+         2015-02-02 * \"bigger\"\n\
+        \x20 Expenses:Z   1000000 USD\n\
+        \x20 Equity:E    -1000000 USD\n"
+    ));
+    let path = f.path().to_str().unwrap();
+    for args in [
+        &["report", path, "register", "-a", "Expenses"][..],
+        &["report", path, "-f", "csv", "register", "-a", "Expenses"][..],
+        &[
+            "report",
+            path,
+            "-f",
+            "json",
+            "journal",
+            "--running",
+            "-a",
+            "Expenses",
+        ][..],
+    ] {
+        let out = run_raw(&bin, args);
+        assert!(!out.status.success(), "{args:?} must fail");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?} wrote a partial report: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("exceeds the representable range"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A window that opens on two lots bought at a total cost (#3237, with
+/// #3236's opening summary): each lot's contra leg weighs its cost amount
+/// (`3 X {{100 USD}}` weighs `99.99999999999999999999999999 USD`), and their
+/// running sum needs more digits than a `Decimal` holds. The windowed
+/// register is shown, not refused.
+#[test]
+fn a_windowed_register_over_lots_at_a_total_cost_is_shown() {
+    let bin = require_rledger!();
+    let f = write_fixture(
+        r#"2020-01-01 open Assets:Broker
+2020-01-01 open Assets:Cash USD
+
+2020-01-02 * "Buy X"
+  Assets:Broker  3 X {{100 USD}}
+  Assets:Cash  -100 USD
+
+2020-01-03 * "Buy Y"
+  Assets:Broker  7 Y {{1000 USD}}
+  Assets:Cash  -1000 USD
+
+2020-01-04 * "Buy Z"
+  Assets:Broker  6 Z {{10 USD}}
+  Assets:Cash  -10 USD
+
+2020-03-01 * "after"
+  Assets:Cash     1 USD
+  Assets:Broker  -1 USD
+"#,
+    );
+    let path = f.path().to_str().unwrap();
+    for format in ["text", "csv", "json"] {
+        for report in [&["register"][..], &["journal", "--running"][..]] {
+            let mut args = vec!["report", path, "-f", format];
+            args.extend_from_slice(report);
+            args.extend_from_slice(&["--from", "2020-02-01"]);
+            let out = run_raw(&bin, &args);
+            assert!(
+                out.status.success() && !out.stdout.is_empty(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

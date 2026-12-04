@@ -68,4 +68,25 @@ exclude_re = [
     'cst/flat\.rs:\d+:\d+: replace FlatItem<.s>::fits -> bool with true$',
     # The clamp's bounds: at the boundary both sides give the bound itself.
     'cst/convert/parallel\.rs:\d+:\d+: replace (< with <=|> with >=) in parallel_region_bytes$',
+
+    # Found by the mutation run over #3215-#3227.
+    # - Pad to a scale only when below it: rescaling a number to the scale it
+    #   already has changes nothing.
+    'decimal\.rs:\d+:\d+: replace < with <= in decimal_from_big_python_scale$',
+    'ordered_balance\.rs:\d+:\d+: replace < with <= in Exact::decimal$',
+    # - Booking's working inventory for an account reduced more than once:
+    #   also giving one to an account reduced once is only wasted work (the
+    #   function's doc says so).
+    'book\.rs:\d+:\d+: replace > with >= in BookingEngine::accounts_reduced_more_than_once$',
+    # - `x * total_units.signum()`, where a zero pool was refused above, so
+    #   the sign is 1 or -1 and `x / signum` is the same number.
+    'inventory/booking\.rs:\d+:\d+: replace \* with / in Inventory::plan_average$',
+    # - Buffer sizes (`CACHE_WRITE_BUFFER`, `REPORT_BUFFER`): another size
+    #   writes the same bytes. Anchored at `$` so only consts match: a mutant
+    #   inside a function ends with ` in <function>`.
+    'rustledger-loader/src/cache\.rs:\d+:\d+: replace \* with [+/]$',
+    'report_cmd/mod\.rs:\d+:\d+: replace \* with \+$',
+    # - The debug-only witness rendering behind `end_scratch`'s assertion: not
+    #   compiled in release, and nothing checks the checker.
+    'Inventory::debug_state -> String with',
 ]

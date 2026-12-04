@@ -21,6 +21,48 @@ pub mod query;
 pub mod report_cmd;
 pub mod restructure;
 
+/// The file a command was given to read does not exist.
+///
+/// Every command reports it the same way, `file not found: <path>`, and
+/// `rledger` exits 2 for it whatever the command, the code for a command that
+/// could not run on its input (`docs/commands/index.md`). Before #3240 the
+/// code was each command's own error code, so `check` and `format` exited 2
+/// and `query`, `report`, `doctor` and `price` exited 1.
+#[derive(Debug)]
+pub struct InputNotFound(pub std::path::PathBuf);
+
+impl InputNotFound {
+    /// The exit code `rledger` gives this error.
+    pub const EXIT_CODE: u8 = 2;
+
+    /// `Ok` if `path` exists, else this error for it.
+    ///
+    /// # Errors
+    ///
+    /// [`InputNotFound`] when `path` does not exist.
+    pub fn check(path: &std::path::Path) -> Result<(), Self> {
+        if path.exists() {
+            Ok(())
+        } else {
+            Err(Self(path.to_path_buf()))
+        }
+    }
+
+    /// Whether `error`, or anything in its chain, is this error.
+    #[must_use]
+    pub fn is_in(error: &anyhow::Error) -> bool {
+        error.chain().any(<dyn std::error::Error>::is::<Self>)
+    }
+}
+
+impl std::fmt::Display for InputNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "file not found: {}", self.0.display())
+    }
+}
+
+impl std::error::Error for InputNotFound {}
+
 /// `value` as pretty-printed JSON, with DEL, the C1 controls, and the other
 /// characters [`rustledger_core::format::is_display_unsafe`] names escaped as
 /// `\uXXXX` (#2538).

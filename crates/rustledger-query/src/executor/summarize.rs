@@ -55,8 +55,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustledger_core::{
-    Amount, CostNumber, CostSpec, Decimal, Directive, Inventory, NaiveDate, OrderedBalance,
-    Position, Posting, Transaction, python_inventory_str,
+    Amount, Decimal, Directive, Inventory, NaiveDate, OrderedBalance, Position, Posting,
+    Transaction, python_inventory_str, summary,
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -115,24 +115,15 @@ impl SummaryAccounts {
     }
 }
 
-/// A position's cost amount: units times per-unit cost, or the units
-/// themselves when the position is held without cost. beancount's
-/// `convert.get_cost`.
+/// A position's cost amount (beancount's `convert.get_cost`), through the
+/// canonical [`summary::cost_amount`] the date window's clamp shares.
 fn cost_amount(position: &Position) -> Result<Amount, QueryError> {
-    let Some(cost) = position.cost.as_ref() else {
-        return Ok(position.units.clone());
-    };
-    let number = position
-        .units
-        .number
-        .checked_mul(cost.number)
-        .ok_or_else(|| {
-            QueryError::Evaluation(format!(
-                "OPEN ON: the cost of {} overflows",
-                position.units.currency
-            ))
-        })?;
-    Ok(Amount::new(number, cost.currency.clone()))
+    summary::cost_amount(position).map_err(|_| {
+        QueryError::Evaluation(format!(
+            "OPEN ON: the cost of {} overflows",
+            position.units.currency
+        ))
+    })
 }
 
 /// Add `amount` to a cost-less inventory, as a position held without cost.
@@ -151,18 +142,6 @@ fn balance_positions(balance: &OrderedBalance) -> Result<Vec<Position>, QueryErr
     balance
         .positions()
         .map_err(|e| QueryError::Evaluation(format!("the balance of {} overflows", e.currency)))
-}
-
-/// The cost spec of a held position: its per-unit cost, date and label, so a
-/// summary posting names the same lot the account holds.
-fn position_cost_spec(position: &Position) -> Option<CostSpec> {
-    position.cost.as_ref().map(|cost| CostSpec {
-        number: Some(CostNumber::PerUnit { value: cost.number }),
-        currency: Some(cost.currency.clone()),
-        date: cost.date,
-        label: cost.label.clone(),
-        merge: false,
-    })
 }
 
 impl Executor<'_> {
@@ -185,16 +164,15 @@ impl Executor<'_> {
             self.resolved_directives(),
         );
         // The whole ledger up to the date, from its start: the booked
-        // stream itself, so as booking decided it (#2390).
-        for directive in self.resolved_directives() {
-            if let Directive::Transaction(txn) = directive
-                && txn.date < open
-            {
-                engine
-                    .replay_transaction_as_booked(txn)
-                    .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-            }
-        }
+        // stream itself, so as booking decided it (#2390). The date window's
+        // clamp (`rustledger_ops::clamp::clamp_indexed`) realizes its AVERAGE
+        // accounts through the same replay, and sums every other account as
+        // beancount's `Inventory` does (`OrderedBalance`), which keeps
+        // beancount's scale and order there; for the methods beancount has,
+        // the two give the same positions.
+        engine
+            .replay_transactions_before(self.resolved_directives(), open)
+            .map_err(|e| QueryError::Evaluation(e.to_string()))?;
         let mut balances: BTreeMap<String, Inventory> = engine
             .inventories()
             .map(|(account, inventory)| (account.to_string(), inventory.clone()))
@@ -257,36 +235,35 @@ impl Executor<'_> {
             }
         }
 
-        // 3. Summarize: one transaction per account with a balance.
-        let date = open
-            .yesterday()
+        // 3. Summarize: one transaction per account with a balance, dated the
+        //    day before and posted as the date window's clamp posts its
+        //    summaries (`rustledger_core::summary`, shared with
+        //    `rustledger_ops::clamp`).
+        let date = summary::summary_date(open)
             .map_err(|e| QueryError::Evaluation(format!("OPEN ON {open}: {e}")))?;
         let mut summaries = Vec::new();
         for (account, inventory) in &balances {
-            let mut txn = Transaction::new(
-                date,
-                format!("Opening balance for '{account}' (Summarization)"),
+            let positions: Vec<Position> = inventory.positions().cloned().collect();
+            let postings = summary::opening_summary_postings(
+                account,
+                &positions,
+                &self.summary_accounts.previous_balances,
             )
-            .with_flag('S');
-            for position in inventory.positions() {
-                if position.units.number.is_zero() {
-                    continue;
-                }
-                let mut held = Posting::new(account.as_str(), position.units.clone());
-                if let Some(spec) = position_cost_spec(position) {
-                    held = held.with_cost(spec);
-                }
-                let cost = cost_amount(position)?;
-                txn = txn
-                    .with_synthesized_posting(held)
-                    .with_synthesized_posting(Posting::new(
-                        self.summary_accounts.previous_balances.as_str(),
-                        Amount::new(-cost.number, cost.currency),
-                    ));
+            .map_err(|e| {
+                QueryError::Evaluation(format!("OPEN ON: the cost of {} overflows", e.currency))
+            })?;
+            if postings.is_empty() {
+                continue;
             }
-            if !txn.postings.is_empty() {
-                summaries.push(Arc::new(txn));
-            }
+            let txn = postings.into_iter().fold(
+                Transaction::new(
+                    date,
+                    format!("Opening balance for '{account}' (Summarization)"),
+                )
+                .with_flag('S'),
+                Transaction::with_synthesized_posting,
+            );
+            summaries.push(Arc::new(txn));
         }
         Ok(summaries)
     }
@@ -468,7 +445,7 @@ impl Executor<'_> {
                     account.as_str(),
                     Amount::new(-position.units.number, position.units.currency.clone()),
                 );
-                if let Some(spec) = position_cost_spec(position) {
+                if let Some(spec) = summary::lot_cost_spec(position) {
                     moved = moved.with_cost(spec);
                 }
                 let cost = cost_amount(position)?;

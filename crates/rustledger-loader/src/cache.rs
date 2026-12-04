@@ -1025,13 +1025,20 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     validates and allocates each distinct string once. A v90 blob read as
 ///     v91 would take string bytes for indices. `rustledger-wasm` archives the
 ///     same directives, so it bumps its own version too.
+/// v92: PARSER OUTPUT moved (#3229). A non-zero number with so many decimal
+///     places that `rust_decimal` would round it to zero
+///     (`0.00000000000000000000000000000001`) is a parse error at the number,
+///     where it loaded as zero in a file that loaded clean, so an older entry
+///     for such a file replays the zero and no error. Such a file has a parse
+///     error and is never cached now. The layout is unchanged.
+///     `rustledger-wasm` bumps its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 91;
+pub const CACHE_VERSION: u32 = 92;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -2084,7 +2091,9 @@ mod tests {
         // (parser output only); no archived encoding moves.
         // v91 archives every `InternedStr` as a string-table index; a
         // `CostNumber` holds none, so the arrays still hold.
-        const FIXTURE_VERSION: u32 = 91;
+        // v92 refuses a non-zero number that would round to zero (#3229,
+        // parser output only); no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 92;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2274,7 +2283,9 @@ mod tests {
         // and `Link` variants, and `Amount`'s currency) as a string-table
         // index, so the hash MOVES; it now covers each variant archived with
         // its string table, so the strings themselves are still pinned.
-        const FIXTURE_VERSION: u32 = 91;
+        // v92 refuses a non-zero number that would round to zero (#3229,
+        // parser output only); the hash is unchanged.
+        const FIXTURE_VERSION: u32 = 92;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(

@@ -75,6 +75,11 @@ impl Executor<'_> {
         // the call is, so `WHERE sum(*) > 0` names the call.
         Self::check_star_arguments(query)?;
         Self::check_aggregate_placement(query)?;
+        // An attribute its structured operand lacks (`entry.naration`), judged
+        // against the row source's column types before any row is read (Q-6).
+        if let Some(columns) = super::evaluation::ColumnTypes::of(query.from.as_ref()) {
+            super::evaluation::check_attributes(Self::clause_exprs(query), &columns)?;
+        }
         // Check if we have a subquery
         if let Some(from) = &query.from {
             if let Some(subquery) = &from.subquery {
@@ -476,18 +481,23 @@ impl Executor<'_> {
     /// [`QueryError::UnknownFunction`] naming the call as bean-query does,
     /// its name lower-cased (`SUM(*)` is `sum(*)`).
     fn check_star_arguments(query: &SelectQuery) -> Result<(), QueryError> {
-        Self::refuse_star_arguments(
-            query
-                .targets
-                .iter()
-                .map(|t| &t.expr)
-                .chain(query.from.iter().filter_map(|f| f.filter.as_ref()))
-                .chain(query.where_clause.iter())
-                .chain(query.group_by.iter().flatten())
-                .chain(query.having.iter())
-                .chain(query.pivot_by.iter().flatten())
-                .chain(query.order_by.iter().flatten().map(|o| &o.expr)),
-        )
+        Self::refuse_star_arguments(Self::clause_exprs(query))
+    }
+
+    /// Every expression of a `SELECT`'s clauses, in the order bean-query
+    /// compiles them: targets, FROM filter, WHERE, GROUP BY, HAVING, PIVOT BY,
+    /// ORDER BY.
+    fn clause_exprs(query: &SelectQuery) -> impl Iterator<Item = &Expr> {
+        query
+            .targets
+            .iter()
+            .map(|t| &t.expr)
+            .chain(query.from.iter().filter_map(|f| f.filter.as_ref()))
+            .chain(query.where_clause.iter())
+            .chain(query.group_by.iter().flatten())
+            .chain(query.having.iter())
+            .chain(query.pivot_by.iter().flatten())
+            .chain(query.order_by.iter().flatten().map(|o| &o.expr))
     }
 
     /// The compile-time checks of a `JOURNAL`, `BALANCES` or `PRINT`
@@ -497,14 +507,18 @@ impl Executor<'_> {
     /// ([`Self::check_star_arguments`]), and an aggregate, which bean-query
     /// refuses in both (`aggregates are not allowed in FROM clause`). These
     /// statements ran neither check, so `BALANCES WHERE sum(*) > 0` and
-    /// `PRINT FROM count(*) = 1` answered (#2880).
+    /// `PRINT FROM count(*) = 1` answered (#2880). An attribute its
+    /// structured operand lacks is refused too, judged against `columns`, the
+    /// columns the filter reads ([`super::evaluation::check_attributes`]).
     ///
     /// # Errors
     ///
-    /// [`QueryError::UnknownFunction`] or [`QueryError::Aggregation`].
+    /// [`QueryError::UnknownFunction`], [`QueryError::Type`] or
+    /// [`QueryError::Aggregation`].
     pub(super) fn check_shorthand_filters(
         from: Option<&crate::ast::FromClause>,
         where_clause: Option<&Expr>,
+        columns: &'static [super::ColumnInfo],
     ) -> Result<(), QueryError> {
         let clauses = [
             (from.and_then(|f| f.filter.as_ref()), "FROM"),
@@ -513,6 +527,10 @@ impl Executor<'_> {
         for (expr, clause) in clauses {
             let Some(expr) = expr else { continue };
             Self::refuse_star_arguments(std::iter::once(expr))?;
+            super::evaluation::check_attributes(
+                std::iter::once(expr),
+                &super::evaluation::ColumnTypes::Table(columns),
+            )?;
             if Self::is_aggregate_expr(expr) {
                 return Err(QueryError::Aggregation(format!(
                     "aggregates are not allowed in {clause} clause"
@@ -1378,7 +1396,7 @@ impl Executor<'_> {
         &self,
         query: &crate::ast::JournalQuery,
     ) -> Result<QueryResult, QueryError> {
-        Self::check_shorthand_filters(query.from.as_ref(), None)?;
+        Self::check_shorthand_filters(query.from.as_ref(), None, super::POSTING_COLUMNS)?;
         // A double-quoted string naming a posting column in the FROM filter
         // is that column, as in bean-query (#2596).
         if let Some(from) = &query.from
@@ -1790,7 +1808,11 @@ impl Executor<'_> {
         if let Some(at_func) = at_other {
             self.check_at_function(at_func, false)?;
         }
-        Self::check_shorthand_filters(query.from.as_ref(), query.where_clause.as_ref())?;
+        Self::check_shorthand_filters(
+            query.from.as_ref(),
+            query.where_clause.as_ref(),
+            super::POSTING_COLUMNS,
+        )?;
         // A double-quoted string naming a posting column, in the FROM filter
         // or the WHERE, is that column, as in bean-query, whose BALANCES is a
         // SELECT over the postings (#2596).
@@ -1914,7 +1936,11 @@ impl Executor<'_> {
         &self,
         query: &crate::ast::PrintQuery,
     ) -> Result<QueryResult, QueryError> {
-        Self::check_shorthand_filters(query.from.as_ref(), None)?;
+        Self::check_shorthand_filters(
+            query.from.as_ref(),
+            None,
+            super::system_tables::ENTRIES_COLUMNS,
+        )?;
         // A double-quoted string naming an entry column in the FROM filter is
         // that column, as in bean-query, which compiles it against its
         // `entries` table (#2596): the posting columns but the posting-only

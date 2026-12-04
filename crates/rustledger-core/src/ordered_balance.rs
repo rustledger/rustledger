@@ -324,4 +324,86 @@ mod tests {
             Decimal::MAX - Decimal::ONE
         );
     }
+
+    /// A balance holding anything is not empty, at cost too.
+    #[test]
+    fn test_ordered_balance_is_empty_only_when_nothing_is_held() {
+        let mut balance = OrderedBalance::new();
+        assert!(balance.is_empty());
+        balance.add(&amount(dec!(1), "USD"));
+        assert!(!balance.is_empty());
+        assert!(!balance.at_cost().is_empty());
+    }
+
+    /// `at_cost` moves each lot as its units times its per-unit cost, in the
+    /// cost currency, and a cost-less position as its units.
+    #[test]
+    fn test_ordered_balance_at_cost_moves_each_lot_at_its_cost() {
+        let date = naive_date(2024, 1, 1).unwrap();
+        let mut balance = OrderedBalance::new();
+        balance.add(&Position::with_cost(
+            Amount::new(dec!(3), "XYZ"),
+            Cost::new(dec!(1.10), "USD").with_date(date),
+        ));
+        balance.add(&amount(dec!(2.5), "EUR"));
+        assert_eq!(render(&balance.at_cost()), "(3.30 USD, 2.5 EUR)");
+    }
+
+    /// A lot whose cost needs more places than a `Decimal` holds is moved
+    /// exactly and rounded once when read, and so is a lot whose units
+    /// already left the range: both products go through `BigDecimal`.
+    #[test]
+    fn test_ordered_balance_at_cost_multiplies_past_a_decimal_exactly() {
+        let date = naive_date(2024, 1, 1).unwrap();
+        let lot = |units: Decimal, per_unit: Decimal| {
+            Position::with_cost(
+                Amount::new(units, "XYZ"),
+                Cost::new(per_unit, "USD").with_date(date),
+            )
+        };
+
+        // `0.5 x 0.1234…79` needs 29 places.
+        let mut balance = OrderedBalance::new();
+        balance.add(&lot(dec!(0.5), dec!(0.1234567890123456789012345679)));
+        let expected: Decimal = "0.06172839450617283945061728395".parse().unwrap();
+        assert_eq!(
+            balance.at_cost().positions().unwrap()[0].units.number,
+            expected
+        );
+
+        // Units of `2 x Decimal::MAX` (held exactly, past the range) at half
+        // a unit each cost exactly `Decimal::MAX`.
+        let mut balance = OrderedBalance::new();
+        balance.add(&lot(Decimal::MAX, dec!(0.5)));
+        balance.add(&lot(Decimal::MAX, dec!(0.5)));
+        assert!(balance.positions().is_err(), "the units cannot be read");
+        let at_cost = balance.at_cost().positions().unwrap();
+        assert_eq!(at_cost[0].units.number, Decimal::MAX);
+        assert_eq!(at_cost[0].units.currency.as_str(), "USD");
+    }
+
+    /// A zero term keeps its scale, as Python's addition does: `5 USD` and
+    /// then `0.00 USD` hold `5.00 USD`, though `Decimal`'s own sum drops the
+    /// zero's two places.
+    #[test]
+    fn test_ordered_balance_keeps_a_zero_terms_scale() {
+        let mut balance = OrderedBalance::new();
+        balance.add(&amount(dec!(5), "USD"));
+        balance.add(&amount(dec!(0.00), "USD"));
+        assert_eq!(render(&balance), "(5.00 USD)");
+    }
+
+    /// A lot's cost carries the product's scale, the units' places plus the
+    /// cost's, even when it is zero: `3 XYZ {0.00 USD}` moved onto `5 USD`
+    /// holds `5.00 USD`, as beancount's `get_cost` sum does.
+    #[test]
+    fn test_ordered_balance_at_cost_keeps_a_zero_products_scale() {
+        let mut balance = OrderedBalance::new();
+        balance.add(&amount(dec!(5), "USD"));
+        balance.add(&Position::with_cost(
+            Amount::new(dec!(3), "XYZ"),
+            Cost::new(dec!(0.00), "USD").with_date(naive_date(2024, 1, 1).unwrap()),
+        ));
+        assert_eq!(render(&balance.at_cost()), "(5.00 USD)");
+    }
 }

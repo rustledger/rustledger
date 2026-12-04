@@ -57,8 +57,7 @@ longer write-ups; the "Short Examples" after the tables cover the rows that
 have no section of their own.
 
 Differences found in the same audit that nothing marks as deliberate are not
-listed here. Each has an open issue: #3229 (an amount with more than 28
-decimal digits is rounded without a diagnostic), #3231
+listed here. Each has an open issue: #3231
 (diagnostic order), #3232 (`PRINT` sorts metadata keys), #3233 (pinned
 parse-error mismatches) and #3234 (harness masks).
 
@@ -75,7 +74,7 @@ parse-error mismatches) and #3234 (harness masks).
 | P-7 | Cost merging `{*}` | F | `Cost merging is not supported yet` | supported | #2802, P8, §20 | `test_parse_accepts_cost_merging_unlike_beancount` | yes |
 | P-8 | Division by zero in an expression | F | the C parser crashes (exit 139) | `invalid arithmetic expression` | #2814, P9 | `tests/invalid_value_dates.rs` | yes |
 | P-9 | An expression that overflows (`kk: 79228162514264337593543950335 * 10`) | N | evaluates it | `invalid arithmetic expression` | #2814, P9 | `test_meta_value_reports_an_overflowing_expression` | yes |
-| P-10 | A number whose integer part needs more than 28 digits | N | accepted | `invalid number in amount`, value not loaded | #3158, P10 | `test_parse_reports_a_number_beyond_precision_in_every_context` | yes |
+| P-10 | A number whose integer part needs more than 28 digits, or a non-zero number with so many decimal places it would round to zero (`0.00000000000000000000000000000001 USD`) | N | accepted, digits kept | `invalid number in amount`, value not loaded (other long fractions load rounded) | #3158, #3229, P10 | `test_parse_reports_a_number_beyond_precision_in_every_context` | yes |
 | P-11 | A BOM where an account starts | F | `Invalid account name` at load | one `P0026` per line | #3065, P11 | `test_bom_in_account_is_one_error_per_line` | yes |
 | P-12 | A metadata key repeated with the same short value | F | silent for some value kinds | every repeat reported | #2897, P12 | `test_parse_reports_a_repeat_with_an_identical_value_unlike_python` | yes |
 | P-13 | A capital letter as the last byte, no final newline | N | `Invalid token` | accepted in an otherwise clean file | #2802, P13 | `test_parse_reports_a_one_letter_currency_before_cr_but_not_at_eof` | yes |
@@ -143,7 +142,7 @@ parse-error mismatches) and #3234 (harness masks).
 | Q-3 | `FROM OPEN ON` residual and earnings | F | rounded at 28 digits per account (`7E-26`, `1E-25`) | exact (`1.1E-26`) | #3216, #3218, #3221 | `open_on_books_the_exact_residual_and_earnings` | yes |
 | Q-4 | `FROM CLOSE ON` conversion and its narration | F | rounded (`7E-26`) | exact (`1.1E-26`) | #3218, #3221 | `close_books_the_exact_residual` | yes |
 | Q-5 | `date + 30.0` | F | `operator not supported` | `date + 30` | #2324 | `date_arithmetic_test.rs` | yes |
-| Q-6 | A misspelled attribute (`entry.naration`) | F | compile error | NULL | #1796 | `missing_attribute_is_null` | yes |
+| Q-6 | An attribute of a metadata map (`entry.meta.note`) | F | `column type is not structured` | the key's value, `NULL` where the entry has no such key | #1796 | `test_attribute_known_and_dynamic_attributes_still_work` | yes |
 | Q-7 | `JOURNAL "account"` | F | rewritten to `account ~ account`, every posting | an account pattern, no rows | #2596 | `a_journal_account_pattern_stays_a_pattern` | yes |
 | Q-8 | `balance` in `BALANCES WHERE` | F | the running balance | refused, with how to filter totals | #2630 | `balance_in_where_is_refused` | yes |
 | Q-9 | Text after a `;` | F | ignored | syntax error | #2403, #2830 | `test_parse_still_refuses_text_after_a_semicolon` | yes |
@@ -171,6 +170,7 @@ parse-error mismatches) and #3234 (harness masks).
 | R-3 | Budget quarters | F | Fava puts April, July and October in the previous quarter (fava#2318) | quarters start Jan, Apr, Jul, Oct 1 | calendar.rs | `quarters_anchor_to_jan_apr_jul_oct` | test |
 | R-4 | Returns on a falling price | F | beangrow fails (`complex rate of return`) | a real negative rate | beangrow#4, beangrow#16 | `messy_returns_test.rs` | test |
 | R-5 | `rledger price`: an inverse quote | F | bean-price: 7 digits (`ecbrates`), any pair inverted, zero aborts | 28 digits, other pairs refused, zero tries the next source | #2731 | `price/mod.rs` tests | test |
+| R-6 | `rledger report register`: a running total needing more than 28 digits | F | bean-query's running `balance` sums in 28 digits (`-600.206666666666666666666666700 USD`) | exact, every digit (`-600.206666666666666666666666671 USD`) | #3237 | `a_running_total_needing_more_digits_than_a_decimal_is_shown_exactly` | yes |
 
 ### Plugins
 
@@ -1078,13 +1078,13 @@ P10 below. Overlay `divide-by-zero`.
 
 ### P10. Numbers Beyond 28 Digits
 
-A number with more significant digits than rledger's decimal type holds
-(about 28) is an error (`invalid number in amount (likely exceeds 28-digit
-Decimal precision)`), where beancount's arbitrary-precision decimals accept
-it. It is reported at the number wherever the number stands: an amount, an
-`@` or `@@` price, a cost spec, a `price` or `balance` directive and its
-tolerance, a metadata, `custom` or `pushmeta` value (the message names the
-place: `in cost`, `in metadata value`, ...), alone or in an expression. Its
+A number whose integer part needs more significant digits than rledger's
+decimal type holds (about 28) is an error (`invalid number in amount (likely
+exceeds 28-digit Decimal precision)`), where beancount's arbitrary-precision
+decimals accept it. It is reported at the number wherever the number stands:
+an amount, an `@` or `@@` price, a cost spec, a `price` or `balance` directive
+and its tolerance, a metadata, `custom` or `pushmeta` value (the message names
+the place: `in cost`, `in metadata value`, ...), alone or in an expression. Its
 value is not loaded: a cost with such a number is unknown, a `price` or
 `balance` directive whose amount holds it is dropped, a balance keeps no
 tolerance, a metadata value has none. On a line beancount reports an error
@@ -1092,13 +1092,20 @@ on, or skips while recovering from one, its verdict on the line stands
 instead. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
 `decimal-precision`.
 
-This holds for a number whose integer part does not fit. A number that fits
-but carries more than 28 decimal places is not reported: its extra digits are
-rounded away when it is read, so `0.00000000000000000000000000000001 USD`
-loads as `0E-28` and `1.0000000000000000000000000000001 USD` as
-`1.000000000000000000000000000`, with no diagnostic, where beancount keeps
-both. `AGENTS.md` describes this rounding; whether it should be an error as
-above is issue #3229.
+Decimal places past what fits are rounded when the number is read, as
+Python's own arithmetic rounds at 28 significant digits:
+`1.0000000000000000000000000000001 USD` loads as
+`1.000000000000000000000000000`, and a float repr such as
+`0.9990799999999999680966311643715016543865203857421875` as
+`0.9990799999999999680966311644`, where beancount keeps every digit. The one
+exception is a non-zero number that rounding would turn into zero:
+`0.00000000000000000000000000000001 USD` used to load as `0E-28`, a non-zero
+amount silently zero, where beancount reads `1E-32`. It is now the error above,
+at the number (issue #3229). Rounding cannot flip a sign (the number's sign is
+written apart from its digits, and a magnitude never rounds below zero), so
+zero is the only wrong value it can reach. This is not fixable locally: the
+value cannot be held, so rledger refuses it rather than load zero. Zeros past
+the 28th decimal place change nothing and are accepted.
 
 ### P11. A BOM in an Account
 

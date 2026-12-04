@@ -36,7 +36,9 @@
 
 use super::line_checks;
 
+mod offsets;
 mod parallel;
+use offsets::OffsetTable;
 pub use parallel::{
     PARALLEL_MIN_REGION_BYTES, PARALLEL_PARSE_THREADS, PARALLEL_REGION_BYTES,
     PARALLEL_REGIONS_PER_FILE, parallel_parse_stats, parallel_region_bytes,
@@ -503,10 +505,9 @@ impl<'s, const STOPS: bool, const TREELESS: bool, const DIRECT: bool>
         // line, and a clean item has none. (The carry in only matters to a
         // chunk with an invalid date, which a clean item is not.)
         c.dates_carry.clear();
-        c.all_starts.push((node_start + bom, content_start + bom));
-        c.directive_starts.push(content_start + bom);
+        c.all_starts.push([node_start + bom, content_start + bom]);
         c.converted
-            .push((node_start + bom, content_start + bom, end + bom));
+            .push([node_start + bom, content_start + bom, end + bom]);
         c.directives.push(directive);
         self.end = end;
     }
@@ -562,8 +563,17 @@ fn debug_check_direct(
         "a clean item has errors: {:?}",
         tree.errors
     );
-    assert_eq!(tree.all_starts, [(node_start + bom, content_start + bom)]);
-    assert_eq!(tree.directive_starts, [content_start + bom]);
+    assert_eq!(
+        tree.all_starts.iter().collect::<Vec<_>>(),
+        [[node_start + bom, content_start + bom]]
+    );
+    assert_eq!(
+        tree.converted
+            .iter()
+            .map(|[_, content, _]| content)
+            .collect::<Vec<_>>(),
+        [content_start + bom]
+    );
 }
 
 /// Direct parse, debug builds (ADR-0013): the item `try_direct_parse`
@@ -724,11 +734,13 @@ struct Conversion<'s> {
     directives: Vec<Spanned<Directive>>,
     /// Per converted directive (parallel to `directives`): its node's start,
     /// its content's start and its node's end, BOM frame, for the span
-    /// fixup (`fixup_directive_spans`).
-    converted: Vec<(usize, usize, usize)>,
+    /// fixup (`fixup_directive_spans`); the content start is also where the
+    /// directive starts for the push/pop replay (`replay_push_pop_state`).
+    /// `u32` rows for any source rowan can address (`OffsetTable`).
+    converted: OffsetTable<3>,
     /// Every directive-castable top-level node's start and content start,
     /// BOM frame (`fixup_directive_spans`).
-    all_starts: Vec<(usize, usize)>,
+    all_starts: OffsetTable<2>,
     options: Vec<(String, String, Span)>,
     includes: Vec<(String, Span)>,
     plugins: Vec<(String, Option<String>, Span)>,
@@ -740,8 +752,6 @@ struct Conversion<'s> {
     /// with its span (`node_content_span`); the node is detached from its
     /// tree, so a streamed chunk is not kept alive by one.
     state_nodes: Vec<(rowan::GreenNode, Span)>,
-    /// Where each converted directive starts (parallel to `directives`).
-    directive_starts: Vec<usize>,
     /// The metadata keys, accounts and currencies of the file, shared by
     /// every converter, green and red, across every chunk of a streamed
     /// parse (`green::ParseStrings`).
@@ -774,8 +784,8 @@ impl<'s> Conversion<'s> {
             direct: false,
             direct_scratch: super::direct::Scratch::default(),
             directives: Vec::new(),
-            converted: Vec::new(),
-            all_starts: Vec::new(),
+            converted: OffsetTable::for_source(source),
+            all_starts: OffsetTable::for_source(source),
             options: Vec::new(),
             includes: Vec::new(),
             plugins: Vec::new(),
@@ -784,7 +794,6 @@ impl<'s> Conversion<'s> {
             currency_occurrences: Vec::new(),
             account_occurrences: Vec::new(),
             state_nodes: Vec::new(),
-            directive_starts: Vec::new(),
             strings: super::green::ParseStrings::new(),
             header_tokens: Vec::new(),
             dates_carry: Vec::new(),
@@ -820,7 +829,6 @@ impl<'s> Conversion<'s> {
         let directive_capacity = directive_child_count(source_file);
         self.directives.reserve(directive_capacity);
         self.converted.reserve(directive_capacity);
-        self.directive_starts.reserve(directive_capacity);
         // Single-pass descendants walk that yields inline errors,
         // top-level comments, and currency occurrences (replaces three
         // separate `descendants_with_tokens` walks at 3·O(N) → 1·O(N)).
@@ -959,17 +967,16 @@ impl<'s> Conversion<'s> {
         );
 
         // Every directive-castable top-level node's start (`fixup_directive_spans`).
-        self.all_starts.extend(
-            source_file
-                .syntax()
-                .children()
-                .filter(|n| ast::Directive::can_cast(n.kind()))
-                .map(|n| {
-                    let raw_start: u32 = n.text_range().start().into();
-                    let content_start = node_content_span(&n, bom_offset).start;
-                    ((raw_start + bom_offset) as usize, content_start)
-                }),
-        );
+        for n in source_file
+            .syntax()
+            .children()
+            .filter(|n| ast::Directive::can_cast(n.kind()))
+        {
+            let raw_start: u32 = n.text_range().start().into();
+            let content_start = node_content_span(&n, bom_offset).start;
+            self.all_starts
+                .push([(raw_start + bom_offset) as usize, content_start]);
+        }
 
         // Starts of the errors the walks above already reported, for the header
         // check below: a header that already has an error is not checked again
@@ -1194,13 +1201,12 @@ impl<'s> Conversion<'s> {
             if let Some(spanned) = pushed_directive {
                 let content_start = node_content_span(&cst_node, bom_offset).start;
                 let range = cst_node.text_range();
-                self.directive_starts.push(content_start);
                 self.directives.push(spanned);
-                self.converted.push((
+                self.converted.push([
                     (u32::from(range.start()) + bom_offset) as usize,
                     content_start,
                     (u32::from(range.end()) + bom_offset) as usize,
-                ));
+                ]);
             } else if is_directive_producing && errors.len() == errors_before {
                 // Producing converter silently dropped the directive
                 // (typically: a required field like an account on
@@ -1295,7 +1301,6 @@ impl<'s> Conversion<'s> {
             currency_occurrences,
             account_occurrences,
             state_nodes,
-            directive_starts,
             ..
         } = self;
         // Merge in source order; the two helpers' classifiers are
@@ -1333,7 +1338,7 @@ impl<'s> Conversion<'s> {
             })
             .collect();
         let state = push_pop_directives(state_nodes, reference.as_ref(), source);
-        replay_push_pop_state(&state, &directive_starts, &mut directives, &mut errors);
+        replay_push_pop_state(&state, &converted, &mut directives, &mut errors);
         errors.sort_by_key(|e| e.span.start);
         // Before any pass quiets an error: the formatter copies a directive
         // holding a quieted one verbatim too (`ParseResult::defect_spans`).
@@ -4082,7 +4087,10 @@ pub(super) fn unevaluable_value_error(what: &str, span: Span) -> crate::ParseErr
 /// Stricter than Python: beancount's arbitrary-precision `Decimal` reads such
 /// a number, and rledger cannot hold it (its coefficient ceiling, see
 /// AGENTS.md "Decimal Precision"), so it reports the number rather than load
-/// a different one, or none. Overlay `decimal-precision` (P10 in
+/// a different one, or none. That holds for an integer part past the
+/// ceiling, and for a non-zero number whose decimal places `rust_decimal`
+/// would round to zero (`1E-32 USD`, #3229); any other over-long fraction is
+/// rounded to fit. Overlay `decimal-precision` (P10 in
 /// `docs/reference/compatibility.md`) keeps it as rledger's own error.
 pub(super) fn beyond_precision_error(what: &str, span: Span) -> crate::ParseError {
     crate::ParseError::new(
@@ -4095,7 +4103,8 @@ pub(super) fn beyond_precision_error(what: &str, span: Span) -> crate::ParseErro
 }
 
 /// Whether the text of a `NUMBER` token holds more significant digits than
-/// `rust_decimal` holds, so [`parse_decimal_token`] has no value for it.
+/// `rust_decimal` holds in its integer part, or is a non-zero number that
+/// would round to zero, so [`parse_decimal_token`] has no value for it.
 ///
 /// A token of at most 28 bytes holds at most 28 digits, which always fit, so
 /// only a longer one is parsed: this runs on every number of a metadata line.
@@ -5149,13 +5158,14 @@ fn push_pop_directives(
 
 /// Replays the tag and metadata stacks over the push and pop directives that
 /// take effect (`push_pop_directives`), giving each converted directive the
-/// state active where it starts (`starts`, parallel to `directives`): see
+/// state active where it starts (its `converted` row's content start,
+/// parallel to `directives`): see
 /// [`apply_inherited_state`]. A pop of something not pushed is reported at
 /// the pop; a push still open at the end of the file at the push. Each stack
 /// entry keeps its directive's span for that.
 fn replay_push_pop_state(
     state: &[(ast::Directive, Span)],
-    starts: &[usize],
+    converted: &OffsetTable<3>,
     directives: &mut [Spanned<Directive>],
     errors: &mut Vec<crate::ParseError>,
 ) {
@@ -5172,7 +5182,9 @@ fn replay_push_pop_state(
     let mut ops = state.iter().peekable();
     // One step past the last directive applies what is left.
     for k in 0..=directives.len() {
-        let before = starts.get(k).copied().unwrap_or(usize::MAX);
+        let before = converted
+            .get(k)
+            .map_or(usize::MAX, |[_, content, _]| content);
         while let Some((directive, span)) = ops.next_if(|(_, span)| span.start < before) {
             let span = *span;
             match directive {
@@ -7244,6 +7256,27 @@ fn plain_decimal(text: &str) -> Option<Decimal> {
 }
 
 /// [`parse_decimal_token`] for every text [`plain_decimal`] does not read.
+///
+/// `None` for a number `rust_decimal` cannot hold: an integer part past its
+/// ~28-digit coefficient (an error in `Decimal::from_str`), or a non-zero
+/// number that rounding would turn into zero. `from_str` ROUNDS a fraction
+/// past the coefficient, so `0.00000000000000000000000000000001` read as
+/// `0E-28` and `1E-32 USD` loaded as zero with no diagnostic (#3229). A
+/// number with a non-zero digit that parses to zero is refused; the callers
+/// report it as they report an overflowing integer
+/// ([`beyond_precision_error`]).
+///
+/// Every other over-long fraction is rounded to fit, as before: the value
+/// keeps 28 or more significant digits (`0.99907999999999996809…` from a
+/// float repr), about what beancount's own arithmetic keeps under Python's
+/// 28-digit context. Zeros past the 28th place change nothing. Rounding
+/// cannot flip a sign: the `NUMBER` token is unsigned (a `-` is its own
+/// token) and rounding a positive magnitude never goes below zero, so zero is
+/// the only value it can wrongly reach.
+///
+/// Not fixable locally (AGENTS.md "Decimal Precision", P10): beancount's
+/// arbitrary-precision `Decimal` keeps every digit, and the value cannot be
+/// held here.
 fn parse_decimal_token_general(text: &str) -> Option<Decimal> {
     use std::str::FromStr;
     let cleaned: String;
@@ -7253,7 +7286,9 @@ fn parse_decimal_token_general(text: &str) -> Option<Decimal> {
     } else {
         text
     };
-    Decimal::from_str(s).ok()
+    let value = Decimal::from_str(s).ok()?;
+    let written_non_zero = s.bytes().any(|b| matches!(b, b'1'..=b'9'));
+    (!(value.is_zero() && written_non_zero)).then_some(value)
 }
 
 /// Choose `Int` vs `Number` for a numeric metadata literal.
@@ -7465,9 +7500,33 @@ fn directive_child_count(source_file: &SourceFile) -> usize {
 /// to `directives`. Both BOM frame; collected by `Conversion::chunk`, chunk
 /// by chunk in a streamed parse.
 fn fixup_directive_spans(
-    all_starts: &[(usize, usize)],
+    all_starts: &OffsetTable<2>,
     source_end: usize,
-    converted: &[(usize, usize, usize)],
+    converted: &OffsetTable<3>,
+    directives: &mut [Spanned<Directive>],
+) {
+    // One width per table, so the loop below runs on plain slices.
+    match (all_starts, converted) {
+        (OffsetTable::Narrow(all), OffsetTable::Narrow(conv)) => {
+            fixup_directive_span_rows(all, source_end, conv, directives);
+        }
+        (OffsetTable::Wide(all), OffsetTable::Wide(conv)) => {
+            fixup_directive_span_rows(all, source_end, conv, directives);
+        }
+        (OffsetTable::Narrow(all), OffsetTable::Wide(conv)) => {
+            fixup_directive_span_rows(all, source_end, conv, directives);
+        }
+        (OffsetTable::Wide(all), OffsetTable::Narrow(conv)) => {
+            fixup_directive_span_rows(all, source_end, conv, directives);
+        }
+    }
+}
+
+/// [`fixup_directive_spans`] on the tables' rows.
+fn fixup_directive_span_rows<A: offsets::Offset, C: offsets::Offset>(
+    all_starts: &[[A; 2]],
+    source_end: usize,
+    converted: &[[C; 3]],
     directives: &mut [Spanned<Directive>],
 ) {
     debug_assert_eq!(
@@ -7481,7 +7540,7 @@ fn fixup_directive_spans(
     // sorted ascending on `raw_start` and every key is unique. The lookup
     // below binary-searches on that.
     debug_assert!(
-        all_starts.windows(2).all(|w| w[0].0 < w[1].0),
+        all_starts.windows(2).all(|w| w[0][0] < w[1][0]),
         "all_starts must be strictly ascending by raw_start for the binary \
          search below; sibling text ranges are disjoint and increasing, so a \
          failure here means the enumeration is no longer document-ordered",
@@ -7500,7 +7559,8 @@ fn fixup_directive_spans(
     // those two enumerations - a `panic!()` reachable from user
     // input is a `#![forbid(unsafe_code)]`-class regression for an
     // LSP/WASM consumer.
-    for (spanned, &(raw_start, content_start, node_end)) in directives.iter_mut().zip(converted) {
+    for (spanned, &[raw_start, content_start, node_end]) in directives.iter_mut().zip(converted) {
+        let raw_start = raw_start.widen();
         // Binary search, NOT a linear `position()` scan. This loop runs once
         // per directive over an `all_starts` that has one entry per
         // directive, so a linear probe made span fixup O(N^2) in the
@@ -7514,11 +7574,11 @@ fn fixup_directive_spans(
         // above), so where `position` found the sole match, `binary_search`
         // finds the same one, and a miss still falls through to the
         // defensive branch below rather than panicking.
-        if let Ok(pos) = all_starts.binary_search_by_key(&raw_start, |(rs, _)| *rs) {
-            let start = all_starts[pos].1;
+        if let Ok(pos) = all_starts.binary_search_by_key(&raw_start, |[rs, _]| rs.widen()) {
+            let start = all_starts[pos][1].widen();
             let end = all_starts
                 .get(pos + 1)
-                .map_or(source_end, |(_, content)| *content);
+                .map_or(source_end, |[_, content]| content.widen());
             spanned.span = Span::new(start, end);
         } else {
             // Defensive fallback: match the success-path
@@ -7527,7 +7587,7 @@ fn fixup_directive_spans(
             // lines / column-0 comments above the directive when
             // LSP/miette renders the diagnostic, even though the
             // directive itself starts further down.
-            spanned.span = Span::new(content_start, node_end);
+            spanned.span = Span::new(content_start.widen(), node_end.widen());
         }
     }
 }

@@ -1963,7 +1963,7 @@ pub fn early_validation_view(
                 .is_some_and(|found| found.name() == name)
         })
     });
-    if !(declared || extra || options.auto_accounts) {
+    if !(declared || extra || runs_auto(options, file_options)) {
         return None;
     }
     let mut view = directives.to_vec();
@@ -1981,6 +1981,14 @@ pub fn early_validation_view(
     )
     .ok()?;
     Some(view)
+}
+
+/// Whether the load runs `--auto`'s plugins ([`LoadOptions::auto_accounts`]):
+/// when asked for, and not in raw mode, where bean-check 3.2.3 runs only the
+/// plugins the file declares, `--auto`'s left out too (#3239).
+#[cfg(feature = "plugins")]
+fn runs_auto(options: &LoadOptions, file_options: &Options) -> bool {
+    options.auto_accounts && file_options.runs_builtin_plugins()
 }
 
 /// [`run_plugins`] without the removal of the interpolation marks.
@@ -2033,7 +2041,12 @@ fn dispatch_plugins(
         // Implicit synth: document_discovery, driven by `option "documents"`.
         // The plugin sits in the registry as a ZST; we hand it the
         // resolved directories + base_dir via its config JSON.
-        if options.run_plugins && !file_options.documents.is_empty() {
+        // Not in raw mode (#3239): beancount's `documents` plugin, which
+        // discovers them, is one it adds, and raw adds none.
+        if options.run_plugins
+            && file_options.runs_builtin_plugins()
+            && !file_options.documents.is_empty()
+        {
             let resolved: Vec<String> = file_options
                 .documents
                 .iter()
@@ -2112,7 +2125,7 @@ fn dispatch_plugins(
     // which beancount runs first (`PLUGINS_PRE`): a discovered document can
     // name an account first, and `auto_accounts` must see it to open the
     // account on that date (#2649).
-    if options.auto_accounts {
+    if runs_auto(options, file_options) {
         for name in rustledger_plugin::plugin_parts("beancount.plugins.auto", false) {
             if selected(name, false) {
                 entries.push(PluginInvocation {
@@ -2748,6 +2761,8 @@ pub fn validation_options_from_options(
         )
         // Not read by the validator: the LSP books with it, as `check` does.
         .with_total_cost_lot_matching(options.use_total_cost_lot_matching)
+        // Raw mode (#3239): the checks of beancount's built-in plugins.
+        .with_builtin_plugins(options.runs_builtin_plugins())
 }
 
 /// Resolve `documents` option directories to filesystem paths.

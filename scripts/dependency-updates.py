@@ -448,12 +448,12 @@ def render(sections: list[Section], stamp: str) -> str:
             lines += [""] + table(s.header, s.rows)
         if s.details:
             lines += [""] + s.details
-    lines += ["", "---", "",
-              "Maintained by `.github/workflows/dependency-updates.yml` "
+    footer = ("Maintained by `.github/workflows/dependency-updates.yml` "
               "(`scripts/dependency-updates.py`), which replaces Dependabot's version-update PRs. "
               "Nothing here is applied automatically. Security advisories are reported separately "
               "and fail CI: `cargo deny` / `npm audit` in `security.yml`, and Dependabot security "
-              "alerts and updates."]
+              "alerts and updates.")
+    lines += ["", "---", "", footer]
     return "\n".join(lines) + "\n"
 
 

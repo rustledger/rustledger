@@ -34,11 +34,29 @@ pub fn format_meta_value(value: &MetaValue, config: &super::FormatConfig) -> Str
 /// private copies.
 #[must_use]
 pub fn escape_csv(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
+    let mut out = String::with_capacity(s.len());
+    push_escaped_csv(s, &mut out);
+    out
+}
+
+/// Append `s` to `out` escaped as [`escape_csv`] escapes it, without
+/// allocating: for a writer that assembles a CSV row in one buffer.
+/// [`escape_csv`] is implemented through it, so the two cannot drift.
+pub fn push_escaped_csv(s: &str, out: &mut String) {
+    // Bytes, not chars: the three are ASCII, so no byte of a multi-byte
+    // character can be mistaken for one, and the scan skips UTF-8 decoding.
+    if !s.bytes().any(|b| matches!(b, b',' | b'"' | b'\n')) {
+        out.push_str(s);
+        return;
     }
+    out.push('"');
+    for (i, part) in s.split('"').enumerate() {
+        if i > 0 {
+            out.push_str("\"\"");
+        }
+        out.push_str(part);
+    }
+    out.push('"');
 }
 
 /// Whether `c` can change how the text around it is shown.

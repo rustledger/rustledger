@@ -42,6 +42,13 @@ pub const fn is_unsafe(c: char) -> bool {
 }
 
 fn escape(text: &str, keep: impl Fn(char) -> bool) -> Cow<'_, str> {
+    // Printable ASCII is never unsafe, and checking bytes is far cheaper than
+    // decoding chars: a query's text table passes every cell through here.
+    // Anything else (a control byte, DEL, any non-ASCII byte) takes the
+    // char-by-char test below.
+    if text.bytes().all(|b| matches!(b, 0x20..=0x7e)) {
+        return Cow::Borrowed(text);
+    }
     if !text.chars().any(|c| is_unsafe(c) && !keep(c)) {
         return Cow::Borrowed(text);
     }

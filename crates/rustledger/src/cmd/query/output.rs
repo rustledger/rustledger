@@ -1,8 +1,9 @@
 //! Query result output formatting (text, CSV, JSON, beancount).
 
 use super::ShellSettings;
+use crate::cmd::report_cmd::NumberFormats;
 use anyhow::{Context, Result};
-use rustledger_core::format::escape_csv;
+use rustledger_core::format::{escape_csv, push_escaped_csv};
 use rustledger_core::{Directive, DisplayContext, Spanned};
 use rustledger_loader::SourceMap;
 use rustledger_plugin::escape_untrusted_line;
@@ -129,6 +130,7 @@ fn write_text<W: Write>(
         col.adopt_grouping_from(ctx);
     }
     let mut col_inherited: Vec<bool> = vec![false; result.columns.len()];
+    let mut ledger_formats = NumberFormats::new(ctx);
     for row in &result.rows {
         for (i, value) in row.iter().enumerate() {
             if i >= col_contexts.len() {
@@ -141,7 +143,7 @@ fn write_text<W: Write>(
                 col_contexts[i].update_from(ctx);
                 col_inherited[i] = true;
             }
-            update_column_context(&mut col_contexts[i], value, ctx);
+            update_column_context(&mut col_contexts[i], value, &mut ledger_formats);
         }
     }
 
@@ -173,6 +175,11 @@ fn write_text<W: Write>(
         .iter()
         .map(|c| escape_untrusted_line(c).into_owned())
         .collect();
+    let mut renderers: Vec<CellRenderer<'_, '_>> = col_contexts
+        .iter()
+        .map(|col_ctx| CellRenderer::new(col_ctx, numberify))
+        .collect();
+    let mut fallback = CellRenderer::new(ctx, numberify);
     let cells: Vec<Vec<String>> = result
         .rows
         .iter()
@@ -180,8 +187,9 @@ fn write_text<W: Write>(
             row.iter()
                 .enumerate()
                 .map(|(i, value)| {
-                    let col_ctx = col_contexts.get(i).unwrap_or(ctx);
-                    let cell = format_value(value, numberify, col_ctx);
+                    let renderer = renderers.get_mut(i).unwrap_or(&mut fallback);
+                    let mut cell = String::new();
+                    renderer.push(value, &mut cell);
                     // Keep the cell itself when there is nothing to escape,
                     // rather than copying it.
                     let escaped = match escape_untrusted_line(&cell) {
@@ -314,13 +322,26 @@ fn write_csv<W: Write>(
     let headers: Vec<String> = result.columns.iter().map(|c| escape_csv(c)).collect();
     writeln!(writer, "{}", headers.join(","))?;
 
-    // Print rows
+    // Each row is assembled in one reused line, each cell rendered into one
+    // reused buffer and escaped into the line: the same bytes as escaping
+    // each cell's own `String` and joining them, without the per-cell and
+    // per-row allocations. A running `balance` renders every lot held on
+    // every row, so this is the query's output loop.
+    let mut renderer = CellRenderer::new(ctx, numberify);
+    let mut cell = String::new();
+    let mut line = String::new();
     for row in &result.rows {
-        let values: Vec<String> = row
-            .iter()
-            .map(|v| escape_csv(&format_value(v, numberify, ctx)))
-            .collect();
-        writeln!(writer, "{}", values.join(","))?;
+        line.clear();
+        for (i, value) in row.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            cell.clear();
+            renderer.push(value, &mut cell);
+            push_escaped_csv(&cell, &mut line);
+        }
+        line.push('\n');
+        writer.write_all(line.as_bytes())?;
     }
     Ok(())
 }
@@ -456,46 +477,58 @@ fn write_beancount<W: Write>(
     writer: &mut W,
     ctx: &DisplayContext,
 ) -> Result<()> {
+    let mut renderer = CellRenderer::new(ctx, false);
+    let mut line = String::new();
     for row in &result.rows {
         for value in row {
-            writeln!(writer, "{}", format_value(value, false, ctx))?;
+            line.clear();
+            renderer.push(value, &mut line);
+            line.push('\n');
+            writer.write_all(line.as_bytes())?;
         }
     }
     Ok(())
 }
 
 /// Update a per-column display context with the amounts in a value.
-fn update_column_context(col_ctx: &mut DisplayContext, value: &Value, ledger_ctx: &DisplayContext) {
+///
+/// Each number is quantized as the ledger context quantizes it
+/// (`ledger.get(currency).quantize`, which is `DisplayContext::quantize`
+/// with the currency's precision looked up once per query, not per number).
+fn update_column_context<'k>(
+    col_ctx: &mut DisplayContext,
+    value: &'k Value,
+    ledger: &mut NumberFormats<'_, 'k>,
+) {
+    let mut observe = |number, currency: &'k str| {
+        let quantized = ledger.get(currency).quantize(number);
+        col_ctx.update(quantized, currency);
+    };
     match value {
-        Value::Amount(a) => {
-            let quantized = ledger_ctx.quantize(a.number, a.currency.as_str());
-            col_ctx.update(quantized, a.currency.as_str());
-        }
+        Value::Amount(a) => observe(a.number, a.currency.as_str()),
         Value::Position(p) => {
-            let quantized = ledger_ctx.quantize(p.units.number, p.units.currency.as_str());
-            col_ctx.update(quantized, p.units.currency.as_str());
+            observe(p.units.number, p.units.currency.as_str());
             if let Some(ref cost) = p.cost {
-                let quantized = ledger_ctx.quantize(cost.number, cost.currency.as_str());
-                col_ctx.update(quantized, cost.currency.as_str());
+                observe(cost.number, cost.currency.as_str());
             }
         }
-        // Observe the NETTED positions, i.e. exactly what `format_value`
+        // Observe the NETTED positions, i.e. exactly what `CellRenderer`
         // will print — see `rendered_inventory_positions`. Walking the raw
         // lots here made the histogram describe numbers that never appear
         // in the output.
+        // The order they are observed in cannot reach a histogram, so this
+        // skips the display sort `rendered_inventory_positions` adds.
         Value::Inventory(inv) => {
-            for pos in rendered_inventory_positions(inv) {
-                let quantized = ledger_ctx.quantize(pos.units.number, pos.units.currency.as_str());
-                col_ctx.update(quantized, pos.units.currency.as_str());
-                if let Some(ref cost) = pos.cost {
-                    let quantized = ledger_ctx.quantize(cost.number, cost.currency.as_str());
-                    col_ctx.update(quantized, cost.currency.as_str());
+            for pos in netted_inventory_positions(inv) {
+                observe(pos.number, pos.lot.units.currency.as_str());
+                if let Some(ref cost) = pos.lot.cost {
+                    observe(cost.number, cost.currency.as_str());
                 }
             }
         }
         // A naked Decimal contributes NOTHING to the per-column histogram.
         // It used to feed the `__default__` bucket so the column could carry
-        // its own dp, but nothing reads that: `format_value` renders a
+        // its own dp, but nothing reads that: `CellRenderer` renders a
         // `Value::Number` through `DisplayContext::format_default`, which
         // consults only the commas flag and never a precision. The bucket was
         // written on every cell and read by no one once the #988/#1023 hints
@@ -550,17 +583,33 @@ fn update_column_context(col_ctx: &mut DisplayContext, value: &Value, ledger_ctx
 /// `0.00` is display precision doing its job, and suppressing the row instead
 /// hid real positions — the zero-sum fixtures reported nothing where
 /// bean-query reported `0.00 USD` (#2015 tail).
-const fn position_renders_as_zero(pos: &rustledger_core::Position) -> bool {
+const fn position_renders_as_zero(pos: &NettedPosition<'_>) -> bool {
     // An exactly-zero position is one beancount's Inventory would have
     // REMOVED on reduction (a cost lot closed out, `0 ORNG {1 USD}`); ours
     // retains it, so this filter stands in for that difference and must stay
     // until the inventory itself drops them.
-    pos.units.number.is_zero()
+    pos.number.is_zero()
 }
+
+/// One position of an inventory as it is rendered: the lots sharing its
+/// `(units currency, cost)` key, netted.
+///
+/// `lot` is the first of those lots, which supplies the currency and the
+/// cost; `number` is the sum of their units. Borrowing the lot rather than
+/// cloning it into a `Position` keeps the per-row netting free of
+/// allocations and refcount traffic, and lets the renderer key its number
+/// formats on the lot's own currency string.
+#[derive(Debug, Clone, Copy)]
+struct NettedPosition<'a> {
+    number: rust_decimal::Decimal,
+    lot: &'a rustledger_core::Position,
+}
+
 /// Collapse an inventory's raw lots into the positions that are actually
 /// RENDERED: one per `(units currency, cost key)`, summed, in display order.
 ///
-/// Shared deliberately by the formatter and by the display-precision
+/// Shared deliberately by the formatter and (its netting,
+/// [`netted_inventory_positions`], which skips the sort) by the display-precision
 /// histogram in [`update_column_context`]. They used to derive this
 /// separately — the formatter aggregated, the histogram walked
 /// `inv.positions()` raw — so the column's inferred precision described a
@@ -574,196 +623,337 @@ const fn position_renders_as_zero(pos: &rustledger_core::Position) -> bool {
 /// `545.4545455 COOL_FUND_USD` printed as `545`, while bean-query (which
 /// histograms the netted value it prints) chose 7dp. Aggregating first gives
 /// 2 samples at 0dp against 4 at 7dp, and the two agree.
-fn rendered_inventory_positions(
-    inv: &rustledger_core::Inventory,
-) -> Vec<rustledger_core::Position> {
+///
+/// This runs once per OUTPUT ROW over every lot the row's inventory holds,
+/// so on a running `balance` over a lot-heavy account it is most of the
+/// query (#2086 and the CSV profile of #3261's follow-up):
+///
+/// - The key is borrowed, `(&Currency, Option<&Cost>)`, and maps to an index
+///   into the output, so netting clones nothing. `Currency` and `Cost` are
+///   both `Eq + Hash`, and `rust_decimal`'s `Hash` agrees with its `Eq` —
+///   `1.00` and `1` compare equal AND hash equal — so lots written at
+///   `{1.00 USD}` and `{1 USD}` still net together. The first lot of a key
+///   supplies its cost, as the cloned `Position` it replaced did.
+/// - `FxHashMap`, sized up front: `SipHash` plus the rehash of a map grown from
+///   empty was a fifth of the run (#2086).
+/// - The sort is unstable, over 24-byte entries rather than whole
+///   `Position`s, with [`cmp_decimal`] in place of `Decimal::cmp`. The order
+///   is total over distinct keys (the comparator's last arm records why), so
+///   an unstable sort gives exactly the order the stable one gave, and the
+///   hasher cannot reach the output.
+fn rendered_inventory_positions(inv: &rustledger_core::Inventory) -> Vec<NettedPosition<'_>> {
+    let mut netted = netted_inventory_positions(inv);
+    // The quantity comparison decides almost every pair, and comparing two
+    // `Decimal`s unpacks both. Rescaled to the row's largest scale, every
+    // quantity is an exact integer, and comparing those is comparing the
+    // values. A quantity that does not fit rescaled (a scale-28 residual
+    // next to a 20-digit integer) sorts the row through the comparator.
+    let scale = netted.iter().map(|p| p.number.scale()).max().unwrap_or(0);
+    let keyed: Option<Vec<(i128, NettedPosition<'_>)>> = netted
+        .iter()
+        .map(|p| Some((rescaled_mantissa(p.number, scale)?, *p)))
+        .collect();
+    let Some(mut keyed) = keyed else {
+        netted.sort_unstable_by(display_order);
+        return netted;
+    };
+    keyed.sort_unstable_by(|(qa, a), (qb, b)| {
+        cmp_units_currency(a, b)
+            .then_with(|| qb.cmp(qa))
+            .then_with(|| cmp_cost(a, b))
+    });
+    netted.clear();
+    netted.extend(keyed.into_iter().map(|(_, p)| p));
+    netted
+}
+
+/// `number`'s mantissa at `scale` (at least its own): the integer that is
+/// `number * 10^scale`, or `None` past `i128`.
+fn rescaled_mantissa(number: rust_decimal::Decimal, scale: u32) -> Option<i128> {
+    10i128
+        .checked_pow(scale - number.scale())?
+        .checked_mul(number.mantissa())
+}
+
+/// [`rendered_inventory_positions`] in no particular order: the lots netted
+/// by key, the zero positions dropped, not yet sorted.
+fn netted_inventory_positions(inv: &rustledger_core::Inventory) -> Vec<NettedPosition<'_>> {
     use rustc_hash::FxHashMap;
-    use rustledger_core::{Cost, Currency, Position};
+    use rustledger_core::{Cost, Currency};
+    use std::collections::hash_map::Entry;
 
-    // Key on the typed values rather than a formatted string. `Currency` and
-    // `Cost` are both `Eq + Hash`, and `rust_decimal`'s `Hash` agrees with its
-    // `Eq` — `1.00` and `1` compare equal AND hash equal — so lots written at
-    // `{1.00 USD}` and `{1 USD}` still net together, which is what the old
-    // key's `number.normalize()` was there to ensure. Avoids two allocations
-    // per lot on a path walked once per row.
-    // `FxHashMap`, sized up front. This runs once per OUTPUT ROW and inserts
-    // once per lot, so on a long-held account it was the query's single largest
-    // cost: SipHash plus the rehash of a map grown from empty accounted for
-    // roughly a fifth of the run (#2086). The hasher is free to change here
-    // because the sort below is total — the comment on its label arm records
-    // why — so iteration order cannot reach the output.
-    let mut aggregated: FxHashMap<(Currency, Option<Cost>), Position> =
+    let mut netted: Vec<NettedPosition<'_>> = Vec::with_capacity(inv.len());
+    let mut index: FxHashMap<(&Currency, Option<&Cost>), usize> =
         FxHashMap::with_capacity_and_hasher(inv.len(), rustc_hash::FxBuildHasher);
-    for pos in inv.positions().filter(|p| !p.is_empty()) {
-        let key = (pos.units.currency.clone(), pos.cost.clone());
-
-        aggregated
-            .entry(key)
-            .and_modify(|existing| {
-                existing.units.number += pos.units.number;
-            })
-            .or_insert_with(|| pos.clone());
+    for lot in inv.positions().filter(|p| !p.is_empty()) {
+        match index.entry((&lot.units.currency, lot.cost.as_ref())) {
+            Entry::Occupied(at) => netted[*at.get()].number += lot.units.number,
+            Entry::Vacant(slot) => {
+                slot.insert(netted.len());
+                netted.push(NettedPosition {
+                    number: lot.units.number,
+                    lot,
+                });
+            }
+        }
     }
 
     // Drop positions that net to exactly zero. The formatter already skips
     // them (`position_renders_as_zero`), so leaving them in would reintroduce
     // in miniature the very mismatch this function exists to remove: a sample
     // in the histogram with no corresponding number in the output.
-    let mut sorted_positions: Vec<Position> = aggregated
-        .into_values()
-        .filter(|p| !position_renders_as_zero(p))
-        .collect();
-    sorted_positions.sort_by(|a, b| {
-        if a.units.currency != b.units.currency {
-            return a.units.currency.cmp(&b.units.currency);
-        }
-        let qty_cmp = b.units.number.cmp(&a.units.number);
-        if qty_cmp != std::cmp::Ordering::Equal {
-            return qty_cmp;
-        }
-        match (&a.cost, &b.cost) {
-            (Some(ca), Some(cb)) => {
-                if ca.currency != cb.currency {
-                    return ca.currency.cmp(&cb.currency);
-                }
-                if ca.number != cb.number {
-                    return cb.number.cmp(&ca.number);
-                }
-                if ca.date != cb.date {
-                    return ca.date.cmp(&cb.date);
-                }
-                // Label is the last discriminator. It is part of `Cost`'s
-                // `Eq`/`Hash`, so two lots differing only by label survive
-                // aggregation as separate entries — and without this arm they
-                // compared Equal and their order fell out of `HashMap`
-                // iteration, which is seeded per process. The same query on
-                // the same file could print its rows in either order run to
-                // run. With it the comparator is total: anything that still
-                // ties shares a key and was already netted.
-                ca.label.cmp(&cb.label)
-            }
-            (Some(_), None) => std::cmp::Ordering::Greater,
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-    });
-    sorted_positions
+    netted.retain(|p| !position_renders_as_zero(p));
+    netted
 }
 
-/// Render a value for a top-level result column.
+/// The order [`rendered_inventory_positions`] lists positions in: units
+/// currency, then quantity descending, then a cost-less position ahead of
+/// one held at cost, then cost currency, cost number descending, date and
+/// label.
 ///
-/// Booleans are `TRUE` / `FALSE` here, matching bean-query, which is what a
-/// script reading our CSV compares against (#2179).
-///
-/// NOT the same as nesting: bean-query prints a boolean inside a metadata map
-/// through Python's `repr`, as `True` / `False`. `format_value_nested` keeps
-/// those lowercase rather than uppercasing them, which would move that case
-/// further from bean-query than it already is -- the `Object` arm recurses,
-/// so a single shared boolean rule cannot be right in both positions.
-pub(super) fn format_value(value: &Value, numberify: bool, ctx: &DisplayContext) -> String {
-    match value {
-        Value::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        other => format_value_nested(other, numberify, ctx),
+/// [`rendered_inventory_positions`] sorts by a precomputed quantity key in
+/// place of the middle comparison whenever it can, which orders exactly as
+/// this does; the test `test_quantity_key_orders_as_the_comparator` pins the
+/// two together.
+fn display_order(a: &NettedPosition<'_>, b: &NettedPosition<'_>) -> std::cmp::Ordering {
+    cmp_units_currency(a, b)
+        .then_with(|| cmp_decimal(b.number, a.number))
+        .then_with(|| cmp_cost(a, b))
+}
+
+/// [`display_order`]'s first key: the units currency, ascending.
+fn cmp_units_currency(a: &NettedPosition<'_>, b: &NettedPosition<'_>) -> std::cmp::Ordering {
+    let (ca, cb) = (&a.lot.units.currency, &b.lot.units.currency);
+    // `InternedStr`'s `==` compares pointers first, so one currency's lots,
+    // the usual case, skip the string comparison.
+    if ca == cb {
+        std::cmp::Ordering::Equal
+    } else {
+        ca.cmp(cb)
     }
 }
 
-/// Render a value that appears inside another value (a set, an object).
-fn format_value_nested(value: &Value, numberify: bool, ctx: &DisplayContext) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        // Naked Decimals have no associated currency, so we route through
-        // `DisplayContext::format_default` to match bean-query's rendering of
-        // unspecified-currency aggregate columns. Previously this called
-        // `n.normalize().to_string()`, which stripped trailing zeros and
-        // diverged from bean-query for cases like `SUM(0.00)` returning "0"
-        // instead of "0.00". See issue #954.
-        Value::Number(n) => ctx.format_default(*n),
-        Value::Integer(i) => i.to_string(),
-        Value::Date(d) => d.to_string(),
-        Value::Boolean(b) => b.to_string(),
-        Value::Amount(a) => {
-            if numberify {
-                ctx.format_amount_number(a.number, a.currency.as_str())
-            } else {
-                ctx.format_amount(a.number, a.currency.as_str())
+/// [`display_order`]'s last keys, between positions of one currency and
+/// quantity: cost-less first, then cost currency, cost number descending,
+/// date and label.
+fn cmp_cost(a: &NettedPosition<'_>, b: &NettedPosition<'_>) -> std::cmp::Ordering {
+    match (&a.lot.cost, &b.lot.cost) {
+        (Some(ca), Some(cb)) => {
+            if ca.currency != cb.currency {
+                return ca.currency.cmp(&cb.currency);
             }
-        }
-        Value::Position(p) => {
-            if numberify {
-                ctx.format_amount_number(p.units.number, p.units.currency.as_str())
-            } else {
-                let mut s = ctx.format_amount(p.units.number, p.units.currency.as_str());
-                if let Some(ref cost) = p.cost {
-                    // `{ N CCY}` — leading space inside `{` matches
-                    // Beancount Position.__str__. Pre-fix this emitted
-                    // `{N CCY}` and accounted for ~137 of 510 BQL
-                    // compat (file × query) mismatches.
-                    s.push_str(&format!(
-                        " {{ {}}}",
-                        ctx.format_amount(cost.number, cost.currency.as_str())
-                    ));
-                }
-                s
+            let number_cmp = cmp_decimal(cb.number, ca.number);
+            if number_cmp != std::cmp::Ordering::Equal {
+                return number_cmp;
             }
+            if ca.date != cb.date {
+                return ca.date.cmp(&cb.date);
+            }
+            // Label is the last discriminator. It is part of `Cost`'s
+            // `Eq`/`Hash`, so two lots differing only by label survive
+            // aggregation as separate entries — and without this arm they
+            // compared Equal and their order fell out of `HashMap`
+            // iteration, which is seeded per process. The same query on
+            // the same file could print its rows in either order run to
+            // run. With it the comparator is total: anything that still
+            // ties shares a key and was already netted.
+            ca.label.cmp(&cb.label)
         }
-        Value::Inventory(inv) => {
-            let sorted_positions = rendered_inventory_positions(inv);
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
 
-            // No zero-filter here: `rendered_inventory_positions` already
-            // applied it, so this list IS the printed set.
-            let positions: Vec<String> = sorted_positions
-                .iter()
-                .map(|p| {
-                    if numberify {
-                        ctx.format_amount_number(p.units.number, p.units.currency.as_str())
-                    } else {
-                        let mut s = ctx.format_amount(p.units.number, p.units.currency.as_str());
-                        if let Some(ref cost) = p.cost {
-                            // See `Value::Position` arm above for why
-                            // there's a leading space after `{`.
-                            s.push_str(&format!(
-                                " {{ {}}}",
-                                ctx.format_amount(cost.number, cost.currency.as_str())
-                            ));
-                        }
-                        s
+/// `a.cmp(&b)`, comparing the mantissas directly when the two share a scale.
+///
+/// At one scale the order of the values is the order of the mantissas (a
+/// zero of either sign has mantissa 0, as `Decimal::cmp` treats `-0` and `0`
+/// as equal). `Decimal::cmp` rescales first in general; the quantities and
+/// costs of one commodity's lots are almost always written at one scale, and
+/// the netting sort compares them `O(n log n)` times per row.
+fn cmp_decimal(a: rust_decimal::Decimal, b: rust_decimal::Decimal) -> std::cmp::Ordering {
+    if a.scale() == b.scale() {
+        a.mantissa().cmp(&b.mantissa())
+    } else {
+        a.cmp(&b)
+    }
+}
+
+/// A value rendered for a top-level result column, as its own `String`
+/// ([`CellRenderer::push`]).
+#[cfg(test)]
+fn format_value(value: &Value, numberify: bool, ctx: &DisplayContext) -> String {
+    let mut out = String::new();
+    CellRenderer::new(ctx, numberify).push(value, &mut out);
+    out
+}
+
+/// Renders query cells for text, CSV and beancount output.
+///
+/// The writers render every cell of a result through one renderer per
+/// display context, so each currency's number format is resolved once
+/// ([`NumberFormats`]) rather than per number, and a cell is written straight
+/// into a reused buffer rather than assembled from a `String` per number,
+/// per position and per cell. On a running `balance` over a lot-heavy ledger
+/// that rendering is the query (#3261 follow-up).
+pub(super) struct CellRenderer<'c, 'k> {
+    ctx: &'c DisplayContext,
+    numberify: bool,
+    formats: NumberFormats<'c, 'k>,
+}
+
+impl<'c, 'k> CellRenderer<'c, 'k> {
+    /// A renderer for cells shown in `ctx`.
+    pub(super) fn new(ctx: &'c DisplayContext, numberify: bool) -> Self {
+        Self {
+            ctx,
+            numberify,
+            formats: NumberFormats::new(ctx),
+        }
+    }
+
+    /// Append `value` rendered for a top-level result column.
+    ///
+    /// Booleans are `TRUE` / `FALSE` here, matching bean-query, which is what
+    /// a script reading our CSV compares against (#2179).
+    ///
+    /// NOT the same as nesting: bean-query prints a boolean inside a metadata
+    /// map through Python's `repr`, as `True` / `False`. `push_nested` keeps
+    /// those lowercase rather than uppercasing them, which would move that
+    /// case further from bean-query than it already is -- the `Object` arm
+    /// recurses, so a single shared boolean rule cannot be right in both
+    /// positions.
+    pub(super) fn push(&mut self, value: &'k Value, out: &mut String) {
+        match value {
+            Value::Boolean(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+            other => self.push_nested(other, out),
+        }
+    }
+
+    /// `number currency`, as `ctx.format_amount(number, currency)` shows it.
+    fn push_amount(&mut self, number: rust_decimal::Decimal, currency: &'k str, out: &mut String) {
+        self.formats.push(number, currency, out);
+        out.push(' ');
+        out.push_str(currency);
+    }
+
+    /// One position: its number alone under `numberify`, else
+    /// `units { cost}` (or the units alone when it has no cost).
+    fn push_position(
+        &mut self,
+        number: rust_decimal::Decimal,
+        pos: &'k rustledger_core::Position,
+        out: &mut String,
+    ) {
+        let currency = pos.units.currency.as_str();
+        if self.numberify {
+            self.formats.push(number, currency, out);
+            return;
+        }
+        self.push_amount(number, currency, out);
+        if let Some(ref cost) = pos.cost {
+            // `{ N CCY}` — leading space inside `{` matches
+            // Beancount Position.__str__. Pre-fix this emitted
+            // `{N CCY}` and accounted for ~137 of 510 BQL
+            // compat (file × query) mismatches.
+            out.push_str(" { ");
+            self.push_amount(cost.number, cost.currency.as_str(), out);
+            out.push('}');
+        }
+    }
+
+    /// Append a value that appears inside another value (a set, an object),
+    /// or a top-level value other than a boolean.
+    fn push_nested(&mut self, value: &'k Value, out: &mut String) {
+        use std::fmt::Write as _;
+        match value {
+            Value::String(s) => out.push_str(s),
+            // Naked Decimals have no associated currency, so we route through
+            // `DisplayContext::format_default` to match bean-query's rendering
+            // of unspecified-currency aggregate columns. Previously this called
+            // `n.normalize().to_string()`, which stripped trailing zeros and
+            // diverged from bean-query for cases like `SUM(0.00)` returning "0"
+            // instead of "0.00". See issue #954.
+            Value::Number(n) => out.push_str(&self.ctx.format_default(*n)),
+            // Writing to a `String` cannot fail.
+            Value::Integer(i) => {
+                let _ = write!(out, "{i}");
+            }
+            Value::Date(d) => {
+                let _ = write!(out, "{d}");
+            }
+            Value::Boolean(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Amount(a) => {
+                let currency = a.currency.as_str();
+                if self.numberify {
+                    self.formats.push(a.number, currency, out);
+                } else {
+                    self.push_amount(a.number, currency, out);
+                }
+            }
+            Value::Position(p) => self.push_position(p.units.number, p, out),
+            Value::Inventory(inv) => {
+                // No zero-filter here: `rendered_inventory_positions` already
+                // applied it, so this list IS the printed set.
+                for (i, pos) in rendered_inventory_positions(inv).into_iter().enumerate() {
+                    if i > 0 {
+                        out.push_str("   ");
                     }
-                })
-                .collect();
-            positions.join("   ")
+                    self.push_position(pos.number, pos.lot, out);
+                }
+            }
+            Value::StringSet(set) => {
+                for (i, s) in set.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(s);
+                }
+            }
+            Value::Set(values) => {
+                out.push('(');
+                for (i, v) in values.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.push_nested(v, out);
+                }
+                out.push(')');
+            }
+            Value::Metadata(meta) => {
+                for (i, (k, v)) in meta.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    let _ = write!(out, "{k}: {v}");
+                }
+            }
+            Value::Interval(interval) => {
+                let unit_str = match interval.unit {
+                    rustledger_query::IntervalUnit::Day => "day",
+                    rustledger_query::IntervalUnit::Week => "week",
+                    rustledger_query::IntervalUnit::Month => "month",
+                    rustledger_query::IntervalUnit::Quarter => "quarter",
+                    rustledger_query::IntervalUnit::Year => "year",
+                };
+                let plural = if interval.count.abs() == 1 { "" } else { "s" };
+                let _ = write!(out, "{} {}{}", interval.count, unit_str, plural);
+            }
+            Value::Object(obj) => {
+                out.push('{');
+                for (i, (k, v)) in obj.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(k);
+                    out.push_str(": ");
+                    self.push_nested(v, out);
+                }
+                out.push('}');
+            }
+            Value::Null => {}
         }
-        Value::StringSet(set) => set.join(", "),
-        Value::Set(values) => {
-            let strs: Vec<String> = values
-                .iter()
-                .map(|v| format_value_nested(v, numberify, ctx))
-                .collect();
-            format!("({})", strs.join(", "))
-        }
-        Value::Metadata(meta) => meta
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Interval(interval) => {
-            let unit_str = match interval.unit {
-                rustledger_query::IntervalUnit::Day => "day",
-                rustledger_query::IntervalUnit::Week => "week",
-                rustledger_query::IntervalUnit::Month => "month",
-                rustledger_query::IntervalUnit::Quarter => "quarter",
-                rustledger_query::IntervalUnit::Year => "year",
-            };
-            let plural = if interval.count.abs() == 1 { "" } else { "s" };
-            format!("{} {}{}", interval.count, unit_str, plural)
-        }
-        Value::Object(obj) => {
-            let pairs: Vec<String> = obj
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", format_value_nested(v, numberify, ctx)))
-                .collect();
-            format!("{{{}}}", pairs.join(", "))
-        }
-        Value::Null => String::new(),
     }
 }
 
@@ -905,7 +1095,7 @@ mod tests {
         let mut col_ctx = DisplayContext::new();
         for lots in &rows {
             let value = Value::Inventory(std::sync::Arc::new(inv_of(lots)));
-            update_column_context(&mut col_ctx, &value, &ledger_ctx);
+            update_column_context(&mut col_ctx, &value, &mut NumberFormats::new(&ledger_ctx));
         }
 
         // Netted, the column sees mostly 7dp values. Walking raw lots instead
@@ -922,7 +1112,7 @@ mod tests {
         let inv = inv_of(&rows[2]);
         let rendered = rendered_inventory_positions(&inv);
         assert_eq!(rendered.len(), 1, "lots at one cost net together");
-        assert_eq!(rendered[0].units.number, dec!(545.4545455));
+        assert_eq!(rendered[0].number, dec!(545.4545455));
         let out = format_value(&Value::Inventory(std::sync::Arc::new(inv)), false, &col_ctx);
         assert!(out.starts_with("545.4545455 COOL_FUND_USD"), "got: {out}");
     }
@@ -954,7 +1144,7 @@ mod tests {
             inv.add(lot("lot-a")).expect("add");
             let labels: Vec<String> = rendered_inventory_positions(&inv)
                 .into_iter()
-                .filter_map(|p| p.cost?.label)
+                .filter_map(|p| p.lot.cost.as_ref()?.label.clone())
                 .collect();
             orderings.insert(labels.join(","));
         }
@@ -1003,7 +1193,72 @@ mod tests {
             1,
             "`{{1.00 USD}}` and `{{1 USD}}` are the same lot: {rendered:?}"
         );
-        assert_eq!(rendered[0].units.number, dec!(5));
+        assert_eq!(rendered[0].number, dec!(5));
+    }
+
+    /// The quantity key `rendered_inventory_positions` sorts by orders exactly
+    /// as `display_order` does: across scales (`5`, `5.0`, `4.99`), signs,
+    /// several currencies, ties broken by cost, and a row whose quantities
+    /// cannot all be rescaled (which takes the comparator instead).
+    #[test]
+    fn test_quantity_key_orders_as_the_comparator() {
+        let at = |n: rust_decimal::Decimal, day| {
+            Some(Cost {
+                number: n,
+                currency: "USD".into(),
+                date: Some(rustledger_core::NaiveDate::constant(2024, 1, day)),
+                label: None,
+            })
+        };
+        let quantities = [
+            dec!(5),
+            dec!(5.0),
+            dec!(4.99),
+            dec!(-3),
+            dec!(-3.000001),
+            dec!(0.0000000000000000000000000001),
+            dec!(12),
+            dec!(-0.5),
+        ];
+        let big =
+            rust_decimal::Decimal::from_i128_with_scale(79_000_000_000_000_000_000_000_000, 0);
+        for rows in [
+            &quantities[..],
+            &[big, dec!(0.0000000000000000000000000001), dec!(1)][..],
+        ] {
+            let mut inv = Inventory::new();
+            for (i, n) in rows.iter().enumerate() {
+                let day = i8::try_from(i % 3 + 1).expect("small");
+                for ccy in ["AAA", "BBB"] {
+                    // Two lots per quantity at different costs, and one
+                    // without, so equal quantities fall to the cost keys.
+                    inv.add(Position {
+                        units: Amount::new(*n, ccy),
+                        cost: at(dec!(10) + rust_decimal::Decimal::from(i), day),
+                    })
+                    .expect("add");
+                    inv.add(Position {
+                        units: Amount::new(*n, ccy),
+                        cost: at(dec!(20), day),
+                    })
+                    .expect("add");
+                }
+            }
+            let mut expected = netted_inventory_positions(&inv);
+            expected.sort_by(display_order);
+            let got = rendered_inventory_positions(&inv);
+            let key = |p: &NettedPosition<'_>| {
+                (
+                    p.lot.units.currency.to_string(),
+                    p.number.to_string(),
+                    p.lot.cost.clone(),
+                )
+            };
+            assert_eq!(
+                got.iter().map(key).collect::<Vec<_>>(),
+                expected.iter().map(key).collect::<Vec<_>>()
+            );
+        }
     }
 
     /// Display order of the netted positions: currency, then quantity
@@ -1049,9 +1304,12 @@ mod tests {
             .into_iter()
             .map(|p| {
                 (
-                    p.units.currency.to_string(),
-                    p.units.number,
-                    p.cost.map(|c| (c.number, c.currency.to_string(), c.date)),
+                    p.lot.units.currency.to_string(),
+                    p.number,
+                    p.lot
+                        .cost
+                        .as_ref()
+                        .map(|c| (c.number, c.currency.to_string(), c.date)),
                 )
             })
             .collect();

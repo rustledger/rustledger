@@ -2,8 +2,12 @@
 
 use super::{OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
+use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;
-use rustledger_core::{Directive, OverflowError, Posting, checked_add_exact};
+use rustledger_core::{
+    Directive, OverflowError, Posting, checked_add_exact, decimal_from_big_exact,
+    decimal_from_big_python_scale, to_bigdecimal,
+};
 use rustledger_ops::clamp::is_opening_summary;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -13,6 +17,9 @@ use std::io::Write;
 struct Balance<'a> {
     currency: &'a str,
     number: Decimal,
+    /// The exact total, while it needs more digits than a `Decimal` holds
+    /// (`number` is then unused). See [`RunningTotal::step`].
+    exact: Option<BigDecimal>,
     rendered: String,
     /// The number moved since `rendered` was made.
     stale: bool,
@@ -67,6 +74,7 @@ impl<'a> RunningTotal<'a> {
                     Balance {
                         currency,
                         number: Decimal::ZERO,
+                        exact: None,
                         rendered: String::new(),
                         stale: true,
                         start: 0,
@@ -78,14 +86,38 @@ impl<'a> RunningTotal<'a> {
             }
         };
         let balance = &mut self.balances[i];
-        // `Decimal`'s `+` PANICS past ±7.9e28 and rounds silently near the
-        // digit ceiling; report the overflow like every other balance path
-        // does (see `decimal_overflow_test`).
-        balance.number =
-            checked_add_exact(balance.number, amount.number).ok_or_else(|| OverflowError {
-                currency: amount.currency.clone(),
-            })?;
-        if balance.number.is_zero() {
+        // `Decimal`'s `+` PANICS past ±7.9e28 and ROUNDS silently near the
+        // digit ceiling, so a sum it cannot hold exactly is taken over by an
+        // exact `BigDecimal`: the #1240 two-tier pattern. A total that only
+        // needs more digits (three-way `split_expenses` shares make
+        // `-900.310000000000000000000000001`, 30 of them) is no overflow and
+        // is shown (#3237). One whose MAGNITUDE no `Decimal` can hold is
+        // refused, like every other balance path (see
+        // `decimal_overflow_test`). The exact tier costs nothing until a sum
+        // needs it, and is left as soon as the total fits a `Decimal` again,
+        // so how a total is shown depends only on its value.
+        let exact = match balance.exact.take() {
+            None => match checked_add_exact(balance.number, amount.number) {
+                Some(sum) => {
+                    balance.number = sum;
+                    None
+                }
+                None => Some(to_bigdecimal(balance.number) + to_bigdecimal(amount.number)),
+            },
+            Some(exact) => Some(exact + to_bigdecimal(amount.number)),
+        };
+        if let Some(exact) = exact {
+            if let Some(number) = decimal_from_big_exact(&exact) {
+                balance.number = number;
+            } else if decimal_from_big_python_scale(&exact, 0).is_none() {
+                return Err(OverflowError {
+                    currency: amount.currency.clone(),
+                });
+            } else {
+                balance.exact = Some(exact);
+            }
+        }
+        if balance.exact.is_none() && balance.number.is_zero() {
             self.balances.remove(i);
             self.rebuild = true;
         } else {
@@ -152,10 +184,28 @@ impl<'a> RunningTotal<'a> {
 
 impl Balance<'_> {
     /// Render the moved number.
+    ///
+    /// A total a `Decimal` holds is shown as it is, every digit. A total kept
+    /// exact is shown the same way, every digit of the exact sum, so the
+    /// column reads alike whichever tier a row's total came from.
+    ///
+    /// Stricter than Python, deliberately (the #1240 exact-residual tier):
+    /// bean-query's running `balance` column sums in its 28-digit context, so
+    /// on #3237's ledger its `-600.206666666666666666666666700 USD` is
+    /// `-600.206666666666666666666666671 USD` here, the postings' exact sum.
     fn rerender(&mut self) {
         self.rendered.clear();
-        // Writing to a `String` cannot fail.
-        let _ = write!(self.rendered, "{} {}", self.number, self.currency);
+        match &self.exact {
+            None => {
+                // Writing to a `String` cannot fail.
+                let _ = write!(self.rendered, "{} {}", self.number, self.currency);
+            }
+            Some(exact) => {
+                self.rendered.push_str(&exact.to_plain_string());
+                self.rendered.push(' ');
+                self.rendered.push_str(self.currency);
+            }
+        }
         self.stale = false;
     }
 }
@@ -192,10 +242,14 @@ fn push_spaces(out: &mut String, mut n: usize) {
 /// `--limit` drops rows from the top, so a limited report still shows the
 /// total as of each row.
 ///
+/// A total that only needs more digits than a `Decimal` holds is summed
+/// exactly and shown in full (#3237).
+///
 /// # Errors
 ///
-/// A running total past `Decimal`'s range ([`OverflowError`]), reported
-/// before anything is written, and any write error.
+/// A running total whose magnitude is past `Decimal`'s range
+/// ([`OverflowError`]), reported before anything is written, and any write
+/// error.
 pub(super) fn report_journal<W: Write>(
     directives: &[Directive],
     account_filter: Option<&str>,
@@ -553,5 +607,83 @@ mod tests {
                 assert_eq!(right, format!("{s:>width$}"));
             }
         }
+    }
+
+    fn posting(account: &str, number: &str, currency: &str) -> Posting {
+        Posting::new(account, Amount::new(number.parse().unwrap(), currency))
+    }
+
+    /// #3237: a total that needs more digits than a `Decimal` holds is summed
+    /// exactly, every digit shown, spliced among the other currencies like
+    /// any other rendering, and goes back to a `Decimal` once it fits one.
+    #[test]
+    fn test_running_total_needing_more_digits_is_summed_exactly() {
+        let third = "300.10333333333333333333333333";
+        let postings = [
+            posting("Assets:Cash", "1.5", "EUR"),
+            posting("Income:Pay", "-38.59", "USD"),
+            posting("Expenses:A", "12.863333333333333333333333333", "USD"),
+            posting("Expenses:B", "12.863333333333333333333333333", "USD"),
+            posting("Expenses:C", "12.863333333333333333333333333", "USD"),
+            posting("Income:Pay", "-900.31", "USD"),
+            posting("Expenses:A", third, "USD"),
+            posting("Expenses:B", third, "USD"),
+            posting("Expenses:C", third, "USD"),
+            posting("Assets:Cash", "2", "ZAR"),
+        ];
+        let expected = [
+            "1.5 EUR",
+            "1.5 EUR, -38.59 USD",
+            "1.5 EUR, -25.726666666666666666666666667 USD",
+            "1.5 EUR, -12.863333333333333333333333334 USD",
+            "1.5 EUR, -0.000000000000000000000000001 USD",
+            // 30 significant digits from here: kept exact, every digit shown
+            // (bean-query rounds at 28: `-900.310000000000000000000000000`).
+            "1.5 EUR, -900.310000000000000000000000001 USD",
+            "1.5 EUR, -600.206666666666666666666666671 USD",
+            "1.5 EUR, -300.103333333333333333333333341 USD",
+            // A `Decimal` again.
+            "1.5 EUR, -0.000000000000000000000000011 USD",
+            "1.5 EUR, -0.000000000000000000000000011 USD, 2 ZAR",
+        ];
+        let mut totals = RunningTotal::default();
+        for (p, want) in postings.iter().zip(expected) {
+            assert_eq!(totals.after(p, None).unwrap(), want);
+        }
+    }
+
+    /// An exact total that comes back to zero is dropped, like a `Decimal`
+    /// one.
+    #[test]
+    fn test_running_total_exact_total_back_to_zero_is_dropped() {
+        let big = "123456789012345678.0123456789";
+        let postings = [
+            posting("A", big, "USD"),
+            posting("A", "0.000000000001", "USD"),
+            posting("A", &format!("-{big}"), "USD"),
+            posting("A", "-0.000000000001", "USD"),
+        ];
+        let expected = [
+            format!("{big} USD"),
+            // 30 digits: kept exact.
+            "123456789012345678.012345678901 USD".to_string(),
+            "0.000000000001 USD".to_string(),
+            String::new(),
+        ];
+        let mut totals = RunningTotal::default();
+        for (p, want) in postings.iter().zip(expected) {
+            assert_eq!(totals.after(p, None).unwrap(), want);
+        }
+        assert!(totals.balances.is_empty());
+    }
+
+    /// A total whose magnitude is past `Decimal`'s range is refused, not
+    /// kept exact.
+    #[test]
+    fn test_running_total_past_the_range_is_an_overflow() {
+        let mut totals = RunningTotal::default();
+        let big = posting("A", "40000000000000000000000000000", "USD");
+        totals.after(&big, None).unwrap();
+        assert!(totals.after(&big, None).is_err());
     }
 }

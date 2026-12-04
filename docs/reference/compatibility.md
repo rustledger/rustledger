@@ -173,6 +173,7 @@ parse-error mismatches) and #3234 (harness masks).
 | R-3 | Budget quarters | F | Fava puts April, July and October in the previous quarter (fava#2318) | quarters start Jan, Apr, Jul, Oct 1 | calendar.rs | `quarters_anchor_to_jan_apr_jul_oct` | test |
 | R-4 | Returns on a falling price | F | beangrow fails (`complex rate of return`) | a real negative rate | beangrow#4, beangrow#16 | `messy_returns_test.rs` | test |
 | R-5 | `rledger price`: an inverse quote | F | bean-price: 7 digits (`ecbrates`), any pair inverted, zero aborts | 28 digits, other pairs refused, zero tries the next source | #2731 | `price/mod.rs` tests | test |
+| R-6 | `rledger report register`: a running total needing more than 28 digits | F | bean-query's running `balance` sums in 28 digits (`-600.206666666666666666666666700 USD`) | exact, every digit (`-600.206666666666666666666666671 USD`) | #3237 | `a_running_total_needing_more_digits_than_a_decimal_is_shown_exactly` | yes |
 
 ### Plugins
 

@@ -914,7 +914,8 @@ fn add_posting(
 /// Process an inventory reduction (selling/removing units).
 ///
 /// On pre-booked directives (the normal pipeline), every reduction posting has
-/// a fully-resolved cost spec, so `inv.reduce()` is a trivial exact match.
+/// a fully-resolved cost spec naming its lot, so `inv.reduce_booked()` is a
+/// trivial exact match.
 ///
 /// If the cost spec has no cost amount (booking failed or wasn't run), we skip
 /// inventory processing entirely — booking already reported the error, and
@@ -943,7 +944,7 @@ pub fn process_inventory_reduction(
         return;
     }
 
-    match inv.reduce(units, posting.cost.as_deref(), booking_method) {
+    match inv.reduce_booked(units, posting.cost.as_deref(), booking_method) {
         Ok(_) => {}
         Err(err) => {
             // On pre-booked directives, reduce() with a fully-specified cost

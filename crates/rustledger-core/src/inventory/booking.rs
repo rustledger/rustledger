@@ -32,19 +32,96 @@ enum LotScope {
     Any,
 }
 
-/// The per-unit costs a reduction is narrowed to, beyond what its spec
-/// matches: `None` for every ordinary reduction, `Some` for a total-only one
-/// under `use_total_cost_lot_matching` ([`Inventory::reduce_among`]).
-pub(super) type Among<'a> = Option<&'a [Decimal]>;
+/// How a reduction is narrowed beyond what its spec matches.
+///
+/// [`Among::ALL`] for every ordinary reduction, [`Among::costs`] for a
+/// total-only one under `use_total_cost_lot_matching`
+/// ([`Inventory::reduce_among`]), and [`Among::BOOKED`] for the realization of
+/// a posting booking has already resolved ([`Inventory::reduce_booked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Among<'a> {
+    /// The per-unit costs the lots must be at, when narrowed.
+    costs: Option<&'a [Decimal]>,
+    /// The reduction realizes a booked posting, whose cost names the lot it
+    /// was booked from ([`Self::narrowed_to_unlabeled`]).
+    booked: bool,
+    /// Only lots without a label.
+    unlabeled: bool,
+}
 
-/// Whether lot `p` is at one of the costs a reduction is narrowed to; always,
-/// when it is not narrowed.
-fn cost_among(p: &Position, costs: Among<'_>) -> bool {
-    costs.is_none_or(|costs| {
+impl<'a> Among<'a> {
+    /// Not narrowed: every lot the spec matches.
+    pub(super) const ALL: Self = Self {
+        costs: None,
+        booked: false,
+        unlabeled: false,
+    };
+
+    /// The realization of a booked posting; see [`Inventory::reduce_booked`].
+    pub(super) const BOOKED: Self = Self {
+        costs: None,
+        booked: true,
+        unlabeled: false,
+    };
+
+    /// Narrowed to the lots at one of `costs` per unit.
+    pub(super) const fn costs(costs: &'a [Decimal]) -> Self {
+        Self {
+            costs: Some(costs),
+            booked: false,
+            unlabeled: false,
+        }
+    }
+
+    /// For a booked reduction the STRICT methods would refuse as ambiguous:
+    /// the narrowing to the lot its spec was booked from.
+    ///
+    /// Booking writes a reduction's cost from the lot it drew on, label
+    /// included, so a booked spec without a label was booked from an
+    /// UNLABELED lot. But a spec's missing label matches any label, so
+    /// replayed, it matched a labelled lot at the same cost and date as well,
+    /// and STRICT refused the very lots booking had just drained under the
+    /// total-match exception. Beancount keys a position by its whole cost,
+    /// label included, so each of its booked postings names exactly one
+    /// position.
+    ///
+    /// `None` when there is nothing to narrow: not a booked reduction, a spec
+    /// with a label (which already says which lots it means), or `matching`
+    /// holding no unlabeled lot, or nothing else.
+    fn narrowed_to_unlabeled(
+        self,
+        inv: &Inventory,
+        spec: &CostSpec,
+        matching: &[usize],
+    ) -> Option<Self> {
+        if !self.booked || spec.label.is_some() {
+            return None;
+        }
+        let unlabeled = matching
+            .iter()
+            .filter(|&&i| {
+                inv.positions[i]
+                    .cost
+                    .as_ref()
+                    .is_some_and(|c| c.label.is_none())
+            })
+            .count();
+        (unlabeled > 0 && unlabeled < matching.len()).then_some(Self {
+            costs: self.costs,
+            booked: false,
+            unlabeled: true,
+        })
+    }
+}
+
+/// Whether lot `p` is among the lots a reduction is narrowed to; always, when
+/// it is not narrowed.
+fn cost_among(p: &Position, among: Among<'_>) -> bool {
+    among.costs.is_none_or(|costs| {
         p.cost
             .as_ref()
             .is_some_and(|cost| costs.contains(&cost.number))
-    })
+    }) && (!among.unlabeled || p.cost.as_ref().is_some_and(|c| c.label.is_none()))
 }
 
 /// Sum a pool's units, and say whether `checked_add` had to round to do it.
@@ -691,7 +768,7 @@ impl Inventory {
         cost_spec: Option<&CostSpec>,
         method: BookingMethod,
     ) -> Result<BookingResult, BookingError> {
-        self.try_reduce_in(units, cost_spec, method, None)
+        self.try_reduce_in(units, cost_spec, method, Among::ALL)
     }
 
     /// [`Self::try_reduce`] narrowed to the lots at `costs`; see
@@ -708,7 +785,7 @@ impl Inventory {
         method: BookingMethod,
         costs: &[Decimal],
     ) -> Result<BookingResult, BookingError> {
-        self.try_reduce_in(units, cost_spec, method, Some(costs))
+        self.try_reduce_in(units, cost_spec, method, Among::costs(costs))
     }
 
     /// The per-unit costs a total-only reduction may draw from under the
@@ -1033,6 +1110,15 @@ impl Inventory {
                     return Ok((result, ReductionPlan::Updates(updates)));
                 }
 
+                // A BOOKED posting is not ambiguous: its cost was written from
+                // the one lot booking drew it from. Only its missing label can
+                // make it match more, and that names an unlabeled lot (see
+                // `Among::narrowed_to_unlabeled`). Last, so a booked spec that
+                // would book on its own still books exactly as written.
+                if let Some(narrowed) = costs.narrowed_to_unlabeled(self, spec, &matching_indices) {
+                    return self.plan_strict(units, spec, narrowed);
+                }
+
                 Err(BookingError::AmbiguousMatch {
                     num_matches: n,
                     currency: units.currency.clone(),
@@ -1141,6 +1227,10 @@ impl Inventory {
                     let (result, updates) =
                         self.plan_ordered(units, spec, LotOrder::Slot, costs)?;
                     return Ok((result, ReductionPlan::Updates(updates)));
+                }
+                // A booked posting names its lot; see STRICT.
+                if let Some(narrowed) = costs.narrowed_to_unlabeled(self, spec, &matching_indices) {
+                    return self.plan_strict_with_size(units, spec, narrowed);
                 }
                 Err(BookingError::AmbiguousMatch {
                     num_matches: n,
@@ -2228,7 +2318,7 @@ impl Inventory {
                 &CostSpec::default(),
                 LotOrder::Date,
                 LotScope::Any,
-                None,
+                Among::ALL,
             )?;
             self.add(Position::simple(Amount::new(
                 short * sign,
@@ -2243,7 +2333,7 @@ impl Inventory {
             &CostSpec::default(),
             LotOrder::Date,
             LotScope::Any,
-            None,
+            Among::ALL,
         )
     }
 
@@ -2387,7 +2477,7 @@ mod reduction_tests {
     //! the lot-reduction mutants surfaced by the #1309 audit are killed
     //! (the public mutating `reduce_*` path was covered indirectly, but
     //! the `try_reduce_*` preview path had no direct assertions).
-    use super::LotOrder;
+    use super::{Among, LotOrder};
     use crate::{Amount, BookingMethod, Cost, CostSpec, Inventory, Position, naive_date};
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
@@ -2460,7 +2550,7 @@ mod reduction_tests {
                 &Amount::new(d(-99), "STK"),
                 &CostSpec::default(),
                 LotOrder::Date,
-                None,
+                Among::ALL,
             )
             .expect_err("99 units are not there");
         assert!(
@@ -2581,11 +2671,11 @@ mod reduction_tests {
                             "the fixture must produce an index, or this test compares \
                          the scan against itself",
                         );
-                        let indexed = indexing.plan_ordered(&units, spec, order, None);
+                        let indexed = indexing.plan_ordered(&units, spec, order, Among::ALL);
 
                         let mut scanning = inv.clone();
                         scanning.ordered_index = None;
-                        let scanned = scanning.plan_ordered(&units, spec, order, None);
+                        let scanned = scanning.plan_ordered(&units, spec, order, Among::ALL);
 
                         match (indexed, scanned) {
                             (Ok((a_result, a_updates)), Ok((b_result, b_updates))) => {

@@ -3619,7 +3619,7 @@ impl Inventory {
         cost_spec: Option<&CostSpec>,
         method: BookingMethod,
     ) -> Result<BookingResult, BookingError> {
-        self.reduce_in(units, cost_spec, method, None)
+        self.reduce_in(units, cost_spec, method, booking::Among::ALL)
     }
 
     /// [`Self::reduce`], drawing only from the lots `cost_spec` matches whose
@@ -3643,7 +3643,39 @@ impl Inventory {
         method: BookingMethod,
         costs: &[Decimal],
     ) -> Result<BookingResult, BookingError> {
-        self.reduce_in(units, cost_spec, method, Some(costs))
+        self.reduce_in(units, cost_spec, method, booking::Among::costs(costs))
+    }
+
+    /// [`Self::reduce`] for a posting booking has already resolved: the
+    /// realization every consumer of the booked ledger performs
+    /// (`BookingEngine::apply` and its replays, the Late validator).
+    ///
+    /// Booking writes each reduction's cost from the lot it drew on, label
+    /// included, so a booked cost without a label was booked from an
+    /// unlabeled lot. As a spec, though, a missing label matches ANY label,
+    /// and two lots that share cost and date and differ only by label both
+    /// match it. STRICT and `STRICT_WITH_SIZE` used to refuse such a replay as
+    /// ambiguous, even when booking had drained both lots under the
+    /// total-match exception, so a ledger beancount accepts was rejected.
+    /// Here, where those methods would report the ambiguity, the unlabeled
+    /// lots the spec names are taken instead. Every reduction that books on
+    /// its own books exactly as [`Self::reduce`] books it, and every other
+    /// method is unchanged.
+    ///
+    /// Not for a spec the user wrote: beancount refuses `{100 USD,
+    /// 2024-01-01}` beside a labelled and an unlabeled lot at that cost and
+    /// date, and so does [`Self::reduce`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::reduce`].
+    pub fn reduce_booked(
+        &mut self,
+        units: &Amount,
+        cost_spec: Option<&CostSpec>,
+        method: BookingMethod,
+    ) -> Result<BookingResult, BookingError> {
+        self.reduce_in(units, cost_spec, method, booking::Among::BOOKED)
     }
 
     fn reduce_in(
@@ -5008,6 +5040,154 @@ mod tests {
 
         // And it left the inventory alone.
         assert_eq!(inv.units("AAPL"), dec!(20));
+    }
+
+    /// 45 X unlabeled and 36 X labelled "lot79", at the same cost and date:
+    /// the lots of #3267.
+    fn lots_differing_only_by_label() -> (Inventory, Cost) {
+        let cost = Cost::new(dec!(194.0308), "EUR").with_date(date(2020, 9, 7));
+        let mut inv = Inventory::new();
+        inv.add(Position::with_cost(
+            Amount::new(dec!(45), "X"),
+            cost.clone(),
+        ))
+        .expect("fixture fits in Decimal");
+        inv.add(Position::with_cost(
+            Amount::new(dec!(36), "X"),
+            cost.clone().with_label("lot79"),
+        ))
+        .expect("fixture fits in Decimal");
+        (inv, cost)
+    }
+
+    /// The spec booking writes for a reduction of the lot at `cost`.
+    fn booked_spec(cost: &Cost) -> CostSpec {
+        CostSpec::empty()
+            .with_number(crate::CostNumber::PerUnit { value: cost.number })
+            .with_currency(cost.currency.clone())
+            .with_date(cost.date.expect("dated"))
+    }
+
+    #[test]
+    fn test_reduce_booked_strict_unlabeled_spec_names_the_unlabeled_lot() {
+        // #3267: booking sells the total of both lots and writes one posting
+        // per lot. Replaying the unlabeled lot's posting must take that lot,
+        // not refuse it because a missing label also matches "lot79".
+        for method in [BookingMethod::Strict, BookingMethod::StrictWithSize] {
+            let (mut inv, cost) = lots_differing_only_by_label();
+            let sold = inv
+                .clone()
+                .reduce(
+                    &Amount::new(dec!(-81), "X"),
+                    Some(&CostSpec::empty()),
+                    method,
+                )
+                .expect("the total of the matching lots books");
+            assert_eq!(sold.matched.len(), 2, "{method:?}");
+
+            let spec = booked_spec(&cost);
+            inv.reduce_booked(&Amount::new(dec!(-45), "X"), Some(&spec), method)
+                .expect("the booked posting names the unlabeled lot");
+            let left: Vec<_> = inv.positions().filter(|p| !p.is_empty()).collect();
+            assert_eq!(left.len(), 1, "{method:?}: {left:?}");
+            assert_eq!(left[0].units.number, dec!(36));
+            assert_eq!(
+                left[0].cost.as_ref().and_then(|c| c.label.as_deref()),
+                Some("lot79")
+            );
+            let label = CostSpec {
+                label: Some("lot79".into()),
+                ..spec
+            };
+            inv.reduce_booked(&Amount::new(dec!(-36), "X"), Some(&label), method)
+                .expect("then the labelled lot's posting");
+            assert!(inv.is_empty(), "{method:?}: {inv:?}");
+        }
+    }
+
+    #[test]
+    fn test_reduce_strict_written_unlabeled_spec_stays_ambiguous() {
+        // The same spec WRITTEN by the user matches every label, as
+        // beancount's does: bean-check 3.2.3 refuses this sale too.
+        let (mut inv, cost) = lots_differing_only_by_label();
+        let err = inv
+            .reduce(
+                &Amount::new(dec!(-45), "X"),
+                Some(&booked_spec(&cost)),
+                BookingMethod::Strict,
+            )
+            .expect_err("a written spec without a label matches both lots");
+        assert!(
+            matches!(err, BookingError::AmbiguousMatch { num_matches: 2, .. }),
+            "{err:?}"
+        );
+        assert_eq!(inv.units("X"), dec!(81));
+    }
+
+    #[test]
+    fn test_reduce_booked_strict_books_as_written_when_it_books() {
+        // Narrowing is the fallback for a refusal only: a booked spec that
+        // books on its own, here as the total of both lots, books exactly as
+        // `reduce` books it rather than being cut down to the unlabeled lot.
+        let (mut inv, cost) = lots_differing_only_by_label();
+        let result = inv
+            .reduce_booked(
+                &Amount::new(dec!(-81), "X"),
+                Some(&booked_spec(&cost)),
+                BookingMethod::Strict,
+            )
+            .expect("the total books");
+        assert_eq!(result.matched.len(), 2);
+        assert!(inv.is_empty());
+
+        // And a partial take of the unlabeled lot leaves the labelled one.
+        let (mut inv, cost) = lots_differing_only_by_label();
+        inv.reduce_booked(
+            &Amount::new(dec!(-5), "X"),
+            Some(&booked_spec(&cost)),
+            BookingMethod::Strict,
+        )
+        .expect("a partial take of the unlabeled lot");
+        let mut left: Vec<_> = inv
+            .positions()
+            .map(|p| {
+                (
+                    p.units.number,
+                    p.cost.as_ref().and_then(|c| c.label.clone()),
+                )
+            })
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![(dec!(36), Some("lot79".into())), (dec!(40), None)]
+        );
+    }
+
+    #[test]
+    fn test_reduce_booked_strict_without_unlabeled_lot_is_still_ambiguous() {
+        // Two labelled lots and a spec naming neither: there is no unlabeled
+        // lot for a booked spec to name, so nothing narrows.
+        let cost = Cost::new(dec!(10), "EUR").with_date(date(2020, 9, 7));
+        let mut inv = Inventory::new();
+        for label in ["a", "b"] {
+            inv.add(Position::with_cost(
+                Amount::new(dec!(5), "X"),
+                cost.clone().with_label(label),
+            ))
+            .expect("fixture fits in Decimal");
+        }
+        let err = inv
+            .reduce_booked(
+                &Amount::new(dec!(-3), "X"),
+                Some(&booked_spec(&cost)),
+                BookingMethod::Strict,
+            )
+            .expect_err("no unlabeled lot to name");
+        assert!(
+            matches!(err, BookingError::AmbiguousMatch { .. }),
+            "{err:?}"
+        );
     }
 
     #[test]

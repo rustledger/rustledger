@@ -163,6 +163,17 @@ def ddmin(units, still_fails, budget_s: float):
     return units
 
 
+# ------------------------------------------------------------ fastpath
+POSTING_DUMP = (
+    "SELECT filename, lineno, date, flag, payee, narration, tags, links, account, "
+    "number, currency, cost_number, cost_currency, cost_date, cost_label, price, "
+    "weight, balance, position"
+)
+POSTING_DUMP_LARGE = POSTING_DUMP.replace(", balance, position", ", position")
+REPORTS = ("balances", "balsheet", "income", "register", "holdings")
+PANIC_THREAD = re.compile(r"thread ('[^']*') \(\d+\)")
+
+
 def base_env(home: Path) -> dict[str, str]:
     """A hermetic environment: no caller config, cache, pager or color, and
     none of the caller's `RLEDGER_*` / `BEANCOUNT_*` settings."""
@@ -486,10 +497,63 @@ def check_seed(opts: dict, n: int, seed: int) -> dict:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def self_test(binary: str) -> int:
+    """Prove both checks report what they exist to report: a wrapper that
+    changes rledger's output under one switch must trip `fastpath`, one that
+    changes a booked number must trip `python`, an AVERAGE ledger must be
+    explained by B-15 and nothing else, and an unchanged ledger is clean."""
+    tmp = Path(tempfile.mkdtemp(prefix="rl-diff-selftest-"))
+    home = tmp / "home"
+    home.mkdir()
+    failures = []
+
+    def wrapper(name: str, body: str) -> str:
+        path = tmp / name
+        path.write_text(f'#!/bin/sh\n{body}\n')
+        path.chmod(0o755)
+        return str(path)
+
+    files, manifest = gen.generate(3, 150, "python")
+    main = gen.write(tmp / "l", files, manifest)
+    switches = read_switches(SWITCHES)
+    name, value = next(iter(switches.items()))
+
+    clean = FastPath(binary, switches, home).diverging(main, manifest)
+    if clean:
+        failures.append(f"fastpath: an unchanged binary diverges: {[k for k, *_ in clean]}")
+    lying = wrapper("fast", f'"{binary}" "$@"; rc=$?\n'
+                            f'[ "${name}" = "{value}" ] && echo extra\nexit $rc')
+    if not FastPath(lying, switches, home).diverging(main, manifest, {"postings"}):
+        failures.append(f"fastpath: output that changes under {name}={value} was not reported")
+
+    py = Python(binary, home)
+    found, dev = py.diverging(main, manifest)
+    if found or dev:
+        failures.append(f"python: the unchanged ledger diverges: {found} {dev}")
+    changed = wrapper("py", f'if [ "$1" = query ]; then "{binary}" "$@" | '
+                            f'sed "s/250000.00/250001.00/"; else exec "{binary}" "$@"; fi')
+    py.binary = changed
+    found, dev = py.diverging(main, manifest)
+    if not any(k == "postings:number" for k, _ in found):
+        failures.append(f"python: a changed booked number was not reported: {found}")
+    py.binary = binary
+    files, manifest = gen.generate(4, 200, "python,average=30")
+    avg = gen.write(tmp / "avg", files, manifest)
+    found, dev = py.diverging(avg, manifest)
+    if dev != "B-15" or found:
+        failures.append(f"python: an AVERAGE ledger is not B-15 alone: {dev} {found}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    for f in failures:
+        log(f"self-test FAILED: {f}")
+    if not failures:
+        log("self-test ok")
+    return 1 if failures else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=("fastpath", "python"))
+    ap.add_argument("check", choices=("fastpath", "python", "self-test"))
     ap.add_argument("--rledger", required=True)
     ap.add_argument("--seeds", default="1-20", help="e.g. 1-100,250")
     ap.add_argument("--size", type=int, default=300)
@@ -503,7 +567,7 @@ def main() -> int:
     ap.add_argument("--each", action="store_true",
                     help="fastpath: also each switch on its own")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--no-minimize", action="store_true")
     ap.add_argument("--minimize-budget", type=float, default=600)
     ap.add_argument("--max-findings", type=int, default=5,
@@ -515,6 +579,10 @@ def main() -> int:
         log(f"error: rledger not runnable: {args.rledger}")
         return 2
     binary = str(Path(binary).resolve())
+    if args.check == "self-test":
+        return self_test(binary)
+    if args.out is None:
+        ap.error("--out is required")
     mix = args.mix or ("python" if args.check == "python" else "all")
     args.out.mkdir(parents=True, exist_ok=True)
     opts = {"check": args.check, "binary": binary, "each": args.each, "mix": mix,

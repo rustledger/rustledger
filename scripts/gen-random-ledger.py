@@ -896,7 +896,7 @@ class Gen:
         self.window_dates.append(str(self.day))
 
     def inject_error(self) -> None:
-        r, kind = self.rng, self.error
+        kind = self.error
         self.advance()
         if kind == "unbalanced":
             a = self.money(5, 90)

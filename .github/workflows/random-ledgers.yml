@@ -79,6 +79,10 @@ jobs:
           "$RUNNER_TEMP/bc/bin/bean-check" --version
       - name: Build rledger
         run: cargo build --release -p rustledger --no-default-features --bin rledger
+      - name: Self-test (both checks report a planted divergence)
+        run: |
+          python3 -I scripts/gen-random-ledger.py --self-test
+          "$RUNNER_TEMP/bc/bin/python" -I scripts/random-ledger-diff.py self-test --rledger target/release/rledger
       - name: Choose seeds
         id: seeds
         env:

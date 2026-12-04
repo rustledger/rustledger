@@ -139,6 +139,10 @@ Releases are fully automated via GitHub Actions when a version tag is pushed.
 
 1. Update internal crate dependencies to match.
 
+1. Fold the changelog fragments into `CHANGELOG.md`:
+   `nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py assemble`
+   (see [RELEASING.md](RELEASING.md)).
+
 1. Commit and tag:
 
    ```bash
@@ -182,6 +186,11 @@ On tag push, the release workflow automatically:
 1. Create a feature branch from `main`
 1. Make your changes with clear, atomic commits
 1. Ensure all tests pass: `cargo test`
+1. For a user-visible change, add a changelog fragment
+   `changelog.d/<section-key>/<slug>.md` (see
+   [changelog.d/README.md](changelog.d/README.md)). Do not edit
+   `CHANGELOG.md` itself: CI fails a PR that does, unless the maintainer
+   applies the `changelog-direct` label.
 1. Push and open a PR against `main`
 1. Fill out the PR template completely
 

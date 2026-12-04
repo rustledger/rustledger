@@ -276,9 +276,9 @@ update:
     cargo update
     nix flake update
 
-# Generate changelog
+# Fold changelog.d/ fragments into CHANGELOG.md (see changelog.d/README.md)
 changelog:
-    git cliff --unreleased --prepend CHANGELOG.md
+    python3 -I scripts/changelog.py assemble
 
 # Count lines of code
 loc:

@@ -359,7 +359,9 @@
             };
             # SKILL.md stays excluded: its header must stay byte-exact for the
             # agent loader (#3009), whatever the frontmatter plugin normalizes.
-            settings.formatter.mdformat.excludes = [ "skills/*/SKILL.md" ];
+            # CHANGELOG.md too, as in treefmt.toml: its spacing is its own, and
+            # `scripts/changelog.py assemble` inserts entries in that shape.
+            settings.formatter.mdformat.excludes = [ "CHANGELOG.md" "skills/*/SKILL.md" ];
           };
 
           # Packages

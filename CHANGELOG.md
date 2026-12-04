@@ -2,6 +2,8 @@
 
 Shipped work, by area. Forward-looking plans live in [docs/roadmap/](docs/roadmap/index.md); completed items land here so the roadmaps stay forward-only.
 
+**Not yet listed here:** work merged since the last assembly. Each change adds its entry as a file under [changelog.d/](changelog.d/), one directory per section below, and `scripts/changelog.py assemble` folds them in at release time, newest first. Read `changelog.d/` for what has reached `main` since.
+
 ### Breaking
 
 - **The formatter reads the source in one frame and copies what it cannot parse byte for byte (ADR 0009, phase B)**: `format_source` and every surface on it (`rledger format`, the LSP, WASM, FFI) no longer rewrite the source before parsing it (the CRLF fold and the exceptions that undid it are gone). A directive or region holding a parse error is now copied exactly as written: its trailing blanks, its own CRLF line endings and a whitespace-only line inside it are kept, and a broken last line gets no final newline (adding one is a change to text the formatter does not own, and could change how the line reads: `2024-01-01 A; ` read a comment once a newline followed it). Lines the formatter writes are still LF, and a clean file formats as before (no `format_compat` fixture changed). Formatting is now a fixed point by construction: the result is returned only when formatting it again gives it again.

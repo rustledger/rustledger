@@ -14,8 +14,7 @@
 //!
 //! Every asset, liability, income and expense account must match beancount
 //! exactly, lot by lot. Equity is compared at cost: beancount and rledger
-//! split the same opening equity differently between accounts (rledger's
-//! clamp keeps a held lot's cost on its opening contra, #1656; bean-query's
+//! split the same opening equity differently between accounts (bean-query's
 //! `OPEN ON` books pre-window conversions to `Equity:Conversions:Previous`),
 //! and rledger's clamp books no end-of-window conversions entry, so
 //! `Equity:Conversions:Current` is left out of that comparison and checked
@@ -530,9 +529,15 @@ fn windowed_journal_lists_openings_then_the_window() {
         ],
         "{narrations:?}"
     );
+    // The opening balances are dated the day before the window, as
+    // beancount's `clamp_opt` dates them (#3236); everything else is in it.
     for t in txns {
         let date = t["date"].as_str().unwrap();
-        assert!(date.starts_with("2023-"), "{date} is outside the window");
+        if t["flag"] == "S" {
+            assert_eq!(date, "2022-12-31", "an opening balance");
+        } else {
+            assert!(date.starts_with("2023-"), "{date} is outside the window");
+        }
     }
     // The opening balances come first and carry the pad's 40 USD into the
     // wallet: the clamp runs over the pad-expanded ledger.
@@ -753,7 +758,7 @@ fn windowed_register_opening_balance_is_exact_and_stable() {
 Transaction Register
 ================================================================================
 
-2016-01-01 S Opening balance
+2015-12-31 S Opening balance
   Equity:Earnings:Previous                           -0.000000000000000000000000011 USD | -0.000000000000000000000000011 USD
   Equity:Opening-Balances                            0.000000000000000000000000011 USD |
 
@@ -763,4 +768,395 @@ Transaction Register
     for run_no in 0..10 {
         assert_eq!(run(&bin, &args), want, "run {run_no}");
     }
+}
+
+/// `balances` without its zero entries, nor accounts left with none.
+fn nonzero(balances: Balances) -> Balances {
+    balances
+        .into_iter()
+        .map(|(account, positions)| {
+            let positions: BTreeMap<String, Decimal> = positions
+                .into_iter()
+                .filter(|(_, u)| !u.is_zero())
+                .collect();
+            (account, positions)
+        })
+        .filter(|(_, positions)| !positions.is_empty())
+        .collect()
+}
+
+/// #3236 defect 1: a sale on the window's first day. The opening summary
+/// was dated on that day and sorted after the sale, so the sale was booked
+/// before the lot it sells (`No matching lot`, or `Not enough units` under
+/// AVERAGE). beancount dates the summary the day before.
+const FIRST_DAY_SALE: &str = r#"
+2020-01-01 open Assets:Broker
+2020-01-01 open Assets:Cash USD
+2020-01-01 open Income:Gains USD
+
+2020-01-02 * "Buy"
+  Assets:Broker  10 X {10 USD}
+  Assets:Cash  -100 USD
+
+2020-01-03 * "Sell"
+  Assets:Broker  -5 X {10 USD} @ 12 USD
+  Assets:Cash     60 USD
+  Income:Gains
+"#;
+
+/// #3236 defect 2: the contra account already holds EUR without a cost (from
+/// `Assets:A`'s summary) when `Assets:B`'s lot is summarized. The contra leg
+/// used to be the lot negated, a reduction of `Equity:Opening-Balances` that
+/// matched no lot. beancount's contra leg is the lot's weight, `-11.00 USD`.
+const CONTRA_HOLDS_THE_COMMODITY: &str = r#"
+2020-01-01 open Assets:A
+2020-01-01 open Assets:B
+2020-01-01 open Assets:Cash USD
+2020-01-01 open Expenses:Fees
+
+2020-01-02 * "Spend 1 EUR"
+  Assets:A       -1 EUR
+  Expenses:Fees   1 EUR
+
+2020-01-02 * "Buy EUR at cost"
+  Assets:B       10 EUR {1.10 USD}
+  Assets:Cash   -11.00 USD
+
+2020-02-01 * "after"
+  Assets:Cash    -1.00 USD
+  Expenses:Fees   1.00 USD
+"#;
+
+/// Every windowed report runs over the clamped stream: `balances`,
+/// `balsheet` and `income` book it again, and `register` sums it.
+fn assert_windowed_reports_run(bin: &PathBuf, path: &str, from: &str, label: &str) {
+    for report in [
+        "balances", "balsheet", "income", "holdings", "journal", "register",
+    ] {
+        let out = run_raw(bin, &["report", path, report, "--from", from]);
+        assert!(
+            out.status.success(),
+            "{label}: report {report} --from {from} failed: {}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
+
+#[test]
+fn test_windowed_reports_book_a_sale_on_the_first_day() {
+    let bin = require_rledger!();
+    for method in [
+        "STRICT",
+        "STRICT_WITH_SIZE",
+        "FIFO",
+        "LIFO",
+        "HIFO",
+        "AVERAGE",
+    ] {
+        let source = format!("option \"booking_method\" \"{method}\"\n{FIRST_DAY_SALE}");
+        let f = write_fixture(&source);
+        assert_windowed_reports_run(&bin, f.path().to_str().unwrap(), "2020-01-03", method);
+        if method == "AVERAGE" {
+            continue;
+        }
+        // beancount 3.2.3 `clamp_opt(entries, 2020-01-03, …)`, realized.
+        assert_eq!(
+            nonzero(balances_report(&bin, f.path(), &["--from", "2020-01-03"])),
+            oracle(&[
+                ("Assets:Broker", "X {10 USD}", "5"),
+                ("Assets:Cash", "USD", "-40"),
+                ("Income:Gains", "USD", "-10"),
+            ]),
+            "{method}",
+        );
+    }
+}
+
+#[test]
+fn test_windowed_opening_balance_is_dated_the_day_before() {
+    let bin = require_rledger!();
+    let f = write_fixture(FIRST_DAY_SALE);
+    let path = f.path().to_str().unwrap();
+    let v = json(
+        &bin,
+        &[
+            "report",
+            path,
+            "-f",
+            "json",
+            "journal",
+            "--from",
+            "2020-01-03",
+        ],
+    );
+    let rows: Vec<(&str, &str, &str)> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["date"].as_str().unwrap(),
+                t["flag"].as_str().unwrap(),
+                t["narration"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("2020-01-02", "S", "Opening balance"),
+            ("2020-01-02", "S", "Opening balance"),
+            ("2020-01-03", "*", "Sell"),
+        ],
+    );
+}
+
+#[test]
+fn test_windowed_contra_takes_the_lots_weight() {
+    let bin = require_rledger!();
+    let f = write_fixture(CONTRA_HOLDS_THE_COMMODITY);
+    assert_windowed_reports_run(&bin, f.path().to_str().unwrap(), "2020-01-10", "contra");
+    // beancount 3.2.3 `clamp_opt(entries, 2020-01-10, …)`, realized: the
+    // contra account nets to zero and holds no lot.
+    assert_eq!(
+        nonzero(balances_report(&bin, f.path(), &["--from", "2020-01-10"])),
+        oracle(&[
+            ("Assets:A", "EUR", "-1"),
+            ("Assets:B", "EUR {1.10 USD}", "10"),
+            ("Assets:Cash", "USD", "-12.00"),
+            ("Equity:Earnings:Previous", "EUR", "1"),
+            ("Expenses:Fees", "USD", "1.00"),
+        ]),
+    );
+}
+
+/// An AVERAGE account opens the window with the one pooled lot it holds, as
+/// the booking engine realizes it (and BQL's `OPEN ON` opens it), not with
+/// each reduction left beside the lots it reduced (#1985), so the windowed
+/// balance sheet ends where the whole ledger does.
+#[test]
+fn test_windowed_average_account_opens_with_its_pool() {
+    const POOL: &str = r#"option "booking_method" "AVERAGE"
+
+2020-01-01 open Assets:Broker
+2020-01-01 open Assets:Cash USD
+2020-01-01 open Income:Gains USD
+
+2020-01-02 * "Buy"
+  Assets:Broker  10 X {10 USD}
+  Assets:Cash  -100 USD
+
+2020-01-03 * "Buy"
+  Assets:Broker  20 X {13 USD}
+  Assets:Cash  -260 USD
+
+2020-01-04 * "Sell"
+  Assets:Broker  -6 X {} @ 15 USD
+  Assets:Cash     90 USD
+  Income:Gains
+
+2020-01-05 * "Sell"
+  Assets:Broker  -4 X {} @ 15 USD
+  Assets:Cash     60 USD
+  Income:Gains
+"#;
+    let bin = require_rledger!();
+    let f = write_fixture(POOL);
+    let path = f.path().to_str().unwrap();
+    assert_windowed_reports_run(&bin, path, "2020-01-05", "AVERAGE");
+    let held = |b: Balances| -> Balances {
+        nonzero(b)
+            .into_iter()
+            .filter(|(account, _)| account.starts_with("Assets:"))
+            .collect()
+    };
+    let whole = held(balances_report(&bin, f.path(), &[]));
+    assert_eq!(
+        held(balances_report(&bin, f.path(), &["--from", "2020-01-05"])),
+        whole,
+    );
+    assert_eq!(whole["Assets:Broker"].len(), 1, "one pooled lot: {whole:?}");
+}
+
+/// Minimal versions of the corpus ledgers `report balances --from` failed
+/// on (#3236): a sale, or a split, on the window's first day, under each
+/// booking method the booking benchmark generates, and the ledger2beancount
+/// lot ledger whose contra account held a commodity without a cost. Every
+/// windowed report runs, and the windowed balance sheet ends where the whole
+/// ledger's does.
+#[test]
+fn test_windowed_reports_run_on_the_ledgers_that_failed() {
+    // (name, --from, ledger)
+    let lot_sale = |method: &str, spec: &str| {
+        format!(
+            r#"option "booking_method" "{method}"
+2002-01-01 open Assets:Broker
+2002-01-01 open Assets:Cash USD
+2002-01-01 open Income:Gains USD
+2002-01-02 * "Buy ACME"
+  Assets:Broker  10 ACME {{100.00 USD}}
+  Assets:Cash  -1000.00 USD
+2002-01-03 * "Buy ACME"
+  Assets:Broker  10 ACME {{110.00 USD}}
+  Assets:Cash  -1100.00 USD
+2002-01-03 * "Buy BOLT"
+  Assets:Broker  5 BOLT {{40.00 USD}}
+  Assets:Cash  -200.00 USD
+2002-01-04 * "Sell ACME"
+  Assets:Broker  -4 ACME {spec} @ 120.00 USD
+  Assets:Cash  480.00 USD
+  Income:Gains
+2002-01-05 * "Buy BOLT"
+  Assets:Broker  5 BOLT {{42.00 USD}}
+  Assets:Cash  -210.00 USD
+"#
+        )
+    };
+    let mut cases: Vec<(String, &str, String)> = vec![
+        (
+            "beancount-blog-examples chapter-4/5".into(),
+            "2024-01-30",
+            "2024-01-01 open Assets:Brokerage:AAPL AAPL\n\
+             2024-01-01 open Assets:Bank USD\n\
+             2024-01-01 open Income:Gains USD\n\
+             2024-01-10 * \"Buy AAPL\"\n  Assets:Brokerage:AAPL  10 AAPL {150.00 USD}\n  \
+             Assets:Bank  -1500.00 USD\n\
+             2024-01-30 * \"Sell AAPL\"\n  Assets:Brokerage:AAPL  -5 AAPL {150.00 USD} @ 180.00 USD\n  \
+             Assets:Bank  900.00 USD\n  Income:Gains\n"
+                .into(),
+        ),
+        (
+            "fava-portfolio-returns example_stock".into(),
+            "2020-06-01",
+            "option \"booking_method\" \"FIFO\"\n\
+             2020-01-01 open Assets:CORP\n\
+             2020-01-01 open Assets:Cash USD\n\
+             2020-01-01 open Income:PnL USD\n\
+             2020-01-01 open Expenses:Fees USD\n\
+             2020-02-01 * \"Buy 200 CORP\"\n  Assets:Cash  -210 USD\n  Assets:CORP  200 CORP {1 USD}\n  \
+             Expenses:Fees  10 USD\n\
+             2020-05-01 * \"Buy 100 CORP\"\n  Assets:Cash  -310 USD\n  Assets:CORP  100 CORP {3 USD}\n  \
+             Expenses:Fees  10 USD\n\
+             2020-06-01 * \"Sell 50 CORP\"\n  Assets:Cash  90 USD\n  Assets:CORP  -50 CORP {}\n  \
+             Income:PnL  -50 USD\n  Expenses:Fees  10 USD\n"
+                .into(),
+        ),
+        (
+            "fava-portfolio-returns stock_split".into(),
+            "2020-02-01",
+            "2020-01-01 open Assets:ETrade:CORPSPL\n\
+             2020-01-01 open Assets:ETrade:Cash USD\n\
+             2020-01-01 open Expenses:Fees USD\n\
+             2020-01-01 * \"Buy 50 CORPSPL\"\n  Assets:ETrade:Cash  -110.00 USD\n  \
+             Assets:ETrade:CORPSPL  50 CORPSPL {1.00 USD}\n  Expenses:Fees\n\
+             2020-02-01 * \"CORPSPL Stock split 10:1\"\n  Assets:ETrade:CORPSPL  -50 CORPSPL {}\n  \
+             Assets:ETrade:CORPSPL  500 CORPSPL {0.10 USD}\n"
+                .into(),
+        ),
+        (
+            "beancount-import vanguard_invalid_journal".into(),
+            "2011-07-15",
+            "2011-01-01 open Assets:Vanguard:VFINX VFINX\n\
+             2011-01-01 open Assets:Vanguard:Cash USD\n\
+             2011-01-01 open Income:Gains USD\n\
+             2011-07-01 * \"BUYMF\"\n  Assets:Vanguard:VFINX  100.000 VFINX {90 USD}\n  \
+             Assets:Vanguard:Cash  -9000.000 USD\n\
+             2011-07-15 * \"SELLMF\"\n  Assets:Vanguard:VFINX  -42.123 VFINX {} @ 100 USD\n  \
+             Assets:Vanguard:Cash  4212.300 USD\n  Income:Gains\n"
+                .into(),
+        ),
+        (
+            "ledger2beancount tests_lots".into(),
+            "2020-01-10",
+            CONTRA_HOLDS_THE_COMMODITY.into(),
+        ),
+    ];
+    for method in ["STRICT", "STRICT_WITH_SIZE"] {
+        cases.push((
+            format!("booking benchmark {method}"),
+            "2002-01-04",
+            lot_sale(method, "{100.00 USD, 2002-01-02}"),
+        ));
+    }
+    for method in ["FIFO", "LIFO", "HIFO", "AVERAGE"] {
+        cases.push((
+            format!("booking benchmark {method}"),
+            "2002-01-04",
+            lot_sale(method, "{}"),
+        ));
+    }
+
+    let bin = require_rledger!();
+    for (name, from, source) in &cases {
+        let f = write_fixture(source);
+        let path = f.path().to_str().unwrap();
+        let check = Command::new(&bin)
+            .args(["check", path])
+            .output()
+            .expect("run rledger check");
+        assert!(
+            check.status.success(),
+            "{name}: fixture must check clean: {}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr),
+        );
+        assert_windowed_reports_run(&bin, path, from, name);
+        let held = |b: Balances| -> Balances {
+            nonzero(b)
+                .into_iter()
+                .filter(|(account, _)| account.starts_with("Assets:"))
+                .collect()
+        };
+        assert_eq!(
+            held(balances_report(&bin, f.path(), &["--from", from])),
+            held(balances_report(&bin, f.path(), &[])),
+            "{name}: the windowed balance sheet ends where the ledger does",
+        );
+    }
+}
+
+/// A lot bought at a total cost opens the window weighing
+/// `99.99999999999999999999999999 USD`, its cost amount as beancount's
+/// `clamp_opt` weighs it, and every windowed report runs over it. (Beside a
+/// second such weight, `register`'s running total can need more digits than
+/// a `Decimal` holds, and `register` refuses that sum: #3237.)
+#[test]
+fn test_windowed_reports_run_over_a_total_cost_lot() {
+    const TOTAL_COST: &str = r#"
+2020-01-01 open Assets:Broker
+2020-01-01 open Assets:Cash USD
+
+2020-01-02 * "Buy"
+  Assets:Broker  3 X {{100 USD}}
+  Assets:Cash  -100 USD
+
+2020-03-01 * "after"
+  Assets:Cash     1 USD
+  Assets:Broker  -1 USD
+"#;
+    let bin = require_rledger!();
+    let f = write_fixture(TOTAL_COST);
+    let path = f.path().to_str().unwrap();
+    assert_windowed_reports_run(&bin, path, "2020-02-01", "total cost");
+    let v = json(
+        &bin,
+        &[
+            "report",
+            path,
+            "-f",
+            "json",
+            "journal",
+            "--from",
+            "2020-02-01",
+        ],
+    );
+    let contra: Vec<&str> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["postings"].as_array().unwrap())
+        .filter(|p| p["account"] == "Equity:Opening-Balances")
+        .map(|p| p["amount"].as_str().unwrap())
+        .collect();
+    assert_eq!(contra, ["-99.99999999999999999999999999", "100"], "{v}");
 }

@@ -99,7 +99,7 @@ With that option, `FY2024` is 2023-04-01 through 2024-03-31 and `FY2024-Q1` is A
 
 **The window clamps the ledger; it does not filter it.** Reports run over the ledger as Fava's time filter presents it (through the same clamp `rustfava` uses, modeled on beancount's `clamp_opt`):
 
-- Activity before the window becomes one opening-balance transaction per account, against `account_previous_balances` (`Equity:Opening-Balances` by default).
+- Activity before the window becomes one opening-balance transaction per account, dated the day before the window, against `account_previous_balances` (`Equity:Opening-Balances` by default). Each position is carried in with its lot and balanced by its cost amount, as beancount's `clamp_opt` writes it. An AVERAGE account carries in its one pooled lot.
 - Income and expenses before the window are rolled into `account_previous_earnings` (`Equity:Earnings:Previous`).
 - Nothing on or after `--to` is included.
 

@@ -889,12 +889,14 @@ fn session_clamp_preserves_cost_basis() -> Result<()> {
     Ok(())
 }
 
-/// #1656: a held-at-cost lot summarized into the clamp opening balance must keep
-/// its cost on the `Equity:Opening-Balances` contra, so the opening transaction
-/// balances by weight. The component's `clamp` is what rustfava uses for time
-/// filtering; a bare-units contra breaks any at-cost view of the clamped ledger.
+/// #1656: the clamp opening balance of a held-at-cost lot must balance by
+/// weight. The component's `clamp` is what rustfava uses for time filtering; a
+/// bare-units contra breaks any at-cost view of the clamped ledger. #3236: the
+/// contra is the lot's weight in its cost currency, as beancount's `clamp_opt`
+/// writes it, never the lot negated (which booked a lot on the contra
+/// account), and the summary is dated the day before the window.
 #[test]
-fn clamp_opening_balance_contra_keeps_cost() -> Result<()> {
+fn clamp_opening_balance_contra_is_the_lots_weight() -> Result<()> {
     use rustledger::ledger::types::Directive;
     if !component_built() {
         return Ok(());
@@ -924,17 +926,30 @@ fn clamp_opening_balance_contra_keeps_cost() -> Result<()> {
             _ => None,
         })
         .expect("an Opening balance transaction is synthesized");
-    let xyz_contra = opening
+    assert_eq!(
+        opening.date, "2013-12-31",
+        "dated the day before the window"
+    );
+    let legs: Vec<(&str, String, bool)> = opening
         .postings
         .iter()
-        .find(|p| {
-            p.account == "Equity:Opening-Balances"
-                && p.units.as_ref().is_some_and(|u| u.currency == "XYZ")
+        .map(|p| {
+            let units = p.units.as_ref().expect("synthesized legs carry units");
+            (
+                p.account.as_str(),
+                format!("{} {}", units.number, units.currency),
+                p.cost.is_some(),
+            )
         })
-        .expect("an Equity:Opening-Balances contra for the XYZ lot");
-    assert!(
-        xyz_contra.cost.is_some(),
-        "held-at-cost contra must keep its cost through the component clamp (#1656)",
+        .collect();
+    assert_eq!(
+        legs,
+        [
+            ("Assets:MC", "50 USD".to_string(), false),
+            ("Equity:Opening-Balances", "-50 USD".to_string(), false),
+            ("Assets:MC", "1 XYZ".to_string(), true),
+            ("Equity:Opening-Balances", "-50 USD".to_string(), false),
+        ],
     );
     handle.resource_drop(&mut store)?;
     Ok(())

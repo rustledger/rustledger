@@ -2580,6 +2580,8 @@ impl SessionState {
                 &self.options.name_equity,
                 &self.options.account_previous_earnings,
             ),
+            // The held ledger's effective method, as its load resolved it.
+            booking_method: booking_method_from(&self.options.booking_method),
         }
     }
 

@@ -279,7 +279,7 @@ Distributed via GitHub Releases only (not the VS Code Marketplace). Users downlo
 | Docker | `ghcr.io/rustledger/rustledger` |
 | Homebrew | `homebrew-core` (official) |
 | Scoop | `rustledger/scoop-rustledger` |
-| COPR | `copr.fedorainfracloud.org/rustledger` |
+| COPR | `copr.fedorainfracloud.org/coprs/robcohen/rustledger` |
 | AUR | `rustledger`, `rustledger-bin` |
 
 ## Trusted Publishing

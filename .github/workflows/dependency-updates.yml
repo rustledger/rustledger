@@ -1,0 +1,77 @@
+# Nightly report of every dependency with a newer version, kept in ONE
+# tracking issue ("Dependency updates available"), the way nightly-health.yml
+# keeps #3151.
+#
+# Replaces Dependabot version-update PRs (.github/dependabot.yml is gone):
+# those were one PR per ecosystem per week, each re-running the whole CI
+# matrix on a free-plan org capped at 20 concurrent runners, and they could
+# not see flake.lock, the Rust toolchain pin, the benchmark tools or the CI
+# tool versions. This sees all of them, applies nothing, and leaves every bump
+# to a human; see scripts/dependency-updates.py for the sources.
+#
+# Security is unaffected: Dependabot security alerts and security-update PRs
+# are repository settings (still on), and advisories fail CI daily in
+# security.yml (cargo deny advisories, npm audit).
+#
+# A source that cannot be checked turns the run red (after the issue is
+# written), so nightly-health.yml reports it instead of the report quietly
+# shrinking.
+name: Dependency Updates
+on:
+  schedule:
+    # 05:30 UTC: after the 03:00-04:30 nightlies, before nightly-health
+    # (08:00) reads the night's results.
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Comma-separated subset: cargo,nix,actions,pins,npm (empty = all)'
+        required: false
+        default: ''
+        type: string
+  # A change to the script or this file runs the SELF-TEST only: no network
+  # check, no token, no issue write. Same split as nightly-health.yml.
+  pull_request:
+    paths:
+      - 'scripts/dependency-updates.py'
+      - '.github/workflows/dependency-updates.yml'
+permissions:
+  contents: read
+concurrency:
+  group: dependency-updates-${{ github.event.pull_request.number || github.event_name }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  report:
+    name: Dependency update report
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write # the tracking issue (not used on pull_request)
+    env:
+      # No compilation happens here (`cargo update --dry-run`, `cargo
+      # metadata`), so no sccache, no -Dwarnings.
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Self-test
+        run: python3 -I scripts/dependency-updates.py --self-test
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        if: github.event_name != 'pull_request'
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        if: github.event_name != 'pull_request'
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+      - name: Check every source and update the tracking issue
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPS_ONLY: ${{ inputs.only }}
+        run: python3 -I scripts/dependency-updates.py --publish

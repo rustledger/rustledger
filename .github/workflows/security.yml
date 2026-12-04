@@ -75,3 +75,34 @@ jobs:
 
           # Run scan
           ./gitleaks detect --config .gitleaks.toml --source . --verbose --redact
+
+  # npm advisories, daily, for the two published npm packages. Dependabot
+  # version-update PRs used to be the only automated thing that ever touched
+  # these lockfiles; with them gone (dependency-updates.yml reports versions
+  # instead), a new advisory against an unchanged lockfile must still go red
+  # the day it is published, exactly like `deny-advisories` above does for
+  # Cargo.lock. nightly-health.yml surfaces a red scheduled run.
+  #
+  # `--package-lock-only`: audits the committed lockfile, no install.
+  # `--audit-level=high`: high and critical fail; lower ones are listed.
+  npm-audit:
+    name: npm audit (${{ matrix.package }}, daily)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [mcp-server, vscode]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+      - name: Audit the committed lockfile
+        working-directory: packages/${{ matrix.package }}
+        run: npm audit --package-lock-only --audit-level=high

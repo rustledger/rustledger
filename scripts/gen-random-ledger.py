@@ -491,6 +491,9 @@ class Gen:
                 try:
                     r.choice((self.shape_expense, self.shape_salary, self.shape_split))()
                 except Skip:
+                    # A shape that cannot apply in the current state (no
+                    # account or lot to use) is skipped on purpose; the
+                    # pushed block simply gets fewer entries.
                     pass
         finally:
             self.in_push = False

@@ -11,7 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Skip validation for bot PRs (they use their own naming conventions)
-    if: github.actor != 'dependabot[bot]' && github.actor != 'github-actions[bot]'
+    # Keyed on the PR's author, not the actor (see dependabot-auto-merge.yml).
+    if: github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'github-actions[bot]'
     steps:
       - name: Check branch name
         env:

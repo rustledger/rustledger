@@ -32,11 +32,14 @@ jobs:
     # and the commit step updates `repos/$REPO/git/refs/heads/$BRANCH`, neither of
     # which reaches a branch in a fork, so a maintainer's fork PR used to fail
     # partway. Skip it up front instead.
+    # The dependabot test is on the PR's author (see dependabot-auto-merge.yml
+    # for why not `github.actor`). The rustledger-bot test stays on the actor
+    # on purpose: it stops this workflow re-running on its OWN push.
     if: |
       github.actor != 'rustledger-bot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (
-        github.actor == 'dependabot[bot]' ||
+        github.event.pull_request.user.login == 'dependabot[bot]' ||
         github.event.pull_request.author_association == 'OWNER' ||
         github.event.pull_request.author_association == 'MEMBER'
       )

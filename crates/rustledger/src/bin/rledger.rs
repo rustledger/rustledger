@@ -365,6 +365,10 @@ fn exit_with_error(e: &anyhow::Error, code: u8) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     eprintln!("error: {}", render_error(e));
+    // A missing input file exits 2 whichever command was given it (#3240).
+    if rustledger::cmd::InputNotFound::is_in(e) {
+        return ExitCode::from(rustledger::cmd::InputNotFound::EXIT_CODE);
+    }
     ExitCode::from(code)
 }
 
@@ -439,9 +443,13 @@ fn main() -> ExitCode {
             }
         }
         Commands::Query { mut args } => {
-            // If no file specified, try to get from config
+            // If no file specified, take it from config; with neither, it is
+            // a usage error, exit 2, as for `report` (#3240).
             if args.file.is_none() && args.generate_completions.is_none() {
-                args.file = config.effective_file_path(profile_ref);
+                match require_file(None, &config, profile_ref) {
+                    Ok(file) => args.file = Some(file),
+                    Err(code) => return code,
+                }
             }
             // Apply command-specific format default from config
             if args.format.is_none()

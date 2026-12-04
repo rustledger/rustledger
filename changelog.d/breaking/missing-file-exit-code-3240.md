@@ -1,0 +1,1 @@
+- **A ledger file that does not exist exits 2 in every command**: `query`, `report`, `doctor` and `price -f` exited 1 for it, where `check` and `format` exited 2. Each now reports `file not found: <path>` and exits 2, the code for a command that could not run on its input; a script that tested for 1 must test for 2 (#3240).

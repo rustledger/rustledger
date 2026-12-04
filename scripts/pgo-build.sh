@@ -9,7 +9,7 @@
 # PowerShell in release-build.yml, with its own copy of the workload generator.)
 #
 # What it builds: `[profile.release]` (thin LTO, codegen-units = 1, strip),
-# `--no-default-features --features mimalloc`, over the workspace's default
+# `--locked --no-default-features --features mimalloc`, over the workspace's default
 # members as the release does, instrumented, trained on ten `rledger check`
 # runs over a generated 10K-transaction ledger, then rebuilt with the profile.
 #
@@ -66,7 +66,7 @@ target_dir=$(cargo metadata --no-deps --format-version 1 |
 rledger="$target_dir/$host/release/rledger"
 
 # Step 1: Build instrumented binary
-cargo pgo build -- --no-default-features --features mimalloc
+cargo pgo build -- --locked --no-default-features --features mimalloc
 
 # Step 2: Run workload to collect profile data
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -74,6 +74,6 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 # Step 3: Build optimized binary using profile data
-cargo pgo optimize build -- --no-default-features --features mimalloc
+cargo pgo optimize build -- --locked --no-default-features --features mimalloc
 
 echo "$rledger"

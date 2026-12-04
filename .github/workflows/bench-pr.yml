@@ -74,10 +74,16 @@ jobs:
           # The wasm/ (wasm-bindgen package) and ffi/ (wasip2 component)
           # fuel workloads.
           targets: wasm32-unknown-unknown, wasm32-wasip2
+      # Restore only, never save. This workflow runs only on PRs, and a cache
+      # saved on a PR ref is readable by that PR alone: each one wrote ~800 MB
+      # that helped only its own re-pushes, while the repo sat at 11.3 of its
+      # 10 GB Actions cache and those entries evicted main's. Nothing saves a
+      # `bench-pr` key on main, so this restore normally finds nothing; it is
+      # kept so a key seeded later (for example from a main-side run) is used.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          cache-on-failure: true
           prefix-key: bench-pr
+          save-if: false
       # Builds the rustledger-wasm package as release-build.yml ships it
       # (`wasm-pack build --target web --release`, wasm-opt included).
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8

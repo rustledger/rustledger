@@ -54,8 +54,9 @@ pub fn validate_document(
         );
     }
 
-    // Check if document file exists (if enabled)
-    if state.options.check_documents {
+    // Check if document file exists (if enabled, and not in raw mode, where
+    // beancount's `documents` plugin that checks it does not run, #3239)
+    if state.options.looks_for_documents() {
         // Cache should have an entry for every Document we encounter
         // because both walk the same `directives` slice. A miss would
         // indicate a divergence bug between the pre-pass and this

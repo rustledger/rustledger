@@ -73,6 +73,11 @@ pub fn validate_pad(
     // the balance it satisfies sees it. The amounts are
     // `rustledger_booking::plan_pads`', the same `process_pads` writes out
     // (`crate::PadState`).
+    // Neither when the built-in `pad` plugin does not run (raw mode,
+    // #3239): beancount inserts no padding and reports no unused pad then.
+    if !state.options.builtin_plugins {
+        return;
+    }
     let LedgerState {
         pads,
         inventories,

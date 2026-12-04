@@ -876,7 +876,10 @@ use crate::types::{Error, LedgerOptions};
 /// into a table of the distinct strings stored once after the payload
 /// (`rustledger_core::intern::WithStringTable`), where each occurrence was its
 /// own string. A LAYOUT change: a v175 blob would read string bytes as indices.
-pub const CACHE_VERSION: u32 = 176;
+/// v177: loader v92 (#3229): a non-zero number that `rust_decimal` would
+/// round to zero is a parse error at the number, where it loaded as zero in a
+/// file that loaded clean.
+pub const CACHE_VERSION: u32 = 177;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -908,7 +911,7 @@ pub const CACHE_VERSION: u32 = 176;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 91;
+const LOADER_CACHE_VERSION_PIN: u32 = 92;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

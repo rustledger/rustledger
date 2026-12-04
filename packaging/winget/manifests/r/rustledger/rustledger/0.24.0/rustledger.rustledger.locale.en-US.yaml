@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+PackageIdentifier: rustledger.rustledger
+PackageVersion: 0.24.0
+PackageLocale: en-US
+Publisher: rustledger
+PublisherUrl: https://github.com/rustledger
+PublisherSupportUrl: https://github.com/rustledger/rustledger/issues
+Author: Rustledger Contributors
+PackageName: rustledger
+PackageUrl: https://rustledger.github.io
+License: GPL-3.0-only
+LicenseUrl: https://github.com/rustledger/rustledger/blob/v0.24.0/LICENSE
+ShortDescription: Fast, pure Rust implementation of Beancount double-entry accounting
+Description: |-
+  rustledger is a pure Rust implementation of Beancount, the plain-text
+  double-entry bookkeeping language. It reads Beancount ledgers unchanged and
+  provides `rledger` (check, format, query with BQL, reports, importing, price
+  fetching), `rledger-lsp` (a language server for editors) and `ag-rledger` (an
+  agent-oriented CLI that answers with JSON envelopes).
+Moniker: rledger
+Tags:
+  - accounting
+  - beancount
+  - bookkeeping
+  - double-entry
+  - finance
+  - ledger
+  - plaintext-accounting
+ReleaseNotesUrl: https://github.com/rustledger/rustledger/releases/tag/v0.24.0
+Documentations:
+  - DocumentLabel: Documentation
+    DocumentUrl: https://rustledger.github.io
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

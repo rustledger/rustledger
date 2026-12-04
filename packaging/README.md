@@ -74,8 +74,8 @@ tag itself, so the version in the spec must be bumped before tagging (see
 
 Not packaged. A Launchpad PPA (`ppa:robcohen/rustledger`) exists but holds
 **no packages**, so do not point users at it. There is no `debian/`
-directory. Debian and Ubuntu users can use the release binaries, `cargo
-binstall rustledger`, Homebrew on Linux, or Nix.
+directory. Debian and Ubuntu users can use the release binaries,
+`cargo binstall rustledger`, Homebrew on Linux, or Nix.
 
 If a PPA is ever set up:
 

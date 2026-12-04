@@ -5,17 +5,21 @@ use anyhow::Result;
 use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;
 use rustledger_core::{
-    Directive, OverflowError, Posting, checked_add_exact, decimal_from_big_exact,
-    decimal_from_big_python_scale, to_bigdecimal,
+    AmountNumberFormat, Directive, DisplayContext, OverflowError, Posting, checked_add_exact,
+    decimal_from_big_exact, decimal_from_big_python_scale, to_bigdecimal,
 };
 use rustledger_ops::clamp::is_opening_summary;
 use std::fmt::Write as _;
 use std::io::Write;
 
 /// One currency of a [`RunningTotal`]: its number, its rendering
-/// (`{number} {currency}`), and where that rendering sits in the total shown.
+/// (`{number} {currency}`, the number at the ledger's display precision), and
+/// where that rendering sits in the total shown.
 struct Balance<'a> {
     currency: &'a str,
+    /// How `currency`'s numbers are shown, resolved once from the report's
+    /// [`DisplayContext`] when the currency first appears.
+    format: AmountNumberFormat,
     number: Decimal,
     /// The exact total, while it needs more digits than a `Decimal` holds
     /// (`number` is then unused). See [`RunningTotal::step`].
@@ -32,14 +36,23 @@ struct Balance<'a> {
 /// filter matched, shown as `200.00 EUR, -220.00 USD` — every currency seen,
 /// sorted, zero balances dropped (hledger's mixed amount).
 ///
+/// Each number is summed exactly and SHOWN at the ledger's display precision
+/// for its currency (`DisplayContext::format_amount_number`, the path the
+/// balance reports render through), as bean-query's running `balance` column
+/// and Fava's journal show it: `5.33 USD` in a 2-place ledger, not
+/// `5.3333333333333333333333333334 USD`, and a residue of `-1E-28` as
+/// `-0.00 USD`. Only a total that is exactly zero is dropped.
+///
 /// The total shown is kept between rows and patched: a posting re-renders
 /// the one currency it moved and splices it in place. Rendering every
 /// currency on every row was two thirds of a register over hledger's
 /// benchmark journal, where a row moves one currency and shows up to 26. Only
 /// a currency appearing or dropping to zero rebuilds the line, from each
 /// currency's kept rendering.
-#[derive(Default)]
 struct RunningTotal<'a> {
+    /// How each currency's number is shown: the report surface's
+    /// [`DisplayContext`].
+    ctx: &'a DisplayContext,
     /// Sorted by currency, as shown.
     balances: Vec<Balance<'a>>,
     /// The total as last rendered.
@@ -51,6 +64,17 @@ struct RunningTotal<'a> {
 }
 
 impl<'a> RunningTotal<'a> {
+    /// An empty total, shown through `ctx`.
+    const fn new(ctx: &'a DisplayContext) -> Self {
+        Self {
+            ctx,
+            balances: Vec::new(),
+            shown: String::new(),
+            moved: false,
+            rebuild: false,
+        }
+    }
+
     /// Move the total by `posting` if `account_filter` matched it (every
     /// posting when there is no filter).
     fn step(
@@ -73,6 +97,7 @@ impl<'a> RunningTotal<'a> {
                     i,
                     Balance {
                         currency,
+                        format: self.ctx.amount_number_format(currency),
                         number: Decimal::ZERO,
                         exact: None,
                         rendered: String::new(),
@@ -183,30 +208,52 @@ impl<'a> RunningTotal<'a> {
 }
 
 impl Balance<'_> {
-    /// Render the moved number.
+    /// Render the moved number at the display precision for its currency.
     ///
-    /// A total a `Decimal` holds is shown as it is, every digit. A total kept
-    /// exact is shown the same way, every digit of the exact sum, so the
-    /// column reads alike whichever tier a row's total came from.
+    /// A total a `Decimal` holds is shown as
+    /// [`DisplayContext::format_amount_number`] shows it, as every balance
+    /// report's numbers are (#1750), through the currency's resolved
+    /// [`AmountNumberFormat`] (one lookup per currency, not per row): rounded half-even (Python's default context, which
+    /// bean-query quantizes in), padded to the precision, the sign kept on a
+    /// rounded-away negative (`-0.00`), thousands separators where the
+    /// surface takes them.
     ///
-    /// Stricter than Python, deliberately (the #1240 exact-residual tier):
-    /// bean-query's running `balance` column sums in its 28-digit context, so
-    /// on #3237's ledger its `-600.206666666666666666666666700 USD` is
-    /// `-600.206666666666666666666666671 USD` here, the postings' exact sum.
+    /// A total kept exact (#3237) is rounded ONCE, from its exact value, to
+    /// the same precision, then shown the same way. Stricter than Python,
+    /// deliberately (the #1240 exact-residual tier): bean-query sums in its
+    /// 28-digit context and quantizes that, rounding twice; the two differ
+    /// only when the 28-digit sum lands on a half at the display precision.
     fn rerender(&mut self) {
         self.rendered.clear();
         match &self.exact {
-            None => {
-                // Writing to a `String` cannot fail.
-                let _ = write!(self.rendered, "{} {}", self.number, self.currency);
-            }
-            Some(exact) => {
-                self.rendered.push_str(&exact.to_plain_string());
-                self.rendered.push(' ');
-                self.rendered.push_str(self.currency);
-            }
+            None => self.format.push_to(self.number, &mut self.rendered),
+            Some(exact) => push_exact(exact, self.format, &mut self.rendered),
         }
+        self.rendered.push(' ');
+        self.rendered.push_str(self.currency);
         self.stale = false;
+    }
+}
+
+/// Append an exact total (one a `Decimal` cannot hold) at `format`'s
+/// precision, as [`AmountNumberFormat::push_to`] shows a `Decimal`.
+///
+/// Rounded half-even in `BigDecimal`, then handed to `push_to` as the
+/// `Decimal` it now fits in, so the formatting is the canonical one. What
+/// still does not fit one (a total near `Decimal`'s range shown at many
+/// places), or a currency with no precision, is shown as the plain digits.
+fn push_exact(exact: &BigDecimal, format: AmountNumberFormat, out: &mut String) {
+    let Some(dp) = format.precision() else {
+        out.push_str(&exact.to_plain_string());
+        return;
+    };
+    let rounded = exact.with_scale_round(i64::from(dp), bigdecimal::RoundingMode::HalfEven);
+    match decimal_from_big_exact(&rounded) {
+        // Never a zero: a total kept exact needs more than 28 digits, so it
+        // is at least 1 (its fraction holds at most 28), and no sign is lost
+        // to the rounding.
+        Some(number) => format.push_to(number, out),
+        None => out.push_str(&rounded.to_plain_string()),
     }
 }
 
@@ -242,8 +289,10 @@ fn push_spaces(out: &mut String, mut n: usize) {
 /// `--limit` drops rows from the top, so a limited report still shows the
 /// total as of each row.
 ///
-/// A total that only needs more digits than a `Decimal` holds is summed
-/// exactly and shown in full (#3237).
+/// Each total is summed exactly and shown at the ledger's display precision
+/// (`ctx`, the surface's [`DisplayContext`]), as bean-query and Fava show the
+/// running balance; see [`RunningTotal`]. A total that needs more digits than
+/// a `Decimal` holds is summed exactly too (#3237).
 ///
 /// # Errors
 ///
@@ -253,6 +302,7 @@ fn push_spaces(out: &mut String, mut n: usize) {
 pub(super) fn report_journal<W: Write>(
     directives: &[Directive],
     account_filter: Option<&str>,
+    ctx: &DisplayContext,
     limit: Option<usize>,
     format: &OutputFormat,
     running: bool,
@@ -290,7 +340,7 @@ pub(super) fn report_journal<W: Write>(
     // once, so nothing per row is kept. A total past the range must still
     // refuse the report before its first byte, so a first walk only sums.
     if running {
-        let mut probe = RunningTotal::default();
+        let mut probe = RunningTotal::new(ctx);
         for posting in entries.iter().flat_map(|t| t.postings.iter()) {
             probe.step(posting, account_filter)?;
         }
@@ -310,7 +360,7 @@ pub(super) fn report_journal<W: Write>(
     let (hidden, entries_to_show) = entries.split_at(skip);
 
     // The rows `--limit` dropped still move the total.
-    let mut totals = RunningTotal::default();
+    let mut totals = RunningTotal::new(ctx);
     if running {
         for posting in hidden.iter().flat_map(|t| t.postings.iter()) {
             totals.step(posting, account_filter)?;
@@ -507,11 +557,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// The running column as it was rendered before it was patched in place:
-    /// every non-zero currency, sorted, `{number} {currency}`, joined.
-    fn naive(totals: &BTreeMap<String, Decimal>) -> String {
+    /// every non-zero currency, sorted, `{number} {currency}` with the number
+    /// at `ctx`'s precision, joined.
+    fn naive(totals: &BTreeMap<String, Decimal>, ctx: &DisplayContext) -> String {
         totals
             .iter()
-            .map(|(currency, number)| format!("{number} {currency}"))
+            .map(|(currency, number)| {
+                format!("{} {currency}", ctx.format_amount_number(*number, currency))
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -557,7 +610,15 @@ mod tests {
             ));
         }
 
-        let mut totals = RunningTotal::default();
+        // Each currency shown at the precision its numbers make it, as a
+        // loaded ledger's context would: renderings change length as totals
+        // move, and some round.
+        let mut ctx = DisplayContext::new();
+        for p in &postings {
+            let a = p.amount().unwrap();
+            ctx.update(a.number, &a.currency);
+        }
+        let mut totals = RunningTotal::new(&ctx);
         let mut model: BTreeMap<String, Decimal> = BTreeMap::new();
         let mut saw_zero_crossing = false;
         for p in &postings {
@@ -568,7 +629,7 @@ mod tests {
                 model.remove(a.currency.as_str());
                 saw_zero_crossing = true;
             }
-            assert_eq!(totals.after(p, None).unwrap(), naive(&model));
+            assert_eq!(totals.after(p, None).unwrap(), naive(&model, &ctx));
         }
         assert!(saw_zero_crossing);
         assert_eq!(totals.render(), "");
@@ -581,7 +642,8 @@ mod tests {
         let bank = Posting::new("Assets:Bank", Amount::new(Decimal::from(5), "USD"));
         let food = Posting::new("Expenses:Food", Amount::new(Decimal::from(-5), "USD"));
         let elided = Posting::auto("Assets:Bank");
-        let mut totals = RunningTotal::default();
+        let ctx = DisplayContext::new();
+        let mut totals = RunningTotal::new(&ctx);
         assert_eq!(totals.after(&bank, Some("Assets")).unwrap(), "5 USD");
         assert_eq!(totals.after(&food, Some("Assets")).unwrap(), "5 USD");
         assert_eq!(totals.after(&elided, Some("Assets")).unwrap(), "5 USD");
@@ -613,9 +675,61 @@ mod tests {
         Posting::new(account, Amount::new(number.parse().unwrap(), currency))
     }
 
+    /// A context showing each currency at a fixed number of places, as
+    /// `option "display_precision"` sets it.
+    fn fixed(precisions: &[(&str, u32)]) -> DisplayContext {
+        let mut ctx = DisplayContext::new();
+        for (currency, dp) in precisions {
+            ctx.set_fixed_precision(currency, *dp);
+        }
+        ctx
+    }
+
+    /// The running total is shown at the display precision, rounded
+    /// half-even as Python's default context rounds (bean-query 0.2.0 shows
+    /// a `0.125 USD` balance as `0.12 USD` and `-0.115 USD` as `-0.12 USD`),
+    /// padded, and a negative that rounds away keeps its sign.
+    #[test]
+    fn test_running_total_is_shown_at_the_display_precision_half_even() {
+        let postings = [
+            posting("A", "0.125", "USD"),
+            posting("A", "0.01", "USD"),
+            posting("A", "-0.25", "USD"),
+            posting("A", "1", "USD"),
+            posting("A", "-0.8849", "USD"),
+            posting("A", "-0.0000000000000000000000000001", "USD"),
+        ];
+        let expected = [
+            "0.12 USD",  // 0.125: half to even
+            "0.14 USD",  // 0.135: half to even
+            "-0.12 USD", // -0.115: half to even
+            "0.88 USD",  // 0.885
+            "0.00 USD",  // 0.0001
+            "0.00 USD",  // 0.0000999...9
+        ];
+        let ctx = fixed(&[("USD", 2)]);
+        let mut totals = RunningTotal::new(&ctx);
+        for (p, want) in postings.iter().zip(expected) {
+            assert_eq!(totals.after(p, None).unwrap(), want);
+        }
+        // A residue below the precision: `-0.00`, as bean-query shows it.
+        let mut totals = RunningTotal::new(&ctx);
+        assert_eq!(
+            totals
+                .after(
+                    &posting("A", "-0.0000000000000000000000000001", "USD"),
+                    None
+                )
+                .unwrap(),
+            "-0.00 USD"
+        );
+    }
+
     /// #3237: a total that needs more digits than a `Decimal` holds is summed
-    /// exactly, every digit shown, spliced among the other currencies like
-    /// any other rendering, and goes back to a `Decimal` once it fits one.
+    /// exactly, spliced among the other currencies like any other rendering,
+    /// and goes back to a `Decimal` once it fits one. Shown at 27 places it
+    /// is every digit of the exact sum; at 2 it is rounded ONCE from that
+    /// sum, like any other total.
     #[test]
     fn test_running_total_needing_more_digits_is_summed_exactly() {
         let third = "300.10333333333333333333333333";
@@ -631,9 +745,9 @@ mod tests {
             posting("Expenses:C", third, "USD"),
             posting("Assets:Cash", "2", "ZAR"),
         ];
-        let expected = [
+        let every_digit = [
             "1.5 EUR",
-            "1.5 EUR, -38.59 USD",
+            "1.5 EUR, -38.590000000000000000000000000 USD",
             "1.5 EUR, -25.726666666666666666666666667 USD",
             "1.5 EUR, -12.863333333333333333333333334 USD",
             "1.5 EUR, -0.000000000000000000000000001 USD",
@@ -646,9 +760,49 @@ mod tests {
             "1.5 EUR, -0.000000000000000000000000011 USD",
             "1.5 EUR, -0.000000000000000000000000011 USD, 2 ZAR",
         ];
-        let mut totals = RunningTotal::default();
-        for (p, want) in postings.iter().zip(expected) {
+        let ctx = fixed(&[("EUR", 1), ("USD", 27), ("ZAR", 0)]);
+        let mut totals = RunningTotal::new(&ctx);
+        for (p, want) in postings.iter().zip(every_digit) {
             assert_eq!(totals.after(p, None).unwrap(), want);
+        }
+
+        let two_places = [
+            "1.5 EUR",
+            "1.5 EUR, -38.59 USD",
+            "1.5 EUR, -25.73 USD",
+            "1.5 EUR, -12.86 USD",
+            "1.5 EUR, -0.00 USD",
+            // Exact from here.
+            "1.5 EUR, -900.31 USD",
+            "1.5 EUR, -600.21 USD",
+            "1.5 EUR, -300.10 USD",
+            "1.5 EUR, -0.00 USD",
+            "1.5 EUR, -0.00 USD, 2 ZAR",
+        ];
+        let ctx = fixed(&[("EUR", 1), ("USD", 2), ("ZAR", 0)]);
+        let mut totals = RunningTotal::new(&ctx);
+        for (p, want) in postings.iter().zip(two_places) {
+            assert_eq!(totals.after(p, None).unwrap(), want);
+        }
+    }
+
+    /// An exact total rounds half-even from its exact value.
+    #[test]
+    fn test_running_total_exact_tier_rounds_half_even_once() {
+        let ctx = fixed(&[("USD", 2)]);
+        let base = "123456789012345678901234567";
+        // Each sum needs 30 significant digits, so is kept exact.
+        for (cents, want) in [
+            ("0.875", "123456789012345678901234567.88 USD"),
+            ("0.885", "123456789012345678901234567.88 USD"),
+            ("0.88500000001", "123456789012345678901234567.89 USD"),
+            ("-0.115", "123456789012345678901234566.88 USD"),
+        ] {
+            let postings = [posting("A", base, "USD"), posting("A", cents, "USD")];
+            let mut totals = RunningTotal::new(&ctx);
+            totals.after(&postings[0], None).unwrap();
+            assert_eq!(totals.after(&postings[1], None).unwrap(), want, "{cents}");
+            assert!(totals.balances[0].exact.is_some(), "{cents}: kept exact");
         }
     }
 
@@ -670,7 +824,8 @@ mod tests {
             "0.000000000001 USD".to_string(),
             String::new(),
         ];
-        let mut totals = RunningTotal::default();
+        let ctx = DisplayContext::new();
+        let mut totals = RunningTotal::new(&ctx);
         for (p, want) in postings.iter().zip(expected) {
             assert_eq!(totals.after(p, None).unwrap(), want);
         }
@@ -681,7 +836,8 @@ mod tests {
     /// kept exact.
     #[test]
     fn test_running_total_past_the_range_is_an_overflow() {
-        let mut totals = RunningTotal::default();
+        let ctx = DisplayContext::new();
+        let mut totals = RunningTotal::new(&ctx);
         let big = posting("A", "40000000000000000000000000000", "USD");
         totals.after(&big, None).unwrap();
         assert!(totals.after(&big, None).is_err());

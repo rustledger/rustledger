@@ -72,9 +72,10 @@ before:
   version — which is what happened between v0.16.5 and v0.21.0. Also check
   `BuildRequires: rust >= X.Y` against `[workspace.package].rust-version`: an
   out-of-date pin makes COPR fail at parse time on edition2024 syntax (#927).
-- **Eight standalone lockfiles.** Every `Cargo.lock` outside the root belongs
+- **Nine standalone lockfiles.** Every `Cargo.lock` outside the root belongs
   to a nested project that is not a workspace member — the four `fuzz`
-  targets, the two `sample_stub` test fixtures, and the two `examples/wasm-*`
+  targets, three test fixtures (the two `sample_stub`s and the plugin
+  `conformance` fixture), and the two `examples/wasm-*`
   templates. Each records path-dependent `rustledger-*` versions, and neither
   `cargo set-version` nor `cargo check --workspace` touches any of them.
   Regenerate them all:
@@ -180,7 +181,7 @@ gh release create v0.14.0 --target "$(git rev-parse HEAD)" --generate-notes
 
 This creates the `v0.14.0` tag and starts a chain of **three** workflows:
 
-- `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-WASI binary, the FFI-Component (wasip2) wasm, and the VS Code extension; attaches them to the release.
+- `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; attaches them to the release.
 - `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR (Homebrew autobumps separately).
 - `release-test.yml` — fires on `workflow_run` once Release Publish *completes*, success **or** failure, and checks the published channels actually serve the new version. It used to run only on success, so one expired packaging credential could suppress the verification entirely: at v0.22.0 a stale COPR token failed the run and nothing checked crates.io or npm at all. This is the one that catches a publish that "succeeded" without shipping: v0.17.0 passed build and publish while `@rustledger/mcp-server@0.17.0` was never published, because `package.json` was still 0.16.5.
 
@@ -213,6 +214,21 @@ Both npm queries should return the new version. Check all three workflows —
 `release-test.yml` is the only one that looks at what the registries actually
 serve, so a green build and publish on their own do not mean the release
 shipped.
+
+Then read rustfava's bump PR. `release-publish.yml`'s `update-rustfava` job
+dispatches the release to rustfava, whose `update-rustledger.yml` bumps
+`RUSTLEDGER_VERSION` and opens a PR that runs rustfava's suite against the new
+release, with its snapshots refreshed. This is the only place the release meets
+rustfava: no PR check runs rustfava's suite any more (#2739). A new assertion
+failure there is a regression; a snapshot diff should match a `CHANGELOG.md`
+entry.
+
+Finally, re-pin the instruction-count baseline to the new release: dispatch
+`profile.yml` with `baseline_ref` set to the new tag, download the
+`perf-baseline-candidate` artifact, and commit it as
+`scripts/perf-baseline.json` in a reviewed PR. Workloads added since the last
+pin are listed under `excluded` until this is done (see
+[Benchmarking](docs/development/benchmarking.md)).
 
 ## What Gets Released
 
@@ -260,7 +276,7 @@ Trusted-publish tokens are publish-scoped only — they cannot run `npm dist-tag
 
 | File | Purpose |
 |------|---------|
-| `release-build.yml` | Builds binaries, WASM, FFI-WASI, FFI-Component, VSCode extension; attaches to GitHub Release |
+| `release-build.yml` | Builds binaries, WASM, FFI-Component, VSCode extension; attaches to GitHub Release |
 | `release-publish.yml` | Distributes to crates.io, npm, Docker, Scoop, COPR, AUR (Homebrew autobumps separately) |
 | `release-test.yml` | Runs after Release Publish completes; verifies the published channels serve the new version |
 

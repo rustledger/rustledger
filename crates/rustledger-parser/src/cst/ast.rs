@@ -135,14 +135,6 @@ fn nth_token(node: &SyntaxNode, kind: SyntaxKind, n: usize) -> Option<SyntaxToke
     token_at(node, found)
 }
 
-/// The text of the first direct-child token of `kind` under `node`: the token
-/// [`first_token`] finds, read from the green node without materializing it.
-fn first_token_text(node: &SyntaxNode, kind: SyntaxKind) -> Option<&str> {
-    child_tokens(node)
-        .find(|&(k, _, _)| k == kind)
-        .map(|(_, _, text)| text)
-}
-
 /// A direct-child token read from the green node: its kind and text, without
 /// the red cursor a `SyntaxToken` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,11 +175,81 @@ pub(crate) fn children_with_green_tokens(
         })
 }
 
+/// The direct children of `node`, in order, as `children_with_tokens` lists
+/// them, without a red cursor for any of them: each child node as a
+/// [`GreenChild`] (its red node made only if asked for), each token as a
+/// [`GreenToken`]. For a walk that needs the red node of a few of the child
+/// nodes it visits (a transaction's postings, not its metadata entries).
+pub(crate) fn green_children(
+    node: &SyntaxNode,
+) -> impl Iterator<Item = rowan::NodeOrToken<GreenChild<'_>, GreenToken<'_>>> + '_ {
+    let mut offset = node.text_range().start();
+    node.green().children().map(move |child| {
+        let range = rowan::TextRange::at(offset, child.text_len());
+        offset = range.end();
+        match child {
+            rowan::NodeOrToken::Node(green) => rowan::NodeOrToken::Node(GreenChild {
+                parent: node,
+                green,
+                range,
+            }),
+            rowan::NodeOrToken::Token(t) => rowan::NodeOrToken::Token(GreenToken {
+                kind: <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
+                text: t.text(),
+            }),
+        }
+    })
+}
+
+/// A child node listed by [`green_children`]: its green node, and its red
+/// node on demand.
+#[derive(Clone, Copy)]
+pub(crate) struct GreenChild<'a> {
+    parent: &'a SyntaxNode,
+    green: &'a rowan::GreenNodeData,
+    range: rowan::TextRange,
+}
+
+impl<'a> GreenChild<'a> {
+    pub(crate) fn kind(self) -> SyntaxKind {
+        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(self.green.kind())
+    }
+
+    pub(crate) const fn green(self) -> &'a rowan::GreenNodeData {
+        self.green
+    }
+
+    /// The red node, as `children()` would have made it: found by rowan's
+    /// search of the parent's green children by range, or (a zero-length
+    /// node can share its offset with a neighbor) by a scan.
+    pub(crate) fn red(self) -> Option<SyntaxNode> {
+        let is_it =
+            |n: &SyntaxNode| n.text_range() == self.range && std::ptr::eq(n.green(), self.green);
+        self.parent
+            .child_or_token_at_range(self.range)
+            .and_then(rowan::NodeOrToken::into_node)
+            .filter(is_it)
+            .or_else(|| self.parent.children().find(is_it))
+    }
+}
+
 /// The direct-child tokens of `node`, in order, as [`GreenToken`]s (child
 /// nodes skipped, as `children_with_tokens().filter_map(into_token)` skips
 /// them), without a red cursor per token.
 pub(crate) fn green_child_tokens(node: &SyntaxNode) -> impl Iterator<Item = GreenToken<'_>> + '_ {
-    child_tokens(node).map(|(kind, _, text)| GreenToken { kind, text })
+    green_node_tokens(node.green())
+}
+
+/// [`green_child_tokens`] of a green node.
+pub(crate) fn green_node_tokens(
+    green: &rowan::GreenNodeData,
+) -> impl Iterator<Item = GreenToken<'_>> + '_ {
+    green.children().filter_map(|child| {
+        child.into_token().map(|t| GreenToken {
+            kind: <crate::BeancountLanguage as rowan::Language>::kind_from_raw(t.kind()),
+            text: t.text(),
+        })
+    })
 }
 
 /// Whether a token of `kind`, before a transaction's first non-trivia token,
@@ -1209,7 +1271,7 @@ impl Posting {
     /// [`Self::flag`]'s classification and text, read without materializing
     /// the token.
     pub(crate) fn flag_text(&self) -> Option<(PostingFlagKind, &str)> {
-        self.flag_found().map(|((_, _, text), kind)| (kind, text))
+        GreenPosting(self.syntax().green()).flag_text()
     }
 
     /// The flag token [`Self::flag`] returns, found in the green node: the
@@ -1229,7 +1291,7 @@ impl Posting {
 
     /// The text of [`Self::account`], read without materializing the token.
     pub(crate) fn account_text(&self) -> Option<&str> {
-        first_token_text(self.syntax(), SyntaxKind::ACCOUNT)
+        GreenPosting(self.syntax().green()).account_text()
     }
 
     /// Units `AMOUNT` (optional — auto postings have none).
@@ -1241,17 +1303,7 @@ impl Posting {
     /// materializing it: the first child node of the kind
     /// [`first_child`] looks for.
     pub(crate) fn amount_green(&self) -> Option<GreenAmount<'_>> {
-        self.syntax()
-            .green()
-            .children()
-            .find_map(|child| {
-                child.into_node().filter(|n| {
-                    Amount::can_cast(
-                        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(n.kind()),
-                    )
-                })
-            })
-            .map(GreenAmount)
+        GreenPosting(self.syntax().green()).amount_green()
     }
 
     /// `COST_SPEC` annotation, if present.
@@ -1342,6 +1394,47 @@ impl Amount {
 /// `amount_is_arithmetic`), so the two cannot disagree.
 #[derive(Clone, Copy)]
 pub(crate) struct GreenAmount<'a>(&'a rowan::GreenNodeData);
+
+/// A `POSTING` read from its green node, for a walk of the green tree that
+/// has no red node to hand (the formatter's alignment pre-pass). The
+/// [`Posting`] accessors of the same names are these, on its green node, so
+/// the two cannot disagree.
+#[derive(Clone, Copy)]
+pub(crate) struct GreenPosting<'a>(pub(crate) &'a rowan::GreenNodeData);
+
+impl<'a> GreenPosting<'a> {
+    /// [`Posting::flag_text`]: the first token that is not whitespace, if it
+    /// is no `ACCOUNT` and `PostingFlag::classify_token` accepts it.
+    pub(crate) fn flag_text(self) -> Option<(PostingFlagKind, &'a str)> {
+        let (kind, _, text) =
+            green_tokens(self.0, 0.into()).find(|&(k, _, _)| k != SyntaxKind::WHITESPACE)?;
+        if kind == SyntaxKind::ACCOUNT {
+            return None;
+        }
+        PostingFlag::classify_token(kind, text).map(|flag| (flag, text))
+    }
+
+    /// [`Posting::account_text`]: the text of the first `ACCOUNT` token.
+    pub(crate) fn account_text(self) -> Option<&'a str> {
+        green_tokens(self.0, 0.into())
+            .find(|&(k, _, _)| k == SyntaxKind::ACCOUNT)
+            .map(|(_, _, text)| text)
+    }
+
+    /// [`Posting::amount_green`]: the first child node an [`Amount`] casts.
+    pub(crate) fn amount_green(self) -> Option<GreenAmount<'a>> {
+        self.0
+            .children()
+            .find_map(|child| {
+                child.into_node().filter(|n| {
+                    Amount::can_cast(
+                        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(n.kind()),
+                    )
+                })
+            })
+            .map(GreenAmount)
+    }
+}
 
 impl<'a> GreenAmount<'a> {
     /// The node's direct-child tokens (ranges relative to the node).
@@ -1632,6 +1725,42 @@ mod tests {
                         continue;
                     };
                     check_transaction(&t, &src);
+                }
+            }
+        }
+    }
+
+    /// `green_children` lists every child `children_with_tokens` lists, in
+    /// order and of the same kind and text, and a child node's `red()` is the
+    /// red node `children()` gives, on every node of well-formed and broken
+    /// trees (zero-length nodes and error recovery included).
+    #[test]
+    fn test_green_children_match_red_children() {
+        let sources = [
+            "2024-01-01 * \"p\" \"n\" #t\n  k: 1\n  Assets:A 1 USD {2 EUR}\n    m: \"v\"\n  ; c\n  Assets:B\n",
+            "2024-01-01 open Assets:A USD\n  k: TRUE\n2024-01-02 balance Assets:A 1 USD\n",
+            "2024-01-01 * \"n\"\n  Assets:A (1 + 2) USD @ 3 EUR\n  Assets:A (1 USD\n  junk junk\n",
+            "\u{feff}* heading\n  indented\n2024-01-01 custom \"x\" 1 USD\n\r\n2024-01-01 *\n  Assets:A\n",
+            "2024-01-01 * \"a\n b\"\n  Assets:A 1 USD ; t\n  Assets:B -1 USD\n2024-",
+        ];
+        for src in sources {
+            let root = SourceFile::parse(src).syntax().clone();
+            for node in root.descendants() {
+                let red: Vec<_> = node.children_with_tokens().collect();
+                let green: Vec<_> = super::green_children(&node).collect();
+                assert_eq!(red.len(), green.len(), "{src:?}");
+                for (r, g) in red.iter().zip(&green) {
+                    match (r, g) {
+                        (rowan::NodeOrToken::Node(r), rowan::NodeOrToken::Node(g)) => {
+                            assert_eq!(r.kind(), g.kind(), "{src:?}");
+                            assert_eq!(g.red().as_ref(), Some(r), "{src:?}");
+                            assert!(std::ptr::eq(r.green(), g.green()), "{src:?}");
+                        }
+                        (rowan::NodeOrToken::Token(r), rowan::NodeOrToken::Token(g)) => {
+                            assert_eq!((r.kind(), r.text()), (g.kind(), g.text()), "{src:?}");
+                        }
+                        _ => panic!("node/token mismatch in {src:?}"),
+                    }
                 }
             }
         }

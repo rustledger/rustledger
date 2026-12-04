@@ -41,7 +41,9 @@ pub fn same_directive(a: &Directive, b: &Directive) -> bool {
 /// Every decimal of `a` and `b` has the same exact representation (value,
 /// scale and sign), position by position.
 fn same_numbers(a: &Directive, b: &Directive) -> bool {
-    let mut numbers: Vec<&Decimal> = Vec::new();
+    // On the stack for a directive's usual handful: this runs for every
+    // directive of every certified format.
+    let mut numbers: smallvec::SmallVec<[&Decimal; 8]> = smallvec::SmallVec::new();
     rustledger_core::visit::visit_numbers(a, &mut |n| numbers.push(n));
     let mut at = 0;
     let mut same = true;
@@ -56,7 +58,7 @@ fn same_numbers(a: &Directive, b: &Directive) -> bool {
 
 /// Every metadata block of `a` and `b` lists its keys in the same order.
 fn same_metadata_order(a: &Directive, b: &Directive) -> bool {
-    let mut blocks = Vec::new();
+    let mut blocks: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
     rustledger_core::visit::visit_metadata(a, &mut |m| blocks.push(m));
     let mut at = 0;
     let mut same = true;

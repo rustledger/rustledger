@@ -4,7 +4,7 @@ Language Server Protocol (LSP) implementation for Beancount files.
 
 ## Features
 
-- **Diagnostics**: Real-time syntax and validation errors
+- **Diagnostics**: Syntax and validation errors, recomputed once edits pause for 200 ms, as `rledger check` reports them. Native plugins run; WASM and Python plugins are skipped, with an `E8006` note on their `plugin` line
 - **Completion**: Accounts, currencies, payees, tags, links
 - **Hover**: Account balances, metadata, directive info
 - **Go to Definition**: Jump to account/commodity declarations

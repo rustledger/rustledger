@@ -22,7 +22,7 @@ rledger doctor <SUBCOMMAND> [OPTIONS] [FILE]
 | `context` | Show context at a line number |
 | `linked` | Find transactions by link or tag |
 | `missing-open` | Generate missing Open directives |
-| `list-options` | List available beancount options |
+| `list-options` | List every option the loader knows, with its value type and whether it is read-only |
 | `print-options` | Print options from a file |
 | `stats` | Display ledger statistics |
 | `display-context` | Show decimal precision context |
@@ -118,6 +118,21 @@ rledger doctor print-options ledger.beancount
 
 ```bash
 rledger doctor list-options
+```
+
+```
+Available beancount options:
+============================================================
+
+option "title" <string>
+  The title of the ledger
+
+option "filename" <string> (read-only)
+  The top-level file name, set by the loader
+
+option "operating_currency" <currency>
+  Operating currencies (can be specified multiple times)
+...
 ```
 
 ## Use Cases

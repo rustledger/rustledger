@@ -36,6 +36,12 @@ for row in &results.rows {
 }
 ```
 
+`Executor::new` assumes a ledger with no options: beancount's account roots and
+STRICT booking. A host with a loaded `rustledger_loader::Ledger` builds its
+executor with `Executor::for_ledger` and `executor::LedgerContext::from_ledger`,
+as the CLI, WASM and the FFI component do, so the ledger's `name_*` roots,
+booking method, `CLOSE` / `CLEAR` summary accounts and source columns apply.
+
 ## License
 
 GPL-3.0

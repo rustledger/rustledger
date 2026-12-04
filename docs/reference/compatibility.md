@@ -1,12 +1,12 @@
 # Beancount Compatibility Report
 
-This document describes the compatibility between rustledger and Python beancount, based on testing 792 real-world beancount files from multiple sources.
+This document describes the compatibility between rustledger and Python beancount, based on testing 1,278 real-world beancount files from multiple sources (the nightly compatibility run of 2026-12-03; its latest results are on the `compatibility` branch).
 
 ## Summary
 
 | Metric | Value |
 |--------|-------|
-| Files tested | 792 |
+| Files tested | 1,278 |
 | Check exit match | **100%** |
 | BQL query data match | **100%** |
 | Full-AST match | **100%** |
@@ -25,7 +25,7 @@ Files were collected from:
 
 ## Compatibility Status
 
-With 100% check compatibility on 792 files, rustledger matches Python beancount's validation behavior on the tested corpus. The test suite includes files from:
+With 100% check compatibility on 1,278 files, rustledger matches Python beancount's validation behavior on the tested corpus. The test suite includes files from:
 
 - Official beancount v2/v3 repositories
 - Parser conformance tests
@@ -149,7 +149,6 @@ parse-error mismatches) and #3234 (harness masks).
 | Q-9 | Text after a `;` | F | ignored | syntax error | #2403, #2830 | `test_parse_still_refuses_text_after_a_semicolon` | yes |
 | Q-10 | Very long `OR` / `AND` chains (400 terms) | F | runs | `nesting too deep` past depth 720 | parser.rs | `expression_depth_test.rs` | yes |
 | Q-11 | `str()` of metadata and sets | O | Python repr (`{'k': 'v'}`, `frozenset()`) | cell text | #2822 | `test_str_of_meta_and_entry_is_the_cell_text` | yes |
-| Q-12 | `convert(NULL, 'USD')`, `empty(NULL)` | F | compile error | `0 USD`, `TRUE` | #586, #902 | `test_issue_586_convert_null_returns_zero` | yes |
 | Q-13 | `lineno` shadowed by a metadata key | F | the metadata value | the real line | #2168 | `user_metadata_cannot_shadow_the_lineno_column` | test |
 | Q-14 | `id` of an entry or posting | O | a hash string | an integer | interactive.rs | `system_tables_are_described` | yes |
 | Q-15 | `render_commas` in `SELECT` text output | O | ignored | honored | output.rs | `render_commas_applies_to_every_column_kind` | yes |
@@ -288,11 +287,11 @@ gives one `E3001` per unbalanced currency, on the same line.
 
 ### 2. Python Plugin Loading
 
-Rustledger does not execute Python plugins. Files using `plugin "some_python_plugin"` will:
+rustledger runs a Python plugin file in a sandbox (see [Python Plugin Compatibility](plugins.md#python-plugin-compatibility)), but it does not import Python modules by name. A `plugin` line that names no native plugin:
 
-- Parse successfully
-- Report error E8001 "Plugin not found" for unknown plugins
-- This matches Python beancount's behavior of failing on missing plugins
+- Parses successfully
+- Reports `E8004` for a dotted module name (`plugin "mypackage.mymodule"`), or `E8005` in a build without the plugin runtimes, and `E8001` "Plugin not found" for a bare name no plugin has
+- Matches Python beancount's behavior of failing on a plugin it cannot import
 
 Rustledger has 33 native plugins. These 30 match Python beancount behavior:
 

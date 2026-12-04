@@ -7,12 +7,13 @@
 // shapes that were previously kept consistent by hand + review (e.g. the cost
 // shape footgun in #1399).
 //
-// Scope: the full former JSON-RPC method surface, across four interfaces —
-// `ledger` (version / load / validate / query / batch + `-file` variants, plus a
-// stateful `session` resource), `builder` (create / create-batch / filter /
-// clamp / query-entries), `util` (types / is-encrypted / get-account-type), and
-// `format` (source / file / entry / entries). All exports are implemented in
-// `crates/rustledger-ffi-component`.
+// Scope: the full former JSON-RPC method surface, across five exported
+// interfaces: `ledger` (version / load / validate / query / batch + `-file`
+// variants, plus a stateful `session` resource), `builder` (create /
+// create-batch / filter / clamp / query-entries), `util` (types / is-encrypted
+// / get-account-type), `format` (source / file / entry / entries / loaded) and
+// `importer` (identify / infer / extract). The host provides `host` (decrypt).
+// All exports are implemented in `crates/rustledger-ffi-component`.
 
 package rustledger:ledger@5.0.0;
 

@@ -45,7 +45,6 @@ When restricted stock units vest:
   ; Shares vest at current market price
   Assets:Brokerage:ACME    100 ACME {150.00 USD}
   Income:Salary:RSU     -15000.00 USD
-
   ; Taxes withheld (shares sold to cover)
   Expenses:Taxes:Federal   3000.00 USD
   Expenses:Taxes:State      750.00 USD

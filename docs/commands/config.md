@@ -29,6 +29,17 @@ rledger config <COMMAND>
 |--------|-------------|
 | `-P, --profile <PROFILE>` | Use a specific profile from config |
 
+Subcommand options:
+
+| Subcommand | Option | Description |
+|------------|--------|-------------|
+| `show` | `--raw` | Show each source's config unmerged |
+| `show` | `-f, --format <FORMAT>` | Output format: `toml` (default) or `json` |
+| `edit` | `--project` | Edit the project config (`.rledger.toml`) instead of the user config |
+| `edit` | `--system` | Edit the system config instead of the user config |
+| `init` | `--project` | Create the project config (`.rledger.toml`) instead of the user config |
+| `init` | `-f, --force` | Overwrite an existing config file |
+
 ## Examples
 
 ### Show Current Config

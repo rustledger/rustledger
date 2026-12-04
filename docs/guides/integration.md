@@ -75,10 +75,17 @@ The JSON shape is:
 ```json
 {
   "columns": ["account", "balance"],
-  "rows": [["Assets:Cash", "100.00 USD"]],
-  "row_count": 1
+  "row_count": 1,
+  "rows": [
+    ["Assets:Cash", {"positions": [{"currency": "USD", "number": "100.00"}]}]
+  ]
 }
 ```
+
+Values keep their type: an amount is `{"number", "currency"}` with the number
+as a string (so no precision is lost), a position is `{"units", "cost"}`, and an
+inventory (a `balance` or `sum(position)` column) is `{"positions": [...]}`.
+Dates are `YYYY-MM-DD` strings.
 
 Rows are positional rather than objects keyed by column name because a query
 may return **duplicate column names** — `SELECT date AS a, account AS a`, the
@@ -121,16 +128,23 @@ for directive in result.directives {
 
 ### Loading with Includes
 
+`rustledger_loader::load` runs the whole pipeline `rledger check` runs
+(includes, plugins, booking, validation) and returns the booked `Ledger`.
+`Loader::load` (or `load_raw`) only parses the files and follows their
+includes; its directives are not booked, so their elided amounts and costs
+are not filled in.
+
 ```rust
 use std::path::Path;
-use rustledger_loader::Loader;
+use rustledger_loader::{load, LoadOptions};
 
-let mut loader = Loader::new();
-let result = loader.load(Path::new("ledger.beancount"))?;
+let ledger = load(Path::new("ledger.beancount"), &LoadOptions::default())?;
 
-// Access loaded directives
-for directive in &result.directives {
-    println!("{:?}", directive);
+for error in &ledger.errors {
+    eprintln!("{error:?}");
+}
+for directive in &ledger.directives {
+    println!("{:?}", directive.value);
 }
 ```
 
@@ -138,18 +152,28 @@ for directive in &result.directives {
 
 ```rust
 use std::path::Path;
-use rustledger_loader::Loader;
+use rustledger_booking::merge_with_padding_spanned;
+use rustledger_loader::{load, LoadOptions};
+use rustledger_query::executor::LedgerContext;
 use rustledger_query::{parse as parse_query, Executor};
 
-let mut loader = Loader::new();
-let result = loader.load(Path::new("ledger.beancount"))?;
+let ledger = load(Path::new("ledger.beancount"), &LoadOptions::default())?;
+
+// Pads become the transactions they stand for, as `rledger query` sees them.
+let directives = merge_with_padding_spanned(
+    &ledger.directives,
+    ledger.options.inferred_tolerance_multiplier,
+);
 
 let query = parse_query("SELECT account, sum(position) GROUP BY account")?;
-
-// Strip spans: the executor takes `&[Directive]`, while the loader
-// returns `Vec<Spanned<Directive>>`.
-let directives: Vec<_> = result.directives.into_iter().map(|s| s.value).collect();
-let mut executor = Executor::new(&directives);
+// `for_ledger` applies the ledger's options (account roots, booking method,
+// `CLOSE` / `CLEAR` accounts) and resolves the source-location columns, as
+// the CLI, WASM and the FFI component do.
+let mut executor = Executor::for_ledger(
+    &directives,
+    &ledger.source_map,
+    LedgerContext::from_ledger(&ledger),
+);
 let query_result = executor.execute(&query)?;
 
 for row in &query_result.rows {

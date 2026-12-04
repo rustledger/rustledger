@@ -28,31 +28,18 @@ Committed, well-scoped future items.
 | **OSS-Fuzz integration** | Google's continuous 24/7 fuzzing, auto-filing bugs on crashes. Needs `Dockerfile` + `build.sh` + `project.yaml` and a PR to google/oss-fuzz; builds on the existing `fuzz.yml` targets. |
 | **dylint custom lints** | Project-specific lints via `dylint` for conventions clippy can't express (backing the unwrap/panic-in-lib rule, hot-path and sync-primitive conventions). Deferred from #1237. |
 | **Incremental test running** | Only run tests affected by changed files via `cargo-nextest` file-to-test mapping — meaningful CI savings on partial changes. |
-| **BQL file-sampling lift** | `compat-bql-test.py` caps execution at `MAX_FILES = 30`. Lift the limit via parallel execution and/or nightly-vs-PR sampling tiers so the headline compat number reflects the full corpus. |
 
 ## Exploring / Later
 
 Genuinely uncertain — pursued only if it earns its keep against the gates already
 in place. Each of these has a concrete reason it might *not* be worth it.
 
-- **Differential testing against Beancount** — run `rledger` and `bean-check` on the same
-  inputs and auto-detect divergence, reusing the compatibility corpus. The strongest
-  candidate here: it directly serves the compatibility bet, and the corpus already exists.
-  Open question is mostly how to triage *intended* deviations (the "fixable Python bugs"
-  policy) from real ones without drowning in noise.
-- **Contract testing for plugins** — property-test the plugin API contract: that a plugin
-  can't crash or corrupt the host and that WASM sandbox isolation holds. Pairs with the
-  stable-plugin-surface platform bet; worth it once the plugin ABI is the thing third
-  parties depend on.
 - **loom for concurrency** — model-check concurrent code paths with `loom` for interleaving
   bugs Miri and the grep ratchets miss. (Deferred from #1237.) Gated on there being enough
   hand-written concurrency to justify it — most parallelism today is structured rayon.
-- **Benchmark regression detection** — benchmarks run but don't fail on regression. Adding
-  criterion `--baseline` comparison with a significance threshold would make the
-  performance bet's "protect the lead" claim enforceable rather than aspirational. The
-  hard part is a stable enough CI baseline to avoid false alarms.
 - **Cross-platform CI matrix** — extend beyond Linux x86_64 to macOS ARM64 and Windows for
-  the parser/booking core. Justified by where users actually run, not for its own sake.
+  the parser/booking core (today only the plugin conformance matrix and the release-install
+  tests run there). Justified by where users actually run, not for its own sake.
 
 ---
 

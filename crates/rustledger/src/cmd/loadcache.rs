@@ -70,8 +70,8 @@ pub fn load_result_cached(
         // FILE gets its own `StringInterner`, so the same account name in two
         // included files lands in two `Arc`s and `InternedStr`'s pointer-
         // equality fast path misses. A cache hit has no such split:
-        // `load_cache_entry` deserializes under an `InternScope`, so equal
-        // strings already share one `Arc` — the exact postcondition the walk
+        // `load_cache_entry` restores every string from the archive's table of
+        // distinct strings, so equal strings already share one `Arc` — the exact postcondition the walk
         // guarantees. Running it anyway re-hashed every string in every
         // directive to discover they were already shared, which cost 13.5M
         // instructions, 7.2% of a warm `check` on a 10,000-transaction ledger.

@@ -292,9 +292,13 @@ The per-plugin floor is **≤10% survival rate**, computed as `missed / (caught 
 To run locally:
 
 ```bash
-cargo mutants -p rustledger-plugin --jobs 4 --timeout 300 -- --all-features
+cargo mutants -p rustledger-plugin --all-features --jobs 4 --timeout 300
 scripts/per-plugin-mutation-report.sh
 ```
+
+Pass `--all-features` to `cargo mutants` itself, not after `--`: after `--` it reaches `cargo test` only, so each test phase rebuilds the crate with all features and can run into the timeout. `.cargo/mutants.toml` sets `copy_vcs = true`, which the parser's baseline needs.
+
+CI mutates each crate in its own shards (`.github/workflows/mutation.yml`) and fails a shard whose unmutated baseline did not pass, or that tested no mutant, so a sweep that measured nothing no longer goes green.
 
 When you see a missed mutant, prefer **tightening the test** to catch it. Sometimes that's not possible — for instance, a mutation that produces semantically-equivalent behavior (e.g., `vec![]` vs `Vec::new()`) or a code path only reachable from a different crate. For those, annotate the function with a `#[mutants::skip]` attribute and a leading `// reason:` comment:
 

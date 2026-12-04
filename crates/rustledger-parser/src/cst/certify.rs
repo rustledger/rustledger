@@ -348,8 +348,9 @@ struct Facts<'r, F: Frontend + ?Sized> {
 impl<'r, F: Frontend> Facts<'r, F> {
     /// The facts of the input, split by its items.
     fn of_input(frontend: &F, input: &'r F::Reading<'_>, items: &[Item]) -> Self {
+        let hint = std::cell::Cell::new(0);
         let locate = |at: usize| {
-            let i = items.partition_point(|it| it.range.1 <= at);
+            let i = first_ending_after(items, |it| it.range.1, at, &hint);
             items.get(i).filter(|it| it.range.0 <= at).map(|_| i)
         };
         let mut facts = Self::collect(frontend, input, items.len(), locate);
@@ -365,7 +366,8 @@ impl<'r, F: Frontend> Facts<'r, F> {
     fn of_output(frontend: &F, output: &'r F::Reading<'_>, plan: &Plan, items: usize) -> Self {
         let ranges = written_ranges(plan);
         let out = frontend.text(output);
-        let locate = |at: usize| locate_written(out, &ranges, at);
+        let hint = std::cell::Cell::new(0);
+        let locate = |at: usize| locate_written(out, &ranges, at, &hint);
         Self::collect(frontend, output, items, locate)
     }
 
@@ -442,6 +444,33 @@ impl<'r, F: Frontend> Facts<'r, F> {
     }
 }
 
+/// The index of the first of `sorted` (ordered by `end`, ascending) whose
+/// `end` is past `at`: `sorted.partition_point(|x| end(x) <= at)`. A text's
+/// facts are located in the order they were read, nearly always in the
+/// element the last one was in or the next, so `hint` (the index found last)
+/// is tried first, and the binary search is the fallback; the answer is the
+/// search's either way.
+fn first_ending_after<T>(
+    sorted: &[T],
+    end: impl Fn(&T) -> usize,
+    at: usize,
+    hint: &std::cell::Cell<usize>,
+) -> usize {
+    let is_it = |i: usize| {
+        (i == 0 || end(&sorted[i - 1]) <= at) && sorted.get(i).is_none_or(|x| end(x) > at)
+    };
+    let h = hint.get().min(sorted.len());
+    let i = if is_it(h) {
+        h
+    } else if h < sorted.len() && is_it(h + 1) {
+        h + 1
+    } else {
+        sorted.partition_point(|x| end(x) <= at)
+    };
+    hint.set(i);
+    i
+}
+
 /// The non-empty written ranges of `plan`, with their items, in order.
 fn written_ranges(plan: &Plan) -> Vec<(usize, usize, usize)> {
     plan.written
@@ -454,8 +483,13 @@ fn written_ranges(plan: &Plan) -> Vec<(usize, usize, usize)> {
 /// The item written over byte `at` of `out`. Text a node reads as leading
 /// trivia (the blank lines before an item, which the walk writes as the gap
 /// before it) belongs to the item after it.
-fn locate_written(out: &str, ranges: &[(usize, usize, usize)], at: usize) -> Option<usize> {
-    let i = ranges.partition_point(|&(_, end, _)| end <= at);
+fn locate_written(
+    out: &str,
+    ranges: &[(usize, usize, usize)],
+    at: usize,
+    hint: &std::cell::Cell<usize>,
+) -> Option<usize> {
+    let i = first_ending_after(ranges, |&(_, end, _)| end, at, hint);
     let &(start, _, item) = ranges.get(i)?;
     if start <= at {
         return Some(item);
@@ -737,4 +771,36 @@ pub fn lines_at<'s>(
         .into_iter()
         .map(|l| line_text(src, index.start(l)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The hinted search is `partition_point`, whatever the hint holds: every
+    /// probe offset of a few sorted end lists, in ascending order (the hint
+    /// right), descending and scattered (the hint wrong), from a stale hint
+    /// past the end included.
+    #[test]
+    fn test_first_ending_after_matches_partition_point() {
+        let lists: [&[usize]; 5] = [&[], &[5], &[1, 2, 3], &[3, 7, 8, 20], &[2, 4, 6, 8, 10, 12]];
+        for ends in lists {
+            let probes: Vec<usize> = (0..=ends.last().map_or(3, |e| e + 2)).collect();
+            let orders: [Vec<usize>; 3] = [
+                probes.clone(),
+                probes.iter().rev().copied().collect(),
+                probes.iter().map(|p| (p * 7 + 3) % probes.len()).collect(),
+            ];
+            for order in orders {
+                let hint = std::cell::Cell::new(ends.len() + 3);
+                for at in order {
+                    let found = super::first_ending_after(ends, |&e| e, at, &hint);
+                    assert_eq!(
+                        found,
+                        ends.partition_point(|&e| e <= at),
+                        "{ends:?} at {at}"
+                    );
+                    assert_eq!(hint.get(), found);
+                }
+            }
+        }
+    }
 }

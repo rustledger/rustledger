@@ -41,6 +41,7 @@ rledger extract [OPTIONS] [FILE]
 | --------------------------- | ------------------------------------------------------------------------------------------ |
 | `-a, --account <ACCOUNT>`   | Target account [default: Assets:Bank:Checking]                                             |
 | `-c, --currency <CURRENCY>` | Currency for amounts [default: USD]                                                        |
+| `--currency-column <COL>`   | Per-row currency column name or index (optional); each row's currency is read from it      |
 | `--date-column <COL>`       | Date column name or index [default: Date]                                                  |
 | `--date-format <FMT>`       | Date format (strftime-style) [default: %Y-%m-%d]                                           |
 | `--narration-column <COL>`  | Narration/description column [default: Description]                                        |
@@ -55,6 +56,7 @@ rledger extract [OPTIONS] [FILE]
 | `--invert-sign`             | Invert sign of amounts                                                                     |
 | `--no-header`               | CSV has no header row                                                                      |
 | `--include-zero-amounts`    | Preserve rows whose amount is exactly zero (default drops them; bank "status filler" rows) |
+| `--use-merchant-dict`       | Categorize unmatched rows with the built-in merchant dictionary (also `use_merchant_dict`) |
 
 If you name no account at all, `extract` refuses an OFX statement that
 describes a **liability** (a credit card or line of credit) rather than posting
@@ -503,8 +505,10 @@ The importer library supports additional enrichment features via the
 | `use_merchant_dict(true)` | Enable the built-in merchant dictionary (75 common patterns) as a low-priority fallback for account categorization  |
 | `regex_mappings(vec)`     | Add regex-based account mappings (case-insensitive, compiled at load time)                                          |
 
-These options are available in the Rust library API but are not yet exposed as
-fields in `importers.toml` configuration. Substring-based mappings in
+The merchant dictionary is also reachable from `importers.toml`
+(`use_merchant_dict = true` in an entry) and from the command line
+(`--use-merchant-dict`). Regex mappings are available in the Rust library API
+only, not as an `importers.toml` field. Substring-based mappings in
 `[importers.mappings]` are supported in TOML and work the same way.
 
 ### Multiple Importers

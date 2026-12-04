@@ -98,10 +98,10 @@ Three complementary ways to drive rustledger from AI tools:
 
 - **MCP server** — `npx @rustledger/mcp-server` exposes rustledger to AI assistants (Claude, Cursor, …) over the [Model Context Protocol](https://modelcontextprotocol.io). Best for **interactive** assistants that call tools mid-conversation.
 
-- **`ag-rledger`** — an *agent-native* CLI that mirrors every `rledger` command but emits a single structured **JSON envelope** per call instead of human-readable text, so coding agents and scripts parse results directly (no output scraping). Each envelope carries `ok`, a typed `exit_code`, the command's output under `result`, and a HATEOAS `next_action` hint; pass the inner command's `--json` to get fully structured `result.data`. Best for **headless** agents and shell pipelines. It ships beside `rledger` in the [release archives](https://github.com/rustledger/rustledger/releases) (or build it with `cargo build -p rustledger --bin ag-rledger --no-default-features --features ag-rledger`):
+- **`ag-rledger`** — an *agent-native* CLI that mirrors every `rledger` command but emits a single structured **JSON envelope** per call instead of human-readable text, so coding agents and scripts parse results directly (no output scraping). Each envelope carries `ok`, a typed `exit_code`, the command's output under `result`, and a HATEOAS `next_action` hint; pass the command's own `--format json` to get fully structured `result.data` (`--json` is accepted and ignored: the envelope is always JSON). Best for **headless** agents and shell pipelines. It ships beside `rledger` in the [release archives](https://github.com/rustledger/rustledger/releases) (or build it with `cargo build -p rustledger --bin ag-rledger --no-default-features --features ag-rledger`):
 
   ```console
-  $ ag-rledger check --json ledger.beancount
+  $ ag-rledger check ledger.beancount --format json
   {"ok":true,"exit_code":0,"result":{"data":{"error_count":0}},"next_action":"…"}
   ```
 
@@ -129,12 +129,15 @@ rledger query ledger.beancount "SELECT account, SUM(position) GROUP BY account"
 | `rledger check` | Validate ledger files with detailed error messages |
 | `rledger query` | Run BQL queries (interactive shell or one-shot) |
 | `rledger format` | Auto-format beancount files |
+| `rledger split` | Split a file into one file per year or month, plus a root file of includes |
+| `rledger merge` | Merge a file and everything it includes back into one file |
 | `rledger report` | Generate balance, account, and statistics reports |
 | `rledger add` | Add transactions interactively or via quick mode |
 | `rledger doctor` | Debugging tools for ledger issues |
 | `rledger extract` | Import transactions from CSV/OFX bank statements with auto-detection, dedup, and categorization |
 | `rledger price` | Fetch commodity prices from online sources |
 | `rledger lint` | Non-fatal advisory passes (e.g., detect inter-account transfer pairs) |
+| `rledger explain` | Explain an error code (e.g. `E2001`), or list every code |
 | `rledger config` | Manage rustledger configuration (alias: `cfg`) |
 | `rledger completions` | Generate shell completions |
 | `rledger-lsp` | Language Server Protocol for editor integration |
@@ -205,6 +208,9 @@ rledger doctor missing-open ledger.beancount >> ledger.beancount
 ```bash
 # Validate with plugins
 rledger check --native-plugin auto_accounts ledger.beancount
+
+# Validate as `bean-check --auto` does (auto_accounts, then implicit_prices)
+rledger check --auto ledger.beancount
 
 # Interactive query shell
 rledger query ledger.beancount
@@ -318,7 +324,7 @@ WASM importers implement the same `Importer` trait as the built-ins via the [`wa
 | [`rustledger-lsp`](https://crates.io/crates/rustledger-lsp) | Language Server Protocol for editor integration |
 | [`rustledger-wasm`](https://crates.io/crates/rustledger-wasm) | WebAssembly bindings for JavaScript/TypeScript |
 | [`rustledger-ffi-component`](https://github.com/rustledger/rustledger/tree/main/crates/rustledger-ffi-component) | Primary embedding surface — FFI via WASI Preview 2 / Component Model (typed WIT contract) |
-| [`rustledger-ffi-wasi`](https://crates.io/crates/rustledger-ffi-wasi) | Legacy WASI (wasip1) JSON-RPC FFI for embedding — slated for removal |
+| [`rustledger-ffi-wasi`](https://crates.io/crates/rustledger-ffi-wasi) | FFI-support helpers the component reuses (loader orchestration, WIT-input construction); its wasip1 JSON-RPC surface is removed |
 
 <details>
 <summary><strong>Booking methods (7)</strong></summary>
@@ -417,7 +423,7 @@ rledger check --plugin /path/to/plugin.wasm ledger.beancount
 
 **Limitations:**
 
-- Module-based plugins (`beancount.plugins.xyz`) only work if rustledger has a native implementation
+- Module-based plugins (`beancount.plugins.xyz`, or a third-party module path) only work if rustledger has a native implementation, and only under that module's exact path: a misspelled one is an error (E8004, or E8005 in a build without the plugin runtimes), as beancount fails to import it
 - Plugins with C extensions won't work (numpy, pandas, etc.)
 - No network access (price fetching plugins need alternatives)
 

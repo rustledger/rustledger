@@ -56,7 +56,7 @@ JOURNAL "Assets:Checking"
 
 - `year(date)`, `month(date)`, `day(date)` - Extract date parts
 - `sum(position)` - Sum positions
-- `count()` - Count entries
+- `count(*)` - Count rows
 - `first(x)`, `last(x)` - First/last values
 - `min(x)`, `max(x)` - Min/max values
 

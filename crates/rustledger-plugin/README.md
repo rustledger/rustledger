@@ -41,6 +41,8 @@ Beancount plugin system with 33 native plugins and WASM support.
 
 Additionally, `document_discovery` is available for auto-discovering document files from directories specified in `option "documents"`.
 
+A `plugin` line names a native plugin by its bare name (`"zerosum"`), by beancount's module path (`"beancount.plugins.implicit_prices"`), or by the exact module path of the third-party plugin it stands in for (`"beancount_reds_plugins.zerosum.zerosum"`; see `THIRD_PARTY_MODULES`). Any other dotted path is not native, so a misspelled module is not found, as in beancount.
+
 ## Example
 
 ```rust
@@ -51,7 +53,7 @@ let plugin = registry.find_regular("auto_accounts").unwrap();
 
 let input = PluginInput {
     directives: vec![],
-    options: PluginOptions { operating_currencies: vec![], title: None },
+    options: PluginOptions::default(),
     config: None,
 };
 let output = plugin.process(input);

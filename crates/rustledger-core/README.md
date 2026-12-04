@@ -25,7 +25,7 @@ let mut inv = Inventory::new();
 // Add a stock position
 let cost = Cost::new(dec!(150.00), "USD")
     .with_date(naive_date(2024, 1, 15).unwrap());
-inv.add(Position::with_cost(Amount::new(dec!(10), "AAPL"), cost));
+inv.add(Position::with_cost(Amount::new(dec!(10), "AAPL"), cost)).unwrap();
 
 // Sell using FIFO
 let result = inv.reduce(

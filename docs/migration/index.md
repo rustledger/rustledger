@@ -23,7 +23,7 @@ Guides for migrating to rustledger from other plain-text accounting tools.
 | Syntax | Beancount | Beancount | Ledger | Ledger-compatible |
 | Speed | Fast (10x+) | Baseline | Fast | Medium |
 | Double-entry | Required | Required | Optional | Optional |
-| Plugins | Native + WASM | Python | None | None |
+| Plugins | Native + WASM + Python | Python | None | None |
 | LSP | Yes | No | No | Yes |
 | Query Language | BQL | BQL | Custom | Custom |
 

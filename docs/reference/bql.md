@@ -11,6 +11,7 @@ BQL (Beancount Query Language) is a SQL-like language for querying beancount led
 
 ```sql
 SELECT columns
+FROM source
 WHERE condition
 GROUP BY columns
 ORDER BY columns
@@ -144,6 +145,28 @@ SELECT year(date), sum(cost(position)) AS "Total spent" GROUP BY 1
 Keywords, column names, function names and table names are case-insensitive, as in bean-query: `SELECT ACCOUNT` reads the `account` column. An unquoted alias is folded to lower case (`AS Total` heads the column `total`). An alias in double quotes keeps its case and may start with a digit or hold spaces (`AS "2023"`); write `""` for a `"` inside it.
 
 A string in double quotes that is exactly the name of a column of the table being read is that column, in any clause, as in bean-query: `SELECT "account"` reads the `account` column (headed `"account"`), and `SELECT "x" FROM (SELECT account AS x)` reads the subquery's `x`. Any other double-quoted string is a string (`WHERE account ~ "Cash"`, `SELECT "ACCOUNT"`), and a single-quoted one always is. Write single quotes for a string that must stay one, such as a metadata key: `meta('account')`. In `PIVOT BY`, a double-quoted name always names a target (`PIVOT BY "2023", account`).
+
+## FROM Clause
+
+Without a `FROM`, a query reads the postings of every transaction. `FROM` narrows or replaces that source:
+
+```sql
+SELECT account, sum(position) FROM year = 2024 GROUP BY account
+SELECT account, sum(position) FROM OPEN ON 2024-01-01 CLOSE ON 2025-01-01 CLEAR GROUP BY account
+SELECT date, currency, amount FROM #prices
+```
+
+| Form | Effect |
+|------|--------|
+| `FROM expr` | Keeps the entries `expr` holds for (`FROM has_account('Bank')`, `FROM year = 2024`). A posting column in it filters rows instead; see [String Functions](#string-functions) |
+| `OPEN ON date` | Summarizes everything before `date` into entries dated the day before: each balance-sheet account's balance against `account_previous_balances`, the income and expenses into `account_previous_earnings`, and the conversion residual into `account_previous_conversions` |
+| `CLOSE ON date` | Drops every entry on or after `date`, and books the period's conversion residual to `account_current_conversions` |
+| `CLOSE` | The same, at the end of the ledger |
+| `CLEAR` | Transfers the income and expense balances to `account_current_earnings` |
+
+The filter expression comes first, as in beanquery: `FROM year = 2024 OPEN ON 2024-01-01`. The summary, conversion and transfer entries are the ones bean-query books, with its narrations (`Conversion for (-11.0 USD, 10 EUR)`), numbers at its scale and entries in its order. Each residual and earning is computed exactly, so a remainder that rounding would lose is booked rather than dropped. The account names come from the [account-name options](options.md#account-name-options). `PRINT` prints these entries; see [PRINT](#print).
+
+`FROM #name` reads one of the system tables instead of the postings: `#postings`, `#entries`, `#transactions`, `#accounts`, `#balances`, `#commodities`, `#documents`, `#events`, `#notes` and `#prices`. In the `rledger query` shell, `.describe <table>` lists a table's columns. `FROM` also takes a [subquery](#subqueries), or the name of a table `CREATE TABLE` made earlier in the same session (the query shell, a WASM ledger, or the FFI component's `session`).
 
 ## WHERE Clause
 
@@ -353,6 +376,8 @@ SELECT count(*) WHERE account ~ "Expenses"
 SELECT min(date), max(date)
 ```
 
+`*` is an argument of `count` only, as in bean-query: `sum(*)` is an error.
+
 `min` and `max` work on numbers, strings, dates, booleans (`false < true`),
 amounts, positions and inventories, in `ORDER BY`'s order. Amounts compare by
 currency, then number, so across currencies the result follows the currency
@@ -419,12 +444,16 @@ A function given a `NULL` argument returns `NULL`, as in bean-query, so one
 row with no payee reads as a blank rather than failing the query:
 `substr(payee, 0, 2)` and `meta(payee)` are `NULL` where `payee` is, and
 `getitem(x, NULL, default)` is the default for a non-`NULL` `x` (a `NULL` `x`
-gives `NULL`). The exceptions: `coalesce` and `empty` exist to look at `NULL`;
-`joinstr` of several values skips the `NULL` ones; and, deliberately unlike
-bean-query, `convert` refuses a `NULL` target currency and `value` any `NULL`
-second argument, a currency or a date (it usually means an aggregate found no
-rows), `convert(NULL, 'USD')` is `0 USD` as an empty balance is, and a `NULL`
-date in `convert` or `getprice` means the latest price.
+gives `NULL`). `empty(NULL)` and `convert(NULL, 'USD')` are `NULL` too: a missing
+inventory is not known to be empty, and a missing amount is not zero (an
+*empty* inventory is still empty, and still converts to `0 USD`). An aggregate
+over no rows is `NULL`, so `convert(sum(position), 'USD')` with no matching row
+is `NULL`, as `value(sum(position))` is. The
+exceptions: `coalesce` exists to look at `NULL`; `joinstr` of several values
+skips the `NULL` ones; and, deliberately unlike bean-query, `convert` refuses a
+`NULL` target currency and `value` any `NULL` second argument, a currency or a
+date (it usually means an aggregate found no rows), and a `NULL` date in
+`convert` or `getprice` means the latest price.
 
 `str(x)` renders any value as text. A position or inventory reads as Python
 prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,

@@ -1,0 +1,9 @@
+- **The docs describe what changed since v0.24.0**: a review of every user and contributor page against the changes since v0.24.0 fixed what had gone stale and added what was missing. Among them:
+  - the syntax reference now says that files must be UTF-8, that a transaction needs a flag, and that a price beside a cost is refused;
+  - the plugin pages say native module names are exact, and that `auto_accounts` runs after booking where it is declared;
+  - the error reference lists the load and parse codes and the order errors come in, and the BQL reference gains a `FROM` section (`OPEN ON`, `CLOSE`, `CLEAR`, system tables);
+  - the options reference gives the right `account_current_conversions` default and writes account options as leaf names;
+  - `rledger format`'s ledger-root search, the `RLEDGER_STREAMING_PARSE` switch and the load cache's atomic write are documented;
+  - the speed claims are now "more than 10x", per the performance page;
+  - the roadmaps drop work that has shipped;
+  - the MCP server's validation-error resource lists the codes `rledger check` reports, not invented ones.

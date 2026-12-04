@@ -85,7 +85,7 @@ ______________________________________________________________________
 
 ## Project Overview
 
-rustledger is a pure Rust implementation of Beancount, the double-entry bookkeeping language. It provides a 10-30x faster alternative to Python beancount with full syntax compatibility.
+rustledger is a pure Rust implementation of Beancount, the double-entry bookkeeping language. It is more than 10x faster than Python beancount on a first `check` (see `docs/reference/performance.md`), with full syntax compatibility.
 
 ## Architecture
 
@@ -97,7 +97,7 @@ The project is a Cargo workspace with 20 crates plus editor extensions:
 | `rustledger-parser` | Lexer and parser with error recovery |
 | `rustledger-loader` | File loading, includes, options |
 | `rustledger-booking` | Interpolation and booking engine (7 methods) |
-| `rustledger-validate` | Validation with 27 error codes |
+| `rustledger-validate` | Validation with 30 error codes (`ErrorCode`) |
 | `rustledger-query` | BQL query engine |
 | `rustledger-completion` | Editor-agnostic completion logic (shared by LSP + WASM) |
 | `rustledger-plugin` | Native and WASM plugin system (33 plugins) |
@@ -242,6 +242,13 @@ This approach works well with AI assistance because:
 | Fuzzing | Parser, untrusted input | `cargo-fuzz` (nightly) |
 
 All public APIs must have tests.
+
+Conventions that keep tests from failing on someone else's machine or run:
+
+- A test that writes files writes them under its own `tempfile::TempDir`, never at a fixed path in the shared temp dir.
+- Inject environment-dependent settings instead of reading or setting process env (the loader cache takes a `CacheEnv` value; see also the hermetic rule under Canonical-Function Discipline).
+- A wall-clock "is linear" test compares a size with four times it, against a bound below the quadratic ratio (9x against 16x), and retries; it never asserts an absolute time.
+- A test that asserts on a process-wide counter runs alone in a child process of its test binary (see `in_own_process` in `rustledger-parser/tests/streamed_parse_parity.rs`), so other tests' work cannot satisfy it.
 
 **Test naming:** `test_<function>_<scenario>`
 
@@ -512,7 +519,7 @@ When you choose to be stricter or more correct than Python on a specific case:
 
 ### Pointers to existing examples
 
-- `rustledger-booking/src/interpolate.rs` — early/late validation split that catches Python #877's silent miss (see also `rustledger-validate::validate_early`).
+- `rustledger-booking/src/interpolate.rs` — early/late validation split that catches Python #877's silent miss (see also `rustledger_validate::Phase::Early`).
 - `rustledger-query/src/executor/aggregation.rs` — eager balance evaluation that avoids beanquery#279.
 - `scripts/compat-bql-test.py` — `_is_beanquery_empty_aggregate_quirk` runtime predicate for beanquery#1055.
 - `rustledger-loader/src/process.rs` — split plugin pass (synth pre-booking: document discovery only; regular post-booking: every declared plugin, `auto_accounts` included, in declared order, as beancount runs them) so cost-spec-reading plugins see booked values. The Early validator judges posting accounts against `early_validation_view` (the stream plus the opens `auto_accounts` will insert), so it sees those accounts without the plugin running out of order. See `PluginPass` rustdoc. The pipeline is `sort → synth-plugins → Early → book → regular-plugins → Late → finalize`.
@@ -600,19 +607,19 @@ stack). To bump:
 
 ### Adding a new plugin
 
-1. Create struct implementing `NativePlugin` trait in `rustledger-plugin/src/native/`
-1. Register in `NativePluginRegistry::new()`
+1. Create a struct implementing the `NativePlugin` trait, and `RegularPlugin` (or `SynthPlugin` for a pre-booking plugin), in `rustledger-plugin/src/native/plugins/`
+1. Register it in `build_global_registry()` in `rustledger-plugin/src/native/mod.rs`. A plugin that stands in for a third-party module also gets that module's exact path in `THIRD_PARTY_MODULES`: a `plugin` reference matches a native plugin by exact path only
 1. Add tests in `tests/native_plugins_test.rs`
 
 ### Adding a BQL function
 
-1. Add case to `evaluate_function()` in `rustledger-query/src/executor.rs`
+1. Add case to `evaluate_function()` in `rustledger-query/src/executor/mod.rs` (implementations live under `executor/functions/`)
 1. Add completion in `rustledger-query/src/completions.rs`
 1. Add tests and documentation
 
 ### Adding a validation error
 
-1. Add variant to `ValidationError` enum in `rustledger-validate/src/lib.rs`
+1. Add variant to the `ErrorCode` enum in `rustledger-validate/src/error.rs`
 1. Implement detection in `validate_*` function
 1. Add tests covering the error case
 

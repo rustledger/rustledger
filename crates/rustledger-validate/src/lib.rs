@@ -32,6 +32,7 @@
 //! | E4001 | No matching lot for reduction |
 //! | E4002 | Insufficient units in lot |
 //! | E4003 | Ambiguous lot match |
+//! | E4004 | Arithmetic exceeded the representable decimal range |
 //! | E4005 | Negative cost amount |
 //! | E4006 | Zero units held at a cost |
 //! | E5001 | Currency not declared |
@@ -43,6 +44,7 @@
 //! | E7003 | Duplicate option |
 //! | E8001 | Document file not found |
 //! | E10002 | Entry dated in the future (warning) |
+//! | E11001 | Malformed `custom "budget"` directive (warning) |
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

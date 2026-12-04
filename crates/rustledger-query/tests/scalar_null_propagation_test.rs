@@ -68,10 +68,50 @@ fn scalars_propagate_null() {
         let cell = first_cell(&format!("SELECT {func}(NULL) LIMIT 1"));
         assert_eq!(cell, Value::Null, "{func}(NULL) must be NULL");
     }
-    // EMPTY deliberately treats NULL as an empty inventory (pre-existing
-    // semantic; a missing inventory IS empty) rather than propagating.
-    let cell = first_cell("SELECT empty(NULL) LIMIT 1");
-    assert_eq!(cell, Value::Boolean(true), "empty(NULL) is true by design");
+}
+
+/// Q-12: `empty` and `convert` give NULL for a NULL argument, as
+/// bean-query's function wrapper returns None for a None argument. They
+/// gave `TRUE` and `0 USD`, so a missing value read as an empty or zero one.
+/// `price` is NULL on the fixture's postings (no `@`), so it exercises the
+/// real column pipeline; the `NULL` literal pins the semantics directly.
+#[test]
+fn test_empty_and_convert_null_in_null_out() {
+    for query in [
+        "SELECT empty(NULL) LIMIT 1",
+        "SELECT convert(NULL, 'USD') LIMIT 1",
+        "SELECT convert(NULL, 'USD', 2024-01-02) LIMIT 1",
+        "SELECT convert(price, 'USD') LIMIT 1",
+        "SELECT convert(price, 'USD', date) LIMIT 1",
+    ] {
+        assert_eq!(first_cell(query), Value::Null, "{query}");
+    }
+    // An aggregate over no rows is NULL, so it is missing, not zero.
+    for query in [
+        "SELECT empty(sum(position)) WHERE account = 'Nope'",
+        "SELECT convert(sum(position), 'USD') WHERE account = 'Nope'",
+    ] {
+        assert_eq!(first_cell(query), Value::Null, "{query}");
+    }
+    // A known empty inventory (the fixture's postings net to zero) is still
+    // empty, and still converts to zero (#586): only a missing value is NULL.
+    assert_eq!(
+        first_cell("SELECT empty(sum(position))"),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        first_cell("SELECT convert(sum(position), 'USD')"),
+        Value::Amount(Amount::new(dec!(0), "USD"))
+    );
+    // A non-NULL argument is unaffected.
+    assert_eq!(
+        first_cell("SELECT empty(balance) LIMIT 1"),
+        Value::Boolean(false)
+    );
+    assert_eq!(
+        first_cell("SELECT convert(position, 'USD') LIMIT 1"),
+        Value::Amount(Amount::new(dec!(-5), "USD"))
+    );
 }
 
 /// The rustfava Holdings shape that motivated the fix: `abs()` over an

@@ -13,8 +13,10 @@
 //!
 //! - **WASM Plugins**: Sandboxed plugins loaded from `.wasm` files
 //! - **Native Plugins**: Built-in plugins implemented in Rust
+//! - **Python Plugins** (`python-plugins` feature): beancount plugins written in
+//!   Python, run in a sandboxed `CPython` compiled to WASI
 //!
-//! # Built-in Plugins (31)
+//! # Built-in Plugins (33)
 //!
 //! See the [plugin reference](https://rustledger.github.io/docs/reference/plugins) for the full list.
 //!

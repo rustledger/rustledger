@@ -5,7 +5,7 @@ description: Switch from Python beancount to rustledger
 
 # Migrating from Python Beancount
 
-rustledger is designed as a drop-in replacement for Python beancount with 10-30x better performance.
+rustledger is designed as a drop-in replacement for Python beancount, and checks a ledger more than 10x faster (see [Performance](../reference/performance.md)).
 
 ## Quick Start
 
@@ -44,7 +44,7 @@ rledger query ledger.beancount "SELECT account, sum(position) GROUP BY account"
 | `onecommodity` | ✅ Native | |
 | `sellgains` | ✅ Native | |
 | `unique_prices` | ✅ Native | |
-| Custom Python plugins | ⚠️ WASM | Requires compilation |
+| Custom Python plugins | ⚠️ Sandboxed | Run in a CPython-WASI sandbox if self-contained, referenced by file path; needs a build with the plugin runtimes |
 
 See [Plugins Reference](../reference/plugins.md) for full list.
 
@@ -57,7 +57,7 @@ See [Plugins Reference](../reference/plugins.md) for full list.
 
 1. **Error messages**: Format differs but contains same information.
 
-1. **Plugin loading**: Python plugins require WASM compilation.
+1. **Plugin loading**: a custom Python plugin is referenced by file path and runs in a sandbox that sees only the standard library and a beancount compatibility shim (see [Custom Python Plugins](#custom-python-plugins-reference-by-file-path)). Release binaries leave the plugin runtimes out; `cargo install rustledger` includes them.
 
 1. **Repeated same-day lots** (no longer a difference since v0.23.0):
    buying the same holding more than once on one day at the same cost and
@@ -82,8 +82,11 @@ See [Plugins Reference](../reference/plugins.md) for full list.
    enough lots to reduce`) when the quantity is larger than that lot. Units
    and cost basis agree; the lot date, and whether the ledger is accepted,
    can differ. A cost that matches no lot on either side is rejected by
-   both, as is a posting that names only a lot date or label. Tracked in
+   both, as is a posting that names only a lot date or label. Decided in
    [#2384](https://github.com/rustledger/rustledger/issues/2384).
+
+The [Compatibility Report](../reference/compatibility.md#known-differences)
+lists every known difference, with examples.
 
 ## Migration Steps
 
@@ -146,13 +149,13 @@ If using VS Code or other editors with Python beancount LSP, switch to rustledge
 
 ## Plugin Migration
 
-### Python Plugins to WASM
+### Custom Python Plugins
 
 For custom Python plugins, you have options:
 
-1. **Rewrite in Rust**: Add to `rustledger-plugin/src/native/`
-1. **Compile to WASM**: Use [py2wasm](https://pywasm.org) (experimental)
-1. **Use pre/post hooks**: For simple transformations
+1. **Run it as it is**: reference the `.py` file by path (see [below](#custom-python-plugins-reference-by-file-path)); it runs in the CPython-WASI sandbox if it is self-contained
+1. **Write a WASM plugin**: in Rust, compiled to WebAssembly (see [Custom Plugins](../guides/custom-plugins.md))
+1. **Rewrite it as a native plugin**: add it to `rustledger-plugin/src/native/plugins/`
 
 ### Check Plugin Equivalents
 
@@ -163,6 +166,8 @@ Many Python plugins have native Rust equivalents. When a plugin name matches a b
 ; Resolves to the native `auto_accounts`, not Python.
 plugin "beancount.plugins.auto_accounts"
 ```
+
+The name must be exact: the bare name (`auto_accounts`), `beancount.plugins.<name>`, or the exact module path of the third-party plugin a native one stands in for (`beancount_reds_plugins.zerosum.zerosum`; the list is in [Supported Python Plugins](../reference/plugins.md#supported-python-plugins)). A misspelled path such as `beancount.plugin.auto_accounts` does not run the native plugin: it is an error (E8004, or E8005 in a build without the plugin runtimes), as beancount fails to import it.
 
 ### Custom Python Plugins: Reference by File Path
 
@@ -180,19 +185,25 @@ The plugin also runs in a sandbox that cannot see your virtualenv, so it must be
 
 ## Performance Comparison
 
-Typical speedups on real ledgers:
+`rledger check` against `bean-check` (Beancount 3), first run with no load cache, from the
+nightly benchmarks of 2026-12-01 on a 4-vCPU CI runner:
 
-| Ledger Size | Python | rustledger | Speedup |
-|-------------|--------|------------|---------|
-| 1,000 txns | 2.5s | 0.1s | 25x |
-| 10,000 txns | 8s | 0.3s | 27x |
-| 50,000 txns | 35s | 1.2s | 29x |
+| Ledger | bean-check | rledger check | Speedup |
+|--------|-----------:|--------------:|--------:|
+| 10,000 txns, hledger's journal | 1.0s | 0.09s | 11x |
+| 100,000 txns, hledger's journal | 12s | 1.00s | 12x |
+| 1,000,000 txns, hledger's journal | 121s | 11s | 11x |
+| 10,000 txns, lots, metadata, balances, prices | 1.4s | 0.11s | 13x |
+| 100,000 txns, lots, metadata, balances, prices | 29s | 1.3s | 22x |
+
+The [Performance](../reference/performance.md) page has the method, the cached runs, the
+other reports and peak memory.
 
 ## Troubleshooting
 
-### "Unknown plugin" Error
+### Plugin Error E8004 or E8005
 
-The plugin may not be implemented yet. Check [Plugins Reference](../reference/plugins.md) or open an issue.
+`plugin "some.module"` names a module rustledger has no native implementation of, under that exact path. Check the spelling against [Plugins Reference](../reference/plugins.md), reference a self-contained Python plugin by its file path, or open an issue. A release binary, built without the plugin runtimes, reports E8005 instead, saying the runtimes are missing and naming `cargo install rustledger`.
 
 ### Different Balance
 

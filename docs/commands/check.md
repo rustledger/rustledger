@@ -29,9 +29,9 @@ rledger check [OPTIONS] [FILE]
 | `-v, --verbose` | Show verbose output including timing |
 | `-q, --quiet` | Suppress all output (just use exit code) |
 | `-C, --no-cache` | Disable the binary cache for parsed directives (also: `BEANCOUNT_DISABLE_LOAD_CACHE=1`) |
-| `-a, --auto` | Implicitly enable auto-plugins (`auto_accounts`, etc.) |
-| `--plugin <WASM_FILE>` | Load a WASM plugin (can be repeated) |
-| `--native-plugin <PLUGIN>` | Enable a native plugin (can be repeated) |
+| `-a, --auto` | Run beancount's auto plugins (`auto_accounts`, then `implicit_prices`), as `bean-check --auto` does |
+| `--plugin <WASM_FILE>` | Load a WASM plugin (can be repeated). Needs the plugin runtimes, which release binaries do not include |
+| `--native-plugin <NAME>` | Run a built-in native plugin, e.g. `implicit_prices` (can be repeated) |
 | `-f, --format <FORMAT>` | Output format: `text`, `json` |
 | `--lint <NAME>` | Run non-fatal advisory lints alongside validation (can be repeated). Available: `transfers` |
 | `--lint-min-confidence <VALUE>` | Minimum confidence (0.0 - 1.0) for `--lint transfers` matches to be reported (default: 0.8) |
@@ -61,14 +61,16 @@ Output on success:
 Output with errors:
 
 ```
-error[E3001]: Transaction does not balance
-  --> ledger.beancount:42:1
-   |
-42 | 2024-01-15 * "Coffee shop"
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: Expenses:Food has 5.00 USD, Assets:Bank has -4.99 USD
-   = note: residual: 0.01 USD
+E3001
 
+  x Transaction does not balance: residual 0.01 USD
+    ,-[/home/user/finances/ledger.beancount:42:1]
+ 41 |
+ 42 | ,-> 2024-01-15 * "Coffee shop"
+ 43 | |     Expenses:Food   5.00 USD
+ 44 | |->   Assets:Bank    -4.99 USD
+    : `---- here
+    `----
 ✗ 1 error
 ```
 
@@ -146,16 +148,15 @@ rledger check -f json ledger.beancount
 {
   "diagnostics": [
     {
-      "file": "ledger.beancount",
+      "file": "/home/user/finances/ledger.beancount",
       "line": 42,
       "column": 1,
-      "end_line": 42,
-      "end_column": 26,
+      "end_line": 45,
+      "end_column": 1,
       "severity": "error",
       "phase": "validate",
       "code": "E3001",
-      "message": "Transaction does not balance",
-      "hint": "Expenses:Food has 5.00 USD, Assets:Bank has -4.99 USD"
+      "message": "Transaction does not balance: residual 0.01 USD"
     }
   ],
   "error_count": 1,
@@ -190,6 +191,7 @@ A ledger file of 128 KiB or more (a few hundred transactions) is parsed on up to
 |----------|--------|
 | `RLEDGER_TREELESS_PARSE=0` | Build the syntax tree for every entry (for bisecting a suspected difference; the output is the same) |
 | `RLEDGER_DIRECT_PARSE=0` | Build every entry at least into the tree-less parse's flat buffer, never straight from its tokens (for bisecting; the output is the same) |
+| `RLEDGER_STREAMING_PARSE=0` | Build each file's whole syntax tree before converting it, instead of parsing it a chunk of entries at a time and dropping each chunk's tree ([ADR-0011](../reference/adr/0011-streamed-loader-parse.md); for bisecting; the output is the same) |
 
 ## Parallel Booking
 
@@ -209,6 +211,8 @@ finances/main.beancount  → finances/.main.beancount.cache
 ```
 
 The cache is invalidated automatically when any source file (the main ledger or anything it `include`s) changes. Invalidation is based on each file's path, modification time, and size — if any of those differ from when the cache was written, the cache is rejected and the ledger is re-parsed.
+
+The cache is written under a temporary name in the same directory (`<cache>.<pid>.<n>.tmp`) and renamed over the cache file only once complete, so a concurrent run never reads a half-written cache. A run killed mid-write leaves only its temporary file behind; a cache file that is short or damaged is rejected and rebuilt. A failed write is never fatal.
 
 ### Controlling the cache
 

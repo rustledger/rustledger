@@ -77,7 +77,7 @@ export const RESOURCES: ResourceDefinition[] = [
   {
     uri: "rustledger://docs/validation-errors",
     name: "Validation Error Reference",
-    description: "All 27 validation error codes with descriptions",
+    description: "Every diagnostic code rledger check reports, with a one-line description",
     mimeType: "text/markdown",
   },
   {

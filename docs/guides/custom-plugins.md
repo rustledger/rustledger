@@ -13,7 +13,7 @@ WASM plugins let you extend rustledger without modifying its source code. You wr
 
 **Why WASM?**
 
-- **Sandboxed**: Plugins run in isolation, can't access your filesystem or network, and each call has a time budget (at most 30 seconds by default, for WASM and Python plugins alike; see [Plugin Time Budget](../getting-started/configuration.md#plugin-time-budget))
+- **Sandboxed**: Plugins run in isolation, can't access your filesystem or network, and each call has a time budget (at most 30 seconds by default) and a memory cap (256 MiB by default), for WASM and Python plugins alike; see [Plugin Time Budget](../getting-started/configuration.md#plugin-time-budget) and [Plugin Memory Cap](../getting-started/configuration.md#plugin-memory-cap)
 - **Portable**: Same binary works on any platform
 - **Fast**: Near-native performance after compilation
 - **Safe**: Memory-safe by design
@@ -30,6 +30,13 @@ in `rustledger-plugin-types` (behind the `guest` feature). It generates
 the `alloc` + `process` exports from a single user function, eliminating
 the ~50 lines of boilerplate the long-form walkthrough below covers.
 
+Build against the `rustledger-plugin-types` release that matches the
+`rledger` you run it under: the host checks the plugin's ABI version when it
+loads it and refuses a plugin built for another one. The current ABI is
+version 3 (`rustledger-plugin-types` 0.25), which gives plugins the ledger's
+tolerance options and lets them tell which postings booking interpolated
+(`PostingData::is_interpolated`).
+
 ```toml
 # Cargo.toml
 [package]
@@ -41,7 +48,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-rustledger-plugin-types = { version = "0.15", features = ["guest"] }
+rustledger-plugin-types = { version = "0.25", features = ["guest"] }
 
 [profile.release]
 opt-level = "s"
@@ -410,6 +417,7 @@ plugin "/path/to/my_plugin.wasm" "threshold=5000"
 
 2024-01-01 open Assets:Bank USD
 2024-01-01 open Expenses:Food USD
+2024-01-01 open Expenses:Transport USD
 
 2024-01-15 * "Coffee Shop" "Morning coffee"
   Expenses:Food  5.00 USD
@@ -655,7 +663,7 @@ rledger check test.beancount
        message: format!("Account '{}' has {} postings", account, count),
        severity: "warning".to_string(),
        source_file: None,
-                                line_number: None,
+       line_number: None,
    });
    ```
 

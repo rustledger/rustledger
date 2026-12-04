@@ -73,6 +73,23 @@ warning: main.beancount: has load errors, so findings may be incomplete: ...
 Warnings go to stderr; in `ag-rledger` they are the envelope's `warnings`,
 this one with the code `LOAD_ERRORS`.
 
+## transfers
+
+```bash
+rledger lint transfers main.beancount
+rledger lint transfers main.beancount --apply
+```
+
+| Option | Description |
+|--------|-------------|
+| `--min-confidence <VALUE>` | Minimum confidence (0.0 - 1.0) for a match to be reported (default: 0.8, which leaves out the bare 0.7 floor of amount and date window alone; pass 0.7 to see every match) |
+| `--date-window <DAYS>` | Maximum number of days between matched transactions (default: 3) |
+| `--amount-tolerance <AMOUNT>` | Amount tolerance for matching, in the transaction currency (default: 0.01) |
+| `--apply` | Write `^xfer-YYYYMMDD-<hash>` links to the source files instead of only previewing them |
+| `-f, --format <text\|json>` | Output format (default: `text`); JSON is one object with a `matches` array and an `applied` flag |
+
+The same matcher runs alongside validation as `rledger check --lint transfers`.
+
 ## cross-group
 
 Report transactions with postings in two or more user-defined account groups:

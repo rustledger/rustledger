@@ -72,15 +72,19 @@ plugin "split_expenses" "alice bob"
 
 ### Plugin Execution Order
 
-The loader splits plugin execution around booking. Synthesizer plugins
-that inject directives the pre-booking stream needs
-(`auto_accounts`, `document_discovery`) run BEFORE Early validation
-and BEFORE booking. Every other plugin runs AFTER booking and BEFORE
-Late validation so cost-spec-reading plugins (`implicit_prices`,
-`sellgains`, `unrealized`, etc.) see filled-in `cost.number_per`
-values from the booker. Account checks run in Late validation, on what
-the plugins produced, so a directive a plugin renames or inserts is
-validated as beancount validates it.
+The loader splits plugin execution around booking. Document discovery
+(`document_discovery`, driven by `option "documents"`), which beancount
+runs before every other plugin and whose documents carry no amounts, runs
+BEFORE Early validation and BEFORE booking. Every declared plugin,
+`auto_accounts` included, runs AFTER booking and BEFORE Late validation,
+in the order the file declares them, as beancount runs them, so
+cost-spec-reading plugins (`implicit_prices`, `sellgains`, `unrealized`,
+etc.) see filled-in `cost.number_per` values from the booker. Early
+validation judges posting accounts against the stream plus the opens
+`auto_accounts` will insert, so it needs no plugin to run out of order.
+Account checks run in Late validation, on what the plugins produced, so a
+directive a plugin renames or inserts is validated as beancount validates
+it.
 
 The full pipeline is:
 
@@ -90,30 +94,33 @@ sort → synth-plugins → Early validation → booking
 ```
 
 Native plugins declare their pass by implementing exactly one of two
-marker subtraits — `SynthPlugin` or `RegularPlugin` — both of which
-extend the base `NativePlugin` capability. The registry stores them in
-two separately-typed `Vec`s, and the loader looks up the right kind via
+marker subtraits — `SynthPlugin` (only `document_discovery`) or
+`RegularPlugin` (every other plugin) — both of which extend the base
+`NativePlugin` capability. The registry stores them in two
+separately-typed `Vec`s, and the loader looks up the right kind via
 `find_synth` / `find_regular`. The loader uses the `PluginPass` enum
 (`PreBookingSynth`, `PostBooking`) to select which subset of plugins to
-run on each pass. Callers that operate on already-booked input (LSP /
-FFI / standalone tests) invoke `run_plugins` twice — once per pass —
-matching the loader's own pipeline.
+run on each pass. The LSP, which books its own buffers, runs both passes
+around its booking, as the loader does; callers that hand in
+already-booked input (FFI, standalone tests) run only the `PostBooking`
+pass.
 
-Within each pass, plugins still execute in the order they appear in
+Within the post-booking pass, plugins execute in the order they appear in
 your file. This matters because:
 
 - Transformation plugins modify directives that subsequent plugins see
+- A plugin declared before `auto_accounts` does not see the accounts it
+  opens, and `auto_accounts` opens none for a transaction booking refused
 - Validation plugins should typically run after transformation plugins
 
 ```beancount
-; auto_accounts is a synthesizer — runs pre-booking, regardless of
-; ordering with other plugins. Listed first by convention.
+; auto_accounts runs where it is declared: plugins after it see its opens.
 plugin "beancount.plugins.auto_accounts"
 
-; Post-booking pass: implicit_prices reads booked cost specs.
+; implicit_prices reads booked cost specs.
 plugin "beancount.plugins.implicit_prices"
 
-; Post-booking pass: validation plugins run last.
+; Validation plugins run last.
 plugin "beancount.plugins.check_commodity"
 plugin "beancount.plugins.noduplicates"
 ```
@@ -233,6 +240,8 @@ plugin "beancount.plugins.auto_accounts"
 ```
 
 Options: None
+
+It runs where it is declared, after booking, as in beancount: a plugin declared before it does not see the accounts it opens. `plugin "beancount.plugins.auto"` runs `auto_accounts` and then `implicit_prices`, as beancount's `auto` does, and so does `rledger check --auto` (as `bean-check --auto`).
 
 ### check_commodity
 
@@ -877,7 +886,7 @@ Python plugins need a build with the plugin runtimes: `cargo install rustledger`
 
 How a plugin name resolves depends on whether it matches a built-in:
 
-- **Built-in name → native implementation.** If the name matches a built-in plugin, rustledger runs the native Rust version: by its bare name (`plugin "zerosum"`), by its third-party module path (`beancount_reds_plugins.zerosum.zerosum`), or by `beancount.plugins.<name>` when beancount 3.2.3 ships that module. So `plugin "beancount.plugins.auto_accounts"` "just works" — it resolves to the native `auto_accounts`, _not_ to Python. beancount 3 ships only `auto`, `auto_accounts`, `check_average_cost`, `check_closing`, `check_commodity`, `check_drained`, `close_tree`, `coherent_cost`, `commodity_attr`, `currency_accounts`, `implicit_prices`, `leafonly`, `noduplicates`, `nounused`, `onecommodity`, `pedantic`, `sellgains` and `unique_prices`; `plugin "beancount.plugins.unrealized"` fails to import in beancount and is `E8001` here, naming the bare name `unrealized` to use instead. (See [Supported Python Plugins](#supported-python-plugins).)
+- **Built-in name → native implementation.** If the name matches a built-in plugin, rustledger runs the native Rust version: by its bare name (`plugin "zerosum"`), by its third-party module path (`beancount_reds_plugins.zerosum.zerosum`), or by `beancount.plugins.<name>` when beancount 3.2.3 ships that module. So `plugin "beancount.plugins.auto_accounts"` "just works" — it resolves to the native `auto_accounts`, _not_ to Python. beancount 3 ships only `auto`, `auto_accounts`, `check_average_cost`, `check_closing`, `check_commodity`, `check_drained`, `close_tree`, `coherent_cost`, `commodity_attr`, `currency_accounts`, `implicit_prices`, `leafonly`, `noduplicates`, `nounused`, `onecommodity`, `pedantic`, `sellgains` and `unique_prices`; `plugin "beancount.plugins.unrealized"` fails to import in beancount and is `E8001` here, naming the bare name `unrealized` to use instead. Any other dotted name is not native, as in beancount, where it fails to import: a misspelled path such as `beancount.plugin.unrealized` or `anything.zerosum` is reported as a module name (`E8004`, or `E8005` in a build without the plugin runtimes), where it used to run the native plugin named by its last segment. (See [Supported Python Plugins](#supported-python-plugins).)
 
 - **Custom Python plugin → file path required.** A plugin with no native equivalent must be referenced by **file path**, not by module name. beancount's `plugin "mypackage.mymodule"` form is **not** supported:
 

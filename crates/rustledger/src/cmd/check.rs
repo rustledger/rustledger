@@ -162,9 +162,10 @@ pub struct Args {
     pub show_summary: bool,
 
     /// Report only these rule codes (comma-separated, e.g. `E2001,E1001`).
-    ///
-    /// Named `--include-rules` rather than `--rules` so later filters can be
-    /// `--include-<x>` without the first one having claimed the bare name.
+    //
+    // Not a `///` paragraph: clap prints every doc paragraph in `--help`.
+    // Named `--include-rules` rather than `--rules` so later filters can be
+    // `--include-<x>` without the first one having claimed the bare name.
     #[arg(long, value_delimiter = ',', value_name = "CODES")]
     pub include_rules: Vec<String>,
 

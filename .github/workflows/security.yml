@@ -59,8 +59,10 @@ jobs:
     name: Gitleaks Secret Scan
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Skip for Dependabot - it only updates dependencies, not code with secrets
-    if: github.actor != 'dependabot[bot]'
+    # Skip for Dependabot PRs - they only update dependencies, not code with
+    # secrets. Keyed on the PR's author, not the actor (see
+    # dependabot-auto-merge.yml); empty on push/schedule, so those always scan.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

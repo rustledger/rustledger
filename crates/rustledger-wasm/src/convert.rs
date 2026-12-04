@@ -289,9 +289,14 @@ pub fn value_to_cell(value: &rustledger_query::Value) -> CellValue {
         // Each position carries its cost, exactly as a single position cell
         // does: both arms go through `position_value`, so they cannot drift.
         // An inventory of lots at different costs is otherwise bare units
-        // side by side, with no basis (#2402).
+        // side by side, with no basis (#2402). The positions are the ones the
+        // CLI prints for the same cell, `output_positions`: same-key lots
+        // netted, a lot sold down to zero dropped, in display order (#3261).
         Value::Inventory(inv) => CellValue::Inventory {
-            positions: inv.positions().map(position_value).collect(),
+            positions: rustledger_query::output_positions(inv)
+                .iter()
+                .map(|p| position_value(&p.to_position()))
+                .collect(),
         },
         Value::StringSet(set) => CellValue::StringSet(set.clone()),
         Value::Set(values) => {
@@ -776,6 +781,38 @@ mod tests {
             serde_json::to_value(value_to_cell(&Value::Position(Box::new(lot(5, 100, 2)))))
                 .unwrap();
         assert_eq!(x_lots[0], &single);
+    }
+
+    /// An inventory cell lists the positions `rledger query` prints for it
+    /// (#3261): a lot sold down to zero is left out, and the rest come in
+    /// display order (currency, then quantity, largest first). It listed
+    /// every raw lot, the emptied one included, in the order they were
+    /// acquired.
+    #[test]
+    fn inventory_cell_lists_the_positions_the_cli_prints_3261() {
+        use rustledger_core::{Amount, Cost, Decimal, Inventory, Position};
+        use rustledger_query::Value;
+
+        let lot = |units: i64, cost: i64| {
+            Position::with_cost(
+                Amount::new(Decimal::from(units), "X"),
+                Cost::new(Decimal::from(cost), "USD"),
+            )
+        };
+        let mut inv = Inventory::new();
+        inv.add(lot(1, 90)).unwrap();
+        inv.add(lot(2, 100)).unwrap();
+        inv.add(lot(5, 120)).unwrap();
+        inv.add(lot(-2, 100)).unwrap();
+
+        let cell = value_to_cell(&Value::Inventory(std::sync::Arc::new(inv)));
+        assert_eq!(
+            serde_json::to_value(&cell).unwrap(),
+            serde_json::json!({"positions": [
+                {"units": {"number": "5", "currency": "X"}, "cost": {"number": "120", "currency": "USD"}},
+                {"units": {"number": "1", "currency": "X"}, "cost": {"number": "90", "currency": "USD"}},
+            ]})
+        );
     }
     /// Every amount on the wire keeps its number, currency and scale (#2520):
     /// each query cell built from an amount (`Amount`, a `Position`'s units,

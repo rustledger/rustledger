@@ -18,13 +18,18 @@
 # | COPR         | copr.fedorainfracloud.org/rustledger   |
 # | AUR          | aur.archlinux.org (rustledger*)        |
 # | Rustfava     | rustledger/rustfava (WASM update)      |
+# | winget       | microsoft/winget-pkgs (PR per release) |
 #
 # SECRETS REQUIRED
 # ----------------
 # - BOT_CLIENT_ID / BOT_PRIVATE_KEY: GitHub App for cross-repo dispatches (Scoop, website)
 # - COPR_LOGIN / COPR_TOKEN: COPR build trigger
 # - AUR_SSH_PRIVATE_KEY: SSH key for pushing to AUR (aur.archlinux.org)
+# - WINGET_TOKEN: classic PAT (public_repo) of the account whose
+#   winget-pkgs fork carries the update PRs
 # - (crates.io and npm use OIDC trusted publishing, no tokens needed)
+# Open VSX is published by openvsx-publish.yml, a workflow of its own: see its
+# header for why it must not be a job here.
 #
 name: Release Publish
 on:
@@ -70,81 +75,46 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
         run: |
-          # Publish each crate individually with error handling.
-          # This allows re-running the workflow if some crates failed,
-          # since already-published crates will be skipped gracefully.
+          # `cargo publish --workspace` publishes every crate whose `publish`
+          # setting allows it, in dependency order, waiting for each to reach
+          # the index before its dependents. It replaced a hand-ordered list of
+          # crate names that broke v0.14.0 (order) and v0.16.0 (a crate
+          # missing); scripts/check-publish-crates.py keeps it this way.
           #
-          # IMPORTANT: Order matters! Dependencies must be published before dependents.
-          # To determine the correct order, run: cargo metadata --format-version=1 | jq -r '.packages[].name'
-          # and arrange so that each crate's dependencies appear before it.
-          # Current dependency tree (simplified):
-          #   core -> parser -> booking -> plugin-types -> ops -> plugin -> validate -> loader -> query -> importer -> rustledger
-          #   wasm and ffi-wasi depend on most crates; lsp depends on query
-          # rustledger-ops MUST come before rustledger-plugin: the plugin
-          # crate path-depends on ops, so cargo publish refuses to push
-          # a plugin version whose `ops` requirement isn't on crates.io
-          # yet.
-          # rustledger-completion MUST come before rustledger-wasm and
-          # rustledger-lsp, which path-depend on it. (Its omission here
-          # broke the v0.16.0 crates.io publish for wasm + lsp.)
-          CRATES=(
-            rustledger-core
-            rustledger-parser
-            rustledger-booking
-            rustledger-returns
-            rustledger-budget
-            rustledger-plugin-types
-            rustledger-ops
-            rustledger-plugin
-            rustledger-validate
-            rustledger-loader
-            rustledger-query
-            rustledger-importer
-            rustledger
-            rustledger-completion
-            rustledger-wasm
-            rustledger-ffi-wasi
-            rustledger-lsp
-          )
-
-          set -o pipefail
-          FAILED=()
-          for crate in "${CRATES[@]}"; do
-            echo "::group::Publishing $crate"
-            if cargo publish -p "$crate" --no-verify 2>&1 | tee /tmp/publish.log; then
-              echo "✓ $crate published successfully"
-              # Wait for crates.io to index the crate before publishing dependents
-              echo "Waiting 30s for crates.io indexing..."
-              sleep 30
-            elif grep -qE "already (been uploaded|exists on)" /tmp/publish.log; then
-              echo "✓ $crate already published (skipping)"
-            elif grep -q "Trusted Publishing tokens do not support creating new crates" /tmp/publish.log; then
-              # FATAL, not a warning. Trusted Publishing cannot create a
-              # crate, and everything that path-depends on this one then fails
-              # with a confusing "no matching package" — a warning here bought a
-              # release that looked amber and was half-published.
-              #
-              # The loop still CONTINUES: crates that do not depend on this one
-              # publish fine, and stopping would strand them for no reason. The
-              # run fails at the end with this crate named first in FAILED,
-              # which is the one a human has to act on.
-              echo "✗ $crate has never been published"
-              echo "::error::$crate is a new crate. Trusted Publishing cannot create it. Publish it once by hand (cargo publish -p $crate) with a token that can, then re-run this release. Crates that depend on it will fail below with 'no matching package'; this is the one to act on."
-              FAILED+=("$crate")
-            else
-              echo "✗ Failed to publish $crate"
-              cat /tmp/publish.log
-              FAILED+=("$crate")
-            fi
-            echo "::endgroup::"
+          # Re-runnable: versions already on crates.io (a run that failed part
+          # way) are excluded, so a re-run publishes only the rest. The index
+          # is read fail-closed: anything but 200 or 404 stops the job rather
+          # than guessing.
+          set -euo pipefail
+          meta=$(cargo metadata --locked --no-deps --format-version 1)
+          version=$(jq -r '.packages[] | select(.name == "rustledger") | .version' <<<"$meta")
+          mapfile -t crates < <(jq -r '.packages[] | select(.publish != []) | .name' <<<"$meta")
+          exclude=()
+          for c in "${crates[@]}"; do
+            # sparse index path for names of 4+ characters: ab/cd/abcd...
+            path="${c:0:2}/${c:2:2}/$c"
+            code=$(curl -sS -o index.json -w '%{http_code}' "https://index.crates.io/$path")
+            case "$code" in
+              200)
+                if jq -e --arg v "$version" 'select(.vers == $v)' index.json >/dev/null; then
+                  echo "already on crates.io, skipping: $c@$version"
+                  exclude+=(--exclude "$c")
+                fi
+                ;;
+              404) ;; # never published: the publish below says so, and RELEASING.md's pre-flight catches it first
+              *) echo "::error::crates.io index returned HTTP $code for $c; not guessing"; exit 1 ;;
+            esac
           done
-
-          if [ ${#FAILED[@]} -gt 0 ]; then
-            echo "::error::Failed to publish: ${FAILED[*]}"
+          if [ $(( ${#exclude[@]} / 2 )) -eq "${#crates[@]}" ]; then
+            echo "All ${#crates[@]} crates are already at $version on crates.io."
+            exit 0
+          fi
+          if ! cargo publish --workspace --locked --no-verify "${exclude[@]}" 2>&1 | tee publish.log; then
+            if grep -q "Trusted Publishing tokens do not support creating new crates" publish.log; then
+              echo "::error::A crate is new to crates.io, and trusted publishing cannot create one. Publish it once by hand (cargo publish -p <crate>) with a token that can, configure trusted publishing for it, then re-run this job. scripts/check-publish-crates.py --check-registry finds such crates before a release."
+            fi
             exit 1
           fi
-
-          echo "All crates published successfully!"
   # Publish WASM package to npm
   publish-npm-wasm:
     name: Publish to npm (@rustledger/wasm)
@@ -163,7 +133,12 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
           targets: wasm32-unknown-unknown
       - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        # Pinned, and checked against the SHA-256 in install-action's
+        # manifest; was `curl | sh` of whatever the (sunset) rustwasm site
+        # served. Same version as profile.yml.
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-pack@0.15.1
       - name: Build WASM package
         run: |
           cd crates/rustledger-wasm
@@ -483,6 +458,29 @@ jobs:
           COPY ${TARGETARCH}/* /usr/local/bin/
           ENTRYPOINT ["rledger"]
           EOF
+      - name: Decide which moving tags this release may take
+        id: moving
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # `latest` and `X.Y` follow the newest release, not the most recent
+          # run: re-dispatching this workflow for an older tag (to redo a
+          # failed job, say) must not move them back. Same idea as the npm
+          # jobs' refusal to publish below the registry's `latest`.
+          set -euo pipefail
+          tags=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 \
+            --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          newest=$(printf '%s\n' "$tags" | sort -V | tail -1)
+          minor=$(printf '%s' "$RELEASE_TAG" | cut -d. -f1,2)
+          newest_in_minor=$(printf '%s\n' "$tags" | grep -F "$minor." | sort -V | tail -1 || true)
+          latest=false; xy=false
+          [ "$RELEASE_TAG" = "$newest" ] && latest=true
+          [ "$RELEASE_TAG" = "$newest_in_minor" ] && xy=true
+          echo "newest release: ${newest:-none}; newest in ${minor}: ${newest_in_minor:-none}"
+          echo "this run tags latest=$latest, ${minor#v}=$xy"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "minor=$xy" >> "$GITHUB_OUTPUT"
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -490,8 +488,8 @@ jobs:
           images: ghcr.io/rustledger/rustledger
           tags: |
             type=semver,pattern={{version}},value=${{ env.RELEASE_TAG != '' && env.RELEASE_TAG || github.ref_name }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG != '' && env.RELEASE_TAG || github.ref_name }}
-            type=raw,value=latest
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG != '' && env.RELEASE_TAG || github.ref_name }},enable=${{ steps.moving.outputs.minor }}
+            type=raw,value=latest,enable=${{ steps.moving.outputs.latest }}
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -682,3 +680,80 @@ jobs:
           commit_email: bot@rustledger.dev
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           commit_message: "Update to ${{ env.RELEASE_TAG }}"
+  # Open the winget-pkgs PR that adds this release to winget.
+  #
+  # Uses wingetcreate, not komac: `komac update` (2.17.2) rebuilds every
+  # installer entry from the new zips, which drops the per-architecture
+  # VCRedist dependency and, for a zip holding more than one .exe (ours has
+  # rledger, rledger-lsp and ag-rledger), leaves NestedInstallerFiles empty.
+  # wingetcreate swaps the URL and hash into the existing entries and keeps
+  # the rest. It is Windows-only, hence the runner.
+  #
+  # Skips with a warning until the package is in winget-pkgs (the first
+  # version is a hand-submitted PR; see packaging/winget/README.md). Never
+  # part of a dry run: release-build's `dry_run` creates no published GitHub
+  # Release, and this workflow runs only for a published release.
+  update-winget:
+    name: Update winget
+    needs: wait-for-assets
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # read the release's metadata
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGE_ID: rustledger.rustledger
+      WINGETCREATE_VERSION: v1.28.1.0
+      WINGETCREATE_SHA256: 63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413
+    steps:
+      - name: Check the package is in winget-pkgs
+        id: listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 404 is the one answer that means "not listed yet"; anything else
+          # but 200 is a failed check, not permission to skip.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/r/rustledger/rustledger")
+          case "$code" in
+            200) echo "listed=true" >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "::warning::$PACKAGE_ID is not in winget-pkgs yet, so there is nothing to update. Submit packaging/winget/ first (packaging/winget/README.md)."
+              echo "listed=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::winget-pkgs lookup returned HTTP $code"; exit 1 ;;
+          esac
+      - name: Install wingetcreate
+        if: steps.listed.outputs.listed == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o wingetcreate.exe \
+            "https://github.com/microsoft/winget-create/releases/download/${WINGETCREATE_VERSION}/wingetcreate.exe"
+          echo "${WINGETCREATE_SHA256}  wingetcreate.exe" | sha256sum -c
+      - name: Submit the update to winget-pkgs
+        if: steps.listed.outputs.listed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.RELEASE_TAG }}
+          # wingetcreate reads the token from here; it forks winget-pkgs to
+          # the token's account if needed and opens the PR from that fork.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WINGET_CREATE_GITHUB_TOKEN" ]; then
+            echo "::error::WINGET_TOKEN is not set. RELEASING.md (winget) has the setup steps."
+            exit 1
+          fi
+          base="https://github.com/rustledger/rustledger/releases/download/${TAG}"
+          release_date=$(gh release view "$TAG" --json publishedAt --jq '.publishedAt[:10]')
+          ./wingetcreate.exe update "$PACKAGE_ID" \
+            --version "${TAG#v}" \
+            --urls "${base}/rustledger-${TAG}-x86_64-pc-windows-msvc.zip|x64" \
+                   "${base}/rustledger-${TAG}-aarch64-pc-windows-msvc.zip|arm64" \
+            --release-notes-url "https://github.com/rustledger/rustledger/releases/tag/${TAG}" \
+            --release-date "$release_date" \
+            --submit --no-open

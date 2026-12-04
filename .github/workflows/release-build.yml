@@ -10,6 +10,15 @@
 # 3. Build FFI-WASI package
 # 4. Create GitHub Release with all artifacts
 #
+# DRY RUN
+# -------
+# `gh workflow run release-build.yml -f tag=main -f dry_run=true` builds every
+# artifact from any ref (branch, tag or SHA) exactly as a release would, and
+# stops there: no version check, no GitHub Release, nothing published. The
+# archives stay on the run as workflow artifacts. It is the only way to run the
+# cross, PGO (macOS, Windows) and packaging steps before a tag, since no PR
+# job builds them.
+#
 # SECRETS REQUIRED
 # ----------------
 # - BOT_CLIENT_ID / BOT_PRIVATE_KEY: GitHub App for creating release (triggers release-publish.yml)
@@ -22,15 +31,35 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (e.g., v0.1.0)'
+        description: 'Tag to release (e.g., v0.1.0). With dry_run, any ref: a branch, tag or SHA'
         required: true
         type: string
+      dry_run:
+        description: 'Build every artifact, but skip the version check and create no release'
+        required: false
+        type: boolean
+        default: false
+# Read-only. The one job that writes, `release`, authenticates with the GitHub
+# App token (so that its release event triggers release-publish.yml), never
+# with GITHUB_TOKEN, and nothing here publishes to crates.io, so no job needs
+# `contents: write` or `id-token: write` from this token.
 permissions:
-  contents: write
-  id-token: write # Required for crates.io trusted publishing (OIDC)
+  contents: read
 env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # The version in asset names and package versions. A dry run's ref can be a
+  # branch such as `release/v1.2.3`, whose `/` would break the archive paths
+  # and which `vsce` and npm reject as a version, so it gets a fixed semver.
+  ASSET_TAG: ${{ inputs.dry_run && 'v0.0.0-dry-run' || inputs.tag || github.ref_name }}
+  # The oldest glibc the Linux glibc binaries may need (cargo-zigbuild's
+  # `<triple>.<version>` target), checked by scripts/check-glibc-floor.sh.
+  GLIBC_FLOOR: '2.28'
+  # Cargo profile for every Linux build: fat LTO. With PGO, on x86_64 at 100K
+  # transactions, fat measured 81.2 +/- 1.4 ms against thin 86.0 +/- 1.4 ms
+  # (zigbuild glibc 2.28, mimalloc; 25 runs; within noise at 10K). macOS and
+  # Windows keep `release` (thin): fat LTO crashed Apple's linker.
+  LINUX_PROFILE: release-linux
 jobs:
   # Validate that tag version matches rustledger crate version
   validate-version:
@@ -46,6 +75,8 @@ jobs:
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - name: Validate tag matches rustledger crate version
+        # A dry run builds a branch or SHA whose version no tag matches.
+        if: ${{ !inputs.dry_run }}
         run: |
           # Extract version from tag (strip 'v' prefix)
           TAG_VERSION="${RELEASE_TAG#v}"
@@ -83,20 +114,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux (glibc) - PGO enabled for native target
+          # Linux: every target is built with cargo-zigbuild, on a runner of
+          # its own architecture. The glibc targets link against glibc
+          # $GLIBC_FLOOR (`<triple>.2.28`), not the runner's: v0.24.0's x86_64
+          # binary, built natively on ubuntu-latest, needed GLIBC_2.39 and did
+          # not start on Ubuntu 22.04, Debian 12 or RHEL 9. zig is also the C
+          # compiler, so mimalloc (vendored C) builds for every target; `cross`
+          # never built it, and the musl binaries (and the Docker image made
+          # from them) were ~1.7x slower at 100K transactions without it. The
+          # native arm64 runner lets aarch64 glibc train PGO too.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             pgo: true
+            zig: true
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-            cross: true
-          # Linux (musl - static binaries) - cross-compiled, no PGO
+            os: ubuntu-24.04-arm
+            pgo: true
+            zig: true
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
-            cross: true
+            zig: true
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-            cross: true
+            os: ubuntu-24.04-arm
+            zig: true
           # macOS - ARM runner for both (Intel runners deprecated)
           - target: x86_64-apple-darwin
             os: macos-latest
@@ -121,14 +161,24 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
           targets: ${{ matrix.target }}
           components: llvm-tools-preview
-      - name: Install cross
-        if: matrix.cross
+      - name: Install zig
+        if: matrix.zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          # A release builds from nothing cached.
+          use-cache: false
+      - name: Install cargo-zigbuild
+        if: matrix.zig
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cross
+          tool: cargo-zigbuild@0.23.4
       - name: Install cargo-pgo
-        if: matrix.pgo
-        run: cargo install cargo-pgo
+        # Windows only: the Unix PGO recipe (scripts/pgo-build.sh) drives
+        # rustc and llvm-profdata itself, since cargo-pgo cannot build
+        # through cargo-zigbuild.
+        if: matrix.pgo && runner.os == 'Windows'
+        run: cargo install cargo-pgo --locked
       - name: Generate benchmark for PGO (Windows)
         if: matrix.pgo && runner.os == 'Windows'
         shell: pwsh
@@ -166,22 +216,30 @@ jobs:
         if: matrix.pgo && runner.os != 'Windows'
         shell: bash
         run: |
-          # macOS: Use classic linker to avoid Xcode 15 crashes on long symbol names
+          set -euo pipefail
+          T=${{ matrix.target }}
           if [ "${{ runner.os }}" = "macOS" ]; then
+            # Classic linker to avoid Xcode 15 crashes on long symbol names
             export RUSTFLAGS="-C link-arg=-Wl,-ld_classic"
+            PROFILE=release
+            build=(cargo build --target "$T")
+          else
+            PROFILE=$LINUX_PROFILE
+            build=(cargo zigbuild --target "$T.$GLIBC_FLOOR")
           fi
+          echo "PROFILE_DIR=$PROFILE" >> "$GITHUB_ENV"
 
           # Generate the workload, build instrumented, train, rebuild with the
           # profile. The recipe lives in the script so bench.yml builds the
           # exact binary this step ships (the Windows step below mirrors it).
-          scripts/pgo-build.sh ${{ matrix.target }}
+          PGO_PROFILE=$PROFILE scripts/pgo-build.sh "$T"
 
           # Build LSP separately (no PGO needed)
-          cargo build --release --target ${{ matrix.target }} -p rustledger-lsp
+          "${build[@]}" --locked --profile "$PROFILE" -p rustledger-lsp
 
           # Build the agent-native CLI (ag-rledger) separately — feature-gated
           # (pulls agcli/tokio), no PGO.
-          cargo build --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+          "${build[@]}" --locked --profile "$PROFILE" -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
       - name: Build with PGO (Windows)
         if: matrix.pgo && runner.os == 'Windows'
         shell: pwsh
@@ -189,7 +247,7 @@ jobs:
           $benchmarkPath = Join-Path $env:RUNNER_TEMP "benchmark.beancount"
 
           # Step 1: Build instrumented binary
-          cargo pgo build -- --no-default-features --features mimalloc
+          cargo pgo build -- --locked --no-default-features --features mimalloc
 
           # Step 2: Run workload to collect profile data
           for ($i = 0; $i -lt 10; $i++) {
@@ -197,61 +255,57 @@ jobs:
           }
 
           # Step 3: Build optimized binary using profile data
-          cargo pgo optimize build -- --no-default-features --features mimalloc
+          cargo pgo optimize build -- --locked --no-default-features --features mimalloc
 
           # Build LSP separately (no PGO needed)
-          cargo build --release --target ${{ matrix.target }} -p rustledger-lsp
+          cargo build --locked --release --target ${{ matrix.target }} -p rustledger-lsp
 
           # Build the agent-native CLI (ag-rledger) separately — feature-gated
           # (pulls agcli/tokio), no PGO.
-          cargo build --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
-      - name: Build without PGO (cross-compiled targets)
+          cargo build --locked --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+      - name: Build without PGO
         if: ${{ !matrix.pgo }}
         shell: bash
         run: |
-          # macOS: Use classic linker to avoid Xcode 15 crashes on long symbol names
+          set -euo pipefail
+          T=${{ matrix.target }}
           if [ "${{ runner.os }}" = "macOS" ]; then
+            # Classic linker to avoid Xcode 15 crashes on long symbol names
             export RUSTFLAGS="-C link-arg=-Wl,-ld_classic"
           fi
-
-          # Linux: Use full LTO profile for better performance
-          PROFILE="release"
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            PROFILE="release-linux"
-          fi
-
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            # Cross-compiled targets: NO mimalloc. mimalloc is a vendored C lib
-            # whose cross build isn't validated under `cross`, and a release
-            # shouldn't hinge on it — these targets ship without the allocator.
-            # (The non-cross `else` branch below enables it, as do the PGO steps.)
-            cross build --profile $PROFILE --target ${{ matrix.target }} --no-default-features
-            # Build LSP separately
-            cross build --profile $PROFILE --target ${{ matrix.target }} -p rustledger-lsp
-            # Build the agent-native CLI (ag-rledger) separately — feature-gated
-            cross build --profile $PROFILE --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+          if [ "${{ matrix.zig }}" = "true" ]; then
+            # Linux musl: static, so no glibc floor; zig compiles mimalloc.
+            PROFILE=$LINUX_PROFILE
+            build=(cargo zigbuild --target "$T")
           else
-            # Native (non-cross) target: mimalloc enabled (cc is available).
-            cargo build --profile $PROFILE --target ${{ matrix.target }} --no-default-features --features mimalloc
-            # Build LSP separately
-            cargo build --profile $PROFILE --target ${{ matrix.target }} -p rustledger-lsp
-            # Build the agent-native CLI (ag-rledger) separately — feature-gated
-            cargo build --profile $PROFILE --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+            PROFILE=release
+            build=(cargo build --target "$T")
           fi
+          echo "PROFILE_DIR=$PROFILE" >> "$GITHUB_ENV"
+          # mimalloc on every target (the release's allocator)
+          "${build[@]}" --locked --profile "$PROFILE" --no-default-features --features mimalloc
+          # Build LSP separately
+          "${build[@]}" --locked --profile "$PROFILE" -p rustledger-lsp
+          # Build the agent-native CLI (ag-rledger) separately — feature-gated
+          "${build[@]}" --locked --profile "$PROFILE" -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+      - name: Check the glibc floor
+        # Every Linux binary must run on glibc $GLIBC_FLOOR. A build that
+        # links the runner's glibc (a native `cargo build`, or a dropped
+        # `.2.28` suffix) fails here, before anything is packaged. The musl
+        # binaries need no glibc and pass.
+        if: runner.os == 'Linux'
+        run: |
+          d="target/${{ matrix.target }}/$PROFILE_DIR"
+          scripts/check-glibc-floor.sh --max "$GLIBC_FLOOR" "$d/rledger" "$d/rledger-lsp" "$d/ag-rledger" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          # Determine profile directory (release-linux on Linux non-PGO, release otherwise)
-          PROFILE_DIR="release"
-          if [ "${{ runner.os }}" = "Linux" ] && [ "${{ matrix.pgo }}" != "true" ]; then
-            PROFILE_DIR="release-linux"
-          fi
+          # PROFILE_DIR was written by the build step
+          cd "target/${{ matrix.target }}/$PROFILE_DIR"
 
-          cd target/${{ matrix.target }}/$PROFILE_DIR
-
-          # Get version from tag (RELEASE_TAG is set at workflow level)
-          VERSION=$RELEASE_TAG
+          # Version label for asset names (ASSET_TAG is set at workflow level)
+          VERSION=$ASSET_TAG
 
           # Create archive with all binaries
           ARCHIVE="rustledger-${VERSION}-${{ matrix.target }}.tar.gz"
@@ -267,8 +321,8 @@ jobs:
         run: |
           cd target/${{ matrix.target }}/release
 
-          # Get version from tag (RELEASE_TAG is set at workflow level)
-          $VERSION = $env:RELEASE_TAG
+          # Version label for asset names (ASSET_TAG is set at workflow level)
+          $VERSION = $env:ASSET_TAG
 
           # Create archive with all binaries
           $ARCHIVE = "rustledger-${VERSION}-${{ matrix.target }}.zip"
@@ -288,6 +342,96 @@ jobs:
             rustledger-*.tar.gz
             rustledger-*.zip
             rustledger-*.sha256
+  test-old-glibc:
+    # Run the Linux binaries this run built on the oldest glibc they promise
+    # ($GLIBC_FLOOR): Debian 10 and Rocky Linux 8 both ship 2.28. The floor
+    # guard in `build` reads symbol versions; this starts the binaries, so a
+    # loader or runtime surprise fails too. The release waits on it. Also
+    # times `rledger check` on a 100K-transaction ledger, for the run summary.
+    name: Run on glibc ${{ matrix.glibc }} (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-latest
+            glibc: '2.28'
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+            glibc: '2.28'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: Download the Linux archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rustledger-${{ matrix.arch }}-unknown-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Extract, and write the test ledgers
+        run: |
+          set -euo pipefail
+          for libc in gnu musl; do
+            mkdir -p "bin/$libc"
+            tar -xzf "dist/rustledger-${ASSET_TAG}-${{ matrix.arch }}-unknown-linux-${libc}.tar.gz" -C "bin/$libc"
+          done
+          python3 - <<'EOF'
+          import random
+          from datetime import date, timedelta
+          random.seed(42)
+          acc = ["Assets:Bank:Checking", "Liabilities:CreditCard", "Expenses:Food", "Expenses:Gas", "Equity:Opening"]
+          for n, path in ((10, "small.beancount"), (100_000, "large.beancount")):
+              with open(path, "w") as f:
+                  f.write('option "operating_currency" "USD"\n')
+                  for a in acc:
+                      f.write(f"2000-01-01 open {a}\n")
+                  for i in range(n):
+                      d = date(2000, 1, 1) + timedelta(days=i // 10)
+                      f.write(f'{d} * "P{i % 100}" "T{i}"\n  {random.choice(acc[2:4])}  {round(random.uniform(5, 500), 2)} USD\n  {random.choice(acc[:2])}\n\n')
+          EOF
+      - name: Run on Debian 10 and Rocky Linux 8
+        run: |
+          set -euo pipefail
+          cat > smoke.sh <<'EOF'
+          set -eu
+          ldd --version | head -1
+          for libc in gnu musl; do
+            b=bin/$libc
+            $b/rledger --version
+            $b/rledger check small.beancount
+            $b/rledger-lsp --version
+            # ag-rledger has no --version; a missing glibc symbol stops the
+            # loader before main, with "version `GLIBC_x' not found".
+            if $b/ag-rledger --help 2>&1 | grep -E "GLIBC|not found|error while loading"; then
+              echo "ag-rledger ($libc) failed to load"; exit 1
+            fi
+            # 100K transactions: five timed runs, best and median
+            BEANCOUNT_DISABLE_LOAD_CACHE=1
+            export BEANCOUNT_DISABLE_LOAD_CACHE
+            ts=""
+            for i in 1 2 3 4 5; do
+              s=$(date +%s%N); $b/rledger check large.beancount >/dev/null; e=$(date +%s%N)
+              ts="$ts $(( (e - s) / 1000000 ))"
+            done
+            echo "TIMING $libc:$ts"
+          done
+          EOF
+          for image in debian:10 rockylinux:8; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD:/w" -w /w "$image" sh smoke.sh | tee "out-${image%%:*}.txt"
+            echo "::endgroup::"
+          done
+          {
+            echo "### ${{ matrix.arch }}: \`rledger check\` on 100K transactions (ms, 5 runs)"
+            echo
+            for f in out-*.txt; do
+              grep '^TIMING' "$f" | sed "s/^TIMING /- ${f#out-} /; s/.txt / /"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
   build-wasm:
     name: Build WASM
     needs: validate-version
@@ -303,14 +447,19 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
           targets: wasm32-unknown-unknown
       - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        # Pinned, and checked against the SHA-256 in install-action's
+        # manifest; was `curl | sh` of whatever the (sunset) rustwasm site
+        # served. Same version as profile.yml.
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-pack@0.15.1
       - name: Build WASM package
         run: |
           cd crates/rustledger-wasm
           wasm-pack build --target web --release
       - name: Prepare package
         run: |
-          VERSION=${RELEASE_TAG#v}
+          VERSION=${ASSET_TAG#v}
           cd crates/rustledger-wasm/pkg
           sed -i "s/\"version\": \".*\"/\"version\": \"${VERSION}\"/" package.json
           sed -i 's/"name": "rustledger-wasm"/"name": "@rustledger\/wasm"/' package.json
@@ -336,10 +485,10 @@ jobs:
       - name: Build FFI-Component binary
         # wasm32-wasip2 emits the WASI Preview 2 component directly from the
         # cdylib (no cargo-component needed).
-        run: cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component
+        run: cargo build --locked --release --target wasm32-wasip2 -p rustledger-ffi-component
       - name: Package FFI-Component
         run: |
-          VERSION=$RELEASE_TAG
+          VERSION=$ASSET_TAG
           cp target/wasm32-wasip2/release/rustledger_ffi_component.wasm "rustledger-ffi-component-${VERSION}.wasm"
           shasum -a 256 "rustledger-ffi-component-${VERSION}.wasm" > "rustledger-ffi-component-${VERSION}.wasm.sha256"
       - name: Upload FFI-Component artifact
@@ -368,7 +517,7 @@ jobs:
         working-directory: packages/vscode
         run: |
           # Sync extension version with release tag
-          VERSION=${RELEASE_TAG#v}
+          VERSION=${ASSET_TAG#v}
           npm pkg set version="$VERSION"
           npm ci
           npm run package
@@ -384,7 +533,8 @@ jobs:
             packages/vscode/rustledger-vscode.vsix.sha256
   release:
     name: Create Release
-    needs: [build, build-wasm, build-ffi-component, build-vscode]
+    needs: [build, test-old-glibc, build-wasm, build-ffi-component, build-vscode]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -425,6 +575,17 @@ jobs:
           tar -czvf "../artifacts/rustledger-wasm-${VERSION}.tar.gz" .
           cd ..
           shasum -a 256 "artifacts/rustledger-wasm-${VERSION}.tar.gz" > "artifacts/rustledger-wasm-${VERSION}.tar.gz.sha256"
+      - name: Write SHA256SUMS
+        run: |
+          # One checksum file for every asset uploaded below, so a download
+          # can be checked with `sha256sum -c SHA256SUMS --ignore-missing`.
+          # Recomputed rather than concatenated from the per-asset .sha256
+          # files: the Windows ones are written by PowerShell, with CRLF.
+          set -euo pipefail
+          cd artifacts
+          shopt -s nullglob
+          sha256sum -- *.tar.gz *.zip *.wasm *.vsix > SHA256SUMS
+          cat SHA256SUMS
       - name: List artifacts
         run: ls -la artifacts/
       - name: Create Release
@@ -439,6 +600,7 @@ jobs:
             artifacts/*.wasm
             artifacts/*.vsix
             artifacts/*.sha256
+            artifacts/SHA256SUMS
         env:
           # Use GitHub App token instead of GITHUB_TOKEN to trigger release-publish.yml workflow
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}

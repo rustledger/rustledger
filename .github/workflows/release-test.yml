@@ -1,4 +1,9 @@
 name: Release Channel Testing
+# Container images are pinned by multi-arch index digest, with the tag kept
+# for reading (`tag@sha256:...`): a moving `latest` meant a release could be
+# tested against a different image than the one before it, and a replaced
+# image would run with this workflow's secrets in scope. Refresh a digest with
+#   skopeo inspect --raw docker://docker.io/<image>:<tag> | sha256sum
 on:
   # Run after Release Publish completes (ensures packages are actually published)
   workflow_run:
@@ -107,7 +112,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    container: rust:latest
+    container: rust:latest@sha256:6dcfb310c01d394058c01a3ab1ce8aea6a6c2b837ec4a8d0ce388251d7abcfc5
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -162,7 +167,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    container: homebrew/brew:latest
+    container: homebrew/brew:latest@sha256:b0072bfdebf5934ae24b93b44a1928a88057399b3283ffa0177bb86084fdedfd
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -262,7 +267,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    container: archlinux:latest
+    container: archlinux:latest@sha256:2c5ac1ad1892a11f26b77c0de62d15556ab4b11e97c166db9706f13e35ab77a7
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -315,7 +320,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: node:lts
+    container: node:lts@sha256:6d0ae40489ede3f88e546051a5cfb39e4f84390909f8966590da1956b37ad65c
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -346,7 +351,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: node:lts
+    container: node:lts@sha256:6d0ae40489ede3f88e546051a5cfb39e4f84390909f8966590da1956b37ad65c
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -461,7 +466,7 @@ jobs:
     # COPR's queue can take 30+ minutes to build a release; the wait below
     # allows an hour.
     timeout-minutes: 75
-    container: fedora:latest
+    container: fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -748,7 +753,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 90 # Safety margin; with --nocheck + CU=16 (see install step) the build fits well inside this — unmodified it exceeds even 90m
-    container: archlinux:latest
+    container: archlinux:latest@sha256:2c5ac1ad1892a11f26b77c0de62d15556ab4b11e97c166db9706f13e35ab77a7
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:

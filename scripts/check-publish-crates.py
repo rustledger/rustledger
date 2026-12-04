@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Guardrail: keep the crates.io publish list in sync with the workspace.
+"""Guardrail: every publishable workspace crate reaches crates.io.
 
-With `--check-registry`, also verifies every listed crate already EXISTS on
-crates.io. Off by default so the per-PR run stays offline; RELEASING.md calls
-it with the flag at release pre-flight.
+`release-publish.yml` publishes with `cargo publish --workspace`, which takes
+every crate whose `publish` setting allows it, in dependency order. It replaced
+a hand-maintained, hand-ordered `CRATES=( ... )` array that broke two
+releases, v0.14.0 (`rustledger-ops` listed after a crate that needed it) and
+v0.16.0 (`rustledger-completion` missing), and whose last order held only
+because its one out-of-order dependency was a dev-dependency. This checks the workflow still
+publishes that way, so membership and order cannot drift again.
 
-`release-publish.yml` publishes a hand-maintained `CRATES=( ... )` array to
-crates.io. If a new publishable crate is added to the workspace but not to that
-array, the release silently skips it — and any crate that depends on it then
-fails to publish ("failed to select a version for <crate>"). That is exactly
-what broke the v0.16.0 release (rustledger-completion was missing).
+With `--check-registry`, also verifies every publishable crate already EXISTS
+on crates.io. Off by default so the per-PR run stays offline; RELEASING.md
+calls it with the flag at release pre-flight.
 
-Fails (exit 1) if the set of publishable workspace crates does not match the
-CRATES array. Pure stdlib so it runs identically in CI and locally.
+Pure stdlib so it runs identically in CI and locally.
 """
 
 from __future__ import annotations
@@ -47,13 +48,11 @@ def publishable_crates() -> set[str]:
     return {p["name"] for p in meta["packages"] if p.get("publish") != []}
 
 
-def listed_crates() -> set[str]:
+def publishes_whole_workspace() -> bool:
+    """The publish job runs `cargo publish --workspace` and no crate list."""
     with open(WORKFLOW, encoding="utf-8") as f:
         text = f.read()
-    m = re.search(r"CRATES=\((.*?)\)", text, re.DOTALL)
-    if not m:
-        sys.exit(f"::error::could not find a CRATES=( ... ) array in {WORKFLOW}")
-    return set(m.group(1).split())
+    return "cargo publish --workspace" in text and not re.search(r"CRATES=\(", text)
 
 
 def unpublished(crates: set[str]) -> list[str]:
@@ -109,39 +108,18 @@ def unpublished(crates: set[str]) -> list[str]:
 def main() -> int:
     check_registry = "--check-registry" in sys.argv[1:]
     publishable = publishable_crates()
-    listed = listed_crates()
 
-    status = 0
-    missing = sorted(publishable - listed)
-    extra = sorted(listed - publishable)
+    if not publishes_whole_workspace():
+        print(f"::error::{WORKFLOW} must publish with `cargo publish --workspace`")
+        print("and no hand-maintained CRATES=( ... ) list: cargo then publishes every")
+        print("publishable crate, in dependency order. A list drifts (v0.14.0, v0.16.0).")
+        return 1
+    print(f"✓ {WORKFLOW} publishes the whole workspace ({len(publishable)} publishable crates)")
 
-    if missing:
-        print(f"::error::Publishable crate(s) missing from the CRATES array in {WORKFLOW}:")
-        for c in missing:
-            print(f"  - {c}")
-        print()
-        print("Add each one to the array IN DEPENDENCY ORDER (dependencies before dependents).")
-        print("If a crate is brand-new to crates.io, its FIRST publish must be done MANUALLY")
-        print("  cargo login <token> && cargo publish -p <crate>")
-        print("and trusted publishing must be configured at")
-        print("  https://crates.io/crates/<crate>/settings")
-        print("OIDC cannot create a crate or push to one without trusted publishing set up.")
-        status = 1
-
-    if extra:
-        print(f"::error::CRATES array lists name(s) that are not publishable workspace crates:")
-        for c in extra:
-            print(f"  - {c}")
-        print("Remove them, or fix the crate's publish setting.")
-        status = 1
-
-    if status == 0:
-        print(f"✓ crates.io publish list matches all {len(publishable)} publishable crates")
-
-    if check_registry and status == 0:
-        absent = unpublished(listed)
+    if check_registry:
+        absent = unpublished(publishable)
         if absent:
-            print("::error::Crate(s) in the CRATES array have never been published to crates.io:")
+            print("::error::Publishable crate(s) have never been published to crates.io:")
             for c in absent:
                 print(f"  - {c}")
             print()
@@ -156,11 +134,9 @@ def main() -> int:
             print("Doing this BEFORE the release is the whole point: left until the")
             print("release runs, the crates.io job fails part-way through and every")
             print("dependent crate cascades behind it.")
-            status = 1
-        else:
-            print(f"✓ all {len(listed)} listed crates exist on crates.io")
-
-    return status
+            return 1
+        print(f"✓ all {len(publishable)} publishable crates exist on crates.io")
+    return 0
 
 
 if __name__ == "__main__":

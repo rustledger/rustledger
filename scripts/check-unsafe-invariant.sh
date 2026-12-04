@@ -27,8 +27,8 @@
 #    reduces CI latency when an AI-generated PR is submitted without
 #    being run through `cargo check` locally.
 #
-# 3. It gives the check a named CI status ("Unsafe Invariant") instead of
-#    burying the failure inside the generic "Check" job's 500-line log.
+# 3. It gives the check its own named step ("Unsafe invariant", in ci.yml's
+#    Ratchets job) instead of burying the failure in a compiler log.
 #
 # Exit codes
 # ----------

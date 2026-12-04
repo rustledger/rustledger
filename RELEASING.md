@@ -134,14 +134,18 @@ The maintainer may also assemble between releases, as an ordinary PR, when
 Before opening the release PR, build the things CI doesn't exercise on every PR. The mcp-server in particular has its own `tsc` step that the regular CI matrix doesn't run, and a TS error there silently blocks `Publish MCP server to npm` (this hid an `amount`/`date` type bug across both v0.13.0 and v0.14.0 — see #926).
 
 ```bash
-# Every crate in release-publish.yml's CRATES array must already EXIST on
-# crates.io. Trusted publishing cannot create one, so a crate added since the
-# last release fails the crates.io job part-way through and takes every
-# dependent crate down with it — which is how v0.22.0 broke, with
-# rustledger-returns and rustledger-budget both correctly listed and neither
-# ever published. Without `--check-registry` this is the offline per-PR check
-# that the array matches the workspace.
+# Every publishable crate must already EXIST on crates.io. Trusted
+# publishing cannot create one, so a crate added since the last release fails
+# the crates.io job part-way through and takes every dependent crate down with
+# it — which is how v0.22.0 broke, with rustledger-returns and
+# rustledger-budget never published. Without `--check-registry` this is the
+# offline per-PR check that the workflow publishes the whole workspace.
 python3 scripts/check-publish-crates.py --check-registry
+
+# Package every crate, in the order the release will publish them, without
+# uploading: catches a manifest crates.io would refuse, or a dependency cycle,
+# before the tag. Unpublished sibling versions resolve locally.
+cargo publish --workspace --dry-run --locked --no-verify
 
 cargo check --workspace --all-features --all-targets
 
@@ -154,6 +158,22 @@ cargo check --workspace --all-features --all-targets
 # regression in #925).
 ( cd crates/rustledger-wasm && wasm-pack build --target web --release )
 ```
+
+Then dry-run the release build on the release branch once it is pushed. No PR
+job builds the cross-compiled targets, the macOS and Windows PGO steps or the
+packaging, so without this the tag is the first time they run. A dry run
+builds every artifact the release would, from any ref, and creates no release
+and publishes nothing:
+
+```bash
+gh workflow run release-build.yml -f tag=release/vX.Y.Z -f dry_run=true
+gh run list --workflow=release-build.yml --limit 1   # then `gh run watch <id>`
+```
+
+The archives stay on the run as workflow artifacts (`gh run download <id>`),
+labelled `v0.0.0-dry-run` since a branch name is not a version, if
+you want to try one. A dry run skips the tag-versus-crate version check; the
+real run still makes it.
 
 ### 4. Open a release PR
 
@@ -182,7 +202,7 @@ gh release create v0.14.0 --target "$(git rev-parse HEAD)" --generate-notes
 This creates the `v0.14.0` tag and starts a chain of **three** workflows:
 
 - `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; attaches them to the release.
-- `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR (Homebrew autobumps separately).
+- `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR and winget (Homebrew autobumps separately). `openvsx-publish.yml` publishes the VS Code extension to Open VSX on the same release event.
 - `release-test.yml` — fires on `workflow_run` once Release Publish *completes*, success **or** failure, and checks the published channels actually serve the new version. It used to run only on success, so one expired packaging credential could suppress the verification entirely: at v0.22.0 a stale COPR token failed the run and nothing checked crates.io or npm at all. This is the one that catches a publish that "succeeded" without shipping: v0.17.0 passed build and publish while `@rustledger/mcp-server@0.17.0` was never published, because `package.json` was still 0.16.5.
 
 The first two run in parallel (see the race note under Troubleshooting); the
@@ -234,22 +254,70 @@ pin are listed under `excluded` until this is done (see
 
 ### Binaries
 
-| Platform | Target |
-|----------|--------|
-| Linux x64 | `x86_64-unknown-linux-gnu` |
-| Linux x64 (static) | `x86_64-unknown-linux-musl` |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` |
-| Linux ARM64 (static) | `aarch64-unknown-linux-musl` |
-| macOS x64 | `x86_64-apple-darwin` |
-| macOS ARM64 | `aarch64-apple-darwin` |
-| Windows x64 | `x86_64-pc-windows-msvc` |
-| Windows ARM64 | `aarch64-pc-windows-msvc` |
+| Platform | Target | Runner | Built with | Profile (LTO) | PGO | mimalloc | Needs |
+|----------|--------|--------|------------|---------------|-----|----------|-------|
+| Linux x64 | `x86_64-unknown-linux-gnu` | ubuntu-latest | cargo-zigbuild | `release-linux` (fat) | yes | yes | glibc 2.28 |
+| Linux x64 (static) | `x86_64-unknown-linux-musl` | ubuntu-latest | cargo-zigbuild | `release-linux` (fat) | no | yes | — |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | ubuntu-24.04-arm | cargo-zigbuild | `release-linux` (fat) | yes | yes | glibc 2.28 |
+| Linux ARM64 (static) | `aarch64-unknown-linux-musl` | ubuntu-24.04-arm | cargo-zigbuild | `release-linux` (fat) | no | yes | — |
+| macOS x64 | `x86_64-apple-darwin` | macos-latest (arm64) | cargo | `release` (thin) | no | yes | — |
+| macOS ARM64 | `aarch64-apple-darwin` | macos-latest | cargo | `release` (thin) | yes | yes | — |
+| Windows x64 | `x86_64-pc-windows-msvc` | windows-latest | cargo (cargo-pgo) | `release` (thin) | yes | yes | — |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | windows-latest (x64) | cargo | `release` (thin) | no | yes | — |
+
+**glibc floor.** The Linux glibc binaries are linked by cargo-zigbuild against
+glibc 2.28 (`--target <triple>.2.28`), so they run on RHEL/Rocky 8, Debian 10,
+Ubuntu 20.04 and anything newer. A native `cargo build` would link the runner's
+glibc instead: v0.24.0's x86_64 binary, built on ubuntu-latest, needed
+GLIBC_2.39 and did not start on Ubuntu 22.04, Debian 12 or RHEL 9. Three checks
+keep it: `scripts/check-glibc-floor.sh` reads every Linux binary's symbol
+versions in the build (`GLIBC_FLOOR` in `release-build.yml`); the
+`test-old-glibc` job runs the binaries in Debian 10 and Rocky Linux 8 before
+the release is created (dry runs too); and the `glibc floor` PR workflow does a
+fast x86_64 build and both checks whenever a dependency or the release recipe
+changes. The Linux PGO recipe instruments with plain `cargo` and optimizes
+through zigbuild (see `scripts/pgo-build.sh`).
+
+Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
+asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
+asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 ### VS Code extension
 
 `rustledger-vscode.vsix` is built and attached to the release. The extension version is auto-synced from the release tag (e.g., `v0.14.0` → extension version `0.14.0`).
 
-Distributed via GitHub Releases only (not the VS Code Marketplace). Users download manually or rely on the extension's built-in auto-update.
+Distributed through the GitHub Release and [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode) (VSCodium, Cursor, Windsurf, Gitpod, Theia), not the VS Code Marketplace. The `openvsx-publish.yml` workflow uploads the release's own vsix, checked against its `.sha256` and its version against the tag, so both channels serve the same bytes. It runs on a published release (or a dispatch naming a tag), so a dry run of `release-build.yml` never reaches it. It authenticates with Open VSX trusted publishing, no token; see [Trusted Publishing](#trusted-publishing) for why it is a workflow of its own. Users of the GitHub vsix rely on the extension's built-in auto-update.
+
+#### Open VSX setup (one-time, maintainer)
+
+1. Sign in at <https://open-vsx.org> with the GitHub account that will own the namespace, and sign the Eclipse Foundation Open VSX Publisher Agreement (Settings → Profile; it needs an Eclipse account linked to that GitHub account).
+1. Create an access token: Settings → Access Tokens → Generate New Token.
+1. Create the `rustledger` namespace (it must match `publisher` in `packages/vscode/package.json`, case included): `npx ovsx@1.4.0 create-namespace rustledger -p <token>`.
+1. Optionally claim it so the extension shows as verified: open a "Namespace access" issue at <https://github.com/EclipseFdn/open-vsx.org/issues>.
+1. Publish the first version by hand with the token. Open VSX accepts a trusted publisher only for an extension that already has a version:
+   ```bash
+   gh release download vX.Y.Z -p 'rustledger-vscode.vsix*'
+   sha256sum -c rustledger-vscode.vsix.sha256
+   npx ovsx@1.4.0 publish rustledger-vscode.vsix -p <token>
+   ```
+1. Register the trusted publisher: <https://open-vsx.org/user-settings/trusted-publishers> → namespace `rustledger` → GitHub Actions, with owner `rustledger`, repository `rustledger`, workflow filename `openvsx-publish.yml`, no environment. Names are matched exactly, case included.
+1. Revoke the access token (Settings → Access Tokens). Nothing uses it from here on.
+
+Keep at least one version of the extension on Open VSX: if every version is deleted, the trusted-publisher registration silently stops working. Registrations cannot be edited; to change one, delete it and register again.
+
+### winget
+
+The package is `rustledger.rustledger` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs): the release's Windows x64 and ARM64 zips, as a portable install of `rledger`, `rledger-lsp` and `ag-rledger`, with the VC++ 2015+ runtime as a dependency. The `update-winget` job in `release-publish.yml` opens the winget-pkgs PR for each release with a pinned `wingetcreate`; Microsoft's validation and moderators merge it, usually within a day or two.
+
+The first version has to be submitted by hand: [`packaging/winget/README.md`](packaging/winget/README.md) has the manifests and the steps. Until it is merged, `update-winget` skips with a warning.
+
+#### winget setup (one-time, maintainer)
+
+1. On the GitHub account that will open the PRs, fork <https://github.com/microsoft/winget-pkgs> (wingetcreate also forks on first use).
+1. Create a **classic** personal access token on that account with only the `public_repo` scope. Fine-grained tokens cannot open PRs on a repository the account does not own.
+1. Store it: `gh secret set WINGET_TOKEN`.
 
 ### Package managers
 
@@ -260,8 +328,10 @@ Distributed via GitHub Releases only (not the VS Code Marketplace). Users downlo
 | Docker | `ghcr.io/rustledger/rustledger` |
 | Homebrew | `homebrew-core` (official) |
 | Scoop | `rustledger/scoop-rustledger` |
-| COPR | `copr.fedorainfracloud.org/rustledger` |
+| COPR | `copr.fedorainfracloud.org/coprs/robcohen/rustledger` |
 | AUR | `rustledger`, `rustledger-bin` |
+| Open VSX | `rustledger.rustledger-vscode` |
+| winget | `rustledger.rustledger` (PR to `microsoft/winget-pkgs`) |
 
 ## Trusted Publishing
 
@@ -272,21 +342,24 @@ crates.io and npm both use OIDC trusted publishing — no API tokens required:
 
 Trusted-publish tokens are publish-scoped only — they cannot run `npm dist-tag`. The publish workflow handles `latest`-tag correctness at publish time by refusing to publish a version older than the registry's current `latest`. Post-hoc retagging via the workflow isn't possible without a long-lived `NPM_TOKEN`.
 
+**Open VSX** also uses GitHub OIDC trusted publishing (`npx ovsx publish --trusted-publishing`), from its own workflow file, `openvsx-publish.yml`, never a job in `release-publish.yml`. A trusted publisher on each registry names one workflow file, and an OIDC token names the file that minted it. crates.io and npm trust `release-publish.yml`; Open VSX trusts `openvsx-publish.yml`. So the Open VSX job, which runs `npx ovsx` with dependencies npm resolves at run time, can mint a token Open VSX accepts and that crates.io and npm both refuse. Moving that job into `release-publish.yml` would hand it the power to publish crates; keep it separate.
+
 ## Workflow files
 
 | File | Purpose |
 |------|---------|
 | `release-build.yml` | Builds binaries, WASM, FFI-Component, VSCode extension; attaches to GitHub Release |
-| `release-publish.yml` | Distributes to crates.io, npm, Docker, Scoop, COPR, AUR (Homebrew autobumps separately) |
+| `release-publish.yml` | Distributes to crates.io, npm, Docker, Scoop, COPR, AUR, winget (Homebrew autobumps separately) |
+| `openvsx-publish.yml` | Publishes the release's vsix to Open VSX (trusted publishing, its own file on purpose) |
 | `release-test.yml` | Runs after Release Publish completes; verifies the published channels serve the new version |
 
 ## Adding a new workspace crate
 
-Three places must be updated when introducing a new `rustledger-*` crate. Skipping any of them silently breaks the next release.
+Two things must be done when introducing a new `rustledger-*` crate. Skipping either breaks the next release.
 
 1. **Workspace `Cargo.toml`**: add a `[workspace.dependencies]` entry with the version pinned to the current workspace version. Crates that depend on it use `path = "..."` from there.
 
-1. **`.github/workflows/release-publish.yml`** — add the crate to the `CRATES=()` array in the `Publish to crates.io` step, **in dependency order**. If your new crate is depended on by `rustledger-plugin`, it must appear before plugin in the array, otherwise plugin's publish fails with `failed to select a version for the requirement`. (This was the bug we hit in v0.14.0 with `rustledger-ops`; fixed in #924.)
+(The publish job needs no change: `cargo publish --workspace` takes every crate whose `publish` setting allows it, in dependency order. It replaced a hand-ordered list that broke v0.14.0 and v0.16.0. A crate that must not be published needs `publish = false`.)
 
 1. **First crates.io publish must be manual** — trusted-publishing OIDC tokens *cannot create new crates*, only push new versions of existing ones. Before the first release that includes the new crate:
 
@@ -308,7 +381,7 @@ gh run list --workflow=release-publish.yml --limit 3
 gh run rerun --failed <run-id>
 ```
 
-The publish workflow is idempotent. Already-published artifacts are skipped (the npm step refuses any version older than `latest` on the registry; `cargo publish` exits gracefully on "already exists").
+The publish workflow is idempotent. Already-published artifacts are skipped (the npm step refuses any version older than `latest` on the registry; the crates.io step excludes every crate whose version the index already has), and the Docker job moves `latest` and `X.Y` only for the newest release, so re-dispatching an older tag cannot move them back.
 
 ### Race between `Release Build` and `Release Publish`
 
@@ -347,6 +420,20 @@ gh search prs --repo Homebrew/homebrew-core "rustledger" --json title,state,url
 
 (There is no Homebrew job in `release-publish.yml` — a manual `brew bump-formula-pr` is rejected for autobump formulae. To opt out of autobump, add `no_autobump!` or a `livecheck`/`skip` to the formula.)
 
+### Open VSX or winget didn't update
+
+- `Open VSX Publish` fails to exchange its OIDC token: check the trusted publisher at <https://open-vsx.org/user-settings/trusted-publishers> still exists and names `rustledger` / `rustledger` / `openvsx-publish.yml` exactly, and that the extension still has at least one version on Open VSX (see [Open VSX setup](#open-vsx-setup-one-time-maintainer)). Then re-run it with `gh workflow run openvsx-publish.yml -f tag=vX.Y.Z`; `--skip-duplicate` makes a re-run safe.
+- `update-winget` warns `rustledger.rustledger is not in winget-pkgs yet`: the first submission (`packaging/winget/README.md`) is not merged. Nothing else is needed.
+- `update-winget` fails with `WINGET_TOKEN is not set`, or a 401 from GitHub: follow [winget setup](#winget-setup-one-time-maintainer). Then run the update by hand from any Windows machine:
+  ```powershell
+  $env:WINGET_CREATE_GITHUB_TOKEN = "<token>"
+  wingetcreate update rustledger.rustledger --version X.Y.Z `
+    --urls "https://github.com/rustledger/rustledger/releases/download/vX.Y.Z/rustledger-vX.Y.Z-x86_64-pc-windows-msvc.zip|x64" `
+           "https://github.com/rustledger/rustledger/releases/download/vX.Y.Z/rustledger-vX.Y.Z-aarch64-pc-windows-msvc.zip|arm64" `
+    --submit
+  ```
+- The winget-pkgs PR is open but not merged: winget's validation pipeline labels it. Check with `gh pr list -R microsoft/winget-pkgs --search "rustledger.rustledger"`.
+
 ### Need to redrive `Release Publish` after a workflow fix
 
 `gh workflow run "Release Publish" -f tag=vX.Y.Z` runs the workflow YAML from `main` against source checked out at the tag. So **workflow fixes** pushed to main after a tag still apply on retrigger — but **source-tree fixes do not** (the checkout is at the tag, not main). If the failing job needs source changes, you have to cut a patch release (e.g., the v0.14.1 mcp-server TS fix that couldn't be back-redriven into the v0.14.0 publish).
@@ -365,6 +452,6 @@ gh release create v0.14.0 --generate-notes
 
 ### Forgot to bump a crate
 
-If `cargo publish` fails for a crate because crates.io rejects "already exists", that's the safe path — the publish step skips it and continues.
+A crate whose version is already on crates.io is excluded from the publish (the job reads the crates.io index first), so a re-run publishes only what is missing.
 
 If you discover the missed bump *after* the release tag exists: cut a follow-up patch release (e.g., `v0.14.1`) with the missing bump.

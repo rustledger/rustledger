@@ -15,7 +15,11 @@ jobs:
     name: Enable auto-merge
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.actor == 'dependabot[bot]'
+    # The PR's AUTHOR, not `github.actor`. The actor is whoever triggered
+    # this event, so any push or re-run by dependabot on a PR made the check
+    # pass for that PR, whoever wrote it (zizmor `bot-conditions`). The author
+    # of a Dependabot PR is always `dependabot[bot]` and cannot be spoofed.
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     steps:
       - name: Fetch Dependabot metadata
         id: meta

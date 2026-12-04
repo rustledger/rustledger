@@ -313,6 +313,10 @@ interface types {
     number(string),
     amount(amount),
     position(position),
+    /// An inventory, as its positions: the lots sharing a currency and a cost
+    /// netted, a lot sold down to zero left out, ordered by currency and then
+    /// by quantity, largest first. These are the positions `rledger query`
+    /// prints for the same cell.
     inventory(list<position>),
     string-set(list<string>),
     metadata(list<tuple<string, string>>),

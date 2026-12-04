@@ -150,7 +150,6 @@ parse-error mismatches) and #3234 (harness masks).
 | Q-9 | Text after a `;` | F | ignored | syntax error | #2403, #2830 | `test_parse_still_refuses_text_after_a_semicolon` | yes |
 | Q-10 | Very long `OR` / `AND` chains (400 terms) | F | runs | `nesting too deep` past depth 720 | parser.rs | `expression_depth_test.rs` | yes |
 | Q-11 | `str()` of metadata and sets | O | Python repr (`{'k': 'v'}`, `frozenset()`) | cell text | #2822 | `test_str_of_meta_and_entry_is_the_cell_text` | yes |
-| Q-12 | `convert(NULL, 'USD')`, `empty(NULL)` | F | compile error | `0 USD`, `TRUE` | #586, #902 | `test_issue_586_convert_null_returns_zero` | yes |
 | Q-13 | `lineno` shadowed by a metadata key | F | the metadata value | the real line | #2168 | `user_metadata_cannot_shadow_the_lineno_column` | test |
 | Q-14 | `id` of an entry or posting | O | a hash string | an integer | interactive.rs | `system_tables_are_described` | yes |
 | Q-15 | `render_commas` in `SELECT` text output | O | ignored | honored | output.rs | `render_commas_applies_to_every_column_kind` | yes |

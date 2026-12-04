@@ -66,7 +66,7 @@ fn in_memory(args: &[&str]) -> Vec<u8> {
 
 #[test]
 fn test_report_buffered_stdout_is_byte_identical_to_unbuffered_render() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = fixture();
     let path = f.path().to_str().unwrap();
 
@@ -116,7 +116,7 @@ fn test_report_buffered_stdout_is_byte_identical_to_unbuffered_render() {
 
 #[test]
 fn test_report_buffered_stdout_closed_early_exits_zero_silently() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = fixture();
     let mut child = Command::new(&bin)
         .args([

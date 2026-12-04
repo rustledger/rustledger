@@ -135,10 +135,7 @@ fn run(program: &Path, args: &[&str], path: &Path) -> (bool, String) {
 /// `files` are the files whose errors are compared (the ledger and any it
 /// includes). Returns the errors.
 fn assert_parity_of(path: &Path, files: &[&Path], expected: usize) -> Option<Vec<String>> {
-    let Some(rledger) = common::rledger_binary() else {
-        eprintln!("Skipping: rledger binary not found");
-        return None;
-    };
+    let rledger = common::rledger_binary();
     if !beancount_options_ready() {
         return None;
     }
@@ -247,7 +244,7 @@ fn check_option_assignment_matches_beancount_options() {
 /// where beancount-options is not installed.
 #[test]
 fn check_option_assignment_end_to_end() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let path = fixture("assignment.beancount");
     let (ok, text) = run(&rledger, &["check"], &path);
     assert!(!text.contains(PYTHON_RAN), "{text}");
@@ -266,7 +263,7 @@ fn check_option_assignment_end_to_end() {
 /// the basis instead (a documented difference).
 #[test]
 fn check_option_assignment_overflow_is_reported() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let path = fixture("assignment-overflow.beancount");
     let (ok, text) = run(&rledger, &["check"], &path);
     assert!(!text.contains("panicked"), "{text}");
@@ -289,7 +286,7 @@ fn check_option_assignment_overflow_is_reported() {
 /// shared cases.
 #[test]
 fn check_option_assignment_same_root_trade_is_flagged() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let path = fixture("assignment-same-root-trade.beancount");
     let (ok, text) = run(&rledger, &["check"], &path);
     assert!(!text.contains(PYTHON_RAN), "{text}");
@@ -308,7 +305,7 @@ fn check_option_assignment_same_root_trade_is_flagged() {
 /// rejects the inventory first, so `rledger check` still fails.
 #[test]
 fn check_option_expiry_overflow_is_rejected_by_booking() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let path = fixture("expiry-overflow.beancount");
     let (ok, text) = run(&rledger, &["check"], &path);
     assert!(!text.contains("panicked"), "{text}");

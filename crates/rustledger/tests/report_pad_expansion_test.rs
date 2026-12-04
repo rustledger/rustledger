@@ -108,7 +108,7 @@ fn run_report(binary: &PathBuf, file: &std::path::Path, report: &str) -> String 
 
 #[test]
 fn report_holdings_applies_pad_expansion() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "holdings");
     let units = first_number_for_account(&stdout, "Assets:Wallet")
@@ -122,7 +122,7 @@ fn report_holdings_applies_pad_expansion() {
 
 #[test]
 fn report_balances_applies_pad_expansion() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "balances");
     let units = first_number_for_account(&stdout, "Assets:Wallet")
@@ -135,7 +135,7 @@ fn report_balances_applies_pad_expansion() {
 
 #[test]
 fn report_balsheet_applies_pad_expansion() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "balsheet");
     let units = first_number_for_account(&stdout, "Assets:Wallet")
@@ -148,7 +148,7 @@ fn report_balsheet_applies_pad_expansion() {
 
 #[test]
 fn report_networth_includes_pad_in_assets() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "networth");
     // networth output groups by period; find the final-period assets
@@ -168,7 +168,7 @@ fn report_income_renders_without_pad_pollution() {
     // should be unaffected by the pad. This test is the negative
     // case: pad expansion must not introduce ghost income / expense
     // entries.
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "income");
     // 20 USD total expense (2 × 10 USD). The pad does NOT affect
@@ -184,7 +184,7 @@ fn report_stats_keeps_pad_as_pad() {
     // Source-faithful report: Pads must count as Pads (= 1), not as
     // Transactions. With balance_view leakage, the synth P-flag
     // transaction would inflate Transactions to 4 and zero out Pads.
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "stats");
 
@@ -213,7 +213,7 @@ fn report_journal_does_not_include_synth_pad_transactions() {
     // Source-faithful report: only user-authored transaction rows
     // appear. If `balance_view` leaked into journal, a synth
     // "(Padding inserted for Balance of ...)" row would show up.
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "journal");
     assert!(
@@ -255,7 +255,7 @@ const MULTI_PAD_SOURCE: &str = r#"option "operating_currency" "USD"
 
 #[test]
 fn query_multi_pad_does_not_double_apply() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let mut fixture = tempfile::Builder::new()
         .prefix("multi-pad-")
@@ -298,7 +298,7 @@ fn query_multi_pad_does_not_double_apply() {
 /// file declares `plugin "beancount.ops.pad"`. `report` and `query` agree.
 #[test]
 fn report_and_query_follow_raw_mode_padding() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let raw = "option \"plugin_processing_mode\" \"raw\"\n";
     for (header, expected) in [
         (raw.to_string(), "980"),

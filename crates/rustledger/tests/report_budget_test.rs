@@ -72,7 +72,7 @@ fn run(binary: &PathBuf, args: &[&str]) -> String {
 
 #[test]
 fn whole_leap_february_accrues_the_exact_monthly_amount() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let csv = run(
@@ -104,7 +104,7 @@ fn whole_leap_february_accrues_the_exact_monthly_amount() {
 
 #[test]
 fn partial_window_prorates_by_real_calendar_days() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let csv = run(
@@ -132,7 +132,7 @@ fn partial_window_prorates_by_real_calendar_days() {
 
 #[test]
 fn a_later_directive_supersedes_from_its_own_date() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     // May at the old rate + June at the new one.
@@ -181,7 +181,7 @@ fn a_later_directive_supersedes_from_its_own_date() {
 
 #[test]
 fn children_are_excluded_by_default_and_included_on_request() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let args = [
@@ -218,7 +218,7 @@ fn children_are_excluded_by_default_and_included_on_request() {
 
 #[test]
 fn a_name_prefix_is_not_a_subaccount() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_PREFIX);
     let path = f.path().to_str().unwrap();
     // Even with --children, Expenses:FoodCourt is a DIFFERENT account.
@@ -247,7 +247,7 @@ fn a_name_prefix_is_not_a_subaccount() {
 
 #[test]
 fn an_invalid_interval_is_reported_not_silently_zeroed() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:X\n2024-01-01 custom \"budget\" Expenses:X \"fortnightly\" 10.00 USD\n",
     );
@@ -277,7 +277,7 @@ fn an_invalid_interval_is_reported_not_silently_zeroed() {
 
 #[test]
 fn json_carries_the_window_and_one_object_per_budget() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let json = run(
@@ -307,7 +307,7 @@ fn json_carries_the_window_and_one_object_per_budget() {
 
 #[test]
 fn an_inverted_window_is_rejected() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = Command::new(&bin)
@@ -336,7 +336,7 @@ fn an_inverted_window_is_rejected() {
 /// raw (unnormalized) posting sum produces for income.
 #[test]
 fn income_budgets_compare_in_the_right_direction() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         r#"2024-01-01 open Income:Salary
 2024-01-01 open Assets:Cash
@@ -374,7 +374,7 @@ fn income_budgets_compare_in_the_right_direction() {
 /// summing the rendered rows — otherwise the child is counted twice.
 #[test]
 fn children_totals_do_not_double_count_the_child() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         r#"2024-01-01 open Expenses:Food
 2024-01-01 open Expenses:Food:Restaurant
@@ -452,7 +452,7 @@ fn children_totals_do_not_double_count_the_child() {
 /// exact) falls back to divide-first here.
 #[test]
 fn an_enormous_budget_amount_does_not_panic() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Big\n\
          2024-01-01 custom \"budget\" Expenses:Big \"monthly\" 79228162514264337593543950335 USD\n",
@@ -485,7 +485,7 @@ fn an_enormous_budget_amount_does_not_panic() {
 /// units currency made foreign spending vanish from the report entirely.
 #[test]
 fn foreign_currency_spending_counts_against_the_budgeted_currency() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "option \"operating_currency\" \"USD\"\n\
          2024-01-01 open Expenses:Travel\n\
@@ -522,7 +522,7 @@ fn foreign_currency_spending_counts_against_the_budgeted_currency() {
 /// `income` on the very same ledger.
 #[test]
 fn pad_synthesized_postings_count_as_spending() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2026-01-01 open Expenses:Food\n\
          2026-01-01 open Assets:Cash\n\
@@ -559,7 +559,7 @@ fn pad_synthesized_postings_count_as_spending() {
 /// from a ledger Fava renders fine.
 #[test]
 fn a_quoted_account_is_accepted_like_fava() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Travel\n\
          2024-01-01 custom \"budget\" \"Expenses:Travel\" \"monthly\" 100.00 USD\n",
@@ -591,7 +591,7 @@ fn a_quoted_account_is_accepted_like_fava() {
 /// against a `0.00` budget.
 #[test]
 fn a_budget_does_not_apply_before_it_was_declared() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 open Assets:Cash\n\
@@ -628,7 +628,7 @@ fn a_budget_does_not_apply_before_it_was_declared() {
 /// a 0.22580645 BTC accrual to `0.2`.
 #[test]
 fn a_budget_only_currency_is_rounded_for_display() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n",
@@ -659,7 +659,7 @@ fn a_budget_only_currency_is_rounded_for_display() {
 /// by summing rows.
 #[test]
 fn csv_uses_display_precision_and_carries_a_total() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n",
@@ -690,7 +690,7 @@ fn csv_uses_display_precision_and_carries_a_total() {
 /// Two currencies on one account must be distinguishable in the default output.
 #[test]
 fn text_output_names_the_currency_of_each_row() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n\
@@ -734,7 +734,7 @@ fn text_output_names_the_currency_of_each_row() {
 /// no budgets — that sends the user hunting a parsing bug that isn't there.
 #[test]
 fn an_empty_result_says_which_reason_applies() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n",
@@ -784,7 +784,7 @@ fn an_empty_result_says_which_reason_applies() {
 /// and renders as a real row at 0% used while the true spending sits elsewhere.
 #[test]
 fn a_budget_on_an_unopened_account_warns() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Foood \"monthly\" 400.00 USD\n",
@@ -816,7 +816,7 @@ fn a_budget_on_an_unopened_account_warns() {
 /// used — on the DEFAULT year-to-date window.
 #[test]
 fn spending_before_the_budget_existed_is_not_charged_to_it() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 open Assets:Cash\n\
@@ -853,7 +853,7 @@ fn spending_before_the_budget_existed_is_not_charged_to_it() {
 /// budgeted currencies made adding an unrelated budget zero an existing row.
 #[test]
 fn an_unrelated_budget_does_not_move_another_accounts_spend() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Travel\n\
          2024-01-01 open Expenses:Groceries\n\
@@ -890,7 +890,7 @@ fn an_unrelated_budget_does_not_move_another_accounts_spend() {
 /// text row and forge an extra table line (a fake TOTAL).
 #[test]
 fn a_quoted_account_cannot_forge_a_table_row() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" \"Expenses:Food\nTOTAL      USD  999.00\" \"monthly\" 400.00 USD\n",
@@ -920,7 +920,7 @@ fn a_quoted_account_cannot_forge_a_table_row() {
 /// tail rendered both as `Expenses:Home:Improvements:…`.
 #[test]
 fn long_account_names_stay_distinguishable() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Home:Improvements:Kitchen\n\
          2024-01-01 open Expenses:Home:Improvements:Bathroom\n\
@@ -949,7 +949,7 @@ fn long_account_names_stay_distinguishable() {
 /// produced a table of authoritative all-zero rows.
 #[test]
 fn an_empty_window_is_rejected_not_rendered_as_zeros() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n",
@@ -979,7 +979,7 @@ fn an_empty_window_is_rejected_not_rendered_as_zeros() {
 /// tidy 0%-used row while the real spending sat one keystroke away.
 #[test]
 fn a_budget_in_a_currency_the_account_never_posts_warns() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Assets:Cash\n\
          2024-01-01 open Expenses:Food\n\
@@ -1012,7 +1012,7 @@ fn a_budget_in_a_currency_the_account_never_posts_warns() {
 /// figure, each looking authoritative.
 #[test]
 fn an_unrepresentable_accrual_reports_na_not_a_clamped_number() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 79228162514264337593543950335 USD\n",
@@ -1076,7 +1076,7 @@ fn an_unrepresentable_accrual_reports_na_not_a_clamped_number() {
 /// rejected" — both produced an empty `budgets` array and exit 0.
 #[test]
 fn json_reports_rejected_directives_in_band() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"fortnightly\" 400.00 USD\n",
@@ -1111,7 +1111,7 @@ fn json_reports_rejected_directives_in_band() {
 /// TOTAL, which had the rule written the other way, disagrees.
 #[test]
 fn a_child_budget_does_not_drag_the_parents_clip_window_backwards() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 open Expenses:Food:Restaurant\n\
@@ -1169,7 +1169,7 @@ fn a_child_budget_does_not_drag_the_parents_clip_window_backwards() {
 /// trailing NOTE, which Fava allows, must still parse.
 #[test]
 fn a_second_amount_is_reported_but_a_trailing_note_is_not() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let two = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD 300.00 EUR\n",
@@ -1245,7 +1245,7 @@ fn a_second_amount_is_reported_but_a_trailing_note_is_not() {
 /// suffix. Columns must stay aligned and both names must appear in full.
 #[test]
 fn a_long_commodity_name_keeps_the_columns_aligned() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 300.00 USD\n\
@@ -1294,7 +1294,7 @@ fn a_long_commodity_name_keeps_the_columns_aligned() {
 /// explicitly excluded — they belong to a report the user did not ask for.
 #[test]
 fn warnings_respect_the_account_filter() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n\
@@ -1344,7 +1344,7 @@ fn warnings_respect_the_account_filter() {
 /// pro-rated figure then renders as a whole token (0.5172 BTC as `1`).
 #[test]
 fn an_integer_budget_amount_does_not_pin_the_currency_to_zero_dp() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Crypto\n\
          2024-01-01 custom \"budget\" Expenses:Crypto \"monthly\" 1 BTC\n",
@@ -1388,7 +1388,7 @@ fn an_integer_budget_amount_does_not_pin_the_currency_to_zero_dp() {
 /// exist there; saturating made the interval look one day long.
 #[test]
 fn a_period_past_the_representable_range_is_not_treated_as_one_day() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"yearly\" 400.00 USD\n",
@@ -1437,7 +1437,7 @@ fn a_period_past_the_representable_range_is_not_treated_as_one_day() {
 /// made the report disagree with BQL's `weight` column on the same posting.
 #[test]
 fn a_same_currency_weight_is_what_counts_as_spent() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Fees\n\
          2024-01-01 open Assets:Cash\n\
@@ -1472,7 +1472,7 @@ fn a_same_currency_weight_is_what_counts_as_spent() {
 /// spending actually is.
 #[test]
 fn income_and_expense_budgets_total_separately() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Travel\n\
          2024-01-01 open Income:Salary\n\
@@ -1517,7 +1517,7 @@ fn income_and_expense_budgets_total_separately() {
 /// default mode that budget really does report nothing.
 #[test]
 fn an_aggregate_parent_budget_warns_only_when_children_are_not_counted() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food:Groceries\n\
          2024-01-01 open Assets:Cash\n\
@@ -1557,7 +1557,7 @@ fn an_aggregate_parent_budget_warns_only_when_children_are_not_counted() {
 /// not a ledger with no budgets.
 #[test]
 fn an_account_filter_does_not_turn_rejected_budgets_into_none_declared() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"fortnightly\" 400.00 USD\n",
@@ -1591,7 +1591,7 @@ fn an_account_filter_does_not_turn_rejected_budgets_into_none_declared() {
 /// a child budget in one currency with declaration dates straddling the window.
 #[test]
 fn a_parent_row_survives_when_only_a_child_budget_is_live() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2019-01-01 open Expenses:Food\n\
          2019-01-01 open Expenses:Food:Grocery\n\
@@ -1631,7 +1631,7 @@ fn a_parent_row_survives_when_only_a_child_budget_is_live() {
 /// sent the user to debug a name that was in fact matching.
 #[test]
 fn an_empty_filtered_report_diagnoses_the_filtered_accounts() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Rent\n\
          2024-01-01 open Expenses:Food\n\
@@ -1689,7 +1689,7 @@ fn an_empty_filtered_report_diagnoses_the_filtered_accounts() {
 /// before this was applied uniformly.
 #[test]
 fn text_columns_never_truncate_or_fuse() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:AlphaDivision:Operations:Facilities:Utilities\n\
          2024-01-01 open Expenses:BetaDivision:Operations:Facilities:Utilities\n\
@@ -1740,7 +1740,7 @@ fn text_columns_never_truncate_or_fuse() {
 /// `budgeted 0, actual 0, remaining 0, used_pct 2033.3`.
 #[test]
 fn a_rows_fields_agree_with_each_other() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "option \"display_precision\" \"USD:1\"\n\
          2024-01-01 open Expenses:Tiny\n\
@@ -1777,7 +1777,7 @@ fn a_rows_fields_agree_with_each_other() {
 /// quoting of its own, so it must be sanitized like any other label.
 #[test]
 fn the_account_filter_echo_cannot_forge_a_row() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n",
@@ -1811,7 +1811,7 @@ fn the_account_filter_echo_cannot_forge_a_row() {
 /// `-4999.00500000`.
 #[test]
 fn a_wide_percentage_does_not_fuse_with_remaining() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Misc\n\
          2024-01-01 open Assets:Cash\n\
@@ -1848,7 +1848,7 @@ fn a_wide_percentage_does_not_fuse_with_remaining() {
 /// with an empty `errors` array and cannot tell an overflow from its own bug.
 #[test]
 fn an_unrepresentable_total_is_reported_in_band() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:A\n\
          2024-01-01 open Expenses:B\n\
@@ -1885,7 +1885,7 @@ fn an_unrepresentable_total_is_reported_in_band() {
 /// either — but the report says so.
 #[test]
 fn a_budget_accruing_past_a_close_is_reported() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Sub\n\
          2024-01-01 open Assets:Cash\n\
@@ -1938,7 +1938,7 @@ fn a_budget_accruing_past_a_close_is_reported() {
 /// earlier guard excluded exactly that case from the warning.
 #[test]
 fn a_budget_declared_after_a_close_is_reported() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Old\n\
          2024-03-01 close Expenses:Old\n\
@@ -1970,7 +1970,7 @@ fn a_budget_declared_after_a_close_is_reported() {
 /// or CSV user saw `n/a` cells with nothing explaining them.
 #[test]
 fn an_overflow_is_explained_on_stderr_not_only_in_json() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 79228162514264337593543950335 USD\n",
@@ -2003,7 +2003,7 @@ fn an_overflow_is_explained_on_stderr_not_only_in_json() {
 /// warning away, leaving the user hunting for diagnostics that are not there.
 #[test]
 fn an_all_rejected_report_does_not_promise_absent_warnings() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 custom \"budget\" Expenses:Food \"fortnightly\" 400.00 USD\n",
@@ -2053,7 +2053,7 @@ fn an_all_rejected_report_does_not_promise_absent_warnings() {
 /// take the flag, so it silently excluded the subtree case.
 #[test]
 fn a_closed_child_reports_against_the_parent_budget() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2019-01-01 open Expenses:Food:Groceries\n\
          2019-01-01 open Assets:Cash\n\
@@ -2086,7 +2086,7 @@ fn a_closed_child_reports_against_the_parent_budget() {
 /// aggregate from an overflowing single budget.
 #[test]
 fn an_absent_total_explains_that_a_component_overflowed() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food\n\
          2024-01-01 open Expenses:Gas\n\
@@ -2127,7 +2127,7 @@ fn an_absent_total_explains_that_a_component_overflowed() {
 /// constant floor.
 #[test]
 fn the_rules_span_the_widest_rendered_line() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // A long account and a wide figure push every column past its header, so the
     // computed width (not the 84-column floor) decides.
     let f = write_fixture(
@@ -2190,7 +2190,7 @@ fn the_rules_span_the_widest_rendered_line() {
 /// posting on `from` counts, and one on `to` does not.
 #[test]
 fn the_currency_mismatch_scan_uses_the_half_open_window() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let ledger = |date: &str| {
         format!(
             "2020-01-01 open Expenses:Gear USD,EUR\n\
@@ -2243,7 +2243,7 @@ fn the_currency_mismatch_scan_uses_the_half_open_window() {
 /// warning there would name an empty list of currencies ("posts , not EUR").
 #[test]
 fn an_account_with_no_postings_is_not_a_currency_mismatch() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2020-01-01 open Expenses:Gear EUR\n\
          2020-01-01 custom \"budget\" Expenses:Gear \"monthly\" 100.00 EUR\n",
@@ -2273,7 +2273,7 @@ fn an_account_with_no_postings_is_not_a_currency_mismatch() {
 /// landing exactly on `to` separates the `when < to` bound from `when <= to`.
 #[test]
 fn an_account_closed_on_the_windows_exclusive_end_is_not_warned_about() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let warns_for = |close: &str| -> bool {
         let f = write_fixture(&format!(
             "2024-01-01 open Expenses:Food USD\n\
@@ -2310,7 +2310,7 @@ fn an_account_closed_on_the_windows_exclusive_end_is_not_warned_about() {
 /// common shape and must still be explained.
 #[test]
 fn one_absent_figure_is_enough_to_explain_itself() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // A budget large enough to overflow `Decimal` when pro-rated, against an
     // account with perfectly ordinary (representable) spending.
     // A single interval always fits (the accrual is at most the declared
@@ -2360,7 +2360,7 @@ fn one_absent_figure_is_enough_to_explain_itself() {
 /// so the table stays self-consistent while wasting a screenful of space.
 #[test]
 fn numeric_columns_carry_exactly_two_spaces_of_padding() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // Every numeric cell is NARROWER than its header here ("0.00" < "Budgeted",
     // "n/a" < "Used"), so each column is exactly its header plus the padding —
     // which is what makes the padding itself observable.
@@ -2413,7 +2413,7 @@ fn numeric_columns_carry_exactly_two_spaces_of_padding() {
 /// judged against that window's postings either.
 #[test]
 fn a_budget_declared_on_the_windows_end_is_not_diagnosed() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let warns = |budget_date: &str| -> bool {
         let f = write_fixture(&format!(
             "2020-01-01 open Expenses:Gear USD,EUR\n\
@@ -2457,7 +2457,7 @@ fn a_budget_declared_on_the_windows_end_is_not_diagnosed() {
 /// separates them.
 #[test]
 fn no_diagnostic_judges_a_budget_declared_on_the_exclusive_end() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // One ledger, one date knob, three latent complaints: an unopened account,
     // a closed account, and a currency the account never posts.
     let stderr_for = |budget_date: &str| -> String {
@@ -2514,7 +2514,7 @@ fn no_diagnostic_judges_a_budget_declared_on_the_exclusive_end() {
 /// every diagnosis answer with the same string.
 #[test]
 fn each_empty_diagnosis_carries_its_own_code() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let budgeted = write_fixture(
         "2024-01-01 open Expenses:Food USD\n\
          2024-01-01 custom \"budget\" Expenses:Food \"monthly\" 400.00 USD\n",
@@ -2580,7 +2580,7 @@ fn each_empty_diagnosis_carries_its_own_code() {
 /// was asked for.
 #[test]
 fn a_budget_below_display_precision_says_so() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let stderr_for = |amount: &str| -> String {
         let f = write_fixture(&format!(
             "2024-01-01 open Expenses:Fees USD\n\
@@ -2634,7 +2634,7 @@ fn a_budget_below_display_precision_says_so() {
 /// moved `TOTAL (Income)` above `TOTAL`.
 #[test]
 fn the_headline_total_leads_its_currency() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "2024-01-01 open Expenses:Food USD\n\
          2024-01-01 open Income:Salary USD\n\
@@ -2684,7 +2684,7 @@ fn the_headline_total_leads_its_currency() {
 /// of is how a guard ends up weaker than its name.
 #[test]
 fn ownership_of_the_custom_budget_namespace() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // (should rledger claim it, directive, why)
     let cases: &[(bool, &str, &str)] = &[
         // OURS — a real interval keyword.
@@ -2779,7 +2779,7 @@ fn ownership_of_the_custom_budget_namespace() {
 /// format needed the same treatment.
 #[test]
 fn json_totals_carry_the_type_and_the_ledgers_own_root() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         "option \"name_income\" \"Revenue\"\n\
          2024-01-01 open Revenue:Salary USD\n\
@@ -2826,16 +2826,10 @@ fn json_totals_carry_the_type_and_the_ledgers_own_root() {
 /// newlines, which discarded the date and the account outright and broke any
 /// message carrying its own newline into two entries — and the "no budgets
 /// declared" note quotes an example directive on a second line.
+#[cfg(feature = "ag-rledger")]
 #[test]
 fn the_agent_envelope_carries_structured_diagnostics() {
-    let Some(bin) = option_env!("CARGO_BIN_EXE_ag-rledger").map(std::path::PathBuf::from) else {
-        eprintln!("skip: ag-rledger not built (needs --features ag-rledger)");
-        return;
-    };
-    if !bin.exists() {
-        eprintln!("skip: ag-rledger not built");
-        return;
-    }
+    let bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_ag-rledger"));
     let f = write_fixture(
         "2024-01-01 open Expenses:Food USD\n\
          2024-01-01 custom \"budget\" Expenses:Fodo \"monthly\" 400.00 USD\n",

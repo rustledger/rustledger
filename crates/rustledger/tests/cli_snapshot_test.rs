@@ -26,7 +26,7 @@ fn normalize_output(output: &str, fixture_dir: &str) -> String {
 /// The file triggers a warning (E1004: close with non-zero balance) but no errors.
 #[test]
 fn test_snapshot_check_clean_file_text() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("valid-ledger.beancount");
 
     let output = Command::new(&rledger)
@@ -50,7 +50,7 @@ fn test_snapshot_check_clean_file_text() {
 /// Snapshot: `rledger check` on a file with parse errors (text mode).
 #[test]
 fn test_snapshot_check_parse_errors_text() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("parse-errors.beancount");
 
     let output = Command::new(&rledger)
@@ -73,7 +73,7 @@ fn test_snapshot_check_parse_errors_text() {
 /// Snapshot: `rledger check` on a file with validation errors (text mode).
 #[test]
 fn test_snapshot_check_validation_errors_text() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("validation-errors.beancount");
 
     let output = Command::new(&rledger)
@@ -100,7 +100,7 @@ fn test_snapshot_check_validation_errors_text() {
 /// Snapshot: `rledger check --format json` on a clean file.
 #[test]
 fn test_snapshot_check_clean_file_json() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("valid-ledger.beancount");
 
     let output = Command::new(&rledger)
@@ -132,7 +132,7 @@ fn test_snapshot_check_clean_file_json() {
 /// Snapshot: `rledger check --format json` on a file with validation errors.
 #[test]
 fn test_snapshot_check_validation_errors_json() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("validation-errors.beancount");
 
     let output = Command::new(&rledger)
@@ -164,7 +164,7 @@ fn test_snapshot_check_validation_errors_json() {
 /// Snapshot: `rledger query` table output for a simple SELECT.
 #[test]
 fn test_snapshot_query_table_output() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("query-test.beancount");
 
     let output = Command::new(&rledger)
@@ -188,7 +188,7 @@ fn test_snapshot_query_table_output() {
 /// Snapshot: `rledger query` aggregate output.
 #[test]
 fn test_snapshot_query_aggregate_output() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = test_fixtures_dir().join("query-test.beancount");
 
     let output = Command::new(&rledger)

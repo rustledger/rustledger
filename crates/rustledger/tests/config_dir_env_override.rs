@@ -12,7 +12,7 @@ use std::process::Command;
 
 #[test]
 fn config_dir_env_var_loads_config_from_that_directory() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     // A config.toml with a distinctive marker in a directory that is neither
     // the platform default nor the cwd — it can only be found via the env var.
@@ -45,7 +45,7 @@ fn config_dir_env_var_loads_config_from_that_directory() {
 
 #[test]
 fn config_dir_env_var_loads_importers_from_that_directory() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let config_dir = tempfile::tempdir().expect("config tempdir");
     std::fs::write(
@@ -106,7 +106,7 @@ default_expense = "Expenses:Unknown"
 /// `RLEDGER_CONFIG` load again with nothing failing.
 #[test]
 fn deprecated_rledger_config_is_inert_and_warns() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     // A config.toml carrying a distinctive marker, pointed at by the OLD
     // `RLEDGER_CONFIG` var. If the var were still honored, the marker would

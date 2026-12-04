@@ -103,7 +103,7 @@ fn rows(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn register_is_the_journal_plus_the_running_column() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -156,7 +156,7 @@ fn register_is_the_journal_plus_the_running_column() {
 
 #[test]
 fn running_total_is_the_mixed_inventory_of_every_posting_shown() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -181,7 +181,7 @@ fn running_total_is_the_mixed_inventory_of_every_posting_shown() {
 
 #[test]
 fn running_total_counts_only_the_postings_the_account_filter_matched() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -217,7 +217,7 @@ fn running_total_counts_only_the_postings_the_account_filter_matched() {
 
 #[test]
 fn the_total_as_of_each_row_survives_limit_dropping_rows() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -240,7 +240,7 @@ fn the_total_as_of_each_row_survives_limit_dropping_rows() {
 
 #[test]
 fn windowed_register_carries_the_opening_balances_in() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -280,7 +280,7 @@ fn windowed_register_carries_the_opening_balances_in() {
 
 #[test]
 fn csv_carries_the_running_total_column_and_quotes_it() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -306,7 +306,7 @@ fn csv_carries_the_running_total_column_and_quotes_it() {
 
 #[test]
 fn json_running_total_only_when_asked_for() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
 
@@ -350,7 +350,7 @@ const MIXED: &str = r#"
 
 #[test]
 fn register_text_is_exact_for_a_mixed_currency_ledger() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(MIXED);
     let path = f.path().to_str().unwrap();
 
@@ -381,7 +381,7 @@ Transaction Register
 
 #[test]
 fn a_currency_that_moved_only_in_rows_limit_dropped_still_shows_its_total() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(MIXED);
     let path = f.path().to_str().unwrap();
 
@@ -415,7 +415,7 @@ fn a_currency_that_moved_only_in_rows_limit_dropped_still_shows_its_total() {
 
 #[test]
 fn a_running_total_past_the_ceiling_writes_no_partial_report() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // The first transaction's rows are fine; the second's total overflows.
     // The report is refused before its first row, not cut off after it.
     let f = write_fixture(
@@ -483,7 +483,7 @@ const SPLIT: &str = r#"2015-01-01 open Income:Pay
 /// exact tier).
 #[test]
 fn a_running_total_needing_more_digits_than_a_decimal_is_shown_exactly() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(SPLIT);
     let path = f.path().to_str().unwrap();
 
@@ -550,7 +550,7 @@ Transaction Register
 /// 0.2.0 shows this column, `-0.00 USD` rows included, identically.
 #[test]
 fn display_precision_option_rounds_every_running_total() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(&format!(
         "option \"display_precision\" \"USD:0.01\"\n{SPLIT}"
     ));
@@ -614,7 +614,7 @@ fn all_formats(bin: &PathBuf, path: &str) -> Vec<(String, String)> {
 /// still dropped.
 #[test]
 fn a_two_place_ledger_shows_thirds_and_residues_at_two_places() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         r#"2015-01-01 open Assets:Cash
 2015-01-01 open Expenses:Tolls:A
@@ -712,7 +712,7 @@ fn a_two_place_ledger_shows_thirds_and_residues_at_two_places() {
 /// `0.12 USD` and `-0.115 USD` as `-0.12 USD`.
 #[test]
 fn each_currency_is_shown_at_its_own_precision_half_even() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         r#"2015-01-01 open Assets:Cash
 2015-01-01 open Assets:Fx
@@ -784,7 +784,7 @@ fn each_currency_is_shown_at_its_own_precision_half_even() {
 /// byte.
 #[test]
 fn a_running_total_past_the_range_after_the_exact_tier_writes_nothing() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // `--account Expenses` sums the shares to `938.899...989 USD`, 30
     // digits, then adds 7.9e28, still in range.
     let big = format!(
@@ -847,7 +847,7 @@ fn a_running_total_past_the_range_after_the_exact_tier_writes_nothing() {
 /// register is shown, not refused.
 #[test]
 fn a_windowed_register_over_lots_at_a_total_cost_is_shown() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         r#"2020-01-01 open Assets:Broker
 2020-01-01 open Assets:Cash USD

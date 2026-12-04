@@ -19,9 +19,8 @@ fn spec_fixtures_dir() -> PathBuf {
 }
 
 /// Run rledger check on a file and return (success, output).
-/// Returns None if the rledger binary is not available.
-fn rledger_check(path: &Path) -> Option<(bool, String)> {
-    let binary = rledger_binary()?;
+fn rledger_check(path: &Path) -> (bool, String) {
+    let binary = rledger_binary();
     let output = Command::new(binary)
         .arg("check")
         .arg(path)
@@ -34,13 +33,12 @@ fn rledger_check(path: &Path) -> Option<(bool, String)> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    Some((success, combined))
+    (success, combined)
 }
 
 /// Run rledger check with `auto_accounts` plugin (permissive mode like Python beancount).
-/// Returns None if the rledger binary is not available.
-fn rledger_check_permissive(path: &Path) -> Option<(bool, String)> {
-    let binary = rledger_binary()?;
+fn rledger_check_permissive(path: &Path) -> (bool, String) {
+    let binary = rledger_binary();
     let output = Command::new(binary)
         .arg("check")
         .arg("--native-plugin")
@@ -55,7 +53,7 @@ fn rledger_check_permissive(path: &Path) -> Option<(bool, String)> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    Some((success, combined))
+    (success, combined)
 }
 
 /// Parse a file with the parser and return (success, `error_count`).
@@ -119,10 +117,7 @@ fn test_booking_scenarios_validates() {
     }
 
     // Use permissive mode since this file may not have all Open directives
-    let Some((success, output)) = rledger_check_permissive(&path) else {
-        eprintln!("Skipping: rledger binary not found");
-        return;
-    };
+    let (success, output) = rledger_check_permissive(&path);
     // Note: This file tests booking scenarios which may require the booking
     // engine to fill in missing amounts. Some E3001 (unbalanced) errors are
     // expected if the booking engine hasn't processed the transactions.
@@ -167,10 +162,7 @@ fn test_validation_errors_produces_expected_errors() {
         return;
     }
 
-    let Some((success, output)) = rledger_check(&path) else {
-        eprintln!("Skipping: rledger binary not found");
-        return;
-    };
+    let (success, output) = rledger_check(&path);
 
     // This file should produce validation errors (not parse errors)
     assert!(
@@ -308,13 +300,7 @@ fn test_lima_2008_load_rejections() {
     for (stem, expected) in LIMA_2008_LOAD_REJECTED {
         let path = dir.join(format!("{stem}.beancount"));
         assert!(path.exists(), "#2008 fixture {stem} is missing");
-        let Some((ok, output)) = rledger_check(&path) else {
-            // `rledger_check` returns None only when the binary is absent.
-            // Everything else in this file behaves the same way, so match it
-            // rather than invent a stricter rule here.
-            eprintln!("Skipping {stem}: rledger binary not built");
-            continue;
-        };
+        let (ok, output) = rledger_check(&path);
         assert!(
             !ok,
             "{stem} must be rejected at load time; rledger check passed it.\n{output}"
@@ -511,12 +497,6 @@ fn test_example_files_validate() {
         return;
     }
 
-    // Check if rledger binary is available before iterating
-    if rledger_binary().is_none() {
-        eprintln!("Skipping: rledger binary not found");
-        return;
-    }
-
     let mut failures = Vec::new();
     let mut skipped = 0;
 
@@ -529,9 +509,7 @@ fn test_example_files_validate() {
 
         // Use permissive mode (auto_accounts) since these examples don't always
         // have explicit Open directives - Python beancount auto-creates them
-        let Some((success, output)) = rledger_check_permissive(path) else {
-            continue; // Should not happen since we checked above
-        };
+        let (success, output) = rledger_check_permissive(path);
         if !success {
             // Truncate output for readability
             let short_output: String = output.lines().take(3).collect::<Vec<_>>().join("\n");

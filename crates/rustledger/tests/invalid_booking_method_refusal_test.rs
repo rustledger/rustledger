@@ -90,21 +90,21 @@ fn assert_answered(out: &Output, surface: &str) {
 
 #[test]
 fn test_query_invalid_booking_method_refuses() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (out, path) = query(&bin, "option \"booking_method\" \"fifo\"");
     assert_refused(&out, &path, "query");
 }
 
 #[test]
 fn test_report_invalid_booking_method_refuses() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (out, path) = report(&bin, "option \"booking_method\" \"fifo\"");
     assert_refused(&out, &path, "report balances");
 }
 
 #[test]
 fn test_query_and_report_valid_booking_method_answer() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (out, _) = query(&bin, "option \"booking_method\" \"FIFO\"");
     assert_answered(&out, "query");
     let (out, _) = report(&bin, "option \"booking_method\" \"FIFO\"");
@@ -113,7 +113,7 @@ fn test_query_and_report_valid_booking_method_answer() {
 
 #[test]
 fn test_query_and_report_other_rejected_option_answers() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (out, _) = query(&bin, "option \"account_rounding\" \"bad:leaf\"");
     assert_answered(&out, "query");
     let (out, _) = report(&bin, "option \"account_rounding\" \"bad:leaf\"");

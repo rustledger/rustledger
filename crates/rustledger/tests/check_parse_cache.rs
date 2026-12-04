@@ -54,7 +54,7 @@ fn check(bin: &Path, file: &Path, extra: &[&str]) -> Output {
 
 #[test]
 fn test_check_option_warning_is_cached_and_replayed() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     write_issue_fixture(dir.path());
     let parent = dir.path().join("parent_opt.beancount");
@@ -122,7 +122,7 @@ fn test_check_option_warning_is_cached_and_replayed() {
 /// The parent without the option was already cached; it still is.
 #[test]
 fn test_check_without_option_warning_still_cached() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     write_issue_fixture(dir.path());
     let parent = dir.path().join("parent_noopt.beancount");
@@ -140,7 +140,7 @@ fn test_check_without_option_warning_still_cached() {
 /// errors, so a hit would drop them.
 #[test]
 fn test_check_load_error_is_not_cached() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("broken.beancount");
     std::fs::write(
@@ -164,7 +164,7 @@ fn test_check_load_error_is_not_cached() {
 /// on line 2. bean-check 3.2.3 prints `(1 XXX, 1 YYY, 1 ZZZ, ...)`.
 #[test]
 fn test_check_cache_hit_keeps_the_breadth_first_file_order() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let main = "include \"x.beancount\"\ninclude \"y.beancount\"\n\
         2024-01-01 open Assets:A\n2024-01-01 open Assets:Cash\n2024-01-01 open Equity:O\n\
@@ -225,7 +225,7 @@ fn rledger(bin: &Path, args: &[&str]) -> Output {
 /// top-level file's wins, so bean-query renders `1.23456 USD` as `1.23 USD`.
 #[test]
 fn test_cache_hit_keeps_the_options_merged_across_files() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     for (name, text) in [
         (
@@ -302,7 +302,7 @@ fn test_cache_hit_keeps_the_options_merged_across_files() {
 /// decides the same.
 #[test]
 fn test_check_repeated_plugin_across_includes_runs_once() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let plugin = "plugin \"beancount.plugins.check_commodity\"\n";
     std::fs::write(
@@ -346,7 +346,7 @@ fn test_check_repeated_plugin_across_includes_runs_once() {
 /// again, which the next run hits. No temporary file is left beside it.
 #[test]
 fn test_check_truncated_cache_is_rejected_and_rebuilt() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
     let mut src = String::from(CHILD);

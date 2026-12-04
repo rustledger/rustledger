@@ -78,7 +78,7 @@ const RAN_TO_COMPLETION: &str = "reading marker";
 
 #[test]
 fn default_budget_covers_the_burn() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let ledger = setup(dir.path(), None);
     let out = run(&bin, dir.path(), &["check"], &ledger);
@@ -91,7 +91,7 @@ fn default_budget_covers_the_burn() {
 
 #[test]
 fn flag_sets_the_budget() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let ledger = setup(dir.path(), None);
     let out = run(
@@ -105,7 +105,7 @@ fn flag_sets_the_budget() {
 
 #[test]
 fn config_file_sets_the_budget() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let ledger = setup(dir.path(), Some("[plugins]\nmax_time_secs = 1\n"));
     let out = run(&bin, dir.path(), &["check"], &ledger);
@@ -114,7 +114,7 @@ fn config_file_sets_the_budget() {
 
 #[test]
 fn flag_overrides_the_config_file() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let ledger = setup(dir.path(), Some("[plugins]\nmax_time_secs = 1\n"));
     let out = run(
@@ -131,7 +131,7 @@ fn flag_overrides_the_config_file() {
 fn budget_reaches_query_too() {
     // Every command that loads a ledger with plugins reads the setting,
     // not only `check`.
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let ledger = setup(dir.path(), Some("[plugins]\nmax_time_secs = 1\n"));
     let output = Command::new(&bin)
@@ -155,7 +155,7 @@ fn budget_reaches_query_too() {
 fn zero_is_refused_not_read_as_one_second() {
     // The sandbox floors a budget at one second, so zero would quietly mean
     // "one second" where a user might expect "no limit".
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let ledger = setup(dir.path(), None);
     let out = run(

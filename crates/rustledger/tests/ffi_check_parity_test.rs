@@ -25,7 +25,7 @@ type Row = (
 
 #[test]
 fn test_check_reports_the_ffi_parity_diagnostics() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     for case in CHECK_PARITY_CASES {
         let dir = tempfile::tempdir().expect("tempdir");
         for (path, text) in case.files {

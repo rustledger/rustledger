@@ -61,7 +61,7 @@ fn brokerage_rows(bin: &Path, source: &str) -> Vec<String> {
 
 #[test]
 fn the_pool_before_the_sale() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // 1 X at 100 and 2 X at 200 are one pool, 3 X at 500/3, shown at the
     // ledger's USD precision (whole units here).
     assert_eq!(
@@ -75,7 +75,7 @@ fn the_pool_before_the_sale() {
 
 #[test]
 fn the_pool_after_the_sale_is_rounded_for_display() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let ledger = format!("{BUYS}{SALE}");
     assert_eq!(
         brokerage_rows(&bin, &ledger),
@@ -90,7 +90,7 @@ fn the_pool_after_the_sale_is_rounded_for_display() {
 /// only its cost is rendered through the display context.
 #[test]
 fn other_accounts_keep_their_lots() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let ledger = r#"2024-01-01 open Assets:Cash USD
 2024-01-01 open Assets:Fifo X "FIFO"
 2024-01-02 * "buy"
@@ -118,7 +118,7 @@ fn other_accounts_keep_their_lots() {
 /// not the presented pool.
 #[test]
 fn capgains_is_unchanged() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let ledger = format!("{BUYS}{SALE}");
     let csv = run(&bin, &ledger, &["capgains", "--format", "csv"]);
     assert_eq!(

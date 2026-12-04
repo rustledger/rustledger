@@ -38,7 +38,7 @@ fn region(bin: &std::path::Path, source: &str, conversion: Option<&str>) -> Stri
 /// `1e16` units at `1e13` per unit cost `1e29`, past `Decimal::MAX` (~7.9e28).
 #[test]
 fn a_cost_total_past_the_range_is_printed_exactly() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let out = region(
         &bin,
         "2024-01-01 open Assets:Broker\n\
@@ -61,7 +61,7 @@ fn a_cost_total_past_the_range_is_printed_exactly() {
 /// Two postings of `5e28` to one account net to `1e29`.
 #[test]
 fn a_net_change_past_the_range_is_printed_exactly() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let out = region(
         &bin,
         "2024-01-01 open Assets:A\n\
@@ -89,7 +89,7 @@ fn a_net_change_past_the_range_is_printed_exactly() {
 /// it is back inside.
 #[test]
 fn a_net_change_back_in_range_prints_as_a_decimal() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let out = region(
         &bin,
         "2024-01-01 open Assets:A\n\

@@ -141,7 +141,7 @@ fn ledger() -> (tempfile::TempDir, std::path::PathBuf) {
 
 #[test]
 fn test_verify_mode_passes_on_a_ledger_taking_every_fast_path() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (dir, file) = ledger();
     for args in COMMANDS {
         let out = run(&bin, &file, dir.path(), args, &[("RLEDGER_VERIFY", "1")]);
@@ -156,7 +156,7 @@ fn test_verify_mode_passes_on_a_ledger_taking_every_fast_path() {
 
 #[test]
 fn test_each_fast_path_switched_off_gives_the_default_output() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (dir, file) = ledger();
     for args in COMMANDS {
         let default = run(&bin, &file, dir.path(), args, &[]);
@@ -178,7 +178,7 @@ fn test_each_fast_path_switched_off_gives_the_default_output() {
 
 #[test]
 fn test_verify_mode_with_every_fast_path_off_still_passes() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (dir, file) = ledger();
     let out = run(
         &bin,
@@ -192,7 +192,7 @@ fn test_verify_mode_with_every_fast_path_off_still_passes() {
 
 #[test]
 fn test_switched_runs_neither_read_nor_write_the_load_cache() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (dir, file) = ledger();
     let cache = dir.path().join(".ledger.beancount.cache");
     let run_cached = |env: &[(&str, &str)]| {

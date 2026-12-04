@@ -15,7 +15,7 @@ use common::test_fixtures_dir;
 
 #[test]
 fn test_check_version() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["check", "--version"])
         .output()
         .expect("Failed to run rledger check --version");
@@ -31,7 +31,7 @@ fn test_check_version() {
 
 #[test]
 fn test_check_help() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["check", "--help"])
         .output()
         .expect("Failed to run rledger check --help");
@@ -52,7 +52,7 @@ fn test_check_valid_file() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("check")
         .arg(&path)
         .output()
@@ -63,7 +63,7 @@ fn test_check_valid_file() {
 
 #[test]
 fn test_check_nonexistent_file() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["check", "/nonexistent/file.beancount"])
         .output()
         .expect("Failed to run rledger check");
@@ -94,7 +94,7 @@ fn test_missing_input_file_exits_2_in_every_command() {
         &["price", "--dry-run", "-f", missing],
     ];
     for args in commands {
-        let output = Command::new(require_rledger!())
+        let output = Command::new(common::rledger_binary())
             .args(*args)
             .env("RLEDGER_CONFIG_DIR", dir.path())
             .current_dir(dir.path())
@@ -111,7 +111,7 @@ fn test_missing_input_file_exits_2_in_every_command() {
     // No FILE and no configured default is a usage error, 2, in `query` as
     // in `check` and `report`; `query` exited 1.
     for command in ["check", "query", "report"] {
-        let output = Command::new(require_rledger!())
+        let output = Command::new(common::rledger_binary())
             .arg(command)
             .env("RLEDGER_CONFIG_DIR", dir.path())
             .current_dir(dir.path())
@@ -130,7 +130,7 @@ fn test_generate_completions_hidden_from_every_help() {
     for command in [
         "check", "query", "format", "report", "doctor", "extract", "price",
     ] {
-        let output = Command::new(require_rledger!())
+        let output = Command::new(common::rledger_binary())
             .args([command, "--help"])
             .output()
             .expect("run rledger --help");
@@ -151,7 +151,7 @@ fn test_check_json_output() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("check")
         .arg("--json")
         .arg(&path)
@@ -186,7 +186,7 @@ fn test_check_json_output() {
 /// which classifies errors by the `phase` field.
 #[test]
 fn test_check_invalid_account_root_is_parse_phase() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -243,7 +243,7 @@ fn test_check_invalid_account_root_is_parse_phase() {
 /// directives, so the sole reporter is the booking engine (code "E4003", #2631).
 #[test]
 fn test_check_ambiguous_lot_match_reports_once() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -323,7 +323,7 @@ fn test_check_ambiguous_lot_match_reports_once() {
 
 #[test]
 fn test_lint_transfers_help() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["lint", "transfers", "--help"])
         .output()
         .expect("Failed to run rledger lint transfers --help");
@@ -359,7 +359,7 @@ fn test_lint_transfers_detects_pair_across_files() {
     )
     .unwrap();
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["lint", "transfers", "--format", "json"])
         .arg(&checking)
         .arg(&savings)
@@ -403,7 +403,7 @@ fn test_lint_transfers_apply_is_idempotent() {
     )
     .unwrap();
 
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // First apply.
     let first = Command::new(&bin)
         .args(["lint", "transfers", "--apply"])
@@ -459,7 +459,7 @@ fn test_lint_closed_nonempty_refuses_failed_processing_with_exit_2() {
          2024-12-31 close Assets:Cash\n",
     )
     .unwrap();
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["lint", "closed-nonempty"])
         .arg(&ledger)
         .output()
@@ -511,7 +511,7 @@ fn test_lint_cross_group_refusals_exit_2() {
             ),
         ),
     ] {
-        let output = Command::new(require_rledger!())
+        let output = Command::new(common::rledger_binary())
             .args([
                 "lint",
                 "cross-group",
@@ -550,7 +550,7 @@ fn test_lint_transfers_apply_refuses_load_errors_and_writes_nothing() {
          this line is not beancount\n";
     std::fs::write(&checking, checking_text).unwrap();
     std::fs::write(&savings, savings_text).unwrap();
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let output = Command::new(&bin)
         .args(["lint", "transfers", "--apply"])
@@ -592,7 +592,7 @@ fn test_lint_transfers_apply_refuses_load_errors_and_writes_nothing() {
 #[test]
 fn test_check_with_lint_unknown_name_rejected_at_parse_time() {
     // ValueEnum should reject typos at clap parse time, not silently no-op.
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["check", "--lint", "tranfsers", "/tmp/whatever.bean"])
         .output()
         .expect("Failed to run rledger check --lint tranfsers");
@@ -627,7 +627,7 @@ fn test_check_with_lint_transfers_emits_warning_but_succeeds() {
     )
     .unwrap();
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["check", "--lint", "transfers", "-f", "json"])
         .arg(&combined)
         .output()
@@ -646,7 +646,7 @@ fn test_check_with_lint_transfers_emits_warning_but_succeeds() {
 
 #[test]
 fn test_query_version() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["query", "--version"])
         .output()
         .expect("Failed to run rledger query --version");
@@ -656,7 +656,7 @@ fn test_query_version() {
 
 #[test]
 fn test_query_help() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["query", "--help"])
         .output()
         .expect("Failed to run rledger query --help");
@@ -677,7 +677,7 @@ fn test_query_select_accounts() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("query")
         .arg(&path)
         .arg("SELECT DISTINCT account ORDER BY account")
@@ -702,7 +702,7 @@ fn test_query_flag_after_query_is_rejected_with_hint() {
 
     // A flag after the (trailing_var_arg) query is captured as a query token;
     // we should fail with an actionable hint, not a cryptic BQL error.
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("query")
         .arg(&path)
         .arg("SELECT account")
@@ -717,7 +717,7 @@ fn test_query_flag_after_query_is_rejected_with_hint() {
     );
 
     // A negative number in the query must NOT be mistaken for a flag.
-    let ok = Command::new(require_rledger!())
+    let ok = Command::new(common::rledger_binary())
         .arg("query")
         .arg(&path)
         .arg("SELECT account WHERE number > -5")
@@ -731,7 +731,7 @@ fn test_query_flag_after_query_is_rejected_with_hint() {
 
     // Unary negation of a column (`-number`) is valid BQL, not a flag — it must
     // never trip the misplaced-flag hint even when written unquoted.
-    let neg = Command::new(require_rledger!())
+    let neg = Command::new(common::rledger_binary())
         .arg("query")
         .arg(&path)
         .arg("SELECT")
@@ -752,7 +752,7 @@ fn test_query_sum_positions() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("query")
         .arg(&path)
         .arg("SELECT account, SUM(position) GROUP BY account ORDER BY account")
@@ -770,7 +770,7 @@ fn test_query_invalid_syntax() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("query")
         .arg(&path)
         .arg("SELEKT * FROM entries") // Intentional typo
@@ -788,7 +788,7 @@ fn test_query_json_output() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("query")
         .arg("--json")
         .arg(&path)
@@ -821,7 +821,7 @@ fn test_query_json_output() {
 
 #[test]
 fn test_format_version() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["format", "--version"])
         .output()
         .expect("Failed to run rledger format --version");
@@ -831,7 +831,7 @@ fn test_format_version() {
 
 #[test]
 fn test_format_help() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["format", "--help"])
         .output()
         .expect("Failed to run rledger format --help");
@@ -847,7 +847,7 @@ fn test_format_file() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("format")
         .arg(&path)
         .output()
@@ -871,7 +871,7 @@ fn test_format_check_mode() {
     }
 
     // --check mode should not modify file, just check if formatting needed
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("format")
         .arg("--check")
         .arg(&path)
@@ -889,7 +889,7 @@ fn test_format_check_mode() {
 
 #[test]
 fn test_doctor_version() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["doctor", "--version"])
         .output()
         .expect("Failed to run rledger doctor --version");
@@ -899,7 +899,7 @@ fn test_doctor_version() {
 
 #[test]
 fn test_doctor_help() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["doctor", "--help"])
         .output()
         .expect("Failed to run rledger doctor --help");
@@ -915,7 +915,7 @@ fn test_doctor_missing_open() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("doctor")
         .arg("missing-open")
         .arg(&path)
@@ -937,7 +937,7 @@ fn test_doctor_context() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("doctor")
         .arg("context")
         .arg(&path)
@@ -955,7 +955,7 @@ fn test_doctor_context() {
 
 #[test]
 fn test_report_version() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["report", "--version"])
         .output()
         .expect("Failed to run rledger report --version");
@@ -965,7 +965,7 @@ fn test_report_version() {
 
 #[test]
 fn test_report_help() {
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["report", "--help"])
         .output()
         .expect("Failed to run rledger report --help");
@@ -981,7 +981,7 @@ fn test_report_balances() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("report")
         .arg(&path)
         .arg("balances")
@@ -1015,7 +1015,7 @@ fn test_report_trial_balance() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("report")
         .arg(&path)
         .arg("trial-balance")
@@ -1039,7 +1039,7 @@ fn test_report_journal() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("report")
         .arg(&path)
         .arg("journal")
@@ -1074,7 +1074,7 @@ fn test_error_message_includes_line_number() {
     let temp_file = temp_dir.path().join("error-line-test.beancount");
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("check")
         .arg(&temp_file)
         .output()
@@ -1104,7 +1104,7 @@ fn test_error_message_includes_file_path() {
     let temp_file = temp_dir.path().join("error-path-test.beancount");
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("check")
         .arg(&temp_file)
         .output()
@@ -1135,7 +1135,7 @@ fn test_check_with_native_plugin() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("check")
         .arg("--native-plugin")
         .arg("auto_accounts")
@@ -1157,7 +1157,7 @@ fn test_check_with_unknown_plugin() {
         return;
     }
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .arg("check")
         .arg("--native-plugin")
         .arg("nonexistent_plugin_xyz_12345")
@@ -1197,7 +1197,7 @@ fn test_query_stdin_input() {
   Assets:Bank   -5.00 USD
 "#;
 
-    let mut child = Command::new(require_rledger!())
+    let mut child = Command::new(common::rledger_binary())
         .arg("query")
         .arg("-") // Read from stdin
         .arg("SELECT account")
@@ -1301,7 +1301,7 @@ fn check_json(rledger: &std::path::Path, content: &str) -> Option<serde_json::Va
 /// array, not as plain text before the JSON document.
 #[test]
 fn test_json_output_plugin_errors_in_diagnostics() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let content = r#"
 option "operating_currency" "USD"
 
@@ -1349,7 +1349,7 @@ plugin "another_fake_plugin" "some_config"
 /// and all counts at zero.
 #[test]
 fn test_json_output_clean_file() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let content = r#"
 2024-01-01 open Assets:Cash USD
 2024-01-01 open Expenses:Food
@@ -1378,7 +1378,7 @@ fn test_json_output_clean_file() {
 /// all error diagnostics should have phase "parse".
 #[test]
 fn test_json_output_parse_errors_only() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // Malformed beancount syntax
     let content = "2024-01-01 open Assets:Cash\n\nthis is not valid beancount syntax {{{ }}\n";
 
@@ -1408,7 +1408,7 @@ fn test_json_output_parse_errors_only() {
 /// File with validation errors: diagnostics should include phase "validate".
 #[test]
 fn test_json_output_validation_errors() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // Transaction references account that was never opened
     let content = r#"
 2024-01-15 * "No open"
@@ -1458,7 +1458,7 @@ fn python_plugins_dir() -> PathBuf {
 /// the check path (which delegates to `process::process`).
 #[test]
 fn test_native_plugin_runs_in_check_path() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -1503,7 +1503,7 @@ plugin \"auto_accounts\"
 /// Native plugins must also execute through the query path (process.rs).
 #[test]
 fn test_native_plugin_runs_in_query_path() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -1548,7 +1548,7 @@ plugin \"auto_accounts\"
 #[cfg(feature = "python-plugin-wasm")]
 #[test]
 fn test_python_file_plugin_dispatch_exists() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let src_dir = python_plugins_dir();
     if !src_dir.join("error_plugin.py").exists() {
         eprintln!("Skipping: Python plugin fixtures not found");
@@ -1612,7 +1612,7 @@ plugin \"./error_plugin.py\"
 /// Module-based Python plugin names must produce E8001 or E8004.
 #[test]
 fn test_python_module_plugin_error_code() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -1663,7 +1663,7 @@ plugin \"some.unknown.python.module\"
 #[cfg(feature = "python-plugin-wasm")]
 #[test]
 fn test_wasm_plugin_cli_flag_dispatch() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let wasm_path = wasm_plugins_dir().join("passthrough.wasm");
     if !wasm_path.exists() {
         eprintln!("Skipping: passthrough.wasm fixture not found");
@@ -1699,7 +1699,7 @@ fn test_wasm_plugin_cli_flag_dispatch() {
 #[cfg(feature = "python-plugin-wasm")]
 #[test]
 fn test_wasm_plugin_from_beancount_file() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let wasm_src = wasm_plugins_dir().join("passthrough.wasm");
     if !wasm_src.exists() {
         eprintln!("Skipping: passthrough.wasm fixture not found");
@@ -1741,7 +1741,7 @@ plugin \"./passthrough.wasm\"
 #[cfg(feature = "python-plugin-wasm")]
 #[test]
 fn test_wasm_plugin_missing_file_error() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -1771,7 +1771,7 @@ fn test_wasm_plugin_missing_file_error() {
 /// implementations without falling through to Python/WASM.
 #[test]
 fn test_native_plugin_preferred_over_python_fallback() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let fixture = python_plugins_dir().join("native_preferred.beancount");
     if !fixture.exists() {
         eprintln!("Skipping: native_preferred.beancount not found");
@@ -1801,7 +1801,7 @@ fn test_native_plugin_preferred_over_python_fallback() {
 /// `extract … >> ledger.beancount` silently appends nothing.
 #[test]
 fn test_extract_empty_result_exits_nonzero() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let file = tempfile::Builder::new()
         .suffix(".txt")
@@ -1837,7 +1837,7 @@ fn test_query_and_format_handle_broken_pipe() {
     use std::io::Read as _;
     use std::process::Stdio;
 
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     // Build a ledger whose output comfortably exceeds the OS pipe buffer
     // (~64 KiB) so the writer is still producing output when we close the read
@@ -1929,7 +1929,7 @@ fn test_query_and_format_handle_broken_pipe() {
 #[cfg(unix)]
 #[test]
 fn test_price_no_self_quote_directive() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -1996,7 +1996,7 @@ fn test_price_no_self_quote_directive() {
 /// See the E7003 handling in `cmd::check`.
 #[test]
 fn test_check_duplicate_option_warns() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -2034,7 +2034,7 @@ fn test_check_duplicate_option_warns() {
 /// (matching beancount) — the cross-include duplicate is a warning, not an error.
 #[test]
 fn test_check_multi_entity_include_duplicate_option_ok() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("a.beancount"),
@@ -2095,7 +2095,7 @@ fn test_check_multi_entity_include_duplicate_option_ok() {
 /// `ledger_option_errors_are_located_like_check`) compare against.
 #[test]
 fn test_check_option_diagnostics_are_located_like_the_loader() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let main = dir.path().join("main.beancount");
     let sub = dir.path().join("sub.beancount");
@@ -2202,7 +2202,7 @@ fn test_check_option_diagnostics_are_located_like_the_loader() {
 /// through the same mapping as `check` (#2925).
 #[test]
 fn test_query_option_diagnostics_are_located() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let main = dir.path().join("main.beancount");
     let sub = dir.path().join("sub.beancount");
@@ -2231,7 +2231,7 @@ fn test_query_option_diagnostics_are_located() {
 /// sink's `Diagnostic::to_line` does (#2538, #2925).
 #[test]
 fn test_query_option_diagnostic_message_is_escaped() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let main = dir.path().join("main.beancount");
     std::fs::write(
@@ -2264,7 +2264,7 @@ fn test_query_option_diagnostic_message_is_escaped() {
 /// positive on the deliberate E7003 strictness).
 #[test]
 fn test_check_single_option_ok() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -2293,7 +2293,7 @@ fn test_check_single_option_ok() {
 /// to `format` with a hard "stream did not contain valid UTF-8" read error.
 #[test]
 fn test_format_accepts_invalid_utf8() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -2328,7 +2328,7 @@ fn test_format_accepts_invalid_utf8() {
 /// `--in-place` would rewrite the invalid bytes to U+FFFD.
 #[test]
 fn test_format_check_flags_invalid_utf8() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -2369,7 +2369,7 @@ fn test_format_check_flags_invalid_utf8() {
 /// written backwards.
 #[test]
 fn test_journal_limit_preserves_report_order() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -2436,7 +2436,7 @@ fn test_check_json_missing_include_points_at_include_directive() {
     )
     .expect("write");
 
-    let output = Command::new(require_rledger!())
+    let output = Command::new(common::rledger_binary())
         .args(["check", "--format", "json", "--no-cache"])
         .arg(&main)
         .output()
@@ -2480,7 +2480,7 @@ fn test_check_json_missing_include_points_at_include_directive() {
 /// the load, as `file not found` (#3240), and no OS error is printed for it.
 #[test]
 fn test_load_failure_names_the_os_error_once() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let missing = dir.path().join("missing.beancount");
     std::fs::create_dir(&missing).expect("create the directory");
@@ -2511,7 +2511,7 @@ fn test_load_failure_names_the_os_error_once() {
 /// written.
 #[test]
 fn test_extract_writes_a_newest_first_statement_oldest_first() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let csv = dir.path().join("statement.csv");
     std::fs::write(
@@ -2573,7 +2573,7 @@ fn test_extract_writes_a_newest_first_statement_oldest_first() {
 /// ordering is per input file, never across files.
 #[test]
 fn test_extract_orders_each_file_on_its_own() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let feb = dir.path().join("feb.csv");
     std::fs::write(
@@ -2625,7 +2625,7 @@ fn test_extract_orders_each_file_on_its_own() {
 #[cfg(not(feature = "python-plugin-wasm"))]
 #[test]
 fn release_build_names_the_build_with_plugin_runtimes() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let dir = tmp.path();
     // Never loaded: the build has no runtime to load it with.
@@ -2702,7 +2702,7 @@ fn release_build_names_the_build_with_plugin_runtimes() {
 #[cfg(not(feature = "python-plugin-wasm"))]
 #[test]
 fn release_build_names_the_wasm_importers_it_did_not_try() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let dir = tmp.path();
     std::fs::create_dir(dir.join("imp")).expect("mkdir");
@@ -2799,7 +2799,7 @@ fn release_build_names_the_wasm_importers_it_did_not_try() {
 /// (as a `help:` line) and its JSON `hint` field.
 #[test]
 fn test_check_shows_document_folder_hint() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir_all(dir.path().join("documents")).unwrap();
     std::fs::write(dir.path().join("documents/stmt.pdf"), "x").unwrap();

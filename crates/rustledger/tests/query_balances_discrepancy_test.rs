@@ -57,7 +57,7 @@ fn query(bin: &std::path::Path, file: &std::path::Path, q: &str) -> String {
 
 #[test]
 fn discrepancy_is_the_checkers_difference_on_failure_and_null_otherwise() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
     std::fs::write(&file, SRC).expect("write ledger");
@@ -91,7 +91,7 @@ fn discrepancy_is_the_checkers_difference_on_failure_and_null_otherwise() {
 /// so a sign flip would not show there.
 #[test]
 fn discrepancy_is_signed_computed_minus_asserted() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
     std::fs::write(
@@ -121,7 +121,7 @@ fn discrepancy_is_signed_computed_minus_asserted() {
 /// `tolerance`, and `meta` still excluded.
 #[test]
 fn the_wildcard_includes_discrepancy_last() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
     std::fs::write(&file, SRC).expect("write ledger");
@@ -140,7 +140,7 @@ fn the_wildcard_includes_discrepancy_last() {
 /// every consumer parses.
 #[test]
 fn validation_diagnostics_do_not_reach_stdout() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
     std::fs::write(&file, SRC).expect("write ledger");
@@ -177,7 +177,7 @@ fn validation_diagnostics_do_not_reach_stdout() {
 /// bean-query returns `10.00 USD` and `-20.00 USD` here, one per row.
 #[test]
 fn same_date_assertions_do_not_share_a_discrepancy() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
     std::fs::write(

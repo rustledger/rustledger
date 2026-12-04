@@ -166,7 +166,8 @@ gh workflow run release-build.yml -f tag=release/vX.Y.Z -f dry_run=true
 gh run list --workflow=release-build.yml --limit 1   # then `gh run watch <id>`
 ```
 
-The archives stay on the run as workflow artifacts (`gh run download <id>`) if
+The archives stay on the run as workflow artifacts (`gh run download <id>`),
+labelled `v0.0.0-dry-run` since a branch name is not a version, if
 you want to try one. A dry run skips the tag-versus-crate version check; the
 real run still makes it.
 

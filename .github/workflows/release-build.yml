@@ -48,6 +48,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # The version in asset names and package versions. A dry run's ref can be a
+  # branch such as `release/v1.2.3`, whose `/` would break the archive paths
+  # and which `vsce` and npm reject as a version, so it gets a fixed semver.
+  ASSET_TAG: ${{ inputs.dry_run && 'v0.0.0-dry-run' || inputs.tag || github.ref_name }}
 jobs:
   # Validate that tag version matches rustledger crate version
   validate-version:
@@ -267,8 +271,8 @@ jobs:
 
           cd target/${{ matrix.target }}/$PROFILE_DIR
 
-          # Get version from tag (RELEASE_TAG is set at workflow level)
-          VERSION=$RELEASE_TAG
+          # Version label for asset names (ASSET_TAG is set at workflow level)
+          VERSION=$ASSET_TAG
 
           # Create archive with all binaries
           ARCHIVE="rustledger-${VERSION}-${{ matrix.target }}.tar.gz"
@@ -284,8 +288,8 @@ jobs:
         run: |
           cd target/${{ matrix.target }}/release
 
-          # Get version from tag (RELEASE_TAG is set at workflow level)
-          $VERSION = $env:RELEASE_TAG
+          # Version label for asset names (ASSET_TAG is set at workflow level)
+          $VERSION = $env:ASSET_TAG
 
           # Create archive with all binaries
           $ARCHIVE = "rustledger-${VERSION}-${{ matrix.target }}.zip"
@@ -326,7 +330,7 @@ jobs:
           wasm-pack build --target web --release
       - name: Prepare package
         run: |
-          VERSION=${RELEASE_TAG#v}
+          VERSION=${ASSET_TAG#v}
           cd crates/rustledger-wasm/pkg
           sed -i "s/\"version\": \".*\"/\"version\": \"${VERSION}\"/" package.json
           sed -i 's/"name": "rustledger-wasm"/"name": "@rustledger\/wasm"/' package.json
@@ -354,7 +358,7 @@ jobs:
         run: cargo build --locked --release --target wasm32-wasip2 -p rustledger-ffi-component
       - name: Package FFI-Component
         run: |
-          VERSION=$RELEASE_TAG
+          VERSION=$ASSET_TAG
           cp target/wasm32-wasip2/release/rustledger_ffi_component.wasm "rustledger-ffi-component-${VERSION}.wasm"
           shasum -a 256 "rustledger-ffi-component-${VERSION}.wasm" > "rustledger-ffi-component-${VERSION}.wasm.sha256"
       - name: Upload FFI-Component artifact
@@ -382,7 +386,7 @@ jobs:
         working-directory: packages/vscode
         run: |
           # Sync extension version with release tag
-          VERSION=${RELEASE_TAG#v}
+          VERSION=${ASSET_TAG#v}
           npm pkg set version="$VERSION"
           npm ci
           npm run package

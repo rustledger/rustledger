@@ -138,43 +138,108 @@ jobs:
             echo "No code changes - skipping build"
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
-  # Fast format check (only on code changes)
-  fmt:
-    name: Format
+
+  # Every grep-, script- and generator-level ratchet, in ONE job with a named
+  # step each. They were nine jobs of seconds apiece, and on a free-plan org
+  # capped at 20 concurrent runners each one queued for a runner (p90 20-35
+  # minutes) to do ~10 seconds of work, eight runner slots per push that the
+  # Rust jobs were waiting for. A step keeps what a job gave: its name in the
+  # log and its own `::error::`.
+  #
+  # Every step runs even after an earlier one fails (`!cancelled()`), so one
+  # red ratchet does not hide another. Steps marked "should_build" keep the
+  # path gate they had as jobs; the rest always run, because the scripts they
+  # run are themselves what a PR may change.
+  #
+  # The ratchets, and why each exists:
+  #   Format                cargo fmt --check (should_build).
+  #   Unsafe invariant      crates declaring #![forbid(unsafe_code)] contain no
+  #                         `unsafe`, named with the forbid line (PR #769).
+  #   Sync primitives       no std::sync Mutex/RwLock in library code (#1076).
+  #   Hot-path collections  `// ratchet: fxhash-only` modules use no SipHash
+  #                         map/set (#1076, #1237).
+  #   URI boundary          file: URI <-> path conversion stays in
+  #                         rustledger-lsp/src/proto.rs (#1868), self-tested
+  #                         first: a regex that stopped matching says ok forever.
+  #   Plugin test quality   weak count assertions and `(partial)` ports (#992).
+  #   Publish list          release-publish.yml's CRATES equals the publishable
+  #                         crates (v0.16.0 shipped without one).
+  #   WIT version gate      an interface change to world.wit bumps its package
+  #                         version (#1395), and docs cite the current one
+  #                         (#2508).
+  #   LALR tables           the parser oracle's tables regenerate bit-for-bit
+  #                         from the vendored grammar with the flake's bison.
+  #   actionlint            every workflow passes actionlint + shellcheck. An
+  #                         empty `run:` once hid a compat self-test for four
+  #                         months (#1931); actionlint reports that shape.
+  #   zizmor                Actions security audit. ADVISORY (continue-on-error)
+  #                         until its remaining findings are settled.
+  ratchets:
+    name: Ratchets
     needs: [changes]
-    if: needs.changes.outputs.should_build == 'true'
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    env:
+      # Nothing here compiles; `cargo metadata` would otherwise probe rustc
+      # through the workflow's sccache wrapper, which is not installed here.
+      RUSTC_WRAPPER: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the WIT gate diffs against the PR base
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
           components: rustfmt
-      - run: cargo fmt --all -- --check
-  # Release hygiene: the crates.io publish list in release-publish.yml must
-  # match the set of publishable workspace crates. A new crate missing from
-  # the array silently breaks `cargo publish` for its dependents mid-release
-  # (this is what broke v0.16.0 — rustledger-completion was never added).
-  publish-list:
-    name: Publish list in sync
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # Only runs `cargo metadata` (no compilation), so the workflow-level sccache
-    # wrapper isn't needed (and isn't installed in this job).
-    env:
-      RUSTC_WRAPPER: ""
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
-      - name: Verify release-publish CRATES array matches publishable crates
+          nix_path: nixpkgs=channel:nixos-unstable
+      - name: Format (should_build)
+        if: ${{ !cancelled() && needs.changes.outputs.should_build == 'true' }}
+        run: cargo fmt --all -- --check
+      - name: Unsafe invariant (should_build)
+        if: ${{ !cancelled() && needs.changes.outputs.should_build == 'true' }}
+        run: ./scripts/check-unsafe-invariant.sh
+      - name: Sync primitives (should_build)
+        if: ${{ !cancelled() && needs.changes.outputs.should_build == 'true' }}
+        run: ./scripts/check-sync-primitives.sh
+      - name: Hot-path collections (should_build)
+        if: ${{ !cancelled() && needs.changes.outputs.should_build == 'true' }}
+        run: ./scripts/check-hot-path-collections.sh
+      - name: URI boundary (self-test, then the check)
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/test-uri-boundary.sh
+          ./scripts/check-uri-boundary.sh
+      - name: Plugin test quality (self-tests, then the lints)
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/test-plugin-test-quality.sh
+          ./scripts/check-plugin-test-quality.sh
+          ./scripts/test-per-plugin-mutation-report.sh
+      - name: Publish list in sync
+        if: ${{ !cancelled() }}
         run: python3 scripts/check-publish-crates.py
+      - name: WIT version gate
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ./scripts/check-wit-version-bump.sh "$BASE_SHA"
+          ./scripts/check-wit-version-citations.sh
+      - name: Beancount LALR tables freshness
+        if: ${{ !cancelled() }}
+        run: nix shell --inputs-from . nixpkgs#bison nixpkgs#python3 -c python3 scripts/gen-beancount-lalr-tables.py --check
+      - name: actionlint (with shellcheck)
+        if: ${{ !cancelled() }}
+        run: nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck -c actionlint
+      - name: zizmor (advisory)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: nix shell --inputs-from . nixpkgs#zizmor -c zizmor --offline --min-severity medium .github/workflows
+
   # Wire-format bindings freshness gate (ADR-0004, #1218 + #1232).
   # Regenerates all three artifacts from the Rust DTOs and fails if any
   # differs from the checked-in version:
@@ -221,94 +286,6 @@ jobs:
           shared-key: bindings
       - name: Regenerate + diff bindings (TS, JSON Schema, Python)
         run: RUSTLEDGER_TS_CHECK=1 scripts/regen-bindings.sh
-  # Fast invariant check: verify that crates declaring
-  # `#![forbid(unsafe_code)]` contain no `unsafe` blocks/items. Runs in
-  # milliseconds via grep, so it fails loudly and early on AI-generated
-  # PRs that try to add unsafe to a forbidding crate (see PR #769 for
-  # the proximate trigger).
-  #
-  # `cargo check` also enforces this invariant, but its failure message
-  # reads `"usage of an unsafe block"` without mentioning the forbid
-  # directive the author is violating. This script prints both the
-  # offending line and the forbid directive line in the same error, as
-  # a named CI status, so reviewers don't have to hunt for context.
-  unsafe-invariant:
-    name: Unsafe Invariant
-    needs: [changes]
-    if: needs.changes.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify forbid-unsafe-code invariant
-        run: ./scripts/check-unsafe-invariant.sh
-
-  # Ratchet for the parking_lot adoption (#1076): forbid std::sync Mutex/RwLock
-  # in library code so the perf decision can't silently regress. Same
-  # lightweight named-status pattern as the unsafe invariant; no extra
-  # toolchain required (deliberately a grep ratchet rather than a dylint lint).
-  sync-primitives:
-    name: Sync Primitives
-    needs: [changes]
-    if: needs.changes.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Forbid std::sync Mutex/RwLock in library code
-        run: ./scripts/check-sync-primitives.sh
-
-  # Ratchet keeping `file:` URI <-> path conversion inside
-  # `rustledger-lsp/src/proto.rs` (#1868). Four hand-rolled converters coexisted
-  # in that crate, each wrong differently: no encoding at all, spaces only, no
-  # decoding on the way back, a Windows separator escaped to %5C. All four
-  # agreed on the ASCII paths anyone tests with. Same grep-ratchet, no-extra-
-  # toolchain pattern as the unsafe and sync-primitive invariants.
-  #
-  # No `should_build` gate: the scripts are what is being run, so a PR touching
-  # only them must still exercise them.
-  uri-boundary:
-    name: URI Boundary
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Self-test the guard (a ratchet whose regex stopped matching says ok forever)
-        run: ./scripts/test-uri-boundary.sh
-      - name: "Confine file: URI conversion to the boundary module"
-        run: ./scripts/check-uri-boundary.sh
-
-  # The LALR tables of the parser's beancount error oracle
-  # (`crates/rustledger-parser/src/cst/oracle/beancount/tables.rs`) are
-  # generated by bison from pta-standards' clean-room grammar, vendored as
-  # `crates/rustledger-parser/grammar/beancount.y` at a pinned revision.
-  # Regenerate them with the flake's bison (3.8.2; the script refuses another
-  # version, which could number states differently) and fail on any
-  # difference, so the checked-in tables always come from the vendored
-  # grammar, and the grammar from the pinned revision (the script checks its
-  # hash).
-  #
-  # No `should_build` gate: the script and the grammar are what a PR may be
-  # changing, and the check takes seconds once nix is installed.
-  beancount-lalr-tables:
-    name: Beancount LALR tables freshness
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-      - name: Regenerate the tables and diff them
-        run: nix shell --inputs-from . nixpkgs#bison nixpkgs#python3 -c python3 scripts/gen-beancount-lalr-tables.py --check
 
   # The ONLY job in this repo that runs `cargo test` off Linux.
   #
@@ -440,10 +417,14 @@ jobs:
         working-directory: packages/vscode
         run: npm test
 
+  # In the `build` gate (below): the three examples once broke on main in
+  # silence (#1978), and they are the documented plugin onboarding path.
+  # Gated on `should_build` (not the narrower `code`) so that whenever the
+  # gate requires it, it has run.
   example-plugins:
     name: Example Plugins
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -563,45 +544,6 @@ jobs:
           # A 2026-07-28 client: stateless, no handshake at all.
           probe "stateless" \
             '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-
-  # Plugin-test policies (Phase 5 of plugin-testing-quality plan, see #992).
-  # Catches weak count assertions and `(partial)` test ports that tend to
-  # silently mask plugin bugs.
-  #
-  # Always runs (no `should_build` gate), because the policy script and
-  # CONTRIBUTING.md changes themselves can land in docs-only PRs and we
-  # still want to lint the test files against the current policy.
-  plugin-test-quality:
-    name: Plugin Test Quality
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Self-test the lint script (catches regressions in the regexes)
-        run: ./scripts/test-plugin-test-quality.sh
-      - name: Run plugin-test-quality lints
-        run: ./scripts/check-plugin-test-quality.sh
-      - name: Self-test the per-plugin mutation report script
-        run: ./scripts/test-per-plugin-mutation-report.sh
-
-  # Ratchet for the FxHasher adoption on hot paths (#1076): modules marked
-  # `// ratchet: fxhash-only` must not use std SipHash HashMap/HashSet, which
-  # would silently regress the perf decision. Grep ratchet, no extra toolchain
-  # (#1237). Same lightweight named-status pattern as the unsafe invariant.
-  hot-path-collections:
-    name: Hot-path Collections
-    needs: [changes]
-    if: needs.changes.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Forbid std SipHash collections in fxhash-only modules
-        run: ./scripts/check-hot-path-collections.sh
 
   # Public-API SemVer ratchet for the plugin DTOs (#1233, Tier 1).
   # `rustledger-plugin-types` is what every plugin author compiles against —
@@ -1033,40 +975,13 @@ jobs:
             exit 1
           fi
 
-  # Wire-contract version gate (#1395). The Component-Model `world.wit` is the
-  # versioned wire contract that replaced the hand-parsed FFI-WASI JSON format
-  # (#1384). An interface change must bump `package rustledger:ledger@X.Y.Z;` so
-  # a wire-shape change can't ship silently — the failure that pinned rustfava
-  # to v0.11 for five releases (the v0.16 cost-number break).
-  #
-  # Runs on EVERY PR (no `should_build` gate) so it self-validates and stays a
-  # meaningful required check; the script no-ops when the WIT interface is
-  # unchanged (comments/whitespace ignored), so non-WIT PRs pass trivially.
-  wit-version-gate:
-    name: WIT Version Gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: WIT interface change requires a package-version bump
-        run: ./scripts/check-wit-version-bump.sh "${{ github.event.pull_request.base.sha }}"
-      # Docs cited `@3.0.0` through thirteen minor bumps (#2508). Every
-      # `rustledger:ledger@...` citation must be the current major (`@5.x`)
-      # or the exact current version. Runs here because this job has no path
-      # filter, so a docs-only PR is checked too.
-      - name: Contract version citations match world.wit
-        run: ./scripts/check-wit-version-citations.sh
-
   # Gate job - all core checks must pass (or be skipped on non-code PRs)
   build:
     name: build
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [changes, fmt, unsafe-invariant, sync-primitives, hot-path-collections, plugin-test-quality, uri-boundary, beancount-lalr-tables, lsp-platform, mcp-server, vscode-extension, vscode-nix, ci, doctest, regressions, bench-build, bindings-fresh, component-parity, wit-version-gate, slim-build-no-wasmtime, format-ratchet]
+    needs: [changes, ratchets, lsp-platform, mcp-server, vscode-extension, vscode-nix, example-plugins, ci, doctest, regressions, bench-build, bindings-fresh, component-parity, slim-build-no-wasmtime, format-ratchet]
     steps:
       - name: Check results
         run: |
@@ -1089,43 +1004,13 @@ jobs:
             exit 1
           fi
 
-          # plugin-test-quality always runs (no should_build gate), so its
-          # result is always required.
-          plugin_quality="${{ needs.plugin-test-quality.result }}"
-          echo "plugin-test-quality result: $plugin_quality"
-          if [[ "$plugin_quality" != "success" ]]; then
-            echo "plugin-test-quality must pass"
-            exit 1
-          fi
-
-          # wit-version-gate always runs (no should_build gate), so its result
-          # is always required — a WIT contract change must bump the version.
-          wit_gate="${{ needs.wit-version-gate.result }}"
-          echo "wit-version-gate result: $wit_gate"
-          if [[ "$wit_gate" != "success" ]]; then
-            echo "wit-version-gate must pass"
-            exit 1
-          fi
-
-          # uri-boundary always runs (no should_build gate, because the
-          # scripts it runs are themselves what a PR may be changing), so its
-          # result is always required. It was advisory when first added, which
-          # meant the ratchet could report a violation and the PR would still
-          # be mergeable — a ratchet nobody has to satisfy is documentation.
-          uri_boundary="${{ needs.uri-boundary.result }}"
-          echo "uri-boundary result: $uri_boundary"
-          if [[ "$uri_boundary" != "success" ]]; then
-            echo "uri-boundary must pass"
-            exit 1
-          fi
-
-          # beancount-lalr-tables always runs (no should_build gate), so its
-          # result is always required: stale tables would make the parser's
-          # error oracle disagree with the grammar it claims to replay.
-          lalr_tables="${{ needs.beancount-lalr-tables.result }}"
-          echo "beancount-lalr-tables result: $lalr_tables"
-          if [[ "$lalr_tables" != "success" ]]; then
-            echo "beancount-lalr-tables must pass"
+          # Ratchets always runs (its should_build steps skip themselves), and
+          # it carries every always-run ratchet: URI boundary, plugin test
+          # quality, publish list, WIT version gate, LALR tables, actionlint.
+          ratchets="${{ needs.ratchets.result }}"
+          echo "ratchets result: $ratchets"
+          if [[ "$ratchets" != "success" ]]; then
+            echo "Ratchets must pass"
             exit 1
           fi
 
@@ -1194,7 +1079,7 @@ jobs:
           # defects on its first runs, every one of them unreachable from
           # Linux, so a red platform leg must block exactly like a red `ci`.
           # format-ratchet: the formatter certifier ratchet (ADR 0009).
-          results="${{ needs.format-ratchet.result }} ${{ needs.fmt.result }} ${{ needs.unsafe-invariant.result }} ${{ needs.sync-primitives.result }} ${{ needs.hot-path-collections.result }} ${{ needs.lsp-platform.result }} ${{ needs.ci.result }} ${{ needs.doctest.result }} ${{ needs.regressions.result }} ${{ needs.bench-build.result }} ${{ needs.bindings-fresh.result }} ${{ needs.component-parity.result }}"
+          results="${{ needs.format-ratchet.result }} ${{ needs.example-plugins.result }} ${{ needs.lsp-platform.result }} ${{ needs.ci.result }} ${{ needs.doctest.result }} ${{ needs.regressions.result }} ${{ needs.bench-build.result }} ${{ needs.bindings-fresh.result }} ${{ needs.component-parity.result }}"
           echo "Job results: $results"
 
           # Every job in this list is gated on `should_build == 'true'` and

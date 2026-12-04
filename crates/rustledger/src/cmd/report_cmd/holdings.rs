@@ -1,6 +1,6 @@
 //! Holdings report - Investment holdings with cost basis.
 
-use super::{OutputFormat, csv_escape, json_escape};
+use super::{NumberFormats, OutputFormat, csv_escape, json_escape, push_padded};
 use anyhow::Result;
 use rust_decimal::Decimal;
 use rustledger_core::{Directive, DisplayContext};
@@ -65,17 +65,22 @@ pub(super) fn report_holdings<W: Write>(
     // Collect rows: (account, units, currency, cost basis, cost currency).
     // Units and cost basis render through the ledger's DisplayContext so
     // precision follows ledger convention, not booking-arithmetic scale (U4).
+    let mut formats = NumberFormats::new(ctx);
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
     for (account, currencies) in &holdings {
         for (currency, (units, cost_basis, cost_currency)) in currencies {
             if *units == Decimal::ZERO {
                 continue;
             }
+            let mut units_shown = String::new();
+            formats.push(*units, currency, &mut units_shown);
+            let mut cost_basis_shown = String::new();
+            formats.push(*cost_basis, cost_currency, &mut cost_basis_shown);
             rows.push((
                 account.to_string(),
-                ctx.format_amount_number(*units, currency),
+                units_shown,
                 currency.clone(),
-                ctx.format_amount_number(*cost_basis, cost_currency),
+                cost_basis_shown,
                 cost_currency.clone(),
             ));
         }
@@ -128,11 +133,23 @@ pub(super) fn report_holdings<W: Write>(
             )?;
             writeln!(writer, "{}", "-".repeat(80))?;
 
+            // `{account:50} {units:>12} {currency:>6} {cost_basis:>12}
+            // {cost_currency:>6}`, laid out by hand into one reused line:
+            // `fmt` pads one `char` at a time.
+            let mut line = String::new();
             for (account, units, currency, cost_basis, cost_currency) in &rows {
-                writeln!(
-                    writer,
-                    "{account:50} {units:>12} {currency:>6} {cost_basis:>12} {cost_currency:>6}"
-                )?;
+                line.clear();
+                push_padded(&mut line, account, 50, false);
+                line.push(' ');
+                push_padded(&mut line, units, 12, true);
+                line.push(' ');
+                push_padded(&mut line, currency, 6, true);
+                line.push(' ');
+                push_padded(&mut line, cost_basis, 12, true);
+                line.push(' ');
+                push_padded(&mut line, cost_currency, 6, true);
+                line.push('\n');
+                writer.write_all(line.as_bytes())?;
             }
         }
     }

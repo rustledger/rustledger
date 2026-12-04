@@ -65,7 +65,25 @@ impl AmountNumberFormat {
     /// precision (rounded half-even and padded, a negative that rounds away
     /// keeping its sign), with thousands separators where the currency
     /// renders them.
+    ///
+    /// This is the one canonical amount-number formatter. Every number goes
+    /// through the fast path first, a direct mantissa-and-scale writer that
+    /// skips `core::fmt` and the temporary `String`s of the general path; a
+    /// number the fast path does not take (see `push_fast`) goes
+    /// through the general path. The two are pinned bit for bit against each
+    /// other by a proptest (`push_fast_matches_push_general`).
     pub fn push_to(&self, number: Decimal, out: &mut String) {
+        if !self.push_fast(number, out) {
+            self.push_general(number, out);
+        }
+    }
+
+    /// The general path of [`Self::push_to`]: `round_dp_python` (or
+    /// `normalize` for a currency with no precision), then `Decimal`'s
+    /// `Display`, then thousands separators. Slow (two or three temporary
+    /// `String`s and `core::fmt` per number), but obviously right; it is the
+    /// reference the fast path is tested against.
+    fn push_general(self, number: Decimal, out: &mut String) {
         let raw = match self.precision {
             // Same rounding as [`DisplayContext::quantize`], via the shared
             // `round_dp_python` — this used to be an inline copy of the
@@ -81,6 +99,147 @@ impl AmountNumberFormat {
             // Writing to a `String` cannot fail.
             let _ = write!(out, "{raw}");
         }
+    }
+
+    /// The fast path of [`Self::push_to`] (the "amount-number fast
+    /// formatter"): the same rounding and rendering as [`Self::push_general`],
+    /// done on the mantissa as a `u64` and written straight into `out`.
+    ///
+    /// Takes a non-zero number whose mantissa fits in 64 bits (every amount a
+    /// real ledger holds: up to 19 digits), shown at a precision of at most
+    /// `Decimal::MAX_SCALE` places, when padding it to the precision still
+    /// fits in 64 bits and rounding it drops at most 19 digits. Returns
+    /// `false`, having written nothing, for anything else (a zero, whose
+    /// sign `round_dp_python` and `normalize` treat specially, included):
+    /// the general path then shows it.
+    ///
+    /// - Padding (`scale <= dp`): the mantissa times `10^(dp - scale)`, as
+    ///   `rescale` computes it.
+    /// - Rounding (`scale > dp`): half to even on the dropped digits, as
+    ///   `round_dp` rounds; a negative that rounds to zero keeps its sign
+    ///   (`-0.00`), as `round_dp_python` keeps it.
+    /// - No precision: trailing zeros stripped, as `normalize` strips them.
+    fn push_fast(self, number: Decimal, out: &mut String) -> bool {
+        let unpacked = number.unpack();
+        if unpacked.hi != 0 {
+            return false;
+        }
+        let mut mantissa = (u64::from(unpacked.mid) << 32) | u64::from(unpacked.lo);
+        if mantissa == 0 {
+            return false;
+        }
+        let mut scale = unpacked.scale;
+        match self.precision {
+            None => {
+                while scale > 0 && mantissa % 10 == 0 {
+                    mantissa /= 10;
+                    scale -= 1;
+                }
+            }
+            Some(dp) if dp > Decimal::MAX_SCALE => return false,
+            Some(dp) if scale <= dp => {
+                let Some(padded) = POW10_U64
+                    .get((dp - scale) as usize)
+                    .and_then(|p| mantissa.checked_mul(*p))
+                else {
+                    return false;
+                };
+                mantissa = padded;
+                scale = dp;
+            }
+            Some(dp) => {
+                let Some(&p) = POW10_U64.get((scale - dp) as usize) else {
+                    return false;
+                };
+                let (q, r) = (mantissa / p, mantissa % p);
+                let half = p / 2;
+                // `q <= mantissa / 10`, so `q + 1` cannot overflow.
+                mantissa = if r > half || (r == half && q % 2 == 1) {
+                    q + 1
+                } else {
+                    q
+                };
+                scale = dp;
+            }
+        }
+        push_digits(unpacked.negative, mantissa, scale, self.commas, out);
+        true
+    }
+}
+
+/// `10^0 ..= 10^19`, every power of ten a `u64` holds.
+const POW10_U64: [u64; 20] = {
+    let mut table = [1u64; 20];
+    let mut i = 1;
+    while i < table.len() {
+        table[i] = table[i - 1] * 10;
+        i += 1;
+    }
+    table
+};
+
+/// Append `number` exactly as `number.to_string()` writes it.
+///
+/// Every digit at the number's own scale, a negative zero as `-0.00`: for a
+/// caller that shows a number as written rather than at a display precision
+/// (a register's posting amounts).
+///
+/// Written by the digit writer [`AmountNumberFormat::push_to`]'s fast path
+/// writes with, for a mantissa that fits in 64 bits; any other number through
+/// `Display` itself. Pinned to `Display` bit for bit by a proptest
+/// (`push_decimal_matches_display`).
+pub fn push_decimal(number: Decimal, out: &mut String) {
+    let unpacked = number.unpack();
+    if unpacked.hi == 0 {
+        let mantissa = (u64::from(unpacked.mid) << 32) | u64::from(unpacked.lo);
+        push_digits(unpacked.negative, mantissa, unpacked.scale, false, out);
+        return;
+    }
+    // Writing to a `String` cannot fail.
+    let _ = write!(out, "{number}");
+}
+
+/// Append `-`(when `negative`) `mantissa × 10^-scale` as `Decimal`'s
+/// `Display` writes it (every digit, at least one integer digit, `scale`
+/// fractional digits), with `,` between groups of three integer digits when
+/// `commas` is set, as [`DisplayContext::add_commas`] places them.
+fn push_digits(negative: bool, mantissa: u64, scale: u32, commas: bool, out: &mut String) {
+    let mut buf = [0u8; 20];
+    let mut start = buf.len();
+    let mut rest = mantissa;
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    let digits = &buf[start..];
+    let scale = scale as usize;
+    let (int, frac) = digits.split_at(digits.len().saturating_sub(scale));
+    out.reserve(digits.len() + scale + 8);
+    if negative {
+        out.push('-');
+    }
+    if int.is_empty() {
+        out.push('0');
+    } else if commas {
+        for (i, &d) in int.iter().enumerate() {
+            if i > 0 && (int.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(char::from(d));
+        }
+    } else {
+        out.extend(int.iter().copied().map(char::from));
+    }
+    if scale > 0 {
+        out.push('.');
+        for _ in frac.len()..scale {
+            out.push('0');
+        }
+        out.extend(frac.iter().copied().map(char::from));
     }
 }
 
@@ -1237,6 +1396,7 @@ fn written_cost_numbers(number: crate::CostNumber) -> impl Iterator<Item = Decim
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use rust_decimal_macros::dec;
 
     /// A resolved [`AmountNumberFormat`] shows a number exactly as
@@ -1276,6 +1436,174 @@ mod tests {
         ctx.amount_number_format("GBP")
             .push_to(dec!(1.50), &mut out);
         assert_eq!(out, "1.5");
+    }
+
+    /// Show `number` through the fast path and through the general path of
+    /// `format`, each after a prefix (so an append that clobbers shows up).
+    /// `None` for the fast path when it declined, having written nothing.
+    fn fast_and_general(format: AmountNumberFormat, number: Decimal) -> (Option<String>, String) {
+        let mut fast = String::from("x");
+        let taken = format.push_fast(number, &mut fast);
+        if !taken {
+            assert_eq!(fast, "x", "a declined fast path wrote {fast:?}");
+        }
+        let mut general = String::from("x");
+        format.push_general(number, &mut general);
+        (taken.then_some(fast), general)
+    }
+
+    /// The fast path takes the numbers real reports show, and shows each of
+    /// them exactly as the general path does: padding, half-even ties both
+    /// ways, a negative that rounds to `-0.00`, separators, an unseen
+    /// currency's normalized form. A zero (whose sign the general path
+    /// treats specially) is left to the general path.
+    #[test]
+    fn test_amount_number_format_push_fast_edges() {
+        let at = |precision, commas| AmountNumberFormat { precision, commas };
+        let cases: &[(AmountNumberFormat, Decimal, &str)] = &[
+            (at(Some(2), false), dec!(1234.56), "1234.56"),
+            (at(Some(2), true), dec!(-1234567.5), "-1,234,567.50"),
+            (at(Some(2), true), dec!(123), "123.00"),
+            (at(Some(2), true), dec!(123456), "123,456.00"),
+            (at(Some(0), true), dec!(999999.5), "1,000,000"),
+            (at(Some(2), false), dec!(0.125), "0.12"),
+            (at(Some(2), false), dec!(0.135), "0.14"),
+            (at(Some(2), false), dec!(-0.125), "-0.12"),
+            (at(Some(2), false), dec!(0.1251), "0.13"),
+            (at(Some(2), false), dec!(-0.004), "-0.00"),
+            (at(Some(2), false), dec!(-0.005), "-0.00"),
+            (at(Some(2), false), dec!(0.005), "0.00"),
+            (at(Some(2), false), dec!(-0.0051), "-0.01"),
+            (at(Some(4), false), dec!(0.00001), "0.0000"),
+            (at(Some(3), false), dec!(-0.5), "-0.500"),
+            (at(None, false), dec!(1.500), "1.5"),
+            (at(None, true), dec!(-12345.000), "-12,345"),
+            (at(None, false), dec!(0.0010), "0.001"),
+        ];
+        for &(format, number, want) in cases {
+            let (fast, general) = fast_and_general(format, number);
+            assert_eq!(
+                fast.as_deref(),
+                Some(&*format!("x{want}")),
+                "{number} {format:?}"
+            );
+            assert_eq!(general, format!("x{want}"), "{number} {format:?}");
+        }
+
+        // Left to the general path: zeros (signed or not), a mantissa past
+        // 64 bits, more places than a `Decimal` holds, padding past 64 bits.
+        let negative_zero = Decimal::from_parts(0, 0, 0, true, 2);
+        for (format, number) in [
+            (at(Some(2), false), Decimal::ZERO),
+            (at(Some(2), false), negative_zero),
+            (at(None, false), negative_zero),
+            (at(Some(2), false), Decimal::MAX),
+            (at(Some(29), false), dec!(1.5)),
+            (at(Some(20), false), dec!(12345)),
+        ] {
+            let (fast, general) = fast_and_general(format, number);
+            assert_eq!(fast, None, "{number} {format:?} took the fast path");
+            let mut via_push_to = String::from("x");
+            format.push_to(number, &mut via_push_to);
+            assert_eq!(via_push_to, general);
+        }
+    }
+
+    /// A `Decimal` from its parts, its high word mostly zero so most draws
+    /// fit the fast path's 64-bit mantissa.
+    fn any_decimal() -> impl Strategy<Value = Decimal> {
+        (
+            any::<u32>(),
+            any::<u32>(),
+            prop_oneof![8 => Just(0u32), 1 => any::<u32>()],
+            any::<bool>(),
+            0u32..=Decimal::MAX_SCALE,
+        )
+            .prop_map(|(lo, mid, hi, negative, scale)| {
+                Decimal::from_parts(lo, mid, hi, negative, scale)
+            })
+    }
+
+    /// Small numbers, zeros (signed) included, the shapes amounts have.
+    fn small_decimal() -> impl Strategy<Value = Decimal> {
+        (-1_000_000_000i64..=1_000_000_000, 0u32..=10, any::<bool>()).prop_map(
+            |(m, scale, negative_zero)| {
+                if m == 0 && negative_zero {
+                    Decimal::from_parts(0, 0, 0, true, scale)
+                } else {
+                    Decimal::new(m, scale)
+                }
+            },
+        )
+    }
+
+    /// A number exactly half way between two at `dp` places (a tie, which
+    /// rounds to the even neighbor), or one unit of the last place either
+    /// side of it, with `dp`.
+    fn near_tie() -> impl Strategy<Value = (Decimal, u32)> {
+        (
+            0u64..1_000_000_000_000,
+            1u32..=19,
+            0u32..=9,
+            -1i128..=1,
+            any::<bool>(),
+        )
+            .prop_filter_map("past a Decimal", |(q, k, dp, nudge, negative)| {
+                let unit = 10i128.pow(k);
+                let m = i128::from(q) * unit + unit / 2 + nudge;
+                let m = if negative { -m } else { m };
+                Decimal::try_from_i128_with_scale(m, dp + k)
+                    .ok()
+                    .map(|n| (n, dp))
+            })
+    }
+
+    proptest! {
+        // The fast path of `AmountNumberFormat::push_to` against its general
+        // path, bit for bit, over random numbers × precisions × separators.
+        // Wherever the fast path takes a number it must write exactly what
+        // the general path writes; where it declines it must write nothing.
+        #![proptest_config(ProptestConfig {
+            cases: if cfg!(miri) { 8 } else { 4096 },
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn push_fast_matches_push_general(
+            number in prop_oneof![any_decimal(), small_decimal()],
+            precision in prop_oneof![1 => Just(None), 6 => (0u32..=30).prop_map(Some)],
+            commas in any::<bool>(),
+        ) {
+            let (fast, general) =
+                fast_and_general(AmountNumberFormat { precision, commas }, number);
+            if let Some(fast) = fast {
+                prop_assert_eq!(fast, general);
+            }
+        }
+
+        #[test]
+        fn push_decimal_matches_display(
+            number in prop_oneof![any_decimal(), small_decimal()],
+        ) {
+            let mut out = String::from("x");
+            push_decimal(number, &mut out);
+            prop_assert_eq!(out, format!("x{number}"));
+        }
+
+        #[test]
+        fn push_fast_matches_push_general_on_ties(
+            (number, dp) in near_tie(),
+            commas in any::<bool>(),
+        ) {
+            let (fast, general) =
+                fast_and_general(AmountNumberFormat { precision: Some(dp), commas }, number);
+            // Every tie drawn here fits 64 bits at `dp + k <= 28` places,
+            // so the fast path must take it: this property is about its
+            // rounding, not about declining.
+            if number.mantissa().unsigned_abs() <= u128::from(u64::MAX) {
+                prop_assert_eq!(fast, Some(general));
+            }
+        }
     }
 
     /// Samples land in their own currency's histogram however they

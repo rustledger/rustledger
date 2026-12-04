@@ -43,7 +43,8 @@ pub use window::DateWindow;
 use crate::cmd::completions::ShellType;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use rustledger_core::NaiveDate;
+use rust_decimal::Decimal;
+use rustledger_core::{AmountNumberFormat, DisplayContext, NaiveDate};
 use rustledger_loader::LoadOptions;
 use std::cell::RefCell;
 use std::io;
@@ -528,6 +529,116 @@ impl<W: io::Write> Diagnostics for DiagnosticsToWriter<W> {
     fn emit(&mut self, diagnostic: Diagnostic) {
         // A failed WARNING write must never cost the reader the REPORT.
         let _ = writeln!(self.0, "{}", diagnostic.to_line());
+    }
+}
+
+/// Each currency's [`AmountNumberFormat`] for one report, resolved from the
+/// report's [`DisplayContext`] the first time the currency is shown.
+///
+/// Resolving a format looks the currency up in three maps and walks its
+/// precision histogram; a balance report shows a number per account and
+/// currency, over a handful of currencies, so that lookup was most of the
+/// per-number cost left once the number itself is written directly
+/// ([`AmountNumberFormat::push_to`]). The format is the context's own, kept:
+/// a number shows exactly as `ctx.format_amount_number` shows it.
+pub(super) struct NumberFormats<'c, 'k> {
+    ctx: &'c DisplayContext,
+    /// The currency last asked for (rows run in one currency), checked before
+    /// the map.
+    last: Option<(&'k str, AmountNumberFormat)>,
+    seen: rustc_hash::FxHashMap<&'k str, AmountNumberFormat>,
+}
+
+impl<'c, 'k> NumberFormats<'c, 'k> {
+    /// No currency resolved yet.
+    pub(super) fn new(ctx: &'c DisplayContext) -> Self {
+        Self {
+            ctx,
+            last: None,
+            seen: rustc_hash::FxHashMap::default(),
+        }
+    }
+
+    /// How `currency`'s numbers are shown: `ctx.amount_number_format(currency)`.
+    pub(super) fn get(&mut self, currency: &'k str) -> AmountNumberFormat {
+        if let Some((last, format)) = self.last
+            && last == currency
+        {
+            return format;
+        }
+        let format = if let Some(&format) = self.seen.get(currency) {
+            format
+        } else {
+            let format = self.ctx.amount_number_format(currency);
+            self.seen.insert(currency, format);
+            format
+        };
+        self.last = Some((currency, format));
+        format
+    }
+
+    /// Append `number` in `currency`, as `ctx.format_amount_number` shows it.
+    pub(super) fn push(&mut self, number: Decimal, currency: &'k str, out: &mut String) {
+        self.get(currency).push_to(number, out);
+    }
+
+    /// Append `number` in `currency` right-aligned to `width` chars (see
+    /// [`push_number_right`]).
+    pub(super) fn push_right(
+        &mut self,
+        number: Decimal,
+        currency: &'k str,
+        width: usize,
+        out: &mut String,
+    ) {
+        push_number_right(self.get(currency), number, width, out);
+    }
+}
+
+/// Append `number` shown in `format`, right-aligned to `width` chars.
+///
+/// As `{:>width$}` of the `String` `ctx.format_amount_number` returns shows it,
+/// without that `String`: the number is written in place, then the padding
+/// inserted in front of it.
+pub(super) fn push_number_right(
+    format: AmountNumberFormat,
+    number: Decimal,
+    width: usize,
+    out: &mut String,
+) {
+    let start = out.len();
+    format.push_to(number, out);
+    let mut fill = width.saturating_sub(out[start..].chars().count());
+    while fill > 0 {
+        let k = fill.min(SPACES.len());
+        out.insert_str(start, &SPACES[..k]);
+        fill -= k;
+    }
+}
+
+/// Append `s` padded with spaces to `width` chars, as `{:width$}` (or, with
+/// `right`, `{:>width$}`) would: the width counts `char`s, and a longer `s`
+/// is never cut.
+pub(super) fn push_padded(out: &mut String, s: &str, width: usize, right: bool) {
+    let fill = width.saturating_sub(s.chars().count());
+    if right {
+        push_spaces(out, fill);
+    }
+    out.push_str(s);
+    if !right {
+        push_spaces(out, fill);
+    }
+}
+
+/// Spaces to pad with, a slice at a time rather than a `char` at a time.
+const SPACES: &str = "                                                                ";
+
+/// Append `n` spaces, a slice at a time rather than a `char` at a time.
+pub(super) fn push_spaces(out: &mut String, mut n: usize) {
+    while n > 0 {
+        let k = n.min(SPACES.len());
+        out.push_str(&SPACES[..k]);
+        n -= k;
     }
 }
 
@@ -1287,6 +1398,43 @@ mod tests {
     use super::{Diagnostics, REPORT_BUFFER};
     use std::cell::RefCell;
     use std::io::{self, Write};
+
+    /// [`NumberFormats`] shows a number exactly as
+    /// `format!("{:>width$}", ctx.format_amount_number(number, currency))`,
+    /// the form the reports wrote before: each currency's own format (the
+    /// cached one, whichever order currencies come in), the padding counted
+    /// in `char`s, a number wider than its column never cut.
+    #[test]
+    fn test_number_formats_push_right_matches_format_amount_number() {
+        use super::NumberFormats;
+        use rust_decimal_macros::dec;
+        use rustledger_core::DisplayContext;
+
+        let mut ctx = DisplayContext::new();
+        ctx.update(dec!(1.00), "USD");
+        ctx.update(dec!(1.234), "EUR");
+        ctx.update(dec!(1), "JPY");
+        ctx.set_render_commas_for("EUR", true);
+        let mut formats = NumberFormats::new(&ctx);
+        let numbers = [
+            dec!(0),
+            dec!(-0.004),
+            dec!(0.125),
+            dec!(-1234567.891),
+            dec!(123456789012345678901234),
+            dec!(7.5),
+        ];
+        for currency in ["USD", "EUR", "USD", "GBP", "JPY", "EUR", "GBP"] {
+            for number in numbers {
+                for width in [0, 4, 12, 15, 40] {
+                    let mut out = String::from("> ");
+                    formats.push_right(number, currency, width, &mut out);
+                    let want = ctx.format_amount_number(number, currency);
+                    assert_eq!(out, format!("> {want:>width$}"), "{number} {currency}");
+                }
+            }
+        }
+    }
 
     /// One stream both writers append to, as a terminal shows stdout and
     /// stderr.

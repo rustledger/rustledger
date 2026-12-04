@@ -90,7 +90,7 @@ pub use directive::{
     booking_sort_key, meta_value_as_bool, parse_bool_word, parse_precision_meta, sort_directives,
 };
 pub use display_context::{
-    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision,
+    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision, push_decimal,
 };
 pub use extract::{
     DEFAULT_CURRENCIES, extract_accounts, extract_accounts_iter, extract_currencies,

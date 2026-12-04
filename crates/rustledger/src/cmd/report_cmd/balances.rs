@@ -1,8 +1,8 @@
 //! Balances report - Show account balances.
 
-use super::{OutputFormat, csv_escape, json_escape};
+use super::{NumberFormats, OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
-use rustledger_core::DisplayContext;
+use rustledger_core::{DisplayContext, Position};
 use std::io::Write;
 
 /// Generate a balances report from every account's balance
@@ -14,13 +14,14 @@ pub(super) fn report_balances<W: Write>(
     format: &OutputFormat,
     writer: &mut W,
 ) -> Result<()> {
-    // Collect data for output. `cost` is the beancount-style lot annotation
-    // (e.g. ` {150.00 USD}`) for held commodities, empty for plain currency.
-    // Numbers render through the ledger's DisplayContext (per-currency
-    // inferred precision, `display_precision` overrides, `render_commas`)
-    // — the same context BQL output uses — so `100 USD` in a 2dp ledger
-    // prints as `100.00 USD` regardless of booking-arithmetic scale (U4).
-    let mut rows: Vec<(&str, String, &str, String)> = Vec::new();
+    // Collect the rows to show. Numbers render through the ledger's
+    // DisplayContext (per-currency inferred precision, `display_precision`
+    // overrides, `render_commas`) — the same context BQL output uses — so
+    // `100 USD` in a 2dp ledger prints as `100.00 USD` regardless of
+    // booking-arithmetic scale (U4). Each row's number is written straight
+    // into the line it is shown on, its currency's format resolved once
+    // ([`NumberFormats`]).
+    let mut rows: Vec<(&str, &Position)> = Vec::new();
     for (account, inventory) in balances {
         if let Some(filter) = account_filter
             && !account.starts_with(filter)
@@ -31,39 +32,48 @@ pub(super) fn report_balances<W: Write>(
             continue;
         }
         for position in inventory.positions() {
-            let cost = position
-                .cost
-                .as_ref()
-                .map(|c| format_cost(c, ctx))
-                .unwrap_or_default();
-            rows.push((
-                account,
-                ctx.format_amount_number(position.units.number, &position.units.currency),
-                &position.units.currency,
-                cost,
-            ));
+            rows.push((account, position));
         }
     }
+    let mut formats = NumberFormats::new(ctx);
+    // `cost` is the beancount-style lot annotation (e.g. ` {150.00 USD}`)
+    // for held commodities, empty for plain currency.
+    let cost_of = |position: &Position| {
+        position
+            .cost
+            .as_ref()
+            .map(|c| format_cost(c, ctx))
+            .unwrap_or_default()
+    };
+    // The number of the row being written, and the line it is written into.
+    let mut amount = String::new();
+    let mut line = String::new();
 
     match format {
         OutputFormat::Csv => {
             writeln!(writer, "account,amount,currency,cost")?;
-            for (account, amount, currency, cost) in &rows {
+            for (account, position) in &rows {
+                let currency = position.units.currency.as_str();
+                amount.clear();
+                formats.push(position.units.number, currency, &mut amount);
                 // `csv_escape(amount)`: with `render_commas` the formatted
                 // number contains thousands separators (review catch).
                 writeln!(
                     writer,
                     "{},{},{},{}",
                     csv_escape(account),
-                    csv_escape(amount),
+                    csv_escape(&amount),
                     currency,
-                    csv_escape(cost)
+                    csv_escape(&cost_of(position))
                 )?;
             }
         }
         OutputFormat::Json => {
             writeln!(writer, "[")?;
-            for (i, (account, amount, currency, cost)) in rows.iter().enumerate() {
+            for (i, (account, position)) in rows.iter().enumerate() {
+                let currency = position.units.currency.as_str();
+                amount.clear();
+                formats.push(position.units.number, currency, &mut amount);
                 let comma = if i < rows.len() - 1 { "," } else { "" };
                 writeln!(
                     writer,
@@ -71,7 +81,7 @@ pub(super) fn report_balances<W: Write>(
                     json_escape(account),
                     amount,
                     currency,
-                    json_escape(cost),
+                    json_escape(&cost_of(position)),
                     comma
                 )?;
             }
@@ -82,21 +92,28 @@ pub(super) fn report_balances<W: Write>(
             writeln!(writer, "{}", "=".repeat(60))?;
             writeln!(writer)?;
             let mut current_account = "";
-            for (account, amount, currency, cost) in &rows {
+            for (account, position) in &rows {
+                line.clear();
                 if *account != current_account {
-                    writeln!(writer, "{account}")?;
+                    line.push_str(account);
+                    line.push('\n');
                     current_account = account;
                 }
-                if cost.is_empty() {
-                    writeln!(writer, "  {amount:>15} {currency}")?;
-                } else {
+                // `  {amount:>15} {currency}`, laid out by hand: `fmt` pads
+                // one `char` at a time, and the number needs no `String` of
+                // its own.
+                let currency = position.units.currency.as_str();
+                line.push_str("  ");
+                formats.push_right(position.units.number, currency, 15, &mut line);
+                line.push(' ');
+                line.push_str(currency);
+                if position.cost.is_some() {
                     // A lot's label is the ledger's text (#2538).
-                    writeln!(
-                        writer,
-                        "  {amount:>15} {currency} {}",
-                        super::sanitize_display(cost)
-                    )?;
+                    line.push(' ');
+                    line.push_str(&super::sanitize_display(&cost_of(position)));
                 }
+                line.push('\n');
+                writer.write_all(line.as_bytes())?;
             }
         }
     }

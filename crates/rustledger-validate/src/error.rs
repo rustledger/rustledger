@@ -185,6 +185,10 @@ impl ErrorCode {
             // A per-unit cost too small for a decimal (#2689) is not the
             // range overflow E4004 describes, and no other code says it.
             B::PerUnitCostUnderflow { .. } => None,
+            // A hole in `apply`'s rollback guard (#3260): the engine's own
+            // fault, not a fact about any directive, whatever the posting's
+            // failure was.
+            B::PartiallyApplied { .. } => None,
         }
     }
 

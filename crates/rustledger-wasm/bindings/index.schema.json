@@ -134,7 +134,7 @@
           "type": "object"
         },
         {
-          "description": "Inventory with positions.",
+          "description": "Inventory, as its positions: same-key lots netted, a lot sold down to\nzero left out, in display order (`rustledger_query::output_positions`).",
           "properties": {
             "positions": {
               "items": {

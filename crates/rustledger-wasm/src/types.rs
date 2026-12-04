@@ -800,7 +800,8 @@ pub enum CellValue {
         #[cfg_attr(feature = "ts-export", ts(optional))]
         cost: Option<CostValue>,
     },
-    /// Inventory with positions.
+    /// Inventory, as its positions: same-key lots netted, a lot sold down to
+    /// zero left out, in display order (`rustledger_query::output_positions`).
     Inventory { positions: Vec<PositionValue> },
     /// Set of strings.
     StringSet(Vec<String>),

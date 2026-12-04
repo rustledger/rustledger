@@ -13,6 +13,11 @@ description: Install rustledger on macOS, Linux, or Windows
 brew install rustledger
 ```
 
+This is the homebrew-core formula, which follows every release. The old
+`rustledger/rustledger` tap stopped at 0.8.8 and is deprecated; if you
+installed from it, `brew update && brew upgrade rustledger` moves you to
+homebrew-core, then `brew untap rustledger/rustledger`.
+
 ### Arch Linux
 
 ```bash

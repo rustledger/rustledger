@@ -417,12 +417,12 @@ impl serde::Serialize for JsonCells<'_> {
 
 /// One cell, serialized as [`value_to_json`] converts it.
 ///
-/// An inventory is serialized here, lot by lot, without an intermediate
-/// `serde_json::Value`: it is the one cell that can be large (a running
-/// `balance` over thousands of lots), and every lot as a `Value` map cost a
-/// `BTreeMap` node and two `String`s. This is the inventory's only JSON
-/// definition; `value_to_json` calls it. Every other cell is small and goes
-/// through `value_to_json` as before.
+/// An inventory is serialized here, position by position, without an
+/// intermediate `serde_json::Value`: it is the one cell that can be large (a
+/// running `balance` over thousands of lots), and every position as a `Value`
+/// map cost a `BTreeMap` node and several `String`s. This is the inventory's
+/// only JSON definition; `value_to_json` calls it. Every other cell is small
+/// and goes through `value_to_json`.
 struct JsonCell<'a>(&'a Value);
 
 impl serde::Serialize for JsonCell<'_> {
@@ -431,7 +431,7 @@ impl serde::Serialize for JsonCell<'_> {
         match self.0 {
             Value::Inventory(inv) => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("positions", &JsonInventoryUnits(inv))?;
+                map.serialize_entry("positions", &JsonInventoryPositions(inv))?;
                 map.end()
             }
             other => value_to_json(other).serialize(serializer),
@@ -439,36 +439,93 @@ impl serde::Serialize for JsonCell<'_> {
     }
 }
 
-/// An inventory's lots, each as its units: `{"currency": .., "number": ..}`
-/// (keys sorted, as the `serde_json::Map` this replaced kept them).
-struct JsonInventoryUnits<'a>(&'a rustledger_core::Inventory);
+/// An inventory's positions, each shaped as a position cell
+/// ([`JsonPosition`]).
+///
+/// They are the positions text and CSV print for the same cell,
+/// [`rustledger_query::output_positions`]: lots sharing a currency and cost
+/// netted, a lot sold down to zero dropped, in display order. This listed the
+/// raw lots as bare units, without their cost and with the emptied ones
+/// (`{"currency": "HOOL", "number": "0"}`), so the JSON said something
+/// different from text and CSV about the same balance (#3261).
+struct JsonInventoryPositions<'a>(&'a rustledger_core::Inventory);
 
-impl serde::Serialize for JsonInventoryUnits<'_> {
+impl serde::Serialize for JsonInventoryPositions<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.positions().map(|p| JsonUnits(&p.units)))
+        serializer.collect_seq(rustledger_query::output_positions(self.0).iter().map(|p| {
+            JsonPosition {
+                number: &p.number,
+                lot: p.lot,
+            }
+        }))
     }
 }
 
-/// One amount as `{"currency": .., "number": ..}`, the number as its
-/// `Display` string, written without first allocating it.
-struct JsonUnits<'a>(&'a rustledger_core::Amount);
+/// One position as `{"cost": .., "units": ..}`: the units as an amount, and
+/// the cost as an amount (its per-unit number and currency) or `null` for a
+/// position held without one. The keys are sorted, as the `serde_json::Map`
+/// this replaced kept them.
+///
+/// The cost carries what text and CSV print of it, `{ 100.00 USD}`, and not
+/// its acquisition date or label, which bean-query does not print either.
+/// Two lots differing only in date or label are separate positions, as they
+/// are separate entries in the text output.
+///
+/// `number` units of `lot`'s currency at `lot`'s cost: a position cell passes
+/// its own units number, an inventory its netted one
+/// ([`rustledger_query::OutputPosition`]), so neither clones the lot.
+struct JsonPosition<'a> {
+    number: &'a rust_decimal::Decimal,
+    lot: &'a rustledger_core::Position,
+}
 
-impl serde::Serialize for JsonUnits<'_> {
+impl serde::Serialize for JsonPosition<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("currency", &self.0.currency)?;
-        map.serialize_entry("number", &DisplayStr(&self.0.number))?;
+        map.serialize_entry(
+            "cost",
+            &self
+                .lot
+                .cost
+                .as_ref()
+                .map(|c| JsonAmount(&c.number, c.currency.as_str())),
+        )?;
+        map.serialize_entry(
+            "units",
+            &JsonAmount(self.number, self.lot.units.currency.as_str()),
+        )?;
         map.end()
     }
 }
 
-/// `T`'s `Display` form as a JSON string.
-struct DisplayStr<'a, T>(&'a T);
+/// One amount as `{"currency": .., "number": ..}`, the number as its
+/// `Display` string ([`DecimalStr`]).
+struct JsonAmount<'a>(&'a rust_decimal::Decimal, &'a str);
 
-impl<T: std::fmt::Display> serde::Serialize for DisplayStr<'_, T> {
+impl serde::Serialize for JsonAmount<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self.0)
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("currency", self.1)?;
+        map.serialize_entry("number", &DecimalStr(*self.0))?;
+        map.end()
+    }
+}
+
+/// A `Decimal` as a JSON string of exactly its `Display` form.
+///
+/// Written by `push_decimal`, the digit writer behind the display-precision
+/// formatter (#3259), which a proptest pins to `Display` bit for bit; through
+/// `Display` and `core::fmt` it was a sixth of a lot-heavy running balance's
+/// JSON. Every lot of every row writes two of these.
+struct DecimalStr(rust_decimal::Decimal);
+
+impl serde::Serialize for DecimalStr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut digits = String::with_capacity(32);
+        rustledger_core::push_decimal(self.0, &mut digits);
+        serializer.serialize_str(&digits)
     }
 }
 
@@ -513,13 +570,13 @@ fn update_column_context<'k>(
             }
         }
         // Observe the NETTED positions, i.e. exactly what `CellRenderer`
-        // will print — see `rendered_inventory_positions`. Walking the raw
+        // will print — see `rustledger_query::output_positions`. Walking the raw
         // lots here made the histogram describe numbers that never appear
         // in the output.
         // The order they are observed in cannot reach a histogram, so this
-        // skips the display sort `rendered_inventory_positions` adds.
+        // skips the display sort `output_positions` adds.
         Value::Inventory(inv) => {
-            for pos in netted_inventory_positions(inv) {
+            for pos in rustledger_query::netted_positions(inv) {
                 observe(pos.number, pos.lot.units.currency.as_str());
                 if let Some(ref cost) = pos.lot.cost {
                     observe(cost.number, cost.currency.as_str());
@@ -534,249 +591,6 @@ fn update_column_context<'k>(
         // written on every cell and read by no one once the #988/#1023 hints
         // were removed.
         _ => {}
-    }
-}
-
-/// Heuristic: does a string look like a beancount currency? Used as a
-/// pre-filter when scanning a row's GROUP BY key for a candidate currency
-/// to drive per-cell precision lookup (issue #988). Beancount currencies
-/// are 2-24 chars (the spec allows shorter, but every real-world ticker
-/// is at least 2 — the lower bound is a defensive narrowing of the
-/// heuristic since single uppercase letters mostly aren't currencies),
-/// start with an uppercase letter, and only contain `[A-Z0-9'._-]`.
-///
-/// This is only step one of two. The caller (`currency_hint_for_row`) ALSO
-/// checks that the candidate has tracked precision in the `DisplayContext`
-/// before returning it — without that gate, a false-positive (unrelated
-/// uppercase string in the key) would route a `Value::Number` through
-/// `DisplayContext::format`, whose unknown-currency fallback calls
-/// `normalize()` and *strips* trailing zeros (`0.000` → `0`), making
-/// output worse than the pre-fix state.
-/// Whether a `Position` should be omitted from `Value::Inventory` rendering.
-///
-/// **Exactly zero only.** This stands in for a difference in the INVENTORY,
-/// not a display rule. `Inventory::add` coalesces same-key lots, so a lot that
-/// is bought and then fully sold nets to a `0 ORNG {1 USD}` entry that stays in
-/// the map; beancount drops the key at that point, so the position is simply
-/// absent there and the cell renders blank.
-///
-/// Note `Inventory::positions()` is an unfiltered iterator over that map (the
-/// `!p.is_empty()` filter lives on the `Display` impl, a different path), so
-/// the coalesced zero does reach this filter and has to be dropped here.
-/// Delete this the day `Inventory` drops zero-net keys itself.
-///
-/// # It used to also blank sub-precision residuals, and that was wrong
-///
-/// #1104 added a second test — round to the currency's display precision and
-/// drop the position if that is zero — on the belief that bean-query
-/// blank-cells a residual like `-0.0003183 USD`. It does not. Checked against
-/// bean-query 3.2.3:
-///
-/// ```text
-/// ; Assets:B holds 0.0003183 USD
-/// bean-query "SELECT account, SUM(position) ..."
-///   Assets:A            <- blank: inventory is EMPTY
-///   Assets:B  0.00 USD  <- shown: the position exists, rounded for display
-/// ```
-///
-/// beancount blanks an empty inventory, not a small number. Rounding to
-/// `0.00` is display precision doing its job, and suppressing the row instead
-/// hid real positions — the zero-sum fixtures reported nothing where
-/// bean-query reported `0.00 USD` (#2015 tail).
-const fn position_renders_as_zero(pos: &NettedPosition<'_>) -> bool {
-    // An exactly-zero position is one beancount's Inventory would have
-    // REMOVED on reduction (a cost lot closed out, `0 ORNG {1 USD}`); ours
-    // retains it, so this filter stands in for that difference and must stay
-    // until the inventory itself drops them.
-    pos.number.is_zero()
-}
-
-/// One position of an inventory as it is rendered: the lots sharing its
-/// `(units currency, cost)` key, netted.
-///
-/// `lot` is the first of those lots, which supplies the currency and the
-/// cost; `number` is the sum of their units. Borrowing the lot rather than
-/// cloning it into a `Position` keeps the per-row netting free of
-/// allocations and refcount traffic, and lets the renderer key its number
-/// formats on the lot's own currency string.
-#[derive(Debug, Clone, Copy)]
-struct NettedPosition<'a> {
-    number: rust_decimal::Decimal,
-    lot: &'a rustledger_core::Position,
-}
-
-/// Collapse an inventory's raw lots into the positions that are actually
-/// RENDERED: one per `(units currency, cost key)`, summed, in display order.
-///
-/// Shared deliberately by the formatter and (its netting,
-/// [`netted_inventory_positions`], which skips the sort) by the display-precision
-/// histogram in [`update_column_context`]. They used to derive this
-/// separately — the formatter aggregated, the histogram walked
-/// `inv.positions()` raw — so the column's inferred precision described a
-/// different set of numbers than the ones printed.
-///
-/// That is not academic. A running `balance` column re-observes every
-/// surviving lot on every row, so an early integer-valued lot is counted once
-/// per row it persists in and can outvote the fractional lots that net against
-/// it. On the `beancount-lazy-plugins` `COOL_FUND` ledger the raw walk yielded
-/// 5 samples at 0dp against 4 at 7dp — mode 0 — and
-/// `545.4545455 COOL_FUND_USD` printed as `545`, while bean-query (which
-/// histograms the netted value it prints) chose 7dp. Aggregating first gives
-/// 2 samples at 0dp against 4 at 7dp, and the two agree.
-///
-/// This runs once per OUTPUT ROW over every lot the row's inventory holds,
-/// so on a running `balance` over a lot-heavy account it is most of the
-/// query (#2086 and the CSV profile of #3261's follow-up):
-///
-/// - The key is borrowed, `(&Currency, Option<&Cost>)`, and maps to an index
-///   into the output, so netting clones nothing. `Currency` and `Cost` are
-///   both `Eq + Hash`, and `rust_decimal`'s `Hash` agrees with its `Eq` —
-///   `1.00` and `1` compare equal AND hash equal — so lots written at
-///   `{1.00 USD}` and `{1 USD}` still net together. The first lot of a key
-///   supplies its cost, as the cloned `Position` it replaced did.
-/// - `FxHashMap`, sized up front: `SipHash` plus the rehash of a map grown from
-///   empty was a fifth of the run (#2086).
-/// - The sort is unstable, over 24-byte entries rather than whole
-///   `Position`s, with [`cmp_decimal`] in place of `Decimal::cmp`. The order
-///   is total over distinct keys (the comparator's last arm records why), so
-///   an unstable sort gives exactly the order the stable one gave, and the
-///   hasher cannot reach the output.
-fn rendered_inventory_positions(inv: &rustledger_core::Inventory) -> Vec<NettedPosition<'_>> {
-    let mut netted = netted_inventory_positions(inv);
-    // The quantity comparison decides almost every pair, and comparing two
-    // `Decimal`s unpacks both. Rescaled to the row's largest scale, every
-    // quantity is an exact integer, and comparing those is comparing the
-    // values. A quantity that does not fit rescaled (a scale-28 residual
-    // next to a 20-digit integer) sorts the row through the comparator.
-    let scale = netted.iter().map(|p| p.number.scale()).max().unwrap_or(0);
-    let keyed: Option<Vec<(i128, NettedPosition<'_>)>> = netted
-        .iter()
-        .map(|p| Some((rescaled_mantissa(p.number, scale)?, *p)))
-        .collect();
-    let Some(mut keyed) = keyed else {
-        netted.sort_unstable_by(display_order);
-        return netted;
-    };
-    keyed.sort_unstable_by(|(qa, a), (qb, b)| {
-        cmp_units_currency(a, b)
-            .then_with(|| qb.cmp(qa))
-            .then_with(|| cmp_cost(a, b))
-    });
-    netted.clear();
-    netted.extend(keyed.into_iter().map(|(_, p)| p));
-    netted
-}
-
-/// `number`'s mantissa at `scale` (at least its own): the integer that is
-/// `number * 10^scale`, or `None` past `i128`.
-fn rescaled_mantissa(number: rust_decimal::Decimal, scale: u32) -> Option<i128> {
-    10i128
-        .checked_pow(scale - number.scale())?
-        .checked_mul(number.mantissa())
-}
-
-/// [`rendered_inventory_positions`] in no particular order: the lots netted
-/// by key, the zero positions dropped, not yet sorted.
-fn netted_inventory_positions(inv: &rustledger_core::Inventory) -> Vec<NettedPosition<'_>> {
-    use rustc_hash::FxHashMap;
-    use rustledger_core::{Cost, Currency};
-    use std::collections::hash_map::Entry;
-
-    let mut netted: Vec<NettedPosition<'_>> = Vec::with_capacity(inv.len());
-    let mut index: FxHashMap<(&Currency, Option<&Cost>), usize> =
-        FxHashMap::with_capacity_and_hasher(inv.len(), rustc_hash::FxBuildHasher);
-    for lot in inv.positions().filter(|p| !p.is_empty()) {
-        match index.entry((&lot.units.currency, lot.cost.as_ref())) {
-            Entry::Occupied(at) => netted[*at.get()].number += lot.units.number,
-            Entry::Vacant(slot) => {
-                slot.insert(netted.len());
-                netted.push(NettedPosition {
-                    number: lot.units.number,
-                    lot,
-                });
-            }
-        }
-    }
-
-    // Drop positions that net to exactly zero. The formatter already skips
-    // them (`position_renders_as_zero`), so leaving them in would reintroduce
-    // in miniature the very mismatch this function exists to remove: a sample
-    // in the histogram with no corresponding number in the output.
-    netted.retain(|p| !position_renders_as_zero(p));
-    netted
-}
-
-/// The order [`rendered_inventory_positions`] lists positions in: units
-/// currency, then quantity descending, then a cost-less position ahead of
-/// one held at cost, then cost currency, cost number descending, date and
-/// label.
-///
-/// [`rendered_inventory_positions`] sorts by a precomputed quantity key in
-/// place of the middle comparison whenever it can, which orders exactly as
-/// this does; the test `test_quantity_key_orders_as_the_comparator` pins the
-/// two together.
-fn display_order(a: &NettedPosition<'_>, b: &NettedPosition<'_>) -> std::cmp::Ordering {
-    cmp_units_currency(a, b)
-        .then_with(|| cmp_decimal(b.number, a.number))
-        .then_with(|| cmp_cost(a, b))
-}
-
-/// [`display_order`]'s first key: the units currency, ascending.
-fn cmp_units_currency(a: &NettedPosition<'_>, b: &NettedPosition<'_>) -> std::cmp::Ordering {
-    let (ca, cb) = (&a.lot.units.currency, &b.lot.units.currency);
-    // `InternedStr`'s `==` compares pointers first, so one currency's lots,
-    // the usual case, skip the string comparison.
-    if ca == cb {
-        std::cmp::Ordering::Equal
-    } else {
-        ca.cmp(cb)
-    }
-}
-
-/// [`display_order`]'s last keys, between positions of one currency and
-/// quantity: cost-less first, then cost currency, cost number descending,
-/// date and label.
-fn cmp_cost(a: &NettedPosition<'_>, b: &NettedPosition<'_>) -> std::cmp::Ordering {
-    match (&a.lot.cost, &b.lot.cost) {
-        (Some(ca), Some(cb)) => {
-            if ca.currency != cb.currency {
-                return ca.currency.cmp(&cb.currency);
-            }
-            let number_cmp = cmp_decimal(cb.number, ca.number);
-            if number_cmp != std::cmp::Ordering::Equal {
-                return number_cmp;
-            }
-            if ca.date != cb.date {
-                return ca.date.cmp(&cb.date);
-            }
-            // Label is the last discriminator. It is part of `Cost`'s
-            // `Eq`/`Hash`, so two lots differing only by label survive
-            // aggregation as separate entries — and without this arm they
-            // compared Equal and their order fell out of `HashMap`
-            // iteration, which is seeded per process. The same query on
-            // the same file could print its rows in either order run to
-            // run. With it the comparator is total: anything that still
-            // ties shares a key and was already netted.
-            ca.label.cmp(&cb.label)
-        }
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
-/// `a.cmp(&b)`, comparing the mantissas directly when the two share a scale.
-///
-/// At one scale the order of the values is the order of the mantissas (a
-/// zero of either sign has mantissa 0, as `Decimal::cmp` treats `-0` and `0`
-/// as equal). `Decimal::cmp` rescales first in general; the quantities and
-/// costs of one commodity's lots are almost always written at one scale, and
-/// the netting sort compares them `O(n log n)` times per row.
-fn cmp_decimal(a: rust_decimal::Decimal, b: rust_decimal::Decimal) -> std::cmp::Ordering {
-    if a.scale() == b.scale() {
-        a.mantissa().cmp(&b.mantissa())
-    } else {
-        a.cmp(&b)
     }
 }
 
@@ -894,9 +708,12 @@ impl<'c, 'k> CellRenderer<'c, 'k> {
             }
             Value::Position(p) => self.push_position(p.units.number, p, out),
             Value::Inventory(inv) => {
-                // No zero-filter here: `rendered_inventory_positions` already
+                // No zero-filter here: `output_positions` already
                 // applied it, so this list IS the printed set.
-                for (i, pos) in rendered_inventory_positions(inv).into_iter().enumerate() {
+                for (i, pos) in rustledger_query::output_positions(inv)
+                    .into_iter()
+                    .enumerate()
+                {
                     if i > 0 {
                         out.push_str("   ");
                     }
@@ -965,6 +782,14 @@ fn meta_value_to_json(v: &rustledger_core::MetaValue) -> serde_json::Value {
     rustledger_core::meta_value_to_json(v)
 }
 
+/// `value` as a `serde_json::Value`.
+///
+/// Only for the serializers of this module, whose maps have string keys and
+/// whose leaves are strings, so the conversion cannot fail.
+fn serde_json_value<T: serde::Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).expect("string keys and string leaves are a JSON value")
+}
+
 fn value_to_json(value: &Value) -> serde_json::Value {
     match value {
         Value::String(s) => serde_json::Value::String(s.clone()),
@@ -972,23 +797,15 @@ fn value_to_json(value: &Value) -> serde_json::Value {
         Value::Integer(i) => serde_json::json!(i),
         Value::Date(d) => serde_json::Value::String(d.to_string()),
         Value::Boolean(b) => serde_json::Value::Bool(*b),
-        Value::Amount(a) => serde_json::json!({
-            "number": a.number.to_string(),
-            "currency": a.currency,
+        // An amount, a position and an inventory are each defined once, by the
+        // streaming serializers `write_json` uses, so a position cell and a
+        // position inside an inventory cannot drift apart.
+        Value::Amount(a) => serde_json_value(&JsonAmount(&a.number, a.currency.as_str())),
+        Value::Position(p) => serde_json_value(&JsonPosition {
+            number: &p.units.number,
+            lot: p,
         }),
-        Value::Position(p) => serde_json::json!({
-            "units": {
-                "number": p.units.number.to_string(),
-                "currency": p.units.currency,
-            },
-            "cost": p.cost.as_ref().map(|c| serde_json::json!({
-                "number": c.number.to_string(),
-                "currency": c.currency,
-            })),
-        }),
-        // Defined once, by the streaming serializer `write_json` uses.
-        Value::Inventory(_) => serde_json::to_value(JsonCell(value))
-            .expect("an inventory has only string keys, so it is a JSON value"),
+        Value::Inventory(_) => serde_json_value(&JsonCell(value)),
         Value::StringSet(set) => serde_json::json!(set),
         Value::Set(values) => {
             let arr: Vec<serde_json::Value> = values.iter().map(value_to_json).collect();
@@ -1110,227 +927,11 @@ mod tests {
 
         // The netting itself, and the end-to-end cell.
         let inv = inv_of(&rows[2]);
-        let rendered = rendered_inventory_positions(&inv);
+        let rendered = rustledger_query::output_positions(&inv);
         assert_eq!(rendered.len(), 1, "lots at one cost net together");
         assert_eq!(rendered[0].number, dec!(545.4545455));
         let out = format_value(&Value::Inventory(std::sync::Arc::new(inv)), false, &col_ctx);
         assert!(out.starts_with("545.4545455 COOL_FUND_USD"), "got: {out}");
-    }
-
-    /// Ordering is deterministic for lots that differ only by cost label.
-    ///
-    /// `Cost`'s `Eq`/`Hash` include `label`, so `{1 USD, "lot-a"}` and
-    /// `{1 USD, "lot-b"}` stay separate entries. Before the label tie-break
-    /// they compared Equal and their relative order came from `HashMap`
-    /// iteration — seeded per process, so a run could print either order.
-    /// Rebuilding the inventory many times here is the point: a single
-    /// construction cannot observe the instability.
-    #[test]
-    fn test_label_only_lots_have_deterministic_order() {
-        let lot = |label: &str| Position {
-            units: Amount::new(dec!(2), "AAA"),
-            cost: Some(Cost {
-                number: dec!(1),
-                currency: "USD".into(),
-                date: Some(rustledger_core::NaiveDate::constant(2024, 1, 1)),
-                label: Some(label.to_string()),
-            }),
-        };
-
-        let mut orderings = std::collections::HashSet::new();
-        for _ in 0..200 {
-            let mut inv = Inventory::new();
-            inv.add(lot("lot-b")).expect("add");
-            inv.add(lot("lot-a")).expect("add");
-            let labels: Vec<String> = rendered_inventory_positions(&inv)
-                .into_iter()
-                .filter_map(|p| p.lot.cost.as_ref()?.label.clone())
-                .collect();
-            orderings.insert(labels.join(","));
-        }
-        assert_eq!(
-            orderings,
-            std::collections::HashSet::from(["lot-a,lot-b".to_string()]),
-            "order must be stable and label-ascending"
-        );
-    }
-
-    /// Lots whose costs are numerically equal but written at different
-    /// scales — `{1.00 USD}` and `{1 USD}` — must still net into one
-    /// position.
-    ///
-    /// This is load-bearing for the typed `(Currency, Option<Cost>)`
-    /// aggregation key. The key it replaced stringified `number.normalize()`
-    /// precisely to collapse those two; the typed key relies instead on
-    /// `rust_decimal`'s `Hash` agreeing with its `Eq`. If that ever stopped
-    /// holding, the lots would silently stop netting and the column would
-    /// print two rows where beancount prints one.
-    #[test]
-    fn test_costs_equal_at_different_scales_net_together() {
-        let cost = |n| {
-            Some(Cost {
-                number: n,
-                currency: "USD".into(),
-                date: Some(rustledger_core::NaiveDate::constant(2024, 1, 1)),
-                label: None,
-            })
-        };
-        let mut inv = Inventory::new();
-        inv.add(Position {
-            units: Amount::new(dec!(2), "AAA"),
-            cost: cost(dec!(1.00)),
-        })
-        .expect("add");
-        inv.add(Position {
-            units: Amount::new(dec!(3), "AAA"),
-            cost: cost(dec!(1)),
-        })
-        .expect("add");
-
-        let rendered = rendered_inventory_positions(&inv);
-        assert_eq!(
-            rendered.len(),
-            1,
-            "`{{1.00 USD}}` and `{{1 USD}}` are the same lot: {rendered:?}"
-        );
-        assert_eq!(rendered[0].number, dec!(5));
-    }
-
-    /// The quantity key `rendered_inventory_positions` sorts by orders exactly
-    /// as `display_order` does: across scales (`5`, `5.0`, `4.99`), signs,
-    /// several currencies, ties broken by cost, and a row whose quantities
-    /// cannot all be rescaled (which takes the comparator instead).
-    #[test]
-    fn test_quantity_key_orders_as_the_comparator() {
-        let at = |n: rust_decimal::Decimal, day| {
-            Some(Cost {
-                number: n,
-                currency: "USD".into(),
-                date: Some(rustledger_core::NaiveDate::constant(2024, 1, day)),
-                label: None,
-            })
-        };
-        let quantities = [
-            dec!(5),
-            dec!(5.0),
-            dec!(4.99),
-            dec!(-3),
-            dec!(-3.000001),
-            dec!(0.0000000000000000000000000001),
-            dec!(12),
-            dec!(-0.5),
-        ];
-        let big =
-            rust_decimal::Decimal::from_i128_with_scale(79_000_000_000_000_000_000_000_000, 0);
-        for rows in [
-            &quantities[..],
-            &[big, dec!(0.0000000000000000000000000001), dec!(1)][..],
-        ] {
-            let mut inv = Inventory::new();
-            for (i, n) in rows.iter().enumerate() {
-                let day = i8::try_from(i % 3 + 1).expect("small");
-                for ccy in ["AAA", "BBB"] {
-                    // Two lots per quantity at different costs, and one
-                    // without, so equal quantities fall to the cost keys.
-                    inv.add(Position {
-                        units: Amount::new(*n, ccy),
-                        cost: at(dec!(10) + rust_decimal::Decimal::from(i), day),
-                    })
-                    .expect("add");
-                    inv.add(Position {
-                        units: Amount::new(*n, ccy),
-                        cost: at(dec!(20), day),
-                    })
-                    .expect("add");
-                }
-            }
-            let mut expected = netted_inventory_positions(&inv);
-            expected.sort_by(display_order);
-            let got = rendered_inventory_positions(&inv);
-            let key = |p: &NettedPosition<'_>| {
-                (
-                    p.lot.units.currency.to_string(),
-                    p.number.to_string(),
-                    p.lot.cost.clone(),
-                )
-            };
-            assert_eq!(
-                got.iter().map(key).collect::<Vec<_>>(),
-                expected.iter().map(key).collect::<Vec<_>>()
-            );
-        }
-    }
-
-    /// Display order of the netted positions: currency, then quantity
-    /// descending, then cost-less ahead of held-at-cost, then cost currency
-    /// ascending, cost number descending, and acquisition date ascending.
-    ///
-    /// Covers the comparator arms the netting test above never reaches — it
-    /// uses a single currency at a single cost, so every tie-break below was
-    /// dead to it. Each lot here is given a DISTINCT cost key on purpose;
-    /// sharing one would net the lots together (as the first draft of this
-    /// test discovered) and the tie-break would never be compared.
-    #[test]
-    fn test_rendered_inventory_positions_display_order() {
-        let day = |d| Some(rustledger_core::NaiveDate::constant(2024, 1, d));
-        let at = |n, ccy: &str, d| {
-            Some(Cost {
-                number: n,
-                currency: ccy.into(),
-                date: day(d),
-                label: None,
-            })
-        };
-        let pos = |n, ccy: &str, cost| Position {
-            units: Amount::new(n, ccy),
-            cost,
-        };
-
-        let mut inv = Inventory::new();
-        // Deliberately inserted out of display order.
-        inv.add(pos(dec!(5), "ZZZ", None)).expect("add");
-        inv.add(pos(dec!(1), "AAA", at(dec!(2), "USD", 2)))
-            .expect("add");
-        inv.add(pos(dec!(1), "AAA", at(dec!(2), "USD", 1)))
-            .expect("add");
-        inv.add(pos(dec!(1), "AAA", at(dec!(3), "USD", 1)))
-            .expect("add");
-        inv.add(pos(dec!(1), "AAA", at(dec!(2), "EUR", 1)))
-            .expect("add");
-        inv.add(pos(dec!(1), "AAA", None)).expect("add");
-        inv.add(pos(dec!(7), "AAA", None)).expect("add");
-
-        let got: Vec<_> = rendered_inventory_positions(&inv)
-            .into_iter()
-            .map(|p| {
-                (
-                    p.lot.units.currency.to_string(),
-                    p.number,
-                    p.lot
-                        .cost
-                        .as_ref()
-                        .map(|c| (c.number, c.currency.to_string(), c.date)),
-                )
-            })
-            .collect();
-
-        let aaa = |n, cost| ("AAA".to_string(), n, cost);
-        assert_eq!(
-            got,
-            vec![
-                // Quantity descending within a currency. The two cost-less
-                // AAA lots share a key, so they net to 8.
-                aaa(dec!(8), None),
-                // Equal quantities: cost currency ascending...
-                aaa(dec!(1), Some((dec!(2), "EUR".to_string(), day(1)))),
-                // ...then cost number DESCENDING...
-                aaa(dec!(1), Some((dec!(3), "USD".to_string(), day(1)))),
-                // ...then acquisition date ascending.
-                aaa(dec!(1), Some((dec!(2), "USD".to_string(), day(1)))),
-                aaa(dec!(1), Some((dec!(2), "USD".to_string(), day(2)))),
-                ("ZZZ".to_string(), dec!(5), None),
-            ]
-        );
     }
 
     /// Cost-spec braces in BQL output match Beancount's

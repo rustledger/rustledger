@@ -2271,9 +2271,9 @@ impl BookingEngine {
             None => self.inventories.entry(posting.account.clone()).or_default(),
         };
         let inv = std::sync::Arc::make_mut(inv);
-        // `reduce` only errors when the lot it would match is missing — a
+        // `reduce_booked` only errors when the lot it would match is missing — a
         // "must book first" precondition violation.
-        inv.reduce(units, posting.cost.as_deref(), method)
+        inv.reduce_booked(units, posting.cost.as_deref(), method)
             .map_err(|e| convert_core_booking_error(e, &posting.account))?;
         Ok(())
     }

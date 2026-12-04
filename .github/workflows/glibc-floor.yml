@@ -1,0 +1,71 @@
+# glibc floor (PR check)
+# ======================
+# The Linux glibc release binaries promise glibc 2.28 (release-build.yml builds
+# them with cargo-zigbuild against it, and checks). This catches, on the PR
+# rather than at the tag, a change that would break that: a dependency that
+# needs a newer glibc symbol (zig then fails to link it), or a change to the
+# release recipe or the floor guard itself.
+#
+# Cheap on purpose: one x86_64 `rledger` build with the release's features but
+# without LTO, the guard, and a run on Rocky Linux 8 (glibc 2.28). The release
+# build and its dry run do the full job for every target.
+name: glibc floor
+on:
+  pull_request:
+    paths:
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'scripts/check-glibc-floor.sh'
+      - 'scripts/pgo-build.sh'
+      - '.github/workflows/release-build.yml'
+      - '.github/workflows/glibc-floor.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+  GLIBC_FLOOR: '2.28'
+jobs:
+  glibc-floor:
+    name: x86_64 rledger needs glibc <= 2.28
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1 # as release-build.yml
+          use-cache: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-zigbuild@0.23.4
+      - name: Build rledger and rledger-lsp against glibc 2.28
+        env:
+          # Speed only: the release's link-time choices do not change which
+          # glibc symbols the binary needs.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: |
+          cargo zigbuild --locked --release --target "x86_64-unknown-linux-gnu.$GLIBC_FLOOR" \
+            -p rustledger --bin rledger --no-default-features --features mimalloc
+          cargo zigbuild --locked --release --target "x86_64-unknown-linux-gnu.$GLIBC_FLOOR" -p rustledger-lsp
+      - name: Check the glibc floor
+        run: |
+          d=target/x86_64-unknown-linux-gnu/release
+          scripts/check-glibc-floor.sh --max "$GLIBC_FLOOR" "$d/rledger" "$d/rledger-lsp"
+      - name: Run on Rocky Linux 8 (glibc 2.28)
+        run: |
+          d=target/x86_64-unknown-linux-gnu/release
+          printf '%s\n' 'option "operating_currency" "USD"' '2024-01-01 open Assets:Bank USD' \
+            '2024-01-01 open Equity:Opening USD' '2024-01-01 * "Opening"' \
+            '  Assets:Bank  10 USD' '  Equity:Opening' > test.beancount
+          docker run --rm -v "$PWD:/w" -w /w rockylinux:8 sh -c \
+            "ldd --version | head -1 && $d/rledger --version && $d/rledger check test.beancount && $d/rledger-lsp --version"

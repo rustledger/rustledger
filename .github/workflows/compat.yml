@@ -47,9 +47,12 @@ on:
 concurrency:
   group: compatibility-${{ github.event.pull_request.number || github.event_name }}
   cancel-in-progress: true
+# Read-only by default. Only `compatibility-test` writes: it pushes the
+# nightly results to the `compatibility` branch and comments on the PR. The
+# other four jobs (one of them the required `Python-gated cargo tests`) only
+# read, and used to inherit both write scopes for no reason.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 env:
   CARGO_TERM_COLOR: always
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -58,6 +61,9 @@ jobs:
     name: Run compatibility tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write # "Commit results to compatibility branch" (schedule only)
+      pull-requests: write # the PR comment (pull_request only)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
@@ -146,6 +152,7 @@ jobs:
           printf 'seed=%s\ncount=%s\n' "$SEED" "$COUNT" >> "$GITHUB_OUTPUT"
           {
             printf '## Synthetic corpus\n'
+            # shellcheck disable=SC2016
             printf 'seed: `%s` — count: %s (reproduce: `gh workflow run compat.yml -f synthetic_seed=%s -f synthetic_count=%s`)\n' "$SEED" "$COUNT" "$SEED" "$COUNT"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Generate synthetic test files
@@ -745,6 +752,17 @@ jobs:
           EOF
       - name: Validate stale-divergence detection logic
         run: |
+          # Unit-checks the stale/dangling-mask detection on synthetic data, so
+          # the logic is guarded even if the live corpus run below is skipped or
+          # the fixtures fail to fetch. The live stale-mask gate runs inside the
+          # main BQL step.
+          #
+          # This body went missing in #1931: a comment block for the next step
+          # was inserted between `run: |` and the script, at a shallower indent,
+          # which ENDS the block scalar. The step kept its name, ran an empty
+          # script and passed for four months. actionlint reports that shape
+          # ("string should not be empty").
+          python3 scripts/compat-bql-test.py --self-test
       # Compare booked VALUES, not just shapes. The comprehensive test above
       # compares `check_match`, `accounts_match`, `posting_count_match` and
       # `error_presence_match` — how MANY postings there are and WHETHER there
@@ -1248,7 +1266,7 @@ jobs:
           BQL_TOTAL: ${{ steps.bql_compat.outputs.bql_total }}
       - name: Update summary
         run: |
-          cat >> $GITHUB_STEP_SUMMARY << EOF
+          cat >> "$GITHUB_STEP_SUMMARY" << EOF
           ## Beancount Compatibility Results
 
           ### Summary
@@ -1600,6 +1618,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
@@ -1733,7 +1753,7 @@ jobs:
           dir="${{ runner.temp }}/xdg-cache/rustledger/python-wasi"
           ls -la "$dir"
           sha256sum -c /tmp/cpython-before.sha256
-          if ls "$dir" | grep -q '^download\.zip\.tmp\.'; then
+          if compgen -G "$dir/download.zip.tmp.*" > /dev/null; then
             echo "::error::the CPython runtime was downloaded despite the cache hit"
             exit 1
           fi
@@ -1772,6 +1792,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
@@ -1919,6 +1941,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
@@ -2010,6 +2034,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: 1.100.0 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)

@@ -39,10 +39,13 @@ jobs:
   refresh:
     name: Check npmDepsHash
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # The default merge-commit checkout, with no token to push with: this job
       # only reads the lockfile and reports.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
@@ -85,6 +88,7 @@ jobs:
       - name: Report the value to set
         if: steps.hash.outputs.matches == 'false'
         run: |
+          # shellcheck disable=SC2016 # the single-quoted backticks are literal Markdown
           {
             echo "### npmDepsHash is stale"
             echo

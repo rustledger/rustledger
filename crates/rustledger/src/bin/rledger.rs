@@ -1,6 +1,6 @@
 //! rledger - Unified CLI for rustledger.
 //!
-//! A pure Rust implementation of Beancount with 10-30x faster performance.
+//! A pure Rust implementation of Beancount that is more than 10x faster.
 //!
 //! # Usage
 //!
@@ -88,7 +88,7 @@ use std::process::ExitCode;
 #[command(
     author,
     version,
-    about = "Pure Rust implementation of Beancount, 10-30x faster"
+    about = "Pure Rust implementation of Beancount, more than 10x faster"
 )]
 #[command(propagate_version = true)]
 struct Cli {

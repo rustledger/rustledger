@@ -59,10 +59,11 @@ pub struct Args {
 
     /// The beancount file to process, before or after the report name
     /// (`rledger report balances FILE` or `rledger report FILE balances`).
-    ///
-    /// Global, so clap accepts it after the report subcommand too: the
-    /// subcommands take no positionals of their own, so the two orders
-    /// cannot be confused.
+    //
+    // Not a `///` paragraph: clap prints every doc paragraph in `--help`.
+    // Global, so clap accepts it after the report subcommand too: the
+    // subcommands take no positionals of their own, so the two orders
+    // cannot be confused.
     #[arg(value_name = "FILE", global = true)]
     pub file: Option<PathBuf>,
 

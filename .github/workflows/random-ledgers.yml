@@ -1,0 +1,163 @@
+# Random-ledger differentials (scripts/gen-random-ledger.py,
+# scripts/random-ledger-diff.py; docs/development/random-ledgers.md).
+#
+# Every other correctness check runs on a fixed corpus. This one generates
+# fresh, valid ledgers every night (lots under every booking method,
+# interpolation, prices, pads, includes, ties, 28-digit amounts, plugins) and
+# compares, on each one:
+#
+#   1. fast paths: rledger with every fast path on against every one off
+#      (the switch list is scripts/random-ledger-switches.txt), byte for byte
+#      over check, a full posting dump, the reports and windowed reports;
+#   2. python: rledger against beancount 3.2.3 / beanquery 0.2.0 (errors,
+#      booked postings, balances, prices), normalized by compat-values.py,
+#      masking only documented deviations by ID.
+#
+# A divergence fails the job, names the seed, and attaches the generated and
+# the minimized ledger (artifact + step summary). Nothing is skipped: the
+# tools are asserted present before anything runs.
+#
+# Reproduce a nightly finding:
+#   gh workflow run random-ledgers.yml -f seed_start=<seed> -f seeds=1
+name: Random ledgers
+on:
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+    inputs:
+      seed_start:
+        description: 'First seed (default: derived from the run id)'
+        required: false
+        default: ''
+        type: string
+      seeds:
+        description: 'Seeds for the fast-path check (python gets a quarter)'
+        required: false
+        default: ''
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/gen-random-ledger.py
+      - scripts/random-ledger-diff.py
+      - scripts/random-ledger-switches.txt
+      - scripts/compat-values.py
+      - .github/workflows/random-ledgers.yml
+concurrency:
+  group: random-ledgers-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  random-ledgers:
+    name: Random-ledger differentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      # rust-cache intentionally omitted, as in compat.yml (LGPL-3.0
+      # license-check interaction); a nightly build costs nothing extra.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install beancount 3.2.3 and beanquery 0.2.0
+        run: |
+          python -m venv "$RUNNER_TEMP/bc"
+          "$RUNNER_TEMP/bc/bin/pip" install --quiet beancount==3.2.3 beanquery==0.2.0
+      - name: Assert the tools are present (no silent skips)
+        run: |
+          set -euo pipefail
+          # The python check imports beancount itself and refuses any other
+          # version; this makes a broken install red here, before the build.
+          "$RUNNER_TEMP/bc/bin/python" -I -c "import beancount, beanquery; assert beancount.__version__ == '3.2.3', beancount.__version__; assert beanquery.__version__ == '0.2.0', beanquery.__version__"
+          "$RUNNER_TEMP/bc/bin/bean-check" --version
+      - name: Build rledger
+        run: cargo build --release -p rustledger --no-default-features --bin rledger
+      - name: Choose seeds
+        id: seeds
+        env:
+          # Dispatch inputs enter only through env and are validated numeric.
+          INPUT_START: ${{ github.event.inputs.seed_start || '' }}
+          INPUT_SEEDS: ${{ github.event.inputs.seeds || '' }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          numeric() { [[ "$1" =~ ^[0-9]+$ ]]; }
+          if [ -n "$INPUT_START" ]; then
+            numeric "$INPUT_START" || { echo "::error::seed_start must be numeric"; exit 1; }
+            start=$INPUT_START
+          elif [ "$EVENT" = pull_request ]; then
+            start=1
+          else
+            # Fresh seeds every night.
+            start=$(( (RUN_ID % 100000) * 1000 + 1 ))
+          fi
+          if [ -n "$INPUT_SEEDS" ]; then
+            numeric "$INPUT_SEEDS" || { echo "::error::seeds must be numeric"; exit 1; }
+            count=$INPUT_SEEDS
+          elif [ "$EVENT" = pull_request ]; then
+            count=60
+          else
+            count=600
+          fi
+          py=$(( count / 4 > 0 ? count / 4 : 1 ))
+          {
+            echo "fast=$start-$(( start + count - 1 ))"
+            echo "python=$start-$(( start + py - 1 ))"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Random ledgers"
+            echo "fast-path seeds \`$start..$(( start + count - 1 ))\`, python seeds \`$start..$(( start + py - 1 ))\`"
+            echo "Reproduce: \`gh workflow run random-ledgers.yml -f seed_start=<seed> -f seeds=1\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Fast paths on vs off
+        id: fastpath
+        run: |
+          set -euo pipefail
+          python3 -I scripts/random-ledger-diff.py fastpath \
+            --rledger target/release/rledger --seeds "${{ steps.seeds.outputs.fast }}" \
+            --size 300 --big-every 100 --big-size 25000 --error-every 10 --each \
+            --jobs 4 --minimize-budget 900 --out "$RUNNER_TEMP/out/fastpath"
+      - name: Against Python beancount
+        id: python
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bc/bin/python" -I scripts/random-ledger-diff.py python \
+            --rledger target/release/rledger --seeds "${{ steps.seeds.outputs.python }}" \
+            --size 300 --error-every 10 --jobs 4 --minimize-budget 900 \
+            --out "$RUNNER_TEMP/out/python"
+      - name: Report
+        if: always()
+        run: |
+          for check in fastpath python; do
+            report="$RUNNER_TEMP/out/$check/report.md"
+            if [ -f "$report" ]; then
+              cat "$report" >> "$GITHUB_STEP_SUMMARY"
+              python3 -I - "$RUNNER_TEMP/out/$check/summary.json" <<'PYEOF'
+          import json, sys
+          s = json.load(open(sys.argv[1]))
+          for f in s["findings"]:
+              keys = ", ".join(d["key"] for d in f["divergences"][:3])
+              print(f"::error title=random ledger {s['check']}::seed {f['seed']} (size {f['size']}): {keys}")
+          for f in s["invalid"]:
+              print(f"::error title=random ledger {s['check']}::seed {f['seed']}: generated ledger rejected by rledger check")
+          PYEOF
+            else
+              echo "::error::$check produced no report"
+            fi
+          done
+      - name: Upload divergent and minimized ledgers
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: random-ledgers-${{ github.run_id }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 30

@@ -1,0 +1,9 @@
+# The fast-path switches `scripts/random-ledger-diff.py fastpath` turns off,
+# one NAME=VALUE per line. The check runs rledger once with none of these set
+# (every fast path on, the default) and once with all of them, and compares
+# the outputs byte for byte. A new fast path's escape hatch goes here.
+RLEDGER_STREAMING_PARSE=0   # whole-tree parse instead of the streamed one (ADR-0011)
+RLEDGER_TREELESS_PARSE=0    # build every item's tree (ADR-0012)
+RLEDGER_DIRECT_PARSE=0      # no direct token-to-directive conversion (ADR-0013)
+RLEDGER_PARALLEL_PARSE=0    # parse one region at a time
+RLEDGER_BOOKING_THREADS=1   # the sequential booking pass

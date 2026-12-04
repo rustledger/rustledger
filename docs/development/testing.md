@@ -296,6 +296,71 @@ observable, so a future divergence fails it.
 | `fuzz_green_eq_red` | The parser's green tree against its red-tree conversion |
 | `fuzz_format_roundtrip` and the formatter round-trip properties | That formatting never changes what a file means |
 
+### 7. Random-Ledger Differentials
+
+The checks above run on fixed inputs, and fuzzing mostly feeds the parser
+malformed text. `scripts/gen-random-ledger.py` writes rich, *valid* ledgers
+from a seed instead, and `scripts/random-ledger-diff.py` compares what
+rledger makes of them two ways.
+
+The generator is a pure function of `--seed`, `--size` and `--mix` (no clock,
+no environment): the same arguments give the same bytes. A ledger is several
+files (`main.beancount` includes `accounts.beancount` and one
+`journal/<year>.beancount` per year), and can hold:
+
+- lots at a per-unit, total or compound (`#`) cost, with lot dates and
+  labels, under every booking method (global and per-account `open`):
+  STRICT, FIFO, LIFO, HIFO, AVERAGE and NONE; partial, multi-lot and
+  exhausting sales; STRICT naming lots by cost, date or label; lot transfers;
+  merged lots; opening lots held short by equity;
+- elided amounts, `@` and `@@` prices, three currencies with conversions;
+- `pad` with `balance`, `balance` exact and with `~` tolerances, residuals
+  inside the inferred tolerance;
+- tags, links, metadata, `pushtag` / `pushmeta`, notes, events, a closed
+  account;
+- same-day ties (more per day as the size grows, so a large ledger takes the
+  parallel parse and booking paths);
+- amounts with up to 25 decimal places, every total kept within 28
+  significant digits;
+- the plugins `implicit_prices`, `check_closing`, `auto_accounts`,
+  `sellgains`, `check_commodity`, `leafonly`, `check_drained` and
+  `noduplicates`.
+
+It simulates the ledger as it writes it, so every ledger passes
+`rledger check` and `bean-check`, unless `--error <shape>` asks for exactly
+one error (an unbalanced transaction, a failing balance, an unopened or
+closed account, an oversold lot, an ambiguous STRICT match). The `python`
+mix leaves out what beancount does not support or rounds differently by
+design (AVERAGE booking, totals that do not divide evenly).
+
+The two checks:
+
+| Check | Compares |
+|-------|----------|
+| `fastpath` | rledger with every fast path on (the default) against every one switched off, and with `--each` against each one off on its own; byte for byte over `check` (text and JSON), a BQL dump of every posting with its location, booked cost, price, weight and running balance, `report balances / balsheet / income / register / holdings`, the same reports with `--from` / `--to` on the sale days the generator marks, and an `OPEN ON ... CLOSE ON` query. The default run is repeated once to tell nondeterminism apart. The switches are listed in `scripts/random-ledger-switches.txt`, one `NAME=VALUE` per line. |
+| `python` | rledger against beancount 3.2.3 / beanquery 0.2.0: whether each rejects the ledger and with which kinds of error, the booked postings, the per-account balances and the price entries. Everything is normalized by `scripts/compat-values.py`'s own functions. The only differences masked are deliberate deviations from [the compatibility report](../reference/compatibility.md), each by its ID (`B-1`, `B-3`, `B-15`) with a predicate that must explain the whole difference. |
+
+Every divergence is minimized (blocks are removed while the same divergence
+persists; the ledger is flattened to one file when that keeps it), and the
+seed and both ledgers are kept under `--out`:
+
+```bash
+# Inside nix develop
+cargo build --release -p rustledger --no-default-features --bin rledger
+python3 -I scripts/gen-random-ledger.py --seed 7 --size 400 --out /tmp/l7
+python3 -I scripts/random-ledger-diff.py fastpath --rledger target/release/rledger \
+    --seeds 1-200 --each --error-every 10 --big-every 100 --out /tmp/rl-fast
+# A venv with beancount==3.2.3 beanquery==0.2.0:
+venv/bin/python -I scripts/random-ledger-diff.py python --rledger target/release/rledger \
+    --seeds 1-50 --out /tmp/rl-python
+```
+
+The nightly `random-ledgers.yml` workflow runs both on fresh seeds (and a
+small fixed range on pull requests that touch the scripts). It asserts that
+beancount and beanquery are installed at those versions before anything
+runs, so it cannot skip, and on a divergence it fails, names the seed, and
+attaches the generated and minimized ledgers.
+
 ## Test Fixtures
 
 ### Parser Fixtures (`tests/fixtures/`)

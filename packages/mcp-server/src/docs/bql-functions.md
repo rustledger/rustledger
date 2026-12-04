@@ -5,7 +5,7 @@
 | Function | Description |
 |----------|-------------|
 | `sum(x)` | Sum of values |
-| `count()` | Count of rows |
+| `count(*)` | Count of rows |
 | `first(x)` | First value |
 | `last(x)` | Last value |
 | `min(x)` | Minimum value |

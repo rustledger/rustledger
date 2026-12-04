@@ -1,6 +1,6 @@
 # rustledger-validate
 
-Beancount validation with 26 error codes for ledger correctness.
+Beancount validation with 30 error codes for ledger correctness.
 
 ## Error Categories
 
@@ -14,6 +14,7 @@ Beancount validation with 26 error codes for ledger correctness.
 | E7xxx | Option errors |
 | E8xxx | Document errors |
 | E10xxx | Date warnings |
+| E11xxx | Budget warnings (malformed `custom "budget"`) |
 
 ## Example
 

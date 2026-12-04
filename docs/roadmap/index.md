@@ -7,7 +7,7 @@ work lives in the [CHANGELOG](https://github.com/rustledger/rustledger/blob/main
 ## Where we are
 
 Rustledger is a fast, Rust-native, Beancount-compatible plain-text accounting
-engine: 100% check / BQL / full-AST parity on the compatibility corpus, ~10–30×
+engine: 100% check / BQL / full-AST parity on the compatibility corpus, more than 10×
 faster than Python Beancount, with a property-tested pipeline, formal specs in
 CI, and a stable plugin ABI. The foundation is solid. That changes what the
 roadmap is *for*: the leverage now is less in raw speed and more in **removing
@@ -22,7 +22,6 @@ one of these.
 "99% compatible" is not a migration story; the last 1% is where trust is won or
 lost. The remaining gaps are narrow and worth closing completely:
 
-- **Arbitrary-precision decimal** ([#1240](https://github.com/rustledger/rustledger/issues/1240)) — the only known numeric divergence. `rust_decimal` caps at 28–29 digits; beancount uses Python's unbounded `Decimal`. This is the single most-cited reason a ledger could produce different numbers.
 - **Tooling parity** — a deliberate audit of `bean-price` / `bean-query` / `bean-report` against rustledger's equivalents at the flag and output level, so scripts and muscle memory port over unchanged.
 - **Plugin commutativity** — the one pipeline-invariant family not yet pinned (does plugin order matter where it shouldn't?). Needs a `COMMUTATIVE` marker on the plugin trait. See [Testing & Quality](./testing-and-quality.md).
 

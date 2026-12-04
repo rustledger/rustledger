@@ -125,6 +125,12 @@ so the numbers can be set beside it.
 rustledger (this commit), Tackler, ledger, hledger and Beancount 3 (with beanquery). Beancount 2
 was dropped in 2026-12; history entries from before then still hold its cells.
 
+**The rustledger build** is the binary the release ships (#3206): a `build` job runs
+`scripts/pgo-build.sh`, the release's own recipe (`[profile.release]`,
+`--no-default-features --features mimalloc`, profile-guided optimization trained on
+`rledger check` runs), uploads the binary once, and both timing jobs download it. The
+history records it as `versions.rustledger_build`, and the charts' versions line shows it.
+
 **Test data:**
 
 - hledger's synthetic journals, `generatejournal N 1000 10` (hledger's
@@ -242,6 +248,10 @@ nix develop .#bench
 
 The script:
 
+1. Builds `rledger` with `cargo build --release -p rustledger --no-default-features`, without
+   the mimalloc allocator and profile-guided optimization the release and the CI comparison use,
+   so it times a somewhat slower binary than users download (`scripts/pgo-build.sh` builds the
+   shipped one)
 1. Generates test ledgers (`.beancount` and `.ledger` formats)
 1. Runs hyperfine with 10 runs, 3 warmups (validation and balance benchmarks), parse caches disabled
 1. Outputs JSON and a formatted summary

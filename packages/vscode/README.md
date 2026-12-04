@@ -49,7 +49,10 @@ All features are provided by `rledger-lsp`:
 |---------|---------|-------------|
 | `rustledger.server.path` | `rledger-lsp` | Path to the rledger-lsp binary |
 | `rustledger.server.extraArgs` | `[]` | Extra arguments passed to rledger-lsp |
-| `rustledger.journalFile` | `""` | Root journal file (auto-discovered if empty) |
+| `rustledger.journalFile` | `""` | Root journal file, absolute or relative to the workspace folder (auto-discovered inside the workspace folder if empty; the only way to use a root above it) |
+| `rustledger.rootSearchMaxFiles` | `512` | Most files read while auto-discovering the root journal (1 to 100,000) |
+| `rustledger.rootSearchMaxBytes` | `67108864` | Most bytes read while auto-discovering the root journal, 64 MiB by default (1 to 1 GiB) |
+| `rustledger.amountColors` | `true` | Show a color swatch beside each amount for its sign (the swatch can disturb `rledger format` alignment) |
 | `rustledger.checkForUpdates` | `true` | Check for extension updates on startup |
 
 ## Commands
@@ -69,4 +72,4 @@ Check the Output panel (`View > Output`, select "rustledger" from the dropdown) 
 
 ## Multi-File Support
 
-The LSP automatically discovers your root journal file (`main.beancount`, `ledger.beancount`, etc.) and follows `include` directives for cross-file completions and diagnostics. Set `rustledger.journalFile` if auto-discovery doesn't find yours.
+The LSP automatically discovers your root journal file (`main.beancount`, `ledger.beancount`, etc.) and follows `include` directives for cross-file completions and diagnostics. It searches only inside the workspace folder that holds the opened file (with no workspace folder, the nearest `.git`, `.hg` or `.jj` directory below your home directory, else the file's own directory), and never reads ledgers outside it. Set `rustledger.journalFile` if auto-discovery doesn't find yours, or if your root journal is above the workspace folder.

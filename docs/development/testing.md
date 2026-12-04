@@ -12,7 +12,11 @@ rustledger uses multiple testing systems for different purposes:
 | **Integration Tests** | Test crate-level behavior | Before PRs |
 | **Property Tests** | Verify invariants with random inputs | Algorithm changes |
 | **TLA+ Specs** | Formal verification of critical algorithms | Booking/inventory changes |
-| **Compatibility Tests** | Compare against Python beancount | Nightly, major changes |
+| **Compatibility Tests** | Compare against Python beancount | Every PR and nightly |
+| **Drift guards** | Assert that two surfaces, or rustledger and beancount, agree | Changes to any surface or shared logic |
+| **Fuzzing** | Find crashes and green/red, streamed/whole and format divergences | Every PR (replay) and nightly (discovery) |
+| **Mutation Testing** | Find code the tests do not exercise | Monthly, and PRs to verified modules |
+| **Instruction counts** | Catch performance drift | Nightly, and every PR's benchmark comment |
 
 ## Quick Start
 
@@ -101,7 +105,7 @@ rustledger/
 │   ├── baselines/
 │   └── regressions/
 ├── spec/
-│   └── tla/                        # TLA+ specifications (19 specs)
+│   └── tla/                        # TLA+ specifications
 │       ├── FIFOCorrect.tla
 │       ├── Conservation.tla
 │       └── ...
@@ -241,6 +245,18 @@ cargo test -p rustledger-core tla_proptest
 ### 5. Compatibility Tests
 
 Compare rustledger against Python beancount to ensure identical behavior.
+The `compat.yml` workflow runs on every PR, on pushes to `main` and nightly,
+in four jobs:
+
+| Job | What it compares |
+|-----|------------------|
+| `compatibility-test` | `rledger check` and BQL over the corpus, booked values, and the booking, budget, capital-gains and returns fuzzers against beancount |
+| `python-gated-cargo-tests` | Cargo test suites that need Python tools (beancount, beanprice, beancount-options, the CPython WASI runtime): `upstream_checks_test`, `plugin_conformance`, `options_plugins_parity`, `bean_price_compat`, the lexer drift test and others |
+| `parse-error-parity` | Where beancount 3.2.3 and rledger report syntax errors (`scripts/compat-parse-error-parity.py`) |
+| `semantic-parity` | What beancount 3.2.3 and rledger make of each ledger after a full load: booking, interpolation, prices, tolerances, pads and balances, options and plugins (`scripts/compat-semantic-parity.py`) |
+
+Every check beancount can report has a row in the upstream check table
+saying what rledger does about it; see [Upstream checks](../reference/upstream-checks.md).
 
 **Test corpus (~800 files):** Most files are downloaded on demand; only
 `tests/compatibility/files/plugins/` is committed in-tree.
@@ -262,7 +278,23 @@ python3 scripts/compat-bql-test.py \
   --rledger ./target/release/rledger
 ```
 
-**CI:** Runs nightly at 3 AM UTC via `.github/workflows/compat.yml`
+**CI:** `.github/workflows/compat.yml`, on every PR and nightly at 3 AM UTC.
+
+### 6. Drift Guards
+
+When two code paths compute the same thing (a surface that cannot call
+`rledger check`'s pipeline directly, or the tree parse and the tree-less one),
+a test asserts that they agree on real inputs. A guard must compare the exact
+observable, so a future divergence fails it.
+
+| Guard | Compares |
+|-------|----------|
+| `rustledger-surface-parity-tests` (`surface_parity`) | Every ledger of the corpus through `rledger check`, WASM, the FFI component and the LSP; diagnostics compared exactly, with an allowlist that gives each legitimate difference a reason and fails once it is no longer needed |
+| `rustledger-loader/tests/surface_agreement` | One hand-written case per shape that broke a surface before |
+| `query_report_realization_parity_test` | `rledger query` against `rledger report` |
+| `streamed_parse_parity`, `fuzz_streamed_eq_whole` | The streamed and parallel parse against the whole-tree parse |
+| `fuzz_green_eq_red` | The parser's green tree against its red-tree conversion |
+| `fuzz_format_roundtrip` and the formatter round-trip properties | That formatting never changes what a file means |
 
 ## Test Fixtures
 
@@ -299,12 +331,25 @@ The downloaded corpus (~800 files) is organized by upstream source under
 | Workflow | Trigger | Tests Run |
 |----------|---------|-----------|
 | `ci.yml` | Push, PR | `cargo nextest run --all-features` (plus `cargo test --doc`) |
-| `compat.yml` | Nightly (3 AM UTC) | Full compatibility suite |
+| `compat.yml` | Push to `main`, PR, nightly (3 AM UTC) | Compatibility suite, Python-gated cargo tests, parse-error and semantic parity |
 | `tla.yml` | Changes to TLA+/`inventory.rs`/booking | TLA+ model checking |
-| `mutation.yml` | Monthly / PR to verified modules | Mutation testing (`cargo-mutants`) |
+| `mutation.yml` | Monthly / PR to verified modules | Mutation testing (`cargo-mutants`, see below) |
 | `fuzz.yml` | Nightly / PR to parser, query, booking | Fuzzing (see below) |
 | `miri.yml` | Weekly | Miri (undefined-behavior checks) |
 | `kani.yml` | Weekly / PR to core, booking | Kani model checking |
+| `plugin-platforms.yml` | Nightly | Plugin conformance on macOS and Windows |
+| `profile.yml` | Nightly | Instruction counts of the real `rledger` binary, gated against `scripts/perf-baseline.json` (see [Benchmarking](benchmarking.md)) |
+
+### Mutation testing
+
+`mutation.yml` mutates `rustledger-core`, `-parser`, `-booking`, `-validate`,
+`-loader` and `-plugin` monthly, each package in its own sharded jobs, and
+`rustledger-core` on a PR that touches a verified module. A shard fails when
+cargo-mutants' unmutated baseline does not pass or when it tested no mutants,
+so a run that could not test anything no longer goes green (#3220).
+`.cargo/mutants.toml` holds the shared settings (`copy_vcs = true`, since the
+parser's lexer drift test runs `git ls-files`), so a local
+`cargo mutants -p <crate>` runs the same way.
 
 ### Fuzzing: gate on PRs, discovery at night
 
@@ -342,10 +387,16 @@ cargo +nightly fuzz run fuzz_parse -- -runs=0         # replay the corpus, then 
 cargo +nightly fuzz run fuzz_parse -- -max_total_time=60
 ```
 
-Targets: `fuzz_parse`, `fuzz_parse_line`, `fuzz_green_eq_red`
-(rustledger-parser), `fuzz_query_parse`, `fuzz_query_execute`
-(rustledger-query), `fuzz_booking` (rustledger-booking), `fuzz_input_entry`
-(rustledger-ffi-wasi).
+Targets: `fuzz_parse`, `fuzz_parse_line`, `fuzz_green_eq_red`,
+`fuzz_streamed_eq_whole`, `fuzz_format_roundtrip` (rustledger-parser),
+`fuzz_options`, `fuzz_include_path` (rustledger-loader), `fuzz_query_parse`,
+`fuzz_query_execute` (rustledger-query), `fuzz_booking` (rustledger-booking),
+`fuzz_input_entry` (rustledger-ffi-wasi).
+
+Some regression directories are also replayed under `cargo test`
+(`green_equals_red_on_fuzz_regressions` replays
+`crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/`), so a fixed
+input is checked by every test run, not only by the fuzz job.
 
 ## Adding New Tests
 
@@ -412,6 +463,31 @@ proptest! {
 1. Add model check step to `.github/workflows/tla.yml`
 1. Optionally add proptest integration in `tla_proptest.rs`
 
+## Test Conventions
+
+- **Hermetic environment.** A test that writes files uses its own temporary
+  directory (`tempfile::tempdir()`), never a shared path. A test never
+  asserts what the developer's machine holds ("stdout is not a TTY", "no
+  `~/.config/rledger` exists", "this env var is unset"): inject the input
+  instead, and never `set_var` in tests that run in parallel.
+- **Availability-gated tests fail loudly somewhere.** A test that skips when
+  a tool (beancount, beanprice, the CPython WASI runtime) is missing must
+  run in the `python-gated-cargo-tests` job, which asserts that the tools
+  are present before it runs and fails if the log shows a skip. Add a new
+  gated suite to that job.
+- **Timing tests compare ratios, not times.** A "linear, not quadratic"
+  test times an input and one four times its size, asserts a bound well
+  below the quadratic ratio (9x against 16x), and retries a few times, so a
+  scheduling stall on a shared runner does not fail it. No absolute time
+  bounds.
+- **Process-wide counters run alone.** A test that asserts on a process-wide
+  counter runs in a child process of the test binary, so other tests'
+  work in the same process cannot satisfy it.
+- **Every Python deviation is pinned.** A deliberate difference from
+  beancount gets a regression test, as the
+  [compatibility policy](https://github.com/rustledger/rustledger/blob/main/AGENTS.md#python-compatibility-policy)
+  describes.
+
 ## Snapshot Testing
 
 Parser tests use `insta` for snapshot testing:
@@ -452,12 +528,17 @@ PROPTEST_CASES=10 cargo test proptest
 
 ### Compatibility tests fail to find beancount
 
-Run inside the nix development shell:
+Run inside the nix development shell, which provides beancount and
+beanquery:
 
 ```bash
 nix develop
-./scripts/compat-test.sh
+./scripts/fetch-compat-test-files.sh
 ```
+
+The Python-gated cargo tests look for `python3`; `RLEDGER_UPSTREAM_PYTHON`
+(`upstream_checks_test`) and `RLEDGER_BEANCOUNT_PYTHON` (the lexer drift
+test) name another interpreter.
 
 ### TLA+ model checking fails
 

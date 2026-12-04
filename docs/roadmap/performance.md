@@ -2,7 +2,7 @@
 
 > Part of the [rustledger roadmap](./index.md).
 
-Forward-looking performance work. rustledger is already more than 10x faster than Python Beancount on typical ledgers (about 16x checking and 24x for a balance report on the 10K-transaction nightly benchmark, cold); this tracks the remaining optimizations and ideas, not what has already shipped.
+Forward-looking performance work. rustledger is already more than 10x faster than Python Beancount on typical ledgers (see [Performance](../reference/performance.md) for the current nightly figures); this tracks the remaining optimizations and ideas, not what has already shipped.
 
 ## Now / In progress
 
@@ -30,13 +30,13 @@ Aspirational ideas; not yet committed and may not pan out.
 | Item | Notes |
 |------|-------|
 | Query-result caching / materialized views | Cache or pre-materialize results of repeated BQL queries (e.g. balance/inventory rollups) so dashboards and watch-mode workflows avoid recomputing from scratch. Needs an invalidation story tied to ledger changes. Exploratory. |
-| Streaming / large-ledger handling | Process very large ledgers without holding the full directive set in memory at once — streaming parse/validate and chunked computation for ledgers that exceed comfortable memory budgets. Exploratory; depends on demand for 1M+ transaction files. |
-| Further parallelism | Extend rayon-based parallelism into additional independent stages where profiling shows multi-core headroom, keeping order-sensitive steps (sorting, booking) sequential. The inverse is also open: validation *already* uses rayon, and on small ledgers its plumbing (~9% of instructions in a profile) is pure overhead — a size threshold that runs serially below N directives may help typical-ledger latency more than adding parallelism would. Exploratory. |
+| Streaming / large-ledger handling | The loader already parses a file a chunk of items at a time and drops each chunk's syntax tree ([ADR-0011](../reference/adr/0011-streamed-loader-parse.md)), and the load cache is written to disk as a stream, but the full directive set is still held in memory through booking and validation. Processing ledgers that exceed comfortable memory budgets would need streaming validation and chunked computation as well. Exploratory; depends on demand for 1M+ transaction files. |
+| Further parallelism | A large file is already parsed on up to 4 threads ([ADR-0011](../reference/adr/0011-streamed-loader-parse.md#parallel-regions-3191)), and a ledger of 16,384 directives or more is booked on up to 4 threads, with lot matching and applying each transaction kept on one thread in order. Extend rayon-based parallelism into other independent stages only where profiling shows multi-core headroom, keeping order-sensitive steps sequential. The inverse is also open: validation *already* uses rayon, and on small ledgers its plumbing (~9% of instructions in a profile) is pure overhead — a size threshold that runs serially below N directives may help typical-ledger latency more than adding parallelism would. Exploratory. |
 | Formatter allocation churn | `format_directives` is ~40% allocator-bound on large output — a fresh `String` / `format!` per line and per amount (measured with the `profile_format` example). The lever is rendering into one reused buffer. Deferred: `rledger format` is an occasional command, off the per-check hot path, so only worth it if it surfaces for a real user. |
 
 ## Notes
 
-- Benchmark each change with `cargo bench --bench pipeline_bench`; nightly CI tracks results on the benchmarks branch.
+- Measure each change with `scripts/instr-bench.py`, the deterministic instruction-count suite that runs the real `rledger` binary under cachegrind; the nightly `profile.yml` run fails and opens a `perf-drift` issue when a workload drifts more than 10% above `scripts/perf-baseline.json`, and the PR benchmark reports the per-workload change. `cargo bench --bench pipeline_bench` remains for wall-clock Criterion runs. See [Benchmarking](../development/benchmarking.md).
 - Per-subsystem cachegrind harnesses exist as `profile_*` examples (`pipeline` / `query` / `booking` / `validate` / `format` / `import`): build with `--profile profiling`, then run under `valgrind --tool=cachegrind` + `cg_annotate`.
 - The booking lot inventory's `imbl::Vector` cost (~20% on cost-heavy ledgers) is a **deliberate** trade for O(1) BQL JOURNAL snapshots (#1086, documented on `core::Inventory`) — not a target; don't revert it to `Vec`.
 - Only pursue arena/mmap/streaming work if profiling shows the corresponding bottleneck on real workloads — correctness first.

@@ -232,11 +232,16 @@ rledger report ledger.beancount holdings
 Output:
 
 ```
-Account                   Units     Cost Basis    Market Value    Gain/Loss
-─────────────────────────────────────────────────────────────────────────────
-Assets:Brokerage:AAPL     10.00     1,500.00 USD   1,750.00 USD   +250.00 USD
-Assets:Brokerage:GOOGL     5.00     2,000.00 USD   2,100.00 USD   +100.00 USD
+Holdings
+================================================================================
+
+Account                                                   Units   Curr   Cost Basis   Curr
+--------------------------------------------------------------------------------
+Assets:Bank                                              687.50    USD       687.50    USD
+Assets:Brokerage:AAPL                                         2   AAPL       300.00    USD
 ```
+
+The report lists units and cost basis. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
 
 ### Investment Returns
 
@@ -435,9 +440,9 @@ TOTAL       net realized gain          660 USD
 
 | Option | Description |
 |--------|-------------|
-| `--account <PREFIX>` | Only disposals from accounts under this prefix. |
-| `--year <YYYY>` | Only disposals in this calendar/tax year. |
-| `--end <YYYY-MM-DD>` | Exclude disposals after this date. |
+| `-a, --account <PREFIX>` | Only disposals from accounts under this prefix. |
+| `-y, --year <YYYY>` | Only disposals in this calendar/tax year. |
+| `-e, --end <YYYY-MM-DD>` | Exclude disposals after this date. |
 | `--long-term-days <N>` | Override the long-term threshold with a fixed day count (held strictly more than `N` days is long-term). |
 | `--irr` | Add the annualized realized return of each closed lot, plus a pooled rate per term and currency (see below). |
 
@@ -601,7 +606,7 @@ one decimal would report `0.2` for a true `0.22580645`.
 
 | Option | Description |
 |--------|-------------|
-| `--account <PREFIX>` | Only accounts starting with this prefix — the same raw prefix test `balances`, `holdings`, `journal` and `networth` use, so one value selects the same accounts everywhere. (Budget *coverage* under `--children` is matched by account component instead; see below.) |
+| `-a, --account <PREFIX>` | Only accounts starting with this prefix — the same raw prefix test `balances`, `holdings`, `journal` and `networth` use, so one value selects the same accounts everywhere. (Budget *coverage* under `--children` is matched by account component instead; see below.) |
 | `--from <YYYY-MM-DD>` | Window start, inclusive. Defaults to the start of the year being reported on (the year of `--to`), not the current year. |
 | `--to <YYYY-MM-DD>` | Window end, **exclusive**. Defaults to *tomorrow*, so the default window includes today's own spending. Because it is exclusive, `--from X --to X` is an empty window and is rejected. |
 | `--year <YYYY>` / `--time <EXPR>` | The window as a calendar year or in Fava's time-filter syntax; see [Date windows](#date-windows). Budget sums the postings inside the window itself rather than clamping, which gives the same figures. |
@@ -693,7 +698,17 @@ for.
 
 ```bash
 rledger report ledger.beancount networth
+rledger report ledger.beancount networth -p yearly -c USD
 ```
+
+| Option | Description |
+|--------|-------------|
+| `-p, --period <PERIOD>` | Group by period: `daily`, `weekly`, `monthly` (default) or `yearly` |
+| `-c, --currency <CURRENCY>` | Only this currency |
+| `-a, --account <ACCOUNT>` | Only accounts starting with this prefix |
+| `--no-zero` | Hide zero balances |
+
+Amounts are not converted at prices: each currency and commodity is summed in its own units.
 
 ### Statistics
 
@@ -705,12 +720,29 @@ Output:
 
 ```
 Ledger Statistics
-─────────────────
-Transactions:     1,234
-Accounts:            45
-Commodities:          3
-Directives:       1,456
-Date range:       2020-01-01 to 2024-03-15
+========================================
+
+File: ledger.beancount
+
+Date Range:
+  First: 2024-01-05
+  Last:  2024-01-07
+
+Directives:
+  Transactions:            3
+  Postings:                6
+  Accounts:                5
+  Commodities:             0
+  Balance Assertions:      0
+  Prices:                  1
+  Pads:                    0
+  Events:                  0
+  Notes:                   0
+  Documents:               0
+  Queries:                 0
+  Custom:                  0
+
+Total Directives:          9
 ```
 
 ### Output Formats

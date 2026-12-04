@@ -16,15 +16,12 @@ bug that property tests and types don't already rule out.
 
 ## Now / In progress
 
-| Item | Notes |
-|------|-------|
-| Restore the TLA+ trace → Rust-test converter | The counterexample-driven workflow that turned the FIFO TLC trace into `tla_fifo_bug_test.rs` is currently missing. Bring back automated conversion of TLC counterexamples into Rust regression tests so future bugs become pinned tests by default. |
+Nothing is in progress; the next items are below.
 
 ## Next
 
 | Item | Notes |
 |------|-------|
-| Pad-directive TLA+ spec | Model the balance-padding algorithm and its invariants. Previously listed as a candidate spec; well-scoped to add alongside the existing 16 CI-checked specs. |
 | Expand Kani proofs: decimal arithmetic | Add Kani harnesses over decimal arithmetic (addition, scaling, rounding) to bound-check overflow and precision behavior in the core. |
 | Expand Kani proofs: inventory reductions | Prove inventory reduction operations (lot selection and quantity decrement) against the same invariants the TLA+ booking specs check — conservation and non-negative inventory. |
 

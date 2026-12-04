@@ -5,7 +5,13 @@ replacing the hand-rolled JSON-RPC wire shape of `rustledger-ffi-wasi`. Part of
 the WASI-p1 → p2 migration ([#1384](https://github.com/rustledger/rustledger/issues/1384)).
 
 `wit/world.wit` is the single source of truth for the wire shape; `src/lib.rs`
-and `src/convert.rs` implement the `rustledger` world's exports.
+and `src/convert.rs` implement the `rustledger` world's exports. The contract
+is `rustledger:ledger@5.x`; the `package` line of `world.wit` gives the exact
+version, and its doc comments say what changed in each version. 5.0.0 added
+the ledger's experimental `use_total_cost_lot_matching` option: it is reported
+in `ledger-options`, and every free `builder` / `format` function that takes
+directives back gains a `use-total-cost-lot-matching` parameter (pass the value
+`info()` reported), so a sale booked at its stated total converts back.
 
 ## Status
 
@@ -13,10 +19,12 @@ and `src/convert.rs` implement the `rustledger` world's exports.
   released: the built wasip2 component is shipped as a prebuilt `.wasm` artifact
   on GitHub releases (v0.16.3+).
 - **The full export surface is implemented and builds as a real wasip2
-  component**, across four interfaces: `ledger` (load / validate / query / batch
+  component**, across five interfaces: `ledger` (load / validate / query / batch
   + their `-file` variants, plus a stateful `session` resource), `builder`
   (create / create-batch / filter / clamp / query-entries), `util` (types /
-  is-encrypted / get-account-type), `format` (source / file / entry / entries).
+  is-encrypted / get-account-type), `format` (source / file / entry / entries /
+  loaded), `importer` (identify / infer / extract). It imports one host
+  interface, `host` (`decrypt`, for encrypted ledgers).
 - Exports reuse `rustledger-ffi-wasi`'s loader/query/ops logic via shared
   helpers; the core→WIT conversion lives in `src/convert.rs` (core directives
   map straight to WIT — there is no JSON DTO middle layer).
@@ -82,7 +90,9 @@ to a loaded, booked ledger held inside the component. The host constructs one
 set the host already holds — `from-entries` / `from-entries-with-options(entries,
 options)`, the latter carrying the ledger's options so `query` classifies with
 its `name-*` roots, 3.7.0/#1766), then runs
-`info` (materialize the load result once), `query`, `filter`, and `clamp`
+`info` (materialize the load result once), `account-type`, `query`, `filter`,
+`clamp`, `dedup` (flag import candidates that duplicate a held entry) and
+`format` (render the held entries with the ledger's display precision)
 against the *held* ledger. Because the booked core directives stay inside the
 component, these calls re-use the parse/booking with no re-parse and no
 re-render — where the free `load`/`query`/`clamp` functions re-parse `source`
@@ -94,8 +104,11 @@ directive representation.
 (`util.types` / `util.isEncrypted` / `util.getAccountType`).
 
 **Format** (`interface format`) — `format-source` / `-file` / `-entry` /
-`-entries`; the entry variants reuse the builder input conversion +
+`-entries` / `-loaded`; the entry variants reuse the builder input conversion +
 `canonicalize_directives`.
+
+**Importer** (`interface importer`) — `identify` / `infer` / `extract`: the
+`rledger extract` engine over statement bytes the host passes in.
 
 ## Modeling decisions (and what the translation surfaced)
 

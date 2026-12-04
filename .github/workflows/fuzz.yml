@@ -1,8 +1,8 @@
 # Fuzzing workflow — a regression GATE on PRs, DISCOVERY at night.
 #
-# The split matters. A PR run replays the corpus and adds a few seconds of
-# mutation: it answers "did this change break an input we already know is
-# interesting", which is the question a PR needs answered in seconds. Finding
+# The split matters. A PR run replays the corpus and does no mutation: it
+# answers "did this change break an input we already know is interesting",
+# which is the question a PR needs answered in minutes, not hours. Finding
 # genuinely NEW bugs needs minutes of mutation and belongs on the nightly
 # schedule, where latency costs nothing.
 #
@@ -86,7 +86,10 @@ jobs:
   fuzz:
     name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Per target, because loading the corpus costs very different amounts:
+    # most targets replay theirs in under three minutes, the two seeded parser
+    # oracles below take ten to thirty. See `replay_budget`.
+    timeout-minutes: ${{ matrix.timeout || 50 }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +98,21 @@ jobs:
         # near-identical job blocks that each carried their own copy of the
         # duration logic, crash check and upload steps — four places to keep in
         # step, which is three too many.
+        #
+        # Optional keys:
+        #   seed_from       other targets' corpora, added to this one on EVERY
+        #                   run.
+        #   bootstrap_from  the same, but only while the `fuzz-corpus` branch
+        #                   holds nothing for this target yet.
+        #   replay_budget   seconds a discovery run allows for loading the
+        #                   corpus, ON TOP of the mutation budget (default 300;
+        #                   the other targets load in 0-170 s). libFuzzer's
+        #                   `-max_total_time` counts from process start and
+        #                   does not interrupt the load, so without this
+        #                   allowance the load comes out of the mutation time.
+        #   timeout         job minutes (default 50). Must hold the build, the
+        #                   fuzz step (replay_budget + mutation budget) and
+        #                   `cmin`, which costs about one more corpus replay.
         include:
           - target: fuzz_parse
             crate: rustledger-parser
@@ -104,12 +122,24 @@ jobs:
             crate: rustledger-parser
           # The streamed parse against the whole-tree one (ADR-0011). Seeded
           # from the two parser corpora until the nightly run has built its own.
+          # Each input runs eighteen streamed and parallel parse configurations,
+          # so the ~33k-input bootstrap seed takes ~32 minutes to load on a
+          # hosted runner, and `cmin` as long again. In a flat 45-minute job it
+          # never reached mutation and never published a corpus of its own, so
+          # it was re-seeded from scratch every night.
           - target: fuzz_streamed_eq_whole
             crate: rustledger-parser
-            seed_from: fuzz_parse fuzz_green_eq_red
+            bootstrap_from: fuzz_parse fuzz_green_eq_red
+            replay_budget: 2700
+            timeout: 150
+          # Seeded from `fuzz_parse` on every run, deliberately (see the seed
+          # step). The formatter's certifier re-parses and re-emits each input,
+          # so its ~25k-input corpus takes ~9 minutes to load.
           - target: fuzz_format_roundtrip
             crate: rustledger-parser
             seed_from: fuzz_parse
+            replay_budget: 1200
+            timeout: 90
           - target: fuzz_query_parse
             crate: rustledger-query
           - target: fuzz_query_execute
@@ -173,7 +203,17 @@ jobs:
             # A target with `seed_from` also takes that target's corpus: the
             # formatter round-trip oracle checks every input the parser's
             # fuzzer ever found interesting, not only its own discoveries.
-            for source in ${{ matrix.target }} ${{ matrix.seed_from }}; do
+            # `bootstrap_from` only starts a target that has no corpus yet: once
+            # a nightly run has published one, minimized for this target, adding
+            # the donor corpora back would only make every run load (and `cmin`
+            # drop) thousands of inputs that add nothing.
+            sources="${{ matrix.target }} ${{ matrix.seed_from }}"
+            if [ -n "${{ matrix.bootstrap_from }}" ] \
+              && ! git ls-tree --name-only FETCH_HEAD -- "${{ matrix.target }}" | grep -q .; then
+              echo "corpus: bootstrapping ${{ matrix.target }} from ${{ matrix.bootstrap_from }}"
+              sources="$sources ${{ matrix.bootstrap_from }}"
+            fi
+            for source in $sources; do
               if git ls-tree --name-only FETCH_HEAD -- "$source" | grep -q .; then
                 git archive FETCH_HEAD "$source" \
                   | tar -x -C "$CORPUS" --strip-components=1
@@ -203,8 +243,8 @@ jobs:
           case "${{ github.event_name }}" in
             schedule)
               # Discovery. Latency does not matter here, so this is where the
-              # real mutation budget goes. Kept under the job's 45-minute
-              # timeout with room for the build and for cmin.
+              # real mutation budget goes: 30 minutes of mutation AFTER the
+              # corpus has loaded (see `replay_budget` on the matrix).
               echo "seconds=1800" >> "$GITHUB_OUTPUT"
               echo "kind=discovery" >> "$GITHUB_OUTPUT"
               ;;
@@ -213,39 +253,96 @@ jobs:
               echo "kind=discovery" >> "$GITHUB_OUTPUT"
               ;;
             *)
-              # Regression gate. The corpus replay below is the substance; this
-              # is a small opportunistic top-up, not a search.
-              echo "seconds=30" >> "$GITHUB_OUTPUT"
+              # Regression gate: the corpus replay below and nothing else.
+              echo "seconds=0" >> "$GITHUB_OUTPUT"
               echo "kind=gate" >> "$GITHUB_OUTPUT"
               ;;
           esac
 
-      # Replay every known-interesting input once and exit. This is the actual
-      # PR gate: `-runs=0` re-executes the whole corpus, catching a change that
-      # breaks anything the fuzzer has ever found, in seconds rather than
-      # minutes. It cannot find NEW bugs in NEW code paths; that is the nightly
-      # run's job, and the trade this file's header describes.
+      # The PR gate: re-execute every known-interesting input once, catching a
+      # change that breaks anything the fuzzer has ever found. It cannot find
+      # NEW bugs in NEW code paths; that is the nightly run's job, and the trade
+      # this file's header describes.
+      #
+      # Each input runs on its own in libFuzzer's file mode, spread over every
+      # core. A gate needs only that each input runs once, not the coverage
+      # bookkeeping a `-runs=0` corpus load does, and a corpus load is serial:
+      # `fuzz_streamed_eq_whole` took 32 minutes for one. This step used to be
+      # followed by a 30-second "top-up" fuzz run, but `-max_total_time` counts
+      # from process start and every corpus here takes longer than 30 s to load,
+      # so the top-up never mutated anything. It only replayed the corpus a
+      # second time, serially, which pushed the streamed target past its
+      # timeout on every PR.
+      #
+      # Discovery runs skip this step: the fuzz step's corpus load executes the
+      # same inputs and fails the same way on a crash.
       - name: Replay the corpus (regression check)
-        if: steps.check.outputs.should_run == 'true'
+        if: steps.check.outputs.should_run == 'true' && steps.mode.outputs.kind == 'gate'
         run: |
           set -euo pipefail
           cd "crates/${{ matrix.crate }}"
-          cargo +nightly fuzz run ${{ matrix.target }} -- \
-            -runs=0 \
-            -max_len=4096 \
-            2>&1 | tee replay-output.txt
+          cargo +nightly fuzz build ${{ matrix.target }}
+          bin="fuzz/target/$(rustc +nightly -vV | sed -n 's/^host: //p')/release/${{ matrix.target }}"
+          corpus="fuzz/corpus/${{ matrix.target }}"
+          artifacts="fuzz/artifacts/${{ matrix.target }}"
+          mkdir -p "$artifacts"
+          total=$(find "$corpus" -type f | wc -l)
+          echo "replaying $total inputs on $(nproc) workers"
+          # A crash makes its batch exit non-zero, so xargs does too (the rest
+          # of that batch is not run; the crash is the news).
+          if ! find "$corpus" -type f -print0 \
+            | xargs -0 -r -n 200 -P "$(nproc)" "$bin" -max_len=4096 \
+              > replay-output.txt 2>&1; then
+            tail -60 replay-output.txt
+            # File mode writes no artifact of its own, but it logs `Running:`
+            # before each input and `Executed` after, so an input that never
+            # got its `Executed` line is the one that crashed. Copy it to
+            # where the crash upload step looks.
+            comm -23 \
+              <(sed -n 's/^Running: //p' replay-output.txt | sort) \
+              <(sed -n 's/^Executed \(.*\) in [0-9]* ms$/\1/p' replay-output.txt | sort) \
+              | while IFS= read -r input; do
+                  cp "$input" "$artifacts/crash-$(basename "$input")"
+                  echo "::error::crashing input: $input"
+                done
+            echo "::error::corpus replay failed; see the output above"
+            exit 1
+          fi
+          # Count rather than trust: every input must have actually run.
+          ran=$(grep -c '^Executed ' replay-output.txt || true)
+          if [ "$ran" -ne "$total" ]; then
+            tail -60 replay-output.txt
+            echo "::error::replayed $ran of $total corpus inputs"
+            exit 1
+          fi
+          echo "replayed all $total inputs"
 
+      # One libFuzzer process: it loads (replays) the corpus, then mutates.
+      # `-max_total_time` counts from process start and does not interrupt the
+      # load, so the load is budgeted separately (`replay_budget`) and added on
+      # top. The loop records when loading finished (the INITED line) so the
+      # last step can check that mutation actually happened.
       - name: Fuzz
-        if: steps.check.outputs.should_run == 'true'
+        if: steps.check.outputs.should_run == 'true' && steps.mode.outputs.kind == 'discovery'
         run: |
           set -euo pipefail
           cd "crates/${{ matrix.crate }}"
-          echo "Fuzzing ${{ matrix.target }} for ${{ steps.mode.outputs.seconds }}s (${{ steps.mode.outputs.kind }})"
+          seconds=${{ steps.mode.outputs.seconds }}
+          replay=${{ matrix.replay_budget || 300 }}
+          echo "Fuzzing ${{ matrix.target }}: up to ${replay}s to load the corpus, then ${seconds}s of mutation"
+          rm -f fuzz-inited.txt
+          date +%s > fuzz-started.txt
           cargo +nightly fuzz run ${{ matrix.target }} -- \
-            -max_total_time=${{ steps.mode.outputs.seconds }} \
+            -max_total_time=$((replay + seconds)) \
             -max_len=4096 \
             -print_final_stats=1 \
-            2>&1 | tee fuzz-output.txt
+            2>&1 \
+            | while IFS= read -r line; do
+                printf '%s\n' "$line"
+                case "$line" in *INITED*) date +%s > fuzz-inited.txt ;; esac
+              done \
+            | tee fuzz-output.txt
+          date +%s > fuzz-ended.txt
 
       - name: Check for crashes
         if: steps.check.outputs.should_run == 'true'
@@ -296,9 +393,11 @@ jobs:
 
       # Minimize before publishing: an unminimized corpus grows without bound
       # and every future PR pays for it on replay. `cmin` preserves coverage
-      # while dropping redundant inputs.
+      # while dropping redundant inputs. A manual run minimizes too, without
+      # publishing, so that it rehearses the whole nightly job against its
+      # timeout.
       - name: Minimize the corpus
-        if: steps.check.outputs.should_run == 'true' && github.event_name == 'schedule'
+        if: steps.check.outputs.should_run == 'true' && steps.mode.outputs.kind == 'discovery'
         run: |
           set -euo pipefail
           cd "crates/${{ matrix.crate }}"
@@ -321,12 +420,49 @@ jobs:
           {
             echo "## Fuzz Results: ${{ matrix.target }}"
             echo ""
-            echo "Mode: ${{ steps.mode.outputs.kind }} (${{ steps.mode.outputs.seconds }}s of mutation, after a full corpus replay)"
-            echo ""
-            echo '```'
-            tail -20 "crates/${{ matrix.crate }}/fuzz-output.txt" || true
-            echo '```'
+            if [ "${{ steps.mode.outputs.kind }}" = gate ]; then
+              echo "Mode: gate (every corpus input replayed once, no mutation)"
+            else
+              echo "Mode: discovery (${{ steps.mode.outputs.seconds }}s of mutation after the corpus load)"
+              echo ""
+              echo '```'
+              tail -20 "crates/${{ matrix.crate }}/fuzz-output.txt" || true
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # A discovery run that spends its budget loading the corpus finds nothing
+      # and, before this check, still went green. That is how the two seeded
+      # parser oracles went from "fuzzed nightly" to "replayed nightly, then
+      # cancelled" without anyone being told. Last on purpose: the corpus has
+      # already been minimized and uploaded, so a short night still publishes
+      # what it loaded and found.
+      - name: Check that the run reached mutation
+        if: steps.check.outputs.should_run == 'true' && steps.mode.outputs.kind == 'discovery'
+        run: |
+          set -euo pipefail
+          cd "crates/${{ matrix.crate }}"
+          seconds=${{ steps.mode.outputs.seconds }}
+          if [ ! -s fuzz-inited.txt ]; then
+            echo "::error::${{ matrix.target }} never finished loading its corpus (no INITED line), so it did no mutation"
+            exit 1
+          fi
+          load=$(( $(cat fuzz-inited.txt) - $(cat fuzz-started.txt) ))
+          mutation=$(( $(cat fuzz-ended.txt) - $(cat fuzz-inited.txt) ))
+          # Units executed after INITED: the total minus those the load ran.
+          loaded=$(sed -n 's/^#\([0-9]*\)[[:space:]]*INITED.*/\1/p' fuzz-output.txt | head -1)
+          executed=$(sed -n 's/^stat::number_of_executed_units: *//p' fuzz-output.txt | head -1)
+          runs=$(( ${executed:-0} - ${loaded:-0} ))
+          report="corpus load ${load}s (${loaded:-?} inputs, budget ${{ matrix.replay_budget || 300 }}s); mutation ${mutation}s, $runs runs (budget ${seconds}s)"
+          echo "$report"
+          echo "$report" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$runs" -le 0 ] || [ "$mutation" -lt $(( seconds / 2 )) ]; then
+            echo "::error::${{ matrix.target }} spent its budget loading the corpus: $report. Raise its replay_budget and timeout, or shrink what it is seeded with."
+            exit 1
+          fi
+          if [ "$mutation" -lt "$seconds" ]; then
+            echo "::warning::${{ matrix.target }}'s corpus load overran its replay_budget: $report"
+          fi
 
   # Publish the night's corpus to the `fuzz-corpus` data branch so tomorrow's
   # PRs replay everything tonight discovered. Mirrors how profile.yml maintains

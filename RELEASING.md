@@ -155,6 +155,22 @@ cargo check --workspace --all-features --all-targets
 ( cd crates/rustledger-wasm && wasm-pack build --target web --release )
 ```
 
+Then dry-run the release build on the release branch once it is pushed. No PR
+job builds the cross-compiled targets, the macOS and Windows PGO steps or the
+packaging, so without this the tag is the first time they run. A dry run
+builds every artifact the release would, from any ref, and creates no release
+and publishes nothing:
+
+```bash
+gh workflow run release-build.yml -f tag=release/vX.Y.Z -f dry_run=true
+gh run list --workflow=release-build.yml --limit 1   # then `gh run watch <id>`
+```
+
+The archives stay on the run as workflow artifacts (`gh run download <id>`),
+labelled `v0.0.0-dry-run` since a branch name is not a version, if
+you want to try one. A dry run skips the tag-versus-crate version check; the
+real run still makes it.
+
 ### 4. Open a release PR
 
 ```bash
@@ -244,6 +260,9 @@ pin are listed under `excluded` until this is done (see
 | macOS ARM64 | `aarch64-apple-darwin` |
 | Windows x64 | `x86_64-pc-windows-msvc` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` |
+
+Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
+asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 ### VS Code extension
 

@@ -10,6 +10,15 @@
 # 3. Build FFI-WASI package
 # 4. Create GitHub Release with all artifacts
 #
+# DRY RUN
+# -------
+# `gh workflow run release-build.yml -f tag=main -f dry_run=true` builds every
+# artifact from any ref (branch, tag or SHA) exactly as a release would, and
+# stops there: no version check, no GitHub Release, nothing published. The
+# archives stay on the run as workflow artifacts. It is the only way to run the
+# cross, PGO (macOS, Windows) and packaging steps before a tag, since no PR
+# job builds them.
+#
 # SECRETS REQUIRED
 # ----------------
 # - BOT_CLIENT_ID / BOT_PRIVATE_KEY: GitHub App for creating release (triggers release-publish.yml)
@@ -22,15 +31,27 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (e.g., v0.1.0)'
+        description: 'Tag to release (e.g., v0.1.0). With dry_run, any ref: a branch, tag or SHA'
         required: true
         type: string
+      dry_run:
+        description: 'Build every artifact, but skip the version check and create no release'
+        required: false
+        type: boolean
+        default: false
+# Read-only. The one job that writes, `release`, authenticates with the GitHub
+# App token (so that its release event triggers release-publish.yml), never
+# with GITHUB_TOKEN, and nothing here publishes to crates.io, so no job needs
+# `contents: write` or `id-token: write` from this token.
 permissions:
-  contents: write
-  id-token: write # Required for crates.io trusted publishing (OIDC)
+  contents: read
 env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # The version in asset names and package versions. A dry run's ref can be a
+  # branch such as `release/v1.2.3`, whose `/` would break the archive paths
+  # and which `vsce` and npm reject as a version, so it gets a fixed semver.
+  ASSET_TAG: ${{ inputs.dry_run && 'v0.0.0-dry-run' || inputs.tag || github.ref_name }}
 jobs:
   # Validate that tag version matches rustledger crate version
   validate-version:
@@ -46,6 +67,8 @@ jobs:
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - name: Validate tag matches rustledger crate version
+        # A dry run builds a branch or SHA whose version no tag matches.
+        if: ${{ !inputs.dry_run }}
         run: |
           # Extract version from tag (strip 'v' prefix)
           TAG_VERSION="${RELEASE_TAG#v}"
@@ -128,7 +151,7 @@ jobs:
           tool: cross
       - name: Install cargo-pgo
         if: matrix.pgo
-        run: cargo install cargo-pgo
+        run: cargo install cargo-pgo --locked
       - name: Generate benchmark for PGO (Windows)
         if: matrix.pgo && runner.os == 'Windows'
         shell: pwsh
@@ -177,11 +200,11 @@ jobs:
           scripts/pgo-build.sh ${{ matrix.target }}
 
           # Build LSP separately (no PGO needed)
-          cargo build --release --target ${{ matrix.target }} -p rustledger-lsp
+          cargo build --locked --release --target ${{ matrix.target }} -p rustledger-lsp
 
           # Build the agent-native CLI (ag-rledger) separately — feature-gated
           # (pulls agcli/tokio), no PGO.
-          cargo build --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+          cargo build --locked --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
       - name: Build with PGO (Windows)
         if: matrix.pgo && runner.os == 'Windows'
         shell: pwsh
@@ -189,7 +212,7 @@ jobs:
           $benchmarkPath = Join-Path $env:RUNNER_TEMP "benchmark.beancount"
 
           # Step 1: Build instrumented binary
-          cargo pgo build -- --no-default-features --features mimalloc
+          cargo pgo build -- --locked --no-default-features --features mimalloc
 
           # Step 2: Run workload to collect profile data
           for ($i = 0; $i -lt 10; $i++) {
@@ -197,14 +220,14 @@ jobs:
           }
 
           # Step 3: Build optimized binary using profile data
-          cargo pgo optimize build -- --no-default-features --features mimalloc
+          cargo pgo optimize build -- --locked --no-default-features --features mimalloc
 
           # Build LSP separately (no PGO needed)
-          cargo build --release --target ${{ matrix.target }} -p rustledger-lsp
+          cargo build --locked --release --target ${{ matrix.target }} -p rustledger-lsp
 
           # Build the agent-native CLI (ag-rledger) separately — feature-gated
           # (pulls agcli/tokio), no PGO.
-          cargo build --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+          cargo build --locked --release --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
       - name: Build without PGO (cross-compiled targets)
         if: ${{ !matrix.pgo }}
         shell: bash
@@ -225,18 +248,18 @@ jobs:
             # whose cross build isn't validated under `cross`, and a release
             # shouldn't hinge on it — these targets ship without the allocator.
             # (The non-cross `else` branch below enables it, as do the PGO steps.)
-            cross build --profile $PROFILE --target ${{ matrix.target }} --no-default-features
+            cross build --locked --profile $PROFILE --target ${{ matrix.target }} --no-default-features
             # Build LSP separately
-            cross build --profile $PROFILE --target ${{ matrix.target }} -p rustledger-lsp
+            cross build --locked --profile $PROFILE --target ${{ matrix.target }} -p rustledger-lsp
             # Build the agent-native CLI (ag-rledger) separately — feature-gated
-            cross build --profile $PROFILE --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+            cross build --locked --profile $PROFILE --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
           else
             # Native (non-cross) target: mimalloc enabled (cc is available).
-            cargo build --profile $PROFILE --target ${{ matrix.target }} --no-default-features --features mimalloc
+            cargo build --locked --profile $PROFILE --target ${{ matrix.target }} --no-default-features --features mimalloc
             # Build LSP separately
-            cargo build --profile $PROFILE --target ${{ matrix.target }} -p rustledger-lsp
+            cargo build --locked --profile $PROFILE --target ${{ matrix.target }} -p rustledger-lsp
             # Build the agent-native CLI (ag-rledger) separately — feature-gated
-            cargo build --profile $PROFILE --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+            cargo build --locked --profile $PROFILE --target ${{ matrix.target }} -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
           fi
       - name: Package (Unix)
         if: runner.os != 'Windows'
@@ -250,8 +273,8 @@ jobs:
 
           cd target/${{ matrix.target }}/$PROFILE_DIR
 
-          # Get version from tag (RELEASE_TAG is set at workflow level)
-          VERSION=$RELEASE_TAG
+          # Version label for asset names (ASSET_TAG is set at workflow level)
+          VERSION=$ASSET_TAG
 
           # Create archive with all binaries
           ARCHIVE="rustledger-${VERSION}-${{ matrix.target }}.tar.gz"
@@ -267,8 +290,8 @@ jobs:
         run: |
           cd target/${{ matrix.target }}/release
 
-          # Get version from tag (RELEASE_TAG is set at workflow level)
-          $VERSION = $env:RELEASE_TAG
+          # Version label for asset names (ASSET_TAG is set at workflow level)
+          $VERSION = $env:ASSET_TAG
 
           # Create archive with all binaries
           $ARCHIVE = "rustledger-${VERSION}-${{ matrix.target }}.zip"
@@ -310,7 +333,7 @@ jobs:
           wasm-pack build --target web --release
       - name: Prepare package
         run: |
-          VERSION=${RELEASE_TAG#v}
+          VERSION=${ASSET_TAG#v}
           cd crates/rustledger-wasm/pkg
           sed -i "s/\"version\": \".*\"/\"version\": \"${VERSION}\"/" package.json
           sed -i 's/"name": "rustledger-wasm"/"name": "@rustledger\/wasm"/' package.json
@@ -336,10 +359,10 @@ jobs:
       - name: Build FFI-Component binary
         # wasm32-wasip2 emits the WASI Preview 2 component directly from the
         # cdylib (no cargo-component needed).
-        run: cargo build --release --target wasm32-wasip2 -p rustledger-ffi-component
+        run: cargo build --locked --release --target wasm32-wasip2 -p rustledger-ffi-component
       - name: Package FFI-Component
         run: |
-          VERSION=$RELEASE_TAG
+          VERSION=$ASSET_TAG
           cp target/wasm32-wasip2/release/rustledger_ffi_component.wasm "rustledger-ffi-component-${VERSION}.wasm"
           shasum -a 256 "rustledger-ffi-component-${VERSION}.wasm" > "rustledger-ffi-component-${VERSION}.wasm.sha256"
       - name: Upload FFI-Component artifact
@@ -368,7 +391,7 @@ jobs:
         working-directory: packages/vscode
         run: |
           # Sync extension version with release tag
-          VERSION=${RELEASE_TAG#v}
+          VERSION=${ASSET_TAG#v}
           npm pkg set version="$VERSION"
           npm ci
           npm run package
@@ -385,6 +408,7 @@ jobs:
   release:
     name: Create Release
     needs: [build, build-wasm, build-ffi-component, build-vscode]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -425,6 +449,17 @@ jobs:
           tar -czvf "../artifacts/rustledger-wasm-${VERSION}.tar.gz" .
           cd ..
           shasum -a 256 "artifacts/rustledger-wasm-${VERSION}.tar.gz" > "artifacts/rustledger-wasm-${VERSION}.tar.gz.sha256"
+      - name: Write SHA256SUMS
+        run: |
+          # One checksum file for every asset uploaded below, so a download
+          # can be checked with `sha256sum -c SHA256SUMS --ignore-missing`.
+          # Recomputed rather than concatenated from the per-asset .sha256
+          # files: the Windows ones are written by PowerShell, with CRLF.
+          set -euo pipefail
+          cd artifacts
+          shopt -s nullglob
+          sha256sum -- *.tar.gz *.zip *.wasm *.vsix > SHA256SUMS
+          cat SHA256SUMS
       - name: List artifacts
         run: ls -la artifacts/
       - name: Create Release
@@ -439,6 +474,7 @@ jobs:
             artifacts/*.wasm
             artifacts/*.vsix
             artifacts/*.sha256
+            artifacts/SHA256SUMS
         env:
           # Use GitHub App token instead of GITHUB_TOKEN to trigger release-publish.yml workflow
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}

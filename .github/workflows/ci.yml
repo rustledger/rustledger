@@ -53,6 +53,21 @@ jobs:
               - 'rust-toolchain.toml'
               - 'tests/**'
               - 'spec/**'
+              # Everything else the tests READ. With only `*.rs` listed, a PR
+              # changing nothing but test inputs skipped the very tests that
+              # read them, and `build` went green:
+              #   - crates/**: insta `.snap` snapshots, `.beancount`/`.bean`
+              #     fixtures, proptest-regressions, fuzz regression inputs;
+              #   - examples/**: walked for `.beancount` inputs by the lexer
+              #     tests, and the example plugins' lockfiles;
+              #   - docs/reference/**: `options.md`, `errors.md` and
+              #     `compatibility.md` are checked against the code, the last
+              #     one through `include_str!` (a parser compile input);
+              #   - skills/**: the `skill_drift_test` drift guard.
+              - 'crates/**'
+              - 'examples/**'
+              - 'docs/reference/**'
+              - 'skills/**'
               # PR #1228 review flagged this gap: a PR that changes only
               # `scripts/regen-bindings.sh` or the checked-in bindings
               # files used to skip the `bindings-fresh` job. Include
@@ -603,10 +618,15 @@ jobs:
         # The `Component Parity (wasip2)` job builds the component, runs them,
         # and fails on that marker, so running them here would only add a
         # green no-op.
+        #
+        # No separate `cargo check` leg. `cargo clippy` with the same
+        # `--workspace --all-features --all-targets` runs rustc's full check
+        # of every target first and adds lints on top, so a Check leg can
+        # only fail where Clippy also fails. Over the 120 PR runs before it
+        # was removed, Check failed 3 times and Clippy failed in all 3; it
+        # cost a runner slot (of the org's 20) and a full workspace check
+        # build on every Rust push.
         include:
-          - name: Check
-            cmd: cargo check --workspace --all-features --all-targets
-            components: ""
           - name: Clippy
             cmd: cargo clippy --workspace --all-features --all-targets -- -D warnings
             components: clippy

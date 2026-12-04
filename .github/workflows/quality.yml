@@ -3,8 +3,28 @@ name: Quality
 on:
   push:
     branches: [main]
+  # Path-filtered on PRs only. Nothing here is a required check, so a filter
+  # at the trigger cannot strand a PR on a missing status. A docs-, script-
+  # or packages/-only PR has no Rust to check, cover, or audit, and used to
+  # spend ~20 runner-minutes (coverage alone ~18) on every push. `push` to
+  # main stays unfiltered, so Codecov's base coverage and the MSRV/deny
+  # verdict on main are complete.
   pull_request:
     branches: [main]
+    paths:
+      - 'crates/**'
+      - 'tests/**'
+      - 'spec/**'
+      - 'examples/**'
+      # Read by crate tests (see ci.yml's `code` filter for which ones).
+      - 'docs/reference/**'
+      - 'skills/**'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'deny.toml'
+      - 'codecov.yml'
+      - '.github/workflows/quality.yml'
   workflow_dispatch:
 permissions:
   contents: read

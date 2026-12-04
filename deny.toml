@@ -8,6 +8,14 @@ targets = [
   "x86_64-apple-darwin",
   "aarch64-apple-darwin",
   "wasm32-unknown-unknown",
+  # Shipped too (release-build.yml): the musl and Windows release binaries,
+  # and the wasip2 FFI component. Without them, dependencies used only on
+  # these targets were never license-, advisory- or ban-checked.
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "wasm32-wasip2",
 ]
 
 [advisories]
@@ -40,6 +48,11 @@ allow = [
   "MPL-2.0",
   "CDLA-Permissive-2.0",            # webpki-roots
   "CC0-1.0",                        # edit (blake3/constant_time_eq dual-license it)
+  # error-code <- clipboard-win <- rustyline, Windows only. Permissive and
+  # OSI-approved; already allowed by supply-chain.yml's dependency review
+  # (see its License Policy note, which predicted this gap). Surfaced when
+  # the Windows targets joined [graph] above.
+  "BSL-1.0",
 ]
 confidence-threshold = 0.8
 
@@ -93,9 +106,11 @@ skip = [
   { crate = "getrandom" },        # 0.2 (via ring/rustls/ureq TLS stack) vs 0.3 vs 0.4
   { crate = "gimli" },            # addr2line / object skew
   { crate = "hashbrown" },        # 3 versions: stdlib's, wasmtime's, our deps
-  { crate = "io-lifetimes" },     # wasmtime 47 (cap-std 4.x) drags a 2nd version
+  # Windows-only, surfaced when the Windows targets joined [graph]: 0.52 via
+  # ring (rustls/ureq TLS), 0.59 via rustix 0.38 (which 4), 0.61 elsewhere.
+  { crate = "windows-sys@0.52.0" },
+  { crate = "windows-sys@0.59.0" },
   { crate = "linux-raw-sys" },    # rustix skew
-  { crate = "miniz_oxide" },      # backtrace/miette 0.8 vs flate2/ureq 0.9
   { crate = "nix" },              # pprof 0.26, rustyline 0.31, zip 0.32 (zip 9.6 in #3007)
   { crate = "object" },           # backtrace vs gimli
   { crate = "rand_core" },        # paired with rand — 0.6 vs 0.9 vs 0.10 same skew
@@ -105,8 +120,6 @@ skip = [
   { crate = "syn" },              # 1.x (proc-macro ecosystem legacy) vs 2.x
   { crate = "thiserror" },        # 1.x vs 2.x — workspace is 2.x; transitives drag 1.x
   { crate = "thiserror-impl" },   # paired with thiserror
-  { crate = "toml" },             # wasmtime cache vs our config parsing
-  { crate = "toml_datetime" },    # paired with toml
   { crate = "unicode-width" },    # transitive skew
   { crate = "wasm-encoder" },     # wasmtime stack versioning
   { crate = "wasm-metadata" },    # wit-bindgen 0.61 (ffi-component #1384) vs wasmtime 48
@@ -114,7 +127,6 @@ skip = [
   { crate = "wast" },             # wasmtime stack versioning
   { crate = "wit-component" },    # wit-bindgen 0.61 (ffi-component #1384) vs wasmtime 48
   { crate = "wit-parser" },       # wit-bindgen 0.239 (ffi-component #1384) vs wasmtime 0.248
-  { crate = "winnow" },           # toml parser version skew
 ]
 
 # Skip entire dependency trees

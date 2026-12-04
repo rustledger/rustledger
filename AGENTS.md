@@ -393,7 +393,13 @@ through a bot thread.
 
 - Use conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`
 - PRs require CI to pass before merge
-- Use merge queue for main branch
+- No merge queue: a PR merges directly once the required checks
+  (`build`, `Python-gated cargo tests`) are green. Branch protection does
+  not require the branch to be up to date (`strict: false`). If a merge
+  queue is ever enabled, add a `merge_group:` trigger to `compat.yml` first:
+  `ci.yml` and `changelog.yml` have one, but without it in `compat.yml` the
+  required `Python-gated cargo tests` never reports for a queued PR and the
+  queue stalls.
 
 ### Changelog entries are fragments
 

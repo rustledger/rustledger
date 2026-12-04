@@ -57,8 +57,63 @@ env:
   CARGO_TERM_COLOR: always
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 jobs:
+  # Whether this PR can change anything compat measures. Same shape as
+  # ci.yml's `changes` job. Non-PR events always run.
+  #
+  # The jobs below run unless the answer is exactly "false": `!= 'false'`,
+  # not `== 'true'`. If this job fails or is cancelled the output is empty and
+  # they RUN, because a job skipped through a failed dependency reports
+  # "skipped", which branch protection counts as passing, and
+  # `Python-gated cargo tests` is a required check. A broken filter must
+  # cost a run, never a green check with nothing behind it.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check for compat-relevant changes
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # ci.yml's `code` filter (everything the Rust tests read), plus the
+          # compat scripts and this workflow.
+          filters: |
+            compat:
+              - '**/*.rs'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'crates/**'
+              - 'tests/**'
+              - 'spec/**'
+              - 'examples/**'
+              - 'docs/reference/**'
+              - 'skills/**'
+              - 'scripts/**'
+              - '.github/workflows/compat.yml'
+      - name: Decide
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          CHANGED: ${{ steps.filter.outputs.compat }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" || "$HEAD_REF" == release/* || "$CHANGED" == "true" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No compat-relevant changes; the compat jobs skip (and pass)."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
   compatibility-test:
     name: Run compatibility tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -1614,6 +1669,8 @@ jobs:
   #    quietly reintroduce the green-skip.
   python-gated-cargo-tests:
     name: Python-gated cargo tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1788,6 +1845,8 @@ jobs:
   # one forked worker per core, about as long. Most of the job is the build.
   parse-error-parity:
     name: Parse-error parity (beancount 3.2.3)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1937,6 +1996,8 @@ jobs:
   # ratcheted with --update. pta-standards runs a much larger sweep nightly.
   semantic-parity:
     name: Semantic parity (beancount 3.2.3)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

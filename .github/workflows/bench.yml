@@ -242,6 +242,8 @@ jobs:
           files=()
           if [ "$NIGHTLY_OK" = true ]; then files+=(results/results-nightly.json); fi
           if [ "$LARGE_OK" = true ]; then files+=(results/results-large.json); fi
+          # The renderer's doctests first (release markers, footer labels).
+          python3 -m doctest .github/bench/render_charts.py
           python3 .github/bench/render_charts.py update --badges .github/badges --png "${files[@]}"
       - name: Upload charts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

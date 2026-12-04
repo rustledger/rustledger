@@ -794,6 +794,12 @@ def collect_versions(bins: Bins) -> dict:
     v = {
         "rustledger": _first_line([bins.rledger, "--version"]),
         "rustledger_commit": os.environ.get("GITHUB_SHA", "")[:12] or _first_line(["git", "rev-parse", "--short=12", "HEAD"], REPO),
+        # The release tag when bench.yml ran on a `release: published` event
+        # (empty otherwise): it marks the release on the charts and in the
+        # website's series. `rustledger --version` cannot: main reports the
+        # last released version until the next release bumps it.
+        "rustledger_release": (os.environ.get("GITHUB_REF_NAME", "")
+                               if os.environ.get("GITHUB_EVENT_NAME") == "release" else ""),
         "ledger": _first_line([bins.ledger, "--version"]),
         "hledger": _first_line([bins.hledger, "--version"]),
         "tackler": _first_line([bins.tackler, "--version"]),

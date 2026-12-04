@@ -25,7 +25,8 @@ Files in <badges> (the `benchmarks` branch's `.github/badges/`):
   still hold `beancount2` cells; nothing reads them any more.
 - `validation-history.json`, `balance-history.json`: the 10K `check` and
   `balance` cells in their original flat shape (`<tool>_ms` cold,
-  `<tool>_warm_ms` warm), which the website reads.
+  `<tool>_warm_ms` warm), which the website reads. An entry measured on a
+  release carries `release` (the tag), for the website to mark the point.
 - The charts, each as `<name>-light.svg`, `<name>-dark.svg` and, with
   `--png`, a `<name>.png` fallback (the light variant at 2x):
   - `commands-chart`: the README's headline, `check`, `balance` and
@@ -115,12 +116,35 @@ def _version_number(s: str) -> str:
     return str(s)
 
 
+def release_of(run: dict) -> str:
+    """The release a run measured: its tag, or "" for a nightly or dispatch.
+
+    >>> release_of({"versions": {"rustledger_release": "v0.25.0"}})
+    'v0.25.0'
+    >>> release_of({"versions": {"rustledger_release": ""}}), release_of({})
+    ('', '')
+    """
+    return run.get("versions", {}).get("rustledger_release", "") or ""
+
+
 def footer_parts(run: dict, tools: list[str]) -> list[str]:
     """The footer line, most important part first (`charts_svg.fit_line`
-    drops parts from the end if the line is too long): rustledger's commit
-    and build, the date, the runner, the other tools' versions."""
+    drops parts from the end if the line is too long): rustledger's release
+    tag (on a release run) or commit, and build, the date, the runner, the
+    other tools' versions.
+
+    >>> run = {"versions": {"rustledger_commit": "0123456789ab",
+    ...                     "rustledger_build": "PGO"}, "timestamp": "2026-12-05T10:07:00Z"}
+    >>> footer_parts(run, [])[:2]
+    ['rustledger 0123456 (PGO)', '2026-12-05']
+    >>> run["versions"]["rustledger_release"] = "v0.25.0"
+    >>> footer_parts(run, [])[0]
+    'rustledger v0.25.0 release, 0123456 (PGO)'
+    """
     v = run.get("versions", {})
     commit = v.get("rustledger_commit", "")[:7] or _version_number(v.get("rustledger", ""))
+    if release_of(run):
+        commit = f"{release_of(run)} release, {commit}"
     # Entries from before the build was recorded timed a plain `--release`.
     build = v.get("rustledger_build") or "plain release build"
     names = {"tackler": f"Tackler {_version_number(v.get('tackler', ''))}",
@@ -157,6 +181,8 @@ def legacy_entry(run: dict, kind: str) -> dict | None:
     entry["warm_load_cache"] = list(CACHED_TOOLS)
     entry["dataset"] = "hledger-10ktxns-1kaccts"
     entry["versions"] = run.get("versions", {})
+    if release_of(run):
+        entry["release"] = release_of(run)
     return entry
 
 
@@ -425,7 +451,9 @@ def tables_markdown(history: list[dict]) -> str:
         return "No benchmark runs recorded yet.\n"
     runner = sizes[max(sizes)]["run"].get("runner", {})
     dates = sorted({item["run"].get("timestamp", "")[:10] for item in sizes.values()})
-    out = [f"Measured {', '.join(dates)} on `{runner.get('os', '?')}` ({runner.get('cpu', '?')}, "
+    releases = sorted({release_of(item["run"]) for item in sizes.values()} - {""})
+    measured = f"Measured {', '.join(dates)}" + (f", on release {', '.join(releases)}," if releases else "")
+    out = [f"{measured} on `{runner.get('os', '?')}` ({runner.get('cpu', '?')}, "
            f"{runner.get('cpus', '?')} vCPUs, {runner.get('mem_gb', '?')} GB). Seconds (the hyperfine "
            "mean; ¹ marks a single run) and peak RSS (GNU time). \"(cached)\" rows are warm runs, "
            "each a hit on the tool's own load cache.\n"]

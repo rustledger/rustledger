@@ -132,7 +132,9 @@ SELECT date, position.units.number, position.cost.date WHERE position.cost IS NO
 SELECT account, open.date, close.date FROM #accounts
 ```
 
-An attribute an amount, position or date does not have is an error. On a structured object (`entry`, a cost, `open`, `close`) a missing field is `NULL`, as an absent payee is, and so is a misspelled one. An attribute of `NULL` is `NULL`.
+An attribute the value's type does not have is an error, raised before any row is read, as bean-query's compile error is: `SELECT entry.naration` is `structured type transaction has no attribute 'naration'; its attributes are accounts, date, flag, links, meta, narration, payee, tags`, even when no row matches. A field the type has but the entry leaves empty is `NULL`, as an absent payee is. An attribute of `NULL` is `NULL`. Attribute names are case-insensitive (`entry.NARRATION`), as in bean-query.
+
+The type is known from the table's column (`entry`, `position`, `open`, ...), a subquery's column, and the attributes above. Where it is not known before the rows are read (most function results), an object's missing field is `NULL` as each row is read. A metadata map is not structured: read a key with a subscript, `entry.meta['key']`. `entry.meta.key` also reads it, and is `NULL` where the entry has no such key; bean-query refuses it (`column type is not structured`).
 
 ### Column Aliases
 

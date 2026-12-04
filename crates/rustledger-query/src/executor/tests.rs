@@ -3752,3 +3752,86 @@ fn test_upper_name_matches_to_uppercase() {
         assert_eq!(UpperName::new(name).as_str(), name.to_uppercase(), "{name}");
     }
 }
+
+/// Q-6 drift guard: `STRUCTURED_TYPES`, the list `check_attributes` refuses
+/// an attribute by, is exactly what each structured value answers. Every
+/// object (transaction, `open`, `close`, cost) has exactly the listed keys,
+/// so an attribute added to a builder but not to the list (refused though it
+/// exists) or listed but not built (NULL in every row, the typo-hiding bug
+/// this list exists to end) fails here; every listed attribute of an amount,
+/// position and date reads without error, and an unlisted one is refused.
+#[test]
+fn test_structured_types_match_the_values() {
+    use std::collections::BTreeSet;
+
+    let listed = |type_name: &str| -> BTreeSet<&'static str> {
+        super::evaluation::STRUCTURED_TYPES
+            .iter()
+            .find(|(name, _)| *name == type_name)
+            .unwrap_or_else(|| panic!("{type_name} is not listed"))
+            .1
+            .iter()
+            .map(|(attribute, _)| *attribute)
+            .collect()
+    };
+    let keys = |value: &Value| -> BTreeSet<String> {
+        match value {
+            Value::Object(obj) => obj.keys().cloned().collect(),
+            other => panic!("not an object: {other:?}"),
+        }
+    };
+    let as_strings =
+        |set: BTreeSet<&str>| -> BTreeSet<String> { set.into_iter().map(String::from).collect() };
+
+    // A transaction with every field filled, so none is left out.
+    let txn = Transaction::new(date(2024, 1, 15), "Coffee")
+        .with_payee("Shop")
+        .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(1), "USD")));
+    assert_eq!(
+        keys(&Executor::entry_object(&txn, None)),
+        as_strings(listed("transaction"))
+    );
+    assert_eq!(
+        keys(&Executor::cost_object(&rustledger_core::Cost::new(
+            dec!(1),
+            "USD"
+        ))),
+        as_strings(listed("cost"))
+    );
+
+    let directives = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:A")),
+        Directive::Close(rustledger_core::Close::new(date(2024, 2, 1), "Assets:A")),
+    ];
+    let mut executor = Executor::new(&directives);
+    let rows = executor
+        .execute(&parse("SELECT open, close FROM #accounts").unwrap())
+        .unwrap()
+        .rows;
+    assert_eq!(keys(&rows[0][0]), as_strings(listed("open")));
+    assert_eq!(keys(&rows[0][1]), as_strings(listed("close")));
+
+    let typed = [
+        ("amount", Value::Amount(Amount::new(dec!(1), "USD"))),
+        (
+            "position",
+            Value::Position(Box::new(Position::with_cost(
+                Amount::new(dec!(1), "HOOL"),
+                rustledger_core::Cost::new(dec!(2), "USD"),
+            ))),
+        ),
+        ("date", Value::Date(date(2024, 1, 15))),
+    ];
+    for (type_name, value) in typed {
+        for attribute in listed(type_name) {
+            assert!(
+                Executor::eval_attribute(value.clone(), attribute).is_ok(),
+                "{type_name}.{attribute}"
+            );
+        }
+        assert!(
+            Executor::eval_attribute(value, "nope").is_err(),
+            "{type_name}.nope"
+        );
+    }
+}

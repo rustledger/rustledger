@@ -18,7 +18,6 @@
 # | COPR         | copr.fedorainfracloud.org/rustledger   |
 # | AUR          | aur.archlinux.org (rustledger*)        |
 # | Rustfava     | rustledger/rustfava (WASM update)      |
-# | Open VSX     | open-vsx.org/extension/rustledger      |
 # | winget       | microsoft/winget-pkgs (PR per release) |
 #
 # SECRETS REQUIRED
@@ -26,10 +25,11 @@
 # - BOT_CLIENT_ID / BOT_PRIVATE_KEY: GitHub App for cross-repo dispatches (Scoop, website)
 # - COPR_LOGIN / COPR_TOKEN: COPR build trigger
 # - AUR_SSH_PRIVATE_KEY: SSH key for pushing to AUR (aur.archlinux.org)
-# - OVSX_PAT: Open VSX access token, owner of the `rustledger` namespace
 # - WINGET_TOKEN: classic PAT (public_repo) of the account whose
 #   winget-pkgs fork carries the update PRs
 # - (crates.io and npm use OIDC trusted publishing, no tokens needed)
+# Open VSX is published by openvsx-publish.yml, a workflow of its own: see its
+# header for why it must not be a job here.
 #
 name: Release Publish
 on:
@@ -399,8 +399,6 @@ jobs:
           for t in "${zip_targets[@]}"; do
             expected+=("rustledger-${TAG}-${t}.zip" "rustledger-${TAG}-${t}.zip.sha256")
           done
-          # The VS Code extension, which `publish-openvsx` uploads as-is.
-          expected+=("rustledger-vscode.vsix" "rustledger-vscode.vsix.sha256")
           deadline=$(( $(date +%s) + 1800 ))   # 30 min
           while :; do
             assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
@@ -682,68 +680,6 @@ jobs:
           commit_email: bot@rustledger.dev
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           commit_message: "Update to ${{ env.RELEASE_TAG }}"
-  # Publish the VS Code extension to Open VSX (open-vsx.org), the registry
-  # VSCodium, Cursor, Windsurf, Gitpod and Theia install extensions from.
-  #
-  # It uploads the vsix that release-build attached to the release, checked
-  # against its .sha256, rather than rebuilding it, so Open VSX serves the
-  # same bytes as the GitHub release.
-  #
-  # Never part of a dry run: release-build's `dry_run` stops before it creates
-  # a GitHub Release, and this workflow runs only for a published release (or
-  # a dispatch naming one).
-  #
-  # Authenticates with the OVSX_PAT secret, not OIDC trusted publishing, and
-  # holds no `id-token: write`: crates.io and npm trust THIS workflow file, so
-  # a job here that can mint an OIDC token can publish crates too, and this
-  # one runs `npx ovsx` with npm-resolved dependencies. See RELEASING.md before
-  # switching it to trusted publishing.
-  publish-openvsx:
-    name: Publish to Open VSX
-    needs: wait-for-assets
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read # read .nvmrc and the release's vsix
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-          persist-credentials: false
-          sparse-checkout: .nvmrc
-          sparse-checkout-cone-mode: false
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-      - name: Download and check the release's vsix
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ env.RELEASE_TAG }}
-        run: |
-          set -euo pipefail
-          gh release download "$TAG" -p rustledger-vscode.vsix -p rustledger-vscode.vsix.sha256
-          sha256sum -c rustledger-vscode.vsix.sha256
-          # release-build stamps the tag's version into the extension. Open VSX
-          # never lets a version be replaced, so a wrong one must stop here.
-          version=$(unzip -p rustledger-vscode.vsix extension/package.json | jq -r .version)
-          if [ "$version" != "${TAG#v}" ]; then
-            echo "::error::rustledger-vscode.vsix is version $version, expected ${TAG#v}"
-            exit 1
-          fi
-      - name: Publish to Open VSX
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          set -euo pipefail
-          if [ -z "$OVSX_PAT" ]; then
-            echo "::error::OVSX_PAT is not set. RELEASING.md (Open VSX) has the setup steps."
-            exit 1
-          fi
-          # ovsx reads OVSX_PAT from the environment. --skip-duplicate keeps
-          # a re-dispatch of this workflow green once the version is up.
-          npx --yes ovsx@1.4.0 publish rustledger-vscode.vsix --skip-duplicate
   # Open the winget-pkgs PR that adds this release to winget.
   #
   # Uses wingetcreate, not komac: `komac update` (2.17.2) rebuilds every
@@ -755,7 +691,8 @@ jobs:
   #
   # Skips with a warning until the package is in winget-pkgs (the first
   # version is a hand-submitted PR; see packaging/winget/README.md). Never
-  # part of a dry run, for the same reason as publish-openvsx.
+  # part of a dry run: release-build's `dry_run` creates no published GitHub
+  # Release, and this workflow runs only for a published release.
   update-winget:
     name: Update winget
     needs: wait-for-assets

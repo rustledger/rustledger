@@ -1,0 +1,100 @@
+# Open VSX Publish
+# ================
+# Uploads the release's own VS Code extension (rustledger-vscode.vsix) to
+# Open VSX, so Open VSX and the GitHub Release serve the same bytes.
+#
+# Authenticates with Open VSX trusted publishing (GitHub OIDC), no token.
+# The trusted publisher registered at open-vsx.org names THIS file,
+# `openvsx-publish.yml`. It is a workflow of its own, not a job in
+# release-publish.yml, on purpose: an OIDC token names the workflow file that
+# minted it, and crates.io and npm trust release-publish.yml. A token minted
+# here is accepted by Open VSX and refused by both of them, so this job, which
+# runs `npx ovsx` with npm-resolved dependencies, cannot publish a crate or an
+# npm package even if one of those dependencies were hostile.
+#
+# Never part of a dry run: release-build's `dry_run` creates no published
+# GitHub Release, and this runs only for a published release (or a dispatch
+# naming one).
+#
+# SETUP (one-time, maintainer): see RELEASING.md, "Open VSX setup".
+name: Open VSX Publish
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag whose vsix to publish (e.g., v0.1.0)'
+        required: true
+        type: string
+permissions:
+  contents: read
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+concurrency:
+  group: openvsx-publish-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+jobs:
+  publish-openvsx:
+    name: Publish to Open VSX
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read # read .nvmrc and the release's vsix
+      id-token: write # Open VSX trusted publishing (OIDC); see the header
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+          sparse-checkout: .nvmrc
+          sparse-checkout-cone-mode: false
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+      - name: Wait for the release's vsix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          # release-build uploads the vsix and its .sha256 sidecar; the sidecar
+          # can lag the vsix.
+          deadline=$(( $(date +%s) + 1800 ))   # 30 min
+          while :; do
+            assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            if grep -qxF rustledger-vscode.vsix <<<"$assets" &&
+               grep -qxF rustledger-vscode.vsix.sha256 <<<"$assets"; then
+              echo "✓ vsix present"; exit 0
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::timed out waiting for rustledger-vscode.vsix on $TAG"; exit 1
+            fi
+            echo "waiting for rustledger-vscode.vsix..."
+            sleep 20
+          done
+      - name: Download and check the release's vsix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -p rustledger-vscode.vsix -p rustledger-vscode.vsix.sha256
+          sha256sum -c rustledger-vscode.vsix.sha256
+          # release-build stamps the tag's version into the extension. Open VSX
+          # never lets a version be replaced, so a wrong one must stop here.
+          version=$(unzip -p rustledger-vscode.vsix extension/package.json | jq -r .version)
+          if [ "$version" != "${TAG#v}" ]; then
+            echo "::error::rustledger-vscode.vsix is version $version, expected ${TAG#v}"
+            exit 1
+          fi
+      - name: Publish to Open VSX
+        run: |
+          set -euo pipefail
+          # --trusted-publishing fails the publish if no OIDC token can be
+          # obtained, instead of falling back to a token. --skip-duplicate keeps
+          # a re-dispatch green once the version is up.
+          npx --yes ovsx@1.4.0 publish rustledger-vscode.vsix --trusted-publishing --skip-duplicate

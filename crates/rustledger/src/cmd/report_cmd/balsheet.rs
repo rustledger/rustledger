@@ -1,10 +1,11 @@
 //! Balance sheet report - Assets, Liabilities, and Equity.
 
-use super::{OutputFormat, csv_escape, json_escape};
+use super::{NumberFormats, OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
 use rustledger_core::{DisplayContext, Inventory};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::Write;
 
 /// Where the balance sheet books what makes it balance: the ledger's
@@ -135,10 +136,14 @@ pub(super) fn report_balsheet<W: Write>(
         rows
     }
 
-    let mut all_rows = Vec::new();
-    all_rows.extend(collect_rows("Assets", &assets, ctx));
-    all_rows.extend(collect_rows("Liabilities", &liabilities, ctx));
-    all_rows.extend(collect_rows("Equity", &equity, ctx));
+    // The CSV and JSON rows, built only for those formats: text writes its
+    // rows straight from the balances.
+    let all_rows = || {
+        let mut all_rows = collect_rows("Assets", &assets, ctx);
+        all_rows.extend(collect_rows("Liabilities", &liabilities, ctx));
+        all_rows.extend(collect_rows("Equity", &equity, ctx));
+        all_rows
+    };
 
     // Net worth = Assets - Liabilities
     let asset_totals = sum_by_currency(&assets);
@@ -151,6 +156,7 @@ pub(super) fn report_balsheet<W: Write>(
     match format {
         OutputFormat::Csv => {
             writeln!(writer, "section,account,amount,currency,cost")?;
+            let all_rows = all_rows();
             for (section, account, amount, currency, cost) in &all_rows {
                 // `csv_escape(amount)`: with `render_commas` the formatted
                 // number contains thousands separators (review catch).
@@ -175,6 +181,7 @@ pub(super) fn report_balsheet<W: Write>(
         OutputFormat::Json => {
             writeln!(writer, "{{")?;
             writeln!(writer, r#"  "accounts": ["#)?;
+            let all_rows = all_rows();
             for (i, (section, account, amount, currency, cost)) in all_rows.iter().enumerate() {
                 let comma = if i < all_rows.len() - 1 { "," } else { "" };
                 writeln!(
@@ -208,27 +215,32 @@ pub(super) fn report_balsheet<W: Write>(
             ) -> Result<BTreeMap<rustledger_core::Currency, Decimal>> {
                 writeln!(writer, "{title}")?;
                 writeln!(writer, "{}", "-".repeat(60))?;
+                // Each row laid out by hand into one reused line, its number
+                // written in place ([`NumberFormats`]): `fmt` pads one `char`
+                // at a time. The currency is NOT padded: it was written as
+                // `{:>4}` of a `Currency`, whose `Display` ignores the width.
+                let mut formats = NumberFormats::new(ctx);
+                let mut line = String::new();
                 for (account, inventory) in balances {
                     if inventory.is_empty() {
                         continue;
                     }
                     for position in inventory.positions() {
-                        let cost = position
-                            .cost
-                            .as_ref()
-                            .map(|c| format!(" {c}"))
-                            .unwrap_or_default();
-                        writeln!(
-                            writer,
-                            "  {:>12} {:>4}{}  {}",
-                            ctx.format_amount_number(
-                                position.units.number,
-                                &position.units.currency
-                            ),
-                            position.units.currency,
-                            cost,
-                            account
-                        )?;
+                        let currency = position.units.currency.as_str();
+                        line.clear();
+                        line.push_str("  ");
+                        formats.push_right(position.units.number, currency, 12, &mut line);
+                        line.push(' ');
+                        line.push_str(currency);
+                        if let Some(cost) = &position.cost {
+                            line.push(' ');
+                            // Writing to a `String` cannot fail.
+                            let _ = write!(line, "{cost}");
+                        }
+                        line.push_str("  ");
+                        line.push_str(account.as_str());
+                        line.push('\n');
+                        writer.write_all(line.as_bytes())?;
                     }
                 }
                 let mut totals: BTreeMap<rustledger_core::Currency, Decimal> = BTreeMap::new();

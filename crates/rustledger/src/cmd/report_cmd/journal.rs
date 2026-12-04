@@ -1,15 +1,14 @@
 //! Journal report - Transaction journal/register.
 
-use super::{OutputFormat, csv_escape, json_escape};
+use super::{OutputFormat, csv_escape, json_escape, push_padded};
 use anyhow::Result;
 use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;
 use rustledger_core::{
     AmountNumberFormat, Directive, DisplayContext, OverflowError, Posting, checked_add_exact,
-    decimal_from_big_exact, decimal_from_big_python_scale, to_bigdecimal,
+    decimal_from_big_exact, decimal_from_big_python_scale, push_decimal, to_bigdecimal,
 };
 use rustledger_ops::clamp::is_opening_summary;
-use std::fmt::Write as _;
 use std::io::Write;
 
 /// One currency of a [`RunningTotal`]: its number, its rendering
@@ -257,30 +256,6 @@ fn push_exact(exact: &BigDecimal, format: AmountNumberFormat, out: &mut String) 
     }
 }
 
-/// Append `s` padded with spaces to `width` chars, as `{:width$}` (or, with
-/// `right`, `{:>width$}`) would: the width counts `char`s, and a longer `s`
-/// is never cut.
-fn push_padded(out: &mut String, s: &str, width: usize, right: bool) {
-    let fill = width.saturating_sub(s.chars().count());
-    if right {
-        push_spaces(out, fill);
-    }
-    out.push_str(s);
-    if !right {
-        push_spaces(out, fill);
-    }
-}
-
-/// Append `n` spaces, a slice at a time rather than a `char` at a time.
-fn push_spaces(out: &mut String, mut n: usize) {
-    const SPACES: &str = "                                                                ";
-    while n > 0 {
-        let k = n.min(SPACES.len());
-        out.push_str(&SPACES[..k]);
-        n -= k;
-    }
-}
-
 /// Generate a journal/register report.
 ///
 /// `running` adds the running-balance column (#2741): the mixed inventory of
@@ -481,7 +456,7 @@ pub(super) fn report_journal<W: Write>(
                 .max()
                 .unwrap_or(3);
 
-            // Reused for every posting line of the running register.
+            // Reused for every posting line.
             let mut number = String::new();
             let mut line = String::new();
             for txn in entries_to_show {
@@ -502,8 +477,7 @@ pub(super) fn report_journal<W: Write>(
                         number.clear();
                         let currency = match posting.amount() {
                             Some(amount) => {
-                                // Writing to a `String` cannot fail.
-                                let _ = write!(number, "{}", amount.number);
+                                push_decimal(amount.number, &mut number);
                                 amount.currency.as_str()
                             }
                             None => "",
@@ -530,16 +504,22 @@ pub(super) fn report_journal<W: Write>(
                             writer.write_all(total.as_bytes())?;
                         }
                         writer.write_all(b"\n")?;
-                    } else if let Some(amount) = posting.amount() {
-                        writeln!(
-                            writer,
-                            "  {:50} {:>12} {}",
-                            posting.account.as_str(),
-                            amount.number,
-                            amount.currency
-                        )?;
                     } else {
-                        writeln!(writer, "  {:50}", posting.account.as_str())?;
+                        // `  {:50} {:>12} {}` (`  {:50}` with no amount), padded
+                        // by hand like the running register's lines.
+                        line.clear();
+                        line.push_str("  ");
+                        push_padded(&mut line, posting.account.as_str(), 50, false);
+                        if let Some(amount) = posting.amount() {
+                            number.clear();
+                            push_decimal(amount.number, &mut number);
+                            line.push(' ');
+                            push_padded(&mut line, &number, 12, true);
+                            line.push(' ');
+                            line.push_str(amount.currency.as_str());
+                        }
+                        line.push('\n');
+                        writer.write_all(line.as_bytes())?;
                     }
                 }
                 writeln!(writer)?;

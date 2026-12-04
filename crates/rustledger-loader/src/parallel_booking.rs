@@ -74,10 +74,17 @@ pub fn threads_for(len: usize) -> usize {
     cap.min(rayon::current_num_threads())
 }
 
-/// The cap: [`PARALLEL_BOOKING_THREADS`], or `RLEDGER_BOOKING_THREADS`. Read
+/// The cap: [`PARALLEL_BOOKING_THREADS`], or `RLEDGER_BOOKING_THREADS`, and 1
+/// when the process switched the parallel booking off
+/// (`rustledger_core::fast_paths::FastPath::ParallelBooking`, which
+/// `RLEDGER_BOOKING_THREADS=1` and `RLEDGER_FAST_PATHS=0` both do). Read
 /// once per process.
 pub fn configured_threads() -> usize {
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    crate::fast_paths::ensure_installed();
+    if !rustledger_core::fast_paths::on(rustledger_core::fast_paths::FastPath::ParallelBooking) {
+        return 1;
+    }
     *THREADS.get_or_init(|| threads_from(std::env::var("RLEDGER_BOOKING_THREADS").ok().as_deref()))
 }
 

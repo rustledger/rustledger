@@ -766,11 +766,14 @@ fn load(
         collect_capital_gains: matches!(report, Report::Capgains { .. }),
         // The whole-ledger balance reports read booking's own inventories
         // (`Ledger::booked_balances`) instead of replaying the stream; a window
-        // realizes a clamped stream, which booking never saw.
+        // realizes a clamped stream, which booking never saw. A fast path
+        // (`FastPath::BalancesReuse`): off, every report replays.
         retain_balances: matches!(
             report,
             Report::Balances { window, .. } | Report::Balsheet { window } | Report::Income { window }
                 if !window.is_set()
+        ) && rustledger_core::fast_paths::on(
+            rustledger_core::fast_paths::FastPath::BalancesReuse,
         ),
         plugin_max_time_secs: crate::plugin_budget::max_time_secs(),
         plugin_max_memory_mb: crate::plugin_budget::max_memory_mb(),
@@ -1278,9 +1281,9 @@ pub(super) fn account_balances(
 /// - Otherwise booking's inventories (`LoadedReport::booked_balances`), when
 ///   the loader kept them: its engine applied every transaction of this very
 ///   stream, so they are what the replay would compute, without the second
-///   pass over every transaction. Debug builds replay anyway and require the
-///   two to agree, scale included, so every debug test of these reports is a
-///   drift guard.
+///   pass over every transaction. Debug builds and verify mode replay anyway
+///   and require the two to agree, scale included, so every debug test of
+///   these reports is a drift guard.
 /// - Otherwise (pads, a plugin that changed the stream) `balance_input` is
 ///   replayed.
 ///
@@ -1299,12 +1302,12 @@ fn report_balances_of<'a>(
             loaded.booking_method,
         )?)),
         (None, Some(booked)) => {
-            #[cfg(debug_assertions)]
-            {
+            if rustledger_core::fast_paths::checking() {
                 let replayed = account_balances(balance_input, loaded.booking_method)?;
                 // `Debug`, not `==`: `Decimal`'s equality ignores scale, and
                 // the scale is what the report prints.
-                assert_eq!(
+                rustledger_core::verify_assert_eq!(
+                    rustledger_core::fast_paths::FastPath::BalancesReuse,
                     format!("{booked:?}"),
                     format!("{replayed:?}"),
                     "booking's inventories drifted from the replay of the booked stream"

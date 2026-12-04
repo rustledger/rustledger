@@ -1994,3 +1994,67 @@ jobs:
           name: semantic-parity-categories
           path: ${{ runner.temp }}/semantic-categories.json
           if-no-files-found: ignore
+  # Verify mode (docs/development/verify-mode.md): the shipped-style binary
+  # (release, mimalloc; PGO left out, it changes no result and triples the
+  # build) run with every fast path checked against its canonical path
+  # (`RLEDGER_VERIFY=1`), and with every fast path switched off
+  # (`RLEDGER_FAST_PATHS=0`) against the default run byte for byte, over every
+  # tracked ledger, the compat corpus and the fuzz corpus. Nightly (and on
+  # dispatch) only: about 150,000 runs of the binary.
+  verify-mode:
+    name: Verify mode (release binary, every fast path)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      # rust-cache intentionally omitted; see the note on the
+      # compatibility-test job (LGPL-3.0 license-check interaction).
+      # Same cache, key and fetch as the compatibility-test job.
+      - name: Cache compatibility test files
+        id: cache-compat-files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/compatibility/files
+          key: compat-files-v3-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
+          restore-keys: |
+            compat-files-v3-
+      - name: Fetch compatibility test files
+        if: steps.cache-compat-files.outputs.cache-hit != 'true'
+        run: ./scripts/fetch-compat-test-files.sh
+      # Read-only: the branch is CI-managed data (AGENTS.md), archived out of
+      # a fetch, never checked out or written. Missing is an error here, not
+      # a cold start: this job exists to run over it.
+      - name: Fetch the fuzz corpus
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin fuzz-corpus
+          echo "fuzz-corpus at $(git rev-parse FETCH_HEAD)"
+          mkdir -p "$RUNNER_TEMP/fuzz"
+          # The targets whose inputs are ledger text; the others are
+          # structured (`arbitrary`) or not ledgers at all.
+          git archive FETCH_HEAD fuzz_parse fuzz_green_eq_red fuzz_format_roundtrip \
+            | tar -x -C "$RUNNER_TEMP/fuzz"
+      - name: Build the shipped-style binary
+        run: cargo build --release -p rustledger --no-default-features --features mimalloc
+      - name: List the corpora
+        run: |
+          set -euo pipefail
+          git ls-files -z '*.beancount' '*.bean' | xargs -0 realpath > "$RUNNER_TEMP/tracked.list"
+          find "$PWD/tests/compatibility/files" -type f \( -name '*.beancount' -o -name '*.bean' \) \
+            | sort > "$RUNNER_TEMP/compat.list"
+          find "$RUNNER_TEMP/fuzz" -type f | sort > "$RUNNER_TEMP/fuzz.list"
+          wc -l "$RUNNER_TEMP"/*.list
+      # Each step fails on any divergence, crash, timeout or difference, and
+      # on a corpus smaller than its floor, so an empty corpus cannot pass.
+      - name: Tracked ledgers (check and reports)
+        run: scripts/verify-mode.sh --reports --min 400 target/release/rledger tracked "$RUNNER_TEMP/tracked.list"
+      - name: Compat corpus (check and reports)
+        run: scripts/verify-mode.sh --reports --min 500 target/release/rledger compat "$RUNNER_TEMP/compat.list"
+      - name: Fuzz corpus (check)
+        run: scripts/verify-mode.sh --min 10000 target/release/rledger fuzz "$RUNNER_TEMP/fuzz.list"

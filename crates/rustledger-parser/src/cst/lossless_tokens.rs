@@ -46,9 +46,18 @@ impl<'src> KindTokenIter<'src> {
     /// every byte exactly once (same tiling as
     /// [`lossless_kind_tokens`]).
     pub fn new(source: &'src str) -> Self {
+        Self::with_fast(
+            source,
+            rustledger_core::fast_paths::on(rustledger_core::fast_paths::FastPath::Lexer),
+        )
+    }
+
+    /// [`Self::new`] with the lexer's first-byte path (`lex_fast`, and
+    /// `TokenIter::next_kind` on it) on or off.
+    fn with_fast(source: &'src str, fast: bool) -> Self {
         let (lexer_source, had_bom) = strip_leading(source);
         Self {
-            inner: TokenIter::new(lexer_source, /* keep_whitespace = */ true),
+            inner: TokenIter::with_fast(lexer_source, /* keep_whitespace = */ true, fast),
             bom: had_bom.then_some(0..UTF8_BOM_LEN),
             offset: if had_bom { UTF8_BOM_LEN } else { 0 },
             second_bom: false,
@@ -179,6 +188,73 @@ pub fn lossless_kind_tokens(source: &str) -> Vec<(SyntaxKind, Range<usize>)> {
     out
 }
 
+/// Verify mode for the lexer's first-byte path (`FastPath::Lexer` in
+/// [`rustledger_core::fast_paths`]): `source` lexed with `lex_fast` and
+/// without it gives the same tokens, both as the CST path takes them (kinds
+/// and spans, through `TokenIter::next_kind`) and with their text. A
+/// difference is reported through `rustledger_core::fast_paths::diverged`,
+/// with its line.
+///
+/// A whole-file pass rather than a check per token, so the parse itself
+/// pays nothing for verify mode being possible; the loader runs it on each
+/// file it parses under `RLEDGER_VERIFY=1`.
+#[doc(hidden)]
+pub fn verify_lexer(source: &str) {
+    use rustledger_core::fast_paths::{FastPath, diverged};
+    // One more piece than there are line breaks before `at`.
+    let line = |at: usize| {
+        source.as_bytes()[..at.min(source.len())]
+            .split(|&b| b == b'\n')
+            .count()
+    };
+    let mut fast = KindTokenIter::with_fast(source, true);
+    let mut slow = KindTokenIter::with_fast(source, false);
+    loop {
+        let (a, b) = (fast.next(), slow.next());
+        if a != b {
+            let at = a
+                .as_ref()
+                .or(b.as_ref())
+                .map_or(source.len(), |(_, r)| r.start);
+            diverged(
+                FastPath::Lexer,
+                format_args!(
+                    "the CST tokens differ at line {} (byte {at}): {a:?} with the first-byte \
+                     lexer, {b:?} without",
+                    line(at)
+                ),
+            );
+        }
+        if a.is_none() {
+            break;
+        }
+    }
+    let (stripped, had_bom) = strip_leading(source);
+    let offset = if had_bom { UTF8_BOM_LEN } else { 0 };
+    let mut fast = TokenIter::with_fast(stripped, true, true);
+    let mut slow = TokenIter::with_fast(stripped, true, false);
+    loop {
+        let (a, b) = (fast.next(), slow.next());
+        if a != b {
+            let at = offset
+                + a.as_ref()
+                    .or(b.as_ref())
+                    .map_or(stripped.len(), |(_, s)| s.start);
+            diverged(
+                FastPath::Lexer,
+                format_args!(
+                    "the tokens differ at line {} (byte {at}): {a:?} with the first-byte \
+                     lexer, {b:?} without",
+                    line(at)
+                ),
+            );
+        }
+        if a.is_none() {
+            break;
+        }
+    }
+}
+
 /// Map a lexer `Token` variant to its CST `SyntaxKind`. 1:1 mapping;
 /// token payloads (`&str` arguments) are not consulted — the CST
 /// carries bytes via the range, not via the variant payload.
@@ -267,6 +343,16 @@ const fn map_kind(token: &Token<'_>) -> SyntaxKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lexer with and without its first-byte path agrees on a file with
+    /// every kind of line, a leading BOM and a CRLF line: what verify mode
+    /// checks of each parsed file.
+    #[test]
+    fn test_verify_lexer_accepts_the_lexers_tokens() {
+        verify_lexer(
+            "\u{feff}option \"title\" \"x\"\r\n2024-01-01 open Assets:A USD\n\n2024-01-02 * \"p\" \"n\" #t ^l\n  key: 12.50\n  Assets:A  1,000.00 USD {2 EUR} @ 3 CHF ; c\n  Assets:A\n* heading\n; comment\n2024-01-03 balance Assets:A 0 USD\n",
+        );
+    }
 
     /// Tile-and-cover property: emitted ranges cover `[0, source.len())`
     /// with no gaps and no overlaps.

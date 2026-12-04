@@ -373,6 +373,9 @@ fn exit_with_error(e: &anyhow::Error, code: u8) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Which fast paths run, and whether verify mode checks them
+    // (`RLEDGER_FAST_*`, `RLEDGER_VERIFY`): read once, before any work.
+    rustledger_loader::install_fast_paths_from_env();
     size_thread_pool();
 
     // Load config early (before parsing) for alias expansion.

@@ -345,21 +345,110 @@ fn write_csv<W: Write>(
 /// component's `rows: list<list<query-value>>` and wasm's
 /// `rows: Vec<Vec<CellValue>>`. `-f csv` emits both fields positionally too.
 /// The CLI's JSON was the only shape that could not represent its own results.
+///
+/// Streamed: the document is serialized straight to `writer`, one cell at a
+/// time, as `-f csv` writes its rows. It used to be built whole first, as a
+/// `serde_json::Value` tree and then a `String`, and a running `balance`
+/// column is quadratic in a lot-heavy ledger (every row carries every lot
+/// still held), so the tree ran to tens of gigabytes and the process was
+/// killed with nothing written, where text and CSV finished (#3261).
 fn write_json<W: Write>(result: &rustledger_query::QueryResult, writer: &mut W) -> Result<()> {
-    let rows: Vec<serde_json::Value> = result
-        .rows
-        .iter()
-        .map(|row| serde_json::Value::Array(row.iter().map(value_to_json).collect()))
-        .collect();
-
-    let output = serde_json::json!({
-        "columns": result.columns,
-        "rows": rows,
-        "row_count": result.rows.len(),
-    });
-
-    writeln!(writer, "{}", crate::cmd::to_json_pretty(&output)?)?;
+    crate::cmd::write_json_pretty(writer, &JsonResult(result))?;
+    writeln!(writer)?;
     Ok(())
+}
+
+/// A query result as `write_json` writes it.
+///
+/// The keys come in the order the `serde_json::Map` this replaced kept them,
+/// which is sorted (it is a `BTreeMap`: the workspace does not enable
+/// `serde_json/preserve_order`): `columns`, `row_count`, `rows`.
+struct JsonResult<'a>(&'a rustledger_query::QueryResult);
+
+impl serde::Serialize for JsonResult<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("columns", &self.0.columns)?;
+        map.serialize_entry("row_count", &self.0.rows.len())?;
+        map.serialize_entry("rows", &JsonRows(&self.0.rows))?;
+        map.end()
+    }
+}
+
+/// The rows, each an array of cells positional against `columns`.
+struct JsonRows<'a>(&'a [rustledger_query::executor::Row]);
+
+impl serde::Serialize for JsonRows<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|row| JsonCells(row.as_slice())))
+    }
+}
+
+/// One row's cells.
+struct JsonCells<'a>(&'a [Value]);
+
+impl serde::Serialize for JsonCells<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(JsonCell))
+    }
+}
+
+/// One cell, serialized as [`value_to_json`] converts it.
+///
+/// An inventory is serialized here, lot by lot, without an intermediate
+/// `serde_json::Value`: it is the one cell that can be large (a running
+/// `balance` over thousands of lots), and every lot as a `Value` map cost a
+/// `BTreeMap` node and two `String`s. This is the inventory's only JSON
+/// definition; `value_to_json` calls it. Every other cell is small and goes
+/// through `value_to_json` as before.
+struct JsonCell<'a>(&'a Value);
+
+impl serde::Serialize for JsonCell<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self.0 {
+            Value::Inventory(inv) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("positions", &JsonInventoryUnits(inv))?;
+                map.end()
+            }
+            other => value_to_json(other).serialize(serializer),
+        }
+    }
+}
+
+/// An inventory's lots, each as its units: `{"currency": .., "number": ..}`
+/// (keys sorted, as the `serde_json::Map` this replaced kept them).
+struct JsonInventoryUnits<'a>(&'a rustledger_core::Inventory);
+
+impl serde::Serialize for JsonInventoryUnits<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.positions().map(|p| JsonUnits(&p.units)))
+    }
+}
+
+/// One amount as `{"currency": .., "number": ..}`, the number as its
+/// `Display` string, written without first allocating it.
+struct JsonUnits<'a>(&'a rustledger_core::Amount);
+
+impl serde::Serialize for JsonUnits<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("currency", &self.0.currency)?;
+        map.serialize_entry("number", &DisplayStr(&self.0.number))?;
+        map.end()
+    }
+}
+
+/// `T`'s `Display` form as a JSON string.
+struct DisplayStr<'a, T>(&'a T);
+
+impl<T: std::fmt::Display> serde::Serialize for DisplayStr<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self.0)
+    }
 }
 
 fn write_beancount<W: Write>(
@@ -707,12 +796,9 @@ fn value_to_json(value: &Value) -> serde_json::Value {
                 "currency": c.currency,
             })),
         }),
-        Value::Inventory(inv) => serde_json::json!({
-            "positions": inv.positions().map(|p| serde_json::json!({
-                "number": p.units.number.to_string(),
-                "currency": p.units.currency,
-            })).collect::<Vec<_>>(),
-        }),
+        // Defined once, by the streaming serializer `write_json` uses.
+        Value::Inventory(_) => serde_json::to_value(JsonCell(value))
+            .expect("an inventory has only string keys, so it is a JSON value"),
         Value::StringSet(set) => serde_json::json!(set),
         Value::Set(values) => {
             let arr: Vec<serde_json::Value> = values.iter().map(value_to_json).collect();

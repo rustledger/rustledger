@@ -741,11 +741,11 @@ fn emit_item<'s, B: TreeSink<'s>, O: BuildObserver>(
     i
 }
 
-/// Direct loader parse, debug builds (ADR-0013): builds the item at
+/// Direct loader parse, for the drift guards (debug builds, and verify mode;
+/// ADR-0013): builds the item at
 /// `tokens[i]` into `flat` as the tree-less parse builds it, its leading
 /// trivia `leading` inside its node, telling `observer` (a fresh recorder)
 /// what the builder tells it. Returns the index past the item.
-#[cfg(debug_assertions)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn debug_build_flat_item<'s, O: BuildObserver>(
     flat: &mut FlatItem<'s>,

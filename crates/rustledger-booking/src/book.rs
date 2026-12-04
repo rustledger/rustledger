@@ -8,6 +8,7 @@
 
 // ratchet: fxhash-only — hot path; use FxHashMap/FxHashSet, not std SipHash collections (#1237).
 use rustc_hash::FxHashMap;
+use rustledger_core::fast_paths::FastPath;
 use rustledger_core::{
     AccountedBookingError, Amount, BookingDecision, BookingMethod, Cost, CostSpec, Decimal,
     Directive, IncompleteAmount, Inventory, Position, Posting, Transaction, fills_decimal,
@@ -372,7 +373,7 @@ pub fn present_inventory(
 /// `Clone` is cheap: the inventories are behind `Arc`, so a clone shares
 /// them until either side changes one. The query's running balance clones
 /// one to try a transaction's rows so far without committing them (#2543).
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct BookingEngine {
     /// Inventory per account.
     /// Per-account inventories, behind `Arc` so a caller can take a snapshot
@@ -411,17 +412,31 @@ pub struct BookingEngine {
     /// [`Self::with_total_cost_lot_matching`].
     total_cost_lot_matching: bool,
     /// Book every transaction the general way, never by the simple fast
-    /// path ([`is_simple`]). Off; set only by a test comparing the two
-    /// ([`Self::with_general_path_only`]).
+    /// path ([`is_simple`]): set by a test comparing the two
+    /// ([`Self::with_general_path_only`]), and when the process switched the
+    /// fast path off (`RLEDGER_FAST_BOOKING_SIMPLE=0`,
+    /// [`rustledger_core::fast_paths`]).
     general_path_only: bool,
+    /// Book against the live inventory in a scratch session
+    /// ([`Inventory::begin_scratch`]), not a copy, where a transaction reduces
+    /// one account more than once (see [`Self::book_with_live`]). On unless
+    /// the process switched it off (`RLEDGER_FAST_STRICT_SCRATCH=0`).
+    scratch_sessions: bool,
+    /// Let [`Self::apply_simple`] return at once for a transaction whose
+    /// every account is skipped. On unless the process switched it off
+    /// (`RLEDGER_FAST_SIMPLE_EARLY_EXIT=0`).
+    simple_early_exit: bool,
+    /// Whether to run the drift guards ([`rustledger_core::fast_paths::checking`]):
+    /// every debug build, and verify mode. Read once, when the engine is made.
+    checking: bool,
     /// The accounts whose inventory booking never reads, which it therefore
     /// does not keep ([`Self::with_unread_inventories`]). `None`, the default:
     /// every account's inventory is kept.
     unread: Option<std::sync::Arc<crate::UnreadInventories>>,
-    /// Debug builds: the inventories `unread` skips, kept anyway, so every
-    /// `add` the skip leaves out is checked to succeed (the overflow half of
-    /// the drift guard; [`Self::held`] is the read half).
-    #[cfg(debug_assertions)]
+    /// When the drift guards run ([`Self::checking`]): the inventories
+    /// `unread` skips, kept anyway, so every `add` the skip leaves out is
+    /// checked to succeed (the overflow half of the drift guard;
+    /// [`Self::held`] is the read half). Empty otherwise.
     unread_shadow: FxHashMap<rustledger_core::Account, Inventory>,
 }
 
@@ -441,28 +456,27 @@ pub const fn magnitude_bound(number: rustledger_core::Decimal) -> u128 {
     number.mantissa().unsigned_abs()
 }
 
+impl Default for BookingEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BookingEngine {
     /// Create a new booking engine with default FIFO booking.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            inventories: FxHashMap::default(),
-            booking_method: BookingMethod::Fifo,
-            account_methods: FxHashMap::default(),
-            tolerance: crate::TolerancePolicy::default(),
-            mark_interpolated: false,
-            applied_magnitude: 0,
-            total_cost_lot_matching: false,
-            general_path_only: false,
-            unread: None,
-            #[cfg(debug_assertions)]
-            unread_shadow: FxHashMap::default(),
-        }
+        Self::with_method(BookingMethod::Fifo)
     }
 
     /// Create a booking engine with a specific default booking method.
+    ///
+    /// The process's fast-path setting ([`rustledger_core::fast_paths`]) is
+    /// read here, once: which of booking's fast paths the engine takes, and
+    /// whether it runs their drift guards.
     #[must_use]
     pub fn with_method(method: BookingMethod) -> Self {
+        use rustledger_core::fast_paths;
         Self {
             inventories: FxHashMap::default(),
             booking_method: method,
@@ -471,9 +485,11 @@ impl BookingEngine {
             mark_interpolated: false,
             applied_magnitude: 0,
             total_cost_lot_matching: false,
-            general_path_only: false,
+            general_path_only: !fast_paths::on(FastPath::BookingSimple),
+            scratch_sessions: fast_paths::on(FastPath::StrictScratch),
+            simple_early_exit: fast_paths::on(FastPath::SimpleEarlyExit),
+            checking: fast_paths::checking(),
             unread: None,
-            #[cfg(debug_assertions)]
             unread_shadow: FxHashMap::default(),
         }
     }
@@ -576,21 +592,31 @@ impl BookingEngine {
     /// assert the read is of an account [`crate::UnreadInventories`] keeps:
     /// the drift guard between its predicate and the readers.
     fn held(&self, account: &rustledger_core::Account) -> Option<&Inventory> {
-        debug_assert!(
-            !self.skips(account),
-            "booking read the inventory of {account}, which UnreadInventories \
-             said booking never reads: the predicate and the readers have drifted"
-        );
+        if self.checking {
+            self.check_kept(account, "read");
+        }
         self.inventories.get(account).map(AsRef::as_ref)
     }
 
-    /// Debug builds: add a posting the engine skipped to its shadow
-    /// inventory, asserting the `add` succeeds, as the bound
-    /// [`crate::UnreadInventories::of`] checked promises. A failed
-    /// transaction's skipped postings stay added: the shadow only ever holds
-    /// more than the real inventory would, so the check is stricter, not
-    /// looser.
-    #[cfg(debug_assertions)]
+    /// The drift guard of `UnreadInventories`: booking `did` (read, reduced)
+    /// the inventory of `account`, which must be one it keeps. Out of line, so
+    /// the readers it guards stay small.
+    #[cold]
+    #[inline(never)]
+    fn check_kept(&self, account: &rustledger_core::Account, did: &str) {
+        if self.skips(account) {
+            unread_drift(account, did);
+        }
+    }
+
+    /// When the drift guards run ([`Self::checking`]): add a posting the
+    /// engine skipped to its shadow inventory, asserting the `add` succeeds,
+    /// as the bound [`crate::UnreadInventories::of`] checked promises. A
+    /// failed transaction's skipped postings stay added: the shadow only ever
+    /// holds more than the real inventory would, so the check is stricter,
+    /// not looser.
+    #[cold]
+    #[inline(never)]
     fn debug_shadow_add(
         &mut self,
         posting: &Posting,
@@ -605,7 +631,8 @@ impl BookingEngine {
                 Position::from_posting(units, posting.cost.as_deref(), date),
                 posting_lot_total(posting, units),
             );
-        assert!(
+        rustledger_core::verify_assert!(
+            FastPath::UnreadInventories,
             result.is_ok(),
             "an add skipped on {} would have failed ({result:?}): \
              UnreadInventories' magnitude bound is unsound",
@@ -997,7 +1024,7 @@ impl BookingEngine {
                 continue;
             };
             let inv = if let Some(live) = std::sync::Arc::get_mut(slot) {
-                if live.begin_scratch() {
+                if self.scratch_sessions && live.begin_scratch() {
                     // Moved out by `take`, which leaves an empty inventory
                     // in the engine (no allocation) that nothing reads
                     // meanwhile.
@@ -2224,11 +2251,9 @@ impl BookingEngine {
         // inventories map.
         let method = self.method_for(&posting.account);
         // Only a posting at cost reduces, and its account is never skipped.
-        debug_assert!(
-            !self.skips(&posting.account),
-            "booking reduced {}, whose inventory UnreadInventories said booking never reads",
-            posting.account
-        );
+        if self.checking {
+            self.check_kept(&posting.account, "reduced");
+        }
         // Before the mutation, so the bound covers a reduction that fails
         // partway and is rolled back (over-counting is the safe direction).
         self.applied_magnitude = self
@@ -2412,8 +2437,9 @@ impl BookingEngine {
                 .as_ref()
                 .is_some_and(|unread| unread.skips(&posting.account)) =>
             {
-                #[cfg(debug_assertions)]
-                self.debug_shadow_add(posting, units, date);
+                if self.checking {
+                    self.debug_shadow_add(posting, units, date);
+                }
                 return Ok(());
             }
             None => self.inventories.entry(posting.account.clone()).or_default(),
@@ -2940,30 +2966,45 @@ impl BookingEngine {
         // nothing toward `applied_magnitude`, and could not fail (each skipped
         // `add` is bounded ledger-wide), so there is nothing to ask or do. On
         // a ledger with nothing at cost and nothing elided that is every
-        // transaction. Debug builds still add each posting to its shadow
-        // inventory, which checks the bound, and compare with `apply`.
-        if self
-            .unread
-            .as_ref()
-            .is_some_and(|unread| txn.postings.iter().all(|p| unread.skips(&p.account)))
+        // transaction. When the drift guards run, each posting is still added
+        // to its shadow inventory, which checks the bound, and `apply` is
+        // compared. A fast path of its own (`FastPath::SimpleEarlyExit`):
+        // switched off, such a transaction takes the adds below, each of
+        // which skips its account.
+        if self.simple_early_exit
+            && self
+                .unread
+                .as_ref()
+                .is_some_and(|unread| txn.postings.iter().all(|p| unread.skips(&p.account)))
         {
-            #[cfg(debug_assertions)]
-            {
+            if self.checking {
                 let general = self.debug_general_apply(txn);
                 for posting in &txn.postings {
                     if let Some(units) = posting.amount() {
                         self.debug_shadow_add(posting, units, txn.date);
                     }
                 }
-                self.debug_assert_apply_agrees(txn, general);
+                self.debug_assert_apply_agrees(txn, general, FastPath::SimpleEarlyExit);
             }
             return Ok(());
         }
         if self.overflow_is_possible(txn) {
             return self.apply(txn);
         }
-        #[cfg(debug_assertions)]
-        let general = self.debug_general_apply(txn);
+        if self.checking {
+            let general = self.debug_general_apply(txn);
+            self.augment_simple(txn);
+            self.debug_assert_apply_agrees(txn, general, FastPath::BookingSimple);
+        } else {
+            self.augment_simple(txn);
+        }
+        Ok(())
+    }
+
+    /// [`Self::apply_simple`]'s adds: every posting of `txn` to its account,
+    /// which `overflow_is_possible` has shown cannot fail.
+    #[inline]
+    fn augment_simple(&mut self, txn: &Transaction) {
         for posting in &txn.postings {
             if let Err(error) = self.augment_posting(posting, txn.date) {
                 // `overflow_is_possible` answered "cannot fail", so no log is
@@ -2972,15 +3013,13 @@ impl BookingEngine {
                 return Err(BookingError::partially_applied(error));
             }
         }
-        #[cfg(debug_assertions)]
-        self.debug_assert_apply_agrees(txn, general);
-        Ok(())
     }
 
     /// The drift guard's first half: an engine holding a copy of each account
     /// `txn` touches (and nothing else; a cost-less posting reads no other
     /// account), with `apply` run on it, and what `apply` returned.
-    #[cfg(debug_assertions)]
+    #[cold]
+    #[inline(never)]
     fn debug_general_apply(&self, txn: &Transaction) -> (Self, Result<(), BookingError>) {
         let mut general = Self {
             inventories: FxHashMap::default(),
@@ -3015,20 +3054,27 @@ impl BookingEngine {
     /// account `txn` touches holds exactly what `apply` left in the copy,
     /// positions and per-currency totals alike, scale included (`Debug`
     /// prints a decimal's scale; `==` on one ignores it), and the magnitude
-    /// bound moved the same.
-    #[cfg(debug_assertions)]
+    /// bound moved the same. `path` is the fast path that took `txn`.
+    #[cold]
+    #[inline(never)]
     fn debug_assert_apply_agrees(
         &self,
         txn: &Transaction,
         (general, result): (Self, Result<(), BookingError>),
+        path: FastPath,
     ) {
-        assert!(
+        rustledger_core::verify_assert!(
+            path,
             result.is_ok(),
-            "apply refused a transaction the simple path applied: {result:?}\n{txn:?}"
+            "apply refused a transaction the simple path applied: {result:?}\n{}",
+            describe_transaction(txn)
         );
-        assert_eq!(
-            self.applied_magnitude, general.applied_magnitude,
-            "the simple path and apply moved the magnitude bound differently: {txn:?}"
+        rustledger_core::verify_assert_eq!(
+            path,
+            self.applied_magnitude,
+            general.applied_magnitude,
+            "the simple path and apply moved the magnitude bound differently: {}",
+            describe_transaction(txn)
         );
         for posting in &txn.postings {
             let ours = self.inventories.get(&posting.account);
@@ -3045,11 +3091,13 @@ impl BookingEngine {
                     (positions, totals)
                 })
             };
-            assert_eq!(
+            rustledger_core::verify_assert_eq!(
+                path,
                 shape(ours),
                 shape(theirs),
-                "the simple path and apply left {} differently: {txn:?}",
-                posting.account
+                "the simple path and apply left {} differently: {}",
+                posting.account,
+                describe_transaction(txn)
             );
         }
     }
@@ -3252,6 +3300,7 @@ impl BookingEngine {
             &self.tolerance.options(),
             self.mark_interpolated,
             self.general_path_only,
+            self.checking,
         );
         self.finish_booking(txn, stage)
     }
@@ -3265,6 +3314,7 @@ impl BookingEngine {
             tolerance: self.tolerance.clone(),
             mark_interpolated: self.mark_interpolated,
             general_path_only: self.general_path_only,
+            checking: self.checking,
         }
     }
 
@@ -3639,6 +3689,8 @@ pub struct PreBooker {
     tolerance: crate::TolerancePolicy,
     mark_interpolated: bool,
     general_path_only: bool,
+    /// The engine's [`BookingEngine::checking`].
+    checking: bool,
 }
 
 impl PreBooker {
@@ -3653,6 +3705,7 @@ impl PreBooker {
                 &self.tolerance.options(),
                 self.mark_interpolated,
                 self.general_path_only,
+                self.checking,
             )
             .boxed(),
         )
@@ -3737,11 +3790,13 @@ fn pre_book_with(
     tolerance: &crate::ToleranceOptions<'_>,
     mark_interpolated: bool,
     general_path_only: bool,
+    checking: bool,
 ) -> PreBookStage<crate::interpolate::Rollback> {
     if !general_path_only && is_simple(txn) {
         let residual_zero = crate::residual_is_zero(txn);
-        #[cfg(debug_assertions)]
-        debug_assert_pre_book_agrees(txn, tolerance, mark_interpolated, residual_zero);
+        if checking {
+            debug_assert_pre_book_agrees(txn, tolerance, mark_interpolated, residual_zero);
+        }
         return PreBookStage::Simple { residual_zero };
     }
     pre_book_general(txn, tolerance, mark_interpolated)
@@ -3791,38 +3846,94 @@ fn is_simple(txn: &Transaction) -> bool {
 /// The drift guard of [`is_simple`]'s pre-booking half: the general
 /// pre-booking, on a copy of `txn`, interpolates it to exactly what it was,
 /// marks nothing, and reaches the same `residual_zero`. `Debug` is compared,
-/// not `==`, so a number written at another scale is a difference.
-#[cfg(debug_assertions)]
+/// not `==`, so a number written at another scale is a difference. Run when
+/// the drift guards run (debug builds, and verify mode).
+#[cold]
+#[inline(never)]
 fn debug_assert_pre_book_agrees(
     txn: &Transaction,
     tolerance: &crate::ToleranceOptions<'_>,
     mark_interpolated: bool,
     residual_zero: bool,
 ) {
+    use rustledger_core::fast_paths::diverged;
+    let path = FastPath::BookingSimple;
     let mut general = txn.clone();
     match pre_book_general(&mut general, tolerance, mark_interpolated) {
         PreBookStage::Interpolated { undo, marked } => {
-            assert!(
+            rustledger_core::verify_assert!(
+                path,
                 !marked,
-                "the general path marked a simple transaction: {txn:?}"
+                "the general path marked a simple transaction: {}",
+                describe_transaction(txn)
             );
-            assert_eq!(
+            rustledger_core::verify_assert_eq!(
+                path,
                 undo.residual_zero(),
                 residual_zero,
-                "interpolation's residual verdict and residual_is_zero disagree: {txn:?}"
+                "interpolation's residual verdict and residual_is_zero disagree: {}",
+                describe_transaction(txn)
             );
-            assert_eq!(
+            rustledger_core::verify_assert_eq!(
+                path,
                 format!("{general:?}"),
                 format!("{txn:?}"),
-                "interpolation wrote to a transaction is_simple admitted"
+                "interpolation wrote to a transaction is_simple admitted: {}",
+                describe_transaction(txn)
             );
         }
-        PreBookStage::Deferred => panic!("the general path deferred a simple transaction: {txn:?}"),
+        PreBookStage::Deferred => diverged(
+            path,
+            format_args!(
+                "the general path deferred a simple transaction: {}",
+                describe_transaction(txn)
+            ),
+        ),
         PreBookStage::Simple { .. } => unreachable!("pre_book_general never answers Simple"),
-        PreBookStage::Failed(e) => {
-            panic!("interpolation refused a transaction is_simple admitted ({e}): {txn:?}")
-        }
+        PreBookStage::Failed(e) => diverged(
+            path,
+            format_args!(
+                "interpolation refused a transaction is_simple admitted ({e}): {}",
+                describe_transaction(txn)
+            ),
+        ),
     }
+}
+
+/// The drift guard of `UnreadInventories`: booking `did` (read, reduced) the
+/// inventory of `account`, which `UnreadInventories` said booking never
+/// reads. Out of line, so the readers it guards stay small.
+#[cold]
+#[inline(never)]
+fn unread_drift(account: &rustledger_core::Account, did: &str) -> ! {
+    rustledger_core::fast_paths::diverged(
+        FastPath::UnreadInventories,
+        format_args!(
+            "booking {did} the inventory of {account}, which UnreadInventories said \
+             booking never reads: the predicate and the readers have drifted"
+        ),
+    )
+}
+
+/// A transaction, for a drift guard's report: its date, payee and narration,
+/// where its postings lie in its file, and the whole of it.
+fn describe_transaction(txn: &Transaction) -> String {
+    let span = txn
+        .postings
+        .first()
+        .map(|p| p.span.start)
+        .zip(txn.postings.last().map(|p| p.span.end));
+    let at = span.map_or_else(String::new, |(start, end)| {
+        format!(" (postings at bytes {start}..{end})")
+    });
+    format!(
+        "the transaction of {} {}{:?}{at}\n  {txn:?}",
+        txn.date,
+        txn.payee
+            .as_ref()
+            .map_or_else(String::new, |payee| format!("{:?} ", payee.as_str())),
+        txn.narration.as_str(),
+    )
 }
 
 /// [`pre_book_with`] without the simple fast path: the general pre-booking.

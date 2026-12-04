@@ -2949,7 +2949,8 @@ impl BookingEngine {
     /// The overflow half is still asked ([`Self::overflow_is_possible`]),
     /// and a transaction it cannot clear goes to `apply` itself, which opens
     /// the undo logs. So an `add` cannot fail here, as in `apply` when it
-    /// records nothing; the same assertion holds that.
+    /// records nothing; one that fails anyway is reported as
+    /// [`BookingError::PartiallyApplied`], as there.
     ///
     /// Keep in step with `apply`: a change to how it adds a cost-less posting
     /// is a change here. In debug builds every call also runs `apply` on a
@@ -2993,18 +2994,23 @@ impl BookingEngine {
         }
         if self.checking {
             let general = self.debug_general_apply(txn);
-            self.augment_simple(txn);
+            self.augment_simple(txn)?;
             self.debug_assert_apply_agrees(txn, general, FastPath::BookingSimple);
+            Ok(())
         } else {
-            self.augment_simple(txn);
+            self.augment_simple(txn)
         }
-        Ok(())
     }
 
     /// [`Self::apply_simple`]'s adds: every posting of `txn` to its account,
     /// which `overflow_is_possible` has shown cannot fail.
+    ///
+    /// # Errors
+    ///
+    /// [`BookingError::PartiallyApplied`] if an add fails anyway: no undo log
+    /// is open, so the earlier adds stay (#3260; a `panic!` before).
     #[inline]
-    fn augment_simple(&mut self, txn: &Transaction) {
+    fn augment_simple(&mut self, txn: &Transaction) -> Result<(), BookingError> {
         for posting in &txn.postings {
             if let Err(error) = self.augment_posting(posting, txn.date) {
                 // `overflow_is_possible` answered "cannot fail", so no log is
@@ -3013,6 +3019,7 @@ impl BookingEngine {
                 return Err(BookingError::partially_applied(error));
             }
         }
+        Ok(())
     }
 
     /// The drift guard's first half: an engine holding a copy of each account

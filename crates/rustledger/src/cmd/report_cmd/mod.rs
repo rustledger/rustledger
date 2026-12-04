@@ -596,6 +596,12 @@ struct LoadedReport {
     /// Pad-expanded view, present only when the ledger has pads AND the
     /// report is balance-computing. `None` means "use `directives`".
     balance_view: Option<Vec<rustledger_core::Directive>>,
+    /// Every account's inventory as booking left it (`Ledger::booked_balances`),
+    /// when it is what replaying `balance_input` would give: present only for a
+    /// whole-ledger `balances`, `balsheet` or `income` on a ledger with no pads
+    /// (the pad-expanded view adds transactions booking never applied) whose
+    /// stream no regular plugin changed. `None` means "replay".
+    booked_balances: Option<rustledger_booking::Balances>,
     /// Per-currency display precision inferred by the loader (plus
     /// `display_precision` overrides and `render_commas`). Balance-style
     /// reports render numbers through this — the same context BQL output
@@ -648,6 +654,14 @@ fn load(
         // Only the capgains report reads `Ledger::capital_gains`; opt in so no other
         // report pays to retain the vector.
         collect_capital_gains: matches!(report, Report::Capgains { .. }),
+        // The whole-ledger balance reports read booking's own inventories
+        // (`Ledger::booked_balances`) instead of replaying the stream; a window
+        // realizes a clamped stream, which booking never saw.
+        retain_balances: matches!(
+            report,
+            Report::Balances { window, .. } | Report::Balsheet { window } | Report::Income { window }
+                if !window.is_set()
+        ),
         plugin_max_time_secs: crate::plugin_budget::max_time_secs(),
         plugin_max_memory_mb: crate::plugin_budget::max_memory_mb(),
         ..Default::default()
@@ -748,6 +762,13 @@ fn load(
     let operating_currency = ledger.options.operating_currency.clone();
     let capital_gains = ledger.capital_gains;
     let booking_method = ledger.booking_method;
+    // Booking's inventories describe the booked stream, not the pad-expanded
+    // view: with pads the report replays the view.
+    let booked_balances = if has_pads {
+        None
+    } else {
+        ledger.booked_balances
+    };
     let directives: Vec<_> = ledger.directives.into_iter().map(|s| s.value).collect();
 
     Ok(LoadedReport {
@@ -755,6 +776,7 @@ fn load(
         capital_gains,
         account_types,
         balance_view,
+        booked_balances,
         display_context,
         booking_method,
         operating_currency,
@@ -843,8 +865,7 @@ fn render<W: io::Write>(
         Report::Balances { account, window } => {
             let clamped = windowed(window, warnings)?;
             balances::report_balances(
-                clamped.as_deref().unwrap_or(balance_input),
-                loaded.booking_method,
+                &*report_balances_of(loaded, clamped.as_deref(), balance_input)?,
                 account.as_deref(),
                 &display_context,
                 format,
@@ -854,8 +875,7 @@ fn render<W: io::Write>(
         Report::Balsheet { window } => {
             let clamped = windowed(window, warnings)?;
             balsheet::report_balsheet(
-                clamped.as_deref().unwrap_or(balance_input),
-                loaded.booking_method,
+                &*report_balances_of(loaded, clamped.as_deref(), balance_input)?,
                 &loaded.account_types,
                 &balsheet::CapAccounts {
                     current_earnings: &loaded.current_earnings,
@@ -869,8 +889,7 @@ fn render<W: io::Write>(
         Report::Income { window } => {
             let clamped = windowed(window, warnings)?;
             income::report_income(
-                clamped.as_deref().unwrap_or(balance_input),
-                loaded.booking_method,
+                &*report_balances_of(loaded, clamped.as_deref(), balance_input)?,
                 &loaded.account_types,
                 &display_context,
                 format,
@@ -1136,6 +1155,55 @@ pub(super) fn account_balances(
         directives,
         booking_method,
     )?)
+}
+
+/// The balances `balances`, `balsheet` and `income` show: [`account_balances`]
+/// of what the report covers, read from booking when booking already holds it.
+///
+/// - A window (`clamped`): the clamped stream is the window's own, booking
+///   never saw it, so it is replayed.
+/// - Otherwise booking's inventories (`LoadedReport::booked_balances`), when
+///   the loader kept them: its engine applied every transaction of this very
+///   stream, so they are what the replay would compute, without the second
+///   pass over every transaction. Debug builds replay anyway and require the
+///   two to agree, scale included, so every debug test of these reports is a
+///   drift guard.
+/// - Otherwise (pads, a plugin that changed the stream) `balance_input` is
+///   replayed.
+///
+/// # Errors
+///
+/// As [`account_balances`].
+fn report_balances_of<'a>(
+    loaded: &'a LoadedReport,
+    clamped: Option<&[rustledger_core::Directive]>,
+    balance_input: &[rustledger_core::Directive],
+) -> anyhow::Result<std::borrow::Cow<'a, rustledger_booking::Balances>> {
+    use std::borrow::Cow;
+    match (clamped, &loaded.booked_balances) {
+        (Some(clamped), _) => Ok(Cow::Owned(account_balances(
+            clamped,
+            loaded.booking_method,
+        )?)),
+        (None, Some(booked)) => {
+            #[cfg(debug_assertions)]
+            {
+                let replayed = account_balances(balance_input, loaded.booking_method)?;
+                // `Debug`, not `==`: `Decimal`'s equality ignores scale, and
+                // the scale is what the report prints.
+                assert_eq!(
+                    format!("{booked:?}"),
+                    format!("{replayed:?}"),
+                    "booking's inventories drifted from the replay of the booked stream"
+                );
+            }
+            Ok(Cow::Borrowed(booked))
+        }
+        (None, None) => Ok(Cow::Owned(account_balances(
+            balance_input,
+            loaded.booking_method,
+        )?)),
+    }
 }
 
 // CSV/JSON escaping: single-sourced in core. `escape_json` is the RFC-8259

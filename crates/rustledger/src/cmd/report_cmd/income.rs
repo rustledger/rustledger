@@ -3,14 +3,13 @@
 use super::{OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
-use rustledger_core::{Directive, DisplayContext, Inventory};
+use rustledger_core::{DisplayContext, Inventory};
 use std::collections::BTreeMap;
 use std::io::Write;
 
 /// Generate an income statement report (Income and Expenses).
 pub(super) fn report_income<W: Write>(
-    directives: &[Directive],
-    booking_method: rustledger_core::BookingMethod,
+    balances: &rustledger_booking::Balances,
     account_types: &rustledger_core::AccountTypes,
     ctx: &DisplayContext,
     format: &OutputFormat,
@@ -20,19 +19,19 @@ pub(super) fn report_income<W: Write>(
     let mut expenses: BTreeMap<rustledger_core::Account, Inventory> = BTreeMap::new();
 
     // Partition the single source-of-truth balances (see
-    // `super::account_balances`) into income and expense sections by prefix.
+    // `super::report_balances_of`) into income and expense sections by prefix.
     // No balance re-derivation here.
     // Route by CONFIGURED account type (honors `name_*` renames — L5: a
     // ledger with `option "name_income" "Revenue"` previously rendered an
     // EMPTY income statement here).
     use rustledger_core::AccountTypeKind as K;
-    for (account, inv) in super::account_balances(directives, booking_method)? {
-        let section = match account_types.kind(&account) {
+    for (account, inv) in balances {
+        let section = match account_types.kind(account) {
             Some(K::Income) => &mut income,
             Some(K::Expenses) => &mut expenses,
             _ => continue,
         };
-        section.insert(account, inv);
+        section.insert(account.clone(), inv.clone());
     }
 
     fn sum_by_currency(

@@ -3322,6 +3322,10 @@ impl BookingEngine {
     }
 }
 
+/// Every account's inventory, sorted by account: what [`account_balances`]
+/// returns.
+pub type Balances = std::collections::BTreeMap<rustledger_core::Account, Inventory>;
+
 /// Why [`account_balances`] could not realize a ledger.
 #[derive(Debug, Clone, Error)]
 pub enum RealizeError {
@@ -3352,6 +3356,12 @@ pub enum RealizeError {
 /// that is `apply`'s precondition. Accounts come out sorted, so a caller's
 /// rows are stable across runs.
 ///
+/// The loader's booking pass already makes these `Inventory` calls on the
+/// stream it books, so it can hand the same map over without a replay
+/// (`rustledger_loader::LoadOptions::retain_balances`, read by the whole-ledger
+/// balance reports); `booked_balances_test` in `rustledger-loader` pins the two
+/// equal, scale included, on the whole corpus.
+///
 /// `rustledger_returns::terminal_value` re-derives this loop with an
 /// `<= end_date` filter (it cannot take a filtered slice without a copy); if
 /// the realization here changes, update that copy in lockstep.
@@ -3366,7 +3376,7 @@ pub enum RealizeError {
 pub fn account_balances(
     directives: &[Directive],
     booking_method: BookingMethod,
-) -> Result<std::collections::BTreeMap<rustledger_core::Account, Inventory>, RealizeError> {
+) -> Result<Balances, RealizeError> {
     let mut engine = BookingEngine::for_ledger(booking_method, directives);
     for directive in directives {
         if let Directive::Transaction(txn) = directive {

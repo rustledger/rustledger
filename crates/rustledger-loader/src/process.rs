@@ -100,6 +100,16 @@ pub struct LoadOptions {
     /// posting that booking then fills (an `E3002` on a transaction that
     /// still books) is lost (#3001). Costs one clone of the stream.
     pub retain_pre_booking_directives: bool,
+    /// Keep every account's inventory after booking in
+    /// [`Ledger::booked_balances`] (default: false).
+    ///
+    /// For the balance reports (`balances`, `balsheet`, `income`): booking's
+    /// engine has already applied every transaction, so its inventories are
+    /// the realization `rustledger_booking::account_balances` would compute by
+    /// replaying the booked stream a second time. Costs the inventories of the
+    /// accounts booking itself never reads, which it otherwise skips
+    /// (`rustledger_booking::UnreadInventories`).
+    pub retain_balances: bool,
 }
 
 impl Default for LoadOptions {
@@ -117,6 +127,7 @@ impl Default for LoadOptions {
             native_plugins_only: false,
             retain_source_text: true,
             retain_pre_booking_directives: false,
+            retain_balances: false,
         }
     }
 }
@@ -141,6 +152,7 @@ impl LoadOptions {
             native_plugins_only: false,
             retain_source_text: true,
             retain_pre_booking_directives: false,
+            retain_balances: false,
         }
     }
 }
@@ -295,6 +307,16 @@ pub struct Ledger {
     /// gives them; Early over the booked stream sees elided amounts already
     /// filled in and misses the `E3002` `rledger check` reports (#3001).
     pub pre_booking_directives: Vec<Spanned<Directive>>,
+    /// Every account's inventory after booking, as
+    /// [`rustledger_booking::account_balances`] returns it for
+    /// [`Self::directives`]: taken from the engine that booked them rather
+    /// than replayed through a second one.
+    ///
+    /// `None` unless [`LoadOptions::retain_balances`] is set, and also when it
+    /// no longer describes `directives`: a regular plugin changed the stream,
+    /// or booking refused a transaction. Pads are not in it: a consumer that
+    /// needs their effect reads [`Self::balance_view`] and replays it.
+    pub booked_balances: Option<rustledger_booking::Balances>,
 }
 
 impl Ledger {
@@ -996,6 +1018,9 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     let elision_validated = validation_session.is_some();
     #[cfg(not(feature = "validation"))]
     let elision_validated = false;
+    // Every account's inventory after booking, when the caller keeps it
+    // (`LoadOptions::retain_balances`): what `account_balances` would replay.
+    let mut booked_balances: Option<rustledger_booking::Balances> = None;
     let (booked, failed, booking_record) = directives.book(
         effective_booking_method,
         tolerance_policy,
@@ -1004,6 +1029,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         elision_validated,
         &mut errors,
         options.collect_capital_gains.then_some(&mut capital_gains),
+        options.retain_balances.then_some(&mut booked_balances),
         &raw.source_map,
     );
 
@@ -1019,6 +1045,12 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         &raw.source_map,
         &mut errors,
     )?;
+    // Booking's inventories describe the stream booking produced, as its record
+    // does (`rustledger_booking::BookingRecord`): a regular plugin that changed
+    // the stream dropped the record, and the inventories go with it.
+    if booking_record.is_none() {
+        booked_balances = None;
+    }
 
     #[cfg(feature = "validation")]
     let (late_validated, balance_discrepancies) = regular_applied.late_validate(
@@ -1056,6 +1088,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         balance_discrepancies,
         booking_refused,
         pre_booking_directives,
+        booked_balances,
     })
 }
 
@@ -1277,6 +1310,7 @@ impl crate::Directives<crate::EarlyValidated> {
         elision_validated: bool,
         errors: &mut Vec<LedgerError>,
         gains: Option<&mut Vec<rustledger_booking::CapitalGain>>,
+        balances: Option<&mut Option<rustledger_booking::Balances>>,
         source_map: &SourceMap,
     ) -> (
         crate::Directives<crate::Booked>,
@@ -1292,6 +1326,7 @@ impl crate::Directives<crate::EarlyValidated> {
             elision_validated,
             errors,
             gains,
+            balances,
             source_map,
         );
         (
@@ -1596,6 +1631,7 @@ fn run_booking(
     elision_validated: bool,
     errors: &mut Vec<LedgerError>,
     mut gains: Option<&mut Vec<rustledger_booking::CapitalGain>>,
+    balances: Option<&mut Option<rustledger_booking::Balances>>,
     source_map: &SourceMap,
 ) -> (
     Vec<Spanned<Directive>>,
@@ -1614,10 +1650,14 @@ fn run_booking(
         // (`rustledger_booking::UnreadInventories`): nothing else reads this
         // engine's, which is dropped at the end of this function, before the
         // regular plugins, Late validation and pad processing, each of which
-        // keeps inventories of its own.
-        .with_unread_inventories(rustledger_booking::UnreadInventories::of(
-            directives.iter().map(|s| &s.value),
-        ));
+        // keeps inventories of its own. Unless the caller keeps them
+        // (`LoadOptions::retain_balances`): then every account needs its
+        // inventory, the ones booking never reads included.
+        .with_unread_inventories(if balances.is_some() {
+            None
+        } else {
+            rustledger_booking::UnreadInventories::of(directives.iter().map(|s| &s.value))
+        });
     engine.register_account_methods(directives.iter().map(|s| &s.value));
 
     // Build an index ordered for booking. `directives` is already in
@@ -1733,6 +1773,17 @@ fn run_booking(
         take
     }));
     record.remove_where(|i| failed_set.contains(&i));
+    // Every account's inventory, for a report that would otherwise replay
+    // the booked stream through `rustledger_booking::account_balances` to get
+    // exactly this (`LoadOptions::retain_balances`). Only when booking refused
+    // nothing: a refused transaction goes back into the ledger unbooked, and
+    // the replay then sees a stream this engine never applied.
+    if let Some(slot) = balances
+        && failed.is_empty()
+        && let Ok(inventories) = engine.into_presented_inventories()
+    {
+        *slot = Some(inventories.into_iter().collect());
+    }
     (directives, failed, record)
 }
 

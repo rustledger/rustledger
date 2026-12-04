@@ -2,22 +2,18 @@
 
 use super::{OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
-use rustledger_core::{Directive, DisplayContext};
+use rustledger_core::DisplayContext;
 use std::io::Write;
 
-/// Generate a balances report.
+/// Generate a balances report from every account's balance
+/// (`super::report_balances_of`).
 pub(super) fn report_balances<W: Write>(
-    directives: &[Directive],
-    booking_method: rustledger_core::BookingMethod,
+    balances: &rustledger_booking::Balances,
     account_filter: Option<&str>,
     ctx: &DisplayContext,
     format: &OutputFormat,
     writer: &mut W,
 ) -> Result<()> {
-    // Single source of truth for per-account balances (see
-    // `super::account_balances`); no report re-derives them itself.
-    let balances = super::account_balances(directives, booking_method)?;
-
     // Collect data for output. `cost` is the beancount-style lot annotation
     // (e.g. ` {150.00 USD}`) for held commodities, empty for plain currency.
     // Numbers render through the ledger's DisplayContext (per-currency
@@ -25,7 +21,7 @@ pub(super) fn report_balances<W: Write>(
     // — the same context BQL output uses — so `100 USD` in a 2dp ledger
     // prints as `100.00 USD` regardless of booking-arithmetic scale (U4).
     let mut rows: Vec<(&str, String, &str, String)> = Vec::new();
-    for (account, inventory) in &balances {
+    for (account, inventory) in balances {
         if let Some(filter) = account_filter
             && !account.starts_with(filter)
         {

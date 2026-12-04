@@ -3,7 +3,7 @@
 use super::{OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
-use rustledger_core::{Directive, DisplayContext, Inventory};
+use rustledger_core::{DisplayContext, Inventory};
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -27,8 +27,7 @@ pub(super) struct CapAccounts<'a> {
 /// before it is already in `account_previous_earnings` (the clamp put it
 /// there).
 pub(super) fn report_balsheet<W: Write>(
-    directives: &[Directive],
-    booking_method: rustledger_core::BookingMethod,
+    balances: &rustledger_booking::Balances,
     account_types: &rustledger_core::AccountTypes,
     cap: &CapAccounts<'_>,
     ctx: &DisplayContext,
@@ -40,7 +39,7 @@ pub(super) fn report_balsheet<W: Write>(
     let mut equity: BTreeMap<rustledger_core::Account, Inventory> = BTreeMap::new();
 
     // Partition the single source-of-truth balances (see
-    // `super::account_balances`) into the three balance-sheet sections by
+    // `super::report_balances_of`) into the three balance-sheet sections by
     // account prefix. No balance re-derivation here.
     // Route by CONFIGURED account type (honors `name_*` renames — L5: a
     // ledger with `option "name_assets" "Activa"` must still fill the
@@ -57,21 +56,21 @@ pub(super) fn report_balsheet<W: Write>(
     // at cost, whose residual is the conversions line.
     let mut earnings = Inventory::new();
     let mut at_cost = Inventory::new();
-    for (account, inv) in super::account_balances(directives, booking_method)? {
+    for (account, inv) in balances {
         at_cost
             .merge(&inv.at_cost().map_err(overflow)?)
             .map_err(overflow)?;
-        let section = match account_types.kind(&account) {
+        let section = match account_types.kind(account) {
             Some(K::Assets) => &mut assets,
             Some(K::Liabilities) => &mut liabilities,
             Some(K::Equity) => &mut equity,
             Some(K::Income | K::Expenses) => {
-                earnings.merge(&inv).map_err(overflow)?;
+                earnings.merge(inv).map_err(overflow)?;
                 continue;
             }
             None => continue,
         };
-        section.insert(account, inv);
+        section.insert(account.clone(), inv.clone());
     }
     let mut conversions = Inventory::new();
     for pos in at_cost.positions() {

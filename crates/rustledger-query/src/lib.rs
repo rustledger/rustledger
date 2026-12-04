@@ -31,6 +31,7 @@ pub mod completions;
 pub mod error;
 pub mod executor;
 pub mod parser;
+mod positions;
 pub mod price;
 pub mod returns;
 
@@ -42,5 +43,6 @@ pub mod returns;
 pub use error::{ParseError, QueryError};
 pub use executor::{Executor, Interval, IntervalUnit, QueryResult, Value};
 pub use parser::parse;
+pub use positions::output_positions;
 pub use price::PriceDatabase;
 pub use returns::{scope_returns, scopes_returns};

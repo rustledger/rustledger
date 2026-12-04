@@ -75,17 +75,35 @@ The JSON shape is:
 ```json
 {
   "columns": ["account", "balance"],
-  "row_count": 1,
+  "row_count": 2,
   "rows": [
-    ["Assets:Cash", {"positions": [{"currency": "USD", "number": "100.00"}]}]
+    ["Assets:Cash", {"positions": [
+      {"cost": null, "units": {"currency": "USD", "number": "100.00"}}
+    ]}],
+    ["Assets:Broker", {"positions": [
+      {"cost": {"currency": "USD", "number": "120.00"}, "units": {"currency": "HOOL", "number": "5"}},
+      {"cost": {"currency": "USD", "number": "100.00"}, "units": {"currency": "HOOL", "number": "3"}}
+    ]}]
   ]
 }
 ```
 
-Values keep their type: an amount is `{"number", "currency"}` with the number
-as a string (so no precision is lost), a position is `{"units", "cost"}`, and an
-inventory (a `balance` or `sum(position)` column) is `{"positions": [...]}`.
-Dates are `YYYY-MM-DD` strings.
+Values keep their type, with every number as a string (so no precision is
+lost):
+
+- an amount is `{"currency", "number"}`;
+- a position is `{"cost", "units"}`: `units` is an amount, and `cost` is the
+  per-unit cost as an amount, or `null` for a position held without one;
+- an inventory (a `balance` or `sum(position)` column) is `{"positions": [...]}`,
+  each entry shaped as a position. They are the positions `-f text` and
+  `-f csv` print for the same cell: lots sharing a currency and a cost are
+  netted into one, a lot sold down to zero is left out, and they are ordered
+  by currency, then by quantity, largest first. Like text and CSV, a cost
+  shows its number and currency, not its acquisition date or label.
+- Dates are `YYYY-MM-DD` strings.
+
+Numbers are the exact values, not rounded to the display precision that text
+and CSV apply.
 
 Rows are positional rather than objects keyed by column name because a query
 may return **duplicate column names** — `SELECT date AS a, account AS a`, the

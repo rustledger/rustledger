@@ -1,14 +1,15 @@
 //! `rledger query -f json` output, pinned byte for byte on a small lot ledger
 //! (#3261).
 //!
-//! The JSON is now serialized straight to the writer instead of being built
-//! as a `serde_json::Value` and then a `String`. The expected text below is
-//! what the whole-document version printed for this ledger and query: the
-//! key order (sorted, as the `serde_json::Map` kept it), the indentation,
-//! the escaping of `"` and of a display-unsafe U+202E in a narration, a
-//! position with and without a cost, and a running `balance` inventory with
-//! a lot sold down to zero. A change to any of them is a change to the
-//! output, and has to be made here on purpose.
+//! The JSON is serialized straight to the writer instead of being built as a
+//! `serde_json::Value` and then a `String`. The expected text below pins, for
+//! this ledger and query: the key order (sorted, as the `serde_json::Map` the
+//! streaming writer replaced kept it), the indentation, the escaping of `"`
+//! and of a display-unsafe U+202E in a narration, a position with and without
+//! a cost, and a running `balance` inventory. The inventory lists the
+//! positions text and CSV print, each shaped as a position cell: its lots
+//! netted, the lot sold down to zero left out. A change to any of them is a
+//! change to the output, and has to be made here on purpose.
 
 use clap::Parser;
 use rustledger::cmd::query::{Args, run_with_writer};
@@ -59,8 +60,14 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "10"
+            "cost": {
+              "currency": "USD",
+              "number": "100.00"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "10"
+            }
           }
         ]
       }
@@ -79,12 +86,21 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "10"
+            "cost": {
+              "currency": "USD",
+              "number": "100.00"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "10"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-1000.00"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-1000.00"
+            }
           }
         ]
       }
@@ -106,16 +122,31 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "10"
+            "cost": {
+              "currency": "USD",
+              "number": "100.00"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "10"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-1000.00"
+            "cost": {
+              "currency": "USD",
+              "number": "120.50"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "5"
+            }
           },
           {
-            "currency": "HOOL",
-            "number": "5"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-1000.00"
+            }
           }
         ]
       }
@@ -134,16 +165,31 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "10"
+            "cost": {
+              "currency": "USD",
+              "number": "100.00"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "10"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-1602.50"
+            "cost": {
+              "currency": "USD",
+              "number": "120.50"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "5"
+            }
           },
           {
-            "currency": "HOOL",
-            "number": "5"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-1602.50"
+            }
           }
         ]
       }
@@ -165,16 +211,21 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "0"
+            "cost": {
+              "currency": "USD",
+              "number": "120.50"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "5"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-1602.50"
-          },
-          {
-            "currency": "HOOL",
-            "number": "5"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-1602.50"
+            }
           }
         ]
       }
@@ -196,16 +247,21 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "0"
+            "cost": {
+              "currency": "USD",
+              "number": "120.50"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "3"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-1602.50"
-          },
-          {
-            "currency": "HOOL",
-            "number": "3"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-1602.50"
+            }
           }
         ]
       }
@@ -224,16 +280,21 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "0"
+            "cost": {
+              "currency": "USD",
+              "number": "120.50"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "3"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-42.50"
-          },
-          {
-            "currency": "HOOL",
-            "number": "3"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-42.50"
+            }
           }
         ]
       }
@@ -252,16 +313,21 @@ const EXPECTED: &str = r#"
       {
         "positions": [
           {
-            "currency": "HOOL",
-            "number": "0"
+            "cost": {
+              "currency": "USD",
+              "number": "120.50"
+            },
+            "units": {
+              "currency": "HOOL",
+              "number": "3"
+            }
           },
           {
-            "currency": "USD",
-            "number": "-361.50"
-          },
-          {
-            "currency": "HOOL",
-            "number": "3"
+            "cost": null,
+            "units": {
+              "currency": "USD",
+              "number": "-361.50"
+            }
           }
         ]
       }
@@ -289,4 +355,78 @@ fn test_query_json_running_balance_output_is_pinned() {
     let out = String::from_utf8(out).expect("JSON is UTF-8");
     // `EXPECTED` opens with a newline so the document starts in column 0.
     assert_eq!(out, &EXPECTED[1..]);
+}
+
+/// Run `query` over [`LEDGER`] in `format`.
+fn run_query(format: &str, query: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pin.beancount");
+    std::fs::write(&path, LEDGER).expect("write ledger");
+    let args = Args::try_parse_from([
+        "query",
+        "--no-cache",
+        "-f",
+        format,
+        path.to_str().expect("a temp path is UTF-8"),
+        query,
+    ])
+    .expect("query arguments parse");
+    let mut out = Vec::new();
+    run_with_writer(&args, &mut out, None, &mut std::io::sink()).expect("query runs");
+    String::from_utf8(out).expect("output is UTF-8")
+}
+
+/// A JSON amount as text and CSV print one: `number currency`.
+fn amount_text(amount: &serde_json::Value) -> String {
+    format!(
+        "{} {}",
+        amount["number"].as_str().expect("number is a string"),
+        amount["currency"].as_str().expect("currency is a string")
+    )
+}
+
+/// An inventory cell lists, in JSON, exactly the positions CSV prints for it:
+/// the same count, in the same order, each with the same units and cost.
+///
+/// Before #3261's follow-up the JSON listed raw lots as bare units, a lot
+/// sold down to zero included, so the two disagreed on every row after the
+/// sale (the `0 HOOL` lot) and on every cost. The ledger's numbers are all
+/// written at their display precision, so CSV's rounding is the identity
+/// here and the strings compare exactly.
+#[test]
+fn test_query_json_inventory_lists_the_positions_csv_prints() {
+    for query in [
+        "SELECT account, balance",
+        "SELECT account, sum(position) GROUP BY account ORDER BY account",
+    ] {
+        let csv = run_query("csv", query);
+        let json: serde_json::Value =
+            serde_json::from_str(&run_query("json", query)).expect("JSON parses");
+        let rows = json["rows"].as_array().expect("rows");
+        let csv_rows: Vec<&str> = csv.lines().skip(1).collect();
+        assert_eq!(rows.len(), csv_rows.len(), "{query}: row count");
+        for (row, csv_row) in rows.iter().zip(&csv_rows) {
+            // The inventory is the last column, and neither the account nor
+            // an inventory of this ledger holds a comma.
+            let csv_cell = csv_row.rsplit_once(',').expect("two columns").1;
+            let csv_positions: Vec<&str> = if csv_cell.is_empty() {
+                Vec::new()
+            } else {
+                csv_cell.split("   ").collect()
+            };
+            let json_positions: Vec<String> = row[1]["positions"]
+                .as_array()
+                .expect("an inventory cell has positions")
+                .iter()
+                .map(|p| {
+                    let units = amount_text(&p["units"]);
+                    match &p["cost"] {
+                        serde_json::Value::Null => units,
+                        cost => format!("{units} {{ {}}}", amount_text(cost)),
+                    }
+                })
+                .collect();
+            assert_eq!(json_positions, csv_positions, "{query}: {csv_row}");
+        }
+    }
 }

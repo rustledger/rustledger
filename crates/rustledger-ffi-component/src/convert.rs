@@ -631,7 +631,14 @@ fn query_value(v: &Value) -> wit::QueryValue {
             currency: a.currency.to_string(),
         }),
         Value::Position(p) => Q::Position(position(p)),
-        Value::Inventory(inv) => Q::Inventory(inv.positions().map(position).collect()),
+        // The positions the CLI prints for the same cell (#3261): same-key
+        // lots netted, a lot sold down to zero dropped, in display order.
+        Value::Inventory(inv) => Q::Inventory(
+            rustledger_query::output_positions(inv)
+                .iter()
+                .map(position)
+                .collect(),
+        ),
         Value::StringSet(set) => Q::StringSet(set.clone()),
         Value::Metadata(m) => Q::Metadata(
             // `Display`, matching the canonical CLI, not `Debug` (which leaked
@@ -672,7 +679,10 @@ fn value_to_json(value: &Value) -> Json {
         }),
         Value::Position(p) => position_to_json(p),
         Value::Inventory(inv) => {
-            let positions: Vec<Json> = inv.positions().map(position_to_json).collect();
+            let positions: Vec<Json> = rustledger_query::output_positions(inv)
+                .iter()
+                .map(position_to_json)
+                .collect();
             serde_json::json!({ "positions": positions })
         }
         Value::StringSet(set) => serde_json::json!(set),
@@ -3288,6 +3298,49 @@ mod tests {
             }
             other => panic!("PerUnitFromTotal lowered to wrong arm: {other:?}"),
         }
+    }
+
+    /// An inventory cell lists the positions `rledger query` prints for it
+    /// (#3261): a lot sold down to zero is left out, and the rest come in
+    /// display order (currency, then quantity, largest first), each with its
+    /// cost. It listed every raw lot, the emptied one included, in the order
+    /// they were acquired.
+    #[test]
+    fn inventory_cell_lists_the_positions_the_cli_prints_3261() {
+        use rustledger_core::{Amount, Cost, Decimal, Inventory, Position};
+        let lot = |units: i64, cost: i64| {
+            Position::with_cost(
+                Amount::new(Decimal::from(units), "X"),
+                Cost::new(Decimal::from(cost), "USD"),
+            )
+        };
+        let mut inv = Inventory::new();
+        inv.add(lot(1, 90)).expect("add");
+        inv.add(lot(2, 100)).expect("add");
+        inv.add(lot(5, 120)).expect("add");
+        inv.add(lot(-2, 100)).expect("add");
+        let value = rustledger_query::Value::Inventory(std::sync::Arc::new(inv));
+
+        let wit::QueryValue::Inventory(positions) = super::query_value(&value) else {
+            panic!("an inventory lowers to `inventory`");
+        };
+        let got: Vec<(String, Option<String>)> = positions
+            .iter()
+            .map(|p| {
+                let cost = p.cost.as_ref().and_then(|c| match &c.number {
+                    Some(wit::CostNumber::PerUnit(n)) => Some(n.clone()),
+                    _ => None,
+                });
+                (p.units.number.clone(), cost)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("5".to_string(), Some("120".to_string())),
+                ("1".to_string(), Some("90".to_string())),
+            ]
+        );
     }
 
     #[test]

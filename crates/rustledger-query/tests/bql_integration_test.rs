@@ -10888,14 +10888,11 @@ fn test_convert_sum_with_literal_currency_on_empty_where() {
         &[],
     );
     assert_eq!(result.len(), 1);
-    // CONVERT on an empty/null sum returns zero in the target currency.
-    match &result.rows[0][0] {
-        Value::Amount(a) => {
-            assert_eq!(a.number, dec!(0));
-            assert_eq!(a.currency.as_ref(), "USD");
-        }
-        other => panic!("expected Amount(0 USD), got {other:?}"),
-    }
+    // `sum(position)` over no rows is NULL, and CONVERT gives NULL for a NULL
+    // argument, as bean-query's function wrapper does (Q-12) and as
+    // `value(sum(position))` already did. It was `0 USD`, a missing total read
+    // as a zero one. An EMPTY inventory still converts to zero (#586).
+    assert_eq!(result.rows[0][0], Value::Null);
 }
 
 #[test]

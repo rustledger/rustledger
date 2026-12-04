@@ -2635,7 +2635,10 @@ impl<'a> Executor<'a> {
                 Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Inventory(inv) => Ok(Value::Boolean(inv.is_empty())),
-                    Value::Null => Ok(Value::Boolean(true)),
+                    // NULL in, NULL out, as bean-query's function wrapper
+                    // returns None for a None argument: a missing inventory
+                    // is not known to be empty. This was TRUE (Q-12).
+                    Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type("EMPTY expects an inventory".to_string())),
                 }
             }
@@ -2860,11 +2863,11 @@ impl<'a> Executor<'a> {
                             Ok(Value::Amount(amt))
                         }
                     }
-                    Value::Null => {
-                        // For null values (e.g., empty sum), return zero in target currency
-                        // This matches Python beancount behavior for empty balances (issue #586)
-                        Ok(Value::Amount(Amount::new(Decimal::ZERO, &target_currency)))
-                    }
+                    // NULL in, NULL out, as bean-query's function wrapper
+                    // returns None for a None argument. This was `0 <currency>`
+                    // (Q-12), which made a missing value read as a zero one.
+                    // An EMPTY inventory still converts to zero (#586, above).
+                    Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(
                         "CONVERT expects a position, amount, inventory, number, or amount-string"
                             .to_string(),
@@ -3478,9 +3481,9 @@ impl<'a> Executor<'a> {
     /// rest already pass NULL through in their own arms. Only valid arities
     /// are listed, so a wrong argument count is still reported as one.
     /// Deliberately kept, where bean-query gives NULL: `CONVERT` and `VALUE`
-    /// refuse a NULL target currency (#902); `convert(NULL, 'USD')` is
-    /// `0 USD`, as an empty balance converts to zero (#586); and a NULL date
-    /// in `convert` or `getprice` means the latest price.
+    /// refuse a NULL target currency (#902), and a NULL date in `convert` or
+    /// `getprice` means the latest price. A NULL first argument of `CONVERT`,
+    /// and the argument of `EMPTY`, give NULL in their own arms.
     fn is_null_in_null_out(name: &str, arity: usize) -> bool {
         match name {
             "WEEKDAY" | "YMONTH" | "ACCOUNT_DEPTH" => arity == 1,

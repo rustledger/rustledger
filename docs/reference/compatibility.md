@@ -34,6 +34,248 @@ With 100% check compatibility on 792 files, rustledger matches Python beancount'
 
 Files with expected Python-only errors (plugin configuration, deprecated options) were excluded from the test set as they test Python-specific features.
 
+## Deliberate Differences From Python beancount
+
+Every place rustledger behaves differently from beancount 3.2.3 or beanquery
+0.2.0 on purpose, in one list. Each row names the bucket from the Python
+compatibility policy in `AGENTS.md`:
+
+- **F**, fixable: rustledger is stricter or more correct than Python.
+- **N**, not fixable locally: a limit of rustledger's decimal type or regex
+  engine, documented rather than fixed.
+- **O**, out of scope: a display or tooling difference with no effect on the
+  ledger's values.
+
+The **Run** column says how the row was checked. **yes** means the example
+was run through both tools (`bean-check`, `bean-query`, `bean-format` and
+`beancount.ops.summarize.clamp_opt`, the last called as a library) and
+rustledger at `5721ac5aadf`, with the outputs shown. **test** means a
+rustledger test pins the behavior but the Python side was not run, because
+the tool is not in beancount (Fava, beangrow, bean-price, third-party
+plugins) or the case needs a fixture. The detailed sections below hold the
+longer write-ups; the "Short Examples" after the tables cover the rows that
+have no section of their own.
+
+Differences found in the same audit that nothing marks as deliberate are not
+listed here. Each has an open issue: #3229 (an amount with more than 28
+decimal digits is rounded without a diagnostic), #3230
+(`beancount.plugins.<name>` for modules beancount 3 does not ship), #3231
+(diagnostic order), #3232 (`PRINT` sorts metadata keys), #3233 (pinned
+parse-error mismatches) and #3234 (harness masks).
+
+### Parsing
+
+| ID | Difference | Bucket | beancount 3.2.3 | rustledger | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| P-1 | A BOM at byte 0 | F | `Invalid token` on line 1 | stripped | #3061, P1 | `test_byte_zero_bom_is_not_read` | yes |
+| P-2 | A syntax error at the end of a line | F | reported on the next line | on the failing line | #2993, P2 | `test_eol_error_moves_to_the_failing_line` | yes |
+| P-3 | A tag line after the first posting | F | error on the transaction's first line | error on the tag line | #2575, P4 | `test_parse_tags_after_first_posting_are_reported_on_the_tag_line` | yes |
+| P-4 | An indented `;` comment after a gap | F | `syntax error, unexpected INDENT` | a comment | #3036, P5 | `test_parse_indented_comment_after_a_column_0_comment_is_accepted` | yes |
+| P-5 | A BOM on an orphan indented line | F | two errors | one `P0026` | P6 | `test_bom_orphan_line_keeps_rledgers_errors` | yes |
+| P-6 | An entry just before an unreadable line | F | entry dropped with its errors | entry kept, errors reported | #3061, P7 | `test_parse_deliberate_differences_keep_rledger_counts` | yes |
+| P-7 | Cost merging `{*}` | F | `Cost merging is not supported yet` | supported | #2802, P8, §20 | `test_parse_accepts_cost_merging_unlike_beancount` | yes |
+| P-8 | Division by zero in an expression | F | the C parser crashes (exit 139) | `invalid arithmetic expression` | #2814, P9 | `tests/invalid_value_dates.rs` | yes |
+| P-9 | An expression that overflows (`kk: 79228162514264337593543950335 * 10`) | N | evaluates it | `invalid arithmetic expression` | #2814, P9 | `test_meta_value_reports_an_overflowing_expression` | yes |
+| P-10 | A number whose integer part needs more than 28 digits | N | accepted | `invalid number in amount`, value not loaded | #3158, P10 | `test_parse_reports_a_number_beyond_precision_in_every_context` | yes |
+| P-11 | A BOM where an account starts | F | `Invalid account name` at load | one `P0026` per line | #3065, P11 | `test_bom_in_account_is_one_error_per_line` | yes |
+| P-12 | A metadata key repeated with the same short value | F | silent for some value kinds | every repeat reported | #2897, P12 | `test_parse_reports_a_repeat_with_an_identical_value_unlike_python` | yes |
+| P-13 | A capital letter as the last byte, no final newline | N | `Invalid token` | accepted in an otherwise clean file | #2802, P13 | `test_parse_reports_a_one_letter_currency_before_cr_but_not_at_eof` | yes |
+| P-14 | An expression nested about 10,000 deep | F | `MemoryError`, whole file fails | one `P0012`, rest loads | #3188, P14 | `test_parse_nesting_at_beancount_stack_limit` | test |
+| P-15 | An unpopped `pushtag` / `pushmeta` | F | at `<load>:0` | on the push line | §3 | `test_rledger_lines_puts_an_unclosed_push_on_line_zero` | yes |
+| P-16 | An account component starting with a caseless or titlecase letter (`Assets:日本`) | F | `Invalid account name` | valid | #816, #817 | `is_valid_account_name_matches_beancount` | yes |
+| P-17 | Doubled thousands separators (`1,,000`) | F | read as `1000` | parse error | #2810 | `test_parse_reports_doubled_thousands_separators_instead_of_misreading_them` | yes |
+
+### Formatting
+
+| ID | Difference | Bucket | bean-format 3.2.3 | `rledger format` | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| F-1 | Alignment with wide characters | F | pads by code points, or leaves the line | aligns by display width | #2852, §19 | `tests/format_display_width.rs` | yes |
+| F-2 | One canonical form | O | realigns amounts, keeps the rest | drops `,` separators and unary `+`, normalizes header spacing and cost braces | #1262 | `tests/format_compat.rs` `REQUIRED_FIXTURES` | yes |
+| F-3 | Dated `balance` and `price` lines | O | aligned with postings, widening the column | not aligned | §19 | none | yes |
+
+### Booking
+
+| ID | Difference | Bucket | beancount 3.2.3 | rustledger | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| B-1 | An `@@` total that does not divide evenly | F | `does not balance (-1E-25 USD)` | balances, weighed at the written total | #2831, §18 | `total_price_face_value_test.rs` | yes |
+| B-2 | A lot bought at a total or compound cost, sold whole | F | per-unit cost rounded to 28 digits; gain `3527.25` | exact total; gain `3527.24` | #2831, §18 | `exact_lot_total_test.rs` | yes |
+| B-3 | A total cost spread over very many units (`30000000000 GGG` at a total of `1 USD`) | F | `does not balance (-1E-28 USD)` | balances exactly | #2689 | `the_integer_form_balances_exactly_and_books` | yes |
+| B-4 | An interpolated per-unit price that is inexact (`3 X @ USD` against `-10 USD`) | F | its own price leaves `-1E-27 USD` | balances (29 digits) | interpolate.rs | `per_unit_numbers_derived_from_totals_are_beancounts` | yes |
+| B-5 | A compound cost `{# 9.95 USD}` that disagrees with the other postings | F | solves the cost from the residual, ignoring the written number | weighs it as written, `E3001` | #1943 | `compound_cost_uses_the_written_numbers` | yes |
+| B-6 | A sale with its units elided | F | adds a new negative lot beside the held one | reduces the held lot | #2647 | `an_elided_units_sale_books_as_the_written_one` | yes |
+| B-7 | Units no posting can solve (`HOOL` at a total cost, no number) | F | crashes (`TypeError`) | booking error | interpolate.rs | none | yes |
+| B-8 | A sale smaller than the lot's resolution | F | rounds the lot and accepts | `E4004` | #2554 | `a_sale_below_the_lot_resolution_is_an_overflow` | yes |
+| B-9 | An interpolated price that would be negative | F | books the magnitude, then fails to balance | booking error naming the sign | #1919 | `KNOWN_POSTING_DIVERGENCES` in `compat-values.py` | yes |
+| B-10 | A cost lot interpolated with its units elided | F | lot date left unset | the transaction date | compat-values.py | `KNOWN_POSTING_DIVERGENCES` | yes |
+| B-11 | Same-date directives across `include`s | F | ordered by line number across files | include order | #2149, §7 | `cross_file_same_date_directives_keep_include_order` | yes |
+| B-12 | A `pad` sharing its date with a note, price or close | O | pad, transaction, note | pad, note, ..., transaction | #2188, §8 | `merge_padding_into_sorted` | yes |
+| B-13 | Adding to one side of a long-and-short holding | F | grows the old lot, or `Not enough lots to reduce` | a new lot at its own date | #2384, §14 | `mixed_sign_holdings_test.rs` | yes |
+| B-14 | A sale whose price and cost currencies differ | F | books it | not booked | #2571, §17 | `cost_currency_2571.rs` | yes |
+| B-15 | `AVERAGE` booking | F | `AVERAGE method is not supported` | sells at the pool's average | ADR 0007, §20 | `booking-average` upstream check | yes |
+| B-16 | Posting order in a multi-currency transaction | O | regrouped by currency | as written | §22 | semantic differential | yes |
+| B-17 | `option "use_total_cost_lot_matching"` (opt-in, off by default) | F | `Invalid option` | a total-only reduction names its lot at the total's precision | beancount#1055, #3008, #3159, #3183 | `total_cost_lot_matching_option_test.rs` | yes |
+| B-18 | Pad running totals past 28 digits | F | pads the rounded-away difference | exact, pads nothing | pad.rs | `test_plan_pads_keeps_an_overflowed_total_exact` | test |
+| B-19 | Pro-rated shares in `report capgains` exports | F | 28 digits, exponent form (`6.0E+2`) | 29 digits, `600` | #2349 | `prorate.rs` | test |
+
+### Validation and Loading
+
+| ID | Difference | Bucket | beancount 3.2.3 | rustledger | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| V-1 | An elided posting to an unopened account that interpolates to zero | F | silent | `E1001` | beancount#877 | `test_zero_interpolated_posting_to_unopened_account_is_reported` | yes |
+| V-2 | A transaction booking refuses, with an unopened account | F | the booking error only | the booking error and `E1001` | #2686, #2706 | `test_refused_transaction_keeps_its_account_errors` | yes |
+| V-3 | A `pad` from an unopened account | F | two unknown-account errors | one `E1001` | #2895 | `test_validate_pad_with_an_unopened_account_still_pads` | yes |
+| V-4 | An unbalanced multi-currency transaction | O | one error listing every residual | one `E3001` per currency | §1 | none | yes |
+| L-1 | `name_*` set in an included file | F | applied | ignored (`E7009`), so that file's own accounts are invalid | #2925 | `included_name_option_does_not_root_its_own_file` | yes |
+| L-2 | Text after the number in a tolerance map (`USD:0.01abc`) | F | reads `0.01` | `E7002` | #2925 | `test_parse_tolerance_map_trailing_text_is_rejected` | yes |
+| L-3 | Option numbers the decimal type cannot hold (`NaN`, `1e100`) | N | accepted | `E7002` | #2925 | `test_set_tolerance_multiplier_non_finite_is_rejected` | yes |
+| L-4 | A plugin declared only in an included file | F | ignored | runs, once | #3042, §21 | `plugins_in_run_order` tests | yes |
+| L-5 | `rledger query` / `report` on a ledger with parse errors | F | prints rows from what loaded | refuses | #1908 | `parse_error_refusal_test.rs` | yes |
+| L-6 | ... with a booking error | F | prints rows without the refused entry | refuses | #1987 | `no_errors_does_not_permit_answering_from_an_unbooked_ledger` | yes |
+| L-7 | ... with an invalid `booking_method` | F | prints rows booked STRICT | refuses | #2911 | `invalid_booking_method_refusal_test.rs` | yes |
+| L-8 | ... with an include under an unreadable directory | F | treats it as missing, answers | refuses | #2861 | `test_blocks_queries_refuses_an_include_under_a_locked_directory` | test |
+| L-9 | A symlink cycle under a documents root | F | `os.walk` does not finish | stops and warns | #1997 | `symlink_cycle_terminates_and_warns` | test |
+
+### BQL
+
+| ID | Difference | Bucket | bean-query 0.2.0 | `rledger query` | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| Q-1 | `FIRST(balance)` | F | stale unless another aggregate reads `balance` | always the running balance | beanquery#279, #989 | `first_balance_accumulates.rs` | yes |
+| Q-2 | A pure aggregate over no rows | F | no row | one row, the identity (`0`) | #1055 | `a_pure_aggregate_over_no_rows_still_returns_a_row` | yes |
+| Q-3 | `FROM OPEN ON` residual and earnings | F | rounded at 28 digits per account (`7E-26`, `1E-25`) | exact (`1.1E-26`) | #3216, #3218, #3221 | `open_on_books_the_exact_residual_and_earnings` | yes |
+| Q-4 | `FROM CLOSE ON` conversion and its narration | F | rounded (`7E-26`) | exact (`1.1E-26`) | #3218, #3221 | `close_books_the_exact_residual` | yes |
+| Q-5 | `date + 30.0` | F | `operator not supported` | `date + 30` | #2324 | `date_arithmetic_test.rs` | yes |
+| Q-6 | A misspelled attribute (`entry.naration`) | F | compile error | NULL | #1796 | `missing_attribute_is_null` | yes |
+| Q-7 | `JOURNAL "account"` | F | rewritten to `account ~ account`, every posting | an account pattern, no rows | #2596 | `a_journal_account_pattern_stays_a_pattern` | yes |
+| Q-8 | `balance` in `BALANCES WHERE` | F | the running balance | refused, with how to filter totals | #2630 | `balance_in_where_is_refused` | yes |
+| Q-9 | Text after a `;` | F | ignored | syntax error | #2403, #2830 | `test_parse_still_refuses_text_after_a_semicolon` | yes |
+| Q-10 | Very long `OR` / `AND` chains (400 terms) | F | runs | `nesting too deep` past depth 720 | parser.rs | `expression_depth_test.rs` | yes |
+| Q-11 | `str()` of metadata and sets | O | Python repr (`{'k': 'v'}`, `frozenset()`) | cell text | #2822 | `test_str_of_meta_and_entry_is_the_cell_text` | yes |
+| Q-12 | `convert(NULL, 'USD')`, `empty(NULL)` | F | compile error | `0 USD`, `TRUE` | #586, #902 | `test_issue_586_convert_null_returns_zero` | yes |
+| Q-13 | `lineno` shadowed by a metadata key | F | the metadata value | the real line | #2168 | `user_metadata_cannot_shadow_the_lineno_column` | test |
+| Q-14 | `id` of an entry or posting | O | a hash string | an integer | interactive.rs | `system_tables_are_described` | yes |
+| Q-15 | `render_commas` in `SELECT` text output | O | ignored | honored | output.rs | `render_commas_applies_to_every_column_kind` | yes |
+| Q-16 | `BALANCES` / `JOURNAL` column names | O | `SUM((position))`, `MAXWIDTH(payee, 48)` | `balance`, `payee` | #2221, §9 | `KNOWN_HEADER_DIVERGENCES` | yes |
+| Q-17 | Multi-currency inventory in CSV | O | padded per-currency slots | the inventory | #2222, §10 | none | yes |
+| Q-18 | `PIVOT BY` with `ORDER BY` / `LIMIT` | F | applied before the pivot | applied to the pivoted rows | #2219, §11 | `pivot_pipeline_order_test.rs` | yes |
+| Q-19 | A NULL `PIVOT BY` value | F | `TypeError` | a column of its own, first | #2440, §11 | `a_null_spread_value_is_the_first_column` | yes |
+| Q-20 | `sum()` over a boolean | O | `TRUE` | the count | #2214, §12 | `sum_over_booleans_test.rs` | yes |
+| Q-21 | `ORDER BY` on positions in unlisted currencies | F | by name length | alphabetical | #2445, §15 | `order_by_amounts.rs` | yes |
+| Q-22 | `MAX` across currencies | F | tuple fallback | `ORDER BY`'s last | #2447, §15 | `min_max_amounts_test.rs` | yes |
+| Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
+| Q-24 | `x$` against a string ending in a newline | N | matches | no match | py_regex.rs | none | yes |
+
+### Reports
+
+| ID | Difference | Bucket | beancount 3.2.3 | rustledger | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| R-1 | `rledger report ... --from`: earnings rolled up before the window | F | `clamp_opt` rounds each account at 28 digits (`+1E-25`) | exact (`-1.1E-26`) | #3216, #3217, #3222 | `test_clamp_earnings_is_the_exact_pnl` | yes |
+| R-2 | Budget children matched by account component (Fava: raw prefix) | F | Fava counts `Expenses:FoodCourt` under `Expenses:Food` | it does not | report_cmd/budget.rs | `a_name_prefix_is_not_a_subaccount` | test |
+| R-3 | Budget quarters | F | Fava puts April, July and October in the previous quarter (fava#2318) | quarters start Jan, Apr, Jul, Oct 1 | calendar.rs | `quarters_anchor_to_jan_apr_jul_oct` | test |
+| R-4 | Returns on a falling price | F | beangrow fails (`complex rate of return`) | a real negative rate | beangrow#4, beangrow#16 | `messy_returns_test.rs` | test |
+| R-5 | `rledger price`: an inverse quote | F | bean-price: 7 digits (`ecbrates`), any pair inverted, zero aborts | 28 digits, other pairs refused, zero tries the next source | #2731 | `price/mod.rs` tests | test |
+
+### Plugins
+
+| ID | Difference | Bucket | beancount 3.2.3 | rustledger | Refs | Pinned by | Run |
+|---|---|---|---|---|---|---|---|
+| G-1 | `leafonly` and a `note` on a parent account | F | `Non-leaf account` | silent | #2594 | none | yes |
+| G-2 | `nounused` and an account named only in a `custom` | F | `Unused account` | used | #2642 | none | yes |
+| G-3 | `sellgains` and an `@@` total | F | off by `1E-26` | exact | #2642 | none | yes |
+| G-4 | `check_average_cost` bounds | F | float bounds: 90 is outside `0.1` of 100 | exact bounds: 90 is inside | #2642 | none | yes |
+| G-5 | `check_drained` with an explicit `balance` on the close date | F | skips its zero check | still checks: `E2001` when not drained | #2642 | none | yes |
+| G-6 | `currency_accounts` with no config | F | `TypeError` | `Equity:CurrencyAccounts` | #2642 | none | yes |
+| G-7 | Plugin config read with `literal_eval` rules (`check_commodity "dict(a='b')"`) | F | `eval`, accepted | invalid configuration | runtime.rs | none | yes |
+| G-8 | `commodity_attr "{'name': null}"` | F | `NameError` | accepted | commodity_attr.rs | none | yes |
+| G-9 | Regex features Rust's engine lacks (lookaround, backreferences) in plugin configs | N | applied | refused by name | #2601, #2656 | py_regex.rs tests | yes |
+| G-10 | `noduplicates`: an `event` and a `query` with the same fields | F | duplicates | different types never match | dedup.rs | `structural_directives_of_different_types_never_match` | yes |
+| G-11 | `noduplicates` message | O | the repr of both entries | `Duplicate entry: <date> <summary>` | #2539 | `structural_duplicate_message_names_the_directive` | yes |
+| G-12 | `document_discovery` and a file under an account never named | F | silent | warning | #1434, #1436 | `test_document_discovery_unknown_account_warns_not_errors` | yes |
+| G-13 | `currency_accounts` posting order | O | grouped by currency | written order, neutralizing postings after | "Plugin Differences" | `currency_accounts.rs` tests | yes |
+| G-14 | `effective_date` (five differences) | F | upstream `beancount_reds_plugins` | see "Plugin Differences" | | `effective_date.rs` tests | test |
+| G-15 | `long_short`: closing a short is short-term | F | by holding period | always short-term | #2733, §2 | `test_capital_gains_long_short_written_option_held_over_a_year_is_short_term` | test |
+| G-16 | `long_short` keeps the booked gain's number | O | recomputes it, so its scale differs | reclassifies the account only | `KNOWN_RUST_DIVERGENCES` | none | test |
+| G-17 | `valuation`: no phantom `1E-7` lot, exact units | F | leaves `0.0000001` of a fund | exact | #2018, #2360 | `partial_sell_leaves_no_phantom_residual` | test |
+| G-18 | `zerosum` rewrites a matched posting in place | O | removes it and appends it last | keeps its position | `KNOWN_RUST_DIVERGENCES` | `test_matched_posting_keeps_its_position` | test |
+| G-19 | `check_option_assignment` edge cases | F | see §2 | see §2 | #2746 | `test_option_assignment_same_root_and_right_trade_falls_back` | test |
+| G-20 | Plugin configs with `\N{NAME}` escapes or complex numbers | N | read by `literal_eval` | refused | py_literal.rs | `parses_as_literal_eval_parses` | test |
+
+### Short Examples
+
+Rows with a section of their own above or below are not repeated here.
+
+**P-16, P-17.** Accounts and numbers beancount reads differently:
+
+```beancount
+2024-01-01 open Assets:日本        ; beancount: Invalid account name
+2024-01-02 * "x"
+  Assets:日本  1,,000 USD          ; beancount: 1000 USD; rustledger: parse error
+  Equity:Opening-Balances
+```
+
+**F-2.** `bean-format` keeps `-1,024 USD`, `+0.1 USD` and `{  100 USD }`;
+`rledger format` writes `-1024 USD`, `0.1 USD` and `{100 USD}`, and
+`2024-01-01 open Assets:Money USD` with single spaces.
+
+**B-3, B-4.** Weights rustledger keeps exact where beancount's 28-digit
+quotient leaves a residual:
+
+```beancount
+2024-01-02 *
+  Assets:A     3 X @ USD           ; beancount: price 3.333333333333333333333333333,
+  Assets:Cash  -10 USD             ;   then does not balance (-1E-27 USD)
+```
+
+**B-5.** The written cost wins:
+
+```beancount
+2024-01-02 * "buy"
+  Assets:Stock  10 AAPL {# 9.95 USD}   ; beancount books 1.990 per unit and balances
+  Assets:Cash  -19.90 USD              ; rustledger: E3001, residual -9.95 USD
+```
+
+**B-6.** After buying `2.5 X {12.50 USD}`, a sale written `X {12.50 USD} @
+15.00 USD` with `15.00 USD` cash and `-2.50 USD` of gains leaves
+`2.5 X {12.50}, -1.0 X {12.50}` in beancount and `1.5 X {12.50}` here.
+
+**V-1, V-2.** Account errors beancount does not report:
+
+```beancount
+2024-01-01 open Assets:A
+2024-01-02 * "zero to an unopened account"
+  Assets:A   10 USD
+  Assets:A  -10 USD
+  Assets:Unopened                 ; interpolates to 0: E1001 here, silent in beancount
+```
+
+A transaction whose booking fails (`-1 HOOL {10 USD}` from an account holding
+only `1 HOOL {20 USD}`) and that also posts to an unopened account gets the
+booking error in both tools, and `E1001` too in rustledger.
+
+**Q-1.** Three postings of 10, 5 and 1 USD on January 5 and 20 and February 5:
+
+```sql
+SELECT month, FIRST(balance) WHERE account = 'Assets:A' GROUP BY month
+```
+
+bean-query answers `10`, `11` for the two months, and `10`, `16` once
+`LAST(balance)` is also selected; rustledger answers `10`, `16` either way.
+
+**Q-3, Q-4, R-1.** Two three-way splits whose per-account totals need about
+30 digits (the ledger in
+`crates/rustledger-query/tests/open_on_summarize_test.rs`, `SPLITS`) leave an
+exact `1.1E-26 USD` of residual and P&L before 2016. `FROM OPEN ON 2016-01-01`
+books `Equity:Conversions:Previous 7E-26` and `Equity:Earnings:Previous 1E-25`
+in bean-query, and `1.1E-26` and `-1.1E-26` here. `clamp_opt`, which
+`rledger report --from` mirrors, moves `1E-25` to earnings in beancount and
+`-1.1E-26` here. An income or expense lot held at cost (`-2 XYZ {5.25 USD}`)
+rolls into earnings at cost, `-10.50 USD`, in both.
+
+**G-1 to G-6.** Each built-in plugin reports or skips the case named in its
+row, with that ledger and the plugin declared; for example
+`plugin "beancount.plugins.check_average_cost" "0.1"`, a buy of
+`10 AAA {100 USD}` and a sale `-1 AAA {90 USD}` from a `"NONE"` account fails
+in beancount (`too far from the average cost (90 vs. 100)`) and passes here.
+
 ## Known Differences
 
 ### 1. Multi-Currency Transactions
@@ -63,6 +305,12 @@ Rustledger has 33 native plugins. These 30 match Python beancount behavior:
 - `onecommodity`, `pedantic`, `rename_accounts`, `rx_txn_plugin`
 - `sellgains`, `split_expenses`, `unique_prices`, `unrealized`
 - `valuation`, `zerosum`
+
+Several of these (`unrealized`, `forecast`, `split_expenses`, `auto_tag`,
+`zerosum`, `valuation`, `effective_date` and others) are not modules of
+beancount 3.2.3, so `plugin "beancount.plugins.unrealized"` fails to import
+there and runs natively here; "match" means they match the Python plugin they
+came from. Whether that module path should load is issue #3230.
 
 `check_option_expiry` and `check_option_assignment` match `beancount_options.check_option_expiry` and `beancount_options.check_option_assignment` from [beancount-options](https://github.com/rustledger/beancount-options), the Python package that holds the counterparts of rustledger's option plugins. `check_option_assignment` differs on amounts past the supported decimal range (native reports the assignment as not checked) and on a config string (a warning natively, an error in beancount). Until beancount-options mirrors the fix for issue #2746 ([rustledger/beancount-options#6](https://github.com/rustledger/beancount-options/issues/6)), it also differs on an assignment entry that trades a second option of the same root and right: natively that trade's cash is not read as a commission, so the exact figure is required.
 
@@ -107,15 +355,19 @@ parser reports them.
 
 ### 5. BQL Display Precision
 
-Python's bean-query uses a "display context" that infers typical decimal precision for each currency based on the amounts seen in a file. When most amounts are integers, Python truncates decimal display:
+Both tools render amounts through a "display context" that infers a typical
+decimal precision for each currency from the amounts in the file. When most
+amounts of a currency are integers, both show `111.11 USD` as `111 USD`. This
+section used to say rustledger shows `111.11 USD`; it no longer does, and the
+two agree on this ledger:
 
 ```
-# File contains: 111.11 USD
-Python bean-query shows: 111 USD
-Rustledger shows:        111.11 USD
+# File contains 1 USD, 2 USD and 111.11 USD
+bean-query  SELECT position:  1 USD, 2 USD, 111 USD
+rledger     SELECT position:  1 USD, 2 USD, 111 USD
 ```
 
-This is a display-only difference - actual values are identical. Rustledger preserves the original precision, which is technically more accurate.
+The values are unchanged; only their rendering is rounded.
 
 The per-currency precision the display context infers also differs in one
 input: an amount in a `custom` directive (Fava's `custom "budget" ... 400.00
@@ -827,6 +1079,14 @@ on, or skips while recovering from one, its verdict on the line stands
 instead. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
 `decimal-precision`.
 
+This holds for a number whose integer part does not fit. A number that fits
+but carries more than 28 decimal places is not reported: its extra digits are
+rounded away when it is read, so `0.00000000000000000000000000000001 USD`
+loads as `0E-28` and `1.0000000000000000000000000000001 USD` as
+`1.000000000000000000000000000`, with no diagnostic, where beancount keeps
+both. `AGENTS.md` describes this rounding; whether it should be an error as
+above is issue #3229.
+
 ### P11. A BOM in an Account
 
 beancount's lexer reads a word holding a BOM, with a `:` in it, as an
@@ -907,12 +1167,9 @@ BQL (Beancount Query Language) compatibility was tested with 11 standard queries
 
 **Results: 100% data match**
 
-The only remaining differences are display-only:
-
-- Python's bean-query uses a "display context" that truncates decimals (e.g., shows `111 USD` for `111.11 USD`)
-- Rustledger shows the actual precision (e.g., `111.11 USD`)
-
-These do not affect the underlying values.
+These standard queries agree. The deliberate BQL differences beyond them are
+the `Q-` rows of
+[Deliberate Differences From Python beancount](#deliberate-differences-from-python-beancount).
 
 ## Plugin Differences
 

@@ -27,6 +27,7 @@ jobs:
       - name: Checkout rustledger (with docs)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: rustledger
           sparse-checkout: |
             docs
@@ -40,6 +41,7 @@ jobs:
       - name: Checkout website repo (for VitePress config)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: rustledger/rustledger.github.io
           path: website
           sparse-checkout: |

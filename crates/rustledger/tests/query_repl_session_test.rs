@@ -114,7 +114,7 @@ fn shell(bin: &std::path::Path, input: &str) -> (String, String) {
 
 #[test]
 fn a_created_table_is_there_for_the_next_statement() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (stdout, stderr) = shell(
         &bin,
         "CREATE TABLE t AS SELECT account, position WHERE account != 'Assets:C'\n\
@@ -143,7 +143,7 @@ fn a_created_table_is_there_for_the_next_statement() {
 /// inserting into it adds to the one created.
 #[test]
 fn the_table_lives_for_the_session() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (stdout, stderr) = shell(
         &bin,
         "CREATE TABLE t (name)\n\

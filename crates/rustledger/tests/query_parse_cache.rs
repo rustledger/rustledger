@@ -30,7 +30,7 @@ const QUERY: &str = "SELECT account, sum(position) GROUP BY account ORDER BY acc
 
 #[test]
 fn query_uses_parse_cache_with_identical_output() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
@@ -132,7 +132,7 @@ option "booking_method" "FIFO"
 
 #[test]
 fn query_cache_preserves_file_booking_method() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
@@ -201,7 +201,7 @@ fn query_cache_preserves_file_booking_method() {
 /// `--no-cache` precedes the positionals (QUERY is `trailing_var_arg`).
 #[test]
 fn query_no_cache_flag_skips_cache() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
@@ -253,7 +253,7 @@ const PRECISION_SRC: &str = r#"2024-01-01 open Assets:Bank
 
 #[test]
 fn query_after_check_cache_keeps_display_context() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");

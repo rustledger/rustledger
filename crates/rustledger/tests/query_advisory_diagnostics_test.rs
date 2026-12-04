@@ -42,7 +42,7 @@ fn query_stderr(bin: &std::path::Path, src: &str) -> String {
 
 #[test]
 fn query_does_not_print_close_with_balance() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let stderr = query_stderr(&bin, CLOSED_WITH_BALANCE);
     assert!(
         !stderr.contains("E1004"),
@@ -53,7 +53,7 @@ fn query_does_not_print_close_with_balance() {
 
 #[test]
 fn query_still_prints_real_diagnostics_next_to_an_advisory_one() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let src = format!("{CLOSED_WITH_BALANCE}2024-01-08 balance Assets:Cash  5 USD\n");
     let stderr = query_stderr(&bin, &src);
     assert!(
@@ -68,7 +68,7 @@ fn query_still_prints_real_diagnostics_next_to_an_advisory_one() {
 /// to print the errors only: a misspelled option went unreported.
 #[test]
 fn query_prints_option_diagnostics() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let src = format!("option \"not_a_real_option\" \"x\"\n{CLOSED_WITH_BALANCE}");
     let stderr = query_stderr(&bin, &src);
     assert!(

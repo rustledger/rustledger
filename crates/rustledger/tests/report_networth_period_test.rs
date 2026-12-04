@@ -55,7 +55,7 @@ fn run(binary: &PathBuf, args: &[&str]) -> String {
 /// Weeks in different ISO years are different buckets.
 #[test]
 fn weeks_in_different_iso_years_do_not_share_a_bucket() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(YEAR_BOUNDARY);
     let path = f.path().to_str().unwrap();
     let csv = run(
@@ -87,7 +87,7 @@ fn weeks_in_different_iso_years_do_not_share_a_bucket() {
 /// the wrong contents, and a row-count assertion alone would pass.
 #[test]
 fn each_iso_week_carries_its_own_running_total() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(YEAR_BOUNDARY);
     let path = f.path().to_str().unwrap();
     let csv = run(
@@ -121,7 +121,7 @@ fn each_iso_week_carries_its_own_running_total() {
 /// week-year mismatch, and the fix must not disturb them.
 #[test]
 fn monthly_and_yearly_buckets_are_unchanged() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(YEAR_BOUNDARY);
     let path = f.path().to_str().unwrap();
 

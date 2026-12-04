@@ -118,7 +118,7 @@ fn broker_holding(stdout: &str, surface: &str) -> (String, String) {
 }
 
 fn assert_parity(source: &str, expected_units: &str, expected_cost: &str) {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(source);
     let path = f.path().to_str().unwrap();
 
@@ -283,7 +283,7 @@ fn aapl_lots(stdout: &str) -> Option<Vec<(String, String)>> {
 }
 
 fn surfaces(method: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
-    let bin = common::rledger_binary().expect("binary present");
+    let bin = common::rledger_binary();
     let f = write_fixture(&two_lot_fixture(method));
     let path = f.path().to_str().unwrap();
     let q = run(&bin, &["query", path, "BALANCES"]);
@@ -305,7 +305,7 @@ fn two_lot_fixture_global(method: &str) -> String {
 
 /// Every `(units, cost)` pair BQL and the report give for `source`.
 fn both_surfaces(source: &str, label: &str) -> [Vec<(String, String)>; 2] {
-    let bin = common::rledger_binary().expect("binary present");
+    let bin = common::rledger_binary();
     let f = write_fixture(source);
     let path = f.path().to_str().unwrap();
     let q = run(&bin, &["query", path, "BALANCES"]);
@@ -329,7 +329,6 @@ fn both_surfaces(source: &str, label: &str) -> [Vec<(String, String)>; 2] {
 /// agree with.
 #[test]
 fn a_global_booking_method_realizes_like_a_per_account_one() {
-    let _ = require_rledger!();
     let mut disagreed: Vec<String> = Vec::new();
 
     // The STRICT pair is absent because this fixture's `{}` sale across two
@@ -370,7 +369,6 @@ fn a_global_booking_method_realizes_like_a_per_account_one() {
 /// rather than replaying it as a STRICT reduction that finds no lot.
 #[test]
 fn global_none_realizes_a_sale_at_a_new_cost_as_its_own_lot() {
-    let _ = require_rledger!();
     let source = r#"option "booking_method" "NONE"
 2024-01-01 open Assets:Broker
 2024-01-01 open Assets:Cash
@@ -402,7 +400,6 @@ fn global_none_realizes_a_sale_at_a_new_cost_as_its_own_lot() {
 /// comparison cannot express.
 #[test]
 fn every_agreeing_booking_method_realizes_identically() {
-    let _ = require_rledger!();
     let mut disagreed: Vec<String> = Vec::new();
 
     for method in ["FIFO", "LIFO", "HIFO", "NONE", "AVERAGE"] {
@@ -442,7 +439,7 @@ fn every_agreeing_booking_method_realizes_identically() {
 /// both did — one of them on its way to crashing.
 #[test]
 fn strict_ambiguity_makes_both_surfaces_refuse() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(&two_lot_fixture("STRICT"));
     let path = f.path().to_str().unwrap();
 
@@ -502,7 +499,7 @@ fn strict_ambiguity_makes_both_surfaces_refuse() {
 /// "passed". The flag has to come before the positionals to mean anything.
 #[test]
 fn no_errors_does_not_permit_answering_from_an_unbooked_ledger() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(&two_lot_fixture("STRICT"));
     let path = f.path().to_str().unwrap();
 
@@ -567,7 +564,6 @@ fn no_errors_does_not_permit_answering_from_an_unbooked_ledger() {
 /// surfaces is the only thing that could have found it.
 #[test]
 fn average_booking_nets_to_a_single_merged_lot() {
-    let _ = require_rledger!();
     let (query, report) = surfaces("AVERAGE");
 
     assert_eq!(
@@ -595,7 +591,7 @@ fn average_booking_nets_to_a_single_merged_lot() {
 /// refused ledgers `check` accepts. Expected holdings are `bean-query`'s.
 #[test]
 fn a_same_transaction_short_realizes_identically() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let cases: [(&str, &str, &[(&str, &str)]); 6] = [
         (
             "buy then sell past the buy",

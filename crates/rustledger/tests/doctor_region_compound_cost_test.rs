@@ -24,7 +24,7 @@ const COMPOUND_SOURCE: &str = r#"2024-01-01 open Assets:Broker
 
 #[test]
 fn doctor_region_costs_compound_lots() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let mut f = tempfile::Builder::new()
         .prefix("doctor-compound-")
         .suffix(".beancount")

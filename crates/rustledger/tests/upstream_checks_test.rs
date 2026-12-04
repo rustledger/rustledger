@@ -287,7 +287,7 @@ fn cases(rows: &[Row]) -> Vec<String> {
 
 #[test]
 fn upstream_checks_rledger_matches_the_table() {
-    let rledger = require_rledger!();
+    let rledger = common::rledger_binary();
     let rows = rows();
     let names = cases(&rows);
     let config = tempfile::tempdir().expect("tempdir");

@@ -8,29 +8,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{project_root, test_fixtures_dir};
-
-fn rledger_binary() -> Option<PathBuf> {
-    // Use CARGO_BIN_EXE_rledger if available (set by cargo test)
-    if let Ok(path) = std::env::var("CARGO_BIN_EXE_rledger") {
-        return Some(PathBuf::from(path));
-    }
-
-    // Check target/release first (for --release and nix builds)
-    let release = project_root().join("target/release/rledger");
-    if release.exists() {
-        return Some(release);
-    }
-
-    // Fall back to target/debug
-    let debug = project_root().join("target/debug/rledger");
-    if debug.exists() {
-        return Some(debug);
-    }
-
-    // Binary not found
-    None
-}
+use common::{project_root, rledger_binary, test_fixtures_dir};
 
 /// Check if Python beancount is available.
 fn python_beancount_available() -> bool {
@@ -53,8 +31,8 @@ fn python_bean_check(path: &Path) -> (bool, String) {
 }
 
 /// Run rledger check on a file.
-fn rust_bean_check(path: &Path) -> Option<(bool, String)> {
-    let binary = rledger_binary()?;
+fn rust_bean_check(path: &Path) -> (bool, String) {
+    let binary = rledger_binary();
     let output = Command::new(binary)
         .args(["check", path.to_str().unwrap()])
         .output()
@@ -66,7 +44,7 @@ fn rust_bean_check(path: &Path) -> Option<(bool, String)> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    Some((success, combined))
+    (success, combined)
 }
 
 #[test]
@@ -79,10 +57,7 @@ fn test_valid_ledger_parses_with_both() {
     let path = test_fixtures_dir().join("valid-ledger.beancount");
 
     let (py_success, py_output) = python_bean_check(&path);
-    let Some((rs_success, rs_output)) = rust_bean_check(&path) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&path);
 
     assert!(
         py_success,
@@ -154,10 +129,7 @@ option "title" "Error Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, _py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, _rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, _rs_output) = rust_bean_check(&temp_file);
 
     // Both should report errors
     assert!(!py_success, "Python should detect duplicate open error");
@@ -190,10 +162,7 @@ option "title" "Balance Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, _) = python_bean_check(&temp_file);
-    let Some((rs_success, _)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, _) = rust_bean_check(&temp_file);
 
     // Both should fail on balance assertion
     assert!(
@@ -227,10 +196,7 @@ option "title" "Currency Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, _) = python_bean_check(&temp_file);
-    let Some((rs_success, _)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, _) = rust_bean_check(&temp_file);
 
     // Both should fail on currency constraint
     assert!(
@@ -269,10 +235,7 @@ option "title" "Lifecycle Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, _) = python_bean_check(&temp_file);
-    let Some((rs_success, _)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, _) = rust_bean_check(&temp_file);
 
     // Both should fail
     assert!(!py_success, "Python should detect account used before open");
@@ -303,10 +266,7 @@ option "title" "Unbalanced Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, _) = python_bean_check(&temp_file);
-    let Some((rs_success, _)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, _) = rust_bean_check(&temp_file);
 
     // Both should fail on unbalanced transaction
     assert!(!py_success, "Python should detect unbalanced transaction");
@@ -336,10 +296,7 @@ option "title" "Pad Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(
@@ -378,10 +335,7 @@ option "title" "Price Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(
@@ -430,10 +384,7 @@ poptag #trip
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(
@@ -475,10 +426,7 @@ option "title" "Arithmetic Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(
@@ -520,10 +468,7 @@ option "title" "Metadata Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(py_success, "Python should handle metadata: {py_output}");
@@ -565,10 +510,7 @@ option "operating_currency" "USD"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(py_success, "Python should handle cost/price: {py_output}");
@@ -608,10 +550,7 @@ option "title" "Event/Query Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(py_success, "Python should handle event/query: {py_output}");
@@ -645,10 +584,7 @@ option "title" "Note Test"
     std::fs::write(&temp_file, content).expect("Failed to write temp file");
 
     let (py_success, py_output) = python_bean_check(&temp_file);
-    let Some((rs_success, rs_output)) = rust_bean_check(&temp_file) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&temp_file);
 
     // Both should succeed
     assert!(
@@ -674,10 +610,7 @@ fn test_beancount_canonical_example() {
         return;
     }
 
-    let Some((rs_success, rs_output)) = rust_bean_check(&path) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&path);
 
     assert!(
         rs_success,
@@ -700,10 +633,7 @@ fn test_beancount_canonical_example_matches_python() {
     }
 
     let (py_success, py_output) = python_bean_check(&path);
-    let Some((rs_success, rs_output)) = rust_bean_check(&path) else {
-        eprintln!("Skipping: rust bean-check binary not found");
-        return;
-    };
+    let (rs_success, rs_output) = rust_bean_check(&path);
 
     assert!(
         py_success,
@@ -719,10 +649,7 @@ fn test_beancount_canonical_example_matches_python() {
 fn test_query_filename_lineno_columns_resolve() {
     // Regression: `SELECT filename, lineno` used to return NULL from the CLI
     // because the query command built the executor without a source map.
-    let Some(binary) = rledger_binary() else {
-        eprintln!("Skipping: rledger binary not found");
-        return;
-    };
+    let binary = rledger_binary();
     // Transaction header is on line 3 (two opens precede it); its postings are
     // on lines 4 (Assets:Cash) and 5 (Equity:O).
     let content = "2020-01-01 open Assets:Cash USD\n\
@@ -769,10 +696,7 @@ fn test_query_filename_lineno_columns_resolve() {
 fn test_query_print_outputs_directives() {
     // Regression: PRINT returned 0 rows from the CLI after the executor switched
     // to new_with_sources (execute_print didn't fall back to spanned_directives).
-    let Some(binary) = rledger_binary() else {
-        eprintln!("Skipping: rledger binary not found");
-        return;
-    };
+    let binary = rledger_binary();
     let content = "2020-01-01 open Assets:Cash USD\n\
                    2020-01-01 open Equity:O USD\n\
                    2020-02-01 * \"p\"\n  \

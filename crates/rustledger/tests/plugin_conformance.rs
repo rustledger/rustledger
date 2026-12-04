@@ -120,7 +120,7 @@ impl Out {
 }
 
 fn bin() -> PathBuf {
-    common::rledger_binary().expect("rledger binary")
+    common::rledger_binary()
 }
 
 /// Run `rledger <args>` in `dir`, with `dir` as the only config source.

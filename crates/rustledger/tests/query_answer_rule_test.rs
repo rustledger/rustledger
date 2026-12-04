@@ -16,7 +16,7 @@ use std::process::Command;
 
 #[test]
 fn test_query_answers_or_refuses_by_the_shared_rule() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     for case in QUERY_RULE_CASES {
         if case.confinement == Confinement::ConfinedOnly {
             continue;

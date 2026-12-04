@@ -55,7 +55,7 @@ fn write_ledger(dir: &Path) -> String {
 
 #[test]
 fn check_escapes_messages_and_snippets() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
     let (out, err) = run(&bin, &["check", &path]);
@@ -69,7 +69,7 @@ fn check_escapes_messages_and_snippets() {
 
 #[test]
 fn check_json_keeps_the_value_and_escapes_c1() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     // The control characters in a message: a missing document's path.
     let path = dir.path().join("ledger.beancount");
@@ -98,7 +98,7 @@ fn check_json_keeps_the_value_and_escapes_c1() {
 
 #[test]
 fn query_table_escapes_and_data_formats_keep_the_value() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
     let q = "SELECT payee, narration, entry_meta('memo') WHERE account ~ 'Cash'";
@@ -124,7 +124,7 @@ fn query_table_escapes_and_data_formats_keep_the_value() {
 /// are written as they are.
 #[test]
 fn print_and_format_round_trip_byte_identically() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
 
@@ -151,7 +151,7 @@ fn print_and_format_round_trip_byte_identically() {
 
 #[test]
 fn report_text_escapes_and_csv_keeps_the_value() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
 
@@ -170,7 +170,7 @@ fn report_text_escapes_and_csv_keeps_the_value() {
 
 #[test]
 fn extract_neutralizes_imported_text_and_warns() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let csv = dir.path().join("statement.csv");
     std::fs::write(
@@ -213,7 +213,7 @@ fn extract_neutralizes_imported_text_and_warns() {
 
 #[test]
 fn lint_control_chars_finds_them() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
     let (out, err) = run(&bin, &["lint", "control-chars", &path]);
@@ -230,7 +230,7 @@ fn lint_control_chars_finds_them() {
 /// lines `context` shows and the narrations `region` prints.
 #[test]
 fn doctor_text_escapes() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
     for args in [
@@ -249,7 +249,7 @@ fn doctor_text_escapes() {
 /// the newline is escaped too, where the doctor's writer keeps line breaks.
 #[test]
 fn doctor_narrations_stay_one_line() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.beancount");
     // The `\\n` in the source decodes to a newline in the narration.
@@ -284,7 +284,7 @@ fn doctor_narrations_stay_one_line() {
 /// #2714: `rledger explain` echoes an unknown code escaped.
 #[test]
 fn explain_escapes_the_code_it_echoes() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (out, err) = run(&bin, &["explain", HOSTILE]);
     let all = format!("{out}{err}");
     assert!(all.contains("unknown code"), "{all}");
@@ -296,7 +296,7 @@ fn explain_escapes_the_code_it_echoes() {
 /// prints the transaction as it would be written, keeps it as it is.
 #[test]
 fn add_preview_escapes_and_dry_run_keeps_the_value() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().unwrap();
     let path = write_ledger(dir.path());
     let quick = [

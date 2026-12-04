@@ -69,7 +69,7 @@ fn run(bin: &std::path::Path, args: &[&str]) -> String {
 /// the case where there is nothing to discover, plus `--no-ledger`.
 #[test]
 fn a_file_with_no_ledger_above_it_is_unchanged() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::Builder::new()
         .prefix("fmt-commas-lonely-")
         .tempdir()
@@ -92,7 +92,7 @@ fn a_file_with_no_ledger_above_it_is_unchanged() {
 /// override wins over the ledger-wide default.
 #[test]
 fn the_root_declarations_reach_an_included_file() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (_d, root, inc) = ledger();
     let out = run(bin.as_ref(), &["format", "--ledger", &root, &inc]);
     assert!(
@@ -110,7 +110,7 @@ fn the_root_declarations_reach_an_included_file() {
 /// permanently "unformatted" — the trap the reporter identified.
 #[test]
 fn grouped_output_is_canonical_and_check_accepts_it() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (_d, root, inc) = ledger();
 
     let once = run(bin.as_ref(), &["format", "--ledger", &root, &inc]);
@@ -149,7 +149,7 @@ fn grouped_output_is_canonical_and_check_accepts_it() {
 /// so `format` refuses the file instead of ignoring the declaration.
 #[test]
 fn a_single_commodity_can_opt_in_via_metadata() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     for spelling in ["TRUE", "\"TRUE\""] {
         let dir = tempfile::Builder::new()
             .prefix("fmt-opt-in-")
@@ -212,7 +212,7 @@ fn a_single_commodity_can_opt_in_via_metadata() {
 /// corrupt a ledger.
 #[test]
 fn grouping_round_trips_without_changing_any_value() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::Builder::new()
         .prefix("fmt-roundtrip-")
         .tempdir()
@@ -330,7 +330,7 @@ fn a_root_that_does_not_check_clean_still_supplies_declarations() {
     )
     .expect("write include");
 
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     // Precondition: the root really is broken, so this test cannot pass
     // vacuously on a ledger that happens to be fine.
@@ -368,7 +368,7 @@ fn a_root_that_does_not_check_clean_still_supplies_declarations() {
 #[test]
 fn format_discovers_the_nearest_root_journal() {
     let (_d, _root, inc) = ledger();
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let out = run(bin.as_ref(), &["format", &inc]);
     assert!(
         out.contains("1,234,567.89 IQD"),
@@ -401,7 +401,7 @@ fn a_file_outside_the_discovered_ledger_is_not_governed() {
     )
     .expect("write stray");
     let stray = stray.to_str().expect("utf8").to_owned();
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let discovered = run(bin.as_ref(), &["format", &stray]);
     assert!(
@@ -423,7 +423,7 @@ fn a_file_outside_the_discovered_ledger_is_not_governed() {
 #[test]
 fn no_ledger_opts_out_of_discovery() {
     let (_d, _root, inc) = ledger();
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let out = run(bin.as_ref(), &["format", "--no-ledger", &inc]);
     assert!(
         !out.contains(','),
@@ -481,7 +481,7 @@ fn grouped_ledger_at(dir: &std::path::Path, root_dir: &std::path::Path, root_nam
 /// does for a file outside every workspace folder.
 #[test]
 fn format_finds_a_root_above_the_file_inside_its_repository() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let repo = home.join("books");
@@ -499,7 +499,7 @@ fn format_finds_a_root_above_the_file_inside_its_repository() {
 /// its `.git`, is not used.
 #[test]
 fn format_does_not_look_above_the_repository() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let repo = home.join("books");
@@ -533,7 +533,7 @@ fn format_does_not_look_above_the_repository() {
 /// level up, or at `$HOME`, is not used.
 #[test]
 fn format_without_a_repository_searches_only_the_files_directory() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let notes = home.join("notes");

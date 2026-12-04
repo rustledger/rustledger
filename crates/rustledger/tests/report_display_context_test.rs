@@ -55,7 +55,7 @@ fn run_report(binary: &PathBuf, path: &str, args: &[&str]) -> String {
 
 #[test]
 fn balances_render_at_ledger_precision() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let mut f = tempfile::Builder::new()
         .prefix("display-ctx-")
         .suffix(".beancount")
@@ -86,7 +86,7 @@ fn balances_render_at_ledger_precision() {
 
 #[test]
 fn income_totals_render_at_ledger_precision() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let mut f = tempfile::Builder::new()
         .prefix("display-ctx-income-")
         .suffix(".beancount")
@@ -116,7 +116,7 @@ fn csv_omits_thousands_separators_under_render_commas() {
     // no comma in the field means no quoting, so no column can be split. The
     // column-count assertion below is kept from the original test, since that
     // is the property #1750 actually protected.
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let source = format!("option \"render_commas\" \"TRUE\"\n{MIXED_PRECISION}");
     let mut f = tempfile::Builder::new()
         .prefix("display-ctx-commas-")

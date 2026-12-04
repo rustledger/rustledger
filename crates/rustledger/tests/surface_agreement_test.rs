@@ -14,7 +14,7 @@ use std::process::Command;
 
 #[test]
 fn test_check_reports_the_shared_findings() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     for case in SURFACE_CASES {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("ledger.beancount");

@@ -124,7 +124,7 @@ fn setup(plugin: &str, directive: &str) -> (tempfile::TempDir, PathBuf) {
 /// The `rledger` binary, or `None` when the `CPython` runtime cannot be
 /// made available (see [`common::python_wasi_ready`]).
 fn rledger_with_python() -> Option<PathBuf> {
-    let bin = common::rledger_binary().expect("rledger binary");
+    let bin = common::rledger_binary();
     common::python_wasi_ready(&bin).then_some(bin)
 }
 

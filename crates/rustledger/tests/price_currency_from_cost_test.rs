@@ -66,7 +66,7 @@ fn query_csv(bin: &Path, file: &Path, bql: &str) -> String {
 
 #[test]
 fn test_price_column_and_implicit_prices_take_the_cost_currency() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let mut f = tempfile::Builder::new()
         .suffix(".beancount")
         .tempfile()
@@ -123,7 +123,7 @@ fn test_price_column_and_implicit_prices_take_the_cost_currency() {
 /// the price removed (tolerance 0.005).
 #[test]
 fn test_completed_price_widens_the_inferred_tolerance() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let check = |ledger: &str| {
         let mut f = tempfile::Builder::new()
             .suffix(".beancount")

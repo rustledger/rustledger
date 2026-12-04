@@ -907,6 +907,7 @@ fn render<W: io::Write>(
             journal::report_journal(
                 &rows,
                 account.as_deref(),
+                &display_context,
                 *limit,
                 format,
                 *running,
@@ -924,6 +925,7 @@ fn render<W: io::Write>(
             journal::report_journal(
                 &rows,
                 account.as_deref(),
+                &display_context,
                 *limit,
                 format,
                 true,

@@ -41,6 +41,48 @@
 use crate::Directive;
 use rust_decimal::{Decimal, MathematicalOps};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+
+/// [`DisplayContext::format_amount_number`] for one currency, its precision
+/// and separator flag resolved once (see
+/// [`DisplayContext::amount_number_format`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmountNumberFormat {
+    precision: Option<u32>,
+    commas: bool,
+}
+
+impl AmountNumberFormat {
+    /// The number of decimal places shown, or `None` for a currency the
+    /// context never saw (its numbers are then shown normalized).
+    #[must_use]
+    pub const fn precision(&self) -> Option<u32> {
+        self.precision
+    }
+
+    /// Append `number` to `out` exactly as
+    /// [`DisplayContext::format_amount_number`] shows it: quantized to the
+    /// precision (rounded half-even and padded, a negative that rounds away
+    /// keeping its sign), with thousands separators where the currency
+    /// renders them.
+    pub fn push_to(&self, number: Decimal, out: &mut String) {
+        let raw = match self.precision {
+            // Same rounding as [`DisplayContext::quantize`], via the shared
+            // `round_dp_python` — this used to be an inline copy of the
+            // round_dp+rescale pair, and the copy is what made the sign fix
+            // for `-0.00495 -> -0.00` land on `quantize` while every rendered
+            // Amount kept going through this one unchanged.
+            Some(dp) => crate::decimal::round_dp_python(number, dp),
+            None => number.normalize(),
+        };
+        if self.commas {
+            out.push_str(&DisplayContext::add_commas(&raw.to_string()));
+        } else {
+            // Writing to a `String` cannot fail.
+            let _ = write!(out, "{raw}");
+        }
+    }
+}
 
 /// Sentinel currency key for "naked-decimal" observations.
 ///
@@ -903,24 +945,30 @@ impl DisplayContext {
         self.format_quantized(number, currency)
     }
 
+    /// How [`Self::format_amount_number`] shows `currency`'s numbers,
+    /// resolved once.
+    ///
+    /// For a caller that renders many numbers of one currency (a register's
+    /// running total, re-rendered after every posting), which would otherwise
+    /// look the precision and the separator flag up again for each number.
+    /// [`AmountNumberFormat::push_to`] IS `format_amount_number`: the method
+    /// is implemented through it, so the two cannot drift.
+    #[must_use]
+    pub fn amount_number_format(&self, currency: &str) -> AmountNumberFormat {
+        AmountNumberFormat {
+            precision: self.get_precision(currency),
+            commas: self.render_commas_for(currency),
+        }
+    }
+
     /// Internal: quantize `number` to `currency`'s tracked dp (rounding
     /// and padding) and stringify. Falls back to natural representation
     /// when the currency is untracked.
     fn format_quantized(&self, number: Decimal, currency: &str) -> String {
-        let raw = match self.get_precision(currency) {
-            // Same rounding as [`Self::quantize`], via the shared
-            // `round_dp_python` — this used to be an inline copy of the
-            // round_dp+rescale pair, and the copy is what made the sign fix
-            // for `-0.00495 -> -0.00` land on `quantize` while every rendered
-            // Amount kept going through this one unchanged.
-            Some(dp) => crate::decimal::round_dp_python(number, dp).to_string(),
-            None => number.normalize().to_string(),
-        };
-        if self.render_commas_for(currency) {
-            Self::add_commas(&raw)
-        } else {
-            raw
-        }
+        let mut out = String::new();
+        self.amount_number_format(currency)
+            .push_to(number, &mut out);
+        out
     }
 
     /// Format a Decimal that has no associated currency.
@@ -1190,6 +1238,45 @@ fn written_cost_numbers(number: crate::CostNumber) -> impl Iterator<Item = Decim
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    /// A resolved [`AmountNumberFormat`] shows a number exactly as
+    /// `format_amount_number` does: rounding half-even, padding, the sign of
+    /// a rounded-away negative, separators, and an unseen currency.
+    #[test]
+    fn test_amount_number_format_push_to_matches_format_amount_number() {
+        let mut ctx = DisplayContext::new();
+        ctx.update(dec!(1.00), "USD");
+        ctx.update(dec!(1.2345), "EUR");
+        ctx.set_render_commas_for("EUR", true);
+        for currency in ["USD", "EUR", "GBP"] {
+            let format = ctx.amount_number_format(currency);
+            assert_eq!(format.precision(), ctx.get_precision(currency));
+            for number in [
+                dec!(0.125),
+                dec!(0.135),
+                dec!(-0.00001),
+                dec!(1234567.123456),
+                dec!(-1.50),
+                dec!(0),
+            ] {
+                let mut out = String::from("x");
+                format.push_to(number, &mut out);
+                assert_eq!(out[1..], ctx.format_amount_number(number, currency));
+            }
+        }
+        let mut out = String::new();
+        ctx.amount_number_format("USD")
+            .push_to(dec!(0.125), &mut out);
+        assert_eq!(out, "0.12");
+        out.clear();
+        ctx.amount_number_format("EUR")
+            .push_to(dec!(1234567.12345), &mut out);
+        assert_eq!(out, "1,234,567.1234");
+        out.clear();
+        ctx.amount_number_format("GBP")
+            .push_to(dec!(1.50), &mut out);
+        assert_eq!(out, "1.5");
+    }
 
     /// Samples land in their own currency's histogram however they
     /// interleave: runs of one currency (served by the last-currency

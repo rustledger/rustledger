@@ -219,9 +219,24 @@ after each posting, one amount per currency with zero balances dropped
   same-date rows (they *are* the pre-window history), so every row shows
   the carried-in balance plus the window's activity up to it.
 
+Each number in the column is shown at the ledger's **display precision**
+for its currency, as `balances` shows amounts and as bean-query's running
+`balance` and Fava's journal show theirs: the most common number of decimal
+places the currency is written with in the ledger, or the precision
+`option "display_precision"` sets. Rounding is half-to-even, Python's
+`decimal` default (`0.125 USD` shows as `0.12 USD`). The total itself is
+summed exactly — a two-place ledger whose expenses are split three ways
+shows `5.33 USD`, not `5.3333333333333333333333333334 USD` — so a total
+that is not zero but rounds to it shows as `0.00 USD` (or `-0.00 USD`),
+and only a total that is exactly zero is left out. bean-query sums in 28
+digits instead, so a residue that small can be an empty cell there and
+`0.00 USD` here (see R-6 in the [compatibility reference](../reference/compatibility.md)).
+
 The column is also in the machine formats: CSV gains a `running_total`
 column (escaped — a mixed total contains commas), and JSON gains a
-`running_total` string on each posting.
+`running_total` string on each posting. Both are rounded to the display
+precision like the text, as bean-query's CSV is, without thousands
+separators.
 
 ### Holdings
 

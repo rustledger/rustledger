@@ -202,7 +202,7 @@ gh release create v0.14.0 --target "$(git rev-parse HEAD)" --generate-notes
 This creates the `v0.14.0` tag and starts a chain of **three** workflows:
 
 - `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; attaches them to the release.
-- `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR, Open VSX and winget (Homebrew autobumps separately).
+- `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR and winget (Homebrew autobumps separately). `openvsx-publish.yml` publishes the VS Code extension to Open VSX on the same release event.
 - `release-test.yml` — fires on `workflow_run` once Release Publish *completes*, success **or** failure, and checks the published channels actually serve the new version. It used to run only on success, so one expired packaging credential could suppress the verification entirely: at v0.22.0 a stale COPR token failed the run and nothing checked crates.io or npm at all. This is the one that catches a publish that "succeeded" without shipping: v0.17.0 passed build and publish while `@rustledger/mcp-server@0.17.0` was never published, because `package.json` was still 0.16.5.
 
 The first two run in parallel (see the race note under Troubleshooting); the
@@ -288,23 +288,24 @@ asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 `rustledger-vscode.vsix` is built and attached to the release. The extension version is auto-synced from the release tag (e.g., `v0.14.0` → extension version `0.14.0`).
 
-Distributed through the GitHub Release and [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode) (VSCodium, Cursor, Windsurf, Gitpod, Theia), not the VS Code Marketplace. The `publish-openvsx` job in `release-publish.yml` uploads the release's own vsix, checked against its `.sha256` and its version against the tag, so both channels serve the same bytes. A dry run of `release-build.yml` never reaches it: no GitHub Release is created, so Release Publish never starts. Users of the GitHub vsix rely on the extension's built-in auto-update.
+Distributed through the GitHub Release and [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode) (VSCodium, Cursor, Windsurf, Gitpod, Theia), not the VS Code Marketplace. The `openvsx-publish.yml` workflow uploads the release's own vsix, checked against its `.sha256` and its version against the tag, so both channels serve the same bytes. It runs on a published release (or a dispatch naming a tag), so a dry run of `release-build.yml` never reaches it. It authenticates with Open VSX trusted publishing, no token; see [Trusted Publishing](#trusted-publishing) for why it is a workflow of its own. Users of the GitHub vsix rely on the extension's built-in auto-update.
 
 #### Open VSX setup (one-time, maintainer)
 
 1. Sign in at <https://open-vsx.org> with the GitHub account that will own the namespace, and sign the Eclipse Foundation Open VSX Publisher Agreement (Settings → Profile; it needs an Eclipse account linked to that GitHub account).
 1. Create an access token: Settings → Access Tokens → Generate New Token.
-1. Create the `rustledger` namespace (it must match `publisher` in `packages/vscode/package.json`): `npx ovsx@1.4.0 create-namespace rustledger -p <token>`.
+1. Create the `rustledger` namespace (it must match `publisher` in `packages/vscode/package.json`, case included): `npx ovsx@1.4.0 create-namespace rustledger -p <token>`.
 1. Optionally claim it so the extension shows as verified: open a "Namespace access" issue at <https://github.com/EclipseFdn/open-vsx.org/issues>.
-1. Store the token: `gh secret set OVSX_PAT` (paste the token).
-1. Either wait for the next release, or publish the current one by hand. Don't re-dispatch `release-publish.yml` for this, since that re-runs every channel:
+1. Publish the first version by hand with the token. Open VSX accepts a trusted publisher only for an extension that already has a version:
    ```bash
    gh release download vX.Y.Z -p 'rustledger-vscode.vsix*'
    sha256sum -c rustledger-vscode.vsix.sha256
    npx ovsx@1.4.0 publish rustledger-vscode.vsix -p <token>
    ```
+1. Register the trusted publisher: <https://open-vsx.org/user-settings/trusted-publishers> → namespace `rustledger` → GitHub Actions, with owner `rustledger`, repository `rustledger`, workflow filename `openvsx-publish.yml`, no environment. Names are matched exactly, case included.
+1. Revoke the access token (Settings → Access Tokens). Nothing uses it from here on.
 
-The token does not expire unless revoked. To move to tokenless trusted publishing later, see [Trusted Publishing](#trusted-publishing).
+Keep at least one version of the extension on Open VSX: if every version is deleted, the trusted-publisher registration silently stops working. Registrations cannot be edited; to change one, delete it and register again.
 
 ### winget
 
@@ -341,14 +342,15 @@ crates.io and npm both use OIDC trusted publishing — no API tokens required:
 
 Trusted-publish tokens are publish-scoped only — they cannot run `npm dist-tag`. The publish workflow handles `latest`-tag correctness at publish time by refusing to publish a version older than the registry's current `latest`. Post-hoc retagging via the workflow isn't possible without a long-lived `NPM_TOKEN`.
 
-**Open VSX** also supports GitHub OIDC trusted publishing (`npx ovsx publish --trusted-publishing`), once the extension exists and a trusted publisher is registered at <https://open-vsx.org/user-settings/trusted-publishers>. `publish-openvsx` still uses `OVSX_PAT`, on purpose. Open VSX, crates.io and npm would all trust the same workflow file, `release-publish.yml`, and a job with `id-token: write` can mint a token any of them accepts. `publish-openvsx` runs `npx ovsx`, whose dependencies npm resolves at run time. Switch it only after the crates.io and npm publishers are each pinned to their own deployment environment (and the Open VSX one to its own), so that a token minted in the Open VSX job publishes nothing else. Then add `id-token: write` and an `environment:` to the job, and delete `OVSX_PAT`.
+**Open VSX** also uses GitHub OIDC trusted publishing (`npx ovsx publish --trusted-publishing`), from its own workflow file, `openvsx-publish.yml`, never a job in `release-publish.yml`. A trusted publisher on each registry names one workflow file, and an OIDC token names the file that minted it. crates.io and npm trust `release-publish.yml`; Open VSX trusts `openvsx-publish.yml`. So the Open VSX job, which runs `npx ovsx` with dependencies npm resolves at run time, can mint a token Open VSX accepts and that crates.io and npm both refuse. Moving that job into `release-publish.yml` would hand it the power to publish crates; keep it separate.
 
 ## Workflow files
 
 | File | Purpose |
 |------|---------|
 | `release-build.yml` | Builds binaries, WASM, FFI-Component, VSCode extension; attaches to GitHub Release |
-| `release-publish.yml` | Distributes to crates.io, npm, Docker, Scoop, COPR, AUR, Open VSX, winget (Homebrew autobumps separately) |
+| `release-publish.yml` | Distributes to crates.io, npm, Docker, Scoop, COPR, AUR, winget (Homebrew autobumps separately) |
+| `openvsx-publish.yml` | Publishes the release's vsix to Open VSX (trusted publishing, its own file on purpose) |
 | `release-test.yml` | Runs after Release Publish completes; verifies the published channels serve the new version |
 
 ## Adding a new workspace crate
@@ -420,7 +422,7 @@ gh search prs --repo Homebrew/homebrew-core "rustledger" --json title,state,url
 
 ### Open VSX or winget didn't update
 
-- `publish-openvsx` fails with `OVSX_PAT is not set`, or ovsx reports an invalid token: follow [Open VSX setup](#open-vsx-setup-one-time-maintainer), then publish the vsix by hand as in its last step.
+- `Open VSX Publish` fails to exchange its OIDC token: check the trusted publisher at <https://open-vsx.org/user-settings/trusted-publishers> still exists and names `rustledger` / `rustledger` / `openvsx-publish.yml` exactly, and that the extension still has at least one version on Open VSX (see [Open VSX setup](#open-vsx-setup-one-time-maintainer)). Then re-run it with `gh workflow run openvsx-publish.yml -f tag=vX.Y.Z`; `--skip-duplicate` makes a re-run safe.
 - `update-winget` warns `rustledger.rustledger is not in winget-pkgs yet`: the first submission (`packaging/winget/README.md`) is not merged. Nothing else is needed.
 - `update-winget` fails with `WINGET_TOKEN is not set`, or a 401 from GitHub: follow [winget setup](#winget-setup-one-time-maintainer). Then run the update by hand from any Windows machine:
   ```powershell

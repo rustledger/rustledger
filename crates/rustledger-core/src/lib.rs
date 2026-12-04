@@ -89,7 +89,9 @@ pub use directive::{
     Price, PriceAnnotation, PriceKind, Query, Transaction, beancount_entry_sort_key,
     booking_sort_key, meta_value_as_bool, parse_bool_word, parse_precision_meta, sort_directives,
 };
-pub use display_context::{DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision};
+pub use display_context::{
+    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision,
+};
 pub use extract::{
     DEFAULT_CURRENCIES, extract_accounts, extract_accounts_iter, extract_currencies,
     extract_currencies_iter, extract_links, extract_links_iter, extract_payees,

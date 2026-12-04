@@ -8,7 +8,7 @@
 //!
 //! Example:
 //! ```beancount
-//! plugin "beancount.plugins.split_expenses" "Martin Caroline"
+//! plugin "split_expenses" "Martin Caroline"
 //!
 //! 2015-02-01 * "Aqua Viva Tulum"
 //!    Income:Caroline:CreditCard  -269.00 USD

@@ -834,7 +834,7 @@ mod tests {
     }
 
     const FORECAST_OPENS: &str = concat!(
-        "plugin \"beancount.plugins.forecast\"\n",
+        "plugin \"forecast\"\n",
         "2024-01-01 open Assets:UnitA:Cash USD\n",
         "2024-01-01 open Assets:UnitB:Cash USD\n",
         "2024-01-01 open Assets:Other USD\n",

@@ -40,6 +40,9 @@ cusotm = "cusotm"
 tranfsers = "tranfsers"
 # Unicode general category "Decimal Number" (regex `\p{Nd}`)
 Nd = "Nd"
+# Upstream beancount example text, kept verbatim
+# (tests/fixtures/examples/sharing/duxbury2015.beancount)
+Oustanding = "Oustanding"
 
 [files]
 # Generated test data: Python-literal configs whose strings are split and

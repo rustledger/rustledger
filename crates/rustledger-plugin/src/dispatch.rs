@@ -172,8 +172,9 @@ pub fn plugin_parts(name: &str, force_python: bool) -> impl Iterator<Item = &str
 
 /// What a plugin reference that is NOT native names.
 ///
-/// Judged from its text alone: no filesystem access, no registry, no
-/// runtime. This is the classification [`resolve_plugin`] applies after
+/// Judged from its text alone: no filesystem access and no runtime (the
+/// registry's names are consulted only to recognize a
+/// `beancount.plugins.<name>` beancount does not ship). This is the classification [`resolve_plugin`] applies after
 /// [`find_native_plugin`] finds nothing, so a host that wants to skip
 /// external plugins without resolving them (the LSP, #2486) can tell a WASM
 /// or Python reference from an unknown name exactly the way resolution would.
@@ -189,7 +190,10 @@ pub enum ExternalPluginKind {
     /// name (contains a path separator or a `.`).
     Python,
     /// Anything else: a bare name the native registry does not hold, such
-    /// as a misspelled native plugin.
+    /// as a misspelled native plugin, or `beancount.plugins.<name>` for a
+    /// native plugin whose module beancount 3 does not ship
+    /// (`native::unshipped_beancount_module`, #3230): no runtime can load
+    /// that module, so it is reported, never skipped as a Python plugin.
     Unknown,
 }
 
@@ -207,6 +211,8 @@ pub fn classify_external_plugin(name: &str, force_python: bool) -> ExternalPlugi
         .to_lowercase();
     if ext == "wasm" {
         ExternalPluginKind::Wasm
+    } else if !force_python && crate::native::unshipped_beancount_module(name).is_some() {
+        ExternalPluginKind::Unknown
     } else if force_python
         || ext == "py"
         || name.contains(std::path::MAIN_SEPARATOR)
@@ -356,17 +362,17 @@ pub fn resolve_plugin<'a>(
 
     // Completely unknown plugin name. If system Python can resolve it as a
     // module, surface the file path; otherwise it is genuinely not found.
-    #[cfg(feature = "python-plugins")]
-    {
-        Err(PluginResolveError::NotFound {
-            name: name.to_string(),
-            suggested_file: hints.suggest(name),
-        })
-    }
-    #[cfg(not(feature = "python-plugins"))]
+    // A `beancount.plugins.<name>` beancount does not ship is never looked
+    // up: host Python may hold an old beancount 2 that has the module, and
+    // the host suggests the native plugin's bare name instead (#3230).
+    let suggested_file = if crate::native::unshipped_beancount_module(name).is_some() {
+        None
+    } else {
+        hints.suggest(name)
+    };
     Err(PluginResolveError::NotFound {
         name: name.to_string(),
-        suggested_file: hints.suggest(name),
+        suggested_file,
     })
 }
 

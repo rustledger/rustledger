@@ -489,7 +489,7 @@ fn test_lint_cross_group_refusals_exit_2() {
     let ledger = dir.path().join("main.beancount");
     std::fs::write(
         &ledger,
-        "plugin \"beancount.plugins.forecast\"\n\
+        "plugin \"forecast\"\n\
          2024-01-01 open Assets:UnitA:Cash USD\n\
          2024-01-01 open Assets:UnitB:Cash USD\n\
          2024-01-02 # \"Move [MONTHLY REPEAT 2 TIMES]\"\n  \

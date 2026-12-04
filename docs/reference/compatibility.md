@@ -57,8 +57,7 @@ longer write-ups; the "Short Examples" after the tables cover the rows that
 have no section of their own.
 
 Differences found in the same audit that nothing marks as deliberate are not
-listed here. Each has an open issue: #3230
-(`beancount.plugins.<name>` for modules beancount 3 does not ship), #3231
+listed here. Each has an open issue: #3231
 (diagnostic order), #3232 (`PRINT` sorts metadata keys), #3233 (pinned
 parse-error mismatches) and #3234 (harness masks).
 
@@ -171,7 +170,7 @@ parse-error mismatches) and #3234 (harness masks).
 | R-3 | Budget quarters | F | Fava puts April, July and October in the previous quarter (fava#2318) | quarters start Jan, Apr, Jul, Oct 1 | calendar.rs | `quarters_anchor_to_jan_apr_jul_oct` | test |
 | R-4 | Returns on a falling price | F | beangrow fails (`complex rate of return`) | a real negative rate | beangrow#4, beangrow#16 | `messy_returns_test.rs` | test |
 | R-5 | `rledger price`: an inverse quote | F | bean-price: 7 digits (`ecbrates`), any pair inverted, zero aborts | 28 digits, other pairs refused, zero tries the next source | #2731 | `price/mod.rs` tests | test |
-| R-6 | `rledger report register`: a running total needing more than 28 digits | F | bean-query's running `balance` sums in 28 digits (`-600.206666666666666666666666700 USD`) | exact, every digit (`-600.206666666666666666666666671 USD`) | #3237 | `a_running_total_needing_more_digits_than_a_decimal_is_shown_exactly` | yes |
+| R-6 | `rledger report register`: a running total whose sum needs more than 28 digits | F | bean-query's running `balance` sums in 28 digits: three `2.6666666666666666666666666667 USD` shares against `-8.00 USD` round to an empty cell (duxbury2015) | summed exactly, shown at the display precision: `0.00 USD` | #3237 | `a_two_place_ledger_shows_thirds_and_residues_at_two_places` | yes |
 
 ### Plugins
 
@@ -308,21 +307,36 @@ Rustledger has 33 native plugins. These 30 match Python beancount behavior:
 
 Several of these (`unrealized`, `forecast`, `split_expenses`, `auto_tag`,
 `zerosum`, `valuation`, `effective_date` and others) are not modules of
-beancount 3.2.3, so `plugin "beancount.plugins.unrealized"` fails to import
-there and runs natively here; "match" means they match the Python plugin they
-came from. Whether that module path should load is issue #3230.
+beancount 3.2.3; "match" means they match the Python plugin they came from.
+Name them by their bare name (`plugin "unrealized"`) or their third-party
+module path, never `beancount.plugins.<name>`: see below.
 
 `check_option_expiry` and `check_option_assignment` match `beancount_options.check_option_expiry` and `beancount_options.check_option_assignment` from [beancount-options](https://github.com/rustledger/beancount-options), the Python package that holds the counterparts of rustledger's option plugins. `check_option_assignment` differs on amounts past the supported decimal range (native reports the assignment as not checked) and on a config string (a warning natively, an error in beancount). Until beancount-options mirrors the fix for issue #2746 ([rustledger/beancount-options#6](https://github.com/rustledger/beancount-options/issues/6)), it also differs on an assignment entry that trades a second option of the same root and right: natively that trade's cash is not read as a commission, so the exact figure is required.
 
 `long_short` deliberately diverges from its Python counterpart (`beancount_reds_plugins.capital_gains_classifier.long_short` 0.4.0, and `beancount_ln_plugins.ln.long_short`): closing a written option or any short position is always short-term whatever its holding period (US IRC 1234(b), and 1233(a) for short sales), where the Python plugin books it by holding period like a sale of a long lot, and a cover's gain carries the posting's sign. `rledger report capgains` already applied the short rule; the plugin now matches it (issue #2733).
 
 A native plugin is named by exactly one of: its bare name (`zerosum`),
-beancount's module path for it (`beancount.plugins.zerosum`), or the exact
-module path of the third-party plugin it replaces
-(`beancount_reds_plugins.zerosum.zerosum`; the list is
-`rustledger_plugin::THIRD_PARTY_MODULES`). Any other module path is not
-native, so a misspelled one (`beancount.plugin.unrealized`) is reported, not
-run, as beancount fails to import it too.
+beancount's module path for it when beancount 3.2.3 ships that module
+(`beancount.plugins.leafonly`; the list is
+`rustledger_plugin::BEANCOUNT_MODULES`), or the exact module path of the
+third-party plugin it replaces (`beancount_reds_plugins.zerosum.zerosum`; the
+list is `rustledger_plugin::THIRD_PARTY_MODULES`). Any other module path is
+not native, so a misspelled one (`beancount.plugin.unrealized`) is not found,
+as beancount does not find it either.
+
+The modules beancount 3.2.3 ships in `beancount/plugins/` are `auto`,
+`auto_accounts`, `check_average_cost`, `check_closing`, `check_commodity`,
+`check_drained`, `close_tree`, `coherent_cost`, `commodity_attr`,
+`currency_accounts`, `implicit_prices`, `leafonly`, `noduplicates`,
+`nounused`, `onecommodity`, `pedantic`, `sellgains` and `unique_prices`. A
+`beancount.plugins.<name>` for any other native plugin
+(`beancount.plugins.unrealized`, `beancount.plugins.zerosum`, ...) used to run
+the native plugin, where `bean-check` fails with `ModuleNotFoundError`; it is
+now `E8001` too, naming the bare name to use instead (issue #3230):
+
+```text
+Plugin not found: "beancount.plugins.unrealized": beancount 3 ships no such module; name the native plugin by its bare name: plugin "unrealized"
+```
 
 Additionally, `document_discovery` auto-discovers documents from `option "documents"` directories.
 
@@ -1185,7 +1199,7 @@ the `Q-` rows of
 ### The `effective_date` Plugin
 
 rustledger runs `beancount_reds_plugins.effective_date.effective_date` natively
-(that module path, `effective_date`, or `beancount.plugins.effective_date`). It moves the same
+(by that module path or as `effective_date`). It moves the same
 postings to the same holding accounts as upstream on an ordinary config, and
 deliberately differs in five places:
 

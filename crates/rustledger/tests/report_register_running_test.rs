@@ -7,6 +7,10 @@
 //! from the top, and a windowed report's opening-balance summaries sort
 //! first among same-date rows so the totals carry the pre-window balances
 //! in from the first row.
+//!
+//! Each total is shown at the ledger's display precision for its currency,
+//! in every format, as bean-query 0.2.0 shows its running `balance` column
+//! (text and CSV alike) and Fava its journal.
 
 mod common;
 
@@ -471,11 +475,12 @@ const SPLIT: &str = r#"2015-01-01 open Income:Pay
 "#;
 
 /// A total that only needs more digits than a `Decimal` holds is no overflow
-/// (#3237): it is summed exactly and every digit is shown, as for a total a
-/// `Decimal` holds. bean-query 3.2.3's running `balance` sums in a 28-digit
-/// context and shows `-600.206666666666666666666666700 USD` where the
-/// postings' exact sum is `...671` (stricter than Python, the #1240 exact
-/// tier).
+/// (#3237): it is summed exactly. The ledger's USD precision is 27 places
+/// (the shares'), so every digit of the exact sum is shown, `-38.59` padded to
+/// 27 places as bean-query pads it. bean-query 0.2.0's running `balance` sums
+/// in a 28-digit context and shows `-600.206666666666666666666666700 USD`
+/// where the postings' exact sum is `...671` (stricter than Python, the #1240
+/// exact tier).
 #[test]
 fn a_running_total_needing_more_digits_than_a_decimal_is_shown_exactly() {
     let bin = require_rledger!();
@@ -488,7 +493,7 @@ Transaction Register
 ================================================================================
 
 2015-01-02 * Split three ways
-  Income:Pay                                               -38.59 USD | -38.59 USD
+  Income:Pay                                               -38.59 USD | -38.590000000000000000000000000 USD
   Expenses:A                                         12.863333333333333333333333333 USD | -25.726666666666666666666666667 USD
   Expenses:B                                         12.863333333333333333333333333 USD | -12.863333333333333333333333334 USD
   Expenses:C                                         12.863333333333333333333333333 USD | -0.000000000000000000000000001 USD
@@ -538,6 +543,240 @@ Transaction Register
             ("Expenses:C", "312.966666666666666666666666663 USD"),
         ])
     );
+}
+
+/// The same ledger under `option "display_precision" "USD:0.01"`: every
+/// total, the exact ones too, is rounded once to two places. bean-query
+/// 0.2.0 shows this column, `-0.00 USD` rows included, identically.
+#[test]
+fn display_precision_option_rounds_every_running_total() {
+    let bin = require_rledger!();
+    let f = write_fixture(&format!(
+        "option \"display_precision\" \"USD:0.01\"\n{SPLIT}"
+    ));
+    let path = f.path().to_str().unwrap();
+    let want = [
+        ("Income:Pay", "-38.59 USD"),
+        ("Expenses:A", "-25.73 USD"),
+        ("Expenses:B", "-12.86 USD"),
+        ("Expenses:C", "-0.00 USD"),
+        ("Income:Pay", "-900.31 USD"),
+        ("Expenses:A", "-600.21 USD"),
+        ("Expenses:B", "-300.10 USD"),
+        ("Expenses:C", "-0.00 USD"),
+    ];
+    assert_eq!(all_formats(&bin, path), rows(&want));
+}
+
+/// `(account, running_total)` of every row of `register`, after checking
+/// that text, CSV, JSON and `journal --running` all show the same column.
+fn all_formats(bin: &PathBuf, path: &str) -> Vec<(String, String)> {
+    let from_json = running_rows(&json(bin, &["report", path, "-f", "json", "register"]));
+    let csv = run(bin, &["report", path, "-f", "csv", "register"]);
+    // No field before the total holds a comma in these fixtures, so the
+    // first seven split plainly; the total is the rest, quoted when mixed.
+    let from_csv: Vec<(String, String)> = csv
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let fields: Vec<&str> = line.splitn(8, ',').collect();
+            (
+                fields[4].to_string(),
+                fields[7].trim_matches('"').to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(from_csv, from_json, "CSV and JSON columns differ");
+    let text = run(bin, &["report", path, "register"]);
+    let from_text: Vec<(String, String)> = text
+        .lines()
+        .filter(|l| l.starts_with("  "))
+        .map(|l| {
+            let (head, total) = l.rsplit_once(" |").expect("a posting row");
+            let account = head.split_whitespace().next().expect("account");
+            (account.to_string(), total.trim().to_string())
+        })
+        .collect();
+    assert_eq!(from_text, from_json, "text and JSON columns differ");
+    let journal = run(bin, &["report", path, "journal", "--running"]);
+    assert_eq!(
+        journal,
+        text.replace("Transaction Register", "Transaction Journal")
+    );
+    from_json
+}
+
+/// duxbury2015-style: a 2-place ledger whose `split_expenses` shares are
+/// thirds. The running column shows `5.33 USD`, not
+/// `5.3333333333333333333333333334 USD`, and the `1E-28` residue the three
+/// shares leave against the 8.00 paid shows as `0.00 USD` (a negative one as
+/// `-0.00 USD`), as bean-query shows a residue. An exactly zero total is
+/// still dropped.
+#[test]
+fn a_two_place_ledger_shows_thirds_and_residues_at_two_places() {
+    let bin = require_rledger!();
+    let f = write_fixture(
+        r#"2015-01-01 open Assets:Cash
+2015-01-01 open Expenses:Tolls:A
+2015-01-01 open Expenses:Tolls:B
+2015-01-01 open Expenses:Tolls:C
+2015-01-01 open Income:Pay
+
+2015-01-02 * "pay"
+  Assets:Cash   100.00 USD
+  Income:Pay   -100.00 USD
+
+2015-01-02 * "pay"
+  Assets:Cash   100.00 USD
+  Income:Pay   -100.00 USD
+
+2015-01-02 * "pay"
+  Assets:Cash   100.00 USD
+  Income:Pay   -100.00 USD
+
+2015-01-03 * "toll split three ways"
+  Expenses:Tolls:A   2.6666666666666666666666666667 USD
+  Expenses:Tolls:B   2.6666666666666666666666666667 USD
+  Expenses:Tolls:C   2.6666666666666666666666666667 USD
+  Assets:Cash       -8.00 USD
+
+2015-01-04 * "refund split three ways"
+  Expenses:Tolls:A  -2.6666666666666666666666666667 USD
+  Expenses:Tolls:B  -2.6666666666666666666666666667 USD
+  Expenses:Tolls:C  -2.6666666666666666666666666667 USD
+  Assets:Cash        8.00 USD
+
+2015-01-05 * "museum"
+  Expenses:Tolls:A   5.3333333333333333333333333333 USD
+  Assets:Cash       -5.33 USD
+"#,
+    );
+    let path = f.path().to_str().unwrap();
+    let want = [
+        ("Assets:Cash", "100.00 USD"),
+        ("Income:Pay", ""),
+        ("Assets:Cash", "100.00 USD"),
+        ("Income:Pay", ""),
+        ("Assets:Cash", "100.00 USD"),
+        ("Income:Pay", ""),
+        ("Expenses:Tolls:A", "2.67 USD"),
+        ("Expenses:Tolls:B", "5.33 USD"),
+        // 8.0000000000000000000000000001, summed exactly.
+        ("Expenses:Tolls:C", "8.00 USD"),
+        // The 1E-28 residue.
+        ("Assets:Cash", "0.00 USD"),
+        ("Expenses:Tolls:A", "-2.67 USD"),
+        ("Expenses:Tolls:B", "-5.33 USD"),
+        ("Expenses:Tolls:C", "-8.00 USD"),
+        // Back to exactly zero: dropped.
+        ("Assets:Cash", ""),
+        ("Expenses:Tolls:A", "5.33 USD"),
+        // 0.0033333333333333333333333333
+        ("Assets:Cash", "0.00 USD"),
+    ];
+    assert_eq!(all_formats(&bin, path), rows(&want));
+
+    // A negative residue keeps its sign.
+    let f = write_fixture(
+        r#"2015-01-01 open Assets:Cash
+2015-01-01 open Income:Pay
+
+2015-01-02 * "pay"
+  Assets:Cash   100.00 USD
+  Income:Pay   -100.00 USD
+
+2015-01-02 * "pay"
+  Assets:Cash   100.00 USD
+  Income:Pay   -100.00 USD
+
+2015-01-03 * "a residue"
+  Assets:Cash  -0.0000000000000000000000000001 USD
+  Income:Pay    0.0000000000000000000000000001 USD
+"#,
+    );
+    let path = f.path().to_str().unwrap();
+    let want = [
+        ("Assets:Cash", "100.00 USD"),
+        ("Income:Pay", ""),
+        ("Assets:Cash", "100.00 USD"),
+        ("Income:Pay", ""),
+        ("Assets:Cash", "-0.00 USD"),
+        ("Income:Pay", ""),
+    ];
+    assert_eq!(all_formats(&bin, path), rows(&want));
+}
+
+/// Each currency at its own precision (the most common number of places in
+/// the ledger: USD 2, EUR 4, JPY 0), rounded half-even as Python's default
+/// context rounds: bean-query 0.2.0 shows a `0.125 USD` balance as
+/// `0.12 USD` and `-0.115 USD` as `-0.12 USD`.
+#[test]
+fn each_currency_is_shown_at_its_own_precision_half_even() {
+    let bin = require_rledger!();
+    let f = write_fixture(
+        r#"2015-01-01 open Assets:Cash
+2015-01-01 open Assets:Fx
+2015-01-01 open Assets:Yen
+2015-01-01 open Income:Pay
+
+2015-01-02 * "usd"
+  Assets:Cash   10.00 USD
+  Income:Pay   -10.00 USD
+
+2015-01-02 * "usd"
+  Assets:Cash   10.00 USD
+  Income:Pay   -10.00 USD
+
+2015-01-02 * "eur"
+  Assets:Fx     1.2345 EUR
+  Income:Pay   -1.2345 EUR
+
+2015-01-02 * "eur"
+  Assets:Fx     1.2345 EUR
+  Income:Pay   -1.2345 EUR
+
+2015-01-02 * "jpy"
+  Assets:Yen    100 JPY
+  Income:Pay   -100 JPY
+
+2015-01-03 * "halves"
+  Assets:Cash  0.125 USD
+  Income:Pay  -0.24 USD
+  Assets:Fx   0.00005 EUR
+  Assets:Yen   0.5 JPY
+  Assets:Yen   1 JPY
+  Income:Pay  -1.5 JPY
+  Income:Pay  -0.00005 EUR
+  Income:Pay   0.115 USD
+"#,
+    );
+    let path = f.path().to_str().unwrap();
+    let want = [
+        ("Assets:Cash", "10.00 USD"),
+        ("Income:Pay", ""),
+        ("Assets:Cash", "10.00 USD"),
+        ("Income:Pay", ""),
+        ("Assets:Fx", "1.2345 EUR"),
+        ("Income:Pay", ""),
+        ("Assets:Fx", "1.2345 EUR"),
+        ("Income:Pay", ""),
+        ("Assets:Yen", "100 JPY"),
+        ("Income:Pay", ""),
+        // 0.125 USD: half to even.
+        ("Assets:Cash", "0.12 USD"),
+        // -0.115 USD: half to even.
+        ("Income:Pay", "-0.12 USD"),
+        // 0.00005 EUR, at four places: half to even.
+        ("Assets:Fx", "0.0000 EUR, -0.12 USD"),
+        // 0.5 JPY, at none: half to even.
+        ("Assets:Yen", "0.0000 EUR, 0 JPY, -0.12 USD"),
+        // 1.5 JPY: half to even.
+        ("Assets:Yen", "0.0000 EUR, 2 JPY, -0.12 USD"),
+        ("Income:Pay", "0.0000 EUR, -0.12 USD"),
+        ("Income:Pay", "-0.12 USD"),
+        ("Income:Pay", ""),
+    ];
+    assert_eq!(all_formats(&bin, path), rows(&want));
 }
 
 /// The exact tier does not hide a real overflow: a total that went through

@@ -125,6 +125,7 @@ fn test_load_error_blocks_queries_by_variant() {
     assert!(
         !LoadError::GlobNoMatch {
             pattern: "*.bean".to_string(),
+            include_site: None,
         }
         .blocks_queries()
     );
@@ -132,6 +133,7 @@ fn test_load_error_blocks_queries_by_variant() {
         !LoadError::PathTraversal {
             include_path: "../x".to_string(),
             base_dir: PathBuf::from("/ledger"),
+            include_site: None,
         }
         .blocks_queries()
     );

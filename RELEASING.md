@@ -134,14 +134,18 @@ The maintainer may also assemble between releases, as an ordinary PR, when
 Before opening the release PR, build the things CI doesn't exercise on every PR. The mcp-server in particular has its own `tsc` step that the regular CI matrix doesn't run, and a TS error there silently blocks `Publish MCP server to npm` (this hid an `amount`/`date` type bug across both v0.13.0 and v0.14.0 — see #926).
 
 ```bash
-# Every crate in release-publish.yml's CRATES array must already EXIST on
-# crates.io. Trusted publishing cannot create one, so a crate added since the
-# last release fails the crates.io job part-way through and takes every
-# dependent crate down with it — which is how v0.22.0 broke, with
-# rustledger-returns and rustledger-budget both correctly listed and neither
-# ever published. Without `--check-registry` this is the offline per-PR check
-# that the array matches the workspace.
+# Every publishable crate must already EXIST on crates.io. Trusted
+# publishing cannot create one, so a crate added since the last release fails
+# the crates.io job part-way through and takes every dependent crate down with
+# it — which is how v0.22.0 broke, with rustledger-returns and
+# rustledger-budget never published. Without `--check-registry` this is the
+# offline per-PR check that the workflow publishes the whole workspace.
 python3 scripts/check-publish-crates.py --check-registry
+
+# Package every crate, in the order the release will publish them, without
+# uploading: catches a manifest crates.io would refuse, or a dependency cycle,
+# before the tag. Unpublished sibling versions resolve locally.
+cargo publish --workspace --dry-run --locked --no-verify
 
 cargo check --workspace --all-features --all-targets
 
@@ -282,11 +286,11 @@ Trusted-publish tokens are publish-scoped only — they cannot run `npm dist-tag
 
 ## Adding a new workspace crate
 
-Three places must be updated when introducing a new `rustledger-*` crate. Skipping any of them silently breaks the next release.
+Two things must be done when introducing a new `rustledger-*` crate. Skipping either breaks the next release.
 
 1. **Workspace `Cargo.toml`**: add a `[workspace.dependencies]` entry with the version pinned to the current workspace version. Crates that depend on it use `path = "..."` from there.
 
-1. **`.github/workflows/release-publish.yml`** — add the crate to the `CRATES=()` array in the `Publish to crates.io` step, **in dependency order**. If your new crate is depended on by `rustledger-plugin`, it must appear before plugin in the array, otherwise plugin's publish fails with `failed to select a version for the requirement`. (This was the bug we hit in v0.14.0 with `rustledger-ops`; fixed in #924.)
+(The publish job needs no change: `cargo publish --workspace` takes every crate whose `publish` setting allows it, in dependency order. It replaced a hand-ordered list that broke v0.14.0 and v0.16.0. A crate that must not be published needs `publish = false`.)
 
 1. **First crates.io publish must be manual** — trusted-publishing OIDC tokens *cannot create new crates*, only push new versions of existing ones. Before the first release that includes the new crate:
 
@@ -308,7 +312,7 @@ gh run list --workflow=release-publish.yml --limit 3
 gh run rerun --failed <run-id>
 ```
 
-The publish workflow is idempotent. Already-published artifacts are skipped (the npm step refuses any version older than `latest` on the registry; `cargo publish` exits gracefully on "already exists").
+The publish workflow is idempotent. Already-published artifacts are skipped (the npm step refuses any version older than `latest` on the registry; the crates.io step excludes every crate whose version the index already has), and the Docker job moves `latest` and `X.Y` only for the newest release, so re-dispatching an older tag cannot move them back.
 
 ### Race between `Release Build` and `Release Publish`
 
@@ -365,6 +369,6 @@ gh release create v0.14.0 --generate-notes
 
 ### Forgot to bump a crate
 
-If `cargo publish` fails for a crate because crates.io rejects "already exists", that's the safe path — the publish step skips it and continues.
+A crate whose version is already on crates.io is excluded from the publish (the job reads the crates.io index first), so a re-run publishes only what is missing.
 
 If you discover the missed bump *after* the release tag exists: cut a follow-up patch release (e.g., `v0.14.1`) with the missing bump.

@@ -223,6 +223,10 @@ pub enum LoadError {
         include_path: String,
         /// The base directory.
         base_dir: PathBuf,
+        /// The `include` that wrote the path or pattern, so a surface reports
+        /// the error at that line (#3238). Set by the include walk; `None`
+        /// only for an error built without one.
+        include_site: Option<IncludeSite>,
     },
 
     /// GPG decryption failed.
@@ -239,6 +243,10 @@ pub enum LoadError {
     GlobNoMatch {
         /// The glob pattern that matched nothing.
         pattern: String,
+        /// The `include` that wrote the path or pattern, so a surface reports
+        /// the error at that line (#3238). Set by the include walk; `None`
+        /// only for an error built without one.
+        include_site: Option<IncludeSite>,
     },
 
     /// Glob pattern expansion failed.
@@ -248,6 +256,10 @@ pub enum LoadError {
         pattern: String,
         /// The error message.
         message: String,
+        /// The `include` that wrote the path or pattern, so a surface reports
+        /// the error at that line (#3238). Set by the include walk; `None`
+        /// only for an error built without one.
+        include_site: Option<IncludeSite>,
     },
 
     /// More files were referenced than the 16-bit file-id space allows.
@@ -368,17 +380,29 @@ impl LoadError {
 
     /// Attach the `include` site that caused this failure.
     ///
-    /// [`LoadError::Io`] (an included file that could not be read) and
+    /// [`LoadError::Io`] (an included file that could not be read),
     /// [`LoadError::IncludeCycle`] (an include of a file already being
-    /// loaded) carry an include site, so a surface can report them at the
-    /// `include` line that caused them (#2959). Other variants are returned
-    /// unchanged.
+    /// loaded), [`LoadError::PathTraversal`] (an include outside the
+    /// ledger's directory), [`LoadError::GlobNoMatch`] and
+    /// [`LoadError::GlobError`] (an include glob that matches nothing or
+    /// cannot be expanded) carry an include site, so a surface can report
+    /// them at the `include` line that caused them (#2959, #3238). Other
+    /// variants are returned unchanged.
     #[must_use]
     pub fn at_include(mut self, site: IncludeSite) -> Self {
         if let Self::Io {
             include_site: slot, ..
         }
         | Self::IncludeCycle {
+            include_site: slot, ..
+        }
+        | Self::PathTraversal {
+            include_site: slot, ..
+        }
+        | Self::GlobNoMatch {
+            include_site: slot, ..
+        }
+        | Self::GlobError {
             include_site: slot, ..
         } = &mut self
         {
@@ -391,9 +415,11 @@ impl LoadError {
     #[must_use]
     pub const fn include_site(&self) -> Option<&IncludeSite> {
         match self {
-            Self::Io { include_site, .. } | Self::IncludeCycle { include_site, .. } => {
-                include_site.as_ref()
-            }
+            Self::Io { include_site, .. }
+            | Self::IncludeCycle { include_site, .. }
+            | Self::PathTraversal { include_site, .. }
+            | Self::GlobNoMatch { include_site, .. }
+            | Self::GlobError { include_site, .. } => include_site.as_ref(),
             _ => None,
         }
     }
@@ -1121,6 +1147,7 @@ impl Loader {
                     errors.push(LoadError::PathTraversal {
                         include_path: include_path.clone(),
                         base_dir: root.clone(),
+                        include_site: Some(include_site),
                     });
                     continue;
                 }
@@ -1136,6 +1163,7 @@ impl Loader {
                         errors.push(LoadError::GlobError {
                             pattern: include_path.clone(),
                             message: e,
+                            include_site: Some(include_site),
                         });
                         continue;
                     }
@@ -1148,6 +1176,7 @@ impl Loader {
             if has_glob && paths_to_load.is_empty() {
                 errors.push(LoadError::GlobNoMatch {
                     pattern: include_path.clone(),
+                    include_site: Some(include_site),
                 });
                 continue;
             }
@@ -1168,6 +1197,7 @@ impl Loader {
                     errors.push(LoadError::PathTraversal {
                         include_path: matched_path.to_string_lossy().into_owned(),
                         base_dir: root.clone(),
+                        include_site: Some(include_site.clone()),
                     });
                     continue;
                 }
@@ -1494,6 +1524,7 @@ mod tests {
             LoadError::PathTraversal {
                 include_path: "../x".into(),
                 base_dir: PathBuf::from("/b"),
+                include_site: None,
             },
             LoadError::Decryption {
                 path: PathBuf::from("a"),
@@ -1501,10 +1532,12 @@ mod tests {
             },
             LoadError::GlobNoMatch {
                 pattern: "*.bean".into(),
+                include_site: None,
             },
             LoadError::GlobError {
                 pattern: "[".into(),
                 message: "bad glob".into(),
+                include_site: None,
             },
             LoadError::TooManyFiles { limit: 1 },
         ];

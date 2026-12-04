@@ -1,0 +1,2 @@
+- **An include glob that matches nothing is reported at its `include`**: E0005 printed as `<unknown>` in text and on line 1 of the main file, under the path as typed, in JSON, though the glob was on another line. It is now located at the `include` that wrote the pattern, in the file that holds it, with the same absolute path as an unreadable include's E0001 (#3238).
+  - E0006 (a glob that cannot be expanded) and E0003 (an include outside the ledger's directory, where includes are confined) are located the same way; E0001 and E0002 already were.

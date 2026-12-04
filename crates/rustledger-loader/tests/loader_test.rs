@@ -240,6 +240,92 @@ fn test_include_cycle_is_located_at_the_include_that_closes_it() {
     assert!(load_error.message.contains("Duplicate filename parsed"));
 }
 
+/// The ledger error `code` that `process` reports for `path`'s load, with the
+/// file name and `(line, column)` it is located at.
+fn located_load_error(path: &Path, mut loader: Loader, code: &str) -> (String, usize, usize) {
+    let raw = loader.load(path).expect("a bad include is not fatal");
+    let ledger = process(raw, &LoadOptions::default()).expect("process");
+    let err = ledger
+        .errors
+        .iter()
+        .find(|e| e.code == code)
+        .unwrap_or_else(|| panic!("an {code} error, got {:?}", ledger.errors));
+    assert!(err.is_load_error());
+    let location = err
+        .location
+        .as_ref()
+        .unwrap_or_else(|| panic!("{code} has no location"));
+    assert!(
+        location.file.is_absolute(),
+        "{code} is located in the loader's absolute path, as E0001 is: {}",
+        location.file.display()
+    );
+    (
+        location
+            .file
+            .file_name()
+            .expect("a file name")
+            .to_string_lossy()
+            .into_owned(),
+        location.line,
+        location.column,
+    )
+}
+
+/// #3238: an include glob that matches nothing (E0005) is located at the
+/// `include` that wrote it, in the file that holds it, as an unreadable
+/// include (E0001) is, not left without a place.
+#[test]
+fn test_glob_no_match_is_located_at_its_include() {
+    let path = fixtures_path("glob_nomatch.beancount");
+    let raw = load_raw(&path).expect("load");
+    let err = raw
+        .errors
+        .iter()
+        .find(|e| matches!(e, LoadError::GlobNoMatch { .. }))
+        .expect("a GlobNoMatch error");
+    let site = err.include_site().expect("the glob's include site");
+    let file = raw.source_map.get(site.file_id as usize).expect("the file");
+    assert!(
+        file.source.as_str()[site.span.start..site.span.end]
+            .starts_with("include \"nonexistent/*.beancount\""),
+        "the include directive"
+    );
+
+    assert_eq!(
+        located_load_error(&path, Loader::new(), "E0005"),
+        ("glob_nomatch.beancount".to_string(), 4, 1)
+    );
+}
+
+/// #3238: an include glob that cannot be expanded (E0006) is located at its
+/// `include`.
+#[test]
+fn test_glob_error_is_located_at_its_include() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.beancount");
+    std::fs::write(
+        &main,
+        "2024-01-01 open Assets:A\ninclude \"sub/[.beancount\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        located_load_error(&main, Loader::new(), "E0006"),
+        ("main.beancount".to_string(), 2, 1)
+    );
+}
+
+/// #3238: an include outside the ledger's directory (E0003) is located at
+/// its `include`.
+#[test]
+fn test_path_traversal_is_located_at_its_include() {
+    let path = fixtures_path("path_traversal.beancount");
+    assert_eq!(
+        located_load_error(&path, Loader::new().with_path_security(true), "E0003"),
+        ("path_traversal.beancount".to_string(), 5, 1)
+    );
+}
+
 #[test]
 fn test_load_missing_include() {
     let path = fixtures_path("missing_include.beancount");

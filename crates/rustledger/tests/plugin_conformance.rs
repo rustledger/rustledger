@@ -1930,7 +1930,7 @@ fn interpolation_marks_are_gone_after_the_plugins_ran() {
 
     std::fs::write(
         dir.path().join("ledger.beancount"),
-        "plugin \"beancount.plugins.split_expenses\" \"Martin Caroline\"\n\
+        "plugin \"split_expenses\" \"Martin Caroline\"\n\
          2024-01-01 open Assets:Cash\n\
          2024-01-01 open Expenses:Food\n\
          2024-01-01 open Expenses:Food:Martin\n\

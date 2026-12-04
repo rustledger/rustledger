@@ -34,7 +34,7 @@ fn fixture(name: &str, docs: &Path) -> Option<String> {
             .to_string(),
         "document_discovery" => format!(
             "option \"documents\" \"{}\"\n\
-             plugin \"beancount.plugins.document_discovery\"\n\
+             plugin \"document_discovery\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Assets:Bank\n",
             docs.display()
         ),
@@ -48,7 +48,7 @@ fn fixture(name: &str, docs: &Path) -> Option<String> {
              2024-01-02 * \"x\"\n  Assets:Stock  1 AAA {1 USD}\n  Assets:Stock  1 BBB {1 USD}\n  \
              Assets:Stock  1 CCC {1 USD}\n  Assets:Cash\n"
             .to_string(),
-        "auto_tag" => "plugin \"beancount.plugins.auto_tag\"\n\
+        "auto_tag" => "plugin \"auto_tag\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
              2024-01-01 open Expenses:Travel\n\
              2024-01-02 * \"x\"\n  Expenses:Food  1 USD\n  Expenses:Travel  1 USD\n  Assets:Cash\n"
@@ -90,7 +90,7 @@ fn fixture(name: &str, docs: &Path) -> Option<String> {
              2024-01-03 * \"y\"\n  Assets:Stock  1 AAA\n  Assets:Stock  1 BBB\n  \
              Assets:Cash  -1 AAA\n  Assets:Cash  -1 BBB\n"
             .to_string(),
-        "forecast" => "plugin \"beancount.plugins.forecast\"\n\
+        "forecast" => "plugin \"forecast\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Power\n\
              2024-01-02 # \"Power [MONTHLY REPEAT 3 TIMES]\"\n  Expenses:Power  1 USD\n  \
              Assets:Cash\n"
@@ -108,17 +108,17 @@ fn fixture(name: &str, docs: &Path) -> Option<String> {
              2024-01-02 * \"x\"\n  Assets:Cash  1 USD\n  Assets:Cash:Sub  1 USD\n  \
              Assets:A  -2 USD\n  Assets:A  -1 EUR\n  Assets:Cash  1 EUR\n"
             .to_string(),
-        "rx_txn_plugin" => "plugin \"beancount.plugins.rx_txn_plugin\"\n\
+        "rx_txn_plugin" => "plugin \"rx_txn_plugin\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Rent\n\
              2024-01-02 * \"rent\" #rx_txn\n  Expenses:Rent  1 USD\n  Assets:Cash\n"
             .to_string(),
-        "split_expenses" => "plugin \"beancount.plugins.split_expenses\" \"Martin Caroline\"\n\
+        "split_expenses" => "plugin \"split_expenses\" \"Martin Caroline\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
              2024-01-01 open Expenses:Travel\n\
              2024-01-02 * \"x\"\n  Expenses:Food  10 USD\n  Expenses:Travel  10 USD\n  \
              Assets:Cash\n"
             .to_string(),
-        "unrealized" => "plugin \"beancount.plugins.unrealized\"\n\
+        "unrealized" => "plugin \"unrealized\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Assets:A\n2024-01-01 open Assets:B\n\
              2024-01-01 open Assets:C\n\
              2024-01-02 * \"buy\"\n  Assets:A  1 AAA {10 USD}\n  Assets:A  1 BBB {10 USD}\n  \
@@ -158,34 +158,34 @@ fn fixture(name: &str, docs: &Path) -> Option<String> {
             .to_string(),
         // `Assets:ZA`'s target is `Assets:ZB`, itself a zerosum account, so
         // the order the accounts are matched in decides the result.
-        "zerosum" => "plugin \"beancount.plugins.zerosum\" \
+        "zerosum" => "plugin \"zerosum\" \
              \"{'zerosum_accounts': {'Assets:ZA': ('Assets:ZB', 30), \
              'Assets:ZB': ('Assets:ZB-Matched', 30)}}\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Assets:ZA\n2024-01-01 open Assets:ZB\n\
              2024-01-02 * \"out\"\n  Assets:ZA  10 USD\n  Assets:ZB  5 USD\n  Assets:Cash\n\
              2024-01-03 * \"in\"\n  Assets:ZA  -10 USD\n  Assets:ZB  -5 USD\n  Assets:Cash\n"
             .to_string(),
-        "effective_date" => "plugin \"beancount.plugins.effective_date\"\n\
+        "effective_date" => "plugin \"effective_date\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Rent\n\
              2024-01-01 open Expenses:Insurance\n\
              2024-01-02 * \"x\"\n  Expenses:Rent  10 USD\n    effective_date: 2024-02-01\n  \
              Expenses:Insurance  10 USD\n    effective_date: 2024-03-01\n  Assets:Cash\n"
             .to_string(),
         "generate_base_ccy_prices" => {
-            "plugin \"beancount.plugins.generate_base_ccy_prices\" \"USD\"\n\
+            "plugin \"generate_base_ccy_prices\" \"USD\"\n\
              2024-01-01 commodity AAA\n  price: \"EUR:yahoo/AAA\"\n\
              2024-01-01 commodity BBB\n  price: \"GBP:yahoo/BBB\"\n\
              2024-01-01 price EUR 1.1 USD\n2024-01-01 price GBP 1.3 USD\n\
              2024-01-02 price AAA 10 EUR\n2024-01-02 price BBB 10 GBP\n"
                 .to_string()
         }
-        "rename_accounts" => "plugin \"beancount.plugins.rename_accounts\" \
+        "rename_accounts" => "plugin \"rename_accounts\" \
              \"{'Expenses:Food': 'Expenses:Dining', 'Expenses:Car': 'Expenses:Auto'}\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
              2024-01-01 open Expenses:Car\n\
              2024-01-02 * \"x\"\n  Expenses:Food  1 USD\n  Expenses:Car  1 USD\n  Assets:Cash\n"
             .to_string(),
-        "valuation" => "plugin \"beancount.plugins.valuation\"\n\
+        "valuation" => "plugin \"valuation\"\n\
              2024-01-01 open Assets:Cash\n\
              2024-01-01 open Assets:FundA \"FIFO\"\n2024-01-01 open Income:FundA:PnL\n\
              2024-01-01 open Assets:FundB \"FIFO\"\n2024-01-01 open Income:FundB:PnL\n\
@@ -375,7 +375,7 @@ fn document_discovery_walks_files_then_subdirectories_by_name() {
         &file,
         format!(
             "option \"documents\" \"{}\"\n\
-             plugin \"beancount.plugins.document_discovery\"\n\
+             plugin \"document_discovery\"\n\
              2024-01-01 open Assets:Cash\n2024-01-01 open Assets:Cash:0Sub\n",
             docs.path().display()
         ),

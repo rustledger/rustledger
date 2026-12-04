@@ -115,7 +115,7 @@ fn plugin_options_carry_the_tolerance_options() {
 #[test]
 fn a_plugins_own_marks_are_removed() {
     let ledger = load_source(
-        "plugin \"beancount.plugins.split_expenses\" \"Martin Caroline\"\n\
+        "plugin \"split_expenses\" \"Martin Caroline\"\n\
          2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
          2024-01-01 open Expenses:Food:Martin\n2024-01-01 open Expenses:Food:Caroline\n\
          2024-01-02 * \"dinner\"\n  Expenses:Food  10.00 USD\n  Assets:Cash\n",

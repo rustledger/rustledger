@@ -67,7 +67,7 @@ plugin "beancount.plugins.auto_accounts"
 plugin "/path/to/my_plugin.wasm"
 
 ; Plugin with configuration
-plugin "beancount.plugins.split_expenses" "alice bob"
+plugin "split_expenses" "alice bob"
 ```
 
 ### Plugin Execution Order
@@ -367,7 +367,7 @@ Options: None
 Splits expenses among multiple people.
 
 ```beancount
-plugin "beancount.plugins.split_expenses" "mark,john 50,50"
+plugin "split_expenses" "mark,john 50,50"
 
 2024-01-15 * "Dinner" #shared
   Expenses:Food      100.00 USD
@@ -395,7 +395,7 @@ ______________________________________________________________________
 Automatically tags transactions based on account patterns.
 
 ```beancount
-plugin "beancount.plugins.auto_tag" "{'Expenses:Food:.*': 'food', 'Expenses:Transport:.*': 'transport'}"
+plugin "auto_tag" "{'Expenses:Food:.*': 'food', 'Expenses:Transport:.*': 'transport'}"
 
 2024-01-15 * "Coffee"
   Expenses:Food:Coffee   5.00 USD
@@ -410,7 +410,7 @@ Options: Python dict mapping regex patterns to tag names.
 Splits capital losses across multiple years based on `synthetic_loan_expiry` metadata. Used for tax purposes when losses must be recognized proportionally.
 
 ```beancount
-plugin "beancount.plugins.box_accrual"
+plugin "box_accrual"
 
 2024-07-01 * "Sell synthetic"
   synthetic_loan_expiry: 2026-06-30
@@ -615,7 +615,7 @@ Auto-discovers document files from directories. Scans directories specified in `
 
 ```beancount
 option "documents" "/path/to/documents"
-plugin "beancount.plugins.document_discovery"
+plugin "document_discovery"
 
 ; File: /path/to/documents/Assets/Bank/Checking/2024-01-15.statement.pdf
 ; Generates:
@@ -629,7 +629,7 @@ Options: None (uses `option "documents"` paths)
 Moves postings to their effective date using holding accounts. Add `effective_date` metadata to defer recognition.
 
 ```beancount
-plugin "beancount.plugins.effective_date"
+plugin "effective_date"
 
 2024-01-15 * "Invoice"
   Income:Consulting  -1000 USD
@@ -645,7 +645,7 @@ Options: None
 Generates recurring transactions from templates. Use pattern syntax in the narration to specify recurrence.
 
 ```beancount
-plugin "beancount.plugins.forecast"
+plugin "forecast"
 
 2024-01-01 # "Rent [MONTHLY]"
   Expenses:Rent      2000 USD
@@ -672,7 +672,7 @@ Options: None
 Classifies capital gains transactions as gains or losses. Adds metadata `gain_loss: "gain"` or `gain_loss: "loss"` to transactions.
 
 ```beancount
-plugin "beancount.plugins.gain_loss"
+plugin "gain_loss"
 
 2024-01-15 * "Sell AAPL"
   Assets:Brokerage  -10 AAPL {100 USD} @ 150 USD
@@ -688,7 +688,7 @@ Options: None
 Generates price entries in a base currency by applying exchange rates to existing prices.
 
 ```beancount
-plugin "beancount.plugins.generate_base_ccy_prices" "USD"
+plugin "generate_base_ccy_prices" "USD"
 
 2024-01-01 price EUR 1.10 USD
 2024-01-01 price ETH 2000 EUR
@@ -748,7 +748,7 @@ Options: None
 Renames accounts using regex patterns. Useful for bulk account reorganization.
 
 ```beancount
-plugin "beancount.plugins.rename_accounts" "{'Expenses:Food:(.*)': 'Expenses:Dining:\\\\1'}"
+plugin "rename_accounts" "{'Expenses:Food:(.*)': 'Expenses:Dining:\\\\1'}"
 
 2024-01-01 open Expenses:Food:Groceries
 ; Becomes: 2024-01-01 open Expenses:Dining:Groceries
@@ -763,7 +763,7 @@ Regular expressions in plugin configs (`rename_accounts`, `check_commodity`, `on
 Sets default metadata for Regular Expected Transactions (for beanahead integration). Transactions tagged `#rx_txn` get default `final: None` and `roll: True` metadata.
 
 ```beancount
-plugin "beancount.plugins.rx_txn_plugin"
+plugin "rx_txn_plugin"
 
 2024-01-15 * "Monthly rent" #rx_txn
   Expenses:Rent      2000 USD
@@ -778,7 +778,7 @@ Options: None
 Calculates unrealized gains and losses for positions at market value.
 
 ```beancount
-plugin "beancount.plugins.unrealized" "Income:Unrealized"
+plugin "unrealized" "Income:Unrealized"
 
 2024-01-01 price AAPL 150 USD
 ; For positions bought at $100, generates unrealized gain entries
@@ -791,7 +791,7 @@ Options: Account for unrealized gains (e.g., `"Income:Unrealized"`)
 Tracks opaque fund values using synthetic commodities. Useful for retirement accounts or funds that don't provide per-share NAV.
 
 ```beancount
-plugin "beancount.plugins.valuation"
+plugin "valuation"
 
 2024-01-01 * "401k contribution"
   Assets:401k:Fund    100 FUND401K {50 USD}
@@ -886,7 +886,7 @@ Python plugins need a build with the plugin runtimes: `cargo install rustledger`
 
 How a plugin name resolves depends on whether it matches a built-in:
 
-- **Built-in name → native implementation.** A reference names a native plugin by exactly one of three forms: its bare name (`auto_accounts`), beancount's module path for it (`beancount.plugins.auto_accounts`), or the exact module path of the third-party plugin it stands in for (`beancount_reds_plugins.zerosum.zerosum`, listed under [Supported Python Plugins](#supported-python-plugins)). So `plugin "beancount.plugins.auto_accounts"` "just works": it resolves to the native `auto_accounts`, _not_ to Python. Any other dotted name is not native, as in beancount, where it fails to import: a misspelled path such as `beancount.plugin.unrealized` or `anything.zerosum` is reported as a module name (`E8004`, or `E8005` in a build without the plugin runtimes), where it used to run the native plugin named by its last segment.
+- **Built-in name → native implementation.** If the name matches a built-in plugin, rustledger runs the native Rust version: by its bare name (`plugin "zerosum"`), by its third-party module path (`beancount_reds_plugins.zerosum.zerosum`), or by `beancount.plugins.<name>` when beancount 3.2.3 ships that module. So `plugin "beancount.plugins.auto_accounts"` "just works" — it resolves to the native `auto_accounts`, _not_ to Python. beancount 3 ships only `auto`, `auto_accounts`, `check_average_cost`, `check_closing`, `check_commodity`, `check_drained`, `close_tree`, `coherent_cost`, `commodity_attr`, `currency_accounts`, `implicit_prices`, `leafonly`, `noduplicates`, `nounused`, `onecommodity`, `pedantic`, `sellgains` and `unique_prices`; `plugin "beancount.plugins.unrealized"` fails to import in beancount and is `E8001` here, naming the bare name `unrealized` to use instead. Any other dotted name is not native, as in beancount, where it fails to import: a misspelled path such as `beancount.plugin.unrealized` or `anything.zerosum` is reported as a module name (`E8004`, or `E8005` in a build without the plugin runtimes), where it used to run the native plugin named by its last segment. (See [Supported Python Plugins](#supported-python-plugins).)
 
 - **Custom Python plugin → file path required.** A plugin with no native equivalent must be referenced by **file path**, not by module name. beancount's `plugin "mypackage.mymodule"` form is **not** supported:
 

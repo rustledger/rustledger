@@ -1,6 +1,6 @@
 ;; -*- mode: org; mode: beancount; -*-
 
-;;; This example beancount file demonstrates use of the beancount.plugins.forecast plugin
+;;; This example beancount file demonstrates use of the forecast plugin
 ;;; for planning and calculating a potential acquisition of real estate.
 
 ; Options
@@ -9,7 +9,7 @@ option "operating_currency" "EUR"
 
 ; Plugins
 ; Note: The auto_accounts plugin must be loaded after the forecast plugin
-plugin "beancount.plugins.forecast"
+plugin "forecast"
 plugin "beancount.plugins.auto_accounts" 
 
 

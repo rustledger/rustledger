@@ -197,14 +197,48 @@ pub const THIRD_PARTY_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The modules beancount 3.2.3 ships in `beancount/plugins/`, each of which
+/// rledger runs natively under the same name (`auto` as its two parts, see
+/// `plugin_parts`).
+///
+/// Only these answer to `beancount.plugins.<name>` (#3230). The list is the
+/// installed package's directory, test modules left out. A native plugin
+/// whose module beancount does not ship (`unrealized`, `forecast`,
+/// `zerosum`, ...) answers to its bare name or its third-party path
+/// ([`THIRD_PARTY_MODULES`]) only: `plugin "beancount.plugins.unrealized"`
+/// fails to import in beancount 3, so a file that loaded here would break
+/// for anyone who takes it back.
+pub const BEANCOUNT_MODULES: &[&str] = &[
+    "auto",
+    "auto_accounts",
+    "check_average_cost",
+    "check_closing",
+    "check_commodity",
+    "check_drained",
+    "close_tree",
+    "coherent_cost",
+    "commodity_attr",
+    "currency_accounts",
+    "implicit_prices",
+    "leafonly",
+    "noduplicates",
+    "nounused",
+    "onecommodity",
+    "pedantic",
+    "sellgains",
+    "unique_prices",
+];
+
 /// The native plugin name a `plugin` reference names, or `None` when it
 /// names no native plugin.
 ///
 /// A reference names a native plugin by exactly one of:
 ///
 /// - its bare name (`"zerosum"`, `"implicit_prices"`);
-/// - beancount's module path for it, `beancount.plugins.<name>`
-///   (`"beancount.plugins.implicit_prices"`);
+/// - beancount's module path for it, `beancount.plugins.<name>`, when
+///   beancount ships that module ([`BEANCOUNT_MODULES`]:
+///   `"beancount.plugins.implicit_prices"`, never
+///   `"beancount.plugins.unrealized"`);
 /// - the exact module path of the third-party plugin it stands in for
 ///   ([`THIRD_PARTY_MODULES`]: `"beancount_reds_plugins.zerosum.zerosum"`).
 ///
@@ -212,14 +246,15 @@ pub const THIRD_PARTY_MODULES: &[(&str, &str)] = &[
 /// (a plugin that is not found). It used to match by the last dotted
 /// segment alone, so a misspelled `beancount.plugin.unrealized` (or
 /// `anything.zerosum`) silently ran the native plugin, where beancount
-/// fails to import it.
+/// fails to import it. [`unshipped_beancount_module`] names the bare name
+/// the host suggests for a `beancount.plugins.<name>` beancount does not ship.
 #[must_use]
 pub fn native_plugin_name(name: &str) -> Option<&str> {
     if !name.contains('.') {
         return Some(name);
     }
     if let Some(rest) = name.strip_prefix("beancount.plugins.")
-        && !rest.contains('.')
+        && BEANCOUNT_MODULES.contains(&rest)
     {
         return Some(rest);
     }
@@ -227,6 +262,27 @@ pub fn native_plugin_name(name: &str) -> Option<&str> {
         .iter()
         .find(|(module, _)| *module == name)
         .map(|(_, native)| *native)
+}
+
+/// The native plugin an unshipped `beancount.plugins.<name>` would name.
+///
+/// `Some("unrealized")` for `"beancount.plugins.unrealized"`, whose module
+/// beancount 3.2.3 does not ship; `None` for anything else (a shipped
+/// module, a name no native plugin has, any other path).
+///
+/// Such a reference is not native ([`native_plugin_name`], #3230). The host
+/// reports it as a plugin that is not found, in every build, and suggests
+/// this bare name, which is how the native plugin is named.
+#[must_use]
+pub fn unshipped_beancount_module(name: &str) -> Option<&'static str> {
+    let rest = name.strip_prefix("beancount.plugins.")?;
+    if BEANCOUNT_MODULES.contains(&rest) {
+        return None;
+    }
+    NativePluginRegistry::global()
+        .iter()
+        .map(NativePlugin::name)
+        .find(|native| *native == rest)
 }
 
 /// Build the singleton registry. Called once per process via the
@@ -393,6 +449,57 @@ mod tests {
         ] {
             assert_eq!(native_plugin_name(name), None, "{name}");
             assert!(!NativePluginRegistry::global().has(name), "{name}");
+        }
+    }
+
+    /// #3230: `beancount.plugins.<name>` answers only for a module beancount
+    /// 3.2.3 ships. `beancount.plugins.unrealized` fails to import in
+    /// beancount, and is no longer the native `unrealized`; the bare name and
+    /// the third-party path still are, and the host is told the bare name.
+    #[test]
+    fn test_native_plugin_name_rejects_unshipped_beancount_module() {
+        for bare in [
+            "unrealized",
+            "forecast",
+            "zerosum",
+            "split_expenses",
+            "auto_tag",
+            "valuation",
+            "effective_date",
+            "rx_txn_plugin",
+        ] {
+            let path = format!("beancount.plugins.{bare}");
+            assert_eq!(native_plugin_name(&path), None, "{path}");
+            assert!(!NativePluginRegistry::global().has(&path), "{path}");
+            assert_eq!(unshipped_beancount_module(&path), Some(bare), "{path}");
+            assert!(NativePluginRegistry::global().has(bare), "{bare}");
+        }
+        assert!(
+            NativePluginRegistry::global().has("beancount_reds_plugins.zerosum.zerosum"),
+            "third-party path"
+        );
+        // Not a native plugin under any name: nothing to suggest.
+        assert_eq!(unshipped_beancount_module("beancount.plugins.nope"), None);
+        assert_eq!(unshipped_beancount_module("unrealized"), None);
+        assert_eq!(
+            unshipped_beancount_module("beancount.plugin.unrealized"),
+            None
+        );
+    }
+
+    /// Every module beancount ships under `beancount/plugins/` resolves to
+    /// the native plugin of the same name (`auto` to its two parts), and
+    /// none of them is reported as unshipped.
+    #[test]
+    fn test_beancount_modules_all_native() {
+        let registry = NativePluginRegistry::global();
+        for module in BEANCOUNT_MODULES {
+            let path = format!("beancount.plugins.{module}");
+            assert_eq!(native_plugin_name(&path), Some(*module), "{path}");
+            assert_eq!(unshipped_beancount_module(&path), None, "{path}");
+            for part in crate::plugin_parts(&path, false) {
+                assert!(registry.has(part), "{path}: part {part} is not native");
+            }
         }
     }
 

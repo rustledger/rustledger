@@ -451,7 +451,7 @@ fn example_file_has_known_issues(path: &Path) -> bool {
     path_str.contains("forecast") // Uses Python plugins for forecasting
         || path_str.contains("vesting") // Uses complex Python plugins
         || path_str.contains("ingest") // Importer framework files
-        || path_str.contains("sharing") // Uses beancount.plugins.split_expenses
+        || path_str.contains("sharing") // Uses split_expenses
         // These files parse correctly but have validation issues (unbalanced transactions, etc.)
         || file_name == "starter.beancount"
         || file_name == "basic.beancount"

@@ -3204,9 +3204,27 @@ fn resolve_error_to_ledger(e: &rustledger_plugin::PluginResolveError) -> LedgerE
         } => match suggested_file {
             Some(path) => LedgerError::error("E8004", module_ref_message(name, Some(path)))
                 .with_phase("plugin"),
-            None => LedgerError::error("E8001", format!("Plugin not found: \"{name}\""))
-                .with_phase("plugin"),
+            None => {
+                LedgerError::error("E8001", plugin_not_found_message(name)).with_phase("plugin")
+            }
         },
+    }
+}
+
+/// E8001's message.
+///
+/// A `beancount.plugins.<name>` that beancount 3 does not
+/// ship, for a plugin rledger runs natively, names the bare name that runs it
+/// (#3230): it used to run the native plugin, so a ledger written that way
+/// needs the one-word fix.
+#[cfg(feature = "plugins")]
+fn plugin_not_found_message(name: &str) -> String {
+    match rustledger_plugin::unshipped_beancount_module(name) {
+        Some(bare) => format!(
+            "Plugin not found: \"{name}\": beancount 3 ships no such module; \
+             name the native plugin by its bare name: plugin \"{bare}\""
+        ),
+        None => format!("Plugin not found: \"{name}\""),
     }
 }
 

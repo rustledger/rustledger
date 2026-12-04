@@ -132,6 +132,7 @@ const PARALLEL_SORT_THRESHOLD: usize = 5000;
 const PARALLEL_DOC_EXISTS_THRESHOLD: usize = 64;
 use rust_decimal::Decimal;
 use rustc_hash::{FxHashMap, FxHashSet};
+use rustledger_core::fast_paths::{self, FastPath};
 use rustledger_core::{Account, BookingMethod, Commodity, Currency, Directive, Inventory};
 use rustledger_parser::{SYNTHESIZED_FILE_ID, Spanned};
 use std::collections::BTreeSet;
@@ -837,13 +838,14 @@ pub struct LedgerState {
 pub(crate) struct BookingReuse {
     pub(crate) record: rustledger_booking::BookingRecord,
     pub(crate) tracked: TrackedAccounts,
-    /// Debug builds: the inventories of the accounts late does not replay,
-    /// realized as late would have, so that the skipped updates are checked
-    /// to report nothing.
-    #[cfg(debug_assertions)]
+    /// When the drift guards run (debug builds, and verify mode): the
+    /// inventories of the accounts late does not replay, realized as late
+    /// would have, so that the skipped updates are checked to report nothing.
     pub(crate) shadow: FxHashMap<Account, Inventory>,
-    #[cfg(debug_assertions)]
     pub(crate) shadow_index: BTreeSet<Account>,
+    /// Whether the drift guards run (`rustledger_core::fast_paths::checking`),
+    /// read once.
+    pub(crate) checking: bool,
 }
 
 impl BookingReuse {
@@ -851,10 +853,9 @@ impl BookingReuse {
         Self {
             record,
             tracked: TrackedAccounts::default(),
-            #[cfg(debug_assertions)]
             shadow: FxHashMap::default(),
-            #[cfg(debug_assertions)]
             shadow_index: BTreeSet::new(),
+            checking: fast_paths::checking(),
         }
     }
 }
@@ -1119,14 +1120,23 @@ fn validate_phase_inner<D: ValidatableDirective>(
     // loader hands them over (its canonical order starts with this key) to
     // both phases unless a regular plugin appended something: a stable sort
     // of a sorted slice leaves it as it is, and the parallel one still split,
-    // sorted and merged it (about 1.5% of `rledger check`).
-    if keyed.is_sorted_by_key(|k| k.0) {
-        // In order.
+    // sorted and merged it (about 1.5% of `rledger check`). A fast path
+    // (`FastPath::ValidateSortedSkip`): off, the stream is always sorted, and
+    // under verify mode the skipped sort runs on the indices and must leave
+    // them as they are.
+    if fast_paths::on(FastPath::ValidateSortedSkip) && keyed.is_sorted_by_key(|k| k.0) {
+        if fast_paths::verifying() {
+            verify_sorted_skip(keyed.iter().map(|k| k.0).collect());
+        }
     } else if keyed.len() >= PARALLEL_SORT_THRESHOLD {
         keyed.par_sort_by_key(|k| k.0);
     } else {
         keyed.sort_by_key(|k| k.0);
     }
+    // The skip below is a fast path (`FastPath::ValidateAnchorSkip`): off,
+    // every directive is anchored. As a bound, not a second test: a
+    // directive is anchored when it reported at least `anchor_from` errors.
+    let anchor_from = usize::from(fast_paths::on(FastPath::ValidateAnchorSkip));
 
     // Register every `open`, `close` and `commodity` before the
     // date-ordered walk, so the walk judges a posting's dates against the
@@ -1388,13 +1398,31 @@ fn validate_phase_inner<D: ValidatableDirective>(
         }
 
         // Only when this directive reported something: with nothing to anchor
-        // the call is a no-op, and it was a call per directive.
-        if errors.len() > error_count_before {
+        // the call is a no-op, and it was a call per directive (`anchor_from`,
+        // above, is 1).
+        if errors.len() >= error_count_before + anchor_from {
             anchor_errors(&mut errors, error_count_before, d.span_info());
         }
     }
 
     errors
+}
+
+/// Verify mode: sorting `keys`, a stream's booking keys found in order, moves
+/// nothing (`FastPath::ValidateSortedSkip`, whose skip of the sort this
+/// checks).
+#[cold]
+#[inline(never)]
+fn verify_sorted_skip<K: Ord + Copy>(keys: Vec<K>) {
+    let mut order: Vec<(K, usize)> = keys.into_iter().zip(0..).collect();
+    order.sort_by_key(|k| k.0);
+    let moved = order.iter().enumerate().find(|(n, k)| k.1 != *n);
+    rustledger_core::verify_assert!(
+        FastPath::ValidateSortedSkip,
+        moved.is_none(),
+        "sorting a stream found in booking order moved directive {:?}",
+        moved.map(|(n, k)| (k.1, n))
+    );
 }
 
 /// Whether a directive at `span_info` is one the user wrote: in a source

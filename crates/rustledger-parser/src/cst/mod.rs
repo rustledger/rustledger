@@ -88,7 +88,7 @@ pub(crate) use convert::{parse_date_token, token_has_stray_bom};
 // directly from `crate::cst::format`). Round-6 sealed the
 // `cst::format` path so there is exactly one import shape per
 // formatter symbol from outside the crate.
-pub use lossless_tokens::lossless_kind_tokens;
+pub use lossless_tokens::{lossless_kind_tokens, verify_lexer};
 #[doc(hidden)]
 pub(crate) use oracle::beancount::drops_statement;
 

@@ -4,6 +4,7 @@
 //! which generates a DFA-based lexer with SIMD optimizations where available.
 
 use logos::Logos;
+use rustledger_core::fast_paths::{self, FastPath};
 use std::fmt;
 use std::ops::Range;
 
@@ -1169,6 +1170,10 @@ fn lex_fast<const TEXT: bool>(source: &str, at: usize) -> Option<(Token<'_>, usi
 /// logos for every other token. The same tokens, spans and errors as
 /// logos's `Token::lexer` over the same source, and the subset of its API
 /// that `TokenIter` uses.
+///
+/// `lex_fast` is a fast path ([`FastPath::Lexer`]): switched off, every
+/// token comes from logos. Verify mode compares a whole file's tokens both
+/// ways, out of the per-token path ([`crate::verify_lexer`]).
 #[derive(Clone)]
 pub(crate) struct RawLexer<'src> {
     source: &'src str,
@@ -1176,17 +1181,32 @@ pub(crate) struct RawLexer<'src> {
     end: usize,
     /// Where `TokenIter::next_kind` last found no `lex_fast` shape: the
     /// token there goes straight to logos, not through `lex_fast` again.
+    ///
+    /// With `lex_fast` switched off (`fast` false) it is kept at the start
+    /// of the next token, wherever that moves, so every token goes to logos
+    /// through the test [`Self::next`] already makes, and the switch costs
+    /// the lexer's per-token path nothing.
     logos_at: usize,
+    /// Whether `lex_fast` runs ([`FastPath::Lexer`]).
+    fast: bool,
 }
 
 impl<'src> RawLexer<'src> {
-    /// A lexer at the start of `source`.
-    pub(crate) const fn new(source: &'src str) -> Self {
+    /// A lexer at the start of `source`, `lex_fast` on as the process's
+    /// setting has it ([`FastPath::Lexer`]).
+    pub(crate) fn new(source: &'src str) -> Self {
+        Self::with_fast(source, fast_paths::on(FastPath::Lexer))
+    }
+
+    /// A lexer at the start of `source`, `lex_fast` on or off.
+    pub(crate) const fn with_fast(source: &'src str, fast: bool) -> Self {
         Self {
             source,
             start: 0,
             end: 0,
-            logos_at: usize::MAX,
+            // Off: the first token starts at 0 (see the field).
+            logos_at: if fast { usize::MAX } else { 0 },
+            fast,
         }
     }
 
@@ -1212,6 +1232,9 @@ impl<'src> RawLexer<'src> {
     pub(crate) fn bump(&mut self, n: usize) {
         self.end += n;
         assert!(self.source.is_char_boundary(self.end), "Invalid Lexer bump");
+        if !self.fast {
+            self.logos_at = self.end;
+        }
     }
 
     /// The next token, as logos's lexer makes it.
@@ -1226,6 +1249,7 @@ impl<'src> RawLexer<'src> {
         let fast = !test_counters::LOGOS_ONLY.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let fast = true;
+        // `logos_at` also carries the switch: see the field.
         if fast
             && self.start != self.logos_at
             && let Some((token, end)) = lex_fast::<true>(self.source, self.start)
@@ -1245,6 +1269,9 @@ impl<'src> RawLexer<'src> {
         let span = lexer.span();
         self.start = span.start;
         self.end = span.end;
+        if !self.fast {
+            self.logos_at = self.end;
+        }
         result
     }
 }
@@ -1794,6 +1821,10 @@ pub(crate) struct TokenIter<'src> {
     /// rescanning the run back to its start for each of its capitals.
     flag_led_run_until: usize,
     pending: Option<(Token<'src>, Span)>,
+    /// Whether [`Self::next_kind`] runs: `keep_whitespace` (the CST path
+    /// only) with `lex_fast` on ([`FastPath::Lexer`]). One field, so the
+    /// switch costs `next_kind` no test it did not already make.
+    kind_fast: bool,
 }
 
 impl<'src> TokenIter<'src> {
@@ -1801,10 +1832,17 @@ impl<'src> TokenIter<'src> {
     /// [`Token::Whitespace`] per `keep_whitespace` (the AST path drops
     /// it, the CST path keeps it). Layout post-processing (line-start
     /// `#` comments, `*` headings and `Indent`/`DeepIndent` synthesis)
-    /// is identical on both paths.
-    pub(crate) const fn new(source: &'src str, keep_whitespace: bool) -> Self {
+    /// is identical on both paths. `lex_fast` is on as the process's
+    /// setting has it ([`FastPath::Lexer`]).
+    pub(crate) fn new(source: &'src str, keep_whitespace: bool) -> Self {
+        Self::with_fast(source, keep_whitespace, fast_paths::on(FastPath::Lexer))
+    }
+
+    /// [`Self::new`] with `lex_fast` on or off.
+    pub(crate) const fn with_fast(source: &'src str, keep_whitespace: bool, fast: bool) -> Self {
         Self {
-            lexer: RawLexer::new(source),
+            lexer: RawLexer::with_fast(source, fast),
+            kind_fast: keep_whitespace && fast,
             source,
             lex_end: source.len(),
             chunk_until: 0,
@@ -1854,7 +1892,7 @@ impl<'src> TokenIter<'src> {
     fn restart_lexer(&mut self, from: usize) {
         #[cfg(test)]
         test_counters::RESTART_VISIBLE_BYTES.with(|c| c.set(c.get() + (self.lex_end - from)));
-        let mut lexer = RawLexer::new(&self.source[..self.lex_end]);
+        let mut lexer = RawLexer::with_fast(&self.source[..self.lex_end], self.lexer.fast);
         lexer.bump(from);
         self.lexer = lexer;
     }
@@ -1862,7 +1900,7 @@ impl<'src> TokenIter<'src> {
     /// A lexer over the visible source standing at `at`: its span ends there,
     /// so a caller that sizes a token by the lexer's span ends it at `at`.
     fn lexer_at(&self, at: usize) -> RawLexer<'src> {
-        let mut lexer = RawLexer::new(&self.source[..self.lex_end]);
+        let mut lexer = RawLexer::with_fast(&self.source[..self.lex_end], self.lexer.fast);
         lexer.bump(at);
         lexer
     }
@@ -2033,7 +2071,7 @@ impl<'src> TokenIter<'src> {
                 // token after it (the rewrite in `next`), and an error later
                 // in its line is in the run: lex on right after the `#`.
                 b'#' if matches!(bytes.get(pos + 1), Some(b'!' | b'+')) => {
-                    peek = RawLexer::new(&self.source[..self.lex_end]);
+                    peek = RawLexer::with_fast(&self.source[..self.lex_end], self.lexer.fast);
                     peek.bump(pos + 1);
                     continue;
                 }
@@ -2389,7 +2427,7 @@ impl<'src> TokenIter<'src> {
         }
         let source = self.lexer.source;
         let at = self.lexer.end;
-        if self.pending.is_some() || !self.keep_whitespace || at >= source.len() {
+        if self.pending.is_some() || !self.kind_fast || at >= source.len() {
             return None;
         }
         let Some((token, end)) = lex_fast::<false>(source, at) else {

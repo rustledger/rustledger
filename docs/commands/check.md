@@ -201,6 +201,10 @@ A ledger of 16,384 directives or more is booked on up to 4 threads. A transactio
 |----------|--------|
 | `RLEDGER_BOOKING_THREADS=N` | Book on at most `N` threads (default 4; 1 books on one thread) |
 
+## Verify Mode
+
+`RLEDGER_VERIFY=1 rledger check ledger.beancount` computes every performance fast path both ways, fast and canonical, and exits non-zero naming the fast path and the input location if they ever differ; each fast path also has its own off switch (`RLEDGER_FAST_PATHS=0` turns them all off). See [Fast-path switches and verify mode](../development/verify-mode.md).
+
 ## Cache File
 
 To make subsequent runs near-instant, `rledger check` writes a binary snapshot of the parsed ledger next to the source file as a hidden dotfile:

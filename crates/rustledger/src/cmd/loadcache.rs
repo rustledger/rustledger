@@ -49,7 +49,13 @@ pub fn load_result_cached(
     display_context: bool,
     err: &mut dyn std::io::Write,
 ) -> Result<(LoadResult, bool)> {
-    let cache_disabled = no_cache || cache_disabled_by_env();
+    // A run with a fast path switched off, or under verify mode
+    // (`rustledger_core::fast_paths`), parses: a cache hit would hand it the
+    // result of the default parse, which the run exists to recompute or
+    // check. Nor does it write the cache.
+    let cache_disabled = no_cache
+        || cache_disabled_by_env()
+        || !rustledger_core::fast_paths::installed().is_default();
 
     let cache_entry = if cache_disabled {
         None

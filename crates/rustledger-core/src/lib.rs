@@ -49,6 +49,7 @@ pub mod decimal;
 pub mod directive;
 pub mod display_context;
 pub mod extract;
+pub mod fast_paths;
 pub mod format;
 pub mod identifiers;
 pub mod implicit_prices;

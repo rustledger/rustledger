@@ -1430,6 +1430,19 @@ pub struct Inventory {
     scratch: Option<Box<ScratchLog>>,
 }
 
+/// Verify mode: a compaction inside a scratch session, which would renumber
+/// slots the session's log refers to (`Inventory::compact_if_sparse`).
+#[cold]
+#[inline(never)]
+fn compaction_in_session() -> ! {
+    crate::fast_paths::diverged(
+        crate::fast_paths::FastPath::StrictScratch,
+        format_args!(
+            "compact_if_sparse would renumber slots the open scratch session's log refers to"
+        ),
+    )
+}
+
 /// What a scratch session ([`Inventory::begin_scratch`]) changed in an
 /// inventory's DERIVED state, so [`Inventory::end_scratch`] can put back
 /// exactly what was there. The positions and their totals are logged by the
@@ -1447,10 +1460,10 @@ struct ScratchLog {
     /// one already captured; reverse order applies the earliest capture last,
     /// so it wins, as in `Slots::rollback_undo`.
     undo: Vec<ScratchUndo>,
-    /// Debug builds: the inventory as it was at `begin_scratch`, compared
-    /// field by field against the restored one, so a mutation path that
-    /// bypasses the log fails the test that reaches it.
-    #[cfg(debug_assertions)]
+    /// The inventory as it was at `begin_scratch`, compared field by field
+    /// against the restored one, so a mutation path that bypasses the log
+    /// fails the test that reaches it. Taken when the drift guards run
+    /// (every debug build, and verify mode: `crate::fast_paths::checking`).
     witness: Option<Box<Inventory>>,
 }
 
@@ -1998,6 +2011,11 @@ impl Inventory {
             "compact_if_sparse would renumber slots the open undo log refers to",
         );
         if self.positions.dead() > self.positions.len() {
+            // Verify mode: only a compaction renumbers slots, so only one is
+            // checked (debug builds refuse the call itself, above).
+            if self.scratch.is_some() && crate::fast_paths::verifying() {
+                compaction_in_session();
+            }
             self.positions.compact_slots();
             self.rebuild_index();
         }
@@ -2123,12 +2141,10 @@ impl Inventory {
         if self.undo_open || self.scratch.is_some() || !self.positions.is_owned() {
             return false;
         }
-        #[cfg(debug_assertions)]
-        let witness = Some(Box::new(self.clone_for_witness()));
+        let witness = crate::fast_paths::checking().then(|| Box::new(self.clone_for_witness()));
         self.positions.begin_undo();
         self.scratch = Some(Box::new(ScratchLog {
             undo: Vec::new(),
-            #[cfg(debug_assertions)]
             witness,
         }));
         true
@@ -2198,15 +2214,24 @@ impl Inventory {
                 }
             }
         }
-        #[cfg(debug_assertions)]
         if let Some(witness) = log.witness {
-            assert_eq!(
-                self.debug_state(),
-                witness.debug_state(),
-                "end_scratch did not restore the inventory: some mutation path \
-                 bypassed the scratch log",
-            );
+            self.check_restored(&witness);
         }
+    }
+
+    /// `end_scratch`'s drift guard: the restored inventory is `witness`, the
+    /// one the session started from, in every field. Out of line, so
+    /// `end_scratch` stays small.
+    #[cold]
+    #[inline(never)]
+    fn check_restored(&self, witness: &Self) {
+        crate::verify_assert_eq!(
+            crate::fast_paths::FastPath::StrictScratch,
+            self.debug_state(),
+            witness.debug_state(),
+            "end_scratch did not restore the inventory: some mutation path \
+             bypassed the scratch log",
+        );
     }
 
     /// Record, inside a scratch session, the prior value of some derived
@@ -2270,9 +2295,8 @@ impl Inventory {
     }
 
     /// Everything a scratch session must restore, rendered so that a scale
-    /// (`1.00` against `1`) or an index order counts as a difference. Debug
-    /// builds only, for `end_scratch`'s witness.
-    #[cfg(debug_assertions)]
+    /// (`1.00` against `1`) or an index order counts as a difference. For
+    /// `end_scratch`'s witness, when the drift guards run.
     fn debug_state(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
@@ -2316,11 +2340,16 @@ impl Inventory {
         out
     }
 
-    /// A copy for the debug-only rollback witness.
-    #[cfg(debug_assertions)]
+    /// A copy for a drift guard's witness (the rollback's, the scratch
+    /// session's, the kept cost index's).
+    #[cold]
+    #[inline(never)]
     fn clone_for_witness(&self) -> Self {
         let mut copy = self.clone();
-        copy.undo_witness = None;
+        #[cfg(debug_assertions)]
+        {
+            copy.undo_witness = None;
+        }
         copy.undo_open = false;
         copy.scratch = None;
         copy
@@ -3926,8 +3955,9 @@ impl Inventory {
     }
 
     /// [`Self::rebuild_units_cache`] for an internal caller that keeps the
-    /// cost index in step itself (`commit_average`). Debug builds check that
-    /// it did: the index must equal the one a full rebuild would make.
+    /// cost index in step itself (`commit_average`). The drift guards check
+    /// that it did (debug builds, and verify mode): the index must equal the
+    /// one a full rebuild would make.
     pub(super) fn recompute_units_cache(&mut self) {
         if self.scratch.is_some() {
             let prior = std::mem::take(&mut self.units_cache);
@@ -3940,31 +3970,40 @@ impl Inventory {
             "internal positions total past the Decimal range; `add` should \
              have rejected them",
         );
-        #[cfg(debug_assertions)]
-        {
-            let mut fresh = self.clone_for_witness();
-            fresh.rebuild_index();
-            let sorted = |inv: &Self| {
-                let mut buckets: Vec<String> = match &inv.cost_index.map {
-                    CostMap::Owned(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
-                    CostMap::Shared(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
-                };
-                buckets.sort();
-                let mut counts: Vec<String> = inv
-                    .cost_index
-                    .by_cost_currency
-                    .iter()
-                    .map(|c| format!("{c:?}"))
-                    .collect();
-                counts.sort();
-                (buckets, counts)
-            };
-            assert_eq!(
-                sorted(self),
-                sorted(&fresh),
-                "the cost index kept in step differs from a rebuilt one",
-            );
+        if crate::fast_paths::checking() {
+            self.check_kept_cost_index();
         }
+    }
+
+    /// [`Self::recompute_units_cache`]'s drift guard: the cost index kept in
+    /// step equals the one a full rebuild makes. Out of line, so the caller
+    /// stays small.
+    #[cold]
+    #[inline(never)]
+    fn check_kept_cost_index(&self) {
+        let mut fresh = self.clone_for_witness();
+        fresh.rebuild_index();
+        let sorted = |inv: &Self| {
+            let mut buckets: Vec<String> = match &inv.cost_index.map {
+                CostMap::Owned(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+                CostMap::Shared(m) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+            };
+            buckets.sort();
+            let mut counts: Vec<String> = inv
+                .cost_index
+                .by_cost_currency
+                .iter()
+                .map(|c| format!("{c:?}"))
+                .collect();
+            counts.sort();
+            (buckets, counts)
+        };
+        crate::verify_assert_eq!(
+            crate::fast_paths::FastPath::Average,
+            sorted(self),
+            sorted(&fresh),
+            "the cost index kept in step differs from a rebuilt one",
+        );
     }
 
     /// The second half of a rebuilt ordered index (see

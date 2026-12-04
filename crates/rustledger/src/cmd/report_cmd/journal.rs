@@ -61,17 +61,25 @@ struct RunningTotal<'a> {
     moved: bool,
     /// A currency was added or removed since: `shown` is rebuilt, not patched.
     rebuild: bool,
+    /// Whether a moved currency is spliced in (`FastPath::RegisterSplice`);
+    /// off, every currency is rendered again on every row.
+    splice: bool,
+    /// Verify mode: every spliced total is compared with a full render.
+    verify: bool,
 }
 
 impl<'a> RunningTotal<'a> {
     /// An empty total, shown through `ctx`.
-    const fn new(ctx: &'a DisplayContext) -> Self {
+    fn new(ctx: &'a DisplayContext) -> Self {
+        use rustledger_core::fast_paths::{self, FastPath};
         Self {
             ctx,
             balances: Vec::new(),
             shown: String::new(),
             moved: false,
             rebuild: false,
+            splice: fast_paths::on(FastPath::RegisterSplice),
+            verify: fast_paths::verifying(),
         }
     }
 
@@ -167,8 +175,14 @@ impl<'a> RunningTotal<'a> {
             return &self.shown;
         }
         self.moved = false;
-        if self.rebuild {
+        if self.rebuild || !self.splice {
             self.rebuild = false;
+            if !self.splice {
+                // The splice switched off: every currency rendered again.
+                for balance in &mut self.balances {
+                    balance.stale = true;
+                }
+            }
             self.shown.clear();
             for (i, balance) in self.balances.iter_mut().enumerate() {
                 if balance.stale {
@@ -203,7 +217,29 @@ impl<'a> RunningTotal<'a> {
                 balance.end = balance.start + new_len;
             }
         }
+        if self.verify {
+            self.verify_splice();
+        }
         &self.shown
+    }
+
+    /// Verify mode: the spliced total is the one every currency rendered
+    /// afresh and joined gives.
+    #[cold]
+    #[inline(never)]
+    fn verify_splice(&self) {
+        let full = self
+            .balances
+            .iter()
+            .map(Balance::fresh)
+            .collect::<Vec<_>>()
+            .join(", ");
+        rustledger_core::verify_assert_eq!(
+            rustledger_core::fast_paths::FastPath::RegisterSplice,
+            self.shown,
+            full,
+            "the register's spliced running total differs from a full render"
+        );
     }
 }
 
@@ -224,14 +260,28 @@ impl Balance<'_> {
     /// 28-digit context and quantizes that, rounding twice; the two differ
     /// only when the 28-digit sum lands on a half at the display precision.
     fn rerender(&mut self) {
-        self.rendered.clear();
-        match &self.exact {
-            None => self.format.push_to(self.number, &mut self.rendered),
-            Some(exact) => push_exact(exact, self.format, &mut self.rendered),
-        }
-        self.rendered.push(' ');
-        self.rendered.push_str(self.currency);
+        let mut rendered = std::mem::take(&mut self.rendered);
+        rendered.clear();
+        self.render_into(&mut rendered);
+        self.rendered = rendered;
         self.stale = false;
+    }
+
+    /// [`Self::rerender`]'s rendering, appended to `out`.
+    fn render_into(&self, out: &mut String) {
+        match &self.exact {
+            None => self.format.push_to(self.number, out),
+            Some(exact) => push_exact(exact, self.format, out),
+        }
+        out.push(' ');
+        out.push_str(self.currency);
+    }
+
+    /// The rendering made afresh, for verify mode's comparison.
+    fn fresh(&self) -> String {
+        let mut out = String::new();
+        self.render_into(&mut out);
+        out
     }
 }
 

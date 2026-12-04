@@ -135,6 +135,9 @@ insta.workspace = true
 # tests to author tiny .wasm fixtures for build_registry coverage
 # without checking compiled binaries into the repo.
 wat = { workspace = true }
+# `tests/query_json_streaming_memory_test.rs` counts the heap a JSON query
+# holds at its peak; the optional `dhat` above is only for `dhat-heap`.
+dhat.workspace = true
 
 # `tests/plugin_conformance.rs`'s Ctrl-C test resets SIGINT to its default
 # action in the `rledger` it spawns: a test run started in the background

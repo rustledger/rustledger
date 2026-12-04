@@ -863,7 +863,9 @@ fn check<W: Write>(
             validate_error_count,
             rule_summary: args.show_summary.then(|| rules.seen.clone()),
         };
-        writeln!(stdout, "{}", crate::cmd::to_json_pretty(&output)?)?;
+        // Streamed, not built as one `String` first (#3261).
+        crate::cmd::write_json_pretty(stdout, &output)?;
+        writeln!(stdout)?;
     } else if !args.quiet {
         if args.verbose {
             let cache_note = if from_cache { " (from cache)" } else { "" };

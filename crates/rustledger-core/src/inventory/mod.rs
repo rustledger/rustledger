@@ -8738,6 +8738,69 @@ mod scratch_tests {
         inv.end_scratch();
     }
 
+    /// The lots a session drained can be named again once it ends: a STRICT
+    /// sale finds its lot through the cost index, so the index's buckets must
+    /// come back with the lots. Release builds have no witness comparing the
+    /// index itself, so this asks the question booking asks next.
+    #[test]
+    fn test_end_scratch_restores_the_cost_index_of_the_lots_it_drained() {
+        let mut inv = account();
+        let mut copy = inv.clone();
+        assert!(inv.begin_scratch());
+        for (units, cost, d) in [(dec!(-10), dec!(103), 1), (dec!(-4), dec!(106), 2)] {
+            inv.reduce(
+                &Amount::new(units, "AAA"),
+                Some(&spec(cost, d)),
+                BookingMethod::Strict,
+            )
+            .expect("names a lot");
+        }
+        inv.end_scratch();
+        for (units, cost, d) in [(dec!(-10), dec!(103), 1), (dec!(-10), dec!(106), 2)] {
+            let units = Amount::new(units, "AAA");
+            let spec = spec(cost, d);
+            let restored = inv.reduce(&units, Some(&spec), BookingMethod::Strict);
+            assert!(restored.is_ok(), "{restored:?}");
+            let untouched = copy.reduce(&units, Some(&spec), BookingMethod::Strict);
+            assert_eq!(format!("{restored:?}"), format!("{untouched:?}"));
+        }
+        assert_eq!(observed(&inv), observed(&copy));
+    }
+
+    /// A session that empties most of an account does not compact it: the
+    /// compaction would renumber the slots the session's log refers to, and
+    /// `end_scratch` would put lots back in the wrong places. Two of three
+    /// lots drained leave more dead slots than live ones, which outside a
+    /// session compacts on the next reduction.
+    #[test]
+    fn test_end_scratch_restores_an_account_its_session_mostly_emptied() {
+        let mut inv = Inventory::new();
+        for (cost, d) in [(dec!(10), 1), (dec!(20), 2), (dec!(30), 3)] {
+            inv.add(lot(dec!(1), "AAA", cost, d)).expect("fits");
+        }
+        let mut copy = inv.clone();
+        let before = observed(&inv);
+        assert!(inv.begin_scratch());
+        for (cost, d) in [(dec!(10), 1), (dec!(20), 2), (dec!(30), 3)] {
+            inv.reduce(
+                &Amount::new(dec!(-1), "AAA"),
+                Some(&spec(cost, d)),
+                BookingMethod::Strict,
+            )
+            .expect("names a lot");
+        }
+        inv.end_scratch();
+        assert_eq!(observed(&inv), before);
+        for (cost, d) in [(dec!(30), 3), (dec!(10), 1), (dec!(20), 2)] {
+            let units = Amount::new(dec!(-1), "AAA");
+            let spec = spec(cost, d);
+            let restored = inv.reduce(&units, Some(&spec), BookingMethod::Strict);
+            let untouched = copy.reduce(&units, Some(&spec), BookingMethod::Strict);
+            assert!(restored.is_ok(), "{restored:?}");
+            assert_eq!(format!("{restored:?}"), format!("{untouched:?}"));
+        }
+    }
+
     /// The AVERAGE preview (`try_reduce`, from `&self`) answers what the
     /// reduction does, and the reduction's incremental commit leaves the
     /// account as a full rebuild would.

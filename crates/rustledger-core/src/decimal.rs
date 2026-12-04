@@ -1148,6 +1148,36 @@ mod tests {
             check(&num, &wide);
         }
     }
+
+    /// Why a divisor past 2^126 must take the general path: its quotient can
+    /// hold a run of 9s long enough that `/`'s rounding at the 100th
+    /// significant digit carries into the digit the parse rounds on, which
+    /// the fast path's truncation never sees.
+    ///
+    /// Here the exact quotient is `0.1234567890123456789012345677`, then `4`,
+    /// then seventy-five 9s: `/` rounds that up to `…77 5`, which the parse
+    /// rounds to `…78`, where the truncated digits give `…77`. The random
+    /// draws in `quotient_to_decimal_matches_bigdecimal` never build such a
+    /// run, so they cannot tell the cut-over from none.
+    #[test]
+    fn test_quotient_to_decimal_sends_a_wide_divisor_with_a_run_of_nines_to_the_general_path() {
+        use bigdecimal::BigDecimal;
+        use bigdecimal::num_bigint::BigInt;
+        // 10^110, held as an integer (scale 0) so its digits, not its
+        // exponent, are wide: 366 bits.
+        let den = BigDecimal::new(BigInt::from(10).pow(110), 0);
+        // `0.…775` less 10^-104, over `den`.
+        let head = BigInt::from_str("12345678901234567890123456775").expect("literal");
+        let num = BigDecimal::new(head * BigInt::from(10).pow(81) - BigInt::from(10).pow(6), 0);
+        let expected = Decimal::from_str("0.1234567890123456789012345678").expect("literal");
+        let reference = Decimal::from_str(&(num.clone() / den.clone()).to_plain_string()).ok();
+        assert_eq!(reference, Some(expected), "`/` rounds the run of 9s up");
+        let got = quotient_to_decimal(&num, &den).expect("fits");
+        assert_eq!(
+            (got.mantissa(), got.scale()),
+            (expected.mantissa(), expected.scale())
+        );
+    }
     use rust_decimal_macros::dec;
     use std::str::FromStr;
 

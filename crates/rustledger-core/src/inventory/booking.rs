@@ -2688,6 +2688,60 @@ mod reduction_tests {
         }
     }
 
+    /// An AVERAGE sale on an inventory an ordered method already reduced
+    /// keeps that method's ordered index in step: `commit_average` takes its
+    /// rebuilding branch there, and the FIFO sale after it finds exactly the
+    /// pool's remainder. On an index left without the remainder, that sale
+    /// found only the short lot, which a sale does not take, and failed.
+    #[test]
+    fn an_average_sale_after_a_fifo_sale_keeps_the_ordered_index() {
+        let spec = CostSpec::default();
+        // A short lot on the other side keeps the currency in the index after
+        // the pool's lots leave it.
+        let mut i = mk([lot(2, 10, 1), lot(2, 30, 2), lot(-1, 50, 3)]);
+        // Builds the date-ordered index; takes 1 of the 10 USD lot.
+        let first = i
+            .reduce(&sell_stk(1), Some(&spec), BookingMethod::Fifo)
+            .unwrap();
+        assert_eq!(basis_of(&first), d(10));
+        // Pools the 3 long units left (70 USD) and leaves 2 at the average
+        // cost; the short lot is not touched.
+        let average = i
+            .reduce(&sell_stk(1), Some(&spec), BookingMethod::Average)
+            .unwrap();
+        assert_eq!(i.len(), 2, "the pool's lots became one remainder");
+        // Takes the remainder, whatever is left of the pool's 70 USD.
+        let last = i
+            .reduce(&sell_stk(2), Some(&spec), BookingMethod::Fifo)
+            .unwrap();
+        assert_eq!(basis_of(&average) + basis_of(&last), d(70));
+        assert_eq!(i.len(), 1, "only the short lot is left: {i:?}");
+        assert_eq!(i.units("STK"), d(-1));
+    }
+
+    /// The remainder an AVERAGE sale leaves is in the cost index, as every
+    /// lot is: a lot bought later at exactly its cost merges into it (#2118)
+    /// rather than standing beside it. `commit_average` pushes the remainder
+    /// into the index itself instead of rebuilding it; a debug build also
+    /// compares the index with a rebuilt one, a release build only has this.
+    #[test]
+    fn an_average_sales_remainder_merges_with_a_lot_at_its_cost() {
+        let undated = |units: i64, cost: i64| {
+            Position::with_cost(Amount::new(d(units), "STK"), Cost::new(d(cost), "USD"))
+        };
+        let mut i = mk([undated(1, 10), undated(1, 30)]);
+        i.reduce(
+            &sell_stk(1),
+            Some(&CostSpec::default()),
+            BookingMethod::Average,
+        )
+        .unwrap();
+        // One unit left at the average, 20 USD; buy another at 20 USD.
+        i.add(undated(1, 20)).unwrap();
+        assert_eq!(i.len(), 1, "one lot of 2 STK at 20 USD: {i:?}");
+        assert_eq!(i.units("STK"), d(2));
+    }
+
     /// A short lot's total is signed like its units, and covering it takes
     /// the total as a magnitude.
     #[test]

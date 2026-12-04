@@ -1342,4 +1342,82 @@ mod tests {
         writeln!(writer, " line").unwrap();
         assert_eq!(*terminal.borrow(), b"a line\n");
     }
+
+    /// `SharedOut` is the whole `io::Write` of the buffer it shares, not only
+    /// `write!` and `write_all`, which are all the reports call today: `write`
+    /// takes the bytes and says so, and `flush` empties the buffer into the
+    /// writer underneath.
+    #[test]
+    fn test_shared_out_write_and_flush_reach_the_shared_buffer() {
+        let terminal = RefCell::new(Vec::new());
+        let out = RefCell::new(io::BufWriter::with_capacity(
+            REPORT_BUFFER,
+            Terminal(&terminal),
+        ));
+        let mut writer = SharedOut(&out);
+        assert_eq!(writer.write(b"abc").unwrap(), 3);
+        assert_eq!(out.borrow().buffer(), b"abc", "buffered, not dropped");
+        assert!(terminal.borrow().is_empty());
+        writer.flush().unwrap();
+        assert_eq!(*terminal.borrow(), b"abc");
+        assert!(out.borrow().buffer().is_empty());
+    }
+
+    /// The whole-ledger `balances`, `balsheet` and `income` read booking's
+    /// own inventories (#3226), and a windowed one or any other report does
+    /// not. Dropping the opt-in changes no output, since `report_balances_of`
+    /// falls back to the replay, so only this sees it: it would also turn off
+    /// the debug build's drift guard between the two, which runs only when
+    /// the booked inventories are there.
+    #[test]
+    fn test_load_keeps_booked_balances_only_for_whole_ledger_balance_reports() {
+        use super::{DateWindow, Report, load};
+        let mut file = tempfile::Builder::new()
+            .suffix(".beancount")
+            .tempfile()
+            .unwrap();
+        file.write_all(
+            b"2024-01-01 open Assets:Cash\n2024-01-01 open Income:Pay\n\
+              2024-01-02 * \"pay\"\n  Assets:Cash  10 USD\n  Income:Pay\n",
+        )
+        .unwrap();
+        let path = file.path().to_path_buf();
+        let booked = |report: &Report| {
+            load(
+                &path,
+                report,
+                false,
+                true,
+                &mut DiagnosticsToWriter(io::sink()),
+                &mut io::sink(),
+            )
+            .unwrap()
+            .booked_balances
+            .is_some()
+        };
+        let whole = DateWindow::default();
+        let windowed = DateWindow {
+            year: Some("2024".to_string()),
+            ..DateWindow::default()
+        };
+        for (report, kept) in [
+            (
+                Report::Balances {
+                    account: None,
+                    window: whole.clone(),
+                },
+                true,
+            ),
+            (
+                Report::Balsheet {
+                    window: whole.clone(),
+                },
+                true,
+            ),
+            (Report::Income { window: whole }, true),
+            (Report::Income { window: windowed }, false),
+        ] {
+            assert_eq!(booked(&report), kept, "{report:?}");
+        }
+    }
 }

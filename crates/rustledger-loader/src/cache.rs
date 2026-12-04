@@ -1021,7 +1021,7 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 /// v91: LAYOUT moved. Every `InternedStr` (account, currency, payee,
 ///     narration, tag, link, metadata key) archives as a `u32` index into a
 ///     table of the distinct strings stored once after the entry
-///     ([`CacheFile`]), where each occurrence was its own string; a hit then
+///     (`CacheFile`), where each occurrence was its own string; a hit then
 ///     validates and allocates each distinct string once. A v90 blob read as
 ///     v91 would take string bytes for indices. `rustledger-wasm` archives the
 ///     same directives, so it bumps its own version too.

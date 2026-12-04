@@ -38,11 +38,14 @@ COMPAT = "docs/reference/compatibility.md"
 #: (`<load>:0`), by rledger on the push's own line.
 UNPOPPED_PUSH = frozenset({"P0021", "P0023"})
 
-#: A missing include (`E0001`) and a document root that does not exist
-#: (`E7006`): rledger reports each on the `include` or `option "documents"`
-#: line that names it, beancount nowhere (`<load>:0`, or its file at line
-#: 0). Same finding; the place is placed where beancount places it.
-LOCATED_LOAD_ERRORS = frozenset({"E0001", "E7006"})
+#: A missing include (`E0001`), an include glob that matches nothing
+#: (`E0005`) or cannot be expanded (`E0006`, #3238), and a document root that
+#: does not exist (`E7006`): rledger reports each on the `include` or
+#: `option "documents"` line that names it, beancount nowhere (`<load>:0`,
+#: `File glob "..." does not match any files` for all three include cases,
+#: or its file at line 0). Same finding; the place is placed where beancount
+#: places it.
+LOCATED_LOAD_ERRORS = frozenset({"E0001", "E0005", "E0006", "E7006"})
 
 
 #: Plugin Differences, `effective_date`: beancount's plugin links a moved

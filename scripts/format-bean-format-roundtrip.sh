@@ -104,6 +104,12 @@ done < <(find "$CORPUS" -name '*.beancount' -type f -print0)
 
 echo "----"
 echo "bean-format roundtrip: checked=$checked skipped=$skipped divergent=$fail"
+# Zero files checked is not a pass: an empty corpus, or an rledger that
+# fails on every file so each one is skipped, would otherwise exit 0.
+if [ "$checked" -eq 0 ]; then
+  echo "error: no file was checked; refusing to report a vacuous pass" >&2
+  exit 1
+fi
 
 if [ "$fail" -gt 0 ]; then
   {

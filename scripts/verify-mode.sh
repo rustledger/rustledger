@@ -105,7 +105,9 @@ worker() {
     code=0
     # shellcheck disable=SC2086 # `cmd` is a subcommand and its flags
     RLEDGER_VERIFY=1 timeout 300 "$RLEDGER" $cmd "$file" >"$dir/v.out" 2>"$dir/v.err" || code=$?
-    if [ "$code" -ge 100 ] || grep -q -e 'rledger verify:' -e 'panicked at' "$dir/v.err"; then
+    # 124 is `timeout`'s exit: a hang is a failure too (the header says so),
+    # and below 100 it used to read as an ordinary error exit.
+    if [ "$code" -ge 100 ] || [ "$code" -eq 124 ] || grep -q -e 'rledger verify:' -e 'panicked at' "$dir/v.err"; then
       {
         echo "=== VERIFY FAILED (exit $code): rledger $cmd $file"
         head -c 4000 "$dir/v.err"
@@ -117,9 +119,9 @@ worker() {
     timeout 300 "$RLEDGER" $cmd "$file" >"$dir/a.out" 2>"$dir/a.err" || a=$?
     # shellcheck disable=SC2086
     RLEDGER_FAST_PATHS=0 timeout 300 "$RLEDGER" $cmd "$file" >"$dir/b.out" 2>"$dir/b.err" || b=$?
-    if [ "$a" -ge 100 ] || [ "$b" -ge 100 ]; then
+    if [ "$a" -ge 100 ] || [ "$b" -ge 100 ] || [ "$a" -eq 124 ] || [ "$b" -eq 124 ]; then
       {
-        echo "=== CRASH (exit $a with fast paths, $b without): rledger $cmd $file"
+        echo "=== CRASH/TIMEOUT (exit $a with fast paths, $b without; 124 = timed out): rledger $cmd $file"
         head -c 2000 "$dir/a.err"
         head -c 2000 "$dir/b.err"
         echo

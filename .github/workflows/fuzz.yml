@@ -288,20 +288,27 @@ jobs:
           mkdir -p "$artifacts"
           total=$(find "$corpus" -type f | wc -l)
           echo "replaying $total inputs on $(nproc) workers"
+          # Each batch logs to its own file: libFuzzer writes some lines in
+          # several pieces, so batches sharing one log split each other's
+          # lines and the `Executed` count below came up short.
+          logs=replay-logs
+          rm -rf "$logs" && mkdir "$logs"
           # A crash makes its batch exit non-zero, so xargs does too (the rest
           # of that batch is not run; the crash is the news).
+          # shellcheck disable=SC2016 # the batch script expands its own args
           if ! find "$corpus" -type f -print0 \
-            | xargs -0 -r -n 200 -P "$(nproc)" "$bin" -max_len=4096 \
-              > replay-output.txt 2>&1; then
-            tail -60 replay-output.txt
+            | xargs -0 -r -n 200 -P "$(nproc)" bash -c \
+              'bin=$1 logs=$2; shift 2; exec "$bin" -max_len=4096 "$@" > "$(mktemp "$logs/batch.XXXXXX")" 2>&1' \
+              _ "$bin" "$logs"; then
             # File mode writes no artifact of its own, but it logs `Running:`
             # before each input and `Executed` after, so an input that never
-            # got its `Executed` line is the one that crashed. Copy it to
-            # where the crash upload step looks.
+            # got its `Executed` line is the one that crashed. Show its batch's
+            # log and copy it to where the crash upload step looks.
             comm -23 \
-              <(sed -n 's/^Running: //p' replay-output.txt | sort) \
-              <(sed -n 's/^Executed \(.*\) in [0-9]* ms$/\1/p' replay-output.txt | sort) \
+              <(cat "$logs"/* | sed -n 's/^Running: //p' | sort) \
+              <(cat "$logs"/* | sed -n 's/^Executed \(.*\) in [0-9]* ms$/\1/p' | sort) \
               | while IFS= read -r input; do
+                  tail -60 "$(grep -lxF "Running: $input" "$logs"/* | head -1)"
                   cp "$input" "$artifacts/crash-$(basename "$input")"
                   echo "::error::crashing input: $input"
                 done
@@ -309,9 +316,8 @@ jobs:
             exit 1
           fi
           # Count rather than trust: every input must have actually run.
-          ran=$(grep -c '^Executed ' replay-output.txt || true)
+          ran=$(cat "$logs"/* | grep -c '^Executed ' || true)
           if [ "$ran" -ne "$total" ]; then
-            tail -60 replay-output.txt
             echo "::error::replayed $ran of $total corpus inputs"
             exit 1
           fi

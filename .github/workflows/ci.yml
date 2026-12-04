@@ -190,6 +190,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: bindings
       - name: Regenerate + diff bindings (TS, JSON Schema, Python)
         run: RUSTLEDGER_TS_CHECK=1 scripts/regen-bindings.sh
@@ -313,6 +314,8 @@ jobs:
       # first time it ran.
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test rustledger-lsp on Windows
         run: cargo test -p rustledger-lsp
 
@@ -643,7 +646,16 @@ jobs:
           # commit history.
           targets: wasm32-unknown-unknown
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      # One cache PER LEG (`key`). Without it all legs share one key and the
+      # first to finish saves it, which is usually a check-only leg
+      # (Documentation): rmeta, no codegen. Test then restored that 526 MB
+      # cache and still compiled 443 crates (459 with no cache at all), so
+      # its ~6 minute build got nothing from rust-cache and leaned on
+      # sccache alone.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install nextest
         if: matrix.install == 'nextest'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -697,6 +709,8 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Exhaustive sweep (depth 5), corpus sweeps, range = whole file
         env:
           FORMAT_EXHAUSTIVE_DEPTH: "5"
@@ -729,6 +743,8 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `--workspace`: see the `ci` matrix above (#2963).
       - name: Run doctests
         run: cargo test --workspace --doc --all-features
@@ -745,6 +761,8 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build rledger
         run: cargo build --release --bin rledger
       - name: Run regression tests
@@ -777,6 +795,8 @@ jobs:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `cargo bench` compiles the lib WITHOUT its `#[test]` fns (only `#[bench]`
       # + the lib), so test-only helpers used solely by `#[test]` look dead here
       # and the workflow-wide `-Dwarnings` (env above) would fail the gate on
@@ -835,6 +855,8 @@ jobs:
       # died with "could not execute process `sccache ...`" (main, 612e162f).
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Forbid wasmtime in --no-default-features build
         run: ./scripts/check-slim-no-wasmtime.sh
       # The CLI crate as the release builds it, plus the three crates whose
@@ -890,6 +912,8 @@ jobs:
           targets: wasm32-wasip2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the wasip2 component
         run: cargo build -p rustledger-ffi-component --target wasm32-wasip2
       # The parity tests gracefully skip when the component artifact is

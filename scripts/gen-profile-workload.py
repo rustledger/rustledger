@@ -75,6 +75,19 @@ SHAPES: dict[str, str] = {
     "many commodities, many prices and many priced postings at once; on this "
     "one, converting `price` on the red tree took a quarter of `rledger "
     "check` (#3178).",
+    "booking-fifo": "The nightly booking benchmark's lot-heavy ledger "
+    "(`.github/bench/gen_booking.py`, seed 1): four commodities bought in "
+    "new lots and sold partially, about a hundred lots open per commodity, "
+    "under FIFO, each sale a bare `{}`. The reference for the two below, "
+    "which hold the same trades.",
+    "booking-strict": "The same trades under STRICT: each sale names its lots, "
+    "one posting per lot taken (`{cost, date}`), so a sale spanning lots "
+    "reduces one account several times. Booking copied that account per such "
+    "sale, which made STRICT 2.5x slower than FIFO here.",
+    "booking-average": "The same trades under AVERAGE: each sale draws from "
+    "the commodity's pool, whose remainder carries a 28-place average cost, "
+    "so every later average takes the exact path. That path, and a preview "
+    "that copied the account, made AVERAGE 2x slower than FIFO here.",
     "native": "Beancount-native mix: lots bought and sold at dated costs, "
     "metadata of every type, monthly balance assertions and price directives "
     "together, as a real investment ledger has them. The cross-tool benchmark "
@@ -390,6 +403,27 @@ def gen_hledger(n: int) -> None:
     mod.main([str(n)])
 
 
+def _gen_booking(method: str):
+    """The booking benchmark's ledger under `method`, at the nightly's seed.
+
+    `.github/bench/gen_booking.py` is the definition, as `gen_hledger` uses
+    #2742's generator: the instruction counts are of the ledger the wall-clock
+    benchmark times, not of a copy that could drift from it.
+    """
+
+    def gen(n: int) -> None:
+        import importlib.util
+        import pathlib
+
+        path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "bench" / "gen_booking.py"
+        spec = importlib.util.spec_from_file_location("genbooking", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.generate(n, method, 1, sys.stdout)
+
+    return gen
+
+
 def gen_native(n: int) -> None:
     """Every beancount-native feature at once: lots, metadata, assertions, prices.
 
@@ -485,6 +519,9 @@ GENERATORS = {
     "fifo": gen_fifo,
     "metadata": gen_metadata,
     "native": gen_native,
+    "booking-fifo": _gen_booking("FIFO"),
+    "booking-strict": _gen_booking("STRICT"),
+    "booking-average": _gen_booking("AVERAGE"),
     "errors": gen_errors,
     "junkline": gen_junkline,
     "hledger": gen_hledger,

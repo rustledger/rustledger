@@ -284,6 +284,134 @@ pub fn to_bigdecimal(d: Decimal) -> bigdecimal::BigDecimal {
     )
 }
 
+/// `Decimal::from_str(&(num / den).to_plain_string()).ok()`, the same value
+/// and the same scale, without the 100-digit division.
+///
+/// That expression is how an exact quotient is rounded into a `Decimal` (the
+/// AVERAGE escalation of `weighted_average_cost`, #2353), and nearly all of
+/// its cost is `BigDecimal`'s `/`, which long-divides one digit at a time out
+/// to 100 significant digits, allocating as it goes, when the parse then keeps
+/// at most 29 of them. On an AVERAGE account every sale after the first
+/// escalates, because the pool's remainder lot carries a 28-place average
+/// cost whose products with the units no longer fit a `Decimal` exactly, so
+/// that division was a third of `rledger check` on an AVERAGE ledger.
+///
+/// What the parse reads of the quotient's digits: the integer part, then
+/// fraction digits until it holds 28 places or its 96-bit mantissa would
+/// overflow, then ONE more digit to round half-up on. So the plain string can
+/// stop after the 29th fraction digit without changing the result, and those
+/// digits are the EXACT quotient's, truncated, in every case this answers:
+///
+/// * `/` stops early only when the quotient is exact, keeping trailing zeros
+///   down to the scale it started from (`10.00 / 4` is `2.50`). That scale is
+///   reproduced below.
+/// * Otherwise it rounds at its 100th significant digit, which changes a
+///   digit the parse reads only by carrying through every digit in between.
+///   That needs a run of 9s at least 40 long (the integer part is at most 29
+///   digits, past which the parse fails on any string), and a quotient by an
+///   integer below `10^m` cannot hold a run of `m` 9s short of its end. The
+///   divisor's digits are kept under 2^126 < 10^38 for that reason.
+///
+/// Every other case goes through the expression itself: a divisor that big, a
+/// zero numerator or a divisor equal to one (which `/` returns early from),
+/// and equal digit strings (which `/` answers as 1). `quotient_to_decimal_matches_bigdecimal`
+/// compares the two on a few hundred thousand quotients.
+pub(crate) fn quotient_to_decimal(
+    num: &bigdecimal::BigDecimal,
+    den: &bigdecimal::BigDecimal,
+) -> Option<Decimal> {
+    use bigdecimal::num_bigint::BigUint;
+    use bigdecimal::num_traits::{ToPrimitive, Zero};
+    use core::str::FromStr;
+
+    // The fraction digits the parse can read: 28 kept and one to round on.
+    const FRACTION_DIGITS: i64 = 29;
+
+    let general = || Decimal::from_str(&(num.clone() / den.clone()).to_plain_string()).ok();
+    let (num_int, n_scale) = num.as_bigint_and_scale();
+    let (den_int, d_scale) = den.as_bigint_and_scale();
+    if num_int.is_zero()
+        || den_int.is_zero()
+        || den.is_one_quickcheck() != Some(false)
+        || num_int == den_int
+    {
+        return general();
+    }
+    let (dividend, divisor) = (num_int.magnitude(), den_int.magnitude());
+    if divisor.bits() > 126 {
+        return general();
+    }
+    let negative = num_int.sign() != den_int.sign();
+    let pow10 = |exp: u64| BigUint::from(10u32).pow(u32::try_from(exp).unwrap_or(u32::MAX));
+
+    // `/`'s first step: shift the numerator until it is at least the divisor,
+    // one digit and one place of scale at a time.
+    let s0 = n_scale - d_scale;
+    let mut shifts = 0u64;
+    let mut shifted = dividend.clone();
+    while shifted < *divisor {
+        shifted *= 10u32;
+        shifts += 1;
+    }
+    let s1 = s0 + i64::try_from(shifts).ok()?;
+
+    // (digits, scale) of what `/` returns, cut after the 29th fraction digit.
+    let (digits, scale) = if (&shifted % divisor).is_zero() {
+        // Exact at once: the quotient at the scale it started from.
+        (shifted / divisor, s1)
+    } else {
+        // The exact quotient truncated to 29 places, and whether it ends there.
+        let places = FRACTION_DIGITS - s0;
+        let (mut truncated, rest) = if places >= 0 {
+            let widened = dividend * pow10(places.unsigned_abs());
+            (&widened / divisor, &widened % divisor)
+        } else {
+            let widened = divisor * pow10(places.unsigned_abs());
+            (dividend / &widened, dividend % &widened)
+        };
+        let mut scale = FRACTION_DIGITS;
+        if s1 < FRACTION_DIGITS && rest.is_zero() {
+            // Exact within 29 places: `/` stops at the first scale past `s1`
+            // that holds it, so the zeros the truncation added go.
+            while scale > s1 + 1 && (&truncated % 10u32).is_zero() {
+                truncated /= 10u32;
+                scale -= 1;
+            }
+        }
+        (truncated, scale)
+    };
+
+    // The plain string, as `to_plain_string` writes it.
+    let body = match digits.to_u128() {
+        Some(small) => small.to_string(),
+        None => digits.to_str_radix(10),
+    };
+    let mut plain = String::with_capacity(body.len() + 4);
+    if negative {
+        plain.push('-');
+    }
+    match usize::try_from(scale) {
+        Ok(0) => plain.push_str(&body),
+        Ok(places) if places < body.len() => {
+            let (int, frac) = body.split_at(body.len() - places);
+            plain.push_str(int);
+            plain.push('.');
+            plain.push_str(frac);
+        }
+        Ok(places) => {
+            plain.push_str("0.");
+            plain.extend(core::iter::repeat_n('0', places - body.len()));
+            plain.push_str(&body);
+        }
+        // A negative scale: the integer, padded with zeros.
+        Err(_) => {
+            plain.push_str(&body);
+            plain.extend(core::iter::repeat_n('0', usize::try_from(-scale).ok()?));
+        }
+    }
+    Decimal::from_str(&plain).ok()
+}
+
 /// Give a quotient Python's ideal-exponent scale: strip the trailing zeros the
 /// division invented, then pad back up to `ideal_scale`.
 ///
@@ -908,6 +1036,117 @@ mod tests {
             answered > cases / 3,
             "the fast path answered only {answered} of {cases}"
         );
+    }
+
+    /// `quotient_to_decimal` returns what the expression it replaces returns,
+    /// value and scale, on the quotients the AVERAGE escalation builds (sums
+    /// of `units x cost` over sums of units), on exact quotients (which `/`
+    /// ends early, keeping trailing zeros), on tiny and huge magnitudes, and
+    /// on divisors either side of the 2^126 cut-over.
+    #[test]
+    fn quotient_to_decimal_matches_bigdecimal() {
+        use bigdecimal::BigDecimal;
+        use bigdecimal::num_bigint::BigInt;
+        let reference = |num: &BigDecimal, den: &BigDecimal| {
+            Decimal::from_str(&(num.clone() / den.clone()).to_plain_string()).ok()
+        };
+        let repr = |q: Option<Decimal>| q.map(|q| (q.mantissa(), q.scale()));
+        let check = |num: &BigDecimal, den: &BigDecimal| {
+            assert_eq!(
+                repr(quotient_to_decimal(num, den)),
+                repr(reference(num, den)),
+                "{num} / {den}"
+            );
+        };
+        let big = |text: &str| BigDecimal::from_str(text).expect("literal");
+        for (num, den) in [
+            ("10.00", "4"),
+            ("10", "4"),
+            ("1000", "8"),
+            ("1", "8"),
+            ("1", "16"),
+            ("3", "6.4"),
+            ("1.000", "8"),
+            ("0.001", "0.0000064"),
+            ("1", "3"),
+            ("-1", "3"),
+            ("1", "-3"),
+            ("2", "3"),
+            ("0.00", "7"),
+            ("5", "1"),
+            ("5", "1.000"),
+            ("123", "123"),
+            ("-123", "123"),
+            ("1", "7000000000000000000000000000000"),
+            ("1e-40", "3"),
+            ("-1e-40", "3"),
+            ("1e40", "3"),
+            ("79228162514264337593543950335", "1.5"),
+            ("79228162514264337593543950335", "0.5"),
+            (
+                "9999999999999999999999999999.95",
+                "1.0000000000000000000000000001",
+            ),
+            ("6.0000000000000000000000000000", "2"),
+            ("1", "85070591730234615865843651857942052864"),
+            ("1", "85070591730234615865843651857942052863"),
+            (
+                "12345678901234567890",
+                "170141183460469231731687303715884105727",
+            ),
+        ] {
+            check(&big(num), &big(den));
+        }
+
+        let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // A `Decimal` of up to 29 digits at any scale, as `to_bigdecimal`
+        // hands it over; small integers (lot sizes) weighted in.
+        let draw = |next: &mut dyn FnMut() -> u64, units: bool| {
+            let digits = if units && next().is_multiple_of(2) {
+                1 + next() % 4
+            } else {
+                1 + next() % 29
+            };
+            let mantissa = (u128::from(next()) << 64 | u128::from(next()))
+                % 10u128.pow(u32::try_from(digits).expect("small"))
+                % (1u128 << 96);
+            let scale = if units && next().is_multiple_of(2) {
+                0
+            } else {
+                next() % 29
+            };
+            let negative = next().is_multiple_of(4);
+            let mantissa =
+                i128::try_from(mantissa).expect("96 bits") * if negative { -1 } else { 1 };
+            BigDecimal::new(BigInt::from(mantissa), i64::try_from(scale).expect("small"))
+        };
+        for i in 0..40_000u32 {
+            let lots = 1 + next() % 4;
+            let mut num = BigDecimal::from(0);
+            let mut den = BigDecimal::from(0);
+            for _ in 0..lots {
+                let units = draw(&mut next, true);
+                let cost = draw(&mut next, false);
+                num += &units * &cost;
+                den += units;
+            }
+            if bigdecimal::num_traits::Zero::is_zero(&den) {
+                continue;
+            }
+            check(&num, &den);
+            // Exact: a multiple of the divisor, so `/` ends early.
+            let q = draw(&mut next, i % 2 == 0);
+            check(&(&den * &q), &den);
+            // A divisor past the cut-over, which takes the general path.
+            let wide = &den * BigDecimal::new(BigInt::from(10).pow(30), 0) + BigDecimal::from(7);
+            check(&num, &wide);
+        }
     }
     use rust_decimal_macros::dec;
     use std::str::FromStr;

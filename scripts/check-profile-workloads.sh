@@ -56,6 +56,12 @@ declare -A REQUIRED=(
     # The point of `native` is all of these together; a balance assertion is
     # the one feature no other shape carries.
     [native]='^[0-9-]+ balance Assets:'
+    # The booking benchmark's ledger: the method is the option, and the
+    # sales are what it decides. FIFO and AVERAGE sell with bare braces and
+    # let the method pick; STRICT names each lot it takes by cost and date.
+    [booking-fifo]='^option "booking_method" "FIFO"$'
+    [booking-strict]='\{[0-9.]+ USD, [0-9]{4}-[0-9]{2}-[0-9]{2}\} @'
+    [booking-average]='^option "booking_method" "AVERAGE"$'
 )
 
 # Error shapes: name -> minimum number of error diagnostics `check -f json`
@@ -71,7 +77,8 @@ declare -A MIN_ERRORS=(
 failed=0
 # `fifo` was absent from this list for as long as it has existed, so the shape
 # added because ordered selection was unprofiled was itself unchecked.
-for shape in simple investment tagged multicurrency fifo metadata hledger native; do
+for shape in simple investment tagged multicurrency fifo metadata hledger native \
+    booking-fifo booking-strict booking-average; do
     file="$TMP/$shape.beancount"
     if ! python3 "$GEN" "$shape" "$TXNS" > "$file" 2>"$TMP/$shape.gen.err"; then
         echo "FAIL $shape: generator failed"
@@ -129,7 +136,10 @@ done
 # hid a real divergence. Optional, so this script still runs without a Python
 # beancount installed.
 if command -v bean-check >/dev/null 2>&1; then
-    for shape in simple investment tagged multicurrency fifo metadata hledger native; do
+    # Not `booking-average`: beancount declares AVERAGE but refuses every
+    # reduction under it, as the nightly benchmark records (`KNOWN_UNSUPPORTED`).
+    for shape in simple investment tagged multicurrency fifo metadata hledger native \
+        booking-fifo booking-strict; do
         file="$TMP/$shape.beancount"
         [ -f "$file" ] || continue
         if bean-check "$file" > "$TMP/$shape.bean.out" 2>&1; then

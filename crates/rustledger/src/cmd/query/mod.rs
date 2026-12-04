@@ -192,10 +192,8 @@ fn query<W: io::Write>(
         anyhow::bail!("FILE is required");
     };
 
-    // Check if file exists
-    if !file.exists() {
-        anyhow::bail!("file not found: {}", file.display());
-    }
+    // A missing input exits 2 in every command (#3240).
+    crate::cmd::InputNotFound::check(file)?;
 
     // Load and fully process the file (parse → book → plugins).
     // Validation is ON. It is what computes `#balances.discrepancy` -- the

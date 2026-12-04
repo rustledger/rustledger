@@ -163,6 +163,26 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// The ledger file this subcommand reads, if it reads one.
+    const fn input_file(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Lex { file }
+            | Self::Parse { file, .. }
+            | Self::Context { file, .. }
+            | Self::Linked { file, .. }
+            | Self::MissingOpen { file }
+            | Self::PrintOptions { file }
+            | Self::Stats { file }
+            | Self::DisplayContext { file }
+            | Self::Roundtrip { file }
+            | Self::Directories { file, .. }
+            | Self::Region { file, .. } => Some(file),
+            Self::ListOptions | Self::GenerateSynthetic { .. } => None,
+        }
+    }
+}
+
 /// Conversion type for region balances.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Conversion {
@@ -204,6 +224,11 @@ pub fn run_with_writer<W: io::Write>(command: Command, stdout: &mut W) -> Result
 }
 
 fn dispatch<W: io::Write>(command: Command, stdout: &mut W) -> Result<()> {
+    // A missing ledger is the error every command gives it, which `rledger`
+    // exits 2 for (#3240), not a failed load.
+    if let Some(file) = command.input_file() {
+        crate::cmd::InputNotFound::check(file)?;
+    }
     match command {
         Command::Lex { file } => lex::cmd_lex(&file, stdout),
         Command::Parse { file, verbose } => parse::cmd_parse(&file, verbose, stdout),

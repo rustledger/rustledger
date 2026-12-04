@@ -301,9 +301,8 @@ fn format_file<W: Write>(
     out: &mut W,
     err_out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    if !file.exists() {
-        anyhow::bail!("file not found: {}", file.display());
-    }
+    // A missing input exits 2 in every command (#3240).
+    crate::cmd::InputNotFound::check(file)?;
 
     // Read tolerantly to match the loader/cache (rustledger-loader `vfs.rs`,
     // `cache.rs`), which decode with `from_utf8_lossy`. Otherwise a ledger that

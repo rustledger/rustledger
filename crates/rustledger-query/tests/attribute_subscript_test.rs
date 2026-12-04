@@ -76,26 +76,131 @@ fn subscript_on_posting_meta() {
     assert_eq!(rows[0][0], Value::Null);
 }
 
-/// A missing attribute is NULL. Deliberate divergence nuance (Python
-/// Compatibility Policy): upstream errors at COMPILE time for an unknown
-/// attribute on a structured type but yields None for a present-but-empty
-/// field; rustledger's dynamic `entry` object omits empty fields, making
-/// the two cases indistinguishable — NULL reproduces upstream for the
-/// common case (absent payee) and is lenient for typos.
+/// An attribute the structure has but the entry leaves empty is NULL, as
+/// upstream's None: a transaction without a payee.
 #[test]
-fn missing_attribute_is_null() {
+fn test_attribute_present_but_empty_is_null() {
     let mut dirs = ledger();
-    // A transaction without payee: entry.payee must be NULL, not an error.
     if let Directive::Transaction(t) = &mut dirs[2] {
         t.payee = None;
     }
     let q = parse("SELECT entry.payee LIMIT 1").expect("parse");
     let mut ex = Executor::new(&dirs);
     assert_eq!(ex.execute(&q).expect("execute").rows[0][0], Value::Null);
+}
 
-    // Typo'd attribute: also NULL (see divergence note above).
-    let rows = run("SELECT entry.naration LIMIT 1");
-    assert_eq!(rows[0][0], Value::Null);
+fn run_err(query: &str) -> String {
+    let dirs = ledger();
+    let q = parse(query).expect("parse");
+    let mut ex = Executor::new(&dirs);
+    match ex.execute(&q) {
+        Ok(result) => panic!("{query}: expected an error, got {:?}", result.rows),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Q-6: an attribute a structured type does not have is an error before any
+/// row is read, as bean-query's `structured type has no attribute
+/// "naration"`. It was NULL in every row, so a misspelled attribute hid.
+/// The message names the type and lists its attributes.
+#[test]
+fn test_attribute_unknown_on_structured_type_is_an_error() {
+    assert_eq!(
+        run_err("SELECT entry.naration LIMIT 1"),
+        "type error: structured type transaction has no attribute 'naration'; \
+         its attributes are accounts, date, flag, links, meta, narration, payee, tags"
+    );
+    // Refused even when no row would have been read.
+    assert!(
+        run_err("SELECT entry.naration WHERE account = 'Nope'")
+            .contains("structured type transaction has no attribute 'naration'")
+    );
+    for (query, type_name, name) in [
+        (
+            "SELECT date WHERE entry.paye = 'Shop'",
+            "transaction",
+            "paye",
+        ),
+        ("SELECT entry.date.yr", "date", "yr"),
+        ("SELECT position.cost.nope", "cost", "nope"),
+        ("SELECT position.unit", "position", "unit"),
+        ("SELECT units.nope", "amount", "nope"),
+        ("SELECT first(entry).naration", "transaction", "naration"),
+        (
+            "SELECT date ORDER BY entry.naration",
+            "transaction",
+            "naration",
+        ),
+        (
+            "SELECT entry.naration FROM #postings",
+            "transaction",
+            "naration",
+        ),
+        ("SELECT open.nope FROM #accounts", "open", "nope"),
+        ("SELECT close.accnt FROM #accounts", "close", "accnt"),
+        (
+            "BALANCES WHERE entry.naration = 'x'",
+            "transaction",
+            "naration",
+        ),
+        (
+            "JOURNAL FROM entry.naration = 'x'",
+            "transaction",
+            "naration",
+        ),
+        (
+            "SELECT e.naration FROM (SELECT entry AS e)",
+            "transaction",
+            "naration",
+        ),
+        (
+            "SELECT entry.naration FROM (SELECT entry)",
+            "transaction",
+            "naration",
+        ),
+        ("PRINT FROM date.yr = 2026", "date", "yr"),
+    ] {
+        let err = run_err(query);
+        assert!(
+            err.contains(&format!(
+                "structured type {type_name} has no attribute '{name}'"
+            )),
+            "{query}: {err}"
+        );
+    }
+}
+
+/// Q-6 leaves every attribute the structures have working, in any case
+/// (bean-query matches attribute names without regard to case), and a
+/// metadata map's keys dynamic: `entry.meta.note` reads the key, and a key
+/// an entry does not carry is NULL, as `entry.meta['nope']` is.
+#[test]
+fn test_attribute_known_and_dynamic_attributes_still_work() {
+    let rows = run(
+        "SELECT entry.NARRATION, entry.Payee, entry.date.year, entry.meta.note, \
+         entry.meta.nope, position.units.number, position.cost LIMIT 1",
+    );
+    assert_eq!(
+        rows[0],
+        [
+            Value::String("coffee".into()),
+            Value::String("Shop".into()),
+            Value::Integer(2026),
+            Value::String("hello".into()),
+            Value::Null,
+            Value::Number(dec!(-1)),
+            Value::Null,
+        ]
+    );
+    let rows = run(
+        "SELECT open.account, open.date.month, open.currencies, open.booking, \
+         close.account FROM #accounts",
+    );
+    assert_eq!(rows[0][0], Value::String("Assets:Cash".into()));
+    assert_eq!(rows[0][1], Value::Integer(7));
+    // A subquery's column has the type of the target it names.
+    let rows = run("SELECT e.narration FROM (SELECT entry AS e) LIMIT 1");
+    assert_eq!(rows[0][0], Value::String("coffee".into()));
 }
 
 /// Attribute access on a non-structured operand is a type error,

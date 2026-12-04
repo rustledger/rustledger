@@ -641,10 +641,8 @@ fn load(
     warnings: &mut dyn Diagnostics,
     err: &mut dyn io::Write,
 ) -> Result<LoadedReport> {
-    // Check if file exists
-    if !file.exists() {
-        anyhow::bail!("file not found: {}", file.display());
-    }
+    // A missing input exits 2 in every command (#3240).
+    crate::cmd::InputNotFound::check(file)?;
 
     // Load and fully process the file (parse → book → plugins).
     // Verbose progress (incl. the "Loading ..." / cache-hit lines) is

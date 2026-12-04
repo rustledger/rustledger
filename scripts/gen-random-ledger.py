@@ -310,13 +310,23 @@ class Gen:
                 continue
             del self.pending_pads[acct]
             key = (acct, ccy)
+            # A pad fills only a gap wider than the balance's tolerance
+            # (beancount: twice tolerance_multiplier, one unit of the
+            # target's last place); a narrower gap leaves the pad unused,
+            # which both tools reject (seed 374 of the booking mix: a
+            # 0.01 USD gap). The target is free until the balance is
+            # written, so move it a whole unit further from the balance.
             with localcontext(EXACT):
                 diff = target - self.bal.get(key, Decimal(0))
+                if abs(diff) <= Decimal(1).scaleb(target.as_tuple().exponent):
+                    step = 1 if diff > 0 or (diff == 0 and acct.startswith("Assets")) else -1
+                    target += step
+                    self.count("pad_balance_moved")
             self.bal[key] = target
             self.unknown.add(("Equity:Opening-Balances", ccy))
             self.asserted.add((self.day, acct, ccy))
             self.emit(f"{self.day} balance {acct}  {fmt(target)} {ccy}\n")
-            self.count("pad_balance" if diff else "pad_balance_zero")
+            self.count("pad_balance")
         self.sod = dict(self.bal)
         self.sod_unknown = set(self.unknown)
 
@@ -1055,6 +1065,11 @@ def self_test() -> int:
     for e in ERRORS:
         files, man = generate(5, 120, "all", e)
         assert man["counts"].get(f"error_{e}") == 1, e
+    # Seed 374 of the booking mix drew a pad target 0.01 USD from the
+    # balance, inside its tolerance: an unused pad both tools reject. The
+    # target must have been moved.
+    _, man = generate(374, 300, "booking")
+    assert man["counts"].get("pad_balance_moved", 0) >= 1, "seed 374: pad target not moved"
     print("self-test ok")
     return 0
 

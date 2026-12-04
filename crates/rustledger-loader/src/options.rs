@@ -1012,6 +1012,18 @@ impl Options {
             .collect()
     }
 
+    /// Whether the load runs the plugins beancount adds to every load: the
+    /// `pad`, `documents` and `balance` plugins before and after the file's
+    /// own, and `--auto`'s. False under `option "plugin_processing_mode"
+    /// "raw"`, where beancount runs only the plugins the file declares
+    /// (#3239). What that leaves out is
+    /// `rustledger_validate::ValidationOptions::builtin_plugins`'s list, and
+    /// document discovery and `LoadOptions::auto_accounts`.
+    #[must_use]
+    pub fn runs_builtin_plugins(&self) -> bool {
+        self.plugin_processing_mode != "raw"
+    }
+
     /// The ledger-wide booking method: the file's `option "booking_method"`
     /// when the file set it (an `include`d file cannot, see `set_scoped`) and
     /// it parses, otherwise `default`, the embedder's own choice

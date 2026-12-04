@@ -321,7 +321,7 @@ option "tolerance_multiplier" "1.1"
 
 ### plugin_processing_mode
 
-How plugins handle errors.
+Whether the load adds beancount's built-in plugins to the ones the file declares.
 
 ```beancount
 option "plugin_processing_mode" "raw"
@@ -329,8 +329,12 @@ option "plugin_processing_mode" "raw"
 
 Values:
 
-- `default`: Normal processing
-- `raw`: Accepted and recorded for compatibility; rledger does not read it, so plugins run as under `default`
+- `default`: Normal processing. Pads are padded, `balance` assertions are checked, `document` files are looked for, `option "documents"` directories are searched, and `check --auto` adds its plugins.
+- `raw`: Only the plugins the file declares run, as in beancount. A `pad` pads nothing and is never reported unused (`E2003`) or padding a lot held at cost (`E2005`). A `balance` is not checked (`E2001`, `E2002`). A `document`'s file is not looked for (`E8001`). No documents are discovered, and `--auto` adds nothing. The rest of validation still runs: the accounts these directives name, a balance's currency, and duplicate balance assertions (`E2006`).
+
+  `rledger check` follows `raw`. The balance views (`query`, `report`, and the WASM and FFI queries) still add each pad's padding to its account, which beancount does not do in `raw` mode.
+
+Like most options, it applies only in the top-level file; set in an included file, it is ignored (`E7009`).
 
 Any other value is `E7002`, and the option keeps its previous mode.
 

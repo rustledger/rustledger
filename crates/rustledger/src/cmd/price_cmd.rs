@@ -23,7 +23,7 @@ use std::time::Duration;
 #[command(name = "price", about = "Fetch current prices for commodities")]
 pub struct Args {
     /// Generate shell completions for the specified shell.
-    #[arg(long, value_name = "SHELL")]
+    #[arg(long, value_name = "SHELL", hide = true)]
     generate_completions: Option<ShellType>,
 
     /// Price command arguments.
@@ -284,6 +284,15 @@ pub fn run_with_writer<W: Write>(
         HashMap<String, DiscoveredCommodity>,
         HashSet<(String, String, NaiveDate)>,
     ) = if let Some(ref file) = args.file {
+        // A missing ledger is the error every command gives it, which
+        // `rledger` exits 2 for (#3240), not a failed load.
+        crate::cmd::InputNotFound::check(file).with_context(|| {
+            format!(
+                "failed to load {} for symbol discovery{}",
+                file.display(),
+                format_value_hint(file)
+            )
+        })?;
         // Load with booking so interpolated postings (units missing in source,
         // filled in by the booking engine) get explicit amounts. Without this,
         // the active-commodity check at `discovery::active_commodities` would

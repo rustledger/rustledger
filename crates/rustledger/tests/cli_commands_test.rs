@@ -74,6 +74,75 @@ fn test_check_nonexistent_file() {
     );
 }
 
+/// #3240: a ledger file that does not exist exits 2, the code for a command
+/// that could not run on its input, with the same message in every command.
+/// `query`, `report`, `doctor` and `price` exited 1 where `check` and
+/// `format` exited 2.
+#[test]
+fn test_missing_input_file_exits_2_in_every_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("nofile.beancount");
+    let missing = missing.to_str().expect("utf-8 path");
+    let commands: &[&[&str]] = &[
+        &["check", missing],
+        &["format", missing],
+        &["query", missing, "SELECT 1"],
+        &["report", missing, "balances"],
+        &["doctor", "stats", missing],
+        &["doctor", "lex", missing],
+        &["doctor", "roundtrip", missing],
+        &["price", "--dry-run", "-f", missing],
+    ];
+    for args in commands {
+        let output = Command::new(require_rledger!())
+            .args(*args)
+            .env("RLEDGER_CONFIG_DIR", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .expect("run rledger");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("file not found: {missing}")),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    // No FILE and no configured default is a usage error, 2, in `query` as
+    // in `check` and `report`; `query` exited 1.
+    for command in ["check", "query", "report"] {
+        let output = Command::new(require_rledger!())
+            .arg(command)
+            .env("RLEDGER_CONFIG_DIR", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .expect("run rledger");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{command}: {stderr}");
+        assert!(stderr.contains("FILE is required"), "{command}: {stderr}");
+    }
+}
+
+/// #3240: `--generate-completions`, which exists for the `bean-*` wrappers,
+/// is hidden from every subcommand's `--help`; `price` listed it.
+#[test]
+fn test_generate_completions_hidden_from_every_help() {
+    for command in [
+        "check", "query", "format", "report", "doctor", "extract", "price",
+    ] {
+        let output = Command::new(require_rledger!())
+            .args([command, "--help"])
+            .output()
+            .expect("run rledger --help");
+        assert!(output.status.success(), "{command} --help");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("--generate-completions"),
+            "{command} --help lists --generate-completions:\n{stdout}"
+        );
+    }
+}
+
 #[test]
 fn test_check_json_output() {
     let path = test_fixtures_dir().join("valid-ledger.beancount");
@@ -2406,13 +2475,17 @@ fn test_check_json_missing_include_points_at_include_directive() {
 /// any command that adds context to a load error (and three times where a
 /// `ProcessError::Load`, which did the same with the whole `LoadError`, sat in
 /// between, as `rledger extract --existing` showed).
+///
+/// The ledger is a directory: a file that does not exist is refused before
+/// the load, as `file not found` (#3240), and no OS error is printed for it.
 #[test]
 fn test_load_failure_names_the_os_error_once() {
     let bin = require_rledger!();
     let dir = tempfile::tempdir().expect("tempdir");
     let missing = dir.path().join("missing.beancount");
+    std::fs::create_dir(&missing).expect("create the directory");
     let os_error = std::fs::read(&missing)
-        .expect_err("must not exist")
+        .expect_err("a directory cannot be read as a file")
         .to_string();
 
     for sub in ["stats", "missing-open", "display-context"] {

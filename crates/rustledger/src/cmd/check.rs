@@ -306,10 +306,8 @@ fn check<W: Write>(
         anyhow::bail!("FILE is required");
     };
 
-    // Check if file exists
-    if !file.exists() {
-        anyhow::bail!("file not found: {}", file.display());
-    }
+    // A missing input exits 2 in every command (#3240).
+    crate::cmd::InputNotFound::check(file)?;
 
     // The flag is accepted in every build, so a build without the runtimes
     // says what is missing rather than "unexpected argument" (#2541).

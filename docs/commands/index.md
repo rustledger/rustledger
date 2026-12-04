@@ -63,7 +63,7 @@ rledger check -P personal
 |------|---------|
 | 0 | Success |
 | 1 | Error (validation errors, a query or report that failed, etc.) |
-| 2 | Invalid usage (bad arguments, no `FILE` and no configured default), or a command that could not run on its input: `check` on a file it cannot read, `format` on a file with parse errors, a `lint` that cannot answer, a `split` or `merge` that failed |
+| 2 | Invalid usage (bad arguments, no `FILE` and no configured default), or a command that could not run on its input: a ledger file that does not exist (in every command), `check` on a file it cannot read, `format` on a file with parse errors, a `lint` that cannot answer, a `split` or `merge` that failed |
 
 ## Bean-\* Aliases
 

@@ -153,15 +153,13 @@ pub struct Args {
     #[arg(long = "list-importers")]
     pub list_importers: bool,
 
-    /// Target account for imported transactions
-    ///
-    /// `None` means the user did not name one, which is genuinely different
-    /// from naming the default account string: only the former lets extract
-    /// refuse an unconfigured credit-card import (#2256). Read it through
-    /// `Args::account_or_default`, which applies the default.
-    ///
-    /// (Both of those are private, so they are named in prose rather than
-    /// linked: a public item cannot intra-doc-link a private one.)
+    /// Target account for imported transactions (default: Assets:Bank:Checking)
+    //
+    // Not a `///` paragraph: clap prints every doc paragraph in `--help`.
+    // `None` means the user did not name one, which is genuinely different
+    // from naming the default account string: only the former lets extract
+    // refuse an unconfigured credit-card import (#2256). Read it through
+    // `Args::account_or_default`, which applies the default.
     #[arg(short, long)]
     pub account: Option<String>,
 

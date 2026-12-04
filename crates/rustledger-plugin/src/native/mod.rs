@@ -293,8 +293,8 @@ impl NativePluginRegistry {
     /// but is a regular-pass plugin — the type system guarantees the
     /// returned reference is `dyn SynthPlugin`.
     ///
-    /// Accepts both short names (`"auto_accounts"`) and fully
-    /// qualified module paths (`"beancount.plugins.auto_accounts"`).
+    /// Accepts the forms [`native_plugin_name`] lists: the short name
+    /// (`"document_discovery"`) or an exact module path.
     pub fn find_synth(&self, name: &str) -> Option<&dyn SynthPlugin> {
         let short_name = native_plugin_name(name)?;
         self.synth
@@ -310,7 +310,8 @@ impl NativePluginRegistry {
     /// returned reference is `dyn RegularPlugin`.
     ///
     /// Accepts both short names (`"implicit_prices"`) and fully
-    /// qualified module paths (`"beancount.plugins.implicit_prices"`).
+    /// qualified module paths (`"beancount.plugins.implicit_prices"`); see
+    /// [`native_plugin_name`] for the exact forms.
     pub fn find_regular(&self, name: &str) -> Option<&dyn RegularPlugin> {
         let short_name = native_plugin_name(name)?;
         self.regular

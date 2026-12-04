@@ -1,6 +1,6 @@
 [package]
 name = "rustledger"
-description = "Drop-in replacement for Beancount. Pure Rust, 10-30x faster."
+description = "Drop-in replacement for Beancount. Pure Rust, more than 10x faster."
 version = "0.24.0"
 edition.workspace = true
 rust-version.workspace = true

@@ -17,7 +17,7 @@ use directives::{
     format_pad_lines, format_price_lines, format_query_lines,
 };
 pub(crate) use helpers::format_meta_value;
-pub use helpers::{escape_csv, escape_json, escape_string, is_display_unsafe};
+pub use helpers::{escape_csv, escape_json, escape_string, is_display_unsafe, push_escaped_csv};
 pub(crate) use transaction::{format_incomplete_amount, format_transaction_lines};
 pub use transaction::{format_posting_line, posting_format_line};
 
@@ -249,6 +249,41 @@ mod tests {
         assert_eq!(escape_csv("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(escape_csv("line1\nline2"), "\"line1\nline2\"");
         assert_eq!(escape_csv(""), "");
+    }
+
+    /// `push_escaped_csv` appends what the `format!`/`replace` form
+    /// `escape_csv` had escapes to: quotes at either end, doubled quotes
+    /// side by side, a CR that does not quote, and text already in `out`
+    /// kept.
+    #[test]
+    fn test_push_escaped_csv_matches_the_replace_form() {
+        let reference = |s: &str| {
+            if s.contains(',') || s.contains('"') || s.contains('\n') {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_string()
+            }
+        };
+        for s in [
+            "",
+            "plain",
+            "a,b",
+            "\"",
+            "\"\"",
+            "\"x\"",
+            "x\"\"y",
+            "a\r b",
+            "a\nb",
+            ",",
+            "日本,語",
+            "trailing\"",
+            "  10 HOOL { 1.00 USD}   5 HOOL",
+        ] {
+            let mut out = String::from("prefix|");
+            push_escaped_csv(s, &mut out);
+            assert_eq!(out, format!("prefix|{}", reference(s)), "input {s:?}");
+            assert_eq!(escape_csv(s), reference(s), "input {s:?}");
+        }
     }
 
     #[test]

@@ -636,7 +636,7 @@ fn query_value(v: &Value) -> wit::QueryValue {
         Value::Inventory(inv) => Q::Inventory(
             rustledger_query::output_positions(inv)
                 .iter()
-                .map(position)
+                .map(|p| position(&p.to_position()))
                 .collect(),
         ),
         Value::StringSet(set) => Q::StringSet(set.clone()),
@@ -681,7 +681,7 @@ fn value_to_json(value: &Value) -> Json {
         Value::Inventory(inv) => {
             let positions: Vec<Json> = rustledger_query::output_positions(inv)
                 .iter()
-                .map(position_to_json)
+                .map(|p| position_to_json(&p.to_position()))
                 .collect();
             serde_json::json!({ "positions": positions })
         }

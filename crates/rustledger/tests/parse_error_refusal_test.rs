@@ -26,7 +26,7 @@ const QUERY: &str = "SELECT account, sum(number) AS n GROUP BY account";
 
 #[test]
 fn query_refuses_a_file_that_failed_to_parse() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (_d, path) = write(
         "broken.beancount",
         "2020-01-01 open Assets:A\n\
@@ -58,7 +58,7 @@ fn query_refuses_a_file_that_failed_to_parse() {
 
 #[test]
 fn report_refuses_a_file_that_failed_to_parse() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (_d, path) = write(
         "broken.beancount",
         "2020-01-01 open Assets:A\nnot valid !!!\n",
@@ -83,7 +83,7 @@ fn report_refuses_a_file_that_failed_to_parse() {
 /// is sound.
 #[test]
 fn validation_errors_still_report_as_beancount_does() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let (_d, path) = write(
         "unopened.beancount",
         "2020-01-02 * \"x\"\n  Assets:A  5 USD\n  Assets:A -5 USD\n",

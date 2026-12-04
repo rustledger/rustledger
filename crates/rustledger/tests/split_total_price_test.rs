@@ -58,7 +58,7 @@ fn query_csv(bin: &Path, file: &Path, bql: &str) -> String {
 
 #[test]
 fn split_postings_and_implicit_prices_carry_the_whole_sale_price() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let mut f = tempfile::Builder::new()
         .suffix(".beancount")
         .tempfile()

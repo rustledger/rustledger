@@ -14,7 +14,7 @@ use std::process::Command;
 
 #[test]
 fn malformed_config_surfaces_parse_error_instead_of_silent_default() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     // The exact mistake from #1306: a `[price.mapping.X]` table shaped
     // like a source definition. A valid mapping is a ticker string or a
@@ -65,7 +65,7 @@ fn malformed_config_surfaces_parse_error_instead_of_silent_default() {
 /// `--help` must still succeed with a malformed config present.
 #[test]
 fn malformed_config_does_not_block_help() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(

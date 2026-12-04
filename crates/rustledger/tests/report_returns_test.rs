@@ -281,7 +281,7 @@ fn field<'a>(out: &'a str, label: &str) -> &'a str {
 
 #[test]
 fn money_weighted_return_with_dividend_scoped_as_income() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = run(
@@ -321,7 +321,7 @@ fn money_weighted_return_with_dividend_scoped_as_income() {
 
 #[test]
 fn dividend_to_bank_is_excluded_without_income_scope() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = run(
@@ -354,7 +354,7 @@ fn dividend_to_bank_is_excluded_without_income_scope() {
 
 #[test]
 fn reporting_currency_defaults_to_operating_currency() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     // No --currency: falls back to option "operating_currency" "USD".
@@ -383,7 +383,7 @@ fn reporting_currency_defaults_to_operating_currency() {
 
 #[test]
 fn json_format_emits_the_expected_fields() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = run(
@@ -420,7 +420,7 @@ fn json_format_emits_the_expected_fields() {
 
 #[test]
 fn missing_reporting_currency_is_an_actionable_error() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_NO_CCY);
     let path = f.path().to_str().unwrap();
     // No operating_currency option and no --currency → must fail with guidance.
@@ -450,7 +450,7 @@ fn missing_reporting_currency_is_an_actionable_error() {
 
 #[test]
 fn pad_seeded_holding_is_valued() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_PAD);
     let path = f.path().to_str().unwrap();
     let out = run(
@@ -488,7 +488,7 @@ fn pad_seeded_holding_is_valued() {
 
 #[test]
 fn time_weighted_return_diverges_from_money_weighted_on_timing() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_TIMING);
     let path = f.path().to_str().unwrap();
     let out = run(
@@ -547,7 +547,7 @@ fn json_group_field(out: &str, group: &str, field: &str) -> String {
 
 #[test]
 fn returns_group_metadata_breaks_down_dividend_inclusive() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_GROUPS);
     let path = f.path().to_str().unwrap();
     let out = run(
@@ -621,7 +621,7 @@ fn by_group_partial_report_renders_but_exits_nonzero() {
   Assets:Bank  -500 EUR
 2020-12-31 price AAPL 130 USD
 "#;
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = Command::new(&bin)
@@ -668,7 +668,7 @@ fn by_group_partial_report_renders_but_exits_nonzero() {
 
 #[test]
 fn by_group_omits_untagged_holdings_no_residual() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // AAPL is tagged Tech; MSFT is an untagged in-scope holding. Under the
     // independent-sub-portfolio model, MSFT is simply omitted from the breakdown
     // (no `(ungrouped)` residual) — it still contributes to the whole-scope TOTAL.
@@ -715,7 +715,7 @@ fn by_group_omits_untagged_holdings_no_residual() {
 
 #[test]
 fn without_by_group_output_is_the_single_summary() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // Even with `returns-group:` metadata present, the default (no --by-group)
     // output is the unchanged single summary — grouping is strictly opt-in.
     let f = write_fixture(LEDGER_GROUPS);
@@ -752,7 +752,7 @@ fn without_by_group_output_is_the_single_summary() {
 
 #[test]
 fn by_group_warns_when_a_group_is_not_self_contained() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // Both groups draw on a shared in-scope settlement-cash account, so each
     // group's return counts an intra-portfolio transfer as a flow. That can't be
     // attributed, so it must be surfaced as a warning (not silently misreported).
@@ -786,7 +786,7 @@ fn by_group_warns_when_a_group_is_not_self_contained() {
 
 #[test]
 fn by_group_warns_on_cross_group_prefix_overlap() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // A tagged parent (`Assets:Broker`, group All) is an ancestor of a tagged
     // child (`Assets:Broker:AAPL`, group Tech). `Scope` matches by prefix, so the
     // parent's group also values the child's holding — a double count that must
@@ -817,7 +817,7 @@ fn by_group_warns_on_cross_group_prefix_overlap() {
 
 #[test]
 fn by_group_warns_on_out_of_scope_and_non_string_tags() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_BAD_TAGS);
     let path = f.path().to_str().unwrap();
     let (out, err) = run_split(
@@ -857,7 +857,7 @@ fn by_group_warns_on_out_of_scope_and_non_string_tags() {
 
 #[test]
 fn by_group_text_output_renders_rows_and_total() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // Exercise the text (non-JSON) grouped path: it must print a group row and a
     // TOTAL row with aligned columns.
     let f = write_fixture(LEDGER_GROUPS);
@@ -900,7 +900,7 @@ fn by_group_text_output_renders_rows_and_total() {
 
 #[test]
 fn by_group_income_only_group_is_valued_without_panicking() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // A group with only an income account (no holding) has an empty investment
     // scope: current value 0, undefined MWR (only distributions, no outlay).
     let f = write_fixture(LEDGER_INCOME_ONLY_GROUP);
@@ -944,7 +944,7 @@ fn by_group_income_only_group_is_valued_without_panicking() {
 
 #[test]
 fn by_group_emits_grouped_schema_even_with_no_tags() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // `--by-group` must yield ONE stable schema regardless of ledger content:
     // with no in-scope `returns-group:` tags the output is still the grouped
     // shape (an empty `groups` array plus `total`), not the single-summary
@@ -1006,7 +1006,7 @@ fn by_group_emits_grouped_schema_even_with_no_tags() {
 
 #[test]
 fn by_group_csv_output_has_header_group_and_total_rows() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // Exercise the grouped CSV path (only JSON and text were covered).
     let f = write_fixture(LEDGER_GROUPS);
     let path = f.path().to_str().unwrap();
@@ -1049,7 +1049,7 @@ fn by_group_csv_output_has_header_group_and_total_rows() {
 
 #[test]
 fn by_group_respects_the_end_horizon() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // Grouping must be bounded by --end exactly as extraction is: a group whose
     // account opens after the horizon must not appear as a spurious row.
     let f = write_fixture(LEDGER_FUTURE_GROUP);
@@ -1083,7 +1083,7 @@ fn by_group_respects_the_end_horizon() {
 
 #[test]
 fn by_group_json_escapes_control_chars_in_a_label() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // A returns-group value may carry a raw control byte the parser preserves;
     // the JSON label must be escaped (\uXXXX), not emitted raw, so the output
     // stays valid JSON. The label here contains an ESC (U+001B).

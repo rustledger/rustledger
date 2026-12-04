@@ -57,7 +57,7 @@ fn text(bytes: &[u8]) -> String {
 
 #[test]
 fn a_multi_line_query_on_stdin_runs_as_one_like_the_query_file() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
 
     let piped = run(&bin, dir.path(), &[], QUERY);
@@ -96,7 +96,7 @@ fn a_multi_line_query_on_stdin_runs_as_one_like_the_query_file() {
 fn empty_stdin_runs_nothing() {
     // bean-query's shell does nothing with an empty command: no output, and
     // a clean exit. A comment alone is no query either.
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     for input in ["", "\n\n", "/* nothing to run */\n"] {
         let out = run(&bin, dir.path(), &[], input);
@@ -108,7 +108,7 @@ fn empty_stdin_runs_nothing() {
 
 #[test]
 fn a_bad_query_on_stdin_fails_like_one_given_as_an_argument() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = tempfile::tempdir().expect("tempdir");
     let out = run(&bin, dir.path(), &[], "SELECT FROM WHERE\n");
     assert!(!out.status.success(), "{out:?}");

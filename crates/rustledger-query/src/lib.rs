@@ -43,6 +43,6 @@ pub mod returns;
 pub use error::{ParseError, QueryError};
 pub use executor::{Executor, Interval, IntervalUnit, QueryResult, Value};
 pub use parser::parse;
-pub use positions::output_positions;
+pub use positions::{OutputPosition, netted_positions, output_positions};
 pub use price::PriceDatabase;
 pub use returns::{scope_returns, scopes_returns};

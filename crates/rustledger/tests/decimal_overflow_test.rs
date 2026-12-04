@@ -25,7 +25,7 @@ use std::process::Command;
 ///
 /// `--no-cache` is deliberate: a cached parse can mask a booking-phase change,
 /// which has hidden a fix in this area before.
-fn check(source: &str) -> (Option<i32>, String) {
+fn check(source: &str) -> (i32, String) {
     let dir = std::env::temp_dir().join(format!(
         "rledger-overflow-{}-{:?}",
         std::process::id(),
@@ -35,10 +35,7 @@ fn check(source: &str) -> (Option<i32>, String) {
     let path = dir.join("ledger.beancount");
     std::fs::write(&path, source).expect("write fixture");
 
-    let Some(bin) = common::rledger_binary() else {
-        eprintln!("Skipping: rledger binary not found");
-        return (None, String::new());
-    };
+    let bin = common::rledger_binary();
     let out = Command::new(bin)
         .args(["check", "--no-cache"])
         .arg(&path)
@@ -48,11 +45,11 @@ fn check(source: &str) -> (Option<i32>, String) {
 
     let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&out.stderr));
-    (Some(out.status.code().unwrap_or(-1)), combined)
+    (out.status.code().unwrap_or(-1), combined)
 }
 
 /// Run `rledger query` and return `(exit_code, combined_output)`.
-fn query(source: &str, sql: &str) -> (Option<i32>, String) {
+fn query(source: &str, sql: &str) -> (i32, String) {
     let dir = std::env::temp_dir().join(format!(
         "rledger-overflow-q-{}-{:?}",
         std::process::id(),
@@ -61,10 +58,7 @@ fn query(source: &str, sql: &str) -> (Option<i32>, String) {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let path = dir.join("ledger.beancount");
     std::fs::write(&path, source).expect("write fixture");
-    let Some(bin) = common::rledger_binary() else {
-        eprintln!("Skipping: rledger binary not found");
-        return (None, String::new());
-    };
+    let bin = common::rledger_binary();
     let out = Command::new(bin)
         .arg("query")
         .arg(&path)
@@ -75,12 +69,12 @@ fn query(source: &str, sql: &str) -> (Option<i32>, String) {
 
     let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&out.stderr));
-    (Some(out.status.code().unwrap_or(-1)), combined)
+    (out.status.code().unwrap_or(-1), combined)
 }
 
 /// Run `rledger report <args...>` on `source`, returning `(exit_code,
 /// combined_output)` like [`check`].
-fn report(source: &str, report_args: &[&str]) -> (Option<i32>, String) {
+fn report(source: &str, report_args: &[&str]) -> (i32, String) {
     let dir = std::env::temp_dir().join(format!(
         "rledger-overflow-r-{}-{:?}",
         std::process::id(),
@@ -90,10 +84,7 @@ fn report(source: &str, report_args: &[&str]) -> (Option<i32>, String) {
     let path = dir.join("ledger.beancount");
     std::fs::write(&path, source).expect("write fixture");
 
-    let Some(bin) = common::rledger_binary() else {
-        eprintln!("Skipping: rledger binary not found");
-        return (None, String::new());
-    };
+    let bin = common::rledger_binary();
     let out = Command::new(bin)
         .arg("report")
         .arg(&path)
@@ -104,11 +95,10 @@ fn report(source: &str, report_args: &[&str]) -> (Option<i32>, String) {
 
     let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&out.stderr));
-    (Some(out.status.code().unwrap_or(-1)), combined)
+    (out.status.code().unwrap_or(-1), combined)
 }
 /// The process survived and said something about it.
-fn assert_reported_not_panicked(code: Option<i32>, output: &str, what: &str) {
-    let Some(code) = code else { return }; // binary unavailable; already logged
+fn assert_reported_not_panicked(code: i32, output: &str, what: &str) {
     assert!(
         !output.contains("panicked"),
         "{what}: ledger input must never panic the CLI\n{output}"
@@ -131,9 +121,6 @@ fn oversized_sum_reports_the_exact_residual() {
         \x20 Assets:B   40000000000000000000000000000 USD\n",
     );
     assert_reported_not_panicked(code, &out, "oversized sum");
-    if code.is_none() {
-        return;
-    }
     assert!(
         out.contains("80000000000000000000000000000"),
         "the residual must be reported exactly (8e28, past the Decimal \
@@ -159,9 +146,6 @@ fn unbalanced_reports_the_exact_residual_like_beancount() {
         \x20 Assets:B  -100000000000000000000 HOOL {200000000000000000000 USD}\n",
     );
     assert_reported_not_panicked(code, &out, "1e40 imbalance");
-    if code.is_none() {
-        return;
-    }
     assert!(
         !out.contains("No errors found"),
         "a ledger off by 1e40 must never certify as balanced — this is the \
@@ -193,9 +177,6 @@ fn unrepresentable_interpolation_is_refused() {
         \x20 Assets:Cash\n",
     );
     assert_reported_not_panicked(code, &out, "unrepresentable interpolation");
-    if code.is_none() {
-        return;
-    }
     assert!(
         out.contains("representable range") || out.contains("cannot be computed"),
         "expected an out-of-range diagnostic naming the limit:\n{out}"
@@ -228,9 +209,6 @@ fn oversized_cost_basis_on_reduction_is_reported() {
     // one, the `{}` takes that currency and matches no lot before the reduce
     // path is reached (#2571).
     assert_reported_not_panicked(code, &out, "oversized cost basis");
-    if code.is_none() {
-        return;
-    }
     assert!(
         out.contains("representable range"),
         "expected the out-of-range diagnostic from the reduce path:\n{out}"
@@ -255,7 +233,6 @@ fn ordinary_amounts_are_untouched() {
         \x20 Assets:Cash   1600.00 USD\n\
         \x20 Income:Gains\n",
     );
-    let Some(code) = code else { return };
     assert!(!out.contains("panicked"), "{out}");
     assert!(
         !out.contains("representable range"),
@@ -291,9 +268,6 @@ fn a_failed_pad_credits_neither_account() {
          2024-04-01 balance Assets:A  0 USD\n",
     );
     assert_reported_not_panicked(code, &out, "unappliable pad");
-    if code.is_none() {
-        return;
-    }
     assert!(
         out.contains("E4004"),
         "the pad that could not be applied must be reported:\n{out}"
@@ -329,7 +303,6 @@ fn intermediate_overflow_in_a_balanced_transaction_is_clean() {
         \x20 Assets:C  -70000000000000000000000000000 USD\n\
         \x20 Assets:D  -70000000000000000000000000000 USD\n",
     );
-    let Some(code) = code else { return };
     assert!(!out.contains("panicked"), "{out}");
     assert_eq!(
         code, 0,
@@ -380,7 +353,6 @@ fn bql_cost_and_value_report_instead_of_panicking() {
         "SELECT sum(cost(position))",
     ] {
         let (code, out) = query(src, sql);
-        let Some(code) = code else { return };
         assert!(
             !out.contains("panicked"),
             "`{sql}` must not panic the CLI:\n{out}"
@@ -408,9 +380,6 @@ fn a_running_total_past_the_ceiling_is_reported_not_panicked() {
         &["register"],
     );
     assert_reported_not_panicked(code, &out, "running total past the ceiling");
-    if code.is_none() {
-        return;
-    }
     assert!(
         out.contains("exceeds the representable range"),
         "expected the range diagnostic naming the limit:\n{out}"
@@ -434,7 +403,6 @@ fn a_filtered_running_total_within_the_ceiling_stays_exact() {
         \x20 Equity:E2  -40000000000000000000000000000 USD\n",
         &["-f", "json", "register", "-a", "Assets:A"],
     );
-    let Some(code) = code else { return };
     assert_eq!(code, 0, "a 4e28 total is in range:\n{out}");
     assert!(
         out.contains("\"running_total\": \"40000000000000000000000000000 USD\""),

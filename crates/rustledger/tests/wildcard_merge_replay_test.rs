@@ -38,10 +38,7 @@ const MERGE_SOURCE: &str = r#"2000-01-01 open Assets:Stock X "STRICT"
 
 #[test]
 fn a_from_filter_that_drops_a_merged_lot_still_answers() {
-    let Some(binary) = common::rledger_binary() else {
-        eprintln!("rledger binary not built; skipping");
-        return;
-    };
+    let binary = common::rledger_binary();
     let mut f = tempfile::Builder::new()
         .prefix("wildcard-merge-replay-")
         .suffix(".beancount")

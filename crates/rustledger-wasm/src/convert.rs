@@ -295,7 +295,7 @@ pub fn value_to_cell(value: &rustledger_query::Value) -> CellValue {
         Value::Inventory(inv) => CellValue::Inventory {
             positions: rustledger_query::output_positions(inv)
                 .iter()
-                .map(position_value)
+                .map(|p| position_value(&p.to_position()))
                 .collect(),
         },
         Value::StringSet(set) => CellValue::StringSet(set.clone()),

@@ -26,7 +26,7 @@ const SRC: &str = r#"option "operating_currency" "USD"
 
 #[test]
 fn report_uses_parse_cache_with_identical_output() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");
@@ -101,7 +101,7 @@ fn report_uses_parse_cache_with_identical_output() {
 /// with it set must not write a cache file (and must still succeed).
 #[test]
 fn report_no_cache_flag_skips_cache() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("ledger.beancount");

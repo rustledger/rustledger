@@ -49,7 +49,7 @@ fn run(binary: &PathBuf, args: &[&str]) -> String {
 
 #[test]
 fn income_report_includes_renamed_income_root() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let path = f.path().to_str().unwrap();
     let stdout = run(&bin, &["report", path, "income", "--no-pager"]);
@@ -66,7 +66,7 @@ fn income_report_includes_renamed_income_root() {
 
 #[test]
 fn balsheet_includes_renamed_assets_root() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let path = f.path().to_str().unwrap();
     let stdout = run(&bin, &["report", path, "balsheet", "--no-pager"]);
@@ -78,7 +78,7 @@ fn balsheet_includes_renamed_assets_root() {
 
 #[test]
 fn possign_flips_renamed_income_root_like_beanquery() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let path = f.path().to_str().unwrap();
     let stdout = run(
@@ -99,7 +99,7 @@ fn possign_flips_renamed_income_root_like_beanquery() {
 
 #[test]
 fn account_sortkey_classifies_renamed_root_like_beanquery() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let path = f.path().to_str().unwrap();
     let stdout = run(

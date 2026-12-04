@@ -164,7 +164,7 @@ fn run(binary: &PathBuf, args: &[&str]) -> String {
 
 #[test]
 fn csv_has_one_row_per_lot_with_exact_figures() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = run(&bin, &["report", path, "capgains", "--format", "csv"]);
@@ -192,7 +192,7 @@ fn csv_has_one_row_per_lot_with_exact_figures() {
 
 #[test]
 fn json_summaries_split_short_and_long_term() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = run(&bin, &["report", path, "capgains", "--format", "json"]);
@@ -229,7 +229,7 @@ fn json_summaries_split_short_and_long_term() {
 
 #[test]
 fn text_report_shows_net_realized_gain() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let out = run(&bin, &["report", path, "capgains", "--no-pager"]);
@@ -252,7 +252,7 @@ fn text_report_shows_net_realized_gain() {
 
 #[test]
 fn end_filter_is_inclusive_of_the_boundary_date() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     // `--end` on the first sale date INCLUDES that day's disposal.
@@ -294,7 +294,7 @@ fn end_filter_is_inclusive_of_the_boundary_date() {
 
 #[test]
 fn long_term_days_override_reclassifies_everything_short() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     // A threshold larger than any holding here → all short-term.
@@ -316,7 +316,7 @@ fn long_term_days_override_reclassifies_everything_short() {
 
 #[test]
 fn year_filter_keeps_only_that_years_disposals() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     // Both sales are in 2024; a 2023 filter (only a buy) yields no data rows.
@@ -342,7 +342,7 @@ fn year_filter_keeps_only_that_years_disposals() {
 
 #[test]
 fn short_sale_has_correct_sign_and_is_short_term() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_SHORT);
     let path = f.path().to_str().unwrap();
     let out = run(&bin, &["report", path, "capgains", "--format", "csv"]);
@@ -358,7 +358,7 @@ fn short_sale_has_correct_sign_and_is_short_term() {
 
 #[test]
 fn average_cost_disposal_has_unknown_term() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_AVERAGE);
     let path = f.path().to_str().unwrap();
     let out = run(&bin, &["report", path, "capgains", "--format", "csv"]);
@@ -383,7 +383,7 @@ fn average_cost_disposal_has_unknown_term() {
 
 #[test]
 fn irr_annualizes_each_lot_and_pools_the_aggregate() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_IRR);
     let path = f.path().to_str().unwrap();
 
@@ -435,7 +435,7 @@ fn irr_annualizes_each_lot_and_pools_the_aggregate() {
 
 #[test]
 fn irr_is_absent_without_the_flag() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_IRR);
     let path = f.path().to_str().unwrap();
     // Default output schema is unchanged — no irr column/field anywhere.
@@ -469,7 +469,7 @@ fn irr_is_absent_without_the_flag() {
 
 #[test]
 fn irr_is_na_for_short_sales_and_dateless_lots() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     // A short cover: money-in-then-out, so no conventional IRR.
     let fs = write_fixture(LEDGER_SHORT);
     let sp = fs.path().to_str().unwrap();
@@ -517,7 +517,7 @@ fn irr_is_na_for_short_sales_and_dateless_lots() {
 
 #[test]
 fn negative_long_term_days_is_rejected() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     // `=` form reaches the value; a bare `-1` is rejected by clap as a flag. Either
@@ -549,7 +549,7 @@ fn negative_long_term_days_is_rejected() {
 /// now refused across the board rather than each report improvising.
 #[test]
 fn ambiguous_strict_reduction_is_refused() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER_AMBIGUOUS);
     let path = f.path().to_str().unwrap();
 
@@ -588,7 +588,7 @@ fn ambiguous_strict_reduction_is_refused() {
 /// precision, so only the verbatim exports showed it.
 #[test]
 fn an_uneven_total_price_split_carries_pythons_scale_into_the_exports() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(
         r#"option "booking_method" "FIFO"
 2024-01-01 open Assets:Stock  CORP

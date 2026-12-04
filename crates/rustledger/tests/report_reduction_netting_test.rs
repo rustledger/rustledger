@@ -100,7 +100,7 @@ fn number_on_line_with<'a>(stdout: &'a str, needle: &str) -> Option<&'a str> {
 /// the reports each re-derived balances and disagreed.)
 #[test]
 fn balances_and_balsheet_agree_per_account() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let bal = run_report(&bin, f.path(), "balances");
     let bs = run_report(&bin, f.path(), "balsheet");
@@ -120,7 +120,7 @@ fn balances_and_balsheet_agree_per_account() {
 
 #[test]
 fn report_balances_nets_reduction() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "balances");
     assert_netted_to_5(&stdout, "balances");
@@ -146,7 +146,7 @@ fn aapl_number_on_line_with<'a>(stdout: &'a str, needles: &[&str]) -> Option<&'a
 
 #[test]
 fn report_balsheet_nets_reduction() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture();
     let stdout = run_report(&bin, f.path(), "balsheet");
     // Every AAPL figure is the netted 5 (never the pre-fix 10 / -5 split)...

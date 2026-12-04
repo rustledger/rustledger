@@ -25,7 +25,7 @@ fn ledger_dir() -> tempfile::TempDir {
 
 #[test]
 fn split_then_merge_exit_zero_and_round_trip() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = ledger_dir();
     let file = dir.path().join("ledger.beancount");
     let original = std::fs::read_to_string(&file).unwrap();
@@ -60,7 +60,7 @@ fn split_then_merge_exit_zero_and_round_trip() {
 
 #[test]
 fn a_refused_split_exits_one_and_an_error_exits_two() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let dir = ledger_dir();
     std::fs::write(dir.path().join("r.pdf"), "%PDF").unwrap();
     let file = dir.path().join("ledger.beancount");

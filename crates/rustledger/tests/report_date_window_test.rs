@@ -307,7 +307,7 @@ fn balances_report(bin: &PathBuf, path: &Path, window: &[&str]) -> Balances {
 
 #[test]
 fn windowed_balances_match_beancounts_clamp() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     for (window, want, label) in [
         (vec!["--year", "2023"], oracle_2023(), "--year 2023"),
@@ -334,7 +334,7 @@ fn windowed_balances_match_beancounts_clamp() {
 /// is accounted for (rledger's clamp leaves it unbooked).
 #[test]
 fn windowed_balances_carry_earlier_activity_into_equity() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let got = balances_report(&bin, f.path(), &["--year", "2023"]);
     assert_eq!(
@@ -354,7 +354,7 @@ fn windowed_balances_carry_earlier_activity_into_equity() {
 
 #[test]
 fn windowed_income_covers_only_the_window() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let v = json(
@@ -401,7 +401,7 @@ fn windowed_income_covers_only_the_window() {
 /// in every currency.
 #[test]
 fn windowed_balance_sheet_balances() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     for window in [
@@ -452,7 +452,7 @@ fn windowed_balance_sheet_balances() {
 
 #[test]
 fn windowed_holdings_are_the_holdings_at_the_windows_end() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     for (year, units, basis) in [("2022", "10", "1500.00"), ("2023", "3", "540.00")] {
@@ -497,7 +497,7 @@ fn windowed_holdings_are_the_holdings_at_the_windows_end() {
 
 #[test]
 fn windowed_journal_lists_openings_then_the_window() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     let v = json(
@@ -564,7 +564,7 @@ fn windowed_journal_lists_openings_then_the_window() {
 
 #[test]
 fn conflicting_window_flags_are_rejected() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
     for (args, needle) in [
@@ -603,7 +603,7 @@ fn conflicting_window_flags_are_rejected() {
 /// `--from`/`--to` always could.
 #[test]
 fn budget_accepts_the_shared_window() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let src =
         format!("{LEDGER}\n2022-01-01 custom \"budget\" Expenses:Food \"monthly\" 100.00 USD\n");
     let f = write_fixture(&src);
@@ -638,7 +638,7 @@ fn budget_accepts_the_shared_window() {
 /// The clamp books into the ledger's OWN equity accounts.
 #[test]
 fn window_uses_the_ledgers_summary_accounts() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let src = "option \"name_equity\" \"Eigen\"\n\
                option \"account_previous_earnings\" \"Winst:Vorig\"\n\
                2022-01-01 open Assets:Bank\n\
@@ -674,7 +674,7 @@ fn window_uses_the_ledgers_summary_accounts() {
 #[cfg(feature = "ag-rledger")]
 #[test]
 fn ag_rledger_takes_the_same_window() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let ag = PathBuf::from(env!("CARGO_BIN_EXE_ag-rledger"));
     let f = write_fixture(LEDGER);
     let path = f.path().to_str().unwrap();
@@ -750,7 +750,7 @@ fn windowed_register_opening_balance_is_exact_and_stable() {
   Expenses:B    300.10333333333333333333333333 USD
   Expenses:C    300.10333333333333333333333333 USD
 ";
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(SPLITS);
     let path = f.path().to_str().unwrap();
     let args = ["report", path, "register", "--from", "2016-01-01"];
@@ -844,7 +844,7 @@ fn assert_windowed_reports_run(bin: &PathBuf, path: &str, from: &str, label: &st
 
 #[test]
 fn test_windowed_reports_book_a_sale_on_the_first_day() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     for method in [
         "STRICT",
         "STRICT_WITH_SIZE",
@@ -874,7 +874,7 @@ fn test_windowed_reports_book_a_sale_on_the_first_day() {
 
 #[test]
 fn test_windowed_opening_balance_is_dated_the_day_before() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(FIRST_DAY_SALE);
     let path = f.path().to_str().unwrap();
     let v = json(
@@ -913,7 +913,7 @@ fn test_windowed_opening_balance_is_dated_the_day_before() {
 
 #[test]
 fn test_windowed_contra_takes_the_lots_weight() {
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(CONTRA_HOLDS_THE_COMMODITY);
     assert_windowed_reports_run(&bin, f.path().to_str().unwrap(), "2020-01-10", "contra");
     // beancount 3.2.3 `clamp_opt(entries, 2020-01-10, …)`, realized: the
@@ -960,7 +960,7 @@ fn test_windowed_average_account_opens_with_its_pool() {
   Assets:Cash     60 USD
   Income:Gains
 "#;
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(POOL);
     let path = f.path().to_str().unwrap();
     assert_windowed_reports_run(&bin, path, "2020-01-05", "AVERAGE");
@@ -1086,7 +1086,7 @@ fn test_windowed_reports_run_on_the_ledgers_that_failed() {
         ));
     }
 
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     for (name, from, source) in &cases {
         let f = write_fixture(source);
         let path = f.path().to_str().unwrap();
@@ -1134,7 +1134,7 @@ fn test_windowed_reports_run_over_a_total_cost_lot() {
   Assets:Cash     1 USD
   Assets:Broker  -1 USD
 "#;
-    let bin = require_rledger!();
+    let bin = common::rledger_binary();
     let f = write_fixture(TOTAL_COST);
     let path = f.path().to_str().unwrap();
     assert_windowed_reports_run(&bin, path, "2020-02-01", "total cost");
@@ -1159,4 +1159,180 @@ fn test_windowed_reports_run_over_a_total_cost_lot() {
         .map(|p| p["amount"].as_str().unwrap())
         .collect();
     assert_eq!(contra, ["-99.99999999999999999999999999", "100"], "{v}");
+}
+
+/// #3260: a sale flagged `!` on the day of the `*` buy of its lot. The
+/// window's clamp broke a day's ties by each entry's Display string, so the
+/// sale (`!` sorts before `*`) was booked before the buy and the report
+/// refused a ledger `check` and bean-check accept (`No matching lot`).
+const SALE_FLAGGED_AHEAD_OF_ITS_BUY: &str = r#"
+2020-01-01 open Assets:Broker "STRICT"
+2020-01-01 open Assets:Cash
+2020-01-01 open Income:Gains
+
+2020-01-30 * "Buy"
+  Assets:Broker  56 BOLT {143 USD}
+  Assets:Cash  -8008 USD
+
+2020-01-30 ! "Sell"
+  Assets:Broker  -19 BOLT {} @ 150 USD
+  Assets:Cash  2850 USD
+  Income:Gains  -133 USD
+"#;
+
+/// #3260, the same with both flagged `*`: the narrations alone ("Apple"
+/// before "Zebra") sorted the sale ahead of its buy.
+const SALE_NARRATED_AHEAD_OF_ITS_BUY: &str = r#"
+2020-01-01 open Assets:Broker "FIFO"
+2020-01-01 open Assets:Cash
+2020-01-01 open Income:Gains
+
+2020-09-12 * "Zebra buy"
+  Assets:Broker  6 BOLT {250 USD}
+  Assets:Cash  -1500 USD
+
+2020-09-12 * "Apple sell"
+  Assets:Broker  -2 BOLT {} @ 260 USD
+  Assets:Cash  520 USD
+  Income:Gains
+"#;
+
+/// `balances` restricted to the accounts `pick` selects.
+fn only(balances: &Balances, pick: impl Fn(&str) -> bool) -> Balances {
+    balances
+        .iter()
+        .filter(|(account, _)| pick(account))
+        .map(|(account, positions)| (account.clone(), positions.clone()))
+        .collect()
+}
+
+/// `report <name> -f json --from <from>`'s account rows, as [`Balances`].
+fn report_rows(bin: &PathBuf, path: &str, report: &str, from: &str) -> Balances {
+    let v = json(bin, &["report", path, "-f", "json", report, "--from", from]);
+    balances_from_rows(v["accounts"].as_array().unwrap(), "amount")
+}
+
+/// A day's transactions are booked in the order `check` books them (the
+/// file's), whatever their flags and narrations, by every windowed report,
+/// whether the window starts on that day or before it. The figures are
+/// beancount 3.2.3's `clamp_opt(entries, <from>, …)`, realized, which keeps
+/// the buy ahead of the sale.
+#[test]
+fn test_windowed_reports_keep_a_days_file_order() {
+    let bin = common::rledger_binary();
+    for (label, source, windows, want) in [
+        (
+            "sale flagged !",
+            SALE_FLAGGED_AHEAD_OF_ITS_BUY,
+            ["2020-01-28", "2020-01-30"],
+            oracle(&[
+                ("Assets:Broker", "BOLT {143 USD}", "37"),
+                ("Assets:Cash", "USD", "-5158"),
+                ("Income:Gains", "USD", "-133"),
+            ]),
+        ),
+        (
+            "sale narrated first",
+            SALE_NARRATED_AHEAD_OF_ITS_BUY,
+            ["2020-09-01", "2020-09-12"],
+            oracle(&[
+                ("Assets:Broker", "BOLT {250 USD}", "4"),
+                ("Assets:Cash", "USD", "-980"),
+                ("Income:Gains", "USD", "-20"),
+            ]),
+        ),
+    ] {
+        let f = write_fixture(source);
+        let path = f.path().to_str().unwrap();
+        for from in windows {
+            let label = format!("{label}, --from {from}");
+            assert_windowed_reports_run(&bin, path, from, &label);
+            assert_eq!(
+                nonzero(balances_report(&bin, f.path(), &["--from", from])),
+                want,
+                "{label}: balances",
+            );
+            assert_eq!(
+                nonzero(report_rows(&bin, path, "balsheet", from)),
+                only(&want, |a| a.starts_with("Assets:"))
+                    .into_iter()
+                    .chain([(
+                        "Equity:Earnings:Current".to_string(),
+                        at_cost(&want, |a| a.starts_with("Income:")),
+                    )])
+                    .collect(),
+                "{label}: balsheet",
+            );
+            assert_eq!(
+                nonzero(report_rows(&bin, path, "income", from)),
+                only(&want, |a| a.starts_with("Income:")),
+                "{label}: income",
+            );
+            // The journal lists the day as the file does.
+            let v = json(
+                &bin,
+                &["report", path, "-f", "json", "journal", "--from", from],
+            );
+            let narrations: Vec<&str> = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["narration"].as_str().unwrap())
+                .collect();
+            let want_order: &[&str] = if source == SALE_FLAGGED_AHEAD_OF_ITS_BUY {
+                &["Buy", "Sell"]
+            } else {
+                &["Zebra buy", "Apple sell"]
+            };
+            assert_eq!(narrations, want_order, "{label}: journal");
+        }
+    }
+}
+
+/// #3260's panic, minimized. `check_closing` rewrites the stream, and a
+/// plugin's round trip drops booking's per-posting decisions. With the day
+/// out of order the undecided sale opened a short, the undecided buy then
+/// reduced it by more than it held, and `apply`'s rollback guard, which
+/// counted a positive posting as a possible reduction only when booking had
+/// recorded it as one, had opened no undo log: `report balances` panicked
+/// (`rollback_needed() returned false`). Every windowed report now runs,
+/// with beancount 3.2.3's `clamp_opt` figures.
+#[test]
+fn test_windowed_reports_run_after_a_plugin_rewrite() {
+    const REWRITTEN: &str = r#"
+plugin "beancount.plugins.check_closing"
+
+2020-01-01 open Assets:Broker "STRICT"
+2020-01-01 open Assets:Cash
+2020-01-01 open Income:Gains
+
+2020-01-30 * "Buy"
+  Assets:Broker  56 BOLT {143 USD}
+  Assets:Cash  -8008 USD
+
+2020-01-30 ! "Sell"
+  Assets:Broker  -19 BOLT {} @ 150 USD
+  Assets:Cash  2850 USD
+  Income:Gains  -133 USD
+
+2020-02-01 * "Sell the rest"
+  Assets:Broker  -37 BOLT {} @ 150 USD
+    closing: TRUE
+  Assets:Cash  5550 USD
+  Income:Gains  -259 USD
+"#;
+    let bin = common::rledger_binary();
+    let f = write_fixture(REWRITTEN);
+    let path = f.path().to_str().unwrap();
+    for from in ["2020-01-28", "2020-01-30"] {
+        assert_windowed_reports_run(&bin, path, from, "check_closing");
+        assert_eq!(
+            nonzero(balances_report(&bin, f.path(), &["--from", from])),
+            oracle(&[
+                ("Assets:Cash", "USD", "392"),
+                ("Income:Gains", "USD", "-392")
+            ]),
+            "--from {from}",
+        );
+    }
 }

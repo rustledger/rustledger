@@ -60,7 +60,7 @@ jobs:
           cargo test -p rustledger --test plugin_conformance --test python_plugin_wasi -- --nocapture 2>&1 | tee plugin-tests.log
       - name: Fail on silent skips
         run: |
-          if grep -Eq "Skipping: CPython WASI runtime unavailable|Skipping: conformance WASM guests unavailable|Skipping: rledger binary not found" plugin-tests.log; then
+          if grep -Eq "Skipping: CPython WASI runtime unavailable|Skipping: conformance WASM guests unavailable" plugin-tests.log; then
             echo "::error::plugin suites skipped on ${{ matrix.os }} despite RLEDGER_REQUIRE_*"
             exit 1
           fi

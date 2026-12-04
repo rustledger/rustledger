@@ -269,9 +269,9 @@ impl<'s> Recorder<'s> {
     /// and ends at `end` (stripped frame): no flag, no walk trigger, no
     /// invalid date. Such an item gives no check and no pass anything to
     /// report.
-    /// Tree-less loader parse (ADR-0012), debug builds: what [`Self::take_chunk`]
+    /// Tree-less loader parse (ADR-0012), for the drift guards (debug builds,
+    /// and verify mode): what [`Self::take_chunk`]
     /// will take for the clean item from `start` to `end`, without taking it.
-    #[cfg(debug_assertions)]
     pub(super) fn peek_clean(&self, start: usize, end: usize) -> LineChecks {
         LineChecks {
             comments: self

@@ -49,6 +49,7 @@ pub mod decimal;
 pub mod directive;
 pub mod display_context;
 pub mod extract;
+pub mod fast_paths;
 pub mod format;
 pub mod identifiers;
 pub mod implicit_prices;
@@ -90,7 +91,7 @@ pub use directive::{
     booking_sort_key, meta_value_as_bool, parse_bool_word, parse_precision_meta, sort_directives,
 };
 pub use display_context::{
-    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision,
+    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision, push_decimal,
 };
 pub use extract::{
     DEFAULT_CURRENCIES, extract_accounts, extract_accounts_iter, extract_currencies,

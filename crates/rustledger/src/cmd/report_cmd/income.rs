@@ -1,6 +1,6 @@
 //! Income statement report - Income and Expenses.
 
-use super::{OutputFormat, csv_escape, json_escape};
+use super::{NumberFormats, OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
 use rustledger_core::{DisplayContext, Inventory};
@@ -68,9 +68,13 @@ pub(super) fn report_income<W: Write>(
         rows
     }
 
-    let mut all_rows = Vec::new();
-    all_rows.extend(collect_rows("Income", &income, ctx));
-    all_rows.extend(collect_rows("Expenses", &expenses, ctx));
+    // The CSV and JSON rows, built only for those formats: text writes its
+    // rows straight from the balances.
+    let all_rows = || {
+        let mut all_rows = collect_rows("Income", &income, ctx);
+        all_rows.extend(collect_rows("Expenses", &expenses, ctx));
+        all_rows
+    };
 
     // Net income = -(Income) - Expenses (income is negative in double-entry)
     let income_totals = sum_by_currency(&income);
@@ -86,6 +90,7 @@ pub(super) fn report_income<W: Write>(
     match format {
         OutputFormat::Csv => {
             writeln!(writer, "section,account,amount,currency")?;
+            let all_rows = all_rows();
             for (section, account, amount, currency) in &all_rows {
                 // `csv_escape(amount)`: with `render_commas` the formatted
                 // number contains thousands separators (review catch).
@@ -106,6 +111,7 @@ pub(super) fn report_income<W: Write>(
         OutputFormat::Json => {
             writeln!(writer, "{{")?;
             writeln!(writer, r#"  "accounts": ["#)?;
+            let all_rows = all_rows();
             for (i, (section, account, amount, currency)) in all_rows.iter().enumerate() {
                 let comma = if i < all_rows.len() - 1 { "," } else { "" };
                 writeln!(
@@ -138,21 +144,27 @@ pub(super) fn report_income<W: Write>(
             ) -> Result<BTreeMap<rustledger_core::Currency, Decimal>> {
                 writeln!(writer, "{title}")?;
                 writeln!(writer, "{}", "-".repeat(60))?;
+                // Each row laid out by hand into one reused line, its number
+                // written in place ([`NumberFormats`]): `fmt` pads one `char`
+                // at a time. The currency is NOT padded: it was written as
+                // `{:>4}` of a `Currency`, whose `Display` ignores the width.
+                let mut formats = NumberFormats::new(ctx);
+                let mut line = String::new();
                 for (account, inventory) in balances {
                     if inventory.is_empty() {
                         continue;
                     }
                     for position in inventory.positions() {
-                        writeln!(
-                            writer,
-                            "  {:>12} {:>4}  {}",
-                            ctx.format_amount_number(
-                                position.units.number,
-                                &position.units.currency
-                            ),
-                            position.units.currency,
-                            account
-                        )?;
+                        let currency = position.units.currency.as_str();
+                        line.clear();
+                        line.push_str("  ");
+                        formats.push_right(position.units.number, currency, 12, &mut line);
+                        line.push(' ');
+                        line.push_str(currency);
+                        line.push_str("  ");
+                        line.push_str(account.as_str());
+                        line.push('\n');
+                        writer.write_all(line.as_bytes())?;
                     }
                 }
                 let mut totals: BTreeMap<rustledger_core::Currency, Decimal> = BTreeMap::new();

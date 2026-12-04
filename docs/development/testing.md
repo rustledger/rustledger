@@ -295,6 +295,7 @@ observable, so a future divergence fails it.
 | `streamed_parse_parity`, `fuzz_streamed_eq_whole` | The streamed and parallel parse against the whole-tree parse |
 | `fuzz_green_eq_red` | The parser's green tree against its red-tree conversion |
 | `fuzz_format_roundtrip` and the formatter round-trip properties | That formatting never changes what a file means |
+| Verify mode (`RLEDGER_VERIFY=1`, the nightly `verify-mode` job) | Every performance fast path against its canonical path, in the release binary; see [Fast-path switches and verify mode](verify-mode.md) |
 
 ### 7. Random-Ledger Differentials
 

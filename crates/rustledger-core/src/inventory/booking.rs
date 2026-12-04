@@ -14,6 +14,7 @@ use super::{
     BookingError, BookingMethod, BookingResult, Inventory, LotOrder, MatchedLots, OverflowError,
     check_average_spec_date_or_label,
 };
+use crate::fast_paths::FastPath;
 use crate::{Amount, Cost, CostSpec, Currency, Position};
 
 /// Which lots ordered selection may draw from.
@@ -150,7 +151,36 @@ fn weighted_average_cost(
     total_units: Decimal,
     total_units_exact: bool,
 ) -> Result<Option<(Decimal, Currency)>, BookingError> {
-    weighted_average_cost_with(positions, total_units, total_units_exact, true)
+    if crate::fast_paths::plain(FastPath::Average) {
+        return weighted_average_cost_with(positions, total_units, total_units_exact, true);
+    }
+    weighted_average_cost_switched(positions, total_units, total_units_exact)
+}
+
+/// [`weighted_average_cost`] with the AVERAGE fast paths off
+/// ([`FastPath::Average`]): the `Decimal` tier always runs. Under verify mode,
+/// both, held to the same answer.
+#[cold]
+#[inline(never)]
+fn weighted_average_cost_switched(
+    positions: &[&Position],
+    total_units: Decimal,
+    total_units_exact: bool,
+) -> Result<Option<(Decimal, Currency)>, BookingError> {
+    let canonical = weighted_average_cost_with(positions, total_units, total_units_exact, false);
+    if !crate::fast_paths::on(FastPath::Average) {
+        return canonical;
+    }
+    let fast = weighted_average_cost_with(positions, total_units, total_units_exact, true);
+    crate::verify_assert_eq!(
+        FastPath::Average,
+        format!("{fast:?}"),
+        format!("{canonical:?}"),
+        "the weighted average cost with the Decimal tier skipped (provably_escalates) \
+         differs from the tier run, for a pool of {} lots",
+        positions.len()
+    );
+    fast
 }
 
 /// [`weighted_average_cost`], with the `Decimal` tier's skip
@@ -276,11 +306,30 @@ fn weighted_average_cost_with(
             .iter()
             .filter_map(|p| p.cost.as_ref().map(|c| (p.units.number, c.number)))
     };
-    let numerator = average_numerator_i128(terms()).unwrap_or_else(|| {
+    let in_big = || {
         terms()
             .map(|(units, cost)| crate::to_bigdecimal(units) * crate::to_bigdecimal(cost))
             .sum::<bigdecimal::BigDecimal>()
-    });
+    };
+    // The `i128` numerator is an AVERAGE fast path (`FastPath::Average`):
+    // off, the `BigDecimal` sum; under verify mode, both, the same digits at
+    // the same scale.
+    let numerator = if crate::fast_paths::plain(FastPath::Average) {
+        average_numerator_i128(terms()).unwrap_or_else(in_big)
+    } else if !crate::fast_paths::on(FastPath::Average) {
+        in_big()
+    } else {
+        let canonical = in_big();
+        if let Some(fast) = average_numerator_i128(terms()) {
+            crate::verify_assert_eq!(
+                FastPath::Average,
+                fast.as_bigint_and_scale(),
+                canonical.as_bigint_and_scale(),
+                "the average's numerator built in i128 differs from the BigDecimal sum"
+            );
+        }
+        canonical
+    };
     // `numerator / exact_total` rounded into a `Decimal` through its plain
     // string, as before, without the 100-digit division (see
     // `quotient_to_decimal`). The parse rounds to what a `Decimal` can hold
@@ -760,9 +809,26 @@ impl Inventory {
                 .plan_strict_with_size(units, &spec, costs)
                 .map(|(r, _)| r),
             // The spec check `reduce` makes for AVERAGE first, then the plan.
-            BookingMethod::Average => {
+            // Planned (`FastPath::Average`); off, a copy reduced as before
+            // #3227, and under verify mode both, held to the same result.
+            BookingMethod::Average if crate::fast_paths::plain(FastPath::Average) => {
                 check_average_spec_date_or_label(&spec, units)?;
                 self.plan_average(units).map(|(r, _)| r)
+            }
+            BookingMethod::Average => {
+                let canonical = self.clone().reduce(units, cost_spec, method);
+                if crate::fast_paths::on(FastPath::Average) {
+                    let planned = check_average_spec_date_or_label(&spec, units)
+                        .and_then(|()| self.plan_average(units).map(|(r, _)| r));
+                    crate::verify_assert_eq!(
+                        FastPath::Average,
+                        format!("{planned:?}"),
+                        format!("{canonical:?}"),
+                        "plan_average's preview of a sale of {units} differs from the \
+                         reduction of a copy"
+                    );
+                }
+                canonical
             }
             BookingMethod::None => self.clone().reduce(units, cost_spec, method),
         }
@@ -1704,7 +1770,12 @@ impl Inventory {
             on_average_reduced_side(p, units)
                 || (p.units.currency == units.currency && p.is_empty())
         };
-        if self.ordered_index.is_some() || !self.positions.is_owned() {
+        // Keeping the index in step is an AVERAGE fast path
+        // (`FastPath::Average`); off, every sale rebuilds it, as before #3227.
+        if !crate::fast_paths::on(FastPath::Average)
+            || self.ordered_index.is_some()
+            || !self.positions.is_owned()
+        {
             self.positions.retain(|p| !gone(p));
             if let Some((remainder, rest)) = plan.remainder {
                 let slot = self.positions.push_slot(remainder);

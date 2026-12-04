@@ -1,15 +1,14 @@
 //! Journal report - Transaction journal/register.
 
-use super::{OutputFormat, csv_escape, json_escape};
+use super::{OutputFormat, csv_escape, json_escape, push_padded};
 use anyhow::Result;
 use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;
 use rustledger_core::{
     AmountNumberFormat, Directive, DisplayContext, OverflowError, Posting, checked_add_exact,
-    decimal_from_big_exact, decimal_from_big_python_scale, to_bigdecimal,
+    decimal_from_big_exact, decimal_from_big_python_scale, push_decimal, to_bigdecimal,
 };
 use rustledger_ops::clamp::is_opening_summary;
-use std::fmt::Write as _;
 use std::io::Write;
 
 /// One currency of a [`RunningTotal`]: its number, its rendering
@@ -61,17 +60,25 @@ struct RunningTotal<'a> {
     moved: bool,
     /// A currency was added or removed since: `shown` is rebuilt, not patched.
     rebuild: bool,
+    /// Whether a moved currency is spliced in (`FastPath::RegisterSplice`);
+    /// off, every currency is rendered again on every row.
+    splice: bool,
+    /// Verify mode: every spliced total is compared with a full render.
+    verify: bool,
 }
 
 impl<'a> RunningTotal<'a> {
     /// An empty total, shown through `ctx`.
-    const fn new(ctx: &'a DisplayContext) -> Self {
+    fn new(ctx: &'a DisplayContext) -> Self {
+        use rustledger_core::fast_paths::{self, FastPath};
         Self {
             ctx,
             balances: Vec::new(),
             shown: String::new(),
             moved: false,
             rebuild: false,
+            splice: fast_paths::on(FastPath::RegisterSplice),
+            verify: fast_paths::verifying(),
         }
     }
 
@@ -167,8 +174,14 @@ impl<'a> RunningTotal<'a> {
             return &self.shown;
         }
         self.moved = false;
-        if self.rebuild {
+        if self.rebuild || !self.splice {
             self.rebuild = false;
+            if !self.splice {
+                // The splice switched off: every currency rendered again.
+                for balance in &mut self.balances {
+                    balance.stale = true;
+                }
+            }
             self.shown.clear();
             for (i, balance) in self.balances.iter_mut().enumerate() {
                 if balance.stale {
@@ -203,7 +216,29 @@ impl<'a> RunningTotal<'a> {
                 balance.end = balance.start + new_len;
             }
         }
+        if self.verify {
+            self.verify_splice();
+        }
         &self.shown
+    }
+
+    /// Verify mode: the spliced total is the one every currency rendered
+    /// afresh and joined gives.
+    #[cold]
+    #[inline(never)]
+    fn verify_splice(&self) {
+        let full = self
+            .balances
+            .iter()
+            .map(Balance::fresh)
+            .collect::<Vec<_>>()
+            .join(", ");
+        rustledger_core::verify_assert_eq!(
+            rustledger_core::fast_paths::FastPath::RegisterSplice,
+            self.shown,
+            full,
+            "the register's spliced running total differs from a full render"
+        );
     }
 }
 
@@ -224,14 +259,28 @@ impl Balance<'_> {
     /// 28-digit context and quantizes that, rounding twice; the two differ
     /// only when the 28-digit sum lands on a half at the display precision.
     fn rerender(&mut self) {
-        self.rendered.clear();
-        match &self.exact {
-            None => self.format.push_to(self.number, &mut self.rendered),
-            Some(exact) => push_exact(exact, self.format, &mut self.rendered),
-        }
-        self.rendered.push(' ');
-        self.rendered.push_str(self.currency);
+        let mut rendered = std::mem::take(&mut self.rendered);
+        rendered.clear();
+        self.render_into(&mut rendered);
+        self.rendered = rendered;
         self.stale = false;
+    }
+
+    /// [`Self::rerender`]'s rendering, appended to `out`.
+    fn render_into(&self, out: &mut String) {
+        match &self.exact {
+            None => self.format.push_to(self.number, out),
+            Some(exact) => push_exact(exact, self.format, out),
+        }
+        out.push(' ');
+        out.push_str(self.currency);
+    }
+
+    /// The rendering made afresh, for verify mode's comparison.
+    fn fresh(&self) -> String {
+        let mut out = String::new();
+        self.render_into(&mut out);
+        out
     }
 }
 
@@ -254,30 +303,6 @@ fn push_exact(exact: &BigDecimal, format: AmountNumberFormat, out: &mut String) 
         // to the rounding.
         Some(number) => format.push_to(number, out),
         None => out.push_str(&rounded.to_plain_string()),
-    }
-}
-
-/// Append `s` padded with spaces to `width` chars, as `{:width$}` (or, with
-/// `right`, `{:>width$}`) would: the width counts `char`s, and a longer `s`
-/// is never cut.
-fn push_padded(out: &mut String, s: &str, width: usize, right: bool) {
-    let fill = width.saturating_sub(s.chars().count());
-    if right {
-        push_spaces(out, fill);
-    }
-    out.push_str(s);
-    if !right {
-        push_spaces(out, fill);
-    }
-}
-
-/// Append `n` spaces, a slice at a time rather than a `char` at a time.
-fn push_spaces(out: &mut String, mut n: usize) {
-    const SPACES: &str = "                                                                ";
-    while n > 0 {
-        let k = n.min(SPACES.len());
-        out.push_str(&SPACES[..k]);
-        n -= k;
     }
 }
 
@@ -481,7 +506,7 @@ pub(super) fn report_journal<W: Write>(
                 .max()
                 .unwrap_or(3);
 
-            // Reused for every posting line of the running register.
+            // Reused for every posting line.
             let mut number = String::new();
             let mut line = String::new();
             for txn in entries_to_show {
@@ -502,8 +527,7 @@ pub(super) fn report_journal<W: Write>(
                         number.clear();
                         let currency = match posting.amount() {
                             Some(amount) => {
-                                // Writing to a `String` cannot fail.
-                                let _ = write!(number, "{}", amount.number);
+                                push_decimal(amount.number, &mut number);
                                 amount.currency.as_str()
                             }
                             None => "",
@@ -530,16 +554,22 @@ pub(super) fn report_journal<W: Write>(
                             writer.write_all(total.as_bytes())?;
                         }
                         writer.write_all(b"\n")?;
-                    } else if let Some(amount) = posting.amount() {
-                        writeln!(
-                            writer,
-                            "  {:50} {:>12} {}",
-                            posting.account.as_str(),
-                            amount.number,
-                            amount.currency
-                        )?;
                     } else {
-                        writeln!(writer, "  {:50}", posting.account.as_str())?;
+                        // `  {:50} {:>12} {}` (`  {:50}` with no amount), padded
+                        // by hand like the running register's lines.
+                        line.clear();
+                        line.push_str("  ");
+                        push_padded(&mut line, posting.account.as_str(), 50, false);
+                        if let Some(amount) = posting.amount() {
+                            number.clear();
+                            push_decimal(amount.number, &mut number);
+                            line.push(' ');
+                            push_padded(&mut line, &number, 12, true);
+                            line.push(' ');
+                            line.push_str(amount.currency.as_str());
+                        }
+                        line.push('\n');
+                        writer.write_all(line.as_bytes())?;
                     }
                 }
                 writeln!(writer)?;

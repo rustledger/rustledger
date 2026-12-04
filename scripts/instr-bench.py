@@ -104,6 +104,7 @@ DEFAULT_TIMEOUT = 600
 
 Q_JOURNAL = "SELECT date, payee, account, position, balance WHERE account ~ 'Assets:Bank'"
 Q_GROUPBY = "SELECT account, sum(position) GROUP BY account ORDER BY account"
+Q_JOURNAL_LOTS = "SELECT date, account, position, balance WHERE account ~ 'Assets:Broker:HOOL'"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -217,6 +218,15 @@ WORKLOADS: tuple[Workload, ...] = (
         "investment",
         ("query", "{file}", Q_GROUPBY),
         why="BQL GROUP BY over lots at cost",
+    ),
+    Workload(
+        "query-json/journal/investment",
+        "investment",
+        ("query", "-f", "json", "{file}", Q_JOURNAL_LOTS),
+        why="BQL running balance over one ticker's lots, as JSON: every row carries every "
+        "lot still held, so the output is quadratic in the ledger (~170 MB here). The JSON "
+        "was built whole in memory before it was written, ~20x its size, and ran out of "
+        "memory on the full `investment` ledger (#3261)",
     ),
     Workload(
         "report/register/hledger",

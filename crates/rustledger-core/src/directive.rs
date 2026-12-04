@@ -2160,7 +2160,13 @@ mod tests {
     #[cfg(feature = "rkyv")]
     #[test]
     fn meta_value_archived_bytes_snapshot() {
-        let archive = |mv: &MetaValue| rkyv::to_bytes::<rkyv::rancor::Error>(mv).unwrap().to_vec();
+        // Under a string-table scope, as every archive holding an `InternedStr`
+        // is written: an `Account` or `Currency` archives as its table index.
+        let archive = |mv: &MetaValue| {
+            crate::intern::serialize_with_string_table(|| {
+                rkyv::to_bytes::<rkyv::rancor::Error>(mv).unwrap().to_vec()
+            })
+        };
 
         // Same-payload pairs are deliberate so pairwise distinctness exercises the
         // discriminant, not the payload.

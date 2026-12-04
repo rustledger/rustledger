@@ -93,8 +93,9 @@ fn test_load_metadata_keys_share_one_allocation() {
 
 #[test]
 fn test_cache_hit_metadata_keys_share_one_allocation() {
-    // The cache-hit path deserializes under an `InternScope` instead of
-    // running the dedup pass, so it has to establish the same sharing.
+    // The cache-hit path restores strings from the archive's string table
+    // instead of running the dedup pass, so it has to establish the same
+    // sharing.
     for var in [
         rustledger_loader::CACHE_FILENAME_ENV,
         rustledger_loader::DISABLE_CACHE_ENV,

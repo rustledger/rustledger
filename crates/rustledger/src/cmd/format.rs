@@ -311,9 +311,13 @@ fn format_file<W: Write>(
     // Track whether the input was valid UTF-8. If not, `from_utf8_lossy`
     // replaced bytes with U+FFFD, so writing the formatted output would rewrite
     // the file even if the formatted text equals the lossy-decoded original —
-    // `--check` must report that as "needs formatting" (see below).
-    let had_invalid_utf8 = std::str::from_utf8(&bytes).is_err();
-    let original_content = String::from_utf8_lossy(&bytes).into_owned();
+    // `--check` must report that as "needs formatting" (see below). Valid
+    // UTF-8 (nearly every ledger) is validated once and taken as it is, not
+    // validated again and copied by the lossy decode.
+    let (original_content, had_invalid_utf8) = match String::from_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+    };
 
     // On the last file before `rledger` exits, the parses are not freed: the
     // exit frees them for nothing, where dropping them walks every

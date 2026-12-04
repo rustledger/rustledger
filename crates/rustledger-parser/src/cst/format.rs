@@ -68,7 +68,7 @@
 //! No `FormatConfig` parameter. One canonical form, no knobs.
 
 use super::certify::{self, FormatReport, Item, Plan};
-use crate::cst::ast::{self, AstNode, AstToken, MetaEntry, SourceFile};
+use crate::cst::ast::{self, AstNode, AstToken, SourceFile};
 
 /// Pre-computed alignment data for a whole source file.
 ///
@@ -326,13 +326,32 @@ fn format_certified_frontend(
     options: FormatOptions<'_>,
     at_exit: bool,
 ) -> (String, FormatReport) {
+    format_certified_cached(source, cached, None, options, at_exit)
+}
+
+/// [`format_certified_frontend`], with `cache` the tree cache `cached` was
+/// parsed with (if any), which the certifier's parse of the output carries
+/// on with.
+fn format_certified_cached(
+    source: &str,
+    cached: Option<&crate::ParseResult>,
+    cache: Option<super::tree_builder::TreeCache>,
+    options: FormatOptions<'_>,
+    at_exit: bool,
+) -> (String, FormatReport) {
     let frontend = Beancount {
         options,
         keep: None,
         at_exit,
+        cache: std::cell::Cell::new(cache),
     };
-    let input = Reading::new(source, cached, None);
-    certify::format_certified(&frontend, &input)
+    let input = frontend.reading(source, cached);
+    let result = certify::format_certified(&frontend, &input);
+    if at_exit {
+        std::mem::forget(input);
+        std::mem::forget(frontend);
+    }
+    result
 }
 
 /// The beancount frontend of the certified formatter: how a beancount text
@@ -350,6 +369,13 @@ pub(super) struct Beancount<'o> {
     /// process exit frees it at no cost. Never set for a library caller,
     /// which would leak it.
     at_exit: bool,
+    /// The tree cache the frontend parses every text with. The output the
+    /// certifier reads back holds mostly the input's tokens (its accounts,
+    /// currencies, dates, numbers, strings and keys), which a cache shared
+    /// with the input's parse finds instead of building again. A cache only
+    /// decides which equal tree elements are shared (see `tree_builder`):
+    /// every parse is the parse it would be with a fresh cache.
+    cache: std::cell::Cell<Option<super::tree_builder::TreeCache>>,
 }
 
 /// A parse the formatter reads, borrowed from the caller or its own.
@@ -381,20 +407,29 @@ pub(super) struct Reading<'s> {
     range: Option<(usize, usize)>,
 }
 
-impl<'s> Reading<'s> {
-    /// Read `source`, reusing `cached` (a parse of `source`) if given. `keep`
-    /// is the range formatting's byte counts kept at either end.
-    fn new(
-        source: &'s str,
-        cached: Option<&'s crate::ParseResult>,
-        keep: Option<(usize, usize)>,
-    ) -> Self {
+impl Beancount<'_> {
+    /// Read `source`, reusing `cached` (a parse of `source`) if given, else
+    /// parsing it with the frontend's tree cache.
+    fn reading<'s>(&self, source: &'s str, cached: Option<&'s crate::ParseResult>) -> Reading<'s> {
         // The full parse, not just the tree: its errors locate the directives
         // that must be copied verbatim (#2794).
         let parsed = cached.map_or_else(
-            || Parsed::Owned(Box::new(crate::parse_without_occurrences(source))),
+            || {
+                let mut cache = self.cache.take();
+                let parsed = super::convert::parse_without_occurrences_cached(source, &mut cache);
+                self.cache.set(cache);
+                Parsed::Owned(Box::new(parsed))
+            },
             Parsed::Borrowed,
         );
+        Reading::new(source, parsed, self.keep)
+    }
+}
+
+impl<'s> Reading<'s> {
+    /// The reading of `source`, parsed as `parsed`. `keep` is the range
+    /// formatting's byte counts kept at either end.
+    fn new(source: &'s str, parsed: Parsed<'s>, keep: Option<(usize, usize)>) -> Self {
         let broken = ErrorRanges::new(&parsed);
         let bom = if parsed.has_leading_bom { 3 } else { 0 };
         let range = keep.map(|(prefix, suffix)| {
@@ -425,7 +460,7 @@ impl certify::Frontend for Beancount<'_> {
     type Meaning<'r> = super::meaning::Meaning<'r>;
 
     fn read<'s>(&'s self, text: &'s str) -> Reading<'s> {
-        Reading::new(text, None, self.keep)
+        self.reading(text, None)
     }
 
     fn text<'r>(&self, reading: &'r Reading<'_>) -> &'r str {
@@ -747,7 +782,9 @@ fn try_format(
 ) -> Result<String, Vec<crate::ParseError>> {
     // Without the LSP's occurrence indices: the formatter never reads them,
     // and the parse is otherwise `parse`'s, its errors included.
-    let result = crate::parse_without_occurrences(source);
+    // With a tree cache the certifier's parse of the output carries on with.
+    let mut cache = None;
+    let result = super::convert::parse_without_occurrences_cached(source, &mut cache);
     if !result.errors.is_empty() {
         return Err(result.errors);
     }
@@ -757,7 +794,7 @@ fn try_format(
         grouping: style,
         ..FormatOptions::default()
     };
-    let (out, _) = format_certified_frontend(source, Some(&result), options, at_exit);
+    let (out, _) = format_certified_cached(source, Some(&result), cache, options, at_exit);
     if at_exit {
         std::mem::forget(result);
     }
@@ -1229,6 +1266,12 @@ impl Out {
     /// ending.
     fn push_str(&mut self, s: &str) {
         self.text.push_str(s);
+    }
+
+    /// Write `n` spaces (a posting's alignment padding): what `n` calls of
+    /// `push(' ')` write, in one extension of the text.
+    fn push_spaces(&mut self, n: usize) {
+        self.text.extend(std::iter::repeat_n(' ', n));
     }
 
     /// The text written so far, to append copied text to in place (as
@@ -1806,8 +1849,9 @@ pub fn format_parsed_range_with_options(
         options,
         keep: Some((prefix, suffix)),
         at_exit: false,
+        cache: std::cell::Cell::new(None),
     };
-    let input = Reading::new(&source, Some(parse_result), Some((prefix, suffix)));
+    let input = frontend.reading(&source, Some(parse_result));
     let (out, _) = certify::format_certified(&frontend, &input);
     // The text outside the snap is copied as written, so the output differs
     // from the source only between the same prefix and suffix. The edit
@@ -2000,14 +2044,27 @@ pub fn compute_alignment(sf: &SourceFile, style: GroupingStyle<'_>) -> PostingAl
     // participate in alignment. A file whose postings render no numbers
     // gets `PostingAlignment::default()`, matching the type docs.
     let mut any_aligned_posting = false;
-    for directive in sf.directives() {
-        let ast::Directive::Transaction(t) = directive else {
-            continue;
-        };
-        for child in t.syntax().children() {
-            let Some(p) = ast::Posting::cast(child) else {
+    // Over the green tree: the walk runs once per reading of every text the
+    // formatter reads (the input and the certifier's reading of the output),
+    // and a red walk allocates a cursor for every directive, posting and
+    // metadata entry on the way. The nodes visited are the ones
+    // `sf.directives()` casts to `Directive::Transaction` and, under each,
+    // the child nodes `Posting::cast` accepts.
+    let kind = |n: &rowan::GreenNodeData| {
+        <crate::BeancountLanguage as rowan::Language>::kind_from_raw(n.kind())
+    };
+    let transactions = sf
+        .syntax()
+        .green()
+        .children()
+        .filter_map(rowan::NodeOrToken::into_node)
+        .filter(|n| kind(n) == crate::SyntaxKind::TRANSACTION);
+    for t in transactions {
+        for child in t.children().filter_map(rowan::NodeOrToken::into_node) {
+            if kind(child) != crate::SyntaxKind::POSTING {
                 continue;
-            };
+            }
+            let p = ast::GreenPosting(child);
             let mut lhs = 0usize;
             if let Some((_, flag)) = p.flag_text() {
                 lhs += display_width(flag) + 1; // `! ` etc.
@@ -2824,7 +2881,9 @@ fn emit_transaction(
     // line of its own, it was a different comment (trailing in the input,
     // standalone in the output), and the certifier demoted the transaction.
     let mut tag_line_open = false;
-    for el in ast::children_with_green_tokens(d.syntax()) {
+    // Over the green children: only a posting is read through its red node
+    // (`emit_posting`), so a metadata entry gets no red cursor.
+    for el in ast::green_children(d.syntax()) {
         match el {
             rowan::NodeOrToken::Node(n) => {
                 if tag_line_open {
@@ -2833,10 +2892,16 @@ fn emit_transaction(
                 }
                 // A POSTING / META_ENTRY node is definitively past the header.
                 past_header = true;
-                if let Some(p) = ast::Posting::cast(n.clone()) {
-                    emit_posting(&p, align, group, out);
-                } else if let Some(m) = ast::MetaEntry::cast(n) {
-                    emit_meta_entry(&m, INDENT, group, out);
+                match n.kind() {
+                    crate::SyntaxKind::POSTING => {
+                        if let Some(p) = n.red().and_then(ast::Posting::cast) {
+                            emit_posting(&p, align, group, out);
+                        }
+                    }
+                    crate::SyntaxKind::META_ENTRY => {
+                        emit_meta_entry(n.green(), INDENT, group, out);
+                    }
+                    _ => {}
                 }
             }
             rowan::NodeOrToken::Token(t) => {
@@ -2938,9 +3003,7 @@ fn emit_posting(
             //      when numbers have different widths or signs.
             let field_pad = align.number_col.saturating_sub(col).max(2);
             let justify_pad = align.number_width.saturating_sub(display_width(&value));
-            for _ in 0..(field_pad + justify_pad) {
-                out.push(' ');
-            }
+            out.push_spaces(field_pad + justify_pad);
             out.push_str(&value);
             if let Some(c) = amt.currency_text() {
                 out.push(' ');
@@ -3008,7 +3071,7 @@ fn emit_posting(
     // (spliced above) is not duplicated here.
     let mut past_header = false;
     let mut seen_content = false;
-    for el in ast::children_with_green_tokens(p.syntax()) {
+    for el in ast::green_children(p.syntax()) {
         match el {
             rowan::NodeOrToken::Node(n) => {
                 // Header child nodes (AMOUNT / COST_SPEC / PRICE_ANNOTATION)
@@ -3017,8 +3080,8 @@ fn emit_posting(
                 // trailing comment, which follows the AMOUNT node, would be
                 // re-emitted here as a body comment. META_ENTRY nodes only
                 // appear in the body, after `past_header` is already set.
-                if let Some(m) = ast::MetaEntry::cast(n) {
-                    emit_meta_entry(&m, "    ", group, out);
+                if n.kind() == crate::SyntaxKind::META_ENTRY {
+                    emit_meta_entry(n.green(), "    ", group, out);
                 }
             }
             rowan::NodeOrToken::Token(t) => {
@@ -3460,12 +3523,12 @@ fn emit_meta_entries_of(node: &crate::SyntaxNode, group: GroupingStyle<'_>, out:
     // `emit_directive` — is not duplicated here.
     let mut past_header = false;
     let mut seen_content = false;
-    for el in node.children_with_tokens() {
+    for el in ast::green_children(node) {
         match el {
             rowan::NodeOrToken::Node(n) => {
                 past_header = true;
-                if let Some(entry) = MetaEntry::cast(n) {
-                    emit_meta_entry(&entry, INDENT, group, out);
+                if n.kind() == crate::SyntaxKind::META_ENTRY {
+                    emit_meta_entry(n.green(), INDENT, group, out);
                 }
             }
             rowan::NodeOrToken::Token(t) => {
@@ -3497,7 +3560,12 @@ fn emit_meta_entries_of(node: &crate::SyntaxNode, group: GroupingStyle<'_>, out:
 /// Two semantically-equivalent inputs (e.g. `foo: "bar"` and
 /// `foo:    "bar"`) produce byte-identical output — the
 /// gofmt-style invariant the file rustdoc promises.
-fn emit_meta_entry(m: &MetaEntry, indent: &str, group: GroupingStyle<'_>, out: &mut Out) {
+fn emit_meta_entry(
+    m: &rowan::GreenNodeData,
+    indent: &str,
+    group: GroupingStyle<'_>,
+    out: &mut Out,
+) {
     out.push_str(indent);
     // Split the META_ENTRY's non-trivia tokens into [META_KEY,
     // value*]. The META_KEY token already includes the trailing
@@ -3505,7 +3573,7 @@ fn emit_meta_entry(m: &MetaEntry, indent: &str, group: GroupingStyle<'_>, out: &
     // write_canonical_token_sequence so the spacing rules — unary +/-
     // tight, COMMA tight, paren-tight, NUMBER canonicalized — are
     // shared with the balance/price/cost-spec/posting-amount paths.
-    let mut content = ast::green_child_tokens(m.syntax()).filter(|t| {
+    let mut content = ast::green_node_tokens(m).filter(|t| {
         !matches!(
             t.kind(),
             crate::SyntaxKind::WHITESPACE | crate::SyntaxKind::NEWLINE
@@ -3514,7 +3582,9 @@ fn emit_meta_entry(m: &MetaEntry, indent: &str, group: GroupingStyle<'_>, out: &
     if let Some(key) = content.next() {
         out.push_str(key.text());
     }
-    let value_tokens: Vec<ast::GreenToken<'_>> = content.collect();
+    // On the stack for the usual value of a few tokens: this runs for every
+    // metadata entry, twice per certified format.
+    let value_tokens: smallvec::SmallVec<[ast::GreenToken<'_>; 8]> = content.collect();
     if !value_tokens.is_empty() {
         out.push(' ');
         // Written as copied text: the sequence holds no line ending of the

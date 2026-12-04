@@ -2719,6 +2719,29 @@ mod reduction_tests {
         assert_eq!(i.units("STK"), d(-1));
     }
 
+    /// The remainder an AVERAGE sale leaves is in the cost index, as every
+    /// lot is: a lot bought later at exactly its cost merges into it (#2118)
+    /// rather than standing beside it. `commit_average` pushes the remainder
+    /// into the index itself instead of rebuilding it; a debug build also
+    /// compares the index with a rebuilt one, a release build only has this.
+    #[test]
+    fn an_average_sales_remainder_merges_with_a_lot_at_its_cost() {
+        let undated = |units: i64, cost: i64| {
+            Position::with_cost(Amount::new(d(units), "STK"), Cost::new(d(cost), "USD"))
+        };
+        let mut i = mk([undated(1, 10), undated(1, 30)]);
+        i.reduce(
+            &sell_stk(1),
+            Some(&CostSpec::default()),
+            BookingMethod::Average,
+        )
+        .unwrap();
+        // One unit left at the average, 20 USD; buy another at 20 USD.
+        i.add(undated(1, 20)).unwrap();
+        assert_eq!(i.len(), 1, "one lot of 2 STK at 20 USD: {i:?}");
+        assert_eq!(i.units("STK"), d(2));
+    }
+
     /// A short lot's total is signed like its units, and covering it takes
     /// the total as a magnitude.
     #[test]

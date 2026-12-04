@@ -284,9 +284,8 @@ macro_rules! domain_newtype {
         // rkyv archive is `#[derive]`'d above using the field
         // attribute `#[rkyv(with = AsInternedStr)]` — same wrapper
         // pattern `Posting.account` (and every other `InternedStr`
-        // field) uses. That goes through `ArchivedString` via the
-        // `AsInternedStr` adapter, picking up bytecheck/CheckBytes
-        // for free.
+        // field) uses: an index into the archive's string table
+        // (`crate::intern::StringTable`).
     };
 }
 

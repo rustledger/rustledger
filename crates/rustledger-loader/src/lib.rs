@@ -875,8 +875,8 @@ impl Loader {
         //
         // This is the fresh-parse path, and it is the only one that needs
         // the walk. A cache hit has no per-file split to repair: it
-        // deserializes one archive under an `InternScope` (see
-        // `cache::load_cache_entry`), which interns as it builds and so
+        // restores every string from the archive's table of distinct
+        // strings (see `cache::load_cache_entry`), one `Arc` per text, and so
         // arrives at the same postcondition without a second pass. The
         // WASM parsed-ledger constructor has no scope either and calls
         // `reintern_plain_directives` for itself.

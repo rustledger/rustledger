@@ -458,6 +458,25 @@ impl CacheEntry {
     }
 }
 
+/// What a cache file archives after its header: the entry, then the table of
+/// the distinct strings its directives name.
+///
+/// Every `InternedStr` in the entry (each account, currency, payee, narration,
+/// tag, link and metadata key) archives as an index into that table
+/// ([`rustledger_core::intern::StringTable`]), so a hit validates and
+/// allocates each distinct string once instead of once per occurrence.
+type CacheFile<'a> = rustledger_core::intern::WithStringTable<'a, CacheEntry>;
+
+/// The archived form of a [`CacheFile`].
+type ArchivedCacheFile<'a> = rustledger_core::intern::ArchivedWithStringTable<'a, CacheEntry>;
+
+/// The archive [`write_cache_contents`] streams to disk for `entry`, built in
+/// memory instead.
+#[cfg(test)]
+fn archive_bytes(entry: &CacheEntry) -> rkyv::util::AlignedVec {
+    rustledger_core::intern::to_bytes_with_string_table(entry).expect("archive the entry")
+}
+
 /// Magic bytes to identify cache files.
 const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 
@@ -999,13 +1018,20 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     entry for such a file replays no error. Such a file has a parse error
 ///     and is never cached now. The layout is unchanged. `rustledger-wasm`
 ///     bumps its own version too.
+/// v91: LAYOUT moved. Every `InternedStr` (account, currency, payee,
+///     narration, tag, link, metadata key) archives as a `u32` index into a
+///     table of the distinct strings stored once after the entry
+///     ([`CacheFile`]), where each occurrence was its own string; a hit then
+///     validates and allocates each distinct string once. A v90 blob read as
+///     v91 would take string bytes for indices. `rustledger-wasm` archives the
+///     same directives, so it bumps its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 90;
+pub const CACHE_VERSION: u32 = 91;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1264,42 +1290,39 @@ pub fn load_cache_entry_in(main_file: &Path, env: &CacheEnv) -> Option<CacheEntr
     }
 
     // Read data, straight into a buffer aligned for every archived type.
-    // `rkyv::from_bytes` reads the archive in place, and `ArchivedMetaValue`
-    // (every `custom` value and metadata entry) needs 8-byte alignment. A
+    // rkyv reads the archive in place, and `ArchivedMetaValue` (every
+    // `custom` value and metadata entry) needs 8-byte alignment. A
     // `Vec<u8>` promises only 1; it worked because the system allocator
     // happens to hand back 16-aligned blocks, which nothing guarantees (the
     // WASM cache, whose archive sits after its header, failed on exactly this:
-    // #2934). The file format is unchanged.
+    // #2934).
     let mut data = rkyv::util::AlignedVec::<16>::new();
     data.resize(usize::try_from(header.data_len).ok()?, 0);
     file.read_exact(&mut data).ok()?;
 
-    // Deserialize
-    // Intern while deserializing rather than deduplicating afterwards.
-    // rkyv's deserializer carries no interner, so `AsInternedStr` handed
-    // every occurrence its own `Arc<str>` — 40,015 of them on a
-    // 10,000-transaction ledger holding a few dozen distinct strings — and
-    // the caller then walked every directive again through
-    // `reintern_directives` to collapse them. The scope establishes the same
-    // postcondition (equal strings share a pointer) on the way in, so the
-    // second walk is redundant on this path; see `load_result_cached`.
-    //
-    // The guard drops at the end of this function, including on the `?`
-    // paths below, so nothing outlives the load.
-    let entry: CacheEntry = {
-        let _intern = rustledger_core::intern::InternScope::new();
-        rkyv::from_bytes::<CacheEntry, rkyv::rancor::Error>(&data).ok()?
-    };
-
-    // Validate hash against the files stored in the cache
-    let file_paths = entry.file_paths();
+    // Validate the archive, then check it is for the files as they are now
+    // BEFORE deserializing it: a stale cache is rejected from the archived
+    // file list alone instead of after building every directive.
+    let archived = rkyv::access::<ArchivedCacheFile<'_>, rkyv::rancor::Error>(&data).ok()?;
+    let file_paths: Vec<PathBuf> = archived
+        .value
+        .files
+        .iter()
+        .map(|f| PathBuf::from(f.as_str()))
+        .collect();
     let file_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
-    let expected_hash = compute_hash(&file_refs);
-    if header.hash != expected_hash {
+    if header.hash != compute_hash(&file_refs) {
         return None;
     }
 
-    Some(entry)
+    // Deserialize under the archive's string table: each distinct string is
+    // built once and every `InternedStr` shares its `Arc`, so equal strings
+    // share a pointer without the `reintern_directives` walk (see
+    // `load_result_cached`). A damaged index fails the deserialization.
+    rustledger_core::intern::deserialize_with_string_table(&archived.strings, || {
+        rkyv::deserialize::<CacheEntry, rkyv::rancor::Error>(&archived.value)
+    })
+    .ok()
 }
 
 /// Save a cache entry to disk.
@@ -1418,11 +1441,14 @@ fn write_cache_contents(path: &Path, hash: [u8; 32], entry: &CacheEntry) -> std:
     out.write_all(&[0u8; CacheHeader::SIZE])?;
 
     // The writer counts positions from 0 at the archive's start, as
-    // `rkyv::to_bytes` does, so the archive is laid out exactly as before.
-    let writer = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(
-        entry,
-        rkyv::ser::writer::IoWriter::new(out),
-    )
+    // `rkyv::to_bytes` does, so the archive is laid out as `archive_bytes`
+    // lays it out in memory.
+    let writer = rustledger_core::intern::serialize_with_string_table(|| {
+        rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(
+            &CacheFile::new(entry),
+            rkyv::ser::writer::IoWriter::new(out),
+        )
+    })
     .map_err(|e| std::io::Error::other(e.to_string()))?;
     let data_len = rkyv::ser::Positional::pos(&writer) as u64;
 
@@ -1441,7 +1467,8 @@ fn write_cache_contents(path: &Path, hash: [u8; 32], entry: &CacheEntry) -> std:
     Ok(())
 }
 
-/// Serialize directives to bytes using rkyv (for benchmarking).
+/// Serialize directives to bytes using rkyv (for benchmarking), with their
+/// string table, as [`CacheFile`] archives an entry's.
 ///
 /// Returns the aligned buffer `rkyv::to_bytes` writes, not a `Vec<u8>`
 /// (alignment 1): [`deserialize_directives`] reads it in place, and
@@ -1450,17 +1477,17 @@ fn write_cache_contents(path: &Path, hash: [u8; 32], entry: &CacheEntry) -> std:
 fn serialize_directives(
     directives: &Vec<Spanned<Directive>>,
 ) -> Result<rkyv::util::AlignedVec, std::io::Error> {
-    rkyv::to_bytes::<rkyv::rancor::Error>(directives)
+    rustledger_core::intern::to_bytes_with_string_table(directives)
         .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// Deserialize directives from bytes using rkyv (for benchmarking).
 ///
-/// `from_bytes` reads the archive in place, so this takes the aligned buffer
+/// rkyv reads the archive in place, so this takes the aligned buffer
 /// [`serialize_directives`] returns rather than any byte slice (#2934).
 #[cfg(test)]
 fn deserialize_directives(data: &rkyv::util::AlignedVec) -> Option<Vec<Spanned<Directive>>> {
-    rkyv::from_bytes::<Vec<Spanned<Directive>>, rkyv::rancor::Error>(data).ok()
+    rustledger_core::intern::from_bytes_with_string_table(data).ok()
 }
 
 /// Invalidate the cache for a file.
@@ -1694,9 +1721,9 @@ mod tests {
     }
 
     /// The cache file streamed through `write_cache_file` holds exactly the
-    /// bytes the in-memory path wrote before it: the 52-byte header, then
-    /// `rkyv::to_bytes` of the entry. Existing cache files stay valid only
-    /// while this holds, as `CACHE_VERSION` was not bumped for the change.
+    /// bytes the in-memory path writes: the 52-byte header, then
+    /// `archive_bytes` of the entry (`rkyv::to_bytes` of it with its string
+    /// table). Streaming must not change the format.
     #[test]
     fn streamed_cache_file_matches_in_memory_archive() {
         let temp_dir = tempfile::tempdir().expect("create a temp dir");
@@ -1731,7 +1758,7 @@ mod tests {
         save_cache_entry_in(&file, &entry, &no_env()).expect("save");
         let on_disk = fs::read(cache_path_in(&file, &no_env())).unwrap();
 
-        let archive = rkyv::to_bytes::<rkyv::rancor::Error>(&entry).unwrap();
+        let archive = archive_bytes(&entry);
         // Larger than the write buffer, so the stream crossed several flushes.
         assert!(archive.len() > CACHE_WRITE_BUFFER * 2, "{}", archive.len());
         let header = CacheHeader {
@@ -2055,7 +2082,9 @@ mod tests {
         // `CostNumber` encoding moves, so the arrays still hold.
         // v90 reports an expression nested past beancount's parser stack
         // (parser output only); no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 90;
+        // v91 archives every `InternedStr` as a string-table index; a
+        // `CostNumber` holds none, so the arrays still hold.
+        const FIXTURE_VERSION: u32 = 91;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2241,9 +2270,13 @@ mod tests {
         // `MetaValue` layout does not move, so the hash is unchanged.
         // v90 reports an expression nested past beancount's parser stack
         // (parser output only); the hash is unchanged.
-        const FIXTURE_VERSION: u32 = 90;
+        // v91 archives every `InternedStr` (the `Account`, `Currency`, `Tag`
+        // and `Link` variants, and `Amount`'s currency) as a string-table
+        // index, so the hash MOVES; it now covers each variant archived with
+        // its string table, so the strings themselves are still pinned.
+        const FIXTURE_VERSION: u32 = 91;
         const META_VALUE_LAYOUT_HASH: &str =
-            "43e3c258fe376cede6a6c2c975100bcf67ddda0ab84b21566b123c01e0a54b25";
+            "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the MetaValue layout-hash fixture; if the \
@@ -2270,7 +2303,9 @@ mod tests {
 
         let mut hasher = Hasher::new();
         for mv in variants {
-            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(mv).unwrap();
+            // With its string table, so the digest covers the strings an
+            // `InternedStr` variant names and not only their indices.
+            let bytes = rustledger_core::intern::to_bytes_with_string_table(mv).unwrap();
             // Length-prefix so a byte moving across a variant boundary can't be
             // masked by a compensating change in the neighbor.
             hasher.update(&(bytes.len() as u64).to_le_bytes());
@@ -2314,14 +2349,14 @@ mod tests {
     }
 
     /// The property `load_result_cached` relies on when it skips
-    /// `reintern_directives`: deserializing under an `InternScope` leaves
-    /// equal strings sharing one `Arc`, which is exactly what that pass
-    /// exists to guarantee.
+    /// `reintern_directives`: a cache hit leaves equal strings sharing one
+    /// `Arc`, which is exactly what that pass exists to guarantee. The
+    /// archive's string table holds each text once, and every occurrence is
+    /// restored as a clone of its entry.
     ///
-    /// Asserts the NEGATIVE half first. Without the scope every occurrence
-    /// gets its own `Arc`, so if the scope ever stopped working this test
-    /// would still be checking something real rather than passing because
-    /// `ptr_eq` happened to hold for another reason.
+    /// Asserts the NEGATIVE half first, on the input: every occurrence there
+    /// is its own allocation, so the sharing after the round trip comes from
+    /// the table and not from the input's pointers having survived somehow.
     #[test]
     fn cache_hit_directives_share_one_arc_per_distinct_string() {
         let date = rustledger_core::naive_date(2024, 1, 15).unwrap();
@@ -2339,12 +2374,9 @@ mod tests {
             directives.push(Spanned::new(Directive::Transaction(txn), Span::new(0, 50)));
         }
 
-        let bytes =
-            rkyv::to_bytes::<rkyv::rancor::Error>(&directives).expect("directives serialize");
-
         // All four categories of `InternedStr` a transaction carries, because
         // `reintern_directives` covers all of them and skipping it is only
-        // sound if the scope does too. `account` reaches `AsInternedStr`
+        // sound if the table does too. `account` reaches `AsInternedStr`
         // through the `Account` newtype and `currency` through `Amount`,
         // neither of which names the wrapper at the field, so covering one
         // does not imply covering the others.
@@ -2367,23 +2399,17 @@ mod tests {
             (pick(&ds[0]), pick(&ds[4]))
         };
 
-        let plain: Vec<Spanned<Directive>> =
-            rkyv::from_bytes::<Vec<Spanned<Directive>>, rkyv::rancor::Error>(&bytes)
-                .expect("deserialize without a scope");
-        let (x, y) = pairs(&plain);
+        let (x, y) = pairs(&directives);
         assert_eq!(x.0.as_str(), y.0.as_str());
         assert!(
             !x.0.ptr_eq(&y.0) && !x.1.ptr_eq(&y.1) && !x.2.ptr_eq(&y.2) && !x.3.ptr_eq(&y.3),
-            "without an InternScope each occurrence should get its own Arc - \
-             if this now holds, the positive assertions below prove nothing"
+            "the input's occurrences should each be their own Arc - if this \
+             now holds, the positive assertions below prove nothing"
         );
 
-        let scoped: Vec<Spanned<Directive>> = {
-            let _intern = rustledger_core::intern::InternScope::new();
-            rkyv::from_bytes::<Vec<Spanned<Directive>>, rkyv::rancor::Error>(&bytes)
-                .expect("deserialize under a scope")
-        };
-        let (x, y) = pairs(&scoped);
+        let bytes = serialize_directives(&directives).expect("directives serialize");
+        let restored = deserialize_directives(&bytes).expect("directives deserialize");
+        let (x, y) = pairs(&restored);
         for (label, shared) in [
             ("account", x.0.ptr_eq(&y.0)),
             ("currency", x.1.ptr_eq(&y.1)),
@@ -2392,84 +2418,51 @@ mod tests {
         ] {
             assert!(
                 shared,
-                "under an InternScope {label} must share one Arc, which is \
-                 what lets the cache-hit path skip reintern_directives"
+                "after a cache round trip {label} must share one Arc, which \
+                 is what lets the cache-hit path skip reintern_directives"
             );
         }
     }
 
-    /// Deserialize `bytes` (optionally under a scope) and return the account
-    /// of the first transaction. Interning only happens inside
-    /// `AsInternedStr::deserialize_with`, so a scope test that builds an
-    /// `InternedStr` directly proves nothing — `InternedStr::new` does not
-    /// consult the scope at all.
-    fn first_account(bytes: &[u8]) -> rustledger_core::Account {
-        let ds = rkyv::from_bytes::<Vec<Spanned<Directive>>, rkyv::rancor::Error>(bytes)
-            .expect("deserialize");
-        match &ds[0].value {
-            Directive::Transaction(t) => t.postings[0].account.clone(),
-            other => panic!("expected a transaction, got {other:?}"),
-        }
-    }
-
-    /// The table must not outlive its guard, or a long-running host would
-    /// accumulate every string it ever deserialized.
+    /// Each distinct string is archived once, however often it occurs: the
+    /// table is what makes a hit cheap, so pin that it actually dedups.
     #[test]
-    fn the_intern_scope_stops_interning_once_the_guard_drops() {
-        let bytes = one_txn_archive();
-        let inside = {
-            let _intern = rustledger_core::intern::InternScope::new();
-            let a = first_account(&bytes);
-            // Same scope, second deserialization: shares.
-            assert!(first_account(&bytes).ptr_eq(&a));
-            a
-        };
-        // The guard has dropped, so a fresh deserialization cannot reach the
-        // table that produced `inside`.
-        let after = first_account(&bytes);
-        assert_eq!(inside.as_str(), after.as_str());
-        assert!(
-            !inside.ptr_eq(&after),
-            "the table must be gone once the guard drops"
-        );
-    }
-
-    /// An inner scope must not pull the table out from under an outer one
-    /// when it drops. `InternScope::new` returns a guard either way, so
-    /// without the `installed` flag the inner `Drop` would clear the table
-    /// and silently stop interning for the rest of the outer scope — which
-    /// no assertion about a single scope would notice.
-    #[test]
-    fn a_nested_intern_scope_leaves_the_outer_one_interning() {
-        let bytes = one_txn_archive();
-        let outer = rustledger_core::intern::InternScope::new();
-        let first = first_account(&bytes);
-        {
-            let _inner = rustledger_core::intern::InternScope::new();
-            assert!(
-                first_account(&bytes).ptr_eq(&first),
-                "the inner scope should adopt the outer table, not replace it"
-            );
-        }
-        assert!(
-            first_account(&bytes).ptr_eq(&first),
-            "the outer scope must still be interning after the inner guard drops"
-        );
-        drop(outer);
-        assert!(!first_account(&bytes).ptr_eq(&first));
-    }
-
-    /// One archived transaction, for the scope tests above.
-    fn one_txn_archive() -> rkyv::util::AlignedVec {
+    fn the_string_table_holds_each_distinct_string_once() {
         let date = rustledger_core::naive_date(2024, 1, 15).unwrap();
-        let txn = Transaction::new(date, "N")
-            .with_synthesized_posting(Posting::new(
+        let directives: Vec<_> = (0..50)
+            .map(|i| {
+                let txn = Transaction::new(date, format!("Txn {}", i % 3))
+                    .with_synthesized_posting(Posting::new(
+                        "Expenses:Food",
+                        Amount::new(dec!(10.00), "USD"),
+                    ))
+                    .with_synthesized_posting(Posting::auto("Assets:Checking"));
+                Spanned::new(Directive::Transaction(txn), Span::new(0, 50))
+            })
+            .collect();
+        let bytes = serialize_directives(&directives).expect("serialize");
+        let archived = rkyv::access::<
+            rustledger_core::intern::ArchivedWithStringTable<'_, Vec<Spanned<Directive>>>,
+            rkyv::rancor::Error,
+        >(&bytes)
+        .expect("access");
+        let mut table: Vec<&str> = archived
+            .strings
+            .iter()
+            .map(rkyv::string::ArchivedString::as_str)
+            .collect();
+        table.sort_unstable();
+        assert_eq!(
+            table,
+            [
+                "Assets:Checking",
                 "Expenses:Food",
-                Amount::new(dec!(10.00), "USD"),
-            ))
-            .with_synthesized_posting(Posting::auto("Assets:Checking"));
-        let ds = vec![Spanned::new(Directive::Transaction(txn), Span::new(0, 50))];
-        rkyv::to_bytes::<rkyv::rancor::Error>(&ds).expect("serialize")
+                "Txn 0",
+                "Txn 1",
+                "Txn 2",
+                "USD"
+            ]
+        );
     }
 
     #[test]

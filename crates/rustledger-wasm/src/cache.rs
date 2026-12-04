@@ -872,7 +872,11 @@ use crate::types::{Error, LedgerOptions};
 /// v175: loader v90 (#3188): an expression nested past beancount's parser
 /// stack is a parse error in an otherwise clean file, which an older entry
 /// replays without.
-pub const CACHE_VERSION: u32 = 175;
+/// v176: loader v91. Every `InternedStr` in a directive archives as an index
+/// into a table of the distinct strings stored once after the payload
+/// (`rustledger_core::intern::WithStringTable`), where each occurrence was its
+/// own string. A LAYOUT change: a v175 blob would read string bytes as indices.
+pub const CACHE_VERSION: u32 = 176;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -904,7 +908,7 @@ pub const CACHE_VERSION: u32 = 175;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 90;
+const LOADER_CACHE_VERSION_PIN: u32 = 91;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";
@@ -1052,7 +1056,7 @@ fn aligned_payload(data: &[u8]) -> rkyv::util::AlignedVec {
 
 /// Serialize a [`ParsedLedgerPayload`] to bytes.
 pub fn serialize_parsed(payload: &ParsedLedgerPayload) -> Result<Vec<u8>, String> {
-    let data = rkyv::to_bytes::<rkyv::rancor::Error>(payload)
+    let data = rustledger_core::intern::to_bytes_with_string_table(payload)
         .map_err(|e| format!("Serialization failed: {e}"))?;
     Ok(prepend_header(*MAGIC_PARSED, &data))
 }
@@ -1060,13 +1064,13 @@ pub fn serialize_parsed(payload: &ParsedLedgerPayload) -> Result<Vec<u8>, String
 /// Deserialize a [`ParsedLedgerPayload`] from bytes.
 pub fn deserialize_parsed(bytes: &[u8]) -> Result<ParsedLedgerPayload, String> {
     let data = aligned_payload(strip_header(bytes, *MAGIC_PARSED)?);
-    rkyv::from_bytes::<ParsedLedgerPayload, rkyv::rancor::Error>(&data)
+    rustledger_core::intern::from_bytes_with_string_table::<ParsedLedgerPayload>(&data)
         .map_err(|e| format!("Deserialization failed: {e}"))
 }
 
 /// Serialize a [`LedgerPayload`] to bytes.
 pub fn serialize_ledger(payload: &LedgerPayload) -> Result<Vec<u8>, String> {
-    let data = rkyv::to_bytes::<rkyv::rancor::Error>(payload)
+    let data = rustledger_core::intern::to_bytes_with_string_table(payload)
         .map_err(|e| format!("Serialization failed: {e}"))?;
     Ok(prepend_header(*MAGIC_LEDGER, &data))
 }
@@ -1074,7 +1078,7 @@ pub fn serialize_ledger(payload: &LedgerPayload) -> Result<Vec<u8>, String> {
 /// Deserialize a [`LedgerPayload`] from bytes.
 pub fn deserialize_ledger(bytes: &[u8]) -> Result<LedgerPayload, String> {
     let data = aligned_payload(strip_header(bytes, *MAGIC_LEDGER)?);
-    rkyv::from_bytes::<LedgerPayload, rkyv::rancor::Error>(&data)
+    rustledger_core::intern::from_bytes_with_string_table::<LedgerPayload>(&data)
         .map_err(|e| format!("Deserialization failed: {e}"))
 }
 
@@ -1173,7 +1177,11 @@ mod tests {
         //
         // Moved for #2835 (loader v61): `Metadata` is an ordered vector with
         // interned keys, and the fixture gained metadata to pin it.
-        const DIRECTIVE_LAYOUT_HASH: u64 = 0x2e4f_9512_8c52_9246;
+        //
+        // Moved for loader v91 (this file's v176): every `InternedStr` archives
+        // as a string-table index, and each directive is now hashed archived
+        // with its table, so the strings are still covered.
+        const DIRECTIVE_LAYOUT_HASH: u64 = 0x529f_0a03_6fa8_04eb;
 
         // One of every `Directive` variant, in declaration order.
         let src = "\
@@ -1231,7 +1239,9 @@ mod tests {
             }
         };
         for d in &parsed.directives {
-            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&d.value).unwrap();
+            // With its string table, so the digest covers the strings a
+            // directive names and not only their indices.
+            let bytes = rustledger_core::intern::to_bytes_with_string_table(&d.value).unwrap();
             // Length-prefixed so a byte crossing a directive boundary cannot be
             // masked by a compensating change in its neighbor.
             eat(&(bytes.len() as u64).to_le_bytes());
@@ -1290,7 +1300,10 @@ mod tests {
         // tag/link sets. (Within v57 the hash had also moved when the load
         // pipeline stopped leaving an empty `Some(Box<Metadata>)` on every
         // posting and transaction it merely visited; v58 covers both.)
-        const PROCESSED_LAYOUT_HASH: u64 = 0xf09b_417e_6cb6_e098;
+        //
+        // Moved for loader v91 (this file's v176): the string-table layout, as
+        // in `directive_archived_form_is_pinned`.
+        const PROCESSED_LAYOUT_HASH: u64 = 0xeac3_9961_d3d4_4b1c;
 
         let src = "\
 2024-01-01 open Assets:Bank USD\n\
@@ -1331,7 +1344,7 @@ mod tests {
         // Hashed in pipeline order, so a reordering moves the digest even
         // when every directive is archived byte-identically.
         for d in &processed.directives {
-            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(d).unwrap();
+            let bytes = rustledger_core::intern::to_bytes_with_string_table(d).unwrap();
             eat(&(bytes.len() as u64).to_le_bytes());
             eat(&bytes);
         }

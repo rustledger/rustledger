@@ -373,7 +373,8 @@ class CellValue2(BaseModel):
 
 class CellValue3(BaseModel):
     """
-    Inventory with positions.
+    Inventory, as its positions: same-key lots netted, a lot sold down to
+    zero left out, in display order (`rustledger_query::output_positions`).
     """
 
     positions: list[PositionValue]

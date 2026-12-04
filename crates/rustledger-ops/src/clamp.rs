@@ -7,15 +7,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use rustledger_booking::{BookingEngine, BookingError};
 use rustledger_core::{
-    AccountTypes, Amount, CostNumber, CostSpec, Decimal, Directive, IncompleteAmount, NaiveDate,
+    AccountTypes, Amount, BookingMethod, CostSpec, Decimal, Directive, IncompleteAmount, NaiveDate,
     OrderedBalance, OverflowError, Position, Posting, Span, Spanned, Transaction,
 };
 
-/// Account configuration for clamp's synthesized summaries (#1806).
+/// Ledger configuration for clamp's synthesized summaries (#1806).
 ///
 /// Two things clamp used to hardcode, both broken on a ledger that renames
-/// its roots or sets `account_previous_*`:
+/// its roots or sets `account_previous_*`, and the booking method the
+/// opening balances are realized with:
 ///
 /// - **Classification** — which accounts are balance-sheet (carried forward
 ///   as opening balances) vs income-statement (rolled into earnings). Uses
@@ -25,6 +27,8 @@ use rustledger_core::{
 /// - **Summary account names** — the contra leg of the opening-balance
 ///   transaction (`account_previous_balances`) and the earnings rollup
 ///   target (`account_previous_earnings`).
+/// - **Booking method** — the ledger's effective `booking_method`
+///   (`Ledger::booking_method`), for accounts whose `open` declares none.
 ///
 /// [`Default`] reproduces beancount's defaults (and rledger's prior
 /// hardcoded behavior), so a caller with no ledger options in hand — e.g.
@@ -40,6 +44,9 @@ pub struct ClampAccounts {
     /// Rollup target for pre-window Income/Expenses P&L
     /// (`account_previous_earnings`).
     pub previous_earnings: String,
+    /// The ledger's effective booking method, which the history before the
+    /// window is realized with (see [`BookingEngine::for_ledger`]).
+    pub booking_method: BookingMethod,
 }
 
 impl Default for ClampAccounts {
@@ -48,7 +55,42 @@ impl Default for ClampAccounts {
             types: AccountTypes::default(),
             previous_balances: "Equity:Opening-Balances".to_string(),
             previous_earnings: "Equity:Earnings:Previous".to_string(),
+            booking_method: BookingMethod::default(),
         }
+    }
+}
+
+/// Why the history before the window cannot be summarized.
+#[derive(Debug, Clone)]
+pub enum ClampError {
+    /// A balance, its cost, or the earnings roll-up cannot be held in a
+    /// `Decimal` (#1863).
+    Overflow(OverflowError),
+    /// A transaction before the window cannot be realized: the ledger does
+    /// not book.
+    Booking(BookingError),
+}
+
+impl std::fmt::Display for ClampError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overflow(e) => e.fmt(f),
+            Self::Booking(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ClampError {}
+
+impl From<OverflowError> for ClampError {
+    fn from(e: OverflowError) -> Self {
+        Self::Overflow(e)
+    }
+}
+
+impl From<BookingError> for ClampError {
+    fn from(e: BookingError) -> Self {
+        Self::Booking(e)
     }
 }
 
@@ -129,50 +171,32 @@ pub fn is_opening_summary(txn: &Transaction) -> bool {
     txn.flag == 'S' && txn.narration.as_str() == "Opening balance"
 }
 
-/// The cost spec to carry on a synthesized opening-balance posting for a held
-/// lot, or `None` for a plain-currency position.
-fn position_cost_spec(position: &Position) -> Option<CostSpec> {
-    position.cost.as_ref().map(|c| CostSpec {
-        number: Some(CostNumber::PerUnit { value: c.number }),
-        currency: Some(c.currency.clone()),
-        date: c.date,
-        label: c.label.clone(),
-        merge: false,
-    })
-}
-
 /// One opening-balance transaction for an account's balance, `positions` in
 /// beancount's inventory order. `contra` is the balancing account
 /// (`ClampAccounts::previous_balances`).
+///
+/// The postings are the canonical summary's
+/// ([`rustledger_core::summary::opening_summary_postings`], shared with BQL's
+/// `OPEN ON`): per position, the position naming its lot, then its cost
+/// amount negated on `contra`, as beancount's `clamp_opt` writes them. A held
+/// lot's contra leg is its weight in the cost currency, so the transaction
+/// balances by weight (#1656) without booking a lot on `contra`, which failed
+/// once `contra` held the commodity without a cost (#3236).
+///
+/// # Errors
+///
+/// [`OverflowError`] when a lot's cost amount leaves the `Decimal` range.
 fn summary_transaction(
     account: &str,
     positions: &[Position],
     date: NaiveDate,
     contra: &str,
-) -> Directive {
-    let mut postings = Vec::new();
-    for position in positions {
-        postings.push(synthetic_posting(
-            account,
-            position.units.number,
-            &position.units.currency,
-            position_cost_spec(position),
-        ));
-    }
-    // Balancing opening-balances posting per position. A held-at-cost lot
-    // MUST carry the same cost here so the opening transaction balances by weight
-    // (#1656): the asset leg's weight is `N * cost` in the cost currency, so a
-    // bare-units contra leaves that weight unoffset and any at-cost view of the
-    // clamped ledger stops summing to zero.
-    for position in positions {
-        postings.push(synthetic_posting(
-            contra,
-            -position.units.number,
-            &position.units.currency,
-            position_cost_spec(position),
-        ));
-    }
-    synthetic_transaction(date, postings)
+) -> Result<Directive, OverflowError> {
+    let postings = rustledger_core::summary::opening_summary_postings(account, positions, contra)?
+        .into_iter()
+        .map(|posting| Spanned::new(posting, Span::ZERO))
+        .collect();
+    Ok(synthetic_transaction(date, postings))
 }
 
 /// Close Income/Expenses P&L totals to the earnings account, balanced
@@ -262,18 +286,21 @@ fn pnl_totals<'a>(
 ///
 /// # Errors
 ///
-/// [`OverflowError`] when a pre-`begin` balance, or the earnings roll-up,
-/// cannot be held in a `Decimal`, so the opening-balance summary cannot be
-/// computed (#1863). The balances are summed exactly, so one that leaves
-/// `rust_decimal`'s range part-way and comes back is not an error. Reported
-/// rather than clamped: the summary is emitted as a
+/// [`ClampError::Overflow`] when a pre-`begin` balance, a held lot's cost, or
+/// the earnings roll-up cannot be held in a `Decimal`, so the opening-balance
+/// summary cannot be computed (#1863). The earnings are summed exactly, so a
+/// total that leaves `rust_decimal`'s range part-way and comes back is not an
+/// error. Reported rather than clamped: the summary is emitted as a
 /// synthetic transaction that downstream consumers treat as real ledger data.
+///
+/// [`ClampError::Booking`] when a transaction before `begin` cannot be
+/// realized by the booking engine.
 pub fn clamp(
     directives: &[Directive],
     begin: NaiveDate,
     end: NaiveDate,
     accounts: &ClampAccounts,
-) -> Result<Vec<Directive>, OverflowError> {
+) -> Result<Vec<Directive>, ClampError> {
     Ok(clamp_indexed(directives, begin, end, accounts)?
         .into_iter()
         .map(|(d, _)| d)
@@ -289,12 +316,16 @@ pub fn clamp(
 /// transaction or a carried-forward price keeps its real location, rather than
 /// every output being attributed to a synthetic `<clamped>` source (the loss
 /// that forced the JSON-path workaround in rustledger/rustledger#1425).
+///
+/// # Errors
+///
+/// As [`clamp`].
 pub fn clamp_indexed(
     directives: &[Directive],
     begin: NaiveDate,
     end: NaiveDate,
     accounts: &ClampAccounts,
-) -> Result<Vec<(Directive, Option<usize>)>, OverflowError> {
+) -> Result<Vec<(Directive, Option<usize>)>, ClampError> {
     // Each account's pre-`begin` balance, as beancount's `Inventory` sums it
     // (see `OrderedBalance`), in account order.
     let mut balances: BTreeMap<String, OrderedBalance> = BTreeMap::new();
@@ -331,6 +362,40 @@ pub fn clamp_indexed(
         }
     }
 
+    // The summaries are dated the day before `begin`, as beancount's
+    // `clamp_opt` and BQL's `OPEN ON` date them, so they sort before every
+    // entry of `begin` itself. Dated on `begin`, they sorted after that day's
+    // transactions (by the Display tiebreak below, `*` before `S`), and a
+    // sale on the window's first day was booked before the lot it sells
+    // (#3236). Only `NaiveDate::MIN` has no day before, and nothing precedes
+    // it, so no summary is built then.
+    let summary_date = rustledger_core::summary::summary_date(begin).unwrap_or(begin);
+
+    // The accounts that book AVERAGE open with the holding the booking
+    // engine realizes (`BookingEngine::replay_transactions_before`), as BQL's
+    // `OPEN ON` opens them (`open_summaries` in `rustledger-query`'s
+    // `summarize`, which realizes every account that way): beancount has no
+    // AVERAGE, and the plain sum below leaves each reduction booked at the
+    // pooled cost as a lot of its own beside the lots it reduced (#1985), so
+    // the summary would open the window with lots the account never held.
+    // Every other account opens with beancount's plain sum, which keeps its
+    // scale and order (#3222); for the methods beancount has, the two hold
+    // the same positions. The engine replays only when an AVERAGE account
+    // needs it.
+    let methods = BookingEngine::for_ledger(accounts.booking_method, directives);
+    let is_average =
+        |account: &str| methods.account_method(&account.into()) == BookingMethod::Average;
+    let realized = if balances
+        .keys()
+        .any(|account| accounts.types.is_balance_sheet(account) && is_average(account))
+    {
+        let mut engine = BookingEngine::for_ledger(accounts.booking_method, directives);
+        engine.replay_transactions_before(directives, begin)?;
+        Some(engine)
+    } else {
+        None
+    };
+
     // Opening-balance summaries for balance-sheet accounts (sorted by name).
     // Synthesized summaries carry no source directive (`None`).
     let mut summaries: Vec<(Directive, Option<usize>)> = Vec::new();
@@ -338,9 +403,23 @@ pub fn clamp_indexed(
         if !accounts.types.is_balance_sheet(account) || balance.is_empty() {
             continue;
         }
-        let positions = balance.positions()?;
+        let positions = match &realized {
+            Some(engine) if is_average(account) => engine
+                .inventory(&account.as_str().into())
+                .map(|inventory| inventory.positions().cloned().collect())
+                .unwrap_or_default(),
+            _ => balance.positions()?,
+        };
+        if positions.iter().all(|p| p.units.number.is_zero()) {
+            continue;
+        }
         summaries.push((
-            summary_transaction(account, &positions, begin, &accounts.previous_balances),
+            summary_transaction(
+                account,
+                &positions,
+                summary_date,
+                &accounts.previous_balances,
+            )?,
             None,
         ));
     }
@@ -349,7 +428,7 @@ pub fn clamp_indexed(
     let pnl = pnl_totals(&balances, &accounts.types)?;
     if let Some(earnings) = earnings_transaction(
         &pnl,
-        begin,
+        summary_date,
         &accounts.previous_earnings,
         &accounts.previous_balances,
     ) {
@@ -428,6 +507,7 @@ mod tests {
             },
             previous_balances: "Vermogen:Beginsaldi".to_string(),
             previous_earnings: "Vermogen:Winst:Vorig".to_string(),
+            booking_method: BookingMethod::default(),
         };
         let clamped = clamp(&directives, d(2024, 1, 1), d(2024, 12, 31), &accounts)
             .expect("fixture fits in Decimal");
@@ -599,12 +679,16 @@ mod tests {
         )
         .expect("fixture fits in Decimal");
 
-        // No pre-begin entries survive.
-        assert!(out.iter().all(|dir| dir.date() >= d(2024, 1, 1)));
-        // An opening-balance summary for Assets:Cash at `begin`.
+        // No pre-begin entries survive: only the summaries, dated the day
+        // before `begin`, precede it.
+        assert!(
+            out.iter()
+                .all(|dir| dir.date() >= d(2024, 1, 1) || is_summary(dir))
+        );
+        // An opening-balance summary for Assets:Cash the day before `begin`.
         assert!(
             out.iter().any(|dir| is_summary(dir)
-                && dir.date() == d(2024, 1, 1)
+                && dir.date() == d(2023, 12, 31)
                 && mentions(dir, "Assets:Cash")),
             "expected an opening-balance summary mentioning Assets:Cash",
         );
@@ -679,12 +763,14 @@ mod tests {
     }
 
     #[test]
-    fn held_at_cost_opening_contra_keeps_its_cost() {
-        // #1656: a held-at-cost lot summarized into the opening balance must keep
-        // its cost on the Equity:Opening-Balances contra leg, or the opening
-        // transaction does not balance by weight — the asset leg's weight is
-        // `N * cost` in the cost currency, so a bare-units contra leaves it
-        // unoffset and any at-cost view of the clamped ledger stops summing to 0.
+    fn test_clamp_held_lot_contra_is_its_weight_in_the_cost_currency() {
+        // #1656: the opening transaction of a held-at-cost lot must balance by
+        // weight — the asset leg's weight is `N * cost` in the cost currency,
+        // so a bare-units contra (`-1 XYZ`) leaves it unoffset and any at-cost
+        // view of the clamped ledger stops summing to 0. #3236: the contra is
+        // that weight (`-50 USD`), as beancount's `clamp_opt` writes it, not
+        // the lot negated (`-1 XYZ {50 USD}`), which booked a lot on the
+        // contra account and failed once it held XYZ without a cost.
         let input = dirs(
             "2000-01-01 open Assets:MC\n\
              2000-01-01 open Equity:Open\n\
@@ -712,22 +798,114 @@ mod tests {
             })
             .expect("an Opening balance summary is synthesized");
 
-        let xyz_contra = opening
+        let legs: Vec<(String, String, bool)> = opening
             .postings
             .iter()
-            .find(|p| {
-                p.value.account.to_string() == "Equity:Opening-Balances"
-                    && p.value
-                        .units
-                        .as_ref()
-                        .and_then(IncompleteAmount::as_amount)
-                        .is_some_and(|a| a.currency.to_string() == "XYZ")
+            .map(|p| {
+                let units = p.value.units.as_ref().and_then(IncompleteAmount::as_amount);
+                (
+                    p.value.account.to_string(),
+                    units.expect("synthesized legs carry units").to_string(),
+                    p.value.cost.is_some(),
+                )
             })
-            .expect("an Equity:Opening-Balances contra for the XYZ lot");
-        assert!(
-            xyz_contra.value.cost.is_some(),
-            "held-at-cost contra must keep its cost (#1656), got bare units",
+            .collect();
+        let want = [
+            ("Assets:MC", "50 USD", false),
+            ("Equity:Opening-Balances", "-50 USD", false),
+            ("Assets:MC", "1 XYZ", true),
+            ("Equity:Opening-Balances", "-50 USD", false),
+        ];
+        let want: Vec<(String, String, bool)> = want
+            .iter()
+            .map(|(account, units, cost)| ((*account).to_string(), (*units).to_string(), *cost))
+            .collect();
+        assert_eq!(legs, want);
+    }
+
+    /// #3236: the summaries are dated the day before `begin`, as beancount's
+    /// `clamp_opt` dates them, so they sort before a sale on `begin` itself.
+    /// Dated on `begin`, the sale (`*`) sorted before the summary (`S`) and
+    /// was booked before the lot it sells existed.
+    #[test]
+    fn test_clamp_summary_precedes_a_sale_on_the_first_day() {
+        let input = dirs(
+            "2020-01-01 open Assets:Broker\n\
+             2020-01-01 open Assets:Cash USD\n\
+             2020-01-01 open Income:Gains USD\n\
+             2020-01-02 * \"Buy\"\n  Assets:Broker  10 X {10 USD}\n  Assets:Cash  -100 USD\n\
+             2020-01-03 * \"Sell\"\n  Assets:Broker  -5 X {10 USD} @ 12 USD\n  \
+             Assets:Cash  60 USD\n  Income:Gains  -10 USD\n",
         );
+        let out = clamp(
+            &input,
+            d(2020, 1, 3),
+            d(2021, 1, 1),
+            &ClampAccounts::default(),
+        )
+        .expect("fixture fits in Decimal");
+        let txns: Vec<(NaiveDate, String)> = out
+            .iter()
+            .filter_map(|dir| match dir {
+                Directive::Transaction(t) => Some((t.date, t.narration.to_string())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            txns,
+            vec![
+                (d(2020, 1, 2), "Opening balance".to_string()),
+                (d(2020, 1, 2), "Opening balance".to_string()),
+                (d(2020, 1, 3), "Sell".to_string()),
+            ],
+        );
+    }
+
+    /// #3236: a contra account that already holds the commodity without a
+    /// cost (here from `Assets:A`'s summary, earlier in account order) takes
+    /// the lot's weight in its cost currency, so no posting on it names a
+    /// lot. beancount 3.2.3's `clamp_opt` gives these legs.
+    #[test]
+    fn test_clamp_contra_never_books_a_lot() {
+        let input = dirs(
+            "2020-01-02 * \"Spend 1 EUR\"\n  Assets:A  -1 EUR\n  Expenses:Fees  1 EUR\n\
+             2020-01-02 * \"Buy EUR at cost\"\n  Assets:B  10 EUR {1.10 USD}\n  \
+             Assets:Cash  -11.00 USD\n",
+        );
+        let legs: Vec<(String, String)> = clamp(
+            &input,
+            d(2020, 1, 10),
+            d(2021, 1, 1),
+            &ClampAccounts::default(),
+        )
+        .expect("fixture fits in Decimal")
+        .iter()
+        .filter_map(|dir| match dir {
+            Directive::Transaction(t) if is_opening_summary(t) => Some(t),
+            _ => None,
+        })
+        .flat_map(|t| &t.postings)
+        .filter(|p| p.value.account.to_string() == "Equity:Opening-Balances")
+        .map(|p| {
+            assert!(p.value.cost.is_none(), "the contra books no lot: {p:?}");
+            let units = p.value.units.as_ref().and_then(IncompleteAmount::as_amount);
+            (
+                p.value.account.to_string(),
+                units.expect("synthesized legs carry units").to_string(),
+            )
+        })
+        .collect();
+        let want = [
+            ("Equity:Opening-Balances", "1 EUR"),
+            ("Equity:Opening-Balances", "-11.00 USD"),
+            ("Equity:Opening-Balances", "11.00 USD"),
+            ("Equity:Opening-Balances", "-1 EUR"),
+        ];
+        let want: Vec<(String, String)> = want
+            .iter()
+            .map(|(account, units)| ((*account).to_string(), (*units).to_string()))
+            .collect();
+        assert_eq!(legs, want);
     }
 
     /// Two three-way splits whose per-account totals need more digits than
@@ -916,7 +1094,7 @@ mod tests {
 
     /// The opening balances and the earnings carry the values, scales and
     /// order of beancount's inventories: `summarize.clamp_opt` (beancount
-    /// 3.2.3) gives exactly these legs. A currency whose balance returned to
+    /// 3.2.3) gives exactly these legs, each position followed by its contra. A currency whose balance returned to
     /// zero is dropped, so it comes back with the scale of the postings
     /// after it (`-11`, not `-11.000`; earnings `-1.50`, not `-1.500`), and
     /// after the `EUR` that arrived while it was gone.
@@ -945,8 +1123,8 @@ mod tests {
         .collect();
         let want = [
             ("Assets:A", "10 EUR"),
-            ("Assets:A", "1.50 USD"),
             ("Equity:Opening-Balances", "-10 EUR"),
+            ("Assets:A", "1.50 USD"),
             ("Equity:Opening-Balances", "-1.50 USD"),
             ("Assets:B", "-11 USD"),
             ("Equity:Opening-Balances", "11 USD"),

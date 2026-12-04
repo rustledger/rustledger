@@ -17,6 +17,7 @@ bench = false
 
 [dependencies]
 rustledger-core.workspace = true
+rustledger-booking.workspace = true
 rustledger-plugin-types.workspace = true
 rust_decimal.workspace = true
 rustc-hash.workspace = true

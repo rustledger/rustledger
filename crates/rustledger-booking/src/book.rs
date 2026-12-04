@@ -648,6 +648,40 @@ impl BookingEngine {
         engine
     }
 
+    /// Replay, as booked, every transaction of `directives` dated before
+    /// `date`, so the inventories are each account's holding at the start of
+    /// `date`.
+    ///
+    /// What a summary of the ledger before a date is built from: BQL's
+    /// `FROM ... OPEN ON` and the date window's clamp
+    /// (`rustledger_ops::clamp`, behind `rledger report --from` and the FFI
+    /// component's clamp) both realize the earlier history through here, on
+    /// an engine from [`Self::for_ledger`]. Realized rather than summed, so
+    /// an AVERAGE account opens with the one pooled lot it holds, where a
+    /// plain sum leaves each reduction booked at the pooled cost as a lot of
+    /// its own (#1985).
+    ///
+    /// # Errors
+    ///
+    /// The first [`BookingError`] a transaction's replay reports.
+    pub fn replay_transactions_before<'a, I>(
+        &mut self,
+        directives: I,
+        date: rustledger_core::NaiveDate,
+    ) -> Result<(), BookingError>
+    where
+        I: IntoIterator<Item = &'a rustledger_core::Directive>,
+    {
+        for directive in directives {
+            if let rustledger_core::Directive::Transaction(txn) = directive
+                && txn.date < date
+            {
+                self.replay_transaction_as_booked(txn)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Scan a sequence of directives and register any per-account booking
     /// methods found on `open` directives. Open directives whose booking
     /// method is absent or fails to parse are silently ignored (they fall

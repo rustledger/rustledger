@@ -756,6 +756,7 @@ fn load(
         types: account_types.clone(),
         previous_balances: ledger.options.previous_balances_account(),
         previous_earnings: ledger.options.previous_earnings_account(),
+        booking_method: ledger.booking_method,
     };
     let current_earnings = ledger.options.current_earnings_account();
     let current_conversions = ledger.options.current_conversions_account();

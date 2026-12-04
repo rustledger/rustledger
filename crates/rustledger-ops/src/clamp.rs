@@ -94,17 +94,6 @@ impl From<BookingError> for ClampError {
     }
 }
 
-/// Type-priority tiebreaker for the final sort (mirrors `clamp_entries`).
-const fn type_priority(d: &Directive) -> u8 {
-    match d {
-        Directive::Open(_) => 0,
-        Directive::Balance(_) => 1,
-        Directive::Transaction(_) => 2,
-        Directive::Close(_) => 10,
-        _ => 5,
-    }
-}
-
 /// Build a [`Position`] from a booked posting's units + optional cost spec.
 ///
 /// Delegates to the canonical [`Position::from_posting`] (→
@@ -365,7 +354,8 @@ pub fn clamp_indexed(
     // The summaries are dated the day before `begin`, as beancount's
     // `clamp_opt` and BQL's `OPEN ON` date them, so they sort before every
     // entry of `begin` itself. Dated on `begin`, they sorted after that day's
-    // transactions (by the Display tiebreak below, `*` before `S`), and a
+    // transactions (by the Display tiebreak the final sort then had, `*`
+    // before `S`), and a
     // sale on the window's first day was booked before the lot it sells
     // (#3236). Only `NaiveDate::MIN` has no day before, and nothing precedes
     // it, so no summary is built then.
@@ -442,17 +432,24 @@ pub fn clamp_indexed(
     all.append(&mut summaries);
     // In-range entries and pre-`begin` Opens: pass-through.
     all.extend(filtered.into_iter().map(|(d, i)| (d, Some(i))));
+    // The pipeline's own order: the canonical booking key, then the input
+    // position, which is exactly the stable sort `sort_directives` performs.
+    // The input is the loaded (booked) stream, already in that order, so
+    // every pass-through keeps its place among its day's entries and the
+    // window is replayed in the order `check` booked it. Synthesized entries
+    // (`None`) precede pass-throughs with the same key by `Option` ordering,
+    // as beancount's `summarize` puts its summaries ahead of the entries it
+    // keeps; dated the day before `begin`, they can share their key only
+    // with that day's carried-forward prices.
+    //
+    // The tie used to be broken by each entry's Display string, which
+    // ordered a day's transactions by flag and then narration: a sale
+    // flagged `!`, or narrated "Apple sell", sorted ahead of the `*` "Zebra
+    // buy" of the lot it sells, and the windowed report refused, or
+    // panicked on, a ledger `check` accepts (#3260).
     all.sort_by(|a, b| {
-        a.0.date()
-            .cmp(&b.0.date())
-            .then_with(|| type_priority(&a.0).cmp(&type_priority(&b.0)))
-            // Core directives carry no content hash; a Display key keeps the
-            // order deterministic (the JSON version sorted by meta.hash).
-            .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
-            // Final tiebreaker so distinct entries with an identical
-            // (date, type, Display) sort to a total order regardless of
-            // `sort_by`'s instability. Synthesized entries (`None`) precede
-            // pass-throughs by `Option` ordering.
+        rustledger_core::booking_sort_key(&a.0)
+            .cmp(&rustledger_core::booking_sort_key(&b.0))
             .then_with(|| a.1.cmp(&b.1))
     });
     Ok(all)
@@ -859,6 +856,58 @@ mod tests {
                 (d(2020, 1, 3), "Sell".to_string()),
             ],
         );
+    }
+
+    /// #3260: a day's entries keep the order they come in, the canonical
+    /// booking order `check` books them in, whatever their flags and
+    /// narrations. The tie used to be broken by Display, which put a `!`
+    /// sale, or one narrated "Apple", ahead of the `*` "Zebra" buy of its
+    /// lot. Entries of different types still sort by the canonical priority
+    /// (the `balance` ahead of the transactions, the `close` after them).
+    #[test]
+    fn test_clamp_keeps_a_days_order() {
+        let input = dirs(
+            "2020-01-01 open Assets:Broker\n\
+             2020-01-01 open Assets:Cash USD\n\
+             2020-01-01 open Income:Gains USD\n\
+             2020-01-01 * \"Seed\"\n  Assets:Cash  100 USD\n  Income:Gains  -100 USD\n\
+             2020-09-12 * \"Zebra buy\"\n  Assets:Broker  6 X {250 USD}\n  Assets:Cash  -1500 USD\n\
+             2020-09-12 ! \"Apple sell\"\n  Assets:Broker  -2 X {250 USD} @ 260 USD\n  \
+             Assets:Cash  520 USD\n  Income:Gains  -20 USD\n\
+             2020-09-12 * \"Middle\"\n  Assets:Cash  1 USD\n  Income:Gains  -1 USD\n\
+             2020-09-12 close Income:Gains\n\
+             2020-09-12 balance Assets:Cash  -1400 USD\n",
+        );
+        let out = clamp(
+            &input,
+            d(2020, 9, 1),
+            d(2021, 1, 1),
+            &ClampAccounts::default(),
+        )
+        .expect("fixture fits in Decimal");
+        let day: Vec<String> = out
+            .iter()
+            .filter(|dir| dir.date() == d(2020, 9, 12))
+            .map(|dir| match dir {
+                Directive::Transaction(t) => t.narration.to_string(),
+                Directive::Balance(_) => "balance".to_string(),
+                Directive::Close(_) => "close".to_string(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            day,
+            ["balance", "Zebra buy", "Apple sell", "Middle", "close"]
+        );
+        // The summaries, dated the day before the window, come right after
+        // the opens.
+        let first: Vec<bool> = out
+            .iter()
+            .filter(|dir| !matches!(dir, Directive::Open(_)))
+            .take(3)
+            .map(is_summary)
+            .collect();
+        assert_eq!(first, [true, true, false]);
     }
 
     /// #3236: a contra account that already holds the commodity without a

@@ -1122,3 +1122,60 @@ fn a_failing_booked_cover_rolls_back_on_the_record_alone() {
         "the cover of A must not stay applied"
     );
 }
+
+/// A positive-units posting with NO recorded decision that covers a short
+/// by more than it holds fails and rolls back the cover before it (#3260).
+///
+/// The decision is missing wherever a posting did not come straight from
+/// booking (a plugin's round trip resets it), and `apply` then asks live
+/// state, where a buy into a short reads as a cover. `has_reduction` counted
+/// a positive posting as able to fail only when booking had RECORDED it as a
+/// reduction, so no undo log was open and the failure reached the "guard is
+/// unsound" `assert!`: `rledger report balances --from` panicked on a
+/// `check_closing` ledger whose window booked a day's sale ahead of its buy.
+#[test]
+fn a_failing_undecided_cover_rolls_back() {
+    let mut engine = BookingEngine::with_method(BookingMethod::Strict);
+    for account in ["Assets:ShortA", "Assets:ShortB"] {
+        let mut short = Posting::new(account, amount("-10", "X"));
+        short.cost = Some(Box::new(spec("100.00", "USD", 1)));
+        engine
+            .apply(&Transaction::new(date(1), "open a short").with_synthesized_posting(short))
+            .expect("the short applies");
+    }
+
+    // Undecided covers: the first fits its short, the second exceeds its.
+    let mut cover_a = Posting::new("Assets:ShortA", amount("5", "X"));
+    cover_a.cost = Some(Box::new(spec("100.00", "USD", 1)));
+    let mut cover_b = Posting::new("Assets:ShortB", amount("15", "X"));
+    cover_b.cost = Some(Box::new(spec("100.00", "USD", 1)));
+    assert_eq!(cover_a.booking, rustledger_core::BookingDecision::Undecided);
+    let txn = Transaction::new(date(2), "cover both shorts")
+        .with_synthesized_posting(cover_a)
+        .with_synthesized_posting(cover_b);
+
+    let err = engine
+        .apply(&txn)
+        .expect_err("covering more than the short holds is an error, not a panic");
+    assert!(
+        matches!(err, rustledger_booking::BookingError::Inventory(_)),
+        "rolled back, so the posting's own error, got: {err:?}"
+    );
+
+    let units = |account: &str| -> Vec<Decimal> {
+        engine
+            .inventories()
+            .filter(|(a, _)| a.as_str() == account)
+            .flat_map(|(_, inv)| inv.positions())
+            .filter(|p| !p.is_empty())
+            .map(|p| p.units.number)
+            .collect()
+    };
+    let ten: Decimal = "-10".parse().unwrap();
+    assert_eq!(
+        units("Assets:ShortA"),
+        [ten],
+        "the cover of A must not stay applied"
+    );
+    assert_eq!(units("Assets:ShortB"), [ten], "B is untouched");
+}

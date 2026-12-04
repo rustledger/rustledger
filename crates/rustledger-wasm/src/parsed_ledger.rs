@@ -25,17 +25,18 @@ use crate::types::{Error, FormatResult, LedgerOptions, PadResult, QueryResult};
 
 /// The pad-expanded, spanned directives a ledger's queries run on, built
 /// once per ledger from its plain directives and kept spans (#2825), padded
-/// with the ledger's `tolerance_multiplier` (#2901).
+/// with the ledger's padding (its `tolerance_multiplier`, #2901, and none in raw
+/// mode unless declared, #3239).
 fn query_directives<'c>(
     cache: &'c std::cell::OnceCell<Vec<rustledger_core::Spanned<Directive>>>,
     directives: &[Directive],
     spans: &[crate::helpers::DirectiveSpan],
-    tolerance_multiplier: rustledger_core::Decimal,
+    padding: rustledger_booking::Padding,
 ) -> &'c [rustledger_core::Spanned<Directive>] {
     cache.get_or_init(|| {
         rustledger_booking::merge_with_padding_spanned(
             &crate::helpers::spanned_directives(directives, spans),
-            tolerance_multiplier,
+            padding,
         )
     })
 }
@@ -413,7 +414,7 @@ impl ParsedLedger {
             &self.query_directives,
             &self.directives,
             &self.directive_spans,
-            crate::helpers::tolerance_multiplier_from_raw(&self.parse_result.options),
+            crate::helpers::padding_from_parse(&self.parse_result),
         );
         let options = &self.parse_result.options;
         execute_query(
@@ -489,7 +490,7 @@ impl ParsedLedger {
             &crate::helpers::pad_expansion(
                 &self.directives,
                 &crate::helpers::source_positions(&self.directive_spans, &self.source_map),
-                crate::helpers::tolerance_multiplier_from_raw(&self.parse_result.options),
+                crate::helpers::padding_from_parse(&self.parse_result),
             ),
         )
     }
@@ -712,10 +713,12 @@ pub struct Ledger {
     /// The `account_previous_*` accounts `FROM ... OPEN ON` summarizes into
     /// (#2401). Persisted in the cache payload, like `account_types`.
     summary_accounts: rustledger_query::executor::SummaryAccounts,
-    /// The `tolerance_multiplier` option, which the padding a query inserts
-    /// measures a balance's tolerance with (#2901). Persisted in the cache
+    /// The ledger's padding (`rustledger_loader::Options::padding`): its
+    /// `tolerance_multiplier` option, which the padding a query inserts
+    /// measures a balance's tolerance with (#2901), and whether it pads at
+    /// all (not in raw mode unless declared, #3239). Persisted in the cache
     /// payload, like `account_types`.
-    tolerance_multiplier: rustledger_core::Decimal,
+    padding: rustledger_booking::Padding,
     /// Processing errors (load, booking, validation), then the option
     /// diagnostics: what `getErrors` reports.
     errors: Vec<Error>,
@@ -742,11 +745,7 @@ impl Ledger {
     /// The pad expansion `expandPads` answers with: the directives padded
     /// with their kept lines (#2901), which a restored ledger keeps too.
     pub(crate) fn pad_result(&self) -> rustledger_booking::PadResult {
-        crate::helpers::pad_expansion(
-            &self.directives,
-            &self.directive_positions,
-            self.tolerance_multiplier,
-        )
+        crate::helpers::pad_expansion(&self.directives, &self.directive_positions, self.padding)
     }
 
     /// The options `getOptions` answers with.
@@ -806,7 +805,7 @@ impl Ledger {
                     account_types: rustledger_core::AccountTypes::default(),
                     booking_method: LoadOptions::default().booking_method,
                     summary_accounts: rustledger_query::executor::SummaryAccounts::default(),
-                    tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+                    padding: rustledger_booking::Padding::DEFAULT,
                     query_errors: vec![Error::new(format!("Load error: {e}"))],
                     errors: vec![Error::new(format!("Load error: {e}"))],
                     editor_cache: editor::EditorCache::from_directives(&[]),
@@ -823,7 +822,7 @@ impl Ledger {
         let account_types = load_result.options.to_account_types();
         let summary_accounts =
             rustledger_query::executor::SummaryAccounts::from_options(&load_result.options);
-        let tolerance_multiplier = load_result.options.inferred_tolerance_multiplier;
+        let padding = load_result.options.padding();
 
         // The parse errors, reported one by one with their code and line, as
         // `rledger check` and `validateMultiFile` report them, rather than
@@ -900,7 +899,7 @@ impl Ledger {
                     account_types,
                     booking_method,
                     summary_accounts,
-                    tolerance_multiplier,
+                    padding,
                     errors,
                     query_errors,
                     editor_cache,
@@ -920,7 +919,7 @@ impl Ledger {
                 account_types,
                 booking_method,
                 summary_accounts,
-                tolerance_multiplier,
+                padding,
                 query_errors: parse_errors
                     .iter()
                     .cloned()
@@ -1024,7 +1023,7 @@ impl Ledger {
             &self.query_directives,
             &self.directives,
             &self.directive_spans,
-            self.tolerance_multiplier,
+            self.padding,
         );
         execute_query(
             expanded,
@@ -1098,7 +1097,8 @@ impl Ledger {
                 self.account_types.expenses.clone(),
             ],
             booking_method: self.booking_method.to_string(),
-            tolerance_multiplier: self.tolerance_multiplier.to_string(),
+            tolerance_multiplier: self.padding.tolerance_multiplier().to_string(),
+            pads: self.padding.is_inserted(),
             directive_lines: self
                 .directive_positions
                 .iter()
@@ -1161,10 +1161,13 @@ impl Ledger {
             .unwrap_or(rustledger_core::BookingMethod::Strict);
         // Written by `serialize` from the loaded option, so it parses back; the
         // fallback, beancount's default, only covers a hand-built blob.
-        let tolerance_multiplier = payload
-            .tolerance_multiplier
-            .parse()
-            .unwrap_or(rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER);
+        let padding = rustledger_booking::Padding::new(
+            payload
+                .tolerance_multiplier
+                .parse()
+                .unwrap_or(rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER),
+            payload.pads,
+        );
         let summary_accounts = match <[String; 6]>::try_from(payload.summary_account_names) {
             Ok(
                 [
@@ -1215,7 +1218,7 @@ impl Ledger {
             account_types,
             booking_method,
             summary_accounts,
-            tolerance_multiplier,
+            padding,
             errors: payload.errors,
             query_errors: payload.query_errors,
             editor_cache,
@@ -1314,7 +1317,7 @@ pub mod option_warning_severity_tests {
             options: LedgerOptions::default(),
             account_types: rustledger_core::AccountTypes::default(),
             booking_method: rustledger_core::BookingMethod::Strict,
-            tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+            padding: rustledger_booking::Padding::DEFAULT,
             summary_accounts: rustledger_query::executor::SummaryAccounts::default(),
             errors: option_warnings_to_errors(&[warn("E7009")]),
             query_errors: Vec::new(),
@@ -1343,7 +1346,7 @@ pub mod option_warning_severity_tests {
             options: LedgerOptions::default(),
             account_types: rustledger_core::AccountTypes::default(),
             booking_method: rustledger_core::BookingMethod::Strict,
-            tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+            padding: rustledger_booking::Padding::DEFAULT,
             summary_accounts: rustledger_query::executor::SummaryAccounts::default(),
             errors: option_warnings_to_errors(&[warn("E7001")]),
             query_errors: Vec::new(),
@@ -1388,7 +1391,7 @@ pub mod option_warning_severity_tests {
                 options: LedgerOptions::default(),
                 account_types: rustledger_core::AccountTypes::default(),
                 booking_method: rustledger_core::BookingMethod::Strict,
-                tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+                padding: rustledger_booking::Padding::DEFAULT,
                 summary_accounts: rustledger_query::executor::SummaryAccounts::default(),
                 errors,
                 query_errors: Vec::new(),

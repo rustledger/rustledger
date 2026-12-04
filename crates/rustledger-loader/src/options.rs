@@ -832,6 +832,12 @@ pub struct Options {
     /// Plugin processing mode: "default" or "raw".
     pub plugin_processing_mode: String,
 
+    /// The built-in plugins (`beancount.ops.pad`, `.balance`, `.documents`)
+    /// the ledger's `plugin` directives declare, in the order the load runs
+    /// them; set by [`Self::declare_plugins`]. Read through
+    /// [`Self::builtin_plugins`].
+    pub declared_builtin_plugins: Vec<rustledger_core::BuiltinPlugin>,
+
     /// Any other custom options.
     pub custom: FxHashMap<String, String>,
 
@@ -1012,16 +1018,69 @@ impl Options {
             .collect()
     }
 
-    /// Whether the load runs the plugins beancount adds to every load: the
-    /// `pad`, `documents` and `balance` plugins before and after the file's
+    /// Whether the load adds the plugins beancount adds to every load: the
+    /// `documents`, `pad` and `balance` plugins before and after the file's
     /// own, and `--auto`'s. False under `option "plugin_processing_mode"
     /// "raw"`, where beancount runs only the plugins the file declares
-    /// (#3239). What that leaves out is
-    /// `rustledger_validate::ValidationOptions::builtin_plugins`'s list, and
-    /// document discovery and `LoadOptions::auto_accounts`.
+    /// (#3239). What the built-ins do is read through
+    /// [`Self::builtin_plugins`], which also counts the ones the file
+    /// declares; this is for `LoadOptions::auto_accounts`.
     #[must_use]
-    pub fn runs_builtin_plugins(&self) -> bool {
+    pub fn adds_default_plugins(&self) -> bool {
         self.plugin_processing_mode != "raw"
+    }
+
+    /// Record the plugins the ledger declares, `plugins` (each one's module
+    /// name and config) in the order the load runs them
+    /// (`crate::plugins_in_run_order`), leaving out a plugin forced onto the
+    /// Python runtime (`python:`). Only beancount's built-ins are kept
+    /// ([`rustledger_core::BuiltinPlugin::from_module`]): the others run as
+    /// plugins, and say nothing about the built-in checks. Nor is a built-in
+    /// given a config: beancount fails to apply it (its functions take
+    /// none), so it does not run; the plugin pass reports that.
+    ///
+    /// Replaces what an earlier call recorded. Every surface that builds
+    /// these options beside its plugin declarations calls it: the loader for
+    /// a load (and a load restored from its cache), and the LSP and WASM for
+    /// a single buffer's.
+    pub fn declare_plugins<'a>(
+        &mut self,
+        plugins: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) {
+        self.declared_builtin_plugins = plugins
+            .into_iter()
+            .filter(|(_, config)| config.is_none())
+            .filter_map(|(name, _)| rustledger_core::BuiltinPlugin::from_module(name))
+            .collect();
+    }
+
+    /// How many times the load runs each of beancount's built-in plugins:
+    /// its mode, and the built-ins the file declares
+    /// ([`rustledger_core::BuiltinPlugins::for_mode`]).
+    ///
+    /// The one reader of `plugin_processing_mode` for the built-in checks.
+    /// The validation (`crate::validation_options_from_options`) and every
+    /// balance view ([`Self::padding`]) follow it, so `check`, `query`,
+    /// `report`, the LSP, WASM and the FFI agree on what a raw ledger pads
+    /// and checks (#3239).
+    #[must_use]
+    pub fn builtin_plugins(&self) -> rustledger_core::BuiltinPlugins {
+        rustledger_core::BuiltinPlugins::for_mode(
+            !self.adds_default_plugins(),
+            self.declared_builtin_plugins.iter().copied(),
+        )
+    }
+
+    /// The padding the ledger's balance views insert: its
+    /// `tolerance_multiplier`, and whether beancount's `pad` plugin runs for
+    /// it ([`Self::builtin_plugins`]). Every balance view takes this, through
+    /// `rustledger_booking::pad_view`.
+    #[must_use]
+    pub fn padding(&self) -> rustledger_booking::Padding {
+        rustledger_booking::Padding::new(
+            self.inferred_tolerance_multiplier,
+            self.builtin_plugins().pads(),
+        )
     }
 
     /// The ledger-wide booking method: the file's `option "booking_method"`
@@ -1082,6 +1141,7 @@ impl Options {
             long_string_maxlines: 64,
             documents: Vec::new(),
             plugin_processing_mode: "default".to_string(),
+            declared_builtin_plugins: Vec::new(),
             custom: FxHashMap::default(),
             set_options: FxHashSet::default(),
             warnings: Vec::new(),

@@ -291,3 +291,45 @@ fn query_multi_pad_does_not_double_apply() {
          stderr: {stderr}",
     );
 }
+
+/// `option "plugin_processing_mode" "raw"` (#3239): beancount's `pad`
+/// plugin does not run, so the balance views see no padding and
+/// Assets:Wallet ends at 980 USD, as bean-query 3.2.3 sums it, unless the
+/// file declares `plugin "beancount.ops.pad"`. `report` and `query` agree.
+#[test]
+fn report_and_query_follow_raw_mode_padding() {
+    let bin = require_rledger!();
+    let raw = "option \"plugin_processing_mode\" \"raw\"\n";
+    for (header, expected) in [
+        (raw.to_string(), "980"),
+        (format!("{raw}plugin \"beancount.ops.pad\"\n"), "965"),
+    ] {
+        let mut f = tempfile::Builder::new()
+            .prefix("report-pad-raw-")
+            .suffix(".beancount")
+            .tempfile()
+            .expect("create tempfile");
+        f.write_all(format!("{header}{PADDED_SOURCE}").as_bytes())
+            .expect("write fixture");
+        for report in ["balances", "holdings"] {
+            let stdout = run_report(&bin, f.path(), report);
+            assert_eq!(
+                first_number_for_account(&stdout, "Assets:Wallet"),
+                Some(expected),
+                "{header}report {report}: {stdout}"
+            );
+        }
+        let out = Command::new(&bin)
+            .args(["query", "-q"])
+            .arg(f.path())
+            .arg("SELECT sum(number) WHERE account = 'Assets:Wallet'")
+            .output()
+            .expect("run rledger query");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        assert!(
+            stdout.split_whitespace().any(|t| t == expected),
+            "{header}query: {stdout}"
+        );
+    }
+}

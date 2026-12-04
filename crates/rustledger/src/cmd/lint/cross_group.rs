@@ -402,8 +402,7 @@ fn audit_ledger(
         // The canonical pad expansion; its errors are the validator's,
         // already in `ledger.errors`.
         let plain: Vec<Directive> = ledger.directives.iter().map(|d| d.value.clone()).collect();
-        let padding =
-            rustledger_booking::process_pads(&plain, ledger.options.inferred_tolerance_multiplier);
+        let padding = rustledger_booking::process_pads(&plain, ledger.options.padding());
         for (txn, origin) in padding
             .padding_transactions
             .iter()
@@ -1035,6 +1034,27 @@ mod tests {
                  1 cross-group transaction(s); 0 distinct unassigned posting account(s).\n",
                 file.display()
             )
+        );
+    }
+
+    /// In raw mode beancount's `pad` plugin does not run (#3239), so a `pad`
+    /// inserts no entry and moves nothing between groups, unless the file
+    /// declares `beancount.ops.pad`.
+    #[test]
+    fn test_cross_group_padding_follows_raw_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = "option \"plugin_processing_mode\" \"raw\"\n";
+        let file = write(dir.path(), "raw.bean", &format!("{raw}{PAD_LEDGER}"));
+        let (_, report, _) = inspect(&args(vec![file])).unwrap();
+        assert_eq!(report["findings"], serde_json::json!([]), "{report}");
+
+        let declared = format!("{raw}plugin \"beancount.ops.pad\"\n{PAD_LEDGER}");
+        let file = write(dir.path(), "declared.bean", &declared);
+        let (_, report, _) = inspect(&args(vec![file])).unwrap();
+        assert_eq!(
+            report["findings"].as_array().map(Vec::len),
+            Some(1),
+            "{report}"
         );
     }
 

@@ -196,6 +196,7 @@ parse-error mismatches) and #3234 (harness masks).
 | G-18 | `zerosum` rewrites a matched posting in place | O | removes it and appends it last | keeps its position | `KNOWN_RUST_DIVERGENCES` | `test_matched_posting_keeps_its_position` | test |
 | G-19 | `check_option_assignment` edge cases | F | see §2 | see §2 | #2746 | `test_option_assignment_same_root_and_right_trade_falls_back` | test |
 | G-20 | Plugin configs with `\N{NAME}` escapes or complex numbers | N | read by `literal_eval` | refused | py_literal.rs | `parses_as_literal_eval_parses` | test |
+| G-21 | `beancount.ops.documents` declared in the default mode, which runs it anyway | F | discovers each file under `option "documents"` twice, two `document` entries | once (a second run skips a file a `document` already names); a missing file is still reported twice | #3239 | `test_declared_documents_discovers_documents` | yes |
 
 ### Short Examples
 
@@ -338,6 +339,8 @@ Plugin not found: "beancount.plugins.unrealized": beancount 3 ships no such modu
 ```
 
 Additionally, `document_discovery` auto-discovers documents from `option "documents"` directories.
+
+Beancount's own `beancount.ops.pad`, `beancount.ops.balance` and `beancount.ops.documents` are not imported either: they name rledger's built-in checks, which a raw-mode ledger declares to run them, with what bean-check 3.2.3 does in each mode (see [Beancount's own plugins](plugins.md#beancounts-own-plugins-beancountops)).
 
 **Workaround**: Use rustledger's native plugins where available, or remove unsupported plugin directives.
 

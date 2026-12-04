@@ -57,6 +57,59 @@ pub fn is_synthesized_pad(txn: &Transaction) -> bool {
             .starts_with(SYNTH_PAD_NARRATION_PREFIX)
 }
 
+/// Whether, and with which tolerance, a pad expansion inserts padding: the
+/// one input every pad computation and balance view here takes besides the
+/// directives.
+///
+/// Beancount pads through its `beancount.ops.pad` plugin. It adds that
+/// plugin to every load in its default `plugin_processing_mode`; under
+/// `option "plugin_processing_mode" "raw"` it runs only the plugins the
+/// file declares, so a `pad` inserts nothing unless the file declares
+/// `plugin "beancount.ops.pad"` (#3239). A view that padded regardless
+/// showed balances that beancount's own (`bean-query`) do not. A
+/// [`Padding`] that is not [`Self::is_inserted`] makes every pad
+/// computation here derive nothing, so a view reads the directives as
+/// written.
+///
+/// Built from a ledger's options by `rustledger_loader::Options::padding`;
+/// [`Self::DEFAULT`] is for a caller holding no ledger options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Padding {
+    tolerance_multiplier: Decimal,
+    inserted: bool,
+}
+
+impl Padding {
+    /// Padding inserted with beancount's default `tolerance_multiplier`
+    /// ([`crate::DEFAULT_TOLERANCE_MULTIPLIER`]): the default mode's, for a
+    /// ledger with no options.
+    pub const DEFAULT: Self = Self::new(crate::DEFAULT_TOLERANCE_MULTIPLIER, true);
+
+    /// A ledger's padding: `tolerance_multiplier` is its option of that
+    /// name (a difference within a balance's tolerance is not padded,
+    /// [`balance_tolerance`]); `inserted` is whether beancount's `pad`
+    /// plugin runs for it.
+    #[must_use]
+    pub const fn new(tolerance_multiplier: Decimal, inserted: bool) -> Self {
+        Self {
+            tolerance_multiplier,
+            inserted,
+        }
+    }
+
+    /// Whether padding is inserted at all.
+    #[must_use]
+    pub const fn is_inserted(self) -> bool {
+        self.inserted
+    }
+
+    /// The `tolerance_multiplier` a padding amount is measured with.
+    #[must_use]
+    pub const fn tolerance_multiplier(self) -> Decimal {
+        self.tolerance_multiplier
+    }
+}
+
 /// Result of processing pad directives.
 ///
 /// This holds only what `process_pads` *derives* from the input: the
@@ -66,7 +119,7 @@ pub fn is_synthesized_pad(txn: &Transaction) -> bool {
 /// call (a full deep-clone of the directive stream the caller then
 /// discarded). Callers that want the source merged with the synth
 /// transactions for balance math should use [`merge_with_padding`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PadResult {
     /// Synthetic padding transactions generated.
     pub padding_transactions: Vec<Transaction>,
@@ -1028,10 +1081,11 @@ where
 /// * `directives` - The directives to process. Order does not matter:
 ///   `process_pads` sorts a view of them by date internally before
 ///   applying pad math.
-/// * `tolerance_multiplier` - The ledger's `tolerance_multiplier` option
-///   ([`crate::DEFAULT_TOLERANCE_MULTIPLIER`] when the caller has no
-///   options): a difference within a balance's tolerance is not padded
-///   ([`balance_tolerance`]).
+/// * `padding` - The ledger's [`Padding`] ([`Padding::DEFAULT`] when the
+///   caller has no options): its `tolerance_multiplier` (a difference within
+///   a balance's tolerance is not padded, [`balance_tolerance`]), and
+///   whether beancount's `pad` plugin runs at all. When it does not, the
+///   result is empty: no padding, and no error, as beancount reports none.
 ///
 /// # Returns
 ///
@@ -1061,26 +1115,26 @@ where
 /// and transactions), or from several files, passes the real positions
 /// instead, through [`process_pads_at`], so it answers as the validator
 /// does.
-pub fn process_pads(directives: &[Directive], tolerance_multiplier: Decimal) -> PadResult {
-    process_pads_by_ref(directives.iter(), tolerance_multiplier)
+pub fn process_pads(directives: &[Directive], padding: Padding) -> PadResult {
+    process_pads_by_ref(directives.iter(), padding)
 }
 
 /// [`process_pads`] over borrowed directives, each one's place in the
 /// iteration standing for its position, as there.
 ///
 /// For a caller whose directives are not a `&[Directive]`, such as
-/// [`merge_with_padding_spanned`], so it need not copy each one into a
-/// slice to compute the padding.
+/// [`pad_view`], so it need not copy each one into a slice to compute the
+/// padding.
 fn process_pads_by_ref<'a>(
     directives: impl Iterator<Item = &'a Directive>,
-    tolerance_multiplier: Decimal,
+    padding: Padding,
 ) -> PadResult {
     process_entries(
         directives
             .enumerate()
             .map(|(i, d)| (i, d, SourcePosition::at_index(i)))
             .collect(),
-        tolerance_multiplier,
+        padding,
     )
 }
 
@@ -1099,7 +1153,7 @@ fn process_pads_by_ref<'a>(
 pub fn process_pads_at(
     directives: &[Directive],
     positions: &[SourcePosition],
-    tolerance_multiplier: Decimal,
+    padding: Padding,
 ) -> PadResult {
     assert_eq!(
         directives.len(),
@@ -1113,15 +1167,24 @@ pub fn process_pads_at(
             .enumerate()
             .map(|(i, (d, position))| (i, d, *position))
             .collect(),
-        tolerance_multiplier,
+        padding,
     )
 }
 
-/// The one body of [`process_pads`] and [`process_pads_at`].
+/// The one body of [`process_pads`] and [`process_pads_at`], and so of every
+/// balance view ([`pad_view`]).
+///
+/// The one place [`Padding::is_inserted`] is read. When beancount's `pad`
+/// plugin does not run, nothing is derived (no padding, and none of the
+/// plugin's errors), so no view can pad a ledger that beancount does not
+/// (#3239).
 fn process_entries(
     mut sorted: Vec<(usize, &Directive, SourcePosition)>,
-    tolerance_multiplier: Decimal,
+    padding: Padding,
 ) -> PadResult {
+    if !padding.is_inserted() {
+        return PadResult::default();
+    }
     let date_of: Vec<NaiveDate> = sorted.iter().map(|(_, d, _)| d.date()).collect();
     // Sort by the canonical booking key, not by date alone. Date-only left
     // same-date directives in source order, so a `pad` written above the
@@ -1130,7 +1193,7 @@ fn process_entries(
     // puts Balance before Pad, so that balance is seen first and the pad ends
     // up with nothing to satisfy.
     sorted.sort_by_key(|(_, d, _)| rustledger_core::booking_sort_key(d));
-    let plan = plan_pads(sorted, tolerance_multiplier);
+    let plan = plan_pads(sorted, padding.tolerance_multiplier());
 
     let mut padding_transactions = Vec::with_capacity(plan.paddings.len());
     let mut padding_origins = Vec::with_capacity(plan.paddings.len());
@@ -1270,22 +1333,37 @@ fn create_padding_transaction(
         .with_synthesized_posting(Posting::new(source_account, difference.neg()))
 }
 
-/// Merge original directives with padding transactions, maintaining date order.
+/// The balance view: `entries` with the padding transactions their `pad`s
+/// insert merged in, in date order.
+///
+/// Every balance view is this function:
+/// `Ledger::balance_view`, BQL, the reports, `lint`, the LSP, WASM and the
+/// FFI, through the typed wrappers [`merge_with_padding`],
+/// [`merge_with_padding_owned`], [`merge_with_padding_spanned`] and
+/// `rustledger-ffi-wasi`'s `expand_pads`.
+///
+/// `padding` is the ledger's ([`Padding`]). When beancount's `pad` plugin
+/// does not run for the ledger (`option "plugin_processing_mode" "raw"`
+/// without `plugin "beancount.ops.pad"`, #3239) nothing is inserted and the
+/// view is `entries` in date order, as beancount's views read such a ledger.
+///
+/// `directive` reads an entry's directive; `padding_entry` makes the entry
+/// of a padding transaction from it and the entries of the `pad` it came
+/// from and the `balance` it satisfies ([`PadOrigin`]), so an entry type
+/// that carries more than the directive (a source location, a parallel
+/// tag) locates it as it likes.
 ///
 /// Keeps the original pad directives and adds the synthesized
 /// transactions alongside them. Use this when downstream
 /// consumers want both views: `Pad` directives for source-faithful queries
 /// (e.g., BQL `WHERE type = 'pad'`) and the synth transactions for inventory
-/// math. `tolerance_multiplier` is [`process_pads`]'.
+/// math.
 ///
 /// # Sort ordering on date ties
 ///
-/// Synth transactions carry the pad's date, not the balance's date. When a
-/// pad precedes its balance by at least a day, the synth must appear BEFORE
-/// that balance so any consumer checking assertions mid-stream sees the
-/// padded inventory. This is achieved by prepending the synth list to the
-/// original directives before the stable sort: synths land at the front of
-/// their date-group, originals follow.
+/// Synth transactions carry the pad's date, not the balance's date. The
+/// entries are sorted by date (stably), and each synth is placed by
+/// `merge_padding_into_sorted`, the one placement rule.
 ///
 /// A pad and the balance it targets on the SAME date produce no synth at
 /// all. beancount checks a balance at the start of the day, so it is ordered
@@ -1297,57 +1375,67 @@ fn create_padding_transaction(
 ///
 /// # Errors are discarded
 ///
-/// [`process_pads`] can emit `PadError`s (e.g., unused-pad warnings).
-/// `merge_with_padding` discards them by design: those diagnostics are the
-/// validator's responsibility (`E2003`). If you need them, call
-/// [`process_pads`] directly and inspect `result.errors`.
+/// [`process_pads`] can emit `PadError`s (e.g., unused-pad warnings). A
+/// view discards them by design: those diagnostics are the validator's
+/// responsibility (`E2003`). If you need them, call [`process_pads`]
+/// directly and inspect `result.errors`.
 ///
-/// # Not idempotent
+/// # Idempotent
 ///
-/// Re-running `merge_with_padding` on its own output double-counts pad
-/// effects because the original `Pad` directives survive and `process_pads`
-/// re-applies them against an inventory that already includes the prior
-/// synth. A `debug_assert!` guards against this in dev builds.
-pub fn merge_with_padding(
-    directives: &[Directive],
-    tolerance_multiplier: Decimal,
-) -> Vec<Directive> {
-    merge_with_padding_owned(directives.to_vec(), tolerance_multiplier)
-}
-
-/// [`merge_with_padding`] for a caller that already owns its directives.
-///
-/// Exists so consumers holding an owned `Vec` need not clone it a second time
-/// just to reach the canonical placement rule. `Ledger::balance_view` used to
-/// inline the merge for exactly that reason, and the copy drifted the moment
-/// the rule changed — this is the same saving without the duplicate.
+/// Input that already contains synth pad transactions has been merged
+/// before (e.g. an embedder queries entries it loaded via load-full, which
+/// merges pads — rustledger#1712). Merging again would double-count pad
+/// effects, because the original `Pad` directives survive and
+/// [`process_pads`] re-applies them against an inventory that already holds
+/// the prior synth, so such input is returned unchanged.
 #[must_use]
-pub fn merge_with_padding_owned(
-    directives: Vec<Directive>,
-    tolerance_multiplier: Decimal,
-) -> Vec<Directive> {
-    // Idempotence: input that already contains synth pad transactions has
-    // been merged before (e.g. an embedder queries entries it loaded via
-    // load-full, which merges pads — rustledger#1712). Re-running would
-    // double-count pad effects, so return the input unchanged instead.
-    if directives
+pub fn pad_view<T>(
+    entries: Vec<T>,
+    padding: Padding,
+    directive: impl Fn(&T) -> &Directive,
+    mut padding_entry: impl FnMut(Transaction, &T, &T) -> T,
+) -> Vec<T> {
+    if entries
         .iter()
-        .any(|d| matches!(d, Directive::Transaction(t) if is_synthesized_pad(t)))
+        .any(|e| matches!(directive(e), Directive::Transaction(t) if is_synthesized_pad(t)))
     {
-        return directives;
+        return entries;
     }
 
-    let result = process_pads(&directives, tolerance_multiplier);
-
-    let mut merged: Vec<Directive> = directives;
-    merged.sort_by_key(rustledger_core::Directive::date);
-
-    let synths = result
+    // Padding only (a view discards errors), which never depends on the
+    // input order, so each entry's place stands for its position. It reads
+    // the directives where they are: copying each one into a
+    // `Vec<Directive>` first, only to drop the copy here, was a second copy
+    // of the whole ledger beside the merged output's.
+    let result = process_pads_by_ref(entries.iter().map(&directive), padding);
+    let synths: Vec<T> = result
         .padding_transactions
         .into_iter()
-        .map(Directive::Transaction)
+        .zip(result.padding_origins)
+        .map(|(txn, origin)| padding_entry(txn, &entries[origin.pad], &entries[origin.balance]))
         .collect();
-    merge_padding_into_sorted(merged, synths, Directive::date)
+
+    let mut merged = entries;
+    merged.sort_by_key(|e| directive(e).date());
+    merge_padding_into_sorted(merged, synths, |e| directive(e).date())
+}
+
+/// [`pad_view`] over plain directives, copied.
+#[must_use]
+pub fn merge_with_padding(directives: &[Directive], padding: Padding) -> Vec<Directive> {
+    merge_with_padding_owned(directives.to_vec(), padding)
+}
+
+/// [`pad_view`] over plain directives the caller owns, so it need not clone
+/// them a second time just to reach the canonical view.
+#[must_use]
+pub fn merge_with_padding_owned(directives: Vec<Directive>, padding: Padding) -> Vec<Directive> {
+    pad_view(
+        directives,
+        padding,
+        |d| d,
+        |txn, _, _| Directive::Transaction(txn),
+    )
 }
 
 /// Merge synthesized padding transactions into an already date-sorted
@@ -1403,14 +1491,12 @@ pub fn merge_with_padding_owned(
 /// transaction and shift every running balance after it, which is exactly the
 /// regression described above.
 ///
-/// This is the single source of truth for pad placement. It is `pub` and
-/// generic because the rule has three consumers with three different element
-/// types: [`merge_with_padding_owned`] over `Directive`,
-/// [`merge_with_padding_spanned`] over [`Spanned<Directive>`], and
-/// `rustledger-ffi-wasi`'s `expand_pads` over `(Directive, tag)` pairs, which
-/// carries parallel provenance tags and so cannot call either merge. All three
-/// once open-coded the rule; two of the copies were still prepending when it
-/// last changed. Merge here rather than re-deriving it.
+/// This is the single source of truth for pad placement, and [`pad_view`]
+/// its one caller. It is generic because the views have three element
+/// types: `Directive`, [`Spanned<Directive>`], and `rustledger-ffi-wasi`'s
+/// `(Directive, tag)` pairs. Each once open-coded the rule, and two of the
+/// copies were still prepending when it last changed; all now reach it
+/// through [`pad_view`], which also holds the [`Padding`] gate.
 ///
 /// # Cost
 ///
@@ -1429,7 +1515,7 @@ pub fn merge_with_padding_owned(
 /// `test_merge_padding_into_sorted_matches_one_by_one_insert` pins the
 /// equivalence against the old algorithm.
 #[must_use]
-pub fn merge_padding_into_sorted<T, F>(sorted: Vec<T>, mut synths: Vec<T>, date_of: F) -> Vec<T>
+fn merge_padding_into_sorted<T, F>(sorted: Vec<T>, mut synths: Vec<T>, date_of: F) -> Vec<T>
 where
     F: Fn(&T) -> NaiveDate,
 {
@@ -1458,54 +1544,26 @@ where
     merged
 }
 
-/// Span-preserving variant of [`merge_with_padding`].
+/// [`pad_view`] over located directives, copied.
 ///
-/// Identical merge behavior (and the same `tolerance_multiplier`), but the
-/// input/output keep each directive's
-/// [`Spanned`] wrapper so downstream consumers (e.g. BQL's `filename`/`lineno`
-/// columns) can resolve real source locations. A pad-synthesized transaction
-/// is located where beancount locates it (#2825): the transaction at its
-/// `pad` directive (beancount copies the pad's metadata onto the entry, so
-/// `#entries` reports the pad's line) and each of its postings at the
-/// `balance` assertion it satisfies (bean-query's postings table reports
-/// that line). Both come from [`PadResult::padding_origins`].
-///
-/// # Not idempotent
-///
-/// Same caveat as [`merge_with_padding`]: re-running on its own output
-/// double-counts pad effects.
+/// Each directive keeps its [`Spanned`] wrapper so downstream consumers
+/// (e.g. BQL's `filename`/`lineno` columns) can resolve real source
+/// locations. A pad-synthesized transaction is located where beancount
+/// locates it (#2825): the transaction at its `pad` directive (beancount
+/// copies the pad's metadata onto the entry, so `#entries` reports the pad's
+/// line) and each of its postings at the `balance` assertion it satisfies
+/// (bean-query's postings table reports that line). Both come from
+/// [`PadResult::padding_origins`].
 #[must_use]
 pub fn merge_with_padding_spanned(
     directives: &[Spanned<Directive>],
-    tolerance_multiplier: Decimal,
+    padding: Padding,
 ) -> Vec<Spanned<Directive>> {
-    debug_assert!(
-        !directives
-            .iter()
-            .any(|s| matches!(&s.value, Directive::Transaction(t) if is_synthesized_pad(t))),
-        "merge_with_padding_spanned called on input that already contains synth pad transactions; \
-         re-running would double-count pad effects",
-    );
-
-    // Padding only (this merge discards errors), which never depends on the
-    // input order, so the plain computation serves. It reads the directives
-    // where they are: copying each one into a `Vec<Directive>` first, only to
-    // drop the copy here, was a second copy of the whole ledger beside the
-    // merged output's.
-    let result = process_pads_by_ref(directives.iter().map(|s| &s.value), tolerance_multiplier);
-
-    // Placement via the shared [`merge_padding_into_sorted`]; located at the
-    // pad and the balance it came from, as beancount locates them.
-    let mut merged: Vec<Spanned<Directive>> = directives.to_vec();
-    merged.sort_by_key(|s| s.value.date());
-
-    let synths = result
-        .padding_transactions
-        .into_iter()
-        .zip(result.padding_origins)
-        .map(|(mut txn, origin)| {
-            let pad = &directives[origin.pad];
-            let balance = &directives[origin.balance];
+    pad_view(
+        directives.to_vec(),
+        padding,
+        |s| &s.value,
+        |mut txn, pad, balance| {
             for posting in &mut txn.postings {
                 posting.span = balance.span;
                 posting.file_id = balance.file_id;
@@ -1515,9 +1573,8 @@ pub fn merge_with_padding_spanned(
                 span: pad.span,
                 file_id: pad.file_id,
             }
-        })
-        .collect();
-    merge_padding_into_sorted(merged, synths, |s| s.value.date())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1539,7 +1596,7 @@ mod tests {
     /// The work `process_pads` does on `directives`, with its result.
     fn work(directives: &[Directive]) -> (PadResult, usize) {
         WORK.with(|c| c.set(0));
-        let result = process_pads(directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(directives, Padding::DEFAULT);
         (result, WORK.with(std::cell::Cell::get))
     }
 
@@ -1711,7 +1768,7 @@ mod tests {
             Directive::Pad(Pad::new(date(2024, 1, 2), "Assets:P", "Equity:O")),
             balance(date(2024, 1, 3), "Assets:P", big + dec!(1)),
         ];
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
         assert!(
             result.padding_transactions.is_empty(),
             "{:?}",
@@ -1821,7 +1878,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert!(result.errors.is_empty());
         assert_eq!(result.padding_transactions.len(), 1);
@@ -1870,7 +1927,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert!(result.errors.is_empty());
         assert_eq!(result.padding_transactions.len(), 1);
@@ -1915,7 +1972,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert!(result.errors.is_empty());
         assert_eq!(result.padding_transactions.len(), 1);
@@ -1952,7 +2009,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert!(result.errors.is_empty());
         assert_eq!(result.padding_transactions.len(), 1);
@@ -1990,7 +2047,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         // No padding transaction needed when balance already matches, so the
         // pad is unused, as bean-check reports it (`Unused Pad entry`).
@@ -2012,7 +2069,7 @@ mod tests {
             Directive::Pad(Pad::new(date(2024, 1, 1), "Assets:Bank", "Equity:Opening")),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert_eq!(result.errors.len(), 1);
         assert!(
@@ -2038,7 +2095,7 @@ mod tests {
     /// The padding amounts `process_pads` synthesizes into `Assets:A`, and its
     /// unused-pad count.
     fn padding_and_unused(directives: &[Directive]) -> (Vec<Decimal>, usize) {
-        let result = process_pads(directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(directives, Padding::DEFAULT);
         let amounts = result
             .padding_transactions
             .iter()
@@ -2121,7 +2178,7 @@ mod tests {
             balance(date(2024, 1, 11), "Assets:A", dec!(100)),
             balance(date(2024, 1, 12), "Assets:A", dec!(200)),
         ];
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
         assert_eq!(result.padding_origins.len(), 1);
         assert_eq!(result.padding_origins[0].pad, 3, "the later pad pads");
         assert_eq!(padding_and_unused(&directives), (vec![dec!(100)], 1));
@@ -2140,7 +2197,7 @@ mod tests {
             )),
         ];
 
-        let merged = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged = merge_with_padding(&directives, Padding::DEFAULT);
 
         // Should have: 2 opens + 1 pad + 1 balance + 1 synthetic = 5
         assert_eq!(merged.len(), 5);
@@ -2157,6 +2214,59 @@ mod tests {
         assert_eq!(txn_count, 1);
     }
 
+    /// When beancount's `pad` plugin does not run (raw mode, #3239) no view
+    /// pads and the computation reports nothing, as bean-query 3.2.3 shows a
+    /// raw ledger's pads: the view is the directives in date order.
+    #[test]
+    fn test_pad_view_inserts_nothing_when_the_pad_plugin_does_not_run() {
+        let directives = vec![
+            Directive::Balance(Balance::new(
+                date(2024, 1, 3),
+                "Assets:Bank",
+                Amount::new(dec!(10), "USD"),
+            )),
+            Directive::Open(Open::new(date(2024, 1, 1), "Assets:Bank")),
+            Directive::Open(Open::new(date(2024, 1, 1), "Equity:Opening")),
+            Directive::Pad(Pad::new(date(2024, 1, 2), "Assets:Bank", "Equity:Opening")),
+            // Unused: reported when the plugin runs.
+            Directive::Pad(Pad::new(date(2024, 1, 5), "Assets:Bank", "Equity:Opening")),
+        ];
+        let raw = Padding::new(DEFAULT_TOLERANCE_MULTIPLIER, false);
+        let result = process_pads(&directives, raw);
+        assert!(result.padding_transactions.is_empty());
+        assert!(result.padding_origins.is_empty());
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let positions: Vec<SourcePosition> = (0..directives.len())
+            .map(SourcePosition::at_index)
+            .collect();
+        assert!(
+            process_pads_at(&directives, &positions, raw)
+                .errors
+                .is_empty()
+        );
+
+        let mut sorted = directives.clone();
+        sorted.sort_by_key(Directive::date);
+        assert_eq!(merge_with_padding(&directives, raw), sorted);
+        let spanned: Vec<Spanned<Directive>> = directives
+            .iter()
+            .cloned()
+            .map(Spanned::synthesized)
+            .collect();
+        let view: Vec<Directive> = merge_with_padding_spanned(&spanned, raw)
+            .into_iter()
+            .map(|s| s.value)
+            .collect();
+        assert_eq!(view, sorted);
+
+        // The default mode pads, and reports the unused pad.
+        assert_eq!(
+            merge_with_padding(&directives, Padding::DEFAULT).len(),
+            directives.len() + 1
+        );
+        assert_eq!(process_pads(&directives, Padding::DEFAULT).errors.len(), 1);
+    }
+
     #[test]
     fn test_is_synthesized_pad_recognizes_synth() {
         let directives = vec![
@@ -2169,7 +2279,7 @@ mod tests {
                 Amount::new(dec!(1000), "USD"),
             )),
         ];
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
         let synth = result.padding_transactions.into_iter().next().unwrap();
         assert!(
             is_synthesized_pad(&synth),
@@ -2225,7 +2335,7 @@ mod tests {
             )),
         ];
 
-        let merged = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged = merge_with_padding(&directives, Padding::DEFAULT);
 
         let synth_idx = merged
             .iter()
@@ -2284,7 +2394,7 @@ mod tests {
         // here.
         let mut directives = directives;
         rustledger_core::sort_directives(&mut directives);
-        let merged = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged = merge_with_padding(&directives, Padding::DEFAULT);
 
         let group: Vec<&Directive> = merged
             .iter()
@@ -2344,8 +2454,8 @@ mod tests {
             .map(|d| Spanned::new(d, rustledger_core::Span::new(0, 1)))
             .collect();
 
-        let plain = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
-        let merged = merge_with_padding_spanned(&spanned, DEFAULT_TOLERANCE_MULTIPLIER);
+        let plain = merge_with_padding(&directives, Padding::DEFAULT);
+        let merged = merge_with_padding_spanned(&spanned, Padding::DEFAULT);
 
         let shape = |ds: &[Directive]| -> Vec<&'static str> {
             ds.iter()
@@ -2394,7 +2504,7 @@ mod tests {
             )),
         ];
 
-        let merged = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged = merge_with_padding(&directives, Padding::DEFAULT);
 
         assert!(
             !merged
@@ -2433,7 +2543,7 @@ mod tests {
             )),
         ];
 
-        let merged = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged = merge_with_padding(&directives, Padding::DEFAULT);
 
         let synths = merged
             .iter()
@@ -2462,7 +2572,7 @@ mod tests {
             )),
         ];
 
-        let merged = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged = merge_with_padding(&directives, Padding::DEFAULT);
 
         let synth_idx = merged
             .iter()
@@ -2494,8 +2604,8 @@ mod tests {
                 Amount::new(dec!(1000), "USD"),
             )),
         ];
-        let merged_once = merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
-        let merged_twice = merge_with_padding(&merged_once, DEFAULT_TOLERANCE_MULTIPLIER);
+        let merged_once = merge_with_padding(&directives, Padding::DEFAULT);
+        let merged_twice = merge_with_padding(&merged_once, Padding::DEFAULT);
         assert_eq!(merged_once.len(), merged_twice.len());
     }
 
@@ -2512,7 +2622,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert_eq!(result.padding_transactions.len(), 1);
         assert_eq!(result.padding_transactions[0].flag, 'P');
@@ -2546,7 +2656,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         assert!(result.errors.is_empty(), "Should have no errors");
         assert_eq!(
@@ -2602,7 +2712,7 @@ mod tests {
             )),
         ];
 
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
 
         // Should only generate one padding transaction (for the first balance)
         assert_eq!(result.padding_transactions.len(), 1);
@@ -2717,7 +2827,7 @@ mod tests {
 
         let mut sorted = directives.clone();
         sorted.sort_by_key(Directive::date);
-        let synths: Vec<Directive> = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER)
+        let synths: Vec<Directive> = process_pads(&directives, Padding::DEFAULT)
             .padding_transactions
             .into_iter()
             .map(Directive::Transaction)
@@ -2725,10 +2835,7 @@ mod tests {
         assert!(synths.len() > 30, "the shape must actually pad");
         let expected = one_by_one_insert_reference(sorted, synths, Directive::date);
 
-        assert_eq!(
-            merge_with_padding(&directives, DEFAULT_TOLERANCE_MULTIPLIER),
-            expected
-        );
+        assert_eq!(merge_with_padding(&directives, Padding::DEFAULT), expected);
     }
 
     #[test]
@@ -2775,7 +2882,7 @@ mod tests {
             Directive::Pad(Pad::new(date(2024, 1, 3), "Assets:A", "Equity:O")),
             balance(date(2024, 1, 10), "Assets:A", dec!(100.00)),
         ];
-        let result = process_pads(&directives, DEFAULT_TOLERANCE_MULTIPLIER);
+        let result = process_pads(&directives, Padding::DEFAULT);
         assert!(result.padding_transactions.is_empty());
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         assert!(
@@ -2784,7 +2891,7 @@ mod tests {
                 .contains("no corresponding balance")
         );
 
-        let strict = process_pads(&directives, Decimal::ZERO);
+        let strict = process_pads(&directives, Padding::new(Decimal::ZERO, true));
         assert_eq!(strict.padding_transactions.len(), 1);
         assert_eq!(
             strict.padding_transactions[0].postings[0]

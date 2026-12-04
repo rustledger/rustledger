@@ -315,10 +315,9 @@ fn query<W: io::Write>(
     // the original Pad directives in the output so `FROM #entries WHERE type =
     // 'pad'` audits still enumerate them, AND handles multi-pad shadowing
     // (#1300) correctly by construction via `process_pads`.
-    let directives = padded_directives(
-        &ledger.directives,
-        ledger.options.inferred_tolerance_multiplier,
-    );
+    // The ledger's padding (`Options::padding`): none in raw mode unless the
+    // file declares `beancount.ops.pad`, as bean-query pads none (#3239).
+    let directives = padded_directives(&ledger.directives, ledger.options.padding());
 
     // Source map + display context from the loaded ledger (used for source-
     // location columns and number formatting respectively).
@@ -418,23 +417,25 @@ fn query<W: io::Write>(
 /// transactions merged in by [`merge_with_padding_spanned`].
 ///
 /// Borrowed when that merge would return the ledger unchanged, which is a
-/// ledger with no `pad` directive, already in date order: every padding
-/// transaction comes from a `pad` (`PadResult::padding_origins` locates each
+/// ledger already in date order with no `pad` directive or no padding
+/// inserted (`padding`, raw mode): every padding transaction comes from a
+/// `pad` (`PadResult::padding_origins` locates each
 /// one at its pad), and the merge's date sort leaves a date-ordered stream as
 /// it is. The merge itself always copies every directive, about 5% of a
 /// query on a 10k-transaction ledger, to hand back that same stream. Any
 /// ledger outside this case still goes through the merge.
 fn padded_directives(
     directives: &[rustledger_core::Spanned<rustledger_core::Directive>],
-    tolerance_multiplier: rustledger_core::Decimal,
+    padding: rustledger_booking::Padding,
 ) -> std::borrow::Cow<'_, [rustledger_core::Spanned<rustledger_core::Directive>]> {
-    let has_pad = directives
-        .iter()
-        .any(|s| matches!(s.value, rustledger_core::Directive::Pad(_)));
-    if !has_pad && directives.is_sorted_by_key(|s| s.value.date()) {
+    let pads = padding.is_inserted()
+        && directives
+            .iter()
+            .any(|s| matches!(s.value, rustledger_core::Directive::Pad(_)));
+    if !pads && directives.is_sorted_by_key(|s| s.value.date()) {
         return std::borrow::Cow::Borrowed(directives);
     }
-    std::borrow::Cow::Owned(merge_with_padding_spanned(directives, tolerance_multiplier))
+    std::borrow::Cow::Owned(merge_with_padding_spanned(directives, padding))
 }
 
 /// Shell settings for query output and interactive mode.
@@ -516,20 +517,25 @@ mod tests {
 
     #[test]
     fn test_padded_directives_matches_the_merge() {
-        let tolerance = rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER;
-        for source in [NO_PAD, PAD, OUT_OF_ORDER] {
-            let input = directives(source);
-            assert_eq!(
-                &*padded_directives(&input, tolerance),
-                merge_with_padding_spanned(&input, tolerance).as_slice(),
-                "{source}"
-            );
+        let raw = rustledger_booking::Padding::new(
+            rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+            false,
+        );
+        for padding in [rustledger_booking::Padding::DEFAULT, raw] {
+            for source in [NO_PAD, PAD, OUT_OF_ORDER] {
+                let input = directives(source);
+                assert_eq!(
+                    &*padded_directives(&input, padding),
+                    merge_with_padding_spanned(&input, padding).as_slice(),
+                    "{source}"
+                );
+            }
         }
     }
 
     #[test]
     fn test_padded_directives_borrows_a_ledger_without_pads() {
-        let tolerance = rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER;
+        let tolerance = rustledger_booking::Padding::DEFAULT;
         let input = directives(NO_PAD);
         assert!(matches!(
             padded_directives(&input, tolerance),
@@ -539,6 +545,15 @@ mod tests {
         let merged = padded_directives(&input, tolerance);
         assert!(matches!(merged, std::borrow::Cow::Owned(_)));
         assert_eq!(merged.len(), input.len() + 1, "the pad's transaction");
+        // Raw mode inserts no padding (#3239): borrowed, pads and all.
+        let raw = rustledger_booking::Padding::new(
+            rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+            false,
+        );
+        assert!(matches!(
+            padded_directives(&input, raw),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     /// `run` leaves the ledger to the process exit; what a batch query writes

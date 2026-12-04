@@ -557,6 +557,19 @@ pub fn plugins_in_run_order<'a>(plugins: &'a [Plugin], source_map: &SourceMap) -
     ordered
 }
 
+/// Record on `options` the built-in plugins `plugins` declare, in the order
+/// the load runs them ([`plugins_in_run_order`]); see
+/// [`Options::declare_plugins`]. A plugin forced onto the Python runtime
+/// (`python:`) is not rledger's built-in, so it is left out.
+pub(crate) fn declare_plugins(options: &mut Options, plugins: &[Plugin], source_map: &SourceMap) {
+    options.declare_plugins(
+        plugins_in_run_order(plugins, source_map)
+            .into_iter()
+            .filter(|p| !p.force_python)
+            .map(|p| (p.name.as_str(), p.config.as_deref())),
+    );
+}
+
 /// Whether the load path builds each file's whole lossless tree before
 /// converting it, instead of streaming it (ADR-0011). A debugging escape
 /// hatch only, for bisecting a suspected streaming divergence:
@@ -949,6 +962,7 @@ impl Loader {
         let base_dir = source_map.files().first().map(SourceFile::dir);
         let post_load = post_load_option_warnings(&options, base_dir, self.fs.as_ref());
         options.warnings.extend(post_load);
+        declare_plugins(&mut options, &plugins, &source_map);
 
         Ok(LoadResult {
             directives,

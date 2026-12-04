@@ -1222,4 +1222,50 @@ mod tests {
             content.value
         );
     }
+
+    /// The whole-ledger tooltip reads the ledger's balance view, which in
+    /// raw mode holds no padding (#3239): beancount's `pad` plugin does not
+    /// run there unless the file declares `beancount.ops.pad`.
+    #[test]
+    fn tooltip_follows_raw_mode_padding() {
+        let body = "2024-01-01 open Assets:Bank\n\
+                    2024-01-01 open Equity:Opening\n\
+                    2024-01-02 pad Assets:Bank Equity:Opening\n\
+                    2024-01-03 balance Assets:Bank 10.00 USD\n";
+        let tooltip = |header: &str| {
+            let dir = tempfile::tempdir().expect("create temp dir");
+            let path = dir.path().join("main.beancount");
+            std::fs::write(&path, format!("{header}{body}")).unwrap();
+            let ledger = rustledger_loader::load(&path, &rustledger_loader::LoadOptions::default())
+                .expect("load test ledger");
+            let hint = InlayHint {
+                position: Position::new(0, 0),
+                label: InlayHintLabel::String("  10.00 USD".to_string()),
+                kind: Some(InlayHintKind::TYPE),
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: Some(serde_json::json!({
+                    "kind": "inferred_amount",
+                    "account": "Assets:Bank",
+                    "amount": "10.00",
+                    "currency": "USD",
+                })),
+            };
+            match handle_inlay_hint_resolve(hint, &parse(""), Some(&ledger)).tooltip {
+                Some(lsp_types::InlayHintTooltip::MarkupContent(c)) => c.value,
+                other => panic!("expected MarkupContent tooltip; got {other:?}"),
+            }
+        };
+        let raw = "option \"plugin_processing_mode\" \"raw\"\n";
+        assert!(tooltip("").contains("1 transaction"), "{}", tooltip(""));
+        assert!(!tooltip(raw).contains("1 transaction"), "{}", tooltip(raw));
+        let declared = format!("{raw}plugin \"beancount.ops.pad\"\n");
+        assert!(
+            tooltip(&declared).contains("1 transaction"),
+            "{}",
+            tooltip(&declared)
+        );
+    }
 }

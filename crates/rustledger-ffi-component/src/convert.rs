@@ -545,7 +545,7 @@ fn load_result(
             loaded.directives,
             loaded.directive_lines,
             &0u32,
-            loaded.tolerance_multiplier,
+            loaded.padding,
         )
     } else {
         (loaded.directives, loaded.directive_lines)
@@ -891,10 +891,8 @@ fn query_loaded(loaded: &ffi::helpers::LoadResult, query_str: &str) -> out::Quer
             errors: load_errors(loaded),
         };
     }
-    let directives = rustledger_booking::merge_with_padding_spanned(
-        &loaded.spanned_directives,
-        loaded.tolerance_multiplier,
-    );
+    let directives =
+        rustledger_booking::merge_with_padding_spanned(&loaded.spanned_directives, loaded.padding);
     let memo = std::sync::OnceLock::new();
     with_load_errors(
         loaded,
@@ -1113,7 +1111,7 @@ pub fn batch(source: &str, queries: &[String]) -> out::BatchResult {
     } else {
         let directives = rustledger_booking::merge_with_padding_spanned(
             &loaded.spanned_directives,
-            loaded.tolerance_multiplier,
+            loaded.padding,
         );
         // One memo for the batch: discrepancies are recomputed at most once,
         // by the first query that reads them (#2823).
@@ -1270,7 +1268,7 @@ pub fn load_file(
             // option diagnostic leaves the directives unsound (#2929).
             let mut errors = fl.errors;
             let opts = fl.options;
-            let tolerance_multiplier = fl.tolerance_multiplier;
+            let padding = fl.padding;
             let plugin_dtos = fl.plugins;
             let loaded_files = fl.loaded_files;
             // Run requested plugins via the same helper the JSON-RPC handler uses.
@@ -1298,7 +1296,7 @@ pub fn load_file(
                     directives,
                     tags,
                     &(0u32, "<synthesized>".to_string()),
-                    tolerance_multiplier,
+                    padding,
                 );
                 let (lines, files): (Vec<u32>, Vec<String>) = tags.into_iter().unzip();
                 (directives, lines, files)
@@ -1965,7 +1963,8 @@ pub fn query_entries(
         .map(rustledger_core::Spanned::synthesized)
         .collect();
     // The `query-entries` WIT contract carries no ledger options, so the
-    // padding is measured at beancount's default tolerance multiplier, and
+    // padding is the default mode's, measured at beancount's default
+    // tolerance multiplier ([`rustledger_booking::Padding::DEFAULT`]), and
     // the classifier defaults to the standard five roots. Renamed-root ledgers
     // queried via host-provided entries won't POSSIGN-flip custom names —
     // `session.from-entries-with-options` (3.7.0, #1766) is the
@@ -1973,7 +1972,7 @@ pub fn query_entries(
     // in its favor.
     let directives = rustledger_booking::merge_with_padding_spanned(
         &spanned,
-        rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+        rustledger_booking::Padding::DEFAULT,
     );
     run_query(
         &directives,
@@ -2114,9 +2113,12 @@ pub struct SessionState {
     /// have run (#2929), so they never stop them.
     query_blocked: bool,
     options: wit::LedgerOptions,
-    /// The ledger's `tolerance_multiplier`, for the padding a query inserts
-    /// (a difference within a balance's tolerance is not padded, #2901).
-    tolerance_multiplier: rust_decimal::Decimal,
+    /// The ledger's padding (`rustledger_loader::Options::padding`), for the
+    /// padding a query inserts: its `tolerance_multiplier` (a difference
+    /// within a balance's tolerance is not padded, #2901), and none in raw
+    /// mode unless declared (#3239). Held entries carry no mode in the WIT
+    /// options, so they pad as the default mode does.
+    padding: rustledger_booking::Padding,
     plugins: Vec<ffi::Plugin>,
     includes: Vec<(String, u32)>,
     /// Pad-expanded directives for querying, computed once on first `query`.
@@ -2234,7 +2236,7 @@ impl SessionState {
                 STDIN_NAME,
             ),
             options: options(loaded.options),
-            tolerance_multiplier: loaded.tolerance_multiplier,
+            padding: loaded.padding,
             plugins: loaded.plugins,
             includes: loaded
                 .includes
@@ -2315,7 +2317,9 @@ impl SessionState {
                 .chain(booking_method_error)
                 .collect(),
             query_blocked: false,
-            tolerance_multiplier,
+            // The WIT options carry no `plugin_processing_mode`: held entries
+            // pad as the default mode does.
+            padding: rustledger_booking::Padding::new(tolerance_multiplier, true),
             options,
             plugins: vec![],
             includes: vec![],
@@ -2356,7 +2360,7 @@ impl SessionState {
                 // A rejected `booking_method` refuses queries too (#2911),
                 // but is kept out of `errors`, which gate the session plugins.
                 let query_blocked = !errors.is_empty() || fl.query_refusal.is_some();
-                let tolerance_multiplier = fl.tolerance_multiplier;
+                let padding = fl.padding;
                 let opts = fl.options;
                 let plugin_dtos = fl.plugins;
                 let loaded_files = fl.loaded_files;
@@ -2419,7 +2423,7 @@ impl SessionState {
                         .map(error)
                         .collect(),
                     options: options(opts),
-                    tolerance_multiplier,
+                    padding,
                     plugins: plugin_dtos,
                     includes: loaded_files.into_iter().map(|p| (p, 0)).collect(),
                     padded: std::cell::OnceCell::new(),
@@ -2439,7 +2443,7 @@ impl SessionState {
                 errors: vec![simple_error(e)],
                 query_blocked: true,
                 options: options(ffi::LedgerOptions::default()),
-                tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
+                padding: rustledger_booking::Padding::DEFAULT,
                 plugins: vec![],
                 includes: vec![],
                 padded: std::cell::OnceCell::new(),
@@ -2503,7 +2507,7 @@ impl SessionState {
         let directives = self.padded_spanned.get_or_init(|| {
             rustledger_booking::merge_with_padding_spanned(
                 &rustledger_query::executor::spanned_from_parts(&self.directives, &self.spans),
-                self.tolerance_multiplier,
+                self.padding,
             )
         });
         let mut result = run_query_with_tables(
@@ -2759,9 +2763,9 @@ impl SessionState {
         } else {
             currency.to_string()
         };
-        let directives = self.padded.get_or_init(|| {
-            rustledger_booking::merge_with_padding(&self.directives, self.tolerance_multiplier)
-        });
+        let directives = self
+            .padded
+            .get_or_init(|| rustledger_booking::merge_with_padding(&self.directives, self.padding));
         let scope = rustledger_returns::Scope::new(investments.to_vec(), income.to_vec());
         let returns =
             rustledger_query::scope_returns(directives, &scope, &reporting_currency, end_date)
@@ -2812,9 +2816,9 @@ impl SessionState {
         // postings are spending as much as any other, and reading the
         // source-faithful stream made the CLI report disagree with `balances`
         // on the very same ledger.
-        let directives = self.padded.get_or_init(|| {
-            rustledger_booking::merge_with_padding(&self.directives, self.tolerance_multiplier)
-        });
+        let directives = self
+            .padded
+            .get_or_init(|| rustledger_booking::merge_with_padding(&self.directives, self.padding));
         let types = self.account_types();
         let budgets = rustledger_budget::Budgets::from_directives(directives);
         let filter = (!account_filter.is_empty()).then_some(account_filter);
@@ -4152,8 +4156,7 @@ option \"operating_currency\" \"USD\"
 
         // The shared helper both surfaces route through (CLI report_returns and
         // session.returns), so agreement here == CLI parity, not a self-check.
-        let padded =
-            rustledger_booking::merge_with_padding(&state.directives, state.tolerance_multiplier);
+        let padded = rustledger_booking::merge_with_padding(&state.directives, state.padding);
         let scope = rustledger_returns::Scope::new(inv, inc);
         let end = "2021-01-01".parse().expect("date");
         let shared = rustledger_query::scope_returns(&padded, &scope, "USD", end)
@@ -4684,6 +4687,42 @@ mod query_sources_tests {
         assert_eq!(got, expected("<string>"));
     }
 
+    /// Every query surface pads as the ledger's mode says (#3239): in raw
+    /// mode beancount's `pad` plugin does not run, so bean-query 3.2.3 sums
+    /// no padding and neither do these, unless the source declares
+    /// `beancount.ops.pad`. The same for the `load` surface's opt-in
+    /// expansion.
+    #[test]
+    fn test_query_surfaces_follow_raw_mode() {
+        let body = "2024-01-01 open Assets:A\n\
+                    2024-01-01 open Equity:O\n\
+                    2024-01-02 pad Assets:A Equity:O\n\
+                    2024-01-03 balance Assets:A 10 USD\n";
+        let q = "SELECT account, units(position) ORDER BY account";
+        let padded = vec![
+            vec!["Assets:A".to_string(), "10 USD".to_string()],
+            vec!["Equity:O".to_string(), "-10 USD".to_string()],
+        ];
+        let raw = "option \"plugin_processing_mode\" \"raw\"\n";
+        for (source, expected) in [
+            (body.to_string(), padded.clone()),
+            (format!("{raw}{body}"), Vec::new()),
+            (format!("{raw}plugin \"beancount.ops.pad\"\n{body}"), padded),
+        ] {
+            assert_eq!(rows(&super::query(&source, q)), expected, "{source}");
+            let session = super::SessionState::from_source(&source);
+            assert_eq!(rows(&session.query(q)), expected, "{source}");
+            let batch = super::batch(&source, &[q.to_string()]);
+            assert_eq!(rows(&batch.queries[0]), expected, "{source}");
+            let synths = super::load(&source, "<string>", true)
+                .entries
+                .iter()
+                .filter(|e| matches!(e, wit::Directive::Transaction(t) if t.flag == "P"))
+                .count();
+            assert_eq!(synths, expected.len() / 2, "{source}");
+        }
+    }
+
     /// A temp file holding [`LEDGER`], removed on drop.
     struct TempLedger(std::path::PathBuf);
 
@@ -4753,7 +4792,7 @@ mod query_sources_tests {
         .expect("loads");
         let directives = rustledger_booking::merge_with_padding_spanned(
             &ledger.directives,
-            ledger.options.inferred_tolerance_multiplier,
+            ledger.options.padding(),
         );
         let mut executor = rustledger_query::Executor::for_ledger(
             &directives,

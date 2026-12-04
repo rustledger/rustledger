@@ -879,7 +879,9 @@ use crate::types::{Error, LedgerOptions};
 /// v177: loader v92 (#3229): a non-zero number that `rust_decimal` would
 /// round to zero is a parse error at the number, where it loaded as zero in a
 /// file that loaded clean.
-pub const CACHE_VERSION: u32 = 177;
+/// v178: loader v92, unchanged (#3239): `LedgerPayload` gained `pads`, whether
+/// the ledger's queries pad (not in raw mode unless declared). A LAYOUT change.
+pub const CACHE_VERSION: u32 = 178;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -972,6 +974,12 @@ pub struct LedgerPayload {
     /// the padding a query inserts measures a balance's tolerance with
     /// (#2901). A string for the same reason as above.
     pub tolerance_multiplier: String,
+    /// Whether the ledger's `pad`s insert padding
+    /// (`rustledger_booking::Padding::is_inserted`): not under
+    /// `option "plugin_processing_mode" "raw"` unless the file declares
+    /// `beancount.ops.pad` (#3239). Without it a `fromCache` ledger would pad
+    /// a raw one's queries.
+    pub pads: bool,
     /// Each directive's line as beancount numbers it, parallel to
     /// `directives`, for the pad expansion's entry order (#2901): a restored
     /// ledger has no spans to read them from.
@@ -1381,6 +1389,7 @@ mod tests {
             ],
             booking_method: "NONE".to_string(),
             tolerance_multiplier: "0.25".to_string(),
+            pads: false,
             directive_lines: Vec::new(),
             directive_file_ranks: Vec::new(),
             summary_account_names: vec![
@@ -1403,6 +1412,7 @@ mod tests {
         assert_eq!(restored.options.title.as_deref(), Some("Test"));
         assert_eq!(restored.booking_method, "NONE");
         assert_eq!(restored.tolerance_multiplier, "0.25");
+        assert!(!restored.pads, "a raw ledger's padding survives the cache");
         assert_eq!(
             restored.summary_account_names,
             [
@@ -1491,6 +1501,7 @@ option "operating_currency" "USD"
             account_type_names: Vec::new(),
             booking_method: "STRICT".to_string(),
             tolerance_multiplier: "0.5".to_string(),
+            pads: true,
             directive_lines: Vec::new(),
             directive_file_ranks: Vec::new(),
             summary_account_names: Vec::new(),
@@ -1524,6 +1535,7 @@ option "operating_currency" "USD"
             account_type_names: Vec::new(),
             booking_method: "STRICT".to_string(),
             tolerance_multiplier: "0.5".to_string(),
+            pads: true,
             directive_lines: Vec::new(),
             directive_file_ranks: Vec::new(),
             summary_account_names: Vec::new(),
@@ -1553,6 +1565,7 @@ option "operating_currency" "USD"
             account_type_names: Vec::new(),
             booking_method: "STRICT".to_string(),
             tolerance_multiplier: "0.5".to_string(),
+            pads: true,
             directive_lines: Vec::new(),
             directive_file_ranks: Vec::new(),
             summary_account_names: Vec::new(),
@@ -1600,6 +1613,7 @@ option "operating_currency" "USD"
             account_type_names: Vec::new(),
             booking_method: "STRICT".to_string(),
             tolerance_multiplier: "0.5".to_string(),
+            pads: true,
             directive_lines: Vec::new(),
             directive_file_ranks: Vec::new(),
             summary_account_names: Vec::new(),

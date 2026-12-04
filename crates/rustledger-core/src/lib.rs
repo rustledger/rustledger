@@ -42,6 +42,7 @@
 #![warn(missing_docs)]
 
 pub mod amount;
+pub mod builtin_plugins;
 pub mod calendar;
 pub mod cost;
 pub mod decimal;
@@ -70,6 +71,7 @@ pub mod visit;
 mod kani_proofs;
 
 pub use amount::{Amount, AmountParseError, AmountParseErrorReason, IncompleteAmount};
+pub use builtin_plugins::{BuiltinPlugin, BuiltinPlugins};
 pub use calendar::{CalendarPeriod, quarter_index0};
 pub use cost::{
     BookedCost, BookedCostInvariantError, Cost, CostNumber, CostSpec, matches_stated_total,

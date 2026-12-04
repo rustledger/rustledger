@@ -55,7 +55,9 @@ pub fn validate_document(
     }
 
     // Check if document file exists (if enabled, and not in raw mode, where
-    // beancount's `documents` plugin that checks it does not run, #3239)
+    // beancount's `documents` plugin that checks it does not run unless
+    // declared, #3239). Reported once per run of that plugin, as beancount
+    // reports it.
     if state.options.looks_for_documents() {
         // Cache should have an entry for every Document we encounter
         // because both walk the same `directives` slice. A miss would
@@ -93,6 +95,9 @@ pub fn validate_document(
             .with_context(context);
             if let Some(hint) = crate::document_hint(&doc.path, file_id, &state.options) {
                 error = error.with_hint(hint);
+            }
+            for _ in 1..state.options.builtin_plugins.documents_runs {
+                errors.push(error.clone());
             }
             errors.push(error);
         }

@@ -441,6 +441,7 @@ impl CacheEntry {
         let post_load =
             crate::post_load_option_warnings(&options, base_dir, &crate::DiskFileSystem);
         options.warnings.extend(post_load);
+        crate::declare_plugins(&mut options, &plugins, &source_map);
         let display_context = if display_context {
             crate::build_display_context(&self.directives, &options)
         } else {

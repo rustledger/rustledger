@@ -458,7 +458,9 @@ jobs:
     name: Test COPR (Fedora)
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # COPR's queue can take 30+ minutes to build a release; the wait below
+    # allows an hour.
+    timeout-minutes: 75
     container: fedora:latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -469,19 +471,24 @@ jobs:
           dnf copr enable -y robcohen/rustledger
       - name: Wait for COPR build
         run: |
+          # Fails if COPR never serves the release. It used to warn and go on,
+          # which is how COPR kept building v0.16.5 through v0.21.0 with this
+          # job green. `--refresh`: without it dnf answers from the metadata
+          # it cached at the first attempt, so it could never see the build
+          # land during the wait.
           echo "Checking for rustledger $VERSION in COPR..."
-          for i in $(seq 1 20); do
-            # Check if package is available
-            AVAILABLE=$(dnf info rustledger 2>/dev/null | grep -E "^Version" | awk '{print $3}' || echo "not found")
+          for i in $(seq 1 40); do
+            AVAILABLE=$(dnf info --refresh rustledger 2>/dev/null | grep -E "^Version" | awk '{print $3}' || echo "not found")
             echo "COPR version: $AVAILABLE"
             if [ "$AVAILABLE" = "$VERSION" ]; then
               echo "COPR has the latest version"
               exit 0
             fi
-            echo "Attempt $i/20: COPR not updated, waiting 30s..."
-            sleep 30
+            echo "Attempt $i/40: COPR not updated, waiting 90s..."
+            sleep 90
           done
-          echo "Warning: COPR may not be updated yet, proceeding anyway..."
+          echo "::error::COPR still serves $AVAILABLE, not $VERSION, after an hour. Check the COPR build (and the COPR token: release-publish.yml's Trigger COPR build)."
+          exit 1
       - name: Install rustledger
         run: dnf install -y rustledger
       - name: Check installed version
@@ -489,7 +496,8 @@ jobs:
           INSTALLED=$(rledger --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?' | head -1)
           echo "Installed: $INSTALLED, Expected: $VERSION"
           if [ "$INSTALLED" != "$VERSION" ]; then
-            echo "Warning: Version mismatch (COPR build may still be pending)"
+            echo "::error::COPR installed $INSTALLED, expected $VERSION"
+            exit 1
           fi
       - name: Create test file
         run: echo '${{ env.TEST_BEANCOUNT }}' > /tmp/test.beancount
@@ -508,7 +516,12 @@ jobs:
         with:
           toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - name: Install cargo-binstall
-        run: curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+        # Pinned, and checked against the SHA-256 in install-action's
+        # manifest; was `curl | bash` of the installer on cargo-binstall's
+        # `main` branch.
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-binstall@1.27.0
       - name: Wait for binstall availability
         run: |
           echo "Waiting for rustledger $VERSION binaries..."
@@ -540,18 +553,23 @@ jobs:
   test-github-release:
     name: Test GitHub Release (${{ matrix.target }})
     needs: prepare
-    runs-on: ubuntu-latest
+    # Each binary runs on a runner of its own architecture: the arm64 ones
+    # were downloaded and checksummed but never executed (aarch64 gnu), or
+    # not tested at all (aarch64 musl).
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            can_run: true
+            os: ubuntu-latest
           - target: x86_64-unknown-linux-musl
-            can_run: true
+            os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
-            can_run: false # Can't run on x86_64 runner without QEMU
+            os: ubuntu-24.04-arm
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -579,7 +597,6 @@ jobs:
           tar -xzf "$ARCHIVE"
           ls -la rledger*
       - name: Verify version
-        if: matrix.can_run
         run: |
           INSTALLED=$(./rledger --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?' | head -1)
           echo "Installed: $INSTALLED, Expected: $VERSION"
@@ -588,17 +605,28 @@ jobs:
             exit 1
           fi
       - name: Create test file
-        if: matrix.can_run
         run: echo '${{ env.TEST_BEANCOUNT }}' > /tmp/test.beancount
       - name: Test rledger check
-        if: matrix.can_run
         run: ./rledger check /tmp/test.beancount
       - name: Test rledger query
-        if: matrix.can_run
         run: |
           OUTPUT=$(./rledger query /tmp/test.beancount "SELECT account, sum(position)")
           echo "$OUTPUT"
           echo "$OUTPUT" | grep -q "Assets:Bank"
+      - name: Run on glibc 2.28 (Debian 10, Rocky Linux 8)
+        # The glibc builds promise glibc 2.28 (release-build.yml builds them
+        # with cargo-zigbuild against it). Check the published archive keeps
+        # it: v0.24.0's x86_64 binary needed 2.39.
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          set -euo pipefail
+          cp /tmp/test.beancount .
+          for image in debian:10 rockylinux:8; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD:/w" -w /w "$image" sh -c \
+              './rledger --version && ./rledger check test.beancount && ./rledger-lsp --version'
+            echo "::endgroup::"
+          done
   test-github-release-macos:
     name: Test GitHub Release (macOS ${{ matrix.arch }})
     needs: prepare
@@ -650,17 +678,27 @@ jobs:
       - name: Test rledger check
         run: ./rledger check /tmp/test.beancount
   test-github-release-windows:
-    name: Test GitHub Release (Windows)
+    name: Test GitHub Release (${{ matrix.target }})
     needs: prepare
-    runs-on: windows-latest
+    # Each on its own architecture: the ARM64 zip was never tested.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
     steps:
       - name: Download release binary
         shell: pwsh
         run: |
-          $TARGET = "x86_64-pc-windows-msvc"
+          $TARGET = $env:TARGET
           $ARCHIVE = "rustledger-v$env:VERSION-${TARGET}.zip"
           $URL = "https://github.com/rustledger/rustledger/releases/download/v$env:VERSION/${ARCHIVE}"
           Write-Host "Downloading $URL"
@@ -669,7 +707,7 @@ jobs:
       - name: Verify checksum
         shell: pwsh
         run: |
-          $TARGET = "x86_64-pc-windows-msvc"
+          $TARGET = $env:TARGET
           $ARCHIVE = "rustledger-v$env:VERSION-${TARGET}.zip"
           $expected = (Get-Content "${ARCHIVE}.sha256").Split()[0]
           $actual = (Get-FileHash -Algorithm SHA256 $ARCHIVE).Hash.ToLower()
@@ -682,7 +720,7 @@ jobs:
       - name: Extract and verify version
         shell: pwsh
         run: |
-          $TARGET = "x86_64-pc-windows-msvc"
+          $TARGET = $env:TARGET
           $ARCHIVE = "rustledger-v$env:VERSION-${TARGET}.zip"
           Expand-Archive -Path $ARCHIVE -DestinationPath .
           $output = .\rledger.exe --version

@@ -243,10 +243,11 @@ class FastPath:
         if each and len(switches) > 1:
             self.configs += [(f"{k}={v}", {**self.on, k: v}) for k, v in switches.items()]
 
-    def diverging(self, main: Path, manifest, only: set[str] | None = None):
+    def diverging(self, main: Path, manifest, only: set[str] | None = None, valid=False):
         """[(key, kind, a, b)]: kind `panic` / `timeout` (the default run
-        crashed), `fast-path:<config>` (default vs that
-        config) or `nondeterminism` (default vs default)."""
+        crashed), `refused` (a report or query of a ledger `check` accepts
+        failed), `fast-path:<config>` (default vs that config) or
+        `nondeterminism` (default vs default)."""
         found = []
         for key, argv in commands(main, manifest):
             if only is not None and key not in only:
@@ -255,6 +256,11 @@ class FastPath:
             if "panicked at" in a or a == "<timeout>":
                 # A crash is a finding whatever the other paths do.
                 found.append((key, "panic" if a != "<timeout>" else "timeout", a, ""))
+                continue
+            if valid and not key.startswith("check") and not a.endswith("--- exit 0 ---\n"):
+                # A valid ledger must be reportable: a refusal is a finding
+                # even when every path refuses alike (#3236).
+                found.append((key, "refused", a, ""))
                 continue
             for name, env in self.configs:
                 b = run(self.binary, argv, env, main.parent)
@@ -477,9 +483,9 @@ def check_seed(opts: dict, n: int, seed: int) -> dict:
                 res.update(status="invalid", dir=str(keep), check=chk.stdout[-2000:])
                 return res
         if isinstance(engine, FastPath):
-            found = [(k, kind, a[-3000:] if kind in ("panic", "timeout") else
+            found = [(k, kind, a[-3000:] if kind in ("panic", "timeout", "refused") else
                       show_diff(a, b, "default", kind if kind != "nondeterminism" else "default again"))
-                     for k, kind, a, b in engine.diverging(main_path, manifest)]
+                     for k, kind, a, b in engine.diverging(main_path, manifest, valid=error is None)]
             deviation = None
         else:
             pairs, deviation = engine.diverging(main_path, manifest)
@@ -525,6 +531,10 @@ def self_test(binary: str) -> int:
                             f'[ "${name}" = "{value}" ] && echo extra\nexit $rc')
     if not FastPath(lying, switches, home).diverging(main, manifest, {"postings"}):
         failures.append(f"fastpath: output that changes under {name}={value} was not reported")
+    refusing = wrapper("refuse", f'[ "$1" = report ] && exit 1; exec "{binary}" "$@"')
+    found = FastPath(refusing, switches, home).diverging(main, manifest, {"report-register"}, True)
+    if not any(kind == "refused" for _, kind, _, _ in found):
+        failures.append("fastpath: a report refusing a valid ledger was not reported")
 
     py = Python(binary, home)
     found, dev = py.diverging(main, manifest)
@@ -633,7 +643,7 @@ def main() -> int:
             need_valid = res["error"] is None
             if args.check == "fastpath":
                 def still(m, key=key, manifest=manifest):
-                    return (any(k == key for k, _, _, _ in engine.diverging(m, manifest, {key}))
+                    return (any(k == key for k, _, _, _ in engine.diverging(m, manifest, {key}, need_valid))
                             and (not need_valid or valid(m)))
             else:
                 def still(m, key=key, manifest=manifest):

@@ -596,8 +596,8 @@
             # No rustup here, so no `cargo +nightly`: this shell's cargo IS
             # nightly. `just fuzz <crate> <target>` / `just udeps` enter it.
             shellHook = ''
-              echo "🔬 Nightly shell for fuzzing"
-              echo "Run, inside the crate that owns fuzz/: cargo fuzz run <target>"
+              echo "🔬 Nightly shell for fuzzing" >&2
+              echo "Run, inside the crate that owns fuzz/: cargo fuzz run <target>" >&2
             '';
           };
 

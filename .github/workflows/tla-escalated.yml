@@ -64,7 +64,7 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          echo "## Escalated replay" >> $GITHUB_STEP_SUMMARY
+          echo "## Escalated replay" >> "$GITHUB_STEP_SUMMARY"
           for f in /tmp/escalated/*.json; do
-            python3 -c "import json,sys; d=json.load(open('$f')); print(f\"- {d['spec']}: {d['coverage']['behaviors']} behaviors ({d['coverage']['states']} states)\")" >> $GITHUB_STEP_SUMMARY
+            python3 -c "import json,sys; d=json.load(open('$f')); print(f\"- {d['spec']}: {d['coverage']['behaviors']} behaviors ({d['coverage']['states']} states)\")" >> "$GITHUB_STEP_SUMMARY"
           done

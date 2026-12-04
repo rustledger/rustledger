@@ -199,7 +199,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           issues=$(gh issue list --repo ${{ github.repository }} --state open --json number --jq '[.[].number]')
-          echo "issues=$issues" >> $GITHUB_OUTPUT
+          echo "issues=$issues" >> "$GITHUB_OUTPUT"
           echo "Found issues: $issues"
   opencode-review-all:
     needs: get-open-issues

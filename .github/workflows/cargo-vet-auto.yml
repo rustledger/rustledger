@@ -21,6 +21,7 @@ jobs:
   update-exemptions:
     name: Update Exemptions
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Run for Dependabot PRs and trusted-maintainer PRs (OWNER/MEMBER).
     # Use author_association so we don't have to maintain a username list.
     # Skip when the actor is rustledger-bot itself — that would be this

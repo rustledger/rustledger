@@ -228,6 +228,18 @@ WORKLOADS: tuple[Workload, ...] = (
         "was built whole in memory before it was written, ~20x its size, and ran out of "
         "memory on the full `investment` ledger (#3261)",
     ),
+    *(
+        Workload(
+            f"query-{fmt}/journal/investment",
+            "investment",
+            ("query", "-f", fmt, "{file}", Q_JOURNAL_LOTS),
+            why=f"The same running balance over one ticker's lots, as {fmt.upper()}: every "
+            "row nets and sorts every lot still held, then writes each with its cost. Was "
+            "4x slower than the streamed JSON on a 10k-transaction `fifo` ledger, from a "
+            "`String` per number, per lot and per cell, and from sorting whole `Position`s",
+        )
+        for fmt in ("csv", "text")
+    ),
     Workload(
         "report/register/hledger",
         "hledger",

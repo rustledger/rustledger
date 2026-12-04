@@ -532,7 +532,8 @@ impl<W: io::Write> Diagnostics for DiagnosticsToWriter<W> {
     }
 }
 
-/// Each currency's [`AmountNumberFormat`] for one report, resolved from the
+/// Each currency's [`AmountNumberFormat`] for one report (or one query result,
+/// whose CSV and text writers render a number per lot per row), resolved from the
 /// report's [`DisplayContext`] the first time the currency is shown.
 ///
 /// Resolving a format looks the currency up in three maps and walks its
@@ -541,44 +542,54 @@ impl<W: io::Write> Diagnostics for DiagnosticsToWriter<W> {
 /// per-number cost left once the number itself is written directly
 /// ([`AmountNumberFormat::push_to`]). The format is the context's own, kept:
 /// a number shows exactly as `ctx.format_amount_number` shows it.
-pub(super) struct NumberFormats<'c, 'k> {
+pub(crate) struct NumberFormats<'c, 'k> {
     ctx: &'c DisplayContext,
     /// The currency last asked for (rows run in one currency), checked before
     /// the map.
     last: Option<(&'k str, AmountNumberFormat)>,
+    /// The currency asked for before `last`, checked next: a position held at
+    /// cost alternates two currencies (units, then cost), which would miss
+    /// `last` every time.
+    prev: Option<(&'k str, AmountNumberFormat)>,
     seen: rustc_hash::FxHashMap<&'k str, AmountNumberFormat>,
 }
 
 impl<'c, 'k> NumberFormats<'c, 'k> {
     /// No currency resolved yet.
-    pub(super) fn new(ctx: &'c DisplayContext) -> Self {
+    pub(crate) fn new(ctx: &'c DisplayContext) -> Self {
         Self {
             ctx,
             last: None,
+            prev: None,
             seen: rustc_hash::FxHashMap::default(),
         }
     }
 
     /// How `currency`'s numbers are shown: `ctx.amount_number_format(currency)`.
-    pub(super) fn get(&mut self, currency: &'k str) -> AmountNumberFormat {
+    pub(crate) fn get(&mut self, currency: &'k str) -> AmountNumberFormat {
         if let Some((last, format)) = self.last
             && last == currency
         {
             return format;
         }
-        let format = if let Some(&format) = self.seen.get(currency) {
+        let format = if let Some((prev, format)) = self.prev
+            && prev == currency
+        {
+            format
+        } else if let Some(&format) = self.seen.get(currency) {
             format
         } else {
             let format = self.ctx.amount_number_format(currency);
             self.seen.insert(currency, format);
             format
         };
+        self.prev = self.last;
         self.last = Some((currency, format));
         format
     }
 
     /// Append `number` in `currency`, as `ctx.format_amount_number` shows it.
-    pub(super) fn push(&mut self, number: Decimal, currency: &'k str, out: &mut String) {
+    pub(crate) fn push(&mut self, number: Decimal, currency: &'k str, out: &mut String) {
         self.get(currency).push_to(number, out);
     }
 

@@ -60,6 +60,14 @@ impl AmountNumberFormat {
         self.precision
     }
 
+    /// `number` quantized to this format's precision, exactly as
+    /// [`DisplayContext::quantize`] quantizes it for the format's currency:
+    /// the two share one implementation.
+    #[must_use]
+    pub fn quantize(&self, number: Decimal) -> Decimal {
+        quantize_at(self.precision, number)
+    }
+
     /// Append `number` to `out` exactly as
     /// [`DisplayContext::format_amount_number`] shows it: quantized to the
     /// precision (rounded half-even and padded, a negative that rounds away
@@ -164,6 +172,21 @@ impl AmountNumberFormat {
         }
         push_digits(unpacked.negative, mantissa, scale, self.commas, out);
         true
+    }
+}
+
+/// [`DisplayContext::quantize`] at a resolved precision.
+fn quantize_at(precision: Option<u32>, number: Decimal) -> Decimal {
+    if let Some(dp) = precision {
+        // `round_dp_python` pads to exactly `dp` (round_dp only ever
+        // reduces the scale) AND keeps the sign when a small negative
+        // rounds away — `-0.00495` at 2dp is `-0.00`, as bean-query
+        // renders it, not the unsigned `0.00` that `round_dp` returns.
+        // That sign is the only thing left telling the reader the balance
+        // is negative rather than flat.
+        crate::decimal::round_dp_python(number, dp)
+    } else {
+        number
     }
 }
 
@@ -981,17 +1004,7 @@ impl DisplayContext {
     /// of bean-query's 4dp.
     #[must_use]
     pub fn quantize(&self, number: Decimal, currency: &str) -> Decimal {
-        if let Some(dp) = self.get_precision(currency) {
-            // `round_dp_python` pads to exactly `dp` (round_dp only ever
-            // reduces the scale) AND keeps the sign when a small negative
-            // rounds away — `-0.00495` at 2dp is `-0.00`, as bean-query
-            // renders it, not the unsigned `0.00` that `round_dp` returns.
-            // That sign is the only thing left telling the reader the balance
-            // is negative rather than flat.
-            crate::decimal::round_dp_python(number, dp)
-        } else {
-            number
-        }
+        quantize_at(self.get_precision(currency), number)
     }
 
     /// Format a decimal number for a currency using the tracked precision.

@@ -388,6 +388,22 @@ through a bot thread.
 - PRs require CI to pass before merge
 - Use merge queue for main branch
 
+### Changelog entries are fragments
+
+Never edit `CHANGELOG.md` directly. A user-visible change adds its entry as
+`changelog.d/<section-key>/<slug>.md` (keys and format:
+[changelog.d/README.md](changelog.d/README.md)): exactly the bullet as it
+would appear in `CHANGELOG.md`, one top-level `- **Summary**: prose…` bullet,
+sub-bullets indented. Use the PR or issue number or the branch name as
+`<slug>` so no two PRs pick the same file. Validate with
+`nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py check`.
+
+The maintainer folds fragments in with `scripts/changelog.py assemble` in the
+release PR ([RELEASING.md](RELEASING.md)). The `Changelog` workflow fails a PR
+that touches `CHANGELOG.md` without deleting fragments; a deliberate direct
+edit (correcting an entry already assembled) needs the `changelog-direct`
+label, which only the maintainer applies.
+
 ## Pull Request Review Policy
 
 ### Review Checklist
@@ -702,6 +718,7 @@ Before marking the PR as ready:
 - [ ] Error messages include file location context
 - [ ] Public APIs have doc comments
 - [ ] No unrelated formatting or refactoring changes
+- [ ] A user-visible change has a fragment under `changelog.d/`, not an edit to `CHANGELOG.md`
 
 ## What NOT to Do
 

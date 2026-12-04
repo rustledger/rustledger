@@ -36,6 +36,7 @@
 - [ ] I have added tests that prove my fix/feature works
 - [ ] New and existing tests pass locally
 - [ ] I have updated documentation if needed
+- [ ] User-visible changes have a changelog fragment in `changelog.d/` (not an edit to `CHANGELOG.md`; see [changelog.d/README.md](../changelog.d/README.md))
 - [ ] My changes don't introduce new warnings
 
 ## Review Focus

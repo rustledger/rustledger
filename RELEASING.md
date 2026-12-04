@@ -6,7 +6,8 @@ How to cut a new release of rustledger.
 
 Releases are cut manually:
 
-1. Bump versions across the workspace and npm packages.
+1. Bump versions across the workspace and npm packages, and fold the
+   changelog fragments into `CHANGELOG.md`.
 1. Run a pre-flight smoke check (`tsc`, `wasm-pack build`) — catches the surfaces CI doesn't exercise per-PR.
 1. Open a `chore: release vX.Y.Z` PR and merge it once CI is green.
 1. Create the GitHub Release for the new tag — this triggers the build and publish workflows.
@@ -104,6 +105,28 @@ try to hand-set a crate's version to signal a breaking change: the workspace
 runs in lockstep, `cargo set-version` overwrites anything hand-written, and the
 only result is a downstream pin no published crate can satisfy. Breaking
 changes belong in the release notes.
+
+**Fold the changelog fragments into `CHANGELOG.md`.** PRs do not edit
+`CHANGELOG.md`; each adds its entry under `changelog.d/` (see
+[changelog.d/README.md](changelog.d/README.md)), and the release PR is where
+they are assembled, so the tag carries a complete changelog:
+
+```bash
+nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py check
+nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py assemble --dry-run   # review
+nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py assemble
+```
+
+`assemble` puts each fragment at the top of its section, newest first, and
+deletes the fragments; commit both with the version bump. The `Changelog` CI
+job accepts the `CHANGELOG.md` edit because the same change deletes
+fragments. Run it again right before merging if PRs with fragments merged in
+the meantime: a fragment merged after the release PR stays in `changelog.d/`
+for the next release, which is harmless but leaves it out of this one.
+
+The maintainer may also assemble between releases, as an ordinary PR, when
+`changelog.d/` grows long. Nothing assembles on its own: no bot commits to
+`main`.
 
 ### 3. Pre-flight smoke check
 

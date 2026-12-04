@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: rustledger.rustledger
+PackageVersion: 0.24.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: rledger.exe
+  - RelativeFilePath: rledger-lsp.exe
+  - RelativeFilePath: ag-rledger.exe
+Commands:
+  - rledger
+  - rledger-lsp
+  - ag-rledger
+ReleaseDate: 2026-09-06
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/rustledger/rustledger/releases/download/v0.24.0/rustledger-v0.24.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 48384224DFB8E2174BEEDF17E218AF04CAEB7476886526A27C11D1BDA5BB5A16
+    Dependencies:
+      PackageDependencies:
+        - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+  - Architecture: arm64
+    InstallerUrl: https://github.com/rustledger/rustledger/releases/download/v0.24.0/rustledger-v0.24.0-aarch64-pc-windows-msvc.zip
+    InstallerSha256: 422D943C3627127FDE4E0F37A35F79A682E68AF13DC9CE9767AD2EF622C0FA77
+    Dependencies:
+      PackageDependencies:
+        - PackageIdentifier: Microsoft.VCRedist.2015+.arm64
+ManifestType: installer
+ManifestVersion: 1.28.0

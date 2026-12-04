@@ -814,6 +814,11 @@ rledger query -f csv ledger.beancount "SELECT ..."
 rledger query -f json ledger.beancount "SELECT ..."
 ```
 
+The JSON output's shape (positional rows, and how amounts, positions and
+inventories are written) is described in the
+[Integration Guide](../guides/integration.md#json-output). An inventory cell
+lists the same positions text and CSV print for it, with their costs.
+
 ## Tips
 
 ### Use Regex for Account Matching

@@ -1,69 +1,99 @@
-# Linux Package Distribution
+# Packaging
 
-This directory contains packaging files for Linux distributions.
+Packaging files for the distribution channels that build from this
+repository. For what users run to install, see
+[`docs/getting-started/installation.md`](../docs/getting-started/installation.md);
+for what a release publishes and how, see [`RELEASING.md`](../RELEASING.md).
+
+| Channel | Files here | Maintained in |
+|---------|------------|---------------|
+| Fedora/RHEL (COPR) | `rpm/rustledger.spec` | this repo; COPR builds it from the tag |
+| Arch Linux (AUR) | `arch/rustledger/`, `arch/rustledger-bin/` | this repo; `release-publish.yml` bumps and pushes them |
+| Homebrew | none | [homebrew-core](https://github.com/Homebrew/homebrew-core/blob/main/Formula/r/rustledger.rb), autobumped by BrewTestBot |
+
+## Homebrew
+
+```bash
+brew install rustledger
+```
+
+rustledger is in homebrew-core, and BrewTestBot opens the version-bump PR
+itself after each release, so nothing here or in `release-publish.yml`
+touches it.
+
+The old tap `rustledger/homebrew-rustledger` is **deprecated**: its formula
+stopped at 0.8.8. It now carries only a `tap_migrations.json` that moves
+existing installs to homebrew-core on `brew update`. Anyone still on it:
+
+```bash
+brew update
+brew upgrade rustledger
+brew untap rustledger/rustledger
+```
 
 ## Fedora/RHEL (COPR)
 
 **Install:**
 
 ```bash
-sudo dnf copr enable rustledger/rustledger
+sudo dnf copr enable robcohen/rustledger
 sudo dnf install rustledger
 ```
 
 **Package location:** `rpm/rustledger.spec`
 
-**COPR project:** https://copr.fedorainfracloud.org/coprs/rustledger/rustledger/
+**COPR project:** https://copr.fedorainfracloud.org/coprs/robcohen/rustledger/
+(Fedora 43–45 and rawhide, EPEL 10; x86_64 and aarch64)
+
+The `update-copr` job in `release-publish.yml` triggers the build with
+`copr-cli build-package robcohen/rustledger`. COPR fetches the spec from the
+tag itself, so the version in the spec must be bumped before tagging (see
+`RELEASING.md`).
 
 ### Setup (maintainer)
 
-1. Create Fedora account at https://accounts.fedoraproject.org/
+1. Create a Fedora account at https://accounts.fedoraproject.org/
 1. Go to https://copr.fedorainfracloud.org/
-1. Create new project "rustledger" with settings:
-   - Chroots: `fedora-rawhide-x86_64`, `fedora-rawhide-aarch64`, `fedora-41-*`, `fedora-40-*`
-   - Build options: Enable "Internet access during builds" for cargo
+1. Create the project `rustledger` with:
+   - Chroots: the current Fedora releases, rawhide and EPEL, for `x86_64`
+     and `aarch64`
+   - Build options: enable "Internet access during builds" for cargo
 1. Add a package using SCM integration:
    - Package name: `rustledger`
    - SCM type: `git`
    - Clone URL: `https://github.com/rustledger/rustledger.git`
-   - Committish: Leave empty (uses latest tag)
+   - Committish: leave empty (uses latest tag)
    - Spec file: `packaging/rpm/rustledger.spec`
    - Source type: `SCM`
-1. Get API token from https://copr.fedorainfracloud.org/api/
-1. Add `COPR_API_TOKEN` secret to GitHub repository
+1. Get an API token from https://copr.fedorainfracloud.org/api/. It expires
+   every 180 days.
+1. Add the `login` and `token` fields as the `COPR_LOGIN` and `COPR_TOKEN`
+   repository secrets (`RELEASING.md` has the renewal steps).
 
-## Ubuntu/Debian (PPA)
+## Ubuntu/Debian
 
-**Install:**
+Not packaged. A Launchpad PPA (`ppa:robcohen/rustledger`) exists but holds
+**no packages**, so do not point users at it. There is no `debian/`
+directory. Debian and Ubuntu users can use the release binaries, `cargo
+binstall rustledger`, Homebrew on Linux, or Nix.
 
-```bash
-sudo add-apt-repository ppa:robcohen/rustledger
-sudo apt update
-sudo apt install rustledger
-```
+If a PPA is ever set up:
 
-**Package location:** `debian/` (TODO: not yet implemented)
-
-**PPA:** https://launchpad.net/~robcohen/+archive/ubuntu/rustledger
-
-### Setup (maintainer)
-
-1. Create Launchpad account at https://launchpad.net/
-1. Create PPA at https://launchpad.net/~/+activate-ppa named "rustledger"
-1. Generate GPG key for signing:
+1. Create the PPA at https://launchpad.net/~/+activate-ppa named "rustledger"
+1. Generate a GPG key for signing:
    ```bash
    gpg --full-generate-key  # RSA 4096, no expiry
    gpg --armor --export-secret-keys KEY_ID > launchpad.gpg
    ```
-1. Upload GPG public key to keyservers and Launchpad
-1. Generate SSH key for uploads:
+1. Upload the GPG public key to keyservers and Launchpad
+1. Generate an SSH key for uploads:
    ```bash
    ssh-keygen -t ed25519 -C "rustledger-ci@launchpad" -f launchpad_ssh
    ```
-1. Add SSH public key to Launchpad profile
+1. Add the SSH public key to the Launchpad profile
 1. Add GitHub secrets:
-   - `LAUNCHPAD_GPG_PRIVATE_KEY`: Content of launchpad.gpg
-   - `LAUNCHPAD_SSH_PRIVATE_KEY`: Content of launchpad_ssh
+   - `LAUNCHPAD_GPG_PRIVATE_KEY`: content of launchpad.gpg
+   - `LAUNCHPAD_SSH_PRIVATE_KEY`: content of launchpad_ssh
 
 ## Version Format
 

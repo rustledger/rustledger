@@ -2,7 +2,7 @@
 
 > Part of the [rustledger roadmap](./index.md).
 
-Forward-looking performance work. rustledger is already more than 10x faster than Python Beancount on typical ledgers (see [Performance](../reference/performance.md) for the current nightly figures); this tracks the remaining optimizations and ideas, not what has already shipped.
+Forward-looking performance work. rustledger is already more than 50x faster than Python Beancount on typical ledgers (see [Performance](../reference/performance.md) for the current nightly figures); this tracks the remaining optimizations and ideas, not what has already shipped.
 
 ## Now / In progress
 

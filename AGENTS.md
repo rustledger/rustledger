@@ -85,7 +85,7 @@ ______________________________________________________________________
 
 ## Project Overview
 
-rustledger is a pure Rust implementation of Beancount, the double-entry bookkeeping language. It is more than 10x faster than Python beancount on a first `check` (see `docs/reference/performance.md`), with full syntax compatibility.
+rustledger is a pure Rust implementation of Beancount, the double-entry bookkeeping language. It is more than 50x faster than Python beancount on a first `check` (see `docs/reference/performance.md`), with full syntax compatibility.
 
 ## Architecture
 

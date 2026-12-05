@@ -9,7 +9,7 @@ Welcome to rustledger, a high-performance Rust implementation of [Beancount](htt
 
 ## Why rustledger?
 
-- **More than 10x faster** than Python beancount
+- **More than 50x faster** than Python beancount
 - **Drop-in replacement** - your existing beancount files work unchanged
 - **No dependencies** - single binary, no Python runtime needed
 - **Full BQL support** - 100% query language compatibility

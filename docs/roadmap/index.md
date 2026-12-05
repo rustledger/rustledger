@@ -7,7 +7,7 @@ work lives in the [CHANGELOG](https://github.com/rustledger/rustledger/blob/main
 ## Where we are
 
 Rustledger is a fast, Rust-native, Beancount-compatible plain-text accounting
-engine: 100% check / BQL / full-AST parity on the compatibility corpus, more than 10×
+engine: 100% check / BQL / full-AST parity on the compatibility corpus, more than 50×
 faster than Python Beancount, with a property-tested pipeline, formal specs in
 CI, and a stable plugin ABI. The foundation is solid. That changes what the
 roadmap is *for*: the leverage now is less in raw speed and more in **removing

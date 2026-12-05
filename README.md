@@ -25,7 +25,7 @@ ______________________________________________________________________
 
 | | |
 |---|---|
-| **More than 10x faster** | Parse and validate large ledgers in milliseconds ([see benchmarks](#performance)) |
+| **More than 50x faster** | Than Python beancount, at every ledger size: parse and validate large ledgers in milliseconds ([see benchmarks](#performance)) |
 | **No dependencies** | No Python runtime, no libraries to install |
 | **Drop-in replacement** | Compatible `bean-*` CLI commands for easy migration |
 | **Full compatibility** | Parses any valid beancount file |

@@ -1,6 +1,6 @@
 # rustledger
 
-Drop-in replacement for Beancount CLI tools. Pure Rust, more than 10x faster than Python beancount.
+Drop-in replacement for Beancount CLI tools. Pure Rust, more than 50x faster than Python beancount.
 
 ## Commands
 

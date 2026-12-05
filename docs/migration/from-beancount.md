@@ -5,7 +5,7 @@ description: Switch from Python beancount to rustledger
 
 # Migrating from Python Beancount
 
-rustledger is designed as a drop-in replacement for Python beancount, and checks a ledger more than 10x faster (see [Performance](../reference/performance.md)).
+rustledger is designed as a drop-in replacement for Python beancount, and checks a ledger more than 50x faster (see [Performance](../reference/performance.md)).
 
 ## Quick Start
 

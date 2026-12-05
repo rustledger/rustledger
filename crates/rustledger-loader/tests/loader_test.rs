@@ -347,14 +347,15 @@ fn test_missing_documents_root_is_located_at_its_option() {
     )
     .unwrap();
     let raw = Loader::new().load(&main).expect("loads");
-    let ledger = process(raw, &LoadOptions::default()).expect("process");
-    let err = ledger
-        .errors
+    let warning = raw
+        .options
+        .warnings
         .iter()
-        .find(|e| e.code == "E7006")
-        .unwrap_or_else(|| panic!("an E7006, got {:?}", ledger.errors));
-    let location = err.location.as_ref().expect("E7006 has a location");
-    assert_eq!(location.line, 2, "{err:?}");
+        .find(|w| w.code == "E7006")
+        .unwrap_or_else(|| panic!("an E7006, got {:?}", raw.options.warnings));
+    let site = warning.site.as_ref().expect("E7006 has a location");
+    assert_eq!(site.line, 2, "{warning:?}");
+    assert!(site.file.ends_with("main.beancount"), "{site:?}");
 }
 
 /// #3238: an include outside the ledger's directory (E0003) is located at

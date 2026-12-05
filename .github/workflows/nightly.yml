@@ -8,7 +8,8 @@
 #   binaries  release-build.yml as a dry run (every target, PGO, glibc 2.28
 #             floor, WASM, FFI component, vsix, SBOM, SHA256SUMS), with the
 #             binaries reporting the nightly version and the assets attested
-#   publish   create the release in rustledger-nightly, prune to the last 14
+#   publish   create the release in rustledger-nightly, point its Nix flake
+#             (nightly.json) at it, prune to the last 14
 #
 # A night is skipped when main's HEAD already has a nightly, or when its
 # required checks (`build`, `Python-gated cargo tests`) are not green. A
@@ -270,6 +271,48 @@ jobs:
             echo "<!-- nightly-sha: $SHA -->"
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Write the flake's nightly.json
+        run: |
+          set -euo pipefail
+          # The nightly repository's Nix flake reads nightly.json: per Nix
+          # system, the archive at this night's DATED tag (so the flake stays
+          # reproducible, and the prune below never removes what it names)
+          # and its SRI hash, which is the archive's sha256 from SHA256SUMS.
+          # Linux takes the musl archives (static, run on NixOS unpatched).
+          # Written on a dry run too, so a dry run checks it.
+          python3 -I - dist/SHA256SUMS > nightly.json <<'EOF'
+          import base64, json, os, re, sys
+
+          systems = {
+              "x86_64-linux": "x86_64-unknown-linux-musl",
+              "aarch64-linux": "aarch64-unknown-linux-musl",
+              "x86_64-darwin": "x86_64-apple-darwin",
+              "aarch64-darwin": "aarch64-apple-darwin",
+          }
+          env = os.environ
+          sums = {}
+          with open(sys.argv[1]) as f:
+              for line in f:
+                  m = re.fullmatch(r"([0-9a-f]{64}) [ *](\S+)\n?", line)
+                  if m:
+                      sums[m[2]] = m[1]
+          assets = {}
+          for system, target in systems.items():
+              name = f"rustledger-nightly-{target}.tar.gz"
+              if name not in sums:
+                  sys.exit(f"{name} is not in SHA256SUMS")
+              assets[system] = {
+                  "url": f"https://github.com/{env['NIGHTLY_REPO']}/releases/download/{env['TAG']}/{name}",
+                  "hash": "sha256-" + base64.b64encode(bytes.fromhex(sums[name])).decode(),
+              }
+          json.dump(
+              {"tag": env["TAG"], "version": env["BUILD_VERSION"], "sha": env["SHA"], "assets": assets},
+              sys.stdout, indent=2, sort_keys=True,
+          )
+          print()
+          EOF
+          cat nightly.json
+          { echo '### nightly.json'; echo '```json'; cat nightly.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Dry run stops here
         if: env.PUBLISH != 'true'
         run: |
@@ -289,6 +332,27 @@ jobs:
           gh release create "$TAG" "${files[@]}" --repo "$NIGHTLY_REPO" \
             --title "$TAG" --notes-file notes.md --latest
           echo "::notice::Published $GITHUB_SERVER_URL/$NIGHTLY_REPO/releases/tag/$TAG"
+      - name: Point the flake at this nightly
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          # One commit through the contents API (no clone, no stored git
+          # credentials), authored by the App. Skipped when nightly.json
+          # already says the same, so a re-run commits nothing.
+          path="repos/$NIGHTLY_REPO/contents/nightly.json"
+          args=()
+          if cur=$(gh api "$path" --jq '[.sha, (.content | gsub("\n"; ""))] | @tsv' 2>err.txt); then
+            if [ "$(cut -f2 <<<"$cur" | base64 -d)" = "$(cat nightly.json)" ]; then
+              echo "nightly.json already names $TAG"; exit 0
+            fi
+            args=(-f "sha=$(cut -f1 <<<"$cur")")
+          elif ! grep -q 'Not Found' err.txt; then
+            cat err.txt; echo "::error::could not read nightly.json"; exit 1
+          fi
+          gh api -X PUT "$path" -f "message=nightly ${TAG#nightly-} (${SHA:0:7})" \
+            -f "content=$(base64 -w0 nightly.json)" "${args[@]}" --jq '.commit.html_url'
       - name: Prune old nightlies
         if: env.PUBLISH == 'true'
         env:

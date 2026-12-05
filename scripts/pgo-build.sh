@@ -23,7 +23,7 @@
 #     and the profile depends only on the Rust code, not on the linker or the
 #     glibc linked, so it applies to the zigbuild binary whole, provided both
 #     builds give every function the same symbol name (see instrument_env;
-#     step 3 fails the build if any function has no profile).
+#     step 3 fails the build when they do not).
 #   macOS: profile `release` (thin LTO: fat LTO crashed Apple's linker on
 #     long symbol names), plain cargo for both builds.
 #
@@ -108,23 +108,30 @@ LLVM_PROFILE_FILE="$profiles/rledger_%m_%p.profraw" scripts/pgo-train.sh "$rledg
 "$profdata" merge -o "$profiles/merged.profdata" "$profiles"/*.profraw
 
 # Step 3: Build optimized binary using profile data. LLVM reports each
-# function the profile has no entry for; a profile made by the same code
-# has one for every function, so any report means the two builds named
-# functions differently and the profile was not applied (see
-# instrument_env). That is an error, not a slower binary shipped quietly.
-# (cargo shows only the workspace crates' warnings, which is where a
-# renaming shows up first: they use proc macros.)
+# function of the optimized build the profile has no entry for. A few are
+# expected: on macOS the instrumented link dead-strips functions nothing
+# calls, entries and all (957 of ~29K functions). When the two builds name
+# functions differently, though, nearly every function of the workspace
+# crates is reported (13,770 of 29,317 on x86_64 Linux before
+# instrument_env), and the profile is silently not applied. More than a
+# fifth missing is that, and fails the build instead of shipping a binary
+# built as if there were no profile. (cargo shows only the workspace
+# crates' warnings, which is where a renaming shows: they use proc macros.)
 log="$profiles/optimize.log"
 if ! RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-use=$profiles/merged.profdata -Cllvm-args=-pgo-warn-missing-function" \
   "${optimize[@]}" "${build_args[@]}" 2>"$log"; then
   cat "$log" >&2
   exit 1
 fi
-grep -v 'no profile data available for function' "$log" >&2 || true
-missing=$(grep -c 'no profile data available for function' "$log" || true)
-if [ "$missing" -gt 0 ]; then
-  echo "error: the PGO profile has no data for $missing functions of the optimized build;" \
-    "the instrumented and optimized builds named them differently" >&2
+nodata='no profile data available for function'
+grep -v "$nodata" "$log" >&2 || true
+missing=$(grep -c "$nodata" "$log" || true)
+total=$("$profdata" show "$profiles/merged.profdata" | sed -n 's/^Total functions: //p')
+echo "PGO: $missing of the profile's $total functions have no profile data in the optimized build" >&2
+if [ -z "$total" ] || [ $((missing * 5)) -gt "$total" ]; then
+  grep "$nodata" "$log" | head -20 >&2
+  echo "error: the instrumented and optimized builds named functions differently;" \
+    "the PGO profile was not applied" >&2
   exit 1
 fi
 

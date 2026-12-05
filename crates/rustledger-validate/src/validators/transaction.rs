@@ -119,7 +119,11 @@ pub fn validate_transaction_late(
         }
         if errors.len() > before {
             if first_posting_to_account(txn, i) {
-                account_errors.extend(errors.drain(before..).map(|e| (posting.account.as_str(), e)));
+                account_errors.extend(
+                    errors
+                        .drain(before..)
+                        .map(|e| (posting.account.as_str(), e)),
+                );
             } else {
                 errors.truncate(before);
             }

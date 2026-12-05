@@ -1145,16 +1145,17 @@ error, in both.
 
 ### P13. A Capital Letter at the End of the Input
 
-beancount's lexer reads a lone capital letter (its `CAPITAL` token) only
-before a space, a tab or a `\n`, so one that is the last byte of an input
-with no final newline (`\r`s after it included) is an invalid token there:
+No longer a difference (#3233). beancount's lexer reads a lone capital
+letter (its `CAPITAL` token, a one-letter currency) only before a space, a
+tab or a `\n`, so one that is the last byte of an input with no final
+newline (`\r`s after it included) is an invalid token there:
 `…\n0861-02-13T` and `…open Assets:C A` give `Invalid token: 'T'` and `'A'`.
-With a final newline beancount accepts both. rledger reports the same
-invalid token, in a file with other parse errors and in an otherwise clean
-one alike: on a clean file it runs its emulation of beancount's parser only
-when the last byte, past any `\r`s, is a capital no letter comes right before,
-a check of the last few bytes. This is no longer a difference (#3233); the
-section stays so the overlay list keeps its numbering.
+rledger reports the same invalid token, in an otherwise clean file too.
+`rledger format` writes the final newline, after which the file is valid in
+both: formatting such a file also fixes it (from there, formatting is
+idempotent). rledger used to accept the capital, so that formatting would
+never turn an invalid file into a valid one; matching beancount was chosen
+over that. The section stays so the numbering of the others does not move.
 
 ### P14. An Expression Nested Past beancount's Parser Stack
 

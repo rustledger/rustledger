@@ -310,9 +310,9 @@ def render(summaries: list[dict], run_url: str = "", missing: list[str] | None =
     missing = missing or []
     lines = [MARKER, ""]
     if any(s.get("planted") for s in summaries):
-        lines += ["> **Planted self-test** (`workflow_dispatch` with `plant_failure`): the "
-                  "failure below was injected on purpose to prove this report works. Close "
-                  "this issue.", ""]
+        lines += [("> **Planted self-test** (`workflow_dispatch` with `plant_failure`): the "
+                   "failure below was injected on purpose to prove this report works. Close "
+                   "this issue."), ""]
     head = "passed" if not bad and not missing else "FAILED"
     lines.append(f"## Property tests, deep run: {head}")
     if run_url:
@@ -347,9 +347,9 @@ def render(summaries: list[dict], run_url: str = "", missing: list[str] | None =
         if s["coverage"]:
             lines += ["", f"### Did not run as configured ({s['platform']})", ""]
             lines += [f"- {c}" for c in s["coverage"]]
-    lines += ["", "---", "", "Written by `.github/workflows/property-nightly.yml` "
-              "(`scripts/property-nightly.py`). Updated in place by every failing run; "
-              "close it once fixed and the seeds are committed."]
+    lines += ["", "---", "", ("Written by `.github/workflows/property-nightly.yml` "
+                                 "(`scripts/property-nightly.py`). Updated in place by every failing run; "
+                                 "close it once fixed and the seeds are committed.")]
     return "\n".join(lines) + "\n"
 
 

@@ -1,0 +1,10 @@
+D:
+pushmeta qU: -9V
+pushme
+pushmeta qU: -8V
+pushmeta  qU:p
+pushmeta qU: -9V
+pushme
+pushmeta qU: -8V
+pushmeta  qU:p R
+  R R

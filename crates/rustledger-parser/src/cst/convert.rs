@@ -11662,10 +11662,7 @@ fn report_no_metadata_continuations(
         // close ...` are quiet there; #3233).
         let cr_after_indent = body.starts_with('\r');
         let line_end = line_start + line.len();
-        if !indented
-            || blank
-            || cr_after_indent
-            || error_in(&swallowing, header_start, line_start)
+        if !indented || blank || cr_after_indent || error_in(&swallowing, header_start, line_start)
         {
             continue;
         }

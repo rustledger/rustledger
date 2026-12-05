@@ -507,7 +507,7 @@ compat	9b2a0b6cb9e5	match	tests/compatibility/files/parser-lima/examples_data_er
 compat	d75de8c6acab	match	tests/compatibility/files/parser-lima/examples_data_error-parse.beancount
 compat	83e37127a56f	match	tests/compatibility/files/parser-lima/examples_data_error-post-balancing.beancount
 compat	a74e4f93ef4d	match	tests/compatibility/files/parser-lima/examples_data_error-validation.beancount
-compat	40577c08d9f0	rl-indented-line	tests/compatibility/files/parser-lima/examples_data_full.beancount
+compat	40577c08d9f0	match	tests/compatibility/files/parser-lima/examples_data_full.beancount
 compat	8783901bcefe	match	tests/compatibility/files/parser-lima/examples_data_includes.beancount
 compat	1e88a253b97a	match	tests/compatibility/files/parser-lima/examples_data_includes_included.beancount
 compat	1ce3bde55771	match	tests/compatibility/files/parser-lima/examples_data_long_string.beancount
@@ -1181,22 +1181,10 @@ fab0e96c80da
 fd7698fe8b35
 @ fuzz eof
 aa8fdddf79d5
-@ fuzz more-on-line
-0c1cc89647ea
-895cdf6eaac2
-b546be3662ae
-b600414d5dc4
-@ fuzz rl-indented-line
-fae11df07030
 @ fuzz rl-misses-line
 b604bc22710d
 @ fuzz rl-only
 71a860811bbd
-@ fuzz rl-top-level-line
-75a23c4a8537
-7a454489e6b3
-ce059747d495
-da59bbf0ea17
 @ gen crash
 16b769b55c47
 @ gen rl-indented-line
@@ -1208,68 +1196,9 @@ a36f569bbc52
 d7b070704f9c
 e8767a7dbc86
 @ gen rl-top-level-line
-009513e36427
-03549e9a5f50
-0a4393d2148a
-0bd45f257745
-0cd5d7ccdbef
-102d25c0b2ba
-1241603a93ad
-1c179b515eef
-1c756456ce78
-2030f64b5a5e
-21b2968044a0
-28eaaa13a09f
-2a5443e2665a
-368dd3d4cd6d
-393e6aec0baf
-398b2b0cfbe4
-3fe092927ac6
-4005b3b0e3e6
-425691766a7d
-42a4a574ab98
-42d146580cb3
-47574c6873f2
-48c69ef454b0
-4bf5e868073a
-562543129b5b
-593200a5c330
-600a99de9e22
-644130304487
-69c47eba6d60
-6e64b149a232
-70919ee0d466
-76d2325acb6d
-78c50b09b34d
-79aa3f76d01f
-7ad0a4efa95f
-7c9c48e30780
-8388566d9ca7
-883577791a47
-94797249f2e4
-951fa65e1094
-9c0342c5ec3b
-9cb9e23253d2
-9fa51f7bf73c
-a0adef7b3586
-a9ebcc404556
-aa382acc73ca
-ab4c8d922424
 acf322a8d540
-b2cc411273d0
 bb03ef6be208
-c400c49380a0
 c4c12b2297bf
-c6df31307b4b
-cec161228c8c
-d1f2752809e8
-d981528e439d
-df33ee4edf16
-df3d18dc3458
-e06080cae352
-e8337a25b6ba
-f033c3645169
-f9aabc8fc7e4
 @ matrix crash
 0151b2ac7c16
 019e5b10b510
@@ -1596,9 +1525,6 @@ ff1f9b847b11
 ee976010e3fe
 fbefc65af0a9
 @ categories
-45	impl-more|impl:P0012|top|DATE ASTERISK
-14	impl-more|impl:P0025|top|DATE OPEN
-8	impl-more|impl:P0012|top|DATE HASH
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
 4	impl-fewer|oracle:lex:token|top|DATE error
@@ -1612,7 +1538,6 @@ fbefc65af0a9
 1	impl-more|impl:P0006|top|ACCOUNT
 1	impl-more|impl:P0012|indented|-
 1	impl-more|impl:P0012|indented|DATE CLOSE
-1	impl-more|impl:P0012|indented|INDENT DATE
 1	impl-more|impl:P0012|top|CAPITAL
 1	impl-more|impl:P0012|top|CURRENCY
 1	impl-more|impl:P0012|top|CUSTOM PLUS

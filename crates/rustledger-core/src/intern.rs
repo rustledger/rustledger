@@ -1083,6 +1083,33 @@ mod tests {
         assert!(err.to_string().contains("string index 7"), "{err}");
     }
 
+    /// A boxed decimal (`Balance`'s tolerance) archives and restores its
+    /// value, as an inline one does (v0.25 mutation audit: nothing in this
+    /// crate read a restored tolerance back).
+    #[cfg(feature = "rkyv")]
+    #[test]
+    fn test_boxed_decimal_tolerance_roundtrips_through_the_archive() {
+        use crate::{Amount, Balance, Decimal, NaiveDate};
+        let tol = Decimal::new(15, 3);
+        let bal = Balance::new(
+            NaiveDate::constant(2024, 1, 2),
+            "Assets:A",
+            Amount::new(Decimal::new(100, 2), "USD"),
+        )
+        .with_tolerance(tol);
+        let bytes = to_bytes_with_string_table(&bal).unwrap();
+        let back: Balance = from_bytes_with_string_table(&bytes).unwrap();
+        assert_eq!(back.tolerance(), Some(tol));
+        assert_eq!(back, bal);
+    }
+
+    #[cfg(feature = "rkyv")]
+    #[test]
+    fn test_string_table_scope_debug_names_the_type() {
+        let scope = RestoredStrings::new(vec![InternedStr::new("USD")]).install();
+        assert_eq!(format!("{scope:?}"), "StringTableScope");
+    }
+
     /// Scopes nest: an inner one has its own table, and the outer one's is
     /// back once it ends. A scope never outlives its call, so a long-running
     /// host does not accumulate every string it ever restored.

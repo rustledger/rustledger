@@ -2627,6 +2627,154 @@ mod tests {
         assert_ne!(t, c);
     }
 
+    // The v0.25 mutation audit of the #3296 / #3303 accessors: each of the
+    // two lists (and each of the three extras) on its own, so a check that
+    // reads `||` for `&&` drops it or calls it empty.
+    #[test]
+    fn test_posting_comments_one_list_alone_is_kept_and_not_empty() {
+        let a = || vec!["; a".to_string()];
+        for (leading, trailing) in [(a(), Vec::new()), (Vec::new(), a())] {
+            let c = PostingComments::from_parts(leading.clone(), trailing.clone());
+            assert_eq!(c.leading(), leading.as_slice());
+            assert_eq!(c.trailing(), trailing.as_slice());
+            assert!(!c.is_empty(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn test_posting_comments_iter_mut_visits_leading_then_trailing() {
+        let mut c = PostingComments::from_parts(vec!["a".into(), "b".into()], vec!["c".into()]);
+        let seen: Vec<String> = c
+            .iter_mut()
+            .map(|s| {
+                let old = s.clone();
+                s.push('!');
+                old
+            })
+            .collect();
+        assert_eq!(seen, ["a", "b", "c"]);
+        assert_eq!(c.leading(), ["a!", "b!"]);
+        assert_eq!(c.trailing(), ["c!"]);
+        assert_eq!(PostingComments::new().iter_mut().count(), 0);
+    }
+
+    #[test]
+    fn test_posting_comments_debug_prints_both_lists() {
+        let c = PostingComments::from_parts(vec!["; a".into()], vec!["; b".into()]);
+        assert_eq!(
+            format!("{c:?}"),
+            r#"PostingComments { leading: ["; a"], trailing: ["; b"] }"#
+        );
+    }
+
+    /// A transaction's extras with `tags`, `links` and `comments` (each
+    /// empty when `false`).
+    fn extras(tags: bool, links: bool, comments: bool) -> TransactionExtras {
+        let t = Transaction::new(NaiveDate::constant(2024, 1, 2), "x");
+        let t = if tags { t.with_tag("trip") } else { t };
+        let t = if links { t.with_link("l1") } else { t };
+        let mut t = t;
+        if comments {
+            t.trailing_comments_mut().push("; end".to_string());
+        }
+        let (tags, links, comments) = t.extras.into_parts();
+        TransactionExtras::from_parts(tags, links, comments)
+    }
+
+    #[test]
+    fn test_transaction_extras_one_part_alone_is_kept_and_not_empty() {
+        for (tags, links, comments) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let e = extras(tags, links, comments);
+            assert!(!e.is_empty(), "{tags} {links} {comments}");
+            assert_eq!(e.tags().len(), usize::from(tags));
+            assert_eq!(e.links().len(), usize::from(links));
+            assert_eq!(e.trailing_comments().len(), usize::from(comments));
+        }
+        assert!(extras(false, false, false).is_empty());
+    }
+
+    #[test]
+    fn test_transaction_extras_differing_in_one_part_are_unequal() {
+        let all = extras(true, true, true);
+        assert_eq!(all, extras(true, true, true));
+        for other in [
+            extras(false, true, true),
+            extras(true, false, true),
+            extras(true, true, false),
+        ] {
+            assert_ne!(all, other);
+        }
+    }
+
+    #[test]
+    fn test_transaction_extras_debug_prints_the_three() {
+        assert_eq!(
+            format!("{:?}", extras(true, true, true)),
+            concat!(
+                r#"TransactionExtras { tags: SortedSet(Some([Tag(InternedStr("trip"))])), "#,
+                r#"links: SortedSet(Some([Link(InternedStr("l1"))])), "#,
+                r#"trailing_comments: CommentList(Some(["; end"])) }"#
+            )
+        );
+    }
+
+    #[test]
+    fn test_transaction_extras_parts_mut_writes_through() {
+        let mut e = extras(true, false, false);
+        let (tags, links, comments) = e.parts_mut().expect("allocated");
+        *tags = crate::TagSet::new();
+        links.extend(extras(false, true, false).links().iter().cloned());
+        comments.push("; c".to_string());
+        assert!(e.tags().is_empty());
+        assert_eq!(e.links(), &["l1"]);
+        assert_eq!(e.trailing_comments().len(), 1);
+        assert!(TransactionExtras::new().parts_mut().is_none());
+    }
+
+    #[test]
+    fn test_transaction_set_extras_on_a_bare_transaction_and_clear_them() {
+        let new = || Transaction::new(NaiveDate::constant(2024, 1, 2), "x");
+        let tagged = new().with_tag("trip").with_link("l1");
+
+        let mut t = new();
+        t.set_tags(tagged.tags().clone());
+        assert_eq!(t.tags(), &["trip"]);
+
+        let mut t = new();
+        t.set_links(tagged.links().clone());
+        assert_eq!(t.links(), &["l1"]);
+
+        let mut t = new();
+        t.set_trailing_comments(vec!["; end".to_string()].into());
+        assert_eq!(t.trailing_comments().len(), 1);
+
+        // An empty value replaces a non-empty one once the box exists.
+        let mut t = tagged;
+        t.set_trailing_comments(vec!["; end".to_string()].into());
+        t.set_tags(crate::TagSet::new());
+        t.set_links(crate::LinkSet::new());
+        t.set_trailing_comments(CommentList::new());
+        assert!(t.extras.is_empty(), "{:?}", t.extras);
+    }
+
+    #[test]
+    fn test_balance_display_with_and_without_tolerance() {
+        let bal = Balance::new(
+            NaiveDate::constant(2024, 1, 2),
+            "Assets:A",
+            Amount::new(Decimal::new(100, 2), "USD"),
+        );
+        assert_eq!(bal.to_string(), "2024-01-02 balance Assets:A 1.00 USD");
+        assert_eq!(
+            bal.with_tolerance(Decimal::new(1, 2)).to_string(),
+            "2024-01-02 balance Assets:A 1.00 ~ 0.01 USD"
+        );
+    }
+
     #[test]
     fn test_posting_comments_empty_does_not_allocate_and_equals_an_empty_box() {
         let none = PostingComments::new();

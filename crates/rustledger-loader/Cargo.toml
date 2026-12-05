@@ -16,7 +16,7 @@ readme = "README.md"
 default = ["cache", "full"]
 
 # Enable rkyv-based binary caching for faster loads
-cache = ["dep:rkyv", "dep:blake3", "rustledger-parser/rkyv"]
+cache = ["dep:rkyv", "dep:blake3", "dep:bytemuck", "rustledger-parser/rkyv"]
 
 # Full processing: plugins + validation on top of the always-on booking pass
 # (like Python's loader.load_file()).
@@ -43,6 +43,7 @@ jiff.workspace = true
 glob.workspace = true
 rkyv = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 rustc-hash.workspace = true
 rayon.workspace = true
 parking_lot.workspace = true

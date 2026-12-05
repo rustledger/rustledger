@@ -30,7 +30,7 @@ pub fn format_transaction_lines(txn: &Transaction, config: &FormatConfig) -> Vec
     }
     lines.push(FormatLine::Plain(header));
 
-    // Transaction-level metadata (deterministic sorted order).
+    // Transaction-level metadata, in source order.
     metadata_lines(&txn.meta, &config.indent, config, &mut lines);
 
     // Posting-level metadata is indented one level deeper than the posting.

@@ -1,0 +1,1 @@
+- **A unit test for the load cache's grown-file check**: `at_end`, which sends a source file that grew while it was read in parallel pieces (#3308) back to `fs::read`, is now pinned directly. No test can grow a file between the two reads, so the mutation run over the parallel cache read found it unexercised (three surviving mutants).

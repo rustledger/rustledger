@@ -1179,23 +1179,20 @@ fn postings_at_increasing_indents_produce_siblings_and_meta_attributes_to_latest
     use SyntaxKind::*;
     // Defensive shape: Beancount normally uses uniform posting
     // indentation. But the state machine doesn't enforce
-    // monotonic indent — two posting lines at different indents
+    // monotonic indent: two posting lines at different indents
     // produce sibling POSTING nodes, and a subsequent META_ENTRY
-    // attributes against the MOST-RECENTLY-OPENED POSTING's
-    // indent. Pins this behavior so any future "monotonic indent"
-    // refactor is a visible, intentional break.
+    // belongs to the MOST-RECENTLY-OPENED POSTING, whatever its
+    // indent, as beancount attributes metadata by position (#3305
+    // follow-up; bean-check 3.2.3 gives `Assets:B` the `note`).
     //
     // Source:
     //   posting at 2 spaces
     //   posting at 4 spaces  (DEEPER than the first)
-    //   meta at 2 spaces     (NOT strictly deeper than 4)
-    //
-    // Expected: two POSTING siblings; the meta closes the second
-    // (its indent is shallower) and lands at TRANSACTION level.
+    //   meta at 2 spaces     (shallower than the open posting)
     let source = "2024-01-15 * \"x\"\n\
                   \x20\x20Assets:A\n\
                   \x20\x20\x20\x20Assets:B  10 USD\n\
-                  \x20\x20note: \"transaction-level\"\n";
+                  \x20\x20note: \"posting-level\"\n";
     let tree = parse_structured(source);
     assert_round_trip(source, &tree);
 
@@ -1208,15 +1205,12 @@ fn postings_at_increasing_indents_produce_siblings_and_meta_attributes_to_latest
         .collect();
     assert_eq!(txs.len(), 1);
     let tx_meta = txs[0].children().filter(|n| n.kind() == META_ENTRY).count();
-    assert_eq!(
-        tx_meta, 1,
-        "meta at shallower indent than the open POSTING lands at TRANSACTION level",
-    );
-    // Neither POSTING owns the META_ENTRY.
-    for p in &ps {
-        let inner_meta = p.children().filter(|n| n.kind() == META_ENTRY).count();
-        assert_eq!(inner_meta, 0);
-    }
+    assert_eq!(tx_meta, 0, "no TRANSACTION-level META_ENTRY");
+    let inner: Vec<usize> = ps
+        .iter()
+        .map(|p| p.children().filter(|n| n.kind() == META_ENTRY).count())
+        .collect();
+    assert_eq!(inner, [0, 1], "the meta is the second (latest) posting's");
 }
 
 #[test]
@@ -1666,43 +1660,32 @@ fn catch_all_indented_unknown_content_closes_posting_and_emits_flat() {
 }
 
 #[test]
-fn same_indent_comment_between_posting_and_deeper_meta_orphans_meta() {
+fn same_indent_comment_between_posting_and_deeper_meta_stays_with_the_posting() {
     use SyntaxKind::*;
-    // The same-indent `;` comment between a posting and a deeper-
-    // indented META_KEY closes the POSTING (per the
-    // indent-attribution rule: comment indent is not strictly
-    // greater than posting indent). The subsequent deeper-indented
-    // META_KEY then has no open POSTING and lands at TRANSACTION
-    // level. Matches the legacy AST parser's
-    // `parse_posting_metadata` loop, which terminates posting-
-    // attached metadata at any indented sub-line that is not a
-    // DeepIndent META_KEY (a same-indent COMMENT being one such
-    // terminator). Python beancount parity is NOT verified here —
-    // a future compat audit may find Python attaches the deeper
-    // META to the still-open posting, in which case this test is
-    // the touch-point. Pinned so a future refactor can't silently
-    // flip the attribution without a test update.
+    // A same-indent `;` comment between a posting and a META_KEY does not
+    // end the posting's metadata: beancount attributes metadata by
+    // position, so the key is the posting's (bean-check 3.2.3 gives
+    // `Assets:Cash` `key: "attached"`; this test was the touch-point the
+    // old indent rule left for that check). The POSTING stays open for the
+    // comment and the key both.
     let source = "2024-01-15 * \"x\"\n\
                   \x20\x20Assets:Cash -5 USD\n\
-                  \x20\x20; explicit break at posting indent\n\
-                  \x20\x20\x20\x20key: \"orphaned\"\n";
+                  \x20\x20; comment at posting indent\n\
+                  \x20\x20\x20\x20key: \"attached\"\n";
     let tree = parse_structured(source);
     assert_round_trip(source, &tree);
 
     let ps = postings(&tree);
     assert_eq!(ps.len(), 1);
     let posting_meta_count = ps[0].children().filter(|n| n.kind() == META_ENTRY).count();
-    assert_eq!(
-        posting_meta_count, 0,
-        "same-indent comment ends posting-attached meta block; deeper meta orphans to TRANSACTION",
-    );
+    assert_eq!(posting_meta_count, 1, "the key is the posting's");
 
     let txs: Vec<SyntaxNode> = tree
         .children()
         .filter(|c| c.kind() == TRANSACTION)
         .collect();
     let tx_meta = txs[0].children().filter(|n| n.kind() == META_ENTRY).count();
-    assert_eq!(tx_meta, 1);
+    assert_eq!(tx_meta, 0);
 }
 
 #[test]

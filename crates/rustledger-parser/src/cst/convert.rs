@@ -5789,7 +5789,27 @@ fn posting_line_check(
             let defect_at = defect.as_ref().map(|d| d.range.start);
             // On a copy: the defect's message below reads `tokens`.
             let mut copy = tokens.clone();
-            posting_builder_errors(&mut copy, stripped, defect_at, &mut found);
+            if let Some(bad) = posting_builder_errors(&mut copy, stripped, defect_at, &mut found)
+                && defect.is_none()
+            {
+                // A token beancount's lexer rejects in the cost spec, on a
+                // line rledger's grammar reads: rledger's own error, which the
+                // reconciler holds to beancount's (`Invalid number format`).
+                let text = stripped.get(bad.clone()).unwrap_or_default();
+                let kind = if !text.is_empty()
+                    && text.bytes().all(|b| b.is_ascii_digit() || b == b',' || b == b'.')
+                {
+                    crate::ParseErrorKind::InvalidNumber(text.to_string())
+                } else {
+                    crate::ParseErrorKind::SyntaxError(format!(
+                        "unexpected input: invalid token {text:?}"
+                    ))
+                };
+                errors.push(crate::ParseError::new(
+                    kind,
+                    Span::new(bad.start + off, bad.end + off),
+                ));
+            }
             for (range, message, check) in found {
                 errors.push(
                     crate::ParseError::new(
@@ -5857,13 +5877,17 @@ pub(super) type BuilderError = (std::ops::Range<usize>, String, crate::EntryChec
 /// ([`super::directive_header::first_posting_defect`]), `None` for a
 /// grammatical line: before it, beancount's parser reads (and its builder
 /// checks) a cost spec that closes there, and none of the posting's checks.
-/// The errors are appended to `out`.
+/// The errors are appended to `out`. Returns the range (in `src`) of a token
+/// in the cost spec that beancount's lexer rejects, if one is there: its
+/// grammar never reduces that spec, so its builder checks nothing of it, and
+/// the token is the error (an invalid number, `{2 USD, 2024-0,1-01}`), which
+/// the caller reports.
 pub(super) fn posting_builder_errors(
     tokens: &mut Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
     src: &str,
     defect_at: Option<usize>,
     out: &mut Vec<BuilderError>,
-) {
+) -> Option<std::ops::Range<usize>> {
     use crate::SyntaxKind as K;
     // Most postings have neither a cost spec nor a price: nothing to check.
     if !tokens.iter().any(|(k, _)| {
@@ -5872,15 +5896,13 @@ pub(super) fn posting_builder_errors(
             K::L_BRACE | K::L_BRACE_HASH | K::L_DOUBLE_BRACE | K::AT | K::AT_AT
         )
     }) {
-        return;
+        return None;
     }
     // In place, so the caller's reused buffer is the only allocation: this
     // runs on every posting with a cost or a price.
     tokens.retain(|(k, _)| !is_trivia_kind(*k) && *k != K::BOM);
     let sig = tokens.as_slice();
-    let Some(account) = sig.iter().position(|(k, _)| *k == K::ACCOUNT) else {
-        return;
-    };
+    let account = sig.iter().position(|(k, _)| *k == K::ACCOUNT)?;
     let opener = |k: K| matches!(k, K::L_BRACE | K::L_BRACE_HASH | K::L_DOUBLE_BRACE);
     let units_end = sig[account + 1..]
         .iter()
@@ -5974,27 +5996,28 @@ pub(super) fn posting_builder_errors(
         // beancount's builder checks the cost spec it reduces, at its closing
         // brace: one the line fails inside is never checked, nor one holding
         // a token its lexer rejects (`{2 USD, 2024-0,1-01}`: `0,1`).
-        let spec = sig[units_end].1.start..sig.get(i - 1).map_or(src.len(), |t| t.1.end);
-        if !closed
-            || !src
-                .get(spec)
-                .is_some_and(super::oracle::beancount::lexer_reads_all_of)
+        if !closed {
+            return None;
+        }
+        let spec_start = sig[units_end].1.start;
+        let spec_end = sig.get(i - 1).map_or(src.len(), |t| t.1.end);
+        if let Some(bad) = src
+            .get(spec_start..spec_end)
+            .and_then(super::oracle::beancount::first_rejected_token)
         {
-            return;
+            return Some(spec_start + bad.start..spec_start + bad.end);
         }
         out.extend(found);
         out.extend(per_unit);
     }
     if defect_at.is_some() {
-        return;
+        return None;
     }
 
     // The price.
-    let Some((at, at_range)) = sig.get(i) else {
-        return;
-    };
+    let (at, at_range) = sig.get(i)?;
     if !matches!(at, K::AT | K::AT_AT) {
-        return;
+        return None;
     }
     let price = &sig[i + 1..];
     let number_tokens = match price.last() {
@@ -6037,7 +6060,7 @@ pub(super) fn posting_builder_errors(
                 .to_string(),
             crate::EntryCheck::TotalPriceWithoutUnits,
         ));
-        return;
+        return None;
     }
     // Both currencies written and different: beancount's builder rejects the
     // posting for a buy and a sale alike (`grammar.py` `posting`). A cost
@@ -6060,6 +6083,7 @@ pub(super) fn posting_builder_errors(
             ));
         }
     }
+    None
 }
 
 /// Append every token under `node` to `out`, with absolute ranges starting at

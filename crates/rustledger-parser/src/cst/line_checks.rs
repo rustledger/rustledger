@@ -387,8 +387,9 @@ impl BuildObserver for Recorder<'_> {
             self.tokens.clear();
             self.tokens.extend_from_slice(tokens);
             let mut found = Vec::new();
-            super::convert::posting_builder_errors(&mut self.tokens, self.src, None, &mut found);
-            if !found.is_empty() {
+            let rejected =
+                super::convert::posting_builder_errors(&mut self.tokens, self.src, None, &mut found);
+            if !found.is_empty() || rejected.is_some() {
                 self.flags |= POSTING;
             }
         }

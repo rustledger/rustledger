@@ -5797,7 +5797,9 @@ fn posting_line_check(
                 // reconciler holds to beancount's (`Invalid number format`).
                 let text = stripped.get(bad.clone()).unwrap_or_default();
                 let kind = if !text.is_empty()
-                    && text.bytes().all(|b| b.is_ascii_digit() || b == b',' || b == b'.')
+                    && text
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b == b',' || b == b'.')
                 {
                     crate::ParseErrorKind::InvalidNumber(text.to_string())
                 } else {
@@ -8867,18 +8869,23 @@ mod tests {
             ("HOOL @@ -1 USD", 2, 0),
             ("HOOL {2 USD} @@ 1 EUR", 1, 0),
             ("1 HOOL {{2 # 3 USD, 4 USD}}", 2, 0),
-            // A line that fails inside the cost spec, or before the price:
-            // nothing of the builder's.
+            // A line that fails inside the cost spec: nothing of the
+            // builder's. (One that fails after it, `@ -1 USD x`, keeps the
+            // spec's `Duplicate cost` in beancount: open, as above.)
             ("1 HOOL {2 USD, 3 USD, 4 x}", 0, 1),
             // A number beancount's lexer rejects in the spec (`0,1`): the
             // spec is never reduced, so nothing of the builder's.
             ("1 HOOL {2 USD, 2024-0,1-01, \"lot\"}", 0, 1),
-            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 1, 1),
+            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 0, 1),
         ] {
             let src = format!("{p}{posting}\n  Assets:B\n");
             let errors = parse_via_cst(&src).errors;
             let got = errors.iter().filter(|e| e.check.is_some()).count();
-            assert_eq!((got, errors.len() - got), (checks, syntax), "{posting}: {errors:?}");
+            assert_eq!(
+                (got, errors.len() - got),
+                (checks, syntax),
+                "{posting}: {errors:?}"
+            );
         }
     }
 

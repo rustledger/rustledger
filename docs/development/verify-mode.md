@@ -1,3 +1,4 @@
+| `RLEDGER_FAST_PARALLEL_VALIDATION=0` | Early validation judges a stream of 4,096 directives or more on several threads, and applies the findings in the stream's order | One thread walks | The walk runs on one thread too and must find the same errors and held judgments, in the same order |
 # Fast-path switches and verify mode
 
 Many stages of the pipeline have a **fast path**: a shortcut that gives the

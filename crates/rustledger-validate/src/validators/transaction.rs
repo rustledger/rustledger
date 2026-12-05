@@ -23,14 +23,20 @@ use crate::{AccountState, LedgerState, PendingPostingError, ValidationOptions};
 /// Currency-constraint checking (which calls `posting.amount()`) is
 /// deliberately deferred to the late phase, since elided postings have
 /// `units: None` here.
+///
+/// It reads `state` and writes nothing to it: the judgments it holds come
+/// back, with the transaction's source identity they are held under, for
+/// the caller to add to `LedgerState::pending_posting_errors` in the
+/// stream's order. So the early walk can run it on many transactions at
+/// once (`FastPath::ParallelValidation`).
 pub fn validate_transaction_early(
-    state: &mut LedgerState,
+    state: &LedgerState,
     txn: &Transaction,
     location: Option<(rustledger_parser::Span, u16)>,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Option<((u16, rustledger_parser::Span), Vec<PendingPostingError>)> {
     if !validate_transaction_structure(txn, errors) {
-        return;
+        return None;
     }
     // Only a transaction with a real source identity can be matched up in
     // late. A synthesized one shares the `(SYNTHESIZED_FILE_ID, Span::ZERO)`
@@ -38,11 +44,9 @@ pub fn validate_transaction_early(
     // placeholder's id, and an unspanned caller has no identity; all hand
     // late the same list (no booking or plugins in between), so late covers
     // them.
-    let Some((span, file_id)) = location else {
-        return;
-    };
+    let (span, file_id) = location?;
     if !rustledger_core::is_source_file_id(file_id) {
-        return;
+        return None;
     }
     let mut held = Vec::new();
     for (i, posting) in txn.postings.iter().enumerate() {
@@ -70,13 +74,7 @@ pub fn validate_transaction_early(
             });
         }
     }
-    if !held.is_empty() {
-        state
-            .pending_posting_errors
-            .entry((file_id, span))
-            .or_default()
-            .extend(held);
-    }
+    (!held.is_empty()).then_some(((file_id, span), held))
 }
 
 /// Late-phase transaction validation — runs on post-booking, post-plugin

@@ -107,8 +107,8 @@ use std::ops::Range;
 use rustledger_core::cost::CostSpec;
 use rustledger_core::directive::{Balance, Price, PriceAnnotation, PriceKind, Transaction};
 use rustledger_core::{
-    Amount, Directive, IncompleteAmount, InternedStr, Link, MetadataBuilder, NaiveDate, Posting,
-    Span, Spanned, Tag,
+    Amount, Directive, IncompleteAmount, InternedStr, Link, MetaValue, MetadataBuilder, NaiveDate,
+    Posting, Span, Spanned, Tag,
 };
 
 use super::convert::{
@@ -144,6 +144,25 @@ pub(super) struct Scratch {
     /// sized `Vec` at its end (a transaction's postings are counted before
     /// they are read on the green path, for the same reason).
     postings: Vec<Spanned<Posting>>,
+    /// The transaction's metadata lines, and the open posting's, as read.
+    /// Each becomes a map once the lines are all read ([`build_meta`]), at
+    /// its final size in one allocation: pushed into a map line by line it
+    /// grew one slot per line (`Metadata::push_entry`), a reallocation per
+    /// metadata line, which was 4% of `rledger check` on an imported-style
+    /// ledger with five keys on every transaction.
+    txn_meta: Vec<(InternedStr, MetaValue)>,
+    posting_meta: Vec<(InternedStr, MetaValue)>,
+}
+
+/// The map of the metadata lines in `lines`, which it leaves empty: what
+/// pushing each line into a [`MetadataBuilder`] and building it keeping the
+/// first of a repeated key gives.
+fn build_meta(lines: &mut Vec<(InternedStr, MetaValue)>) -> rustledger_core::Metadata {
+    let mut meta = MetadataBuilder::with_capacity(lines.len());
+    for (key, value) in lines.drain(..) {
+        meta.push(key, value);
+    }
+    meta.build_keeping_first()
 }
 
 /// The token window as the walk reads it.
@@ -416,36 +435,37 @@ fn transaction<'s>(
     // The body: postings and metadata lines, to the first line that is not
     // indented content (`parser::is_indented_transaction_body_line`).
     scratch.postings.clear();
-    let mut meta = MetadataBuilder::new();
+    // Left over from a transaction that bailed: start empty.
+    scratch.txn_meta.clear();
+    scratch.posting_meta.clear();
     let mut txn_keys: Keys<'s> = Keys::default();
-    // The open posting: its indent, its metadata and keys.
-    let mut open: Option<(usize, MetadataBuilder, Keys<'s>)> = None;
+    // The open posting: its indent and keys; its metadata lines are
+    // `scratch.posting_meta`.
+    let mut open: Option<(usize, Keys<'s>)> = None;
     while c.is(j, K::WHITESPACE) && !matches!(c.kind(j + 1), None | Some(K::NEWLINE)) {
         let indent = super::parser::indent_columns(c.text(j));
         match c.kind(j + 1) {
             Some(K::ACCOUNT) => {
-                if let Some((_, posting_meta, _)) = open.take() {
-                    close_posting(&mut scratch.postings, posting_meta);
+                if open.take().is_some() {
+                    close_posting(&mut scratch.postings, &mut scratch.posting_meta);
                 }
                 let (posting, next) = posting(c, j, bom, strings)?;
                 scratch.postings.push(posting);
-                open = Some((indent, MetadataBuilder::new(), Keys::default()));
+                open = Some((indent, Keys::default()));
                 j = next;
             }
             Some(K::META_KEY) => {
                 // Beancount attributes metadata by position: a line at least
                 // as deep as the open posting is that posting's
                 // (`close_open_posting_unless_attached`, `attach_on_equal`).
-                if open.as_ref().is_some_and(|(at, _, _)| indent < *at)
-                    && let Some((_, posting_meta, _)) = open.take()
-                {
-                    close_posting(&mut scratch.postings, posting_meta);
+                if open.as_ref().is_some_and(|(at, _)| indent < *at) && open.take().is_some() {
+                    close_posting(&mut scratch.postings, &mut scratch.posting_meta);
                 }
                 let on_posting = open.is_some();
                 let (key, value, next) = meta_line(c, j)?;
-                let (builder, keys) = match open.as_mut() {
-                    Some((_, posting_meta, posting_keys)) => (posting_meta, posting_keys),
-                    None => (&mut meta, &mut txn_keys),
+                let (lines, keys) = match open.as_mut() {
+                    Some((_, posting_keys)) => (&mut scratch.posting_meta, posting_keys),
+                    None => (&mut scratch.txn_meta, &mut txn_keys),
                 };
                 // A repeated key, and a posting's `filename` / `lineno`,
                 // are the recorder's `DUP_META`.
@@ -454,14 +474,14 @@ fn transaction<'s>(
                 {
                     return None;
                 }
-                builder.push(strings.keys.key(key), value);
+                lines.push((strings.keys.key(key), value));
                 j = next;
             }
             _ => return None,
         }
     }
-    if let Some((_, posting_meta, _)) = open.take() {
-        close_posting(&mut scratch.postings, posting_meta);
+    if open.take().is_some() {
+        close_posting(&mut scratch.postings, &mut scratch.posting_meta);
     }
     let end = c.start(j);
     let txn = Transaction {
@@ -471,7 +491,7 @@ fn transaction<'s>(
         narration: InternedStr::from(narration),
         extras: rustledger_core::TransactionExtras::from_parts(tags, links, Default::default()),
         // A repeated key keeps its first value (#2893); none repeats here.
-        meta: meta.build_keeping_first().into(),
+        meta: build_meta(&mut scratch.txn_meta).into(),
         // Exactly sized, and the scratch keeps its buffer.
         postings: {
             let mut postings = Vec::with_capacity(scratch.postings.len());
@@ -490,9 +510,9 @@ fn transaction<'s>(
 
 /// Gives the last posting its metadata, as `green::convert_simple_posting`
 /// builds it.
-fn close_posting(postings: &mut [Spanned<Posting>], meta: MetadataBuilder) {
+fn close_posting(postings: &mut [Spanned<Posting>], lines: &mut Vec<(InternedStr, MetaValue)>) {
+    let mut meta = build_meta(lines);
     if let Some(posting) = postings.last_mut() {
-        let mut meta = meta.build_keeping_first();
         drop_posting_location_keys(&mut meta);
         posting.value.meta = meta.into();
     }

@@ -1164,9 +1164,6 @@ fab0e96c80da
 fd7698fe8b35
 @ gen crash
 16b769b55c47
-@ gen rl-indented-line
-1a40f7781932
-61bd4e62b5bf
 @ matrix crash
 0151b2ac7c16
 019e5b10b510
@@ -1485,15 +1482,3 @@ f9844cea5007
 fb3b9ad070cb
 feb46256c47a
 ff1f9b847b11
-@ matrix fewer-on-line
-0c8496937176
-0ee94c3bd924
-62022cea2766
-80c098e33006
-ee976010e3fe
-fbefc65af0a9
-@ categories
-4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
-2	impl-fewer|oracle:ParserError+syn:MINUS|indented|INDENT ACCOUNT
-1	impl-more|impl:P0012|indented|-
-1	impl-more|impl:P0012|indented|DATE CLOSE

@@ -118,11 +118,11 @@ skip = [
   { crate = "thiserror-impl" },   # paired with thiserror
   { crate = "unicode-width" },    # transitive skew
   { crate = "wasm-encoder" },     # wasmtime stack versioning
-  { crate = "wasm-metadata" },    # wit-bindgen 0.61 (ffi-component #1384) vs wasmtime 48
-  { crate = "wasmparser" },       # wit-bindgen 0.239 (ffi-component #1384) vs wasmtime 0.248
+  { crate = "wasm-metadata" },    # 0.264 via wit-bindgen 0.64 (ffi-component #1384) vs 0.263 via wasmtime 51
+  { crate = "wasmparser" },       # 0.264 via wit-bindgen 0.64 (ffi-component #1384) vs 0.263 via wasmtime 51
   { crate = "wast" },             # wasmtime stack versioning
-  { crate = "wit-component" },    # wit-bindgen 0.61 (ffi-component #1384) vs wasmtime 48
-  { crate = "wit-parser" },       # wit-bindgen 0.239 (ffi-component #1384) vs wasmtime 0.248
+  { crate = "wit-component" },    # 0.264 via wit-bindgen 0.64 (ffi-component #1384) vs 0.263 via wasmtime 51
+  { crate = "wit-parser" },       # 0.264 via wit-bindgen 0.64 (ffi-component #1384) vs 0.263 via wasmtime 51
 ]
 
 # Skip entire dependency trees

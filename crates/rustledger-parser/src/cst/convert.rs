@@ -5795,7 +5795,7 @@ fn posting_line_check(
         // what fails it is: beancount checked it at its closing brace.
         let i = own_starts.partition_point(|&s| s < from);
         let before = report_defects_before(first_prior, tokens, off)
-            .filter(|_| !own_starts.get(i).is_some_and(|&s| s < to));
+            .filter(|_| own_starts.get(i).is_none_or(|&s| s >= to));
         let Some(before) = before else {
             if let Some(end) = spec_read_to {
                 let mut found = Vec::new();

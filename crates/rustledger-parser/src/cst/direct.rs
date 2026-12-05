@@ -439,11 +439,9 @@ fn transaction<'s>(
     scratch.txn_meta.clear();
     scratch.posting_meta.clear();
     let mut txn_keys: Keys<'s> = Keys::default();
-    // The open posting: its indent and keys; its metadata lines are
-    // `scratch.posting_meta`.
-    let mut open: Option<(usize, Keys<'s>)> = None;
+    // The open posting's keys; its metadata lines are `scratch.posting_meta`.
+    let mut open: Option<Keys<'s>> = None;
     while c.is(j, K::WHITESPACE) && !matches!(c.kind(j + 1), None | Some(K::NEWLINE)) {
-        let indent = super::parser::indent_columns(c.text(j));
         match c.kind(j + 1) {
             Some(K::ACCOUNT) => {
                 if open.take().is_some() {
@@ -451,20 +449,17 @@ fn transaction<'s>(
                 }
                 let (posting, next) = posting(c, j, bom, strings)?;
                 scratch.postings.push(posting);
-                open = Some((indent, Keys::default()));
+                open = Some(Keys::default());
                 j = next;
             }
             Some(K::META_KEY) => {
-                // Beancount attributes metadata by position: a line at least
-                // as deep as the open posting is that posting's
-                // (`close_open_posting_unless_attached`, `attach_on_equal`).
-                if open.as_ref().is_some_and(|(at, _)| indent < *at) && open.take().is_some() {
-                    close_posting(&mut scratch.postings, &mut scratch.posting_meta);
-                }
+                // Beancount attributes metadata by position: a line after a
+                // posting is that posting's, at any indent, as the tree
+                // builder attaches it (`emit_transaction_body`).
                 let on_posting = open.is_some();
                 let (key, value, next) = meta_line(c, j)?;
                 let (lines, keys) = match open.as_mut() {
-                    Some((_, posting_keys)) => (&mut scratch.posting_meta, posting_keys),
+                    Some(posting_keys) => (&mut scratch.posting_meta, posting_keys),
                     None => (&mut scratch.txn_meta, &mut txn_keys),
                 };
                 // A repeated key, and a posting's `filename` / `lineno`,

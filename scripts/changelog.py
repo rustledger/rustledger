@@ -21,6 +21,9 @@ Usage:
     python3 scripts/changelog.py check            # validate every fragment
     python3 scripts/changelog.py assemble -n      # print the diff, change nothing
     python3 scripts/changelog.py assemble         # fold fragments in, delete them
+    python3 scripts/changelog.py notes -o FILE    # render the pending fragments
+                                                  # as release notes (run BEFORE
+                                                  # assemble, which deletes them)
     python3 scripts/changelog.py gate --base REF  # CI: CHANGELOG.md is edited
                                                   # only by `assemble`
     python3 scripts/changelog.py --self-test
@@ -58,6 +61,10 @@ FRAGMENT_DIR = "changelog.d"
 CHANGELOG = "CHANGELOG.md"
 # Files in changelog.d/ itself that are not fragments.
 NON_FRAGMENTS = {"README.md"}
+
+# The order sections appear in in release notes: what a user must act on first,
+# then what they gain, then the rest in SECTIONS order.
+NOTES_FIRST = ("breaking", "added", "fixed", "performance")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 
 
@@ -309,6 +316,81 @@ def assemble(root: Path, dry_run: bool, added=None) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Release notes: the pending fragments, rendered for a GitHub release body
+# ---------------------------------------------------------------------------
+
+
+def notes_order() -> list[str]:
+    """Section keys in release-notes order.
+
+    >>> notes_order()[:5]
+    ['breaking', 'added', 'fixed', 'performance', 'plugins']
+    >>> sorted(notes_order()) == sorted(SECTIONS)
+    True
+    """
+    return list(NOTES_FIRST) + [k for k in SECTIONS if k not in NOTES_FIRST]
+
+
+def render_notes(fragments: list[Fragment], added) -> str:
+    """Markdown release notes: one `## ` heading per non-empty section, in
+    `notes_order`, each section's fragments newest first (the order `assemble`
+    gives CHANGELOG.md), separated by blank lines.
+
+    >>> frag = lambda k, n: Fragment(Path(n), k, "- **" + n + "**: x.")
+    >>> times = {"f1": 1.0, "f2": 2.0, "b": 0.5, "t": 3.0}
+    >>> fr = [frag("fixed", "f1"), frag("testing", "t"), frag("breaking", "b"), frag("fixed", "f2")]
+    >>> print(render_notes(fr, lambda p: times[p.name]), end="")
+    ## Breaking
+    <BLANKLINE>
+    - **b**: x.
+    <BLANKLINE>
+    ## Fixed
+    <BLANKLINE>
+    - **f2**: x.
+    <BLANKLINE>
+    - **f1**: x.
+    <BLANKLINE>
+    ## Testing & Engineering Quality
+    <BLANKLINE>
+    - **t**: x.
+    >>> render_notes([], lambda p: None)
+    ''
+    """
+    by_key: dict[str, list[Fragment]] = {k: [] for k in SECTIONS}
+    for fr in order(fragments, added):
+        by_key[fr.key].append(fr)
+    blocks = []
+    for key in notes_order():
+        if by_key[key]:
+            title = SECTIONS[key].removeprefix("### ")
+            blocks.append(f"## {title}\n\n" + "\n\n".join(f.text for f in by_key[key]))
+    return "\n\n".join(blocks) + "\n" if blocks else ""
+
+
+def notes(root: Path, out: Path | None, added=None) -> int:
+    """Write the release notes for the pending fragments to `out` (stdout if
+    None). Read-only: unlike `assemble`, it deletes nothing, so the release PR
+    runs it first and `assemble` after."""
+    fragments, problems = collect(root)
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        print("notes: fix the fragments above first (see `check`)", file=sys.stderr)
+        return 1
+    if not fragments:
+        print("notes: no fragments pending; nothing to render", file=sys.stderr)
+        return 1
+    added = added or (lambda rel: git_added_time(root, rel))
+    text = render_notes(fragments, added)
+    if out is None:
+        sys.stdout.write(text)
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, "utf-8")
+        print(f"notes: rendered {len(fragments)} fragment(s) to {out}", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # CI gate: CHANGELOG.md changes only through `assemble`
 # ---------------------------------------------------------------------------
 
@@ -420,6 +502,16 @@ def self_test() -> int:
         before = (root / CHANGELOG).read_text()
         times = {"3000.md": 10.0, "3001.md": 20.0, "fast.md": 5.0}
         added = lambda rel: times[rel.name]  # noqa: E731
+        out = root / "notes" / "v1.0.0.md"
+        expect(notes(root, out, added) == 0, "notes succeeds")
+        expect(
+            out.read_text()
+            == "## Fixed\n\n- **f-new**: z.\n\n- **f-older**: z.\n\n"
+            "## Performance\n\n- **p-new**: z.\n  - sub\n",
+            f"notes renders sections in order, newest first: {out.read_text()!r}",
+        )
+        expect((fd / "fixed" / "3001.md").exists(), "notes deletes nothing")
+        expect((root / CHANGELOG).read_text() == before, "notes leaves CHANGELOG.md alone")
         expect(assemble(root, True, added) == 0, "dry run succeeds")
         expect((root / CHANGELOG).read_text() == before, "dry run changes nothing")
         expect(assemble(root, False, added) == 0, "assemble succeeds")
@@ -436,6 +528,7 @@ def self_test() -> int:
         expect(not (fd / "fixed").exists(), "emptied section dir removed")
         expect((fd / "README.md").exists(), "README kept")
         expect(assemble(root, False, added) == 0, "nothing to do is not an error")
+        expect(notes(root, None, added) == 1, "notes with nothing pending fails")
         expect((root / CHANGELOG).read_text() == after, "second assemble is a no-op")
 
         # check rejects each kind of bad fragment.
@@ -479,6 +572,10 @@ def main(argv: list[str]) -> int:
     sub.add_parser("check", help="validate every fragment")
     a = sub.add_parser("assemble", help="fold fragments into CHANGELOG.md, delete them")
     a.add_argument("-n", "--dry-run", action="store_true", help="print the diff only")
+    nt = sub.add_parser(
+        "notes", help="render pending fragments as release notes (before assemble)"
+    )
+    nt.add_argument("-o", "--output", type=Path, help="write here instead of stdout")
     g = sub.add_parser("gate", help="fail if CHANGELOG.md changed without assemble")
     g.add_argument("--base", required=True, help="git ref to diff HEAD against")
     args = ap.parse_args(argv)
@@ -487,6 +584,8 @@ def main(argv: list[str]) -> int:
         return check(root)
     if args.cmd == "assemble":
         return assemble(root, args.dry_run)
+    if args.cmd == "notes":
+        return notes(root, args.output)
     return gate(root, args.base)
 
 

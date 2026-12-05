@@ -6,11 +6,16 @@ How to cut a new release of rustledger.
 
 Releases are cut manually:
 
-1. Bump versions across the workspace and npm packages, and fold the
-   changelog fragments into `CHANGELOG.md`.
-1. Run a pre-flight smoke check (`tsc`, `wasm-pack build`) — catches the surfaces CI doesn't exercise per-PR.
+1. Bump versions across the workspace and npm packages, render the release
+   notes from the changelog fragments, then fold the fragments into
+   `CHANGELOG.md`.
+1. Run a pre-flight smoke check (`tsc`, `wasm-pack build`, a dry run of the
+   release build) — catches the surfaces CI doesn't exercise per-PR.
 1. Open a `chore: release vX.Y.Z` PR and merge it once CI is green.
-1. Create the GitHub Release for the new tag — this triggers the build and publish workflows.
+1. Push the `vX.Y.Z` tag. `release-build.yml` builds everything, creates the
+   GitHub Release as a draft, attaches every asset, its SBOM and its
+   provenance attestations, and only then publishes it, which triggers the
+   publish workflows.
 
 There is no automatic version-bump bot. We removed `release-plz` because it was creating more friction than it was saving.
 
@@ -107,19 +112,33 @@ runs in lockstep, `cargo set-version` overwrites anything hand-written, and the
 only result is a downstream pin no published crate can satisfy. Breaking
 changes belong in the release notes.
 
-**Fold the changelog fragments into `CHANGELOG.md`.** PRs do not edit
-`CHANGELOG.md`; each adds its entry under `changelog.d/` (see
-[changelog.d/README.md](changelog.d/README.md)), and the release PR is where
-they are assembled, so the tag carries a complete changelog:
+**Render the release notes, then fold the changelog fragments into
+`CHANGELOG.md`.** PRs do not edit `CHANGELOG.md`; each adds its entry under
+`changelog.d/` (see [changelog.d/README.md](changelog.d/README.md)), and the
+release PR is where they are assembled, so the tag carries a complete
+changelog. The same fragments are the release's notes, so render them
+**first**: `assemble` deletes them.
 
 ```bash
 nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py check
+# 1. Release notes, from the fragments, before they are deleted:
+nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py notes -o .github/release-notes/vX.Y.Z.md
+# 2. Fold the fragments into CHANGELOG.md (deletes them):
 nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py assemble --dry-run   # review
 nix shell nixpkgs#python3 -c python3 -I scripts/changelog.py assemble
 ```
 
+`notes` writes Breaking first, then Added, Fixed, Performance and the other
+sections, each newest first. Read it and edit it if you like; it is the
+release page's text. The release adds GitHub's list of merged PRs under it,
+folded. `release-build.yml` refuses a tag whose
+`.github/release-notes/<tag>.md` is missing, a minute into the run, before
+anything is built.
+
 `assemble` puts each fragment at the top of its section, newest first, and
-deletes the fragments; commit both with the version bump. The `Changelog` CI
+deletes the fragments; commit the notes file, `CHANGELOG.md` and the deletions
+with the version bump. The order is the point: notes, then assemble, then
+commit, then tag. The `Changelog` CI
 job accepts the `CHANGELOG.md` edit because the same change deletes
 fragments. Run it again right before merging if PRs with fragments merged in
 the meantime: a fragment merged after the release PR stays in `changelog.d/`
@@ -127,7 +146,9 @@ for the next release, which is harmless but leaves it out of this one.
 
 The maintainer may also assemble between releases, as an ordinary PR, when
 `changelog.d/` grows long. Nothing assembles on its own: no bot commits to
-`main`.
+`main`. An interim assembly takes those entries out of the next release's
+notes, so render them first (`notes -o .github/release-notes/unreleased.md`)
+and paste that file into the release's notes when you cut it.
 
 ### 3. Pre-flight smoke check
 
@@ -187,26 +208,39 @@ gh pr create --title "chore: release v0.14.0" --body "Bump to v0.14.0."
 
 Wait for CI to go green, then merge.
 
-### 5. Create the GitHub Release
+### 5. Tag the release
 
-After the PR merges, fast-forward your local `main` and create the release pinned to that exact commit so the tag can't drift onto something newer:
+After the PR merges, fast-forward your local `main` and push the tag on that
+exact commit, so it can't drift onto something merged later:
 
 ```bash
 git switch main
 git pull --ff-only origin main
-gh release create v0.14.0 --target "$(git rev-parse HEAD)" --generate-notes
+git tag -a v0.14.0 -m v0.14.0 "$(git rev-parse HEAD)"
+git push origin v0.14.0
 ```
 
-`--target <sha>` is important — without it, `gh release create` tags whatever the default branch points to *at the moment the API request lands*, which races with any subsequent merges. Pinning to the SHA you just pulled guarantees the tag points at the version-bump commit.
+Do **not** `gh release create`: the build creates the release itself, as a
+draft, and publishes it once it is complete. A release published by hand
+would have no assets for the 20–30 minutes the build takes, and with
+immutable releases on (below) the build could not add any.
 
-This creates the `v0.14.0` tag and starts a chain of **three** workflows:
+The tag push starts a chain of **three** workflows:
 
-- `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; attaches them to the release.
+- `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; then, in its `Create Release` job, writes `SHA256SUMS` and the CycloneDX SBOM, signs build provenance for every asset and every binary in the archives, creates the release as a **draft** with the notes from `.github/release-notes/<tag>.md` and every asset, checks the draft has them all, and publishes it.
 - `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR and winget (Homebrew autobumps separately). `openvsx-publish.yml` publishes the VS Code extension to Open VSX on the same release event.
 - `release-test.yml` — fires on `workflow_run` once Release Publish *completes*, success **or** failure, and checks the published channels actually serve the new version. It used to run only on success, so one expired packaging credential could suppress the verification entirely: at v0.22.0 a stale COPR token failed the run and nothing checked crates.io or npm at all. This is the one that catches a publish that "succeeded" without shipping: v0.17.0 passed build and publish while `@rustledger/mcp-server@0.17.0` was never published, because `package.json` was still 0.16.5.
 
-The first two run in parallel (see the race note under Troubleshooting); the
-third waits on the second. The full release takes ~30–45 minutes.
+They run in sequence: `release-publish.yml`, `openvsx-publish.yml` and `bench.yml` start on
+the release's `published` event, which `release-build.yml` sends only once every
+asset is attached, and the docs site's stable channel (`/`) is rebuilt from
+`releases/latest` by `release-publish.yml`'s `trigger-website` job. The full
+release takes ~45–60 minutes.
+
+**Immutable releases are expected to be on** (repository Settings → General →
+Releases). With them, a published release's assets and tag cannot change, which
+is why the build publishes only a complete draft. A broken release is fixed
+with a new patch release, not by replacing assets.
 
 `rustledger-ffi-component-<tag>.wasm` must end up attached to the release —
 rustfava and the desktop app resolve it from there, so a build that drops it
@@ -222,6 +256,10 @@ gh run list --workflow=release-test.yml --limit 1   # runs after publish
 # After publish completes, confirm npm `latest` moved
 npm view @rustledger/wasm version
 npm view @rustledger/mcp-server version
+
+# Provenance: every asset and every binary in the archives is attested.
+gh release download vX.Y.Z -p 'rustledger-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz'
+gh attestation verify rustledger-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz --repo rustledger/rustledger
 
 # The FFI component artifact rustfava and desktop depend on. Exact match:
 # the release also carries `...wasm.sha256`, so a substring grep passes when
@@ -283,6 +321,16 @@ asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
 asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+Each archive has a `<archive>.sha256` beside it, and `SHA256SUMS` covers every
+asset of the release at once (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+Every asset, and every binary inside the archives, has a signed SLSA build
+provenance attestation (`actions/attest-build-provenance`), checkable with
+`gh attestation verify <file> --repo rustledger/rustledger`; the Sigstore
+bundle is attached as `rustledger-<tag>.sigstore.json` for offline checks. The
+release also carries `rustledger-<tag>.cdx.json`, a CycloneDX SBOM of exactly
+what `rledger` links (`scripts/release-sbom.sh`; `rledger-lsp` is not covered yet).
 
 ### VS Code extension
 
@@ -383,9 +431,14 @@ gh run rerun --failed <run-id>
 
 The publish workflow is idempotent. Already-published artifacts are skipped (the npm step refuses any version older than `latest` on the registry; the crates.io step excludes every crate whose version the index already has), and the Docker job moves `latest` and `X.Y` only for the newest release, so re-dispatching an older tag cannot move them back.
 
-### Race between `Release Build` and `Release Publish`
+### `Release Publish` started before the assets existed
 
-`Release Build` is triggered by the tag push (`on: push: tags: 'v*'`); `Release Publish` is triggered when the GitHub release is published (`on: release: types: [published]`). In the usual `gh release create` flow the tag push and the release-published event happen close together, so the workflows run **in parallel**. `Build Docker images` and `Update AUR (rustledger-bin)` need binaries from the GitHub release; if they start before `Release Build` finishes uploading them, they fail at the extract step. Re-run them after `Release Build` is `success`:
+This was the norm until releases became draft-first: `gh release create`
+published an empty release, `Release Publish` started at once, and its
+binary-consuming jobs raced the build. `release-build.yml` now publishes only a
+complete draft, so it should not happen; `wait-for-assets` stays as a guard. If
+a job did start too early (a release published by hand, say), re-run it once
+`Release Build` is `success`:
 
 ```bash
 gh run view <release-publish-run-id> --json jobs --jq '.jobs[] | select(.conclusion == "failure") | .databaseId'
@@ -442,12 +495,24 @@ gh search prs --repo Homebrew/homebrew-core "rustledger" --json title,state,url
 
 The publish workflow's monotonicity guard prevents stale-tag re-dispatches from clobbering `latest`. If you somehow get into a bad state anyway, repairing `latest` requires a personal `npm dist-tag add` from an account with publish rights — trusted-publish tokens can't do it. (Background: this happened during the v0.13.0 release; see #918.)
 
+### The build failed and the release is still a draft
+
+Nothing downstream has run: a draft fires no `published` event. Fix the cause
+and re-run the failed jobs (`gh run rerun --failed <id>`); the `Create
+Release` job updates the same draft and publishes it. If the fix needs a
+source change, delete the draft and the tag (below), merge the fix, and tag
+again.
+
 ### Tag already exists
 
+Only before the release is published (a draft, or none). A published,
+immutable release keeps its tag: cut a patch release instead.
+
 ```bash
+gh release delete v0.14.0 --yes   # the draft, if the build made one
 git push --delete origin v0.14.0
 git tag -d v0.14.0
-gh release create v0.14.0 --generate-notes
+git tag -a v0.14.0 -m v0.14.0 "$(git rev-parse HEAD)" && git push origin v0.14.0
 ```
 
 ### Forgot to bump a crate

@@ -1,0 +1,1 @@
+SELECT narration, account, position FROM CLOSE ON 2025-01-01 WHERE flag = 'C'

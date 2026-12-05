@@ -1,0 +1,1 @@
+SELECT 2026-07-01 - 30 AS a_month_earlier

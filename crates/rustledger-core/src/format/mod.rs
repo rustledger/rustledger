@@ -806,7 +806,7 @@ mod tests {
             date: date(2024, 1, 1),
             account: "Assets:Brokerage".into(),
             currencies: vec!["USD".into()],
-            booking: Some("FIFO".to_string()),
+            booking: Some("FIFO".into()),
             meta: Default::default(),
         };
         let config = FormatConfig::default();
@@ -834,7 +834,7 @@ mod tests {
             date: date(2024, 1, 1),
             account: "Assets:Bank".into(),
             amount: Amount::new(dec!(1000.00), "USD"),
-            tolerance: Some(dec!(0.01)),
+            tolerance: Some(Box::new(dec!(0.01))),
             meta: Default::default(),
         };
         let config = FormatConfig::default();

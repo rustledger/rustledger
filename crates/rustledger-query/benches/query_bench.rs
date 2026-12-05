@@ -148,8 +148,46 @@ fn bench_query_scaling(c: &mut Criterion) {
     group.finish();
 }
 
+/// Representative queries for the parse benchmark: short and long, each
+/// statement kind, and a syntax error.
+const PARSE_QUERIES: &[(&str, &str)] = &[
+    ("simple", "SELECT account, position"),
+    (
+        "where_group_order",
+        "SELECT account, sum(position) AS total WHERE account ~ '^Expenses:' AND date >= 2024-01-01 GROUP BY account ORDER BY total DESC LIMIT 10",
+    ),
+    (
+        "from_modifiers",
+        "SELECT date, narration, position FROM year = 2024 OPEN ON 2024-02-01 CLOSE ON 2024-12-31 CLEAR WHERE account ~ 'Income'",
+    ),
+    (
+        "subquery_in_set",
+        "SELECT account, total FROM (SELECT account, sum(convert(position, 'USD')) AS total WHERE currency IN ('USD', 'EUR', 'GBP') AND NOT payee IS NULL GROUP BY account) WHERE total > 100",
+    ),
+    (
+        "balances",
+        "BALANCES AT cost FROM CLOSE ON 2024-12-31 WHERE account ~ 'Assets'",
+    ),
+    ("journal", "JOURNAL 'Assets:Bank' AT units"),
+    (
+        "syntax_error",
+        "SELECT account, sum(position GROUP BY account",
+    ),
+];
+
+fn bench_parse(c: &mut Criterion) {
+    let mut group = c.benchmark_group("parse");
+    for (name, query) in PARSE_QUERIES {
+        group.bench_function(*name, |b| {
+            b.iter(|| parse_query(std::hint::black_box(query)));
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_parse,
     bench_simple_select,
     bench_where_clause,
     bench_group_by,

@@ -378,34 +378,23 @@ impl CacheEntry {
     /// full context to a later load that asks for one (`rledger query`).
     #[must_use]
     pub fn into_load_result_with_display_context(self, display_context: bool) -> crate::LoadResult {
+        let sources = read_sources(&self.file_paths());
+        self.into_load_result_from(sources, display_context)
+    }
+
+    /// [`Self::into_load_result_with_display_context`], given the cached
+    /// files as [`read_sources`] read them, in `files` order.
+    fn into_load_result_from(
+        self,
+        sources: Vec<Option<ReadSource>>,
+        display_context: bool,
+    ) -> crate::LoadResult {
         let mut source_map = crate::SourceMap::new();
         // Each cached file's id in the rebuilt map: a file that can no longer
         // be read is left out, and the includes to and from it with it.
         let mut ids = Vec::with_capacity(self.files.len());
-        for path in self.file_paths() {
-            // Read bytes + lossy UTF-8 to match `DiskFileSystem::read`
-            // (the uncached loader path). `read_to_string` would error
-            // and silently skip a non-UTF8 source file, leaving the
-            // cache-hit source map missing text the uncached run has -
-            // an error-reporting parity gap.
-            //
-            // Structured exactly as `DiskFileSystem::read` rather than as
-            // `from_utf8_lossy(&bytes).into_owned()`, which is the same
-            // operation by a much slower route: it validates through
-            // `Utf8Chunks` a byte at a time instead of the word-at-a-time
-            // check `String::from_utf8` runs, and then copies the whole file
-            // even when every byte was already valid. `String::from_utf8`
-            // takes the `Vec` by value and keeps the allocation. Only a
-            // genuinely non-UTF-8 file pays for the lossy rebuild, and that
-            // branch produces the identical string.
-            if let Ok(bytes) = fs::read(&path) {
-                let content = crate::SourceText::from_utf8_lossy(bytes);
-                // Identity re-derived the way the loader derives it.
-                let canonical = crate::FileSystem::normalize(&crate::DiskFileSystem, &path);
-                ids.push(Some(source_map.add_opened_file(canonical, path, content)));
-                continue;
-            }
-            ids.push(None);
+        for source in sources {
+            ids.push(source.map(|s| source_map.add_opened_file(s.canonical, s.path, s.content)));
         }
         for (from, includes) in self.includes.iter().enumerate() {
             let Some(Some(from)) = ids.get(from).copied() else {
@@ -1039,13 +1028,19 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     comments are one `TransactionExtras` box. A v92 blob read as v93 would
 ///     read every span and posting at the wrong offsets. `rustledger-wasm`
 ///     archives the same directives, so it bumps its own version too.
+/// v94: LAYOUT moved. An `open`'s booking method archives as a string-table
+///     index (`InternedStr`), where it was an inline string. A `balance`'s
+///     tolerance is boxed in memory but archives as the same inline 16-byte
+///     decimal. A v93 blob read as v94 would read every `open` at the wrong
+///     offsets. `rustledger-wasm` archives the same directives, so it bumps
+///     its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 93;
+pub const CACHE_VERSION: u32 = 94;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1275,6 +1270,116 @@ pub fn load_cache_entry(main_file: &Path) -> Option<CacheEntry> {
 /// [`load_cache_entry`] under the settings `env`.
 #[must_use]
 pub fn load_cache_entry_in(main_file: &Path, env: &CacheEnv) -> Option<CacheEntry> {
+    let data = read_cache_archive(main_file, env)?;
+    let archived = access_fresh_archive(&data)?;
+    deserialize_entry(archived)
+}
+
+/// `fs::read`, reading a large file several pieces at once
+/// ([`read_at_parallel`]): on a 142 MB ledger one thread took 95 ms.
+///
+/// The bytes are `fs::read`'s. The file's length is taken first and the
+/// pieces read to it; a file that turns out shorter or longer than that
+/// (written to meanwhile) is read again by `fs::read`.
+fn read_whole_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    let Ok(len) = usize::try_from(file.metadata()?.len()) else {
+        return fs::read(path);
+    };
+    if len < 2 * ARCHIVE_READ_CHUNK {
+        return fs::read(path);
+    }
+    let mut bytes = vec![0u8; len];
+    if read_at_parallel(&file, &mut bytes, 0).is_err() || !at_end(&mut file, len) {
+        return fs::read(path);
+    }
+    Ok(bytes)
+}
+
+/// Whether `file` ends at byte `len`: nothing more to read there.
+fn at_end(file: &mut fs::File, len: usize) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let mut probe = [0u8; 1];
+    file.seek(SeekFrom::Start(len as u64)).is_ok() && matches!(file.read(&mut probe), Ok(0))
+}
+
+/// A cached source file, read as a fresh load reads it.
+struct ReadSource {
+    /// Its identity, re-derived the way the loader derives it.
+    canonical: PathBuf,
+    /// The path it was opened by.
+    path: PathBuf,
+    content: crate::SourceText,
+}
+
+/// Read each of `paths` for the source map of a cache hit, `None` for a file
+/// that can no longer be read, in `paths` order. Several files are read at
+/// once.
+fn read_sources(paths: &[PathBuf]) -> Vec<Option<ReadSource>> {
+    use rayon::prelude::*;
+    paths
+        .par_iter()
+        .map(|path| {
+            // Read bytes + lossy UTF-8 to match `DiskFileSystem::read`
+            // (the uncached loader path). `read_to_string` would error
+            // and silently skip a non-UTF8 source file, leaving the
+            // cache-hit source map missing text the uncached run has -
+            // an error-reporting parity gap.
+            //
+            // Structured exactly as `DiskFileSystem::read` rather than as
+            // `from_utf8_lossy(&bytes).into_owned()`, which is the same
+            // operation by a much slower route: it validates through
+            // `Utf8Chunks` a byte at a time instead of the word-at-a-time
+            // check `String::from_utf8` runs, and then copies the whole file
+            // even when every byte was already valid. `String::from_utf8`
+            // takes the `Vec` by value and keeps the allocation. Only a
+            // genuinely non-UTF-8 file pays for the lossy rebuild, and that
+            // branch produces the identical string.
+            let bytes = read_whole_file(path).ok()?;
+            Some(ReadSource {
+                canonical: crate::FileSystem::normalize(&crate::DiskFileSystem, path),
+                path: path.clone(),
+                content: crate::SourceText::from_utf8_lossy(bytes),
+            })
+        })
+        .collect()
+}
+
+/// The archive of a cache file, in memory: its bytes after the header,
+/// aligned for every archived type.
+///
+/// Held as `u128` words rather than in an `AlignedVec`. A zeroed `Vec` of
+/// words is allocated zeroed (`calloc`), which for a buffer this size is
+/// fresh pages the kernel zeroes as they are first touched, where
+/// `AlignedVec::resize` wrote every zero itself, on one thread, before a
+/// single byte was read: on a 359 MB cache that was 165 ms, more than the
+/// read. The reads then fill the buffer from several threads at once
+/// ([`read_cache_archive`]), so the first touch of each page is spread
+/// across them too.
+struct CacheArchive {
+    words: Vec<u128>,
+    len: usize,
+    /// The header's hash of the source files the archive was made from.
+    hash: [u8; 32],
+}
+
+impl std::ops::Deref for CacheArchive {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &bytemuck::cast_slice(&self.words)[..self.len]
+    }
+}
+
+/// Bytes per read of a cache archive: each thread reading it takes one such
+/// piece at a time. Large enough that a read is mostly copying, small enough
+/// that a 100 MB archive keeps every thread busy.
+const ARCHIVE_READ_CHUNK: usize = 4 << 20;
+
+/// The archive of `main_file`'s cache file, read whole, when there is one
+/// for this format: `None` when the cache is disabled, the file is missing,
+/// or its header names another format or a length the file does not have.
+fn read_cache_archive(main_file: &Path, env: &CacheEnv) -> Option<CacheArchive> {
     if env.disabled {
         return None;
     }
@@ -1310,14 +1415,52 @@ pub fn load_cache_entry_in(main_file: &Path, env: &CacheEnv) -> Option<CacheEntr
     // happens to hand back 16-aligned blocks, which nothing guarantees (the
     // WASM cache, whose archive sits after its header, failed on exactly this:
     // #2934).
-    let mut data = rkyv::util::AlignedVec::<16>::new();
-    data.resize(usize::try_from(header.data_len).ok()?, 0);
-    file.read_exact(&mut data).ok()?;
+    //
+    // `u128` words are 16-aligned on the targets rustledger builds for; a
+    // target where they are not is refused here (a cache miss, never a
+    // misaligned read).
+    let len = usize::try_from(header.data_len).ok()?;
+    let mut words = vec![0u128; len.div_ceil(16)];
+    let bytes: &mut [u8] = &mut bytemuck::cast_slice_mut(&mut words)[..len];
+    if bytes.as_ptr().align_offset(16) != 0 {
+        return None;
+    }
+    read_at_parallel(&file, bytes, CacheHeader::SIZE as u64).ok()?;
+    Some(CacheArchive {
+        words,
+        len,
+        hash: header.hash,
+    })
+}
 
-    // Validate the archive, then check it is for the files as they are now
-    // BEFORE deserializing it: a stale cache is rejected from the archived
-    // file list alone instead of after building every directive.
-    let archived = rkyv::access::<ArchivedCacheFile<'_>, rkyv::rancor::Error>(&data).ok()?;
+/// Fill `buf` from `file` starting at byte `offset`, several pieces at once
+/// where the platform reads at an offset without moving a shared cursor.
+fn read_at_parallel(file: &fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rayon::prelude::*;
+        use std::os::unix::fs::FileExt;
+        buf.par_chunks_mut(ARCHIVE_READ_CHUNK)
+            .enumerate()
+            .try_for_each(|(i, piece)| {
+                let at = offset + (i * ARCHIVE_READ_CHUNK) as u64;
+                file.read_exact_at(piece, at)
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::{Seek, SeekFrom};
+        let mut file = file;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buf)
+    }
+}
+
+/// Validate `data` as a cache archive, and check it is for the files as they
+/// are now, BEFORE anything is deserialized: a stale cache is rejected from
+/// the archived file list alone instead of after building every directive.
+fn access_fresh_archive(data: &CacheArchive) -> Option<&ArchivedCacheFile<'_>> {
+    let archived = rkyv::access::<ArchivedCacheFile<'_>, rkyv::rancor::Error>(data).ok()?;
     let file_paths: Vec<PathBuf> = archived
         .value
         .files
@@ -1325,18 +1468,84 @@ pub fn load_cache_entry_in(main_file: &Path, env: &CacheEnv) -> Option<CacheEntr
         .map(|f| PathBuf::from(f.as_str()))
         .collect();
     let file_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
-    if header.hash != compute_hash(&file_refs) {
+    if data.hash != compute_hash(&file_refs) {
         return None;
     }
+    Some(archived)
+}
 
-    // Deserialize under the archive's string table: each distinct string is
-    // built once and every `InternedStr` shares its `Arc`, so equal strings
-    // share a pointer without the `reintern_directives` walk (see
-    // `load_result_cached`). A damaged index fails the deserialization.
-    rustledger_core::intern::deserialize_with_string_table(&archived.strings, || {
-        rkyv::deserialize::<CacheEntry, rkyv::rancor::Error>(&archived.value)
-    })
-    .ok()
+/// Directives per piece of a parallel deserialization: enough that
+/// installing the string table per piece is noise.
+const DESERIALIZE_CHUNK: usize = 2048;
+
+/// Deserialize a validated archive's entry under its string table: each
+/// distinct string is built once and every `InternedStr` shares its `Arc`, so
+/// equal strings share a pointer without the `reintern_directives` walk (see
+/// `load_result_cached`). A damaged index fails the deserialization.
+///
+/// The directives, nearly all of an archive, are deserialized in pieces on
+/// the rayon pool, each piece under the same restored table
+/// ([`RestoredStrings`](rustledger_core::intern::RestoredStrings)): on one
+/// thread they were the largest part of a warm `rledger check`. The pieces
+/// are put back in archive order, so the result is the one a single
+/// `rkyv::deserialize` of the entry gives
+/// (`parallel_deserialization_matches_sequential`).
+fn deserialize_entry(archived: &ArchivedCacheFile<'_>) -> Option<CacheEntry> {
+    use rayon::prelude::*;
+    use rkyv::rancor::Error;
+    use rustledger_core::intern::{InternedStr, RestoredStrings};
+
+    let strings = RestoredStrings::new(
+        archived
+            .strings
+            .as_slice()
+            .par_iter()
+            .map(|s| InternedStr::new(s.as_str()))
+            .collect(),
+    );
+    let value = &archived.value;
+    // Collected straight into the one `Vec` (`collect_into_vec` writes each
+    // directive at its index), not as pieces joined afterwards, which held
+    // every directive twice at the peak. A directive that fails to
+    // deserialize (a damaged string index) leaves a placeholder in its slot
+    // and fails the whole load below.
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let mut directives: Vec<Spanned<Directive>> = Vec::new();
+    value
+        .directives
+        .as_slice()
+        .par_iter()
+        .with_min_len(DESERIALIZE_CHUNK)
+        .map_init(
+            || strings.install(),
+            |_, archived| {
+                rkyv::deserialize::<Spanned<Directive>, Error>(archived).unwrap_or_else(|_| {
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Spanned::new(
+                        Directive::Close(rustledger_core::Close::new(
+                            rustledger_core::NaiveDate::MIN,
+                            "",
+                        )),
+                        rustledger_parser::Span::ZERO,
+                    )
+                })
+            },
+        )
+        .collect_into_vec(&mut directives);
+    if failed.into_inner() {
+        return None;
+    }
+    strings
+        .deserialize_within(|| -> Result<CacheEntry, Error> {
+            Ok(CacheEntry {
+                directives,
+                options: rkyv::deserialize::<CachedOptions, Error>(&value.options)?,
+                plugins: rkyv::deserialize::<Vec<CachedPlugin>, Error>(&value.plugins)?,
+                files: rkyv::deserialize::<Vec<String>, Error>(&value.files)?,
+                includes: rkyv::deserialize::<Vec<Vec<u16>>, Error>(&value.includes)?,
+            })
+        })
+        .ok()
 }
 
 /// Save a cache entry to disk.
@@ -1686,6 +1895,91 @@ mod tests {
             legacy_cache_path(source),
             Path::new("/tmp/ledger.beancount.cache")
         );
+    }
+
+    /// The directives of a cache hit, deserialized in pieces across the rayon
+    /// pool (`deserialize_entry`), are the directives one sequential
+    /// deserialization gives, in the same order, and still share one `Arc`
+    /// per distinct string across the pieces. Enough directives for several
+    /// pieces, each different, so a piece out of place would show.
+    #[test]
+    fn parallel_deserialization_matches_sequential() {
+        let temp_dir = tempfile::tempdir().expect("create a temp dir");
+        let file = temp_dir.path().join("many.beancount");
+        fs::write(&file, "2024-01-01 open Assets:Test\n").expect("write the ledger");
+
+        let date = rustledger_core::naive_date(2024, 1, 15).unwrap();
+        let count = DESERIALIZE_CHUNK * 5 + 17;
+        let directives: Vec<_> = (0..count)
+            .map(|i| {
+                let txn = Transaction::new(date, format!("txn {i}"))
+                    .with_payee("SAME-PAYEE")
+                    .with_synthesized_posting(Posting::new(
+                        "Expenses:Food",
+                        Amount::new(rust_decimal::Decimal::from(i), "USD"),
+                    ))
+                    .with_synthesized_posting(Posting::auto("Assets:Checking"));
+                Spanned::new(Directive::Transaction(txn), Span::new(i, i + 1))
+            })
+            .collect();
+        let sequential = deserialize_directives(
+            &serialize_directives(&directives).expect("directives serialize"),
+        )
+        .expect("directives deserialize");
+        let entry = CacheEntry {
+            directives,
+            options: CachedOptions::from(&Options::new()),
+            plugins: Vec::new(),
+            files: vec![file.to_string_lossy().into_owned()],
+            includes: Vec::new(),
+        };
+        save_cache_entry_in(&file, &entry, &no_env()).expect("save");
+        let loaded = load_cache_entry_in(&file, &no_env()).expect("cache hit");
+
+        assert_eq!(
+            format!("{:?}", loaded.directives),
+            format!("{sequential:?}")
+        );
+        assert_eq!(
+            format!("{:?}", loaded.directives),
+            format!("{:?}", entry.directives)
+        );
+        let payee = |d: &Spanned<Directive>| match &d.value {
+            Directive::Transaction(t) => t.payee.clone().expect("payee"),
+            other => panic!("expected a transaction, got {other:?}"),
+        };
+        let (first, last) = (
+            payee(&loaded.directives[0]),
+            payee(&loaded.directives[count - 1]),
+        );
+        assert!(
+            first.ptr_eq(&last),
+            "pieces deserialized on different threads must share the table's Arc"
+        );
+    }
+
+    /// A source file large enough to be read in parallel pieces
+    /// (`read_whole_file`) reads as `fs::read` reads it: every byte, in
+    /// order, including a last piece shorter than the others. A small file
+    /// and a missing one behave as `fs::read` too.
+    #[test]
+    fn read_whole_file_matches_fs_read() {
+        let temp_dir = tempfile::tempdir().expect("create a temp dir");
+        let large = temp_dir.path().join("large.beancount");
+        let bytes: Vec<u8> = (0..ARCHIVE_READ_CHUNK * 3 + 12_345)
+            .map(|i| u8::try_from(i % 251).expect("below 251"))
+            .collect();
+        fs::write(&large, &bytes).expect("write");
+        assert!(read_whole_file(&large).expect("read") == bytes);
+
+        let small = temp_dir.path().join("small.beancount");
+        fs::write(&small, "2024-01-01 open Assets:Test\n").expect("write");
+        assert_eq!(
+            read_whole_file(&small).expect("read"),
+            fs::read(&small).expect("read")
+        );
+
+        assert!(read_whole_file(&temp_dir.path().join("missing.beancount")).is_err());
     }
 
     #[test]
@@ -2102,7 +2396,9 @@ mod tests {
         // parser output only); no archived encoding moves.
         // v93 narrows `Span` to `u32` offsets and boxes rare transaction and
         // posting fields; a `CostNumber` holds none, so the arrays still hold.
-        const FIXTURE_VERSION: u32 = 93;
+        // v94 interns `Open::booking`; a `CostNumber` holds none, so the
+        // arrays still hold.
+        const FIXTURE_VERSION: u32 = 94;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2296,7 +2592,9 @@ mod tests {
         // parser output only); the hash is unchanged.
         // v93 narrows `Span` to `u32` offsets and boxes rare transaction and
         // posting fields; a `MetaValue` holds none, so the hash is unchanged.
-        const FIXTURE_VERSION: u32 = 93;
+        // v94 interns `Open::booking`; a `MetaValue` holds none, so the hash
+        // is unchanged.
+        const FIXTURE_VERSION: u32 = 94;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(

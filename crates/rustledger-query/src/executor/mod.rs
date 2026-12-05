@@ -784,7 +784,7 @@ impl<'a> Executor<'a> {
                     let info = account_info.entry(account).or_default();
                     info.open_date = Some(open.date);
                     info.open_meta.clone_from(&open.meta);
-                    info.booking.clone_from(&open.booking);
+                    info.booking = open.booking.as_deref().map(String::from);
                 }
                 Directive::Close(close) => {
                     let account = close.account.to_string();
@@ -920,7 +920,7 @@ impl<'a> Executor<'a> {
                     let info = account_info.entry(account).or_default();
                     info.open_date = Some(open.date);
                     info.open_meta.clone_from(&open.meta);
-                    info.booking.clone_from(&open.booking);
+                    info.booking = open.booking.as_deref().map(String::from);
                 }
                 Directive::Close(close) => {
                     let account = close.account.to_string();

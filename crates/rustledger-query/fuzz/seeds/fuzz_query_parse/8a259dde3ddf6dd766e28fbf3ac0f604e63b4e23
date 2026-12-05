@@ -1,0 +1,1 @@
+SELECT weight(position), cost(position) FROM (SELECT date, account, position, position) ORDER BY date, accountSELECT date, account, weight(position), cost(position) FROM (SELECT date, account, position  ORDER BY date DESC, account LIMIT 5)

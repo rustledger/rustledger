@@ -861,7 +861,7 @@ fn test_average_account_sum_position_merges_to_single_pool() {
     }
     fn ledger(booking: &str) -> Vec<Directive> {
         let mut open = Open::new(date(2024, 1, 1), "Assets:B");
-        open.booking = Some(booking.to_string());
+        open.booking = Some(booking.into());
         vec![
             Directive::Open(open),
             Directive::Open(Open::new(date(2024, 1, 1), "Assets:Cash")),

@@ -1,0 +1,6 @@
+SELECT id, type, filename, lineno, date, year, month, day, flag, payee, narration, description, tags, links, meta, accounts FROM #entries
+a *
+'*"*a
+ (  (/
+éé
+ *(' (* '

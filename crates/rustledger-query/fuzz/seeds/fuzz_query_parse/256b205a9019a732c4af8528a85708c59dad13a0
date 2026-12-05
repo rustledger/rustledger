@@ -1,0 +1,1 @@
+SELECT account WHERE account ~ '^Assets' LIMIT 10

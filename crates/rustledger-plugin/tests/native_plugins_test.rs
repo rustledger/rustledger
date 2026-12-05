@@ -2742,6 +2742,139 @@ fn test_implicit_prices_skips_reducing_sell_with_cost() {
     );
 }
 
+/// An AVERAGE pool's purchases and a sale from it, as booking leaves them:
+/// the sale at the pool's average (105 USD, from buys at 100 and 110),
+/// which matches no lot's cost.
+fn average_pool_ledger(open: DirectiveWrapper) -> Vec<DirectiveWrapper> {
+    vec![
+        open,
+        make_open("2024-01-01", "Assets:Cash"),
+        make_transaction_with_cost(
+            "2024-02-01",
+            "Buy at 100",
+            "Assets:Brokerage",
+            ("10", "X"),
+            ("100", "USD"),
+            "Assets:Cash",
+        ),
+        make_transaction_with_cost(
+            "2024-02-02",
+            "Buy at 110",
+            "Assets:Brokerage",
+            ("10", "X"),
+            ("110", "USD"),
+            "Assets:Cash",
+        ),
+        make_transaction_with_cost(
+            "2024-03-01",
+            "Sell from the pool",
+            "Assets:Brokerage",
+            ("-5", "X"),
+            ("105", "USD"),
+            "Assets:Cash",
+        ),
+    ]
+}
+
+fn buy_prices() -> Vec<(String, String, String)> {
+    vec![
+        ("X".into(), "100".into(), "USD".into()),
+        ("X".into(), "110".into(), "USD".into()),
+    ]
+}
+
+/// A sale from an AVERAGE account emits no price, as a sale from a FIFO
+/// one does not: booking writes it at the pool's average, a cost no lot
+/// has, and the lot-key test read that as a new lot and emitted the
+/// average as a price (found by the random-ledger Python differential).
+#[test]
+fn test_implicit_prices_skips_an_average_sale() {
+    let plugin = ImplicitPricesPlugin;
+    let input = make_input(average_pool_ledger(make_open_with_booking(
+        "2024-01-01",
+        "Assets:Brokerage",
+        "AVERAGE",
+    )));
+    let output = process_and_materialize(&plugin, input.clone());
+    assert_eq!(implicit_prices_emitted(&input, &output), buy_prices());
+}
+
+/// The same, with the account booking AVERAGE by `option "booking_method"`.
+#[test]
+fn test_implicit_prices_skips_an_average_sale_by_the_ledger_method() {
+    let plugin = ImplicitPricesPlugin;
+    let mut input = make_input(average_pool_ledger(make_open(
+        "2024-01-01",
+        "Assets:Brokerage",
+    )));
+    input.options.booking_method = Some("AVERAGE".to_string());
+    let output = process_and_materialize(&plugin, input.clone());
+    assert_eq!(implicit_prices_emitted(&input, &output), buy_prices());
+    // An account whose `open` names another method keeps the lot-key
+    // test: under NONE the -5 X {105 USD} is a new lot, and is priced.
+    let mut input = make_input(average_pool_ledger(make_open_with_booking(
+        "2024-01-01",
+        "Assets:Brokerage",
+        "NONE",
+    )));
+    input.options.booking_method = Some("AVERAGE".to_string());
+    let output = process_and_materialize(&plugin, input.clone());
+    let mut want = buy_prices();
+    want.push(("X".into(), "105".into(), "USD".into()));
+    assert_eq!(implicit_prices_emitted(&input, &output), want);
+}
+
+/// Under AVERAGE a purchase after a sale is still a purchase, and a cover
+/// of a short is taken from the short pool: one price per purchase or
+/// short sale, none for what reduces a pool.
+#[test]
+fn test_implicit_prices_average_pools_each_side() {
+    let plugin = ImplicitPricesPlugin;
+    let mut directives = average_pool_ledger(make_open_with_booking(
+        "2024-01-01",
+        "Assets:Brokerage",
+        "AVERAGE",
+    ));
+    directives.push(make_transaction_with_cost(
+        "2024-03-02",
+        "Buy again at 120",
+        "Assets:Brokerage",
+        ("5", "X"),
+        ("120", "USD"),
+        "Assets:Cash",
+    ));
+    directives.push(make_transaction_with_cost(
+        "2024-03-03",
+        "Sell all at the new average",
+        "Assets:Brokerage",
+        ("-20", "X"),
+        ("108.75", "USD"),
+        "Assets:Cash",
+    ));
+    directives.push(make_transaction_with_cost(
+        "2024-03-04",
+        "Short",
+        "Assets:Brokerage",
+        ("-4", "X"),
+        ("130", "USD"),
+        "Assets:Cash",
+    ));
+    directives.push(make_transaction_with_cost(
+        "2024-03-05",
+        "Cover",
+        "Assets:Brokerage",
+        ("4", "X"),
+        ("130", "USD"),
+        "Assets:Cash",
+    ));
+    let input = make_input(directives);
+    let output = process_and_materialize(&plugin, input.clone());
+    let mut want = buy_prices();
+    want.push(("X".into(), "120".into(), "USD".into()));
+    want.push(("X".into(), "130".into(), "USD".into()));
+    assert_eq!(implicit_prices_emitted(&input, &output), want);
+}
+
 /// Companion to the above: a reducing sell with both `{cost}` AND a
 /// `@` price annotation still emits the *annotation* price (Python's
 /// `from_price` branch fires regardless of REDUCED). The cost-derived

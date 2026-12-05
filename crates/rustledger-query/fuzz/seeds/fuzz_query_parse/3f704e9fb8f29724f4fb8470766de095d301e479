@@ -1,0 +1,1 @@
+SELECT date, flag, payee, narration, tags, links, accounts, meta FROM TRANSACTIONS

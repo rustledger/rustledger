@@ -1,0 +1,1 @@
+SELECT value FROM nums ORDER BY value DESC LIMIT 3

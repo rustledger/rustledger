@@ -1,0 +1,3 @@
+SELECT year(date) AS year, month(date) AS month, sum(cost(position)) AS income
+WHERE account ~ "Income"
+GROUP BY year, month ORDER BY year, month

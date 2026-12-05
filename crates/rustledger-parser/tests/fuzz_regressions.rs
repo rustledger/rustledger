@@ -218,7 +218,7 @@ fn arithmetic_is_evaluated_in_metadata_and_tolerances() {
         if let rustledger_core::Directive::Balance(b) = &**d {
             seen += 1;
             assert_eq!(
-                b.tolerance,
+                b.tolerance(),
                 Some(rust_decimal_macros::dec!(0.010)),
                 "tolerance arithmetic must be evaluated; 0.005 would reject a valid file",
             );

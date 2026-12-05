@@ -1,0 +1,1 @@
+BALANCES FROM narration = 'odd'SELECT balance WHERE narration = 'even' AND account = 'Assets:A0'

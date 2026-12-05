@@ -1,0 +1,3 @@
+SELECT date, payee, narration, account, number, currency
+           WHERE (payee ~ "gro" OR narration ~ "gro" OR account ~ "gro")
+           ORDER BY date DESC

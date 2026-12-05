@@ -1,0 +1,1 @@
+SELECT DISTINCT narration FROM OPEN ON 2024-02-01 WHERE flag = 'S'

@@ -1,0 +1,1 @@
+SELECT balance FROM number > 0 WHERE account = 'Assets:A0'

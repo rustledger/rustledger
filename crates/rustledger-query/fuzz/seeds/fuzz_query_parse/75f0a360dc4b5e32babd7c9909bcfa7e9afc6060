@@ -1,0 +1,1 @@
+SELECT account, year, sum(number) FROM #postings GROUP BY account, year PIVOT BY account, yearSELECT account, year, sum(number), count(number) FROM #postings GROUP BY account, year PIVOT BY account, year

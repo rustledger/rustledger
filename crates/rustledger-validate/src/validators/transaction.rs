@@ -23,14 +23,20 @@ use crate::{AccountState, LedgerState, PendingPostingError, ValidationOptions};
 /// Currency-constraint checking (which calls `posting.amount()`) is
 /// deliberately deferred to the late phase, since elided postings have
 /// `units: None` here.
+///
+/// It reads `state` and writes nothing to it: the judgments it holds come
+/// back, with the transaction's source identity they are held under, for
+/// the caller to add to `LedgerState::pending_posting_errors` in the
+/// stream's order. So the early walk can run it on many transactions at
+/// once (`FastPath::ParallelValidation`).
 pub fn validate_transaction_early(
-    state: &mut LedgerState,
+    state: &LedgerState,
     txn: &Transaction,
     location: Option<(rustledger_parser::Span, u16)>,
     errors: &mut Vec<ValidationError>,
-) {
+) -> Option<((u16, rustledger_parser::Span), Vec<PendingPostingError>)> {
     if !validate_transaction_structure(txn, errors) {
-        return;
+        return None;
     }
     // Only a transaction with a real source identity can be matched up in
     // late. A synthesized one shares the `(SYNTHESIZED_FILE_ID, Span::ZERO)`
@@ -38,11 +44,9 @@ pub fn validate_transaction_early(
     // placeholder's id, and an unspanned caller has no identity; all hand
     // late the same list (no booking or plugins in between), so late covers
     // them.
-    let Some((span, file_id)) = location else {
-        return;
-    };
+    let (span, file_id) = location?;
     if !rustledger_core::is_source_file_id(file_id) {
-        return;
+        return None;
     }
     let mut held = Vec::new();
     for (i, posting) in txn.postings.iter().enumerate() {
@@ -70,13 +74,7 @@ pub fn validate_transaction_early(
             });
         }
     }
-    if !held.is_empty() {
-        state
-            .pending_posting_errors
-            .entry((file_id, span))
-            .or_default()
-            .extend(held);
-    }
+    (!held.is_empty()).then_some(((file_id, span), held))
 }
 
 /// Late-phase transaction validation — runs on post-booking, post-plugin
@@ -96,6 +94,12 @@ pub fn validate_transaction_late(
     location: Option<(rustledger_parser::Span, u16)>,
     errors: &mut Vec<ValidationError>,
 ) {
+    // This transaction's account errors (presence, open/close dates), each
+    // with its account: listed in account order once the postings are read,
+    // as beancount lists them (it checks the sorted set of accounts an entry
+    // references: `Liabilities:X` then `Assets:Y` written is `Assets:Y`
+    // first; #3231). Empty, and so free, on a clean transaction.
+    let mut account_errors: Vec<(&str, ValidationError)> = Vec::new();
     for (i, posting) in txn.postings.iter().enumerate() {
         // Presence and the open/close dates are judged once per account per
         // transaction, as beancount does (it checks the set of accounts an
@@ -111,12 +115,25 @@ pub fn validate_transaction_late(
             Some(account_state) => validate_account_lifecycle(txn, posting, account_state, errors),
             None => push_account_not_open(state, &posting.account, txn.date, "Account", errors),
         }
-        if errors.len() > before && !first_posting_to_account(txn, i) {
-            errors.truncate(before);
+        if errors.len() > before {
+            if first_posting_to_account(txn, i) {
+                account_errors.extend(
+                    errors
+                        .drain(before..)
+                        .map(|e| (posting.account.as_str(), e)),
+                );
+            } else {
+                errors.truncate(before);
+            }
         }
         if let Some(account_state) = account_state {
             validate_posting_currency(state, txn, posting, account_state, errors);
         }
+    }
+    if !account_errors.is_empty() {
+        // Stable: one account's errors keep their order.
+        account_errors.sort_by(|a, b| a.0.cmp(b.0));
+        errors.extend(account_errors.into_iter().map(|(_, e)| e));
     }
 
     // The early phase's held judgments of this transaction's postings: late

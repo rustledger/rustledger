@@ -1,0 +1,1 @@
+SELECT ?payee FROM postings

@@ -1,0 +1,1 @@
+SELECT account WHERE 'Assets:Bank' IN accountsSELECT open_date('Assets:Bank:Checking')

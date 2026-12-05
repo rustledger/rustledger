@@ -1,0 +1,1 @@
+SELECT year(date), sum(cost(position)) AS "Total spent" GROUP BY 1

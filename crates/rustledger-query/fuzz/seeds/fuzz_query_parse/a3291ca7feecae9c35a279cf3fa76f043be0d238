@@ -1,0 +1,1 @@
+SELECT str(meta), str(entry) WHERE account = 'Assets:Stock'

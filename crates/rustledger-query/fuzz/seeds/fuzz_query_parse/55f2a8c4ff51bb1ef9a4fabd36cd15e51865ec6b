@@ -1,0 +1,1 @@
+SELECT account, account_balance FROM year = 2020 WHERE account = 'Assets:Stock'

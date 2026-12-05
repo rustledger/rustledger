@@ -1,0 +1,1 @@
+SELECT account, sum(position) WHERE date < 2024-01-10 GROUP BY account

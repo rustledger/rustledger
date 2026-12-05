@@ -1,0 +1,1 @@
+SELECT account, COUNT(*) AS cnt GROUP BY account HAVING cnt > 999999

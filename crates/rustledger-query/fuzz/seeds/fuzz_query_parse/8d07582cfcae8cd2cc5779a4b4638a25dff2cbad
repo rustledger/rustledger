@@ -1,0 +1,1 @@
+SELECT balance WHERE account = 'Assets:A0'SELECT balance WHERE account = 'Assets:Cash'

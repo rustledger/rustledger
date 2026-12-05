@@ -127,8 +127,8 @@ was dropped in 2026-12; history entries from before then still hold its cells.
 
 **The rustledger build** is the binary the release ships (#3206): a `build` job runs
 `scripts/pgo-build.sh`, the release's own recipe (`[profile.release]`,
-`--no-default-features --features mimalloc`, profile-guided optimization trained on
-`rledger check` runs), uploads the binary once, and both timing jobs download it. The
+`--no-default-features --features mimalloc`, profile-guided optimization trained by
+`scripts/pgo-train.sh` on `check`, reports, BQL queries and `format`), uploads the binary once, and both timing jobs download it. The
 history records it as `versions.rustledger_build`, and the charts' versions line shows it.
 
 **Test data:**

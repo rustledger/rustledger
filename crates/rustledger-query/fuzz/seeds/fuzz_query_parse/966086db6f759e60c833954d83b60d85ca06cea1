@@ -1,0 +1,1 @@
+SELECT account, accounts, other_accounts FROM accounts IS NOT NULL AND other_accounts IS NOT NULL OPEN ON 2024-01-02

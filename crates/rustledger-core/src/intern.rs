@@ -59,9 +59,9 @@ pub struct InternedStr(Arc<str>);
 /// declaration order, and the table is complete only once they are written.
 #[cfg(feature = "rkyv")]
 pub use rkyv_impl::{
-    ArchivedStringTable, ArchivedWithStringTable, AsInternedStr, StringTable, StringTableError,
-    WithStringTable, deserialize_with_string_table, from_bytes_with_string_table,
-    serialize_with_string_table, to_bytes_with_string_table,
+    ArchivedStringTable, ArchivedWithStringTable, AsInternedStr, RestoredStrings, StringTable,
+    StringTableError, StringTableScope, WithStringTable, deserialize_with_string_table,
+    from_bytes_with_string_table, serialize_with_string_table, to_bytes_with_string_table,
 };
 
 /// Type alias for rkyv wrapper for `Option<InternedStr>`.
@@ -192,7 +192,7 @@ mod rkyv_impl {
 
     thread_local! {
         static WRITER: RefCell<Option<Writer>> = const { RefCell::new(None) };
-        static READER: RefCell<Option<Vec<InternedStr>>> = const { RefCell::new(None) };
+        static READER: RefCell<Option<Arc<[InternedStr]>>> = const { RefCell::new(None) };
     }
 
     /// Puts a thread-local slot back as it was when dropped, so a scope ends
@@ -240,10 +240,62 @@ mod rkyv_impl {
         table: &ArchivedStringTable,
         f: impl FnOnce() -> R,
     ) -> R {
-        let strings: Vec<InternedStr> =
-            table.iter().map(|s| InternedStr::new(s.as_str())).collect();
-        let _restore = install(&READER, strings);
-        f()
+        RestoredStrings::new(table.iter().map(|s| InternedStr::new(s.as_str())).collect())
+            .deserialize_within(f)
+    }
+
+    /// The strings of an archived [`StringTable`], each restored once, for
+    /// deserializing the values archived beside it on several threads.
+    ///
+    /// [`deserialize_with_string_table`] restores the table and installs it
+    /// for one thread. A reader that splits the deserialization across
+    /// threads restores the table once (`new`, from the strings in table
+    /// order, which it may build in parallel), then runs each part inside
+    /// [`Self::deserialize_within`] on its own thread. Every thread clones
+    /// the same `Arc`s, so equal strings share one allocation however the
+    /// work was split, exactly as on one thread. Cloning this is O(1).
+    #[derive(Debug, Clone)]
+    pub struct RestoredStrings(Arc<[InternedStr]>);
+
+    impl RestoredStrings {
+        /// The table, from its strings in index order: entry `i` is what an
+        /// archived index `i` deserializes to.
+        #[must_use]
+        pub fn new(strings: Vec<InternedStr>) -> Self {
+            Self(strings.into())
+        }
+
+        /// Run `f`, which deserializes values archived beside this table,
+        /// with the table installed for the calling thread. The scope ends
+        /// with `f`, restoring whatever scope was installed before.
+        pub fn deserialize_within<R>(&self, f: impl FnOnce() -> R) -> R {
+            let _scope = self.install();
+            f()
+        }
+
+        /// Install the table for the calling thread until the returned
+        /// scope is dropped, which restores whatever scope was installed
+        /// before: [`Self::deserialize_within`] for a caller that cannot
+        /// wrap its work in one closure, such as a rayon `map_init`, which
+        /// makes one scope per piece of work and drops it on the same thread.
+        pub fn install(&self) -> StringTableScope {
+            StringTableScope {
+                _restore: install(&READER, Arc::clone(&self.0)),
+            }
+        }
+    }
+
+    /// A [`RestoredStrings`] installed for one thread
+    /// ([`RestoredStrings::install`]); dropping it ends the scope.
+    #[must_use]
+    pub struct StringTableScope {
+        _restore: Restore<Arc<[InternedStr]>>,
+    }
+
+    impl std::fmt::Debug for StringTableScope {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("StringTableScope")
+        }
     }
 
     /// A value archived with the table of the strings it names: what to hand
@@ -1106,6 +1158,45 @@ mod rkyv_decimal {
     {
         fn deserialize_with(field: &[u8; 16], _deserializer: &mut D) -> Result<Decimal, D::Error> {
             Ok(Decimal::deserialize(*field))
+        }
+    }
+
+    // A boxed decimal (`Balance`'s rare tolerance) archives exactly as an
+    // inline one: the box is a memory-layout choice, not part of the cache.
+    impl ArchiveWith<Box<Decimal>> for AsDecimal {
+        type Archived = [u8; 16];
+        type Resolver = [(); 16];
+
+        fn resolve_with(
+            field: &Box<Decimal>,
+            resolver: Self::Resolver,
+            out: Place<Self::Archived>,
+        ) {
+            <Self as ArchiveWith<Decimal>>::resolve_with(field, resolver, out);
+        }
+    }
+
+    impl<S> SerializeWith<Box<Decimal>, S> for AsDecimal
+    where
+        S: Fallible + ?Sized,
+    {
+        fn serialize_with(
+            _field: &Box<Decimal>,
+            _serializer: &mut S,
+        ) -> Result<Self::Resolver, S::Error> {
+            Ok([(); 16])
+        }
+    }
+
+    impl<D> DeserializeWith<[u8; 16], Box<Decimal>, D> for AsDecimal
+    where
+        D: Fallible + ?Sized,
+    {
+        fn deserialize_with(
+            field: &[u8; 16],
+            _deserializer: &mut D,
+        ) -> Result<Box<Decimal>, D::Error> {
+            Ok(Box::new(Decimal::deserialize(*field)))
         }
     }
 }

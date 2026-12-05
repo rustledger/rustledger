@@ -1630,7 +1630,7 @@ fn convert_open(
         date,
         account,
         currencies,
-        booking,
+        booking: booking.map(|b| strings.booking(&b)),
         meta: meta.into(),
     };
     Some(Spanned::new(Directive::Open(open), span))
@@ -2137,13 +2137,9 @@ fn convert_balance(
     let tolerance = check_balance_tolerance(node.syntax(), bom_offset, errors);
     let meta = convert_meta_entries(node.syntax());
 
-    let balance = rustledger_core::directive::Balance {
-        date,
-        account,
-        amount,
-        tolerance,
-        meta: meta.into(),
-    };
+    let mut balance =
+        rustledger_core::directive::Balance::new(date, account, amount).with_meta(meta);
+    balance.set_tolerance(tolerance);
     let span = node_span(node.syntax(), bom_offset);
     Some(Spanned::new(Directive::Balance(balance), span))
 }
@@ -8189,7 +8185,7 @@ mod tests {
         assert_eq!(b.account.as_str(), "Assets:Cash");
         assert_eq!(b.amount.number, Decimal::new(10000, 2));
         assert_eq!(b.amount.currency.as_str(), "USD");
-        assert!(b.tolerance.is_none());
+        assert!(b.tolerance().is_none());
     }
 
     #[test]
@@ -8201,7 +8197,7 @@ mod tests {
             panic!("expected Balance");
         };
         assert_eq!(b.amount.number, Decimal::new(10000, 2));
-        assert_eq!(b.tolerance, Some(Decimal::new(5, 2)));
+        assert_eq!(b.tolerance(), Some(Decimal::new(5, 2)));
     }
 
     #[test]

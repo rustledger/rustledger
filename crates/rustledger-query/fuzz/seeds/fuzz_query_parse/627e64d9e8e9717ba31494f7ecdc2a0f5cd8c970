@@ -1,0 +1,7 @@
+SELECT
+             account,
+             units(sum(position)) as units,
+             cost(sum(position)) as book_value,
+             number(cost(sum(position))) as cost_num
+           WHERE account ~ "Brokerage"
+           GROUP BY account

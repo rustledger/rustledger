@@ -1,0 +1,1 @@
+SELECT account WHERE balance > 0

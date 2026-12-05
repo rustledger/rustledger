@@ -1,0 +1,1 @@
+SELECT account FROM 'Expenses:Food' IN other_accounts WHERE 'Assets:Bank' IN accounts

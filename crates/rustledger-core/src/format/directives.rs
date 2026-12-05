@@ -17,18 +17,19 @@ use crate::{
 };
 use std::fmt::Write;
 
-/// Append metadata entries (deterministic sorted order) as `Plain` lines.
+/// Append metadata entries as `Plain` lines, in the map's order.
+///
+/// [`Metadata`] keeps insertion order, so a parsed entry's keys come out in
+/// source order, as beancount's printer (and bean-query's `PRINT`) writes
+/// them (#3232). They were sorted while metadata was a hash map with no order
+/// to keep; sorting now would reorder what the user wrote.
 pub(super) fn metadata_lines(
     meta: &Metadata,
     indent: &str,
     config: &FormatConfig,
     out: &mut Vec<FormatLine>,
 ) {
-    // Sort the entries, not the keys: looking each key up again would be
-    // quadratic in the entry count.
-    let mut entries: Vec<_> = meta.iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    for (key, value) in entries {
+    for (key, value) in meta {
         out.push(FormatLine::Plain(format!(
             "{indent}{}: {}",
             key,
@@ -50,7 +51,7 @@ fn amount_split(amount: &Amount, config: &FormatConfig) -> (String, String) {
 /// Render a balance directive into format lines.
 pub fn format_balance_lines(bal: &Balance, config: &FormatConfig) -> Vec<FormatLine> {
     let (number, mut suffix) = amount_split(&bal.amount, config);
-    if let Some(tol) = &bal.tolerance {
+    if let Some(tol) = bal.tolerance() {
         // beancount's grammar is `number_expr TILDE number_expr currency`: ONE
         // currency, after the tolerance. `1.00 USD ~ 0.01` is a syntax error
         // there, and in our parser too since #2802, so writing it would emit
@@ -61,7 +62,7 @@ pub fn format_balance_lines(bal: &Balance, config: &FormatConfig) -> Vec<FormatL
         // of #1807).
         suffix = format!(
             "~ {} {}",
-            super::render_number(*tol, bal.amount.currency.as_str(), config),
+            super::render_number(tol, bal.amount.currency.as_str(), config),
             bal.amount.currency
         );
     }

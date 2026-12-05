@@ -324,17 +324,14 @@ pub(super) fn data_to_balance(
         .transpose()
         .map_err(|_| ConversionError::InvalidNumber(data.tolerance.clone().unwrap_or_default()))?;
 
-    Ok(Balance {
-        date,
-        account: data.account.clone().into(),
-        amount,
-        tolerance,
-        meta: data
-            .metadata
-            .iter()
-            .map(|(k, v)| (k.clone(), data_to_meta_value(v)))
-            .collect(),
-    })
+    let meta: rustledger_core::MetaMap = data
+        .metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), data_to_meta_value(v)))
+        .collect();
+    let mut balance = Balance::new(date, data.account.clone(), amount).with_meta(meta);
+    balance.set_tolerance(tolerance);
+    Ok(balance)
 }
 
 pub(super) fn data_to_open(data: &OpenData, date: NaiveDate) -> Open {
@@ -342,7 +339,7 @@ pub(super) fn data_to_open(data: &OpenData, date: NaiveDate) -> Open {
         date,
         account: data.account.clone().into(),
         currencies: data.currencies.iter().map(|c| c.clone().into()).collect(),
-        booking: data.booking.clone(),
+        booking: data.booking.as_deref().map(Into::into),
         meta: data
             .metadata
             .iter()

@@ -1,0 +1,1 @@
+SELECT UPPER(narration), LOWER(narration) WHERE narration = "Monthly salary" LIMIT 1

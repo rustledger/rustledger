@@ -453,12 +453,16 @@ def _dec(text):
         return None
 
 
-def beancount_postings(path: Path):
+def beancount_postings(path: Path, skip=None):
     """Per-posting rows from beancount, or None if not comparable.
 
     Row shape matches POSTING_QUERY:
       (date, account, number, currency,
        cost_number, cost_currency, cost_date, price_number, price_currency)
+
+    `skip(entry)`, when given, leaves out the transactions it is true for:
+    entries a caller added to the ledger beancount reads that the ledger
+    rledger reads does not have (`random-ledger-diff.py`'s AVERAGE pools).
     """
     from beancount import loader
     from beancount.core import data
@@ -472,7 +476,7 @@ def beancount_postings(path: Path):
 
     rows = []
     for e in entries:
-        if not isinstance(e, data.Transaction):
+        if not isinstance(e, data.Transaction) or (skip is not None and skip(e)):
             continue
         for p in e.postings:
             if p.units is None or p.units.number is None:
@@ -544,10 +548,12 @@ def rledger_postings(binary: str, path: Path):
     return sorted(rows, key=_row_sort_key)
 
 
-def beancount_prices(path: Path):
+def beancount_prices(path: Path, skip=None):
     """`Price` directives from beancount, or None if not comparable.
 
     Row shape matches PRICE_QUERY: (date, currency, number, quote_currency).
+    `skip(entry)` leaves out the prices it is true for, as in
+    `beancount_postings`.
     """
     from beancount import loader
     from beancount.core import data
@@ -561,7 +567,7 @@ def beancount_prices(path: Path):
 
     rows = []
     for e in entries:
-        if not isinstance(e, data.Price):
+        if not isinstance(e, data.Price) or (skip is not None and skip(e)):
             continue
         if e.amount is None or e.amount.number is None:
             return None  # unresolved; nothing meaningful to compare
@@ -844,13 +850,15 @@ def compare_error_kinds(bc_kinds, rl_codes):
     return "differ", (sorted(bc_fams), sorted(rl_fams))
 
 
-def classify_error_agreement(binary: str, path: Path):
+def classify_error_agreement(binary: str, path: Path, reference: Path | None = None):
     """Which bucket does this file fall in, and what to print for it.
 
     Returns (bucket, detail) where bucket is one of "agree", "undecidable",
-    "pinned", "rledger_only", "beancount_only".
+    "pinned", "rledger_only", "beancount_only". Beancount reads `reference`
+    when given (an equivalent ledger it can book; `random-ledger-diff.py`'s
+    AVERAGE lowering), rledger always reads `path`.
     """
-    bc_err, bc_kinds = beancount_errors(path)
+    bc_err, bc_kinds = beancount_errors(reference or path)
     rl_err, rl_codes = rledger_errors(binary, path)
     if bc_err is None or rl_err is None:
         return "undecidable", ()

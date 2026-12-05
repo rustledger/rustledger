@@ -1,0 +1,1 @@
+SELECT meta('filename'), meta('lineno')

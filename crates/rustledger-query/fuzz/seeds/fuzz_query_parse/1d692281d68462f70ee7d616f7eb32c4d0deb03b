@@ -1,0 +1,1 @@
+SELECT count(*) WHERE length(*) > 0

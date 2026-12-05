@@ -1,0 +1,1 @@
+SELECT date, account, weight(position), cost(position) FROM (SELECT date, account, position  ORDER BY account, date)

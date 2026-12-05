@@ -1,0 +1,1 @@
+BALANCESSELECT balance WHERE account = 'Assets:A0'

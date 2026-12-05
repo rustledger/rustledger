@@ -1288,44 +1288,27 @@ fn validate_phase_inner<D: ValidatableDirective>(
         state.pads.load(plan);
     }
 
+    // Early judges each directive on its own (`early_findings`), so it has
+    // a walk of its own, which can run on several threads.
+    if phase == Phase::Early {
+        let parallel = keyed.len() >= PARALLEL_VALIDATION_THRESHOLD
+            && fast_paths::on(FastPath::ParallelValidation);
+        early_walk(&keyed, state, today, anchor_from, parallel, &mut errors);
+        return errors;
+    }
+
     for (_, index, d) in keyed {
         let directive = d.directive();
         let date = directive.date();
 
         // Snapshot before ANY errors are pushed for this directive so the
         // downstream patching loop can enrich every error tied to this
-        // directive — including the future-date check below,
-        // not just the ones produced by the per-kind validators
+        // directive, not just the ones produced by the per-kind validators
         // (issue #896). No cost for the unspanned path; the skip-then-
         // patch loop is bypassed when `span_info()` returns `None`.
         let error_count_before = errors.len();
 
-        // The future-date check only runs in Early. Date is independent
-        // of booking, and we don't want duplicate errors when both phases
-        // iterate.
-        //
-        // There was a date-ORDERING check here too, emitting E10001. It
-        // could never fire: this loop walks `keyed`, sorted by
-        // `booking_sort_key` (date first) immediately above, so `date <
-        // last` was unreachable. Removed with the code (#1970).
-        //
-        // The ONE read of `today`: `ValidationSession::reads_today` says
-        // whether it happens, so a caller can skip computing it. A second
-        // read must be added there too.
-        if phase == Phase::Early && state.options.warn_future_dates && date > today {
-            errors.push(ValidationError::new(
-                ErrorCode::FutureDate,
-                format!("Entry dated in the future: {date}"),
-                date,
-            ));
-        }
-
         match (phase, directive) {
-            // ── Early: transaction structure and the held posting
-            //    judgments. No account diagnostics. ──
-            (Phase::Early, Directive::Transaction(txn)) => {
-                validate_transaction_early(state, txn, d.span_info(), &mut errors);
-            }
             // ── Late: everything account-dependent, on the post-plugin
             //    stream. `open`/`close`/`commodity` registration ran above. ──
             (Phase::Late, Directive::Close(close)) => {
@@ -1406,6 +1389,162 @@ fn validate_phase_inner<D: ValidatableDirective>(
     }
 
     errors
+}
+
+/// What the early walk finds at one directive ([`early_findings`]).
+#[derive(Debug)]
+struct EarlyFindings {
+    /// The errors it reports, anchored to the directive.
+    errors: Vec<ValidationError>,
+    /// The posting judgments it holds, under the transaction's source
+    /// identity, for `LedgerState::pending_posting_errors`.
+    held: Option<((u16, rustledger_parser::Span), Vec<PendingPostingError>)>,
+}
+
+impl EarlyFindings {
+    const fn is_empty(&self) -> bool {
+        self.errors.is_empty() && self.held.is_none()
+    }
+}
+
+/// The early phase's checks of one directive: the future-date warning, and a
+/// transaction's structure and held posting judgments
+/// ([`validate_transaction_early`]). It reads `state` and writes nothing, so
+/// the walk can judge many directives at once ([`early_walk`]).
+fn early_findings<D: ValidatableDirective>(
+    state: &LedgerState,
+    d: &D,
+    today: NaiveDate,
+    anchor_from: usize,
+) -> EarlyFindings {
+    let directive = d.directive();
+    let date = directive.date();
+    let mut errors = Vec::new();
+    // The future-date check only runs in Early. Date is independent of
+    // booking, and we don't want duplicate errors when both phases iterate.
+    //
+    // There was a date-ORDERING check here too, emitting E10001. It could
+    // never fire: the walk is in `booking_sort_key` order (date first), so
+    // `date < last` was unreachable. Removed with the code (#1970).
+    //
+    // The ONE read of `today`: `ValidationSession::reads_today` says whether
+    // it happens, so a caller can skip computing it. A second read must be
+    // added there too.
+    if state.options.warn_future_dates && date > today {
+        errors.push(ValidationError::new(
+            ErrorCode::FutureDate,
+            format!("Entry dated in the future: {date}"),
+            date,
+        ));
+    }
+    // Transaction structure and the held posting judgments. No account
+    // diagnostics.
+    let held = match directive {
+        Directive::Transaction(txn) => {
+            validate_transaction_early(state, txn, d.span_info(), &mut errors)
+        }
+        _ => None,
+    };
+    // Anchored only when it reported something (`anchor_from` is 1 unless
+    // `FastPath::ValidateAnchorSkip` is off).
+    if errors.len() >= anchor_from {
+        anchor_errors(&mut errors, 0, d.span_info());
+    }
+    EarlyFindings { errors, held }
+}
+
+/// From this many directives, the early walk judges them on several threads
+/// (`FastPath::ParallelValidation`). Below it, handing the work out costs
+/// more than it saves.
+const PARALLEL_VALIDATION_THRESHOLD: usize = 4096;
+
+/// The directives one thread of the early walk judges at least, so a task
+/// is worth its scheduling.
+const PARALLEL_VALIDATION_MIN_LEN: usize = 1024;
+
+/// The early phase's walk: [`early_findings`] for each directive of `keyed`,
+/// in its order, the errors appended to `errors` and the held judgments
+/// added to `state`.
+///
+/// Each directive's findings depend on `state` and that directive alone, so
+/// when `parallel` (from [`PARALLEL_VALIDATION_THRESHOLD`] directives) they
+/// are computed on several threads and applied afterwards, in the stream's
+/// order: the same errors in the same order, and the same held judgments,
+/// as one thread gives. A fast path (`FastPath::ParallelValidation`): off,
+/// one thread walks; under verify mode the walk runs on one thread too and
+/// must find exactly the same.
+fn early_walk<K: Sync, D: ValidatableDirective>(
+    keyed: &[(K, usize, &D)],
+    state: &mut LedgerState,
+    today: NaiveDate,
+    anchor_from: usize,
+    parallel: bool,
+    errors: &mut Vec<ValidationError>,
+) {
+    let mut apply = |found: EarlyFindings, state: &mut LedgerState| {
+        errors.extend(found.errors);
+        if let Some((identity, held)) = found.held {
+            state
+                .pending_posting_errors
+                .entry(identity)
+                .or_default()
+                .extend(held);
+        }
+    };
+    if !parallel {
+        for (_, _, d) in keyed {
+            let found = early_findings(state, *d, today, anchor_from);
+            if !found.is_empty() {
+                apply(found, state);
+            }
+        }
+        return;
+    }
+    let shared: &LedgerState = state;
+    let found: Vec<EarlyFindings> = keyed
+        .par_iter()
+        .with_min_len(PARALLEL_VALIDATION_MIN_LEN)
+        .map(|(_, _, d)| early_findings(shared, *d, today, anchor_from))
+        .filter(|found| !found.is_empty())
+        .collect();
+    if fast_paths::verifying() {
+        verify_parallel_early(&found, keyed, shared, today, anchor_from);
+    }
+    for found in found {
+        apply(found, state);
+    }
+}
+
+/// Verify mode: the early walk's findings on several threads (`parallel`)
+/// are exactly what one thread finds, in the same order
+/// (`FastPath::ParallelValidation`).
+#[cold]
+#[inline(never)]
+fn verify_parallel_early<K, D: ValidatableDirective>(
+    parallel: &[EarlyFindings],
+    keyed: &[(K, usize, &D)],
+    state: &LedgerState,
+    today: NaiveDate,
+    anchor_from: usize,
+) {
+    let sequential: Vec<EarlyFindings> = keyed
+        .iter()
+        .map(|(_, _, d)| early_findings(state, *d, today, anchor_from))
+        .filter(|found| !found.is_empty())
+        .collect();
+    let render =
+        |found: &[EarlyFindings]| found.iter().map(|f| format!("{f:?}")).collect::<Vec<_>>();
+    let (parallel, sequential) = (render(parallel), render(&sequential));
+    let first =
+        (0..parallel.len().max(sequential.len())).find(|&i| parallel.get(i) != sequential.get(i));
+    rustledger_core::verify_assert!(
+        FastPath::ParallelValidation,
+        first.is_none(),
+        "the early walk on several threads and on one differ at finding {first:?}:\n  \
+         one thread: {:?}\n  several:    {:?}",
+        first.and_then(|i| sequential.get(i)),
+        first.and_then(|i| parallel.get(i))
+    );
 }
 
 /// Verify mode: sorting `keys`, a stream's booking keys found in order, moves
@@ -4298,6 +4437,68 @@ mod tests {
     fn posting_at(start: usize, p: Posting) -> rustledger_core::Spanned<Posting> {
         rustledger_core::Spanned::new(p, rustledger_core::Span::new(start, start + 9))
             .with_file_id(0)
+    }
+
+    /// The early walk finds exactly the same on several threads as on one
+    /// (`FastPath::ParallelValidation`): the same errors in the same order,
+    /// and the same held judgments, on a stream long enough to be split,
+    /// with future dates, ambiguous elisions, and postings to accounts
+    /// never opened, not yet open, and closed.
+    #[test]
+    fn test_early_walk_parallel_matches_sequential() {
+        let today = date(2024, 6, 1);
+        let fresh = || {
+            let mut state = LedgerState::default();
+            state.options.warn_future_dates = true;
+            for k in 0..40u32 {
+                if k % 3 == 0 {
+                    continue; // never opened
+                }
+                let open = Open::new(date(2024, 1, 1 + k % 20), format!("Assets:A{k}").as_str());
+                let closed = (k % 7 == 0).then(|| date(2024, 3, 1));
+                state
+                    .early_accounts
+                    .insert(open.account.clone(), (open.date, closed));
+            }
+            state
+        };
+        let n = 3 * PARALLEL_VALIDATION_THRESHOLD;
+        let stream: Vec<Spanned<Directive>> = (0..n)
+            .map(|i| {
+                let k = u32::try_from(i).expect("small");
+                let day = date(2024, 1 + k % 7, 1 + k % 28);
+                let a = format!("Assets:A{}", i % 40);
+                let b = format!("Assets:A{}", (i * 7 + 3) % 40);
+                let first = if i % 5 == 0 {
+                    Posting::auto(a.as_str())
+                } else {
+                    Posting::new(a.as_str(), Amount::new(dec!(1), "USD"))
+                };
+                let txn = Transaction::new(day, "t")
+                    .with_posting(posting_at(100 * i + 10, first))
+                    .with_posting(posting_at(100 * i + 30, Posting::auto(b.as_str())));
+                at(100 * i, Directive::Transaction(txn))
+            })
+            .collect();
+        let keyed: Vec<(usize, usize, &Spanned<Directive>)> =
+            stream.iter().enumerate().map(|(i, d)| (i, i, d)).collect();
+        let run = |parallel: bool| {
+            let mut state = fresh();
+            let mut errors = Vec::new();
+            early_walk(&keyed, &mut state, today, 1, parallel, &mut errors);
+            let mut held: Vec<_> = state.pending_posting_errors.into_iter().collect();
+            held.sort_by_key(|((file, span), _)| (*file, span.start(), span.end()));
+            (
+                errors.len(),
+                held.len(),
+                format!("{errors:?}"),
+                format!("{held:?}"),
+            )
+        };
+        let sequential = run(false);
+        let parallel = run(true);
+        assert!(sequential.0 > 0 && sequential.1 > 0, "{sequential:?}");
+        assert_eq!(parallel, sequential);
     }
 
     /// Early on `early`, late on `late`, then finalize — the loader's shape.

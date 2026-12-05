@@ -22,6 +22,9 @@ Two checks, each over a range of seeds:
              copied. The only things masked are the deliberate deviations of
              `docs/reference/compatibility.md`, each by its ID in
              `DEVIATIONS` with a predicate on the exact observable.
+             AVERAGE booking, which beancount refuses (B-15), is compared
+             through an equivalent ledger beancount can book: see
+             `lower_average`.
 
 The switches the `fastpath` check turns off are read from
 `scripts/random-ledger-switches.txt` (one `NAME=VALUE` per line), so a new
@@ -311,13 +314,113 @@ def _entry_text(entry) -> str:
     return "\n".join(lines[start:end])
 
 
+POOL_NOTE = re.compile(r"^" + re.escape(gen.POOL_NOTE) + r" (\S+) (\S+) (\S+) (\S+) (\S+)$")
+POOL_TAG = "rl-average-pool"
+
+
+def lower_average(main: Path) -> tuple[Path, set[tuple[str, int]]]:
+    """The ledger beancount reads in place of an exact-average one
+    (`manifest.json`'s `average_pools`), and the (file, line) of every
+    entry added to it.
+
+    Beancount refuses every reduction of an AVERAGE account (B-15), so it
+    cannot book the generated ledger. It can book this one, which means the
+    same: each `rl-average-pool` comment the generator wrote above an AVERAGE
+    sale becomes, just before the sale, a transaction that sells the whole
+    pool at its lots' own costs and buys it back as one lot at the pool's
+    total cost (`{{T}}`: beancount divides out the average itself, and
+    checks the buy-back balances against the lots it really holds), and every
+    AVERAGE account books STRICT. The sale then reduces the one lot. So
+    beancount's booked sale cost, interpolated gain, cash and balances are an
+    independent answer to what rledger's AVERAGE pool gives. The added
+    transactions (and the prices `implicit_prices` makes of them) exist only
+    on this side, and are left out of the comparison by the returned lines.
+    """
+    src = main.parent
+    dst = src.with_name(src.name + ".beancount-average")
+    shutil.rmtree(dst, ignore_errors=True)
+    added: set[tuple[str, int]] = set()
+    pools = 0
+    for path in sorted(src.rglob("*.beancount")):
+        rel = path.relative_to(src)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        out: list[str] = []
+        for i, line in enumerate(lines):
+            m = POOL_NOTE.match(line)
+            if m and i + 1 < len(lines) and re.match(r"\d{4}-\d\d-\d\d ", lines[i + 1]):
+                acct, cur, units, total, cost_cur = m.groups()
+                pools += 1
+                first = len(out) + 1
+                out += [f'{lines[i + 1].split()[0]} * "Average pool {pools}" #{POOL_TAG}',
+                        f"  {acct}  -{units} {cur} {{}}",
+                        f"  {acct}  {units} {cur} {{{{{total} {cost_cur}}}}}"]
+                added |= {(str((dst / rel).resolve()), first + k) for k in range(3)}
+                continue
+            if line.endswith(' "AVERAGE"') and (line.startswith('option "booking_method" ')
+                                                or " open " in line):
+                line = line[: -len('"AVERAGE"')] + '"STRICT"'
+            out.append(line)
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return dst / main.name, added
+
+
+def _pool_skip(entries, added: set[tuple[str, int]]):
+    """What to leave out of beancount's side of a lowered ledger: the
+    buy-backs `lower_average` added, and the prices `implicit_prices` made of
+    them, except a price an entry of the ledger itself also makes.
+
+    That exception is beancount's dedup: `implicit_prices` keeps one price
+    per (date, commodity, number, currency), the first. A buy-back's price is
+    the pool's average on the sale's date, and when the sale (`@` at that
+    number) or a purchase at that cost follows it that day, the ledger's own
+    price was dropped as the duplicate and only the buy-back's is left. So
+    which postings the plugin would price is replayed here the plugin's way
+    (`Inventory.add_position`; a cost prices a posting that does not reduce),
+    over beancount's own booked entries."""
+    from beancount.core import data, inventory
+
+    def added_here(entry) -> bool:
+        meta = entry.meta or {}
+        return (str(Path(meta.get("filename", "")).resolve()), meta.get("lineno")) in added
+
+    own: set = set()
+    balances: dict = {}
+    for e in entries:
+        if not isinstance(e, data.Transaction):
+            continue
+        for p in e.postings:
+            inv = balances.setdefault(p.account, inventory.Inventory())
+            _, booking = inv.add_position(p)
+            if added_here(e):
+                continue
+            if p.price is not None:
+                own.add((e.date, p.units.currency, p.price.number, p.price.currency))
+            elif p.cost is not None and booking != inventory.MatchResult.REDUCED:
+                own.add((e.date, p.units.currency, p.cost.number, p.cost.currency))
+
+    def skip(entry) -> bool:
+        if not added_here(entry):
+            return False
+        if isinstance(entry, data.Price):
+            key = (entry.date, entry.currency, entry.amount.number, entry.amount.currency)
+            return key not in own
+        return True
+    return skip
+
+
 def _b15(ctx) -> bool:
     """B-15: beancount refuses AVERAGE booking; rledger books it. Explains a
-    ledger rledger accepts and beancount rejects ONLY with the refusal and
-    what follows from the refused transactions being dropped (a balance
-    assertion on an account one of them posts to)."""
-    if ctx["bucket"] != "beancount_only":
-        return False
+    ledger beancount rejects with the refusal and what follows from the
+    refused transactions being dropped (a balance assertion on an account
+    one of them posts to), and with nothing else, or nothing else than
+    errors of the kinds rledger rejects it with (a `--error-every` shape
+    both tools report). Its postings cannot be compared then: beancount
+    books none of the refused sales.
+
+    Only a ledger with repeating averages gets here: an exact-average one is
+    lowered (`lower_average`), and beancount refuses nothing of it."""
     refused, dropped = 0, set()
     for e in ctx["bc_errors"]:
         if "AVERAGE method is not supported" in e.message:
@@ -325,13 +428,15 @@ def _b15(ctx) -> bool:
             dropped |= {p.account for p in getattr(e.entry, "postings", None) or []}
     if not refused:
         return False
-    for e in ctx["bc_errors"]:
-        if "AVERAGE method is not supported" in e.message:
-            continue
-        acct = getattr(e.entry, "account", None)
-        if not (type(e).__name__ == "BalanceError" and acct in dropped):
-            return False
-    return True
+    others = [e for e in ctx["bc_errors"] if "AVERAGE method is not supported" not in e.message]
+    if ctx["bucket"] == "beancount_only":
+        return all(type(e).__name__ == "BalanceError"
+                   and getattr(e.entry, "account", None) in dropped for e in others)
+    # Both reject. A balance error on a dropped account may be one rledger
+    # reports too (an injected wrong balance), so every other error counts.
+    kinds = {f"{type(e).__module__}.{type(e).__name__}" for e in others}
+    rl_err, rl_codes = ctx["rledger_errors"]()
+    return bool(kinds) and bool(rl_err) and ctx["cv"].compare_error_kinds(kinds, rl_codes)[0] == "agree"
 
 
 def _b1_b3(marker: str):
@@ -380,9 +485,15 @@ class Python:
     def diverging(self, main: Path, manifest) -> tuple[list[tuple[str, str]], str | None]:
         """([(key, detail)], deviation ID or None)."""
         cv = self.cv
-        bucket, detail = cv.classify_error_agreement(self.binary, main)
-        _, bc_errors, _ = self.loader.load_file(str(main))
-        ctx = {"bucket": bucket, "detail": detail, "bc_errors": bc_errors, "manifest": manifest}
+        ref, skip = main, None
+        if (manifest or {}).get("average_pools"):
+            ref, added = lower_average(main)
+        bucket, detail = cv.classify_error_agreement(self.binary, main, reference=ref)
+        entries, bc_errors, _ = self.loader.load_file(str(ref))
+        if ref != main:
+            skip = _pool_skip(entries, added)
+        ctx = {"bucket": bucket, "detail": detail, "bc_errors": bc_errors, "manifest": manifest,
+               "cv": cv, "rledger_errors": lambda: cv.rledger_errors(self.binary, main)}
         for dev_id, pred in DEVIATIONS.items():
             if pred(ctx):
                 return [], dev_id
@@ -390,19 +501,20 @@ class Python:
         if bucket not in ("agree",):
             found.append((f"errors:{bucket}", f"{detail}; beancount: "
                           + "; ".join(e.message.splitlines()[0][:160] for e in bc_errors[:3])))
-        bc, rl = cv.beancount_postings(main), cv.rledger_postings(self.binary, main)
+        bc, rl = cv.beancount_postings(ref, skip), cv.rledger_postings(self.binary, main)
         if (bc is None) != (rl is None):
             found.append(("postings:comparable", f"beancount={bc is not None} rledger={rl is not None}"))
         elif bc is not None:
             for where, field, x, y in cv.compare_postings(bc, rl)[:20]:
                 found.append((f"postings:{field}", f"{where}: beancount={x} rledger={y}"))
-        bt, rt = cv.beancount_totals(main), cv.rledger_totals(self.binary, main)
+        # The buy-backs net to nothing per account: no skip needed.
+        bt, rt = cv.beancount_totals(ref), cv.rledger_totals(self.binary, main)
         if bt is not None and rt is not None:
             for key, x, y in cv.compare(bt, rt)[:20]:
                 found.append(("balances", f"{key}: beancount={x} rledger={y}"))
         elif (bt is None) != (rt is None):
             found.append(("balances:comparable", f"beancount={bt is not None} rledger={rt is not None}"))
-        bp, rp = cv.beancount_prices(main), cv.rledger_prices(self.binary, main)
+        bp, rp = cv.beancount_prices(ref, skip), cv.rledger_prices(self.binary, main)
         if bp is not None and rp is not None:
             for where, field, x, y in cv.compare_prices(bp, rp)[:20]:
                 found.append((f"prices:{field}", f"{where}: beancount={x} rledger={y}"))
@@ -496,6 +608,11 @@ def check_seed(opts: dict, n: int, seed: int) -> dict:
             return res
         shutil.rmtree(keep, ignore_errors=True)
         shutil.copytree(root, keep)
+        lowered = root.with_name(root.name + ".beancount-average")
+        if lowered.is_dir():
+            dst = keep.with_name(keep.name + ".beancount-average")
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(lowered, dst)
         res.update(status="divergent", dir=str(keep),
                    divergences=[{"key": k, "kind": kind, "detail": d} for k, kind, d in found])
         return res
@@ -506,8 +623,11 @@ def check_seed(opts: dict, n: int, seed: int) -> dict:
 def self_test(binary: str) -> int:
     """Prove both checks report what they exist to report: a wrapper that
     changes rledger's output under one switch must trip `fastpath`, one that
-    changes a booked number must trip `python`, an AVERAGE ledger must be
-    explained by B-15 and nothing else, and an unchanged ledger is clean."""
+    changes a booked number must trip `python`, an exact-average ledger must
+    be compared clean through its lowering and trip `python` when rledger
+    books its AVERAGE accounts any other way, a repeating-average ledger
+    must be explained by B-15 and nothing else, and an unchanged ledger is
+    clean."""
     tmp = Path(tempfile.mkdtemp(prefix="rl-diff-selftest-"))
     home = tmp / "home"
     home.mkdir()
@@ -547,11 +667,65 @@ def self_test(binary: str) -> int:
     if not any(k == "postings:number" for k, _ in found):
         failures.append(f"python: a changed booked number was not reported: {found}")
     py.binary = binary
-    files, manifest = gen.generate(4, 200, "python,average=30")
+    # AVERAGE, exact: compared (not masked) through `lower_average`, so a
+    # wrong pool cost is a finding. FIFO stands in for a broken AVERAGE.
+    files, manifest = gen.generate(4, 200, "python-average")
     avg = gen.write(tmp / "avg", files, manifest)
+    sales = sum(v for k, v in manifest["counts"].items() if k.startswith("sell_average_"))
+    pools = len(lower_average(avg)[1]) // 3
+    if not manifest["average_pools"] or sales < 10 or pools < 5:
+        failures.append(f"python: the AVERAGE ledger has too little to compare: "
+                        f"{sales} sales, {pools} pools")
     found, dev = py.diverging(avg, manifest)
+    if found or dev:
+        failures.append(f"python: an exact-average ledger diverges: {dev} {found}")
+    fifo_dir = tmp / "fifo-copies"
+    fifo_dir.mkdir()
+    fifo = tmp / "fifo"
+    fifo.write_text(f"""#!{sys.executable} -I
+import os, shutil, sys, tempfile
+from pathlib import Path
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a.endswith(".beancount"):
+        copy = Path(tempfile.mkdtemp(dir={str(fifo_dir)!r})) / "l"
+        shutil.copytree(Path(a).parent, copy)
+        for f in copy.rglob("*.beancount"):
+            f.write_text(f.read_text().replace(' "AVERAGE"\n', ' "FIFO"\n'))
+        args[i] = str(copy / Path(a).name)
+os.execv({binary!r}, [{binary!r}, *args])
+""")
+    fifo.chmod(0o755)
+    py.binary = str(fifo)
+    found, dev = py.diverging(avg, manifest)
+    if not found or dev:
+        failures.append(f"python: AVERAGE booked as FIFO was not reported: {dev} {found}")
+    py.binary = binary
+    # AVERAGE with repeating averages, which beancount cannot be lowered to
+    # check: B-15 alone.
+    for seed in range(1, 200):
+        files, manifest = gen.generate(seed, 200, "booking,inexact=0.001")
+        if not manifest["average_pools"] and any(
+                k.startswith("sell_average_") for k in manifest["counts"]):
+            break
+    rep = gen.write(tmp / "rep", files, manifest)
+    found, dev = py.diverging(rep, manifest)
     if dev != "B-15" or found:
-        failures.append(f"python: an AVERAGE ledger is not B-15 alone: {dev} {found}")
+        failures.append(f"python: a repeating-average ledger is not B-15 alone: {dev} {found}")
+    # ... also with an error both tools report beside the refusal, and not
+    # with one only beancount reports.
+    files, manifest = gen.generate(seed, 200, "booking,inexact=0.001", "unopened")
+    rep = gen.write(tmp / "rep-err", files, manifest)
+    found, dev = py.diverging(rep, manifest)
+    if dev != "B-15" or found:
+        failures.append(f"python: a repeating-average ledger with an error both report "
+                        f"is not B-15 alone: {dev} {found}")
+    hiding = wrapper("hide", f'[ "$1" = check ] && exit 0; exec "{binary}" "$@"')
+    py.binary = hiding
+    found, dev = py.diverging(rep, manifest)
+    if dev or not found:
+        failures.append(f"python: B-15 explained an error rledger did not report: {dev} {found}")
+    py.binary = binary
     shutil.rmtree(tmp, ignore_errors=True)
     for f in failures:
         log(f"self-test FAILED: {f}")

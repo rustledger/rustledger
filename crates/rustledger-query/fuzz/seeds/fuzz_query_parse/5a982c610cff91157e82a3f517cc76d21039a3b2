@@ -1,0 +1,1 @@
+SELECT number - 1 - 2 FROM #postings

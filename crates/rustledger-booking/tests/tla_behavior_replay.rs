@@ -154,13 +154,11 @@ fn replay_every_pad_behavior() {
                 }
                 "AddBalance" => {
                     let asserted = params["asserted"].as_i64().expect("asserted");
-                    directives.push(Directive::Balance(Balance {
+                    directives.push(Directive::Balance(Balance::new(
                         date,
-                        account: ACCOUNT.into(),
-                        amount: Amount::new(Decimal::from(asserted), "USD"),
-                        tolerance: None,
-                        meta: Default::default(),
-                    }));
+                        ACCOUNT,
+                        Amount::new(Decimal::from(asserted), "USD"),
+                    )));
                     if pad_pending {
                         if asserted == actual {
                             unused_pads += 1;

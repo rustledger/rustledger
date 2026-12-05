@@ -1,0 +1,1 @@
+SELECT date, position.units.number, position.cost.date WHERE position.cost IS NOT NULL

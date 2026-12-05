@@ -144,6 +144,16 @@ where
         // beancount does there (a FLAG, or a HASH and the token after it:
         // #2802, #2928), so they are reported below like any other token the
         // header has no place for; a comment token is a column-0 line only.
+        //
+        // The deprecated `|` separator is read among the strings only: before
+        // the flag, and after a tag or link, it is beancount's `syntax error,
+        // unexpected PIPE` (bean-check 3.2.3; #3233). Anywhere between, it
+        // is `DeprecatedPipeSymbol`'s warning, and trivia here.
+        if kind == SyntaxKind::PIPE
+            && (seen_tag_or_link || (flags == 0 && !seen_header_content && seen_first))
+        {
+            return Some((HeaderDefect::UnexpectedToken, range));
+        }
         if is_header_trivia(kind) {
             continue;
         }

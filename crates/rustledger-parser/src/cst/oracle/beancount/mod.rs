@@ -483,6 +483,18 @@ pub fn reference_errors(src: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// The first token of `text`, a fragment of a line (a cost spec, from its
+/// opening brace to its closing one), that beancount's lexer rejects, as a
+/// range of `text`: a number it cannot read (`0,1`, a grouping it refuses), a
+/// date that is no calendar date, a character no token starts with. Where
+/// it rejects one, its grammar never reduces what holds that token, and its
+/// builder checks nothing of it.
+pub fn first_rejected_token(text: &str) -> Option<std::ops::Range<usize>> {
+    Lexer::new(text.as_bytes())
+        .find(|l| l.tok == Tok::Error)
+        .map(|l| l.start as usize..l.end as usize)
+}
+
 /// Whether beancount's grammar drops the statement `text` starts with: it
 /// builds no statement starting at `text`'s first token (its recovery pops
 /// the one it had started, or its lexer rejects that first token). `text`

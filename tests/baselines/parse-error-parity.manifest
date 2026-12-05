@@ -1181,24 +1181,8 @@ fab0e96c80da
 fd7698fe8b35
 @ fuzz eof
 aa8fdddf79d5
-@ fuzz fewer-on-line
-5e68b8b60c39
-ae1926698c32
-bd9cef24fd8b
-@ fuzz lexer-token-split
-61febc585ff7
-78f4b9246108
-ab1c3cc3145d
-d476bdbd5ef0
-d7953babccac
-d9646616ddf3
-@ fuzz lexer-tokens-merged
-02be0d6ff380
-ad1836dec864
 @ fuzz more-on-line
 0c1cc89647ea
-62d7ff558305
-79e4fac1e103
 895cdf6eaac2
 b546be3662ae
 b600414d5dc4
@@ -1215,8 +1199,6 @@ ce059747d495
 da59bbf0ea17
 @ gen crash
 16b769b55c47
-@ gen lexer-token-split
-aadb88aad951
 @ gen rl-indented-line
 1a40f7781932
 61bd4e62b5bf
@@ -1609,10 +1591,8 @@ ff1f9b847b11
 @ matrix fewer-on-line
 0c8496937176
 0ee94c3bd924
-156fae983dc8
 62022cea2766
 80c098e33006
-8db20c201611
 ee976010e3fe
 fbefc65af0a9
 @ categories
@@ -1622,24 +1602,14 @@ fbefc65af0a9
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
 4	impl-fewer|oracle:lex:token|top|DATE error
-4	impl-more|impl:P0012+P0024|top|FLAG error
-3	impl-fewer|oracle:ParserError|indented|INDENT ACCOUNT
 3	impl-fewer|oracle:lex:token|indented|RPAREN error
 3	impl-more|impl:P0026|top|DATE OPEN
 2	impl-fewer|oracle:ParserError+syn:MINUS|indented|INDENT ACCOUNT
 2	impl-fewer|oracle:ParserError|top|DATE CAPITAL
 2	impl-fewer|oracle:lex:token|indented|COLON error
-2	impl-more|impl:P0012+P0024|top|HASH error
 1	eof|impl:P0023|eof|-
-1	impl-fewer|oracle:ParserSyntaxError+lex:token+syn:HASH|top|HASH error
-1	impl-fewer|oracle:ParserSyntaxError+lex:token|top|PIPE error
-1	impl-fewer|oracle:ParserSyntaxError+syn:HASH|top|DATE FLAG
-1	impl-fewer|oracle:ParserSyntaxError|top|DATE ASTERISK
 1	impl-fewer|oracle:lex:token|top|NUMBER error
 1	impl-more|impl:P0006|top|ACCOUNT
-1	impl-more|impl:P0012+P0024|top|CURRENCY error
-1	impl-more|impl:P0012+P0024|top|PIPE error
-1	impl-more|impl:P0012+P0024|top|STRING error
 1	impl-more|impl:P0012|indented|-
 1	impl-more|impl:P0012|indented|DATE CLOSE
 1	impl-more|impl:P0012|indented|INDENT DATE

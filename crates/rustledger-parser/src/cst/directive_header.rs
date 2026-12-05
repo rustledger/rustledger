@@ -507,7 +507,7 @@ fn incomplete_amount<I: Iterator<Item = (K, Range<usize>)>>(c: &mut Cursor<I>) -
 /// `hash_taken` is set when the opener was the fused `{#`, whose `#` begins
 /// the first component. `ASTERISK` (cost merging) is grammatical. beancount's
 /// builder rejects it; ours deliberately does not, since rledger implements
-/// cost merging (see `convert::posting_builder_error`).
+/// cost merging (see `convert::posting_builder_errors`).
 fn cost_comp<I: Iterator<Item = (K, Range<usize>)>>(c: &mut Cursor<I>, hash_taken: bool) -> Step {
     if !hash_taken && matches!(c.peek(), Some(K::DATE | K::STRING | K::STAR)) {
         c.bump();
@@ -616,7 +616,7 @@ pub(super) fn first_posting_defect(
 /// in [`first_posting_defect`], so every debug test run replays it. A
 /// shortcut, not a second grammar: any other shape goes through the full
 /// rule. (The posting builder's own checks on a cost or price,
-/// `convert::posting_builder_error`, run either way.)
+/// `convert::posting_builder_errors`, run either way.)
 fn is_plain_posting(tokens: &[(K, Range<usize>)]) -> bool {
     // `[-]number currency`, the currency of two or more letters.
     fn amount(t: &mut std::iter::Peekable<impl Iterator<Item = (K, usize)>>) -> bool {

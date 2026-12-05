@@ -1,0 +1,1 @@
+- **The deprecated `|` separator is warned about once per pipe beancount reads**: bean-check warns for each pipe in a transaction header (`* "a" | "b" | "c"` twice), and for none it never reads (after a link, or after an invalid token on the header); rledger warned once per header, wherever the pipe stood (#3233).

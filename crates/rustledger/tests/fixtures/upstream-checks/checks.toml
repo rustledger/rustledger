@@ -737,7 +737,7 @@ lines = [4]
 [[check]]
 id = "site:beancount.parser.grammar.Builder.cost_spec:Duplicate merge-cost spec"
 status = "covered"
-rledger = "P0012: parser (cost spec, `posting_builder_error`)"
+rledger = "P0012: parser (cost spec, `posting_builder_errors`)"
 case = "grammar-duplicate-merge"
 code = "P0012"
 lines = [7]

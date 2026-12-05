@@ -1053,7 +1053,11 @@ beancount too, and the error beancount reports there would be gone. Overlay
 On an indented line that no entry continues, beancount reports the indent and
 then each invalid token on the line. Where the line's invalid token holds a
 BOM, rledger's BOM diagnostic (`P0026`) names it and stands for both, so the
-line has one error where beancount has two. Overlay `bom-orphan-line`.
+line has one error where beancount has two. The rest of the line is held to
+beancount's verdict as any line is: `  <BOM>x<CR>y` is `P0026` and an invalid
+`y`, as beancount reports `<BOM>x` and `y`. Overlay `bom-orphan-line`; the
+parity harness drops beancount's indent error on such a line
+(`bom_orphan_lines`).
 
 ### P7. An Entry Before an Unreadable Line
 

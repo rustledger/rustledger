@@ -1,0 +1,1 @@
+- **Three more parse errors are reported as beancount reports them**: a cost spec's `Duplicate cost` when only the text after its closing brace fails the line, a repeated metadata key whose first or second value is beyond rledger's 28 digits, and (in the parity harness) a BOM account's invalid name, which rledger's BOM error stands for once per line (#3233).

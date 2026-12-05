@@ -1098,7 +1098,8 @@ and its tolerance, a metadata, `custom` or `pushmeta` value (the message names
 the place: `in cost`, `in metadata value`, ...), alone or in an expression. Its
 value is not loaded: a cost with such a number is unknown, a `price` or
 `balance` directive whose amount holds it is dropped, a balance keeps no
-tolerance, a metadata value has none. On a line beancount reports an error
+tolerance, a metadata value has none (its key still counts: a repeat of it is
+reported, as in beancount). On a line beancount reports an error
 on, or skips while recovering from one, its verdict on the line stands
 instead. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
 `decimal-precision`.

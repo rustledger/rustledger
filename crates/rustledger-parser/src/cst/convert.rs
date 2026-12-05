@@ -8916,6 +8916,29 @@ mod tests {
         }
     }
 
+    /// A metadata value beyond 28 digits is rledger's own error (P10), and
+    /// its key still counts: a repeat of it is reported, as bean-check 3.2.3
+    /// reports `Duplicate metadata field on entry` whichever value comes
+    /// first (#3233).
+    #[test]
+    fn test_parse_repeat_of_a_key_whose_value_is_beyond_precision() {
+        let big = "8-7-511111011111111111111111111111111111";
+        for src in [
+            format!("2024-01-01 *\n  zR: 1\n  zR: {big}\n  Assets:A 1 USD\n  Assets:B\n"),
+            format!("2024-01-01 *\n  zR: {big}\n  zR: 1\n  Assets:A 1 USD\n  Assets:B\n"),
+        ] {
+            let errors = parse_via_cst(&src).errors;
+            assert_eq!(
+                errors
+                    .iter()
+                    .filter(|e| e.check == Some(crate::EntryCheck::DuplicateMetadata))
+                    .count(),
+                1,
+                "{src:?}: {errors:?}"
+            );
+        }
+    }
+
     /// One warning per pipe beancount's grammar reads, none for a pipe it
     /// never reads (#3233). Each count is bean-check 3.2.3's `Pipe symbol is
     /// deprecated.` count on the same header.
@@ -11854,7 +11877,14 @@ fn report_duplicate_metadata(
         return;
     }
     let bom = bom_offset as usize;
-    let mut starts: Vec<usize> = errors.iter().map(|e| e.span.start()).collect();
+    // A number rledger cannot hold or evaluate (P9, P10: `number_error`) is
+    // rledger's own error: beancount reads the value, and its builder sees
+    // the key, so a repeat of it is still a repeat (#3233).
+    let mut starts: Vec<usize> = errors
+        .iter()
+        .filter(|e| e.number_error.is_none())
+        .map(|e| e.span.start())
+        .collect();
     starts.sort_unstable();
     let has_error = |from: usize, to: usize| {
         let i = starts.partition_point(|&s| s < from + bom);

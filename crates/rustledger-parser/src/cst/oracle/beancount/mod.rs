@@ -447,7 +447,7 @@ const fn classify(e: &ParseError) -> ErrorClass {
 /// posting's checks (a negative price, a cost spec's) are made when the
 /// posting is reduced, so beancount reports them even on an entry it drops
 /// later, and they are not these.
-fn is_entry_check(e: &ParseError, at_header: bool) -> bool {
+const fn is_entry_check(e: &ParseError, at_header: bool) -> bool {
     use crate::EntryCheck as C;
     match e.check {
         Some(C::TooManyStrings | C::TagsAfterFirstPosting) => true,

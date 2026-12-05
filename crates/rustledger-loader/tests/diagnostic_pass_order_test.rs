@@ -200,3 +200,65 @@ fn test_process_lists_a_transactions_unknown_accounts_in_account_order() {
         "{messages:?}"
     );
 }
+
+/// A `close` of an account that was never opened, or that is closed twice,
+/// is beancount's open-and-close pass ("Unopened account … is being
+/// closed", "Duplicate close directive"), listed in entry order with the
+/// duplicate `open`s, ahead of the unknown accounts its active-accounts pass
+/// finds. The same codes on a posting stay in that later pass. Before, a
+/// `close`'s E1001 and E1003 were listed with the postings', after every
+/// duplicate `open` (`parser-lima/examples_data_error-validation`).
+#[test]
+fn test_process_lists_a_closes_account_errors_in_the_open_close_pass() {
+    let source = "\
+2024-01-01 close Assets:Never
+2024-01-02 open Assets:A
+2024-01-02 open Assets:C
+2024-01-03 * \"x\"
+  Assets:C  1 USD
+  Assets:Nope
+2024-01-04 open Assets:A
+2024-01-05 close Assets:A
+2024-01-06 close Assets:A
+2024-01-07 open Assets:B
+2024-01-08 open Assets:B
+2024-01-09 close Assets:Later
+2024-01-10 open Assets:Later
+2024-01-11 * \"y\"
+  Assets:C  1 USD
+  Assets:A
+";
+    assert_eq!(
+        codes_and_lines(source),
+        pairs(&[
+            ("E1001", 1),
+            ("E1002", 7),
+            ("E1003", 9),
+            ("E1002", 11),
+            ("E1001", 12),
+            ("E1001", 4),
+            ("E1003", 14),
+        ])
+    );
+}
+
+/// A failed `balance` on an account that was never opened: bean-check's
+/// balance pass reports its own "Invalid reference to unknown account" just
+/// before the `Balance failed`, and its account check reports the same
+/// reference again, in entry order with the other unknown accounts.
+/// Deliberately reported once here (compatibility.md, V-5): the `E2001` with
+/// the balances, then one `E1001` with the unknown accounts.
+#[test]
+fn test_process_reports_a_failed_balances_unknown_account_once() {
+    let source = "\
+2024-01-01 open Assets:A
+2024-01-02 balance Assets:Nope  5 USD
+2024-01-03 * \"x\"
+  Assets:A  1 USD
+  Assets:Nope2
+";
+    assert_eq!(
+        codes_and_lines(source),
+        pairs(&[("E2001", 2), ("E1001", 2), ("E1001", 3)])
+    );
+}

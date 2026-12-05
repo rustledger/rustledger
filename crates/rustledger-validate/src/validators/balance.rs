@@ -151,6 +151,14 @@ pub fn validate_balance_account(
     bal: &Balance,
     errors: &mut Vec<ValidationError>,
 ) {
+    // Deliberately once, where beancount reports it twice: for a balance on
+    // an account that was never opened, bean-check's balance pass
+    // (`ops.balance`) reports its own "Invalid reference to unknown account"
+    // beside the `Balance failed`, and its account check (`validation`)
+    // reports the same reference again. This E1001 is the second one, listed
+    // with the other unknown accounts (`order_findings_as_beancount` in
+    // `rustledger-loader`'s `process`); the first would only repeat it.
+    // docs/reference/compatibility.md, V-5.
     if !require_account_open(state, &bal.account, bal.date, "Account", errors) {
         return;
     }

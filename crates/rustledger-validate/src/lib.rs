@@ -2834,6 +2834,30 @@ mod tests {
         );
     }
 
+    /// An entry dated `today` is not in the future; the day after is
+    /// (v0.25 mutation audit: `date > today` read as `>=` went unnoticed).
+    #[test]
+    fn test_validate_future_date_warning_starts_the_day_after_today() {
+        let today = date(2024, 1, 1);
+        let open = |d| {
+            vec![Directive::Open(Open {
+                date: d,
+                account: "Assets:Bank".into(),
+                currencies: vec![],
+                booking: None,
+                meta: Default::default(),
+            })]
+        };
+        let options = || ValidationOptions::default().with_warn_future_dates(true);
+        let future = |d| {
+            validate_with_today(&open(d), options(), today)
+                .iter()
+                .any(|e| e.code == ErrorCode::FutureDate)
+        };
+        assert!(!future(today), "today is not in the future");
+        assert!(future(date(2024, 1, 2)), "tomorrow is");
+    }
+
     /// `validate_with_today` is the LSP-friendly entry point that
     /// accepts the "today" date as a parameter instead of calling
     /// `jiff::ZonedDateTime::now()` internally. Verify it threads the parameter

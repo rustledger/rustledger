@@ -29,7 +29,7 @@ pub(super) fn metadata_lines(
     config: &FormatConfig,
     out: &mut Vec<FormatLine>,
 ) {
-    for (key, value) in meta.iter() {
+    for (key, value) in meta {
         out.push(FormatLine::Plain(format!(
             "{indent}{}: {}",
             key,

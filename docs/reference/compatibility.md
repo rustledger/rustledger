@@ -1151,11 +1151,11 @@ tab or a `\n`, so one that is the last byte of an input with no final
 newline (`\r`s after it included) is an invalid token there:
 `…\n0861-02-13T` and `…open Assets:C A` give `Invalid token: 'T'` and `'A'`.
 rledger reports the same invalid token, in an otherwise clean file too.
-`rledger format` writes the final newline, after which the file is valid in
-both: formatting such a file also fixes it (from there, formatting is
-idempotent). rledger used to accept the capital, so that formatting would
-never turn an invalid file into a valid one; matching beancount was chosen
-over that. The section stays so the numbering of the others does not move.
+`rledger format` copies a directive holding a parse error as written, so it
+leaves such a file as it is (adding the final newline by hand fixes it in
+both tools). rledger used to accept the capital, so that formatting, which
+writes a final newline on a clean file, would never turn an invalid file into
+a valid one; matching beancount was chosen over that. The section stays so the numbering of the others does not move.
 
 ### P14. An Expression Nested Past beancount's Parser Stack
 

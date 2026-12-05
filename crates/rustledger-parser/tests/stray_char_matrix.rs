@@ -1230,11 +1230,11 @@ fn test_parse_evaluates_stacked_signs_in_a_posting_amount() {
 ///
 /// At the very end of a file with no final newline beancount rejects it as
 /// well, and so does rledger (compatibility.md P13, #3233). `rledger format`
-/// writes the final newline, after which the file is valid in both: formatting
-/// such a file also fixes it, and from there formatting is idempotent. (It was
-/// accepted at the end of the file before, so that formatting would never turn
-/// an invalid file valid; a file whose only error formatting repairs is no
-/// reason to accept what beancount refuses.)
+/// copies a directive holding a parse error as written, so it leaves such a
+/// file as it is, and formatting stays idempotent. (It was accepted at the
+/// end of the file before, so that formatting, which writes a final newline
+/// on a clean file, would never turn an invalid file valid; matching beancount
+/// was chosen over that.)
 #[test]
 fn test_parse_reports_a_one_letter_currency_before_cr_and_at_eof() {
     for src in [
@@ -1259,12 +1259,9 @@ fn test_parse_reports_a_one_letter_currency_before_cr_and_at_eof() {
         // bean-check 3.2.3: `Invalid token: 'D'` (or `'H'`), one error.
         assert_eq!(parse_both(src).errors.len(), 1, "{src:?}");
         let once = rustledger_parser::format::format_source(src);
-        assert!(once.ends_with('\n'), "{src:?}: {once:?}");
-        assert!(parse_both(&once).errors.is_empty(), "{src:?}: {once:?}");
-        let twice = rustledger_parser::format::format_source(&once);
         assert_eq!(
-            rustledger_parser::format::format_source(&twice),
-            twice,
+            rustledger_parser::format::format_source(&once),
+            once,
             "{src:?}"
         );
     }

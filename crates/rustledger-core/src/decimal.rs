@@ -802,7 +802,52 @@ fn py_to_decimal(q: &PyNum, a: &PyNum, b: &PyNum) -> Option<Decimal> {
 /// `None` on division by zero.
 #[must_use]
 pub fn py_div(a: Decimal, b: Decimal) -> Option<Decimal> {
-    py_div_u128(a, b).or_else(|| py_div_big(a, b))
+    py_div_by_pow10(a, b)
+        .or_else(|| py_div_u128(a, b))
+        .or_else(|| py_div_big(a, b))
+}
+
+/// [`py_div`] for a divisor that is a power of ten (`1`, `10`, `1.00`,
+/// `0.01`): no division at all, the dividend's digits with the exponent
+/// moved.
+///
+/// An `@@` total over one unit is the common case (hledger's benchmark
+/// journal writes one on a third of its transactions), and dividing it the
+/// general way cost a scaled `u128` division and a trailing-zero strip of
+/// up to 28 steps, to arrive at the dividend it started from.
+///
+/// For `b = 10^m × 10^-s` the quotient is exact: the coefficient of `a` at
+/// exponent `exp(a) + s − m`, which is `m` below the ideal exponent
+/// `exp(a) − exp(b)`. [`py_div_num`] keeps trailing zeros down to the ideal
+/// exponent and no further, so it strips at most `m` of them; with at most
+/// 28 digits [`py_fix`] rounds nothing. Every other shape is `None`, for
+/// the general path: a zero dividend, a 29-digit one (which `py_fix` rounds),
+/// and a result [`py_to_decimal`] treats specially (a positive exponent, a
+/// scale past [`Decimal::MAX_SCALE`]). `test_py_div_by_pow10_matches_big`
+/// holds it to [`py_div_big`], mantissa and scale.
+fn py_div_by_pow10(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let bc = b.mantissa().unsigned_abs();
+    let m = bc.checked_ilog10()?;
+    if bc != 10u128.pow(m) {
+        return None;
+    }
+    let mut coeff = a.mantissa().unsigned_abs();
+    if coeff == 0 || coeff >= 10u128.pow(PY_PREC as u32) {
+        return None;
+    }
+    let ideal_exp = i64::from(b.scale()) - i64::from(a.scale());
+    let mut exp = ideal_exp - i64::from(m);
+    while exp < ideal_exp && coeff.is_multiple_of(10) {
+        coeff /= 10;
+        exp += 1;
+    }
+    let scale = u32::try_from(-exp).ok()?;
+    if scale > Decimal::MAX_SCALE {
+        return None;
+    }
+    let magnitude = i128::try_from(coeff).ok()?;
+    let neg = a.is_sign_negative() != b.is_sign_negative();
+    Decimal::try_from_i128_with_scale(if neg { -magnitude } else { magnitude }, scale).ok()
 }
 
 /// [`py_div`] on `BigUint` coefficients: every case, including the ones
@@ -1072,6 +1117,114 @@ mod tests {
             answered > cases / 3,
             "the fast path answered only {answered} of {cases}"
         );
+    }
+
+    /// The power-of-ten path gives exactly the `BigUint` path's answer,
+    /// mantissa and scale, wherever it answers: every divisor `10^m` at every
+    /// scale (`1`, `1.00`, `10`, `0.01`, ...), both signs, against dividends
+    /// of every digit count and scale (0 and 28 included), with trailing
+    /// zeros weighted in so the strip stops at each possible place.
+    #[test]
+    fn test_py_div_by_pow10_matches_big() {
+        let repr = |q: Option<Decimal>| q.map(|q| (q.mantissa(), q.scale()));
+        let check = |a: Decimal, b: Decimal| -> bool {
+            let fast = py_div_by_pow10(a, b);
+            if fast.is_some() {
+                assert_eq!(repr(fast), repr(py_div_big(a, b)), "{a} / {b}");
+            }
+            assert_eq!(repr(py_div(a, b)), repr(py_div_big(a, b)), "{a} / {b}");
+            fast.is_some()
+        };
+        for (a, b) in [
+            ("10", "1"),
+            ("0.72", "1"),
+            ("-0.72", "1"),
+            ("0.72", "-1"),
+            ("-0.72", "-1"),
+            ("1.30", "1.00"),
+            ("1.5", "1.50"),
+            ("100", "10"),
+            ("150", "100"),
+            ("1.23", "0.01"),
+            ("5", "0.1"),
+            ("0", "1"),
+            ("0.00", "-1"),
+            ("9999999999999999999999999999", "1"),
+            ("79228162514264337593543950335", "1"),
+            ("0.0000000000000000000000000001", "10"),
+            ("1", "10000000000000000000000000000"),
+        ] {
+            check(
+                Decimal::from_str_exact(a).expect("literal"),
+                Decimal::from_str_exact(b).expect("literal"),
+            );
+        }
+        let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut answered, mut cases) = (0, 0);
+        for m in 0..=28u32 {
+            for b_scale in 0..=28u32 {
+                for b_sign in [1i128, -1] {
+                    let b = Decimal::from_i128_with_scale(b_sign * 10i128.pow(m), b_scale);
+                    for _ in 0..40 {
+                        let digits = u32::try_from(1 + next() % 29).expect("small");
+                        let mantissa = (u128::from(next()) << 64 | u128::from(next()))
+                            % 10u128.pow(digits)
+                            % (1u128 << 96);
+                        // Trailing zeros, so the strip stops at every place.
+                        let zeros = u32::try_from(next() % 30).expect("small");
+                        let mantissa = mantissa
+                            .checked_mul(10u128.pow(zeros))
+                            .filter(|v| *v < 1u128 << 96)
+                            .unwrap_or(mantissa);
+                        let signed = i128::try_from(mantissa).expect("96 bits");
+                        let scale = u32::try_from(next() % 29).expect("small");
+                        let a = Decimal::from_i128_with_scale(
+                            if next() % 2 == 0 { -signed } else { signed },
+                            scale,
+                        );
+                        cases += 1;
+                        if check(a, b) {
+                            answered += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            answered > cases / 3,
+            "the power-of-ten path answered only {answered} of {cases}"
+        );
+    }
+
+    proptest::proptest! {
+        /// [`test_py_div_by_pow10_matches_big`] over random dividends of the
+        /// whole `Decimal` range and every power-of-ten divisor.
+        #[test]
+        fn test_py_div_by_pow10_matches_big_random(
+            mantissa in -(1i128 << 96) + 1..(1i128 << 96),
+            digits in 0u32..=29,
+            scale in 0u32..=28,
+            m in 0u32..=28,
+            b_scale in 0u32..=28,
+            b_neg: bool,
+        ) {
+            let repr = |q: Option<Decimal>| q.map(|q| (q.mantissa(), q.scale()));
+            // Every digit count, zero (`digits == 0`) included.
+            let mantissa = if digits > 28 { mantissa } else { mantissa % 10i128.pow(digits) };
+            let a = Decimal::from_i128_with_scale(mantissa, scale);
+            let b = Decimal::from_i128_with_scale(if b_neg { -1 } else { 1 } * 10i128.pow(m), b_scale);
+            let fast = py_div_by_pow10(a, b);
+            if fast.is_some() {
+                proptest::prop_assert_eq!(repr(fast), repr(py_div_big(a, b)), "{} / {}", a, b);
+            }
+            proptest::prop_assert_eq!(repr(py_div(a, b)), repr(py_div_big(a, b)), "{} / {}", a, b);
+        }
     }
 
     /// `quotient_to_decimal` returns what the expression it replaces returns,

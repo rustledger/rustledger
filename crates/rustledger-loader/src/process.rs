@@ -1074,7 +1074,10 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         regular_applied.late_validate(booking_record, &raw.source_map, &mut errors);
 
     let (finalized, booking_refused) = late_validated.finalize(failed);
-    order_findings_as_beancount(&mut errors[findings_start..]);
+    order_findings_as_beancount(
+        &mut errors[findings_start..],
+        &close_locations(finalized.as_slice()),
+    );
 
     // The text's last consumer was the pipeline above: every error location
     // is resolved by now. Drop it here when the caller asked for the memory
@@ -1580,14 +1583,27 @@ impl crate::Directives<crate::LateValidated> {
 /// beancount. Black-box, from `bean-check` on ledgers with each kind
 /// (`tests/diagnostic_pass_order_test.rs` pins it).
 ///
-/// One order is not beancount's: E1003 is both a second `close` (beancount's
-/// open-and-close pass) and a posting to a closed account (its active-accounts
-/// pass), told apart only by wording, so both sort as the latter. Findings
+/// E1001 and E1003 each belong to two passes: on a `close` (an account
+/// closed that was never opened, or closed twice) they are beancount's
+/// open-and-close pass ("Unopened account … is being closed", "Duplicate
+/// close directive"), on anything else its active-accounts pass. They are
+/// told apart by the directive they are reported at: `closes` holds the
+/// source location of every `close` in the stream. The Late validator's
+/// open/close pre-pass finds the `open` and `close` findings together, in
+/// entry order, so a stable sort lists them as beancount does. Findings
 /// beancount does not make (E1004, E3004, E5001, E10002, ...) keep their
 /// place among the others of their pass, or come last.
-fn order_findings_as_beancount(findings: &mut [LedgerError]) {
-    /// The pass a finding is listed in; a stable sort keeps the order within.
-    fn pass(e: &LedgerError) -> u8 {
+fn order_findings_as_beancount(
+    findings: &mut [LedgerError],
+    closes: &rustc_hash::FxHashSet<(u16, (usize, usize))>,
+) {
+    let on_close = |e: &LedgerError| {
+        e.file_id
+            .zip(e.source_span)
+            .is_some_and(|location| closes.contains(&location))
+    };
+    // The pass a finding is listed in; a stable sort keeps the order within.
+    let pass = |e: &LedgerError| -> u8 {
         if e.is_booking_failure() {
             return 0;
         }
@@ -1601,6 +1617,7 @@ fn order_findings_as_beancount(findings: &mut [LedgerError]) {
             "E2003" | "E2005" => 4,
             "E2001" | "E2002" => 5,
             "E1002" | "E1004" => 6,
+            "E1001" | "E1003" if on_close(e) => 6,
             "E1001" | "E1003" => 7,
             "E5002" => 8,
             "E2006" => 9,
@@ -1608,8 +1625,22 @@ fn order_findings_as_beancount(findings: &mut [LedgerError]) {
             "E3001" | "E3003" | "E3004" => 11,
             _ => 12,
         }
-    }
+    };
     findings.sort_by_key(pass);
+}
+
+/// The source location of every `close` in `directives`, as a finding
+/// reported at one carries it (`file_id`, `source_span`): what
+/// [`order_findings_as_beancount`] tells a `close`'s E1001 and E1003 from a
+/// posting's by.
+fn close_locations(
+    directives: &[Spanned<Directive>],
+) -> rustc_hash::FxHashSet<(u16, (usize, usize))> {
+    directives
+        .iter()
+        .filter(|d| matches!(d.value, Directive::Close(_)))
+        .map(|d| (d.file_id, (d.span.start(), d.span.end())))
+        .collect()
 }
 
 /// The Early validator's E3002 for `txn`, by index into `errors`: the one

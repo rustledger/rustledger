@@ -57,9 +57,7 @@ longer write-ups; the "Short Examples" after the tables cover the rows that
 have no section of their own.
 
 Differences found in the same audit that nothing marks as deliberate are not
-listed here. Each has an open issue: #3231
-(diagnostic order), #3232 (`PRINT` sorts metadata keys), #3233 (pinned
-parse-error mismatches) and #3234 (harness masks).
+listed here. Each has an open issue: #3234 (harness masks).
 
 ### Parsing
 
@@ -122,6 +120,7 @@ parse-error mismatches) and #3234 (harness masks).
 | V-2 | A transaction booking refuses, with an unopened account | F | the booking error only | the booking error and `E1001` | #2686, #2706 | `test_refused_transaction_keeps_its_account_errors` | yes |
 | V-3 | A `pad` from an unopened account | F | two unknown-account errors | one `E1001` | #2895 | `test_validate_pad_with_an_unopened_account_still_pads` | yes |
 | V-4 | An unbalanced multi-currency transaction | O | one error listing every residual | one `E3001` per currency | §1 | none | yes |
+| V-5 | A failed `balance` on an account that was never opened | O | `Invalid reference to unknown account` twice: from its balance check, beside `Balance failed`, and from its account check | `E2001`, then one `E1001` with the other unknown accounts | #3231 | `test_process_reports_a_failed_balances_unknown_account_once` | yes |
 | L-1 | `name_*` set in an included file | F | applied | ignored (`E7009`), so that file's own accounts are invalid | #2925 | `included_name_option_does_not_root_its_own_file` | yes |
 | L-2 | Text after the number in a tolerance map (`USD:0.01abc`) | F | reads `0.01` | `E7002` | #2925 | `test_parse_tolerance_map_trailing_text_is_rejected` | yes |
 | L-3 | Option numbers the decimal type cannot hold (`NaN`, `1e100`) | N | accepted | `E7002` | #2925 | `test_set_tolerance_multiplier_non_finite_is_rejected` | yes |

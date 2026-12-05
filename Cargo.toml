@@ -172,7 +172,7 @@ wasmtime = { version = "51.0.1", default-features = false, features = [
 wasmtime-wasi = "51.0.1"
 wat = "1"
 # WIT / Component Model guest bindings (rustledger-ffi-component, #1384)
-wit-bindgen = "0.63"
+wit-bindgen = "0.64"
 
 # Parallelization
 rayon = "1.12"

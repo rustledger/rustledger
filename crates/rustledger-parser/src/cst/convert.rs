@@ -5786,7 +5786,30 @@ fn posting_line_check(
         // syntax error, and a grammatical line's posting (#3233).
         if first_prior.is_none() {
             let mut found = Vec::new();
-            let defect_at = defect.as_ref().map(|d| d.range.start);
+            // Where the line stops being grammatical. rledger can report a
+            // defect from the end of the units on (`trailing tokens after
+            // posting amount`) where the cost spec is fine and the line fails
+            // only after its closing brace (`{2 USD, 3 USD} 5`): when the line
+            // through that brace has no defect, beancount reduced the spec,
+            // so the defect counts from after it.
+            let defect_at = defect.as_ref().map(|d| {
+                let close = tokens
+                    .iter()
+                    .position(|(k, _)| matches!(k, K::R_BRACE | K::R_DOUBLE_BRACE));
+                match close {
+                    Some(k)
+                        if super::directive_header::first_posting_defect(
+                            &tokens[..=k],
+                            tokens[k].1.end,
+                            stripped,
+                        )
+                        .is_none() =>
+                    {
+                        d.range.start.max(tokens[k].1.end)
+                    }
+                    _ => d.range.start,
+                }
+            });
             // On a copy: the defect's message below reads `tokens`.
             let mut copy = tokens.clone();
             if let Some(bad) = posting_builder_errors(&mut copy, stripped, defect_at, &mut found)

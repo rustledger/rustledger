@@ -489,7 +489,7 @@ pub fn reference_errors(src: &str) -> Vec<(u32, String)> {
 /// date that is no calendar date, a character no token starts with. Where
 /// it rejects one, its grammar never reduces what holds that token, and its
 /// builder checks nothing of it.
-pub(crate) fn first_rejected_token(text: &str) -> Option<std::ops::Range<usize>> {
+pub fn first_rejected_token(text: &str) -> Option<std::ops::Range<usize>> {
     Lexer::new(text.as_bytes())
         .find(|l| l.tok == Tok::Error)
         .map(|l| l.start as usize..l.end as usize)

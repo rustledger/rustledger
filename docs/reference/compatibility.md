@@ -1130,6 +1130,8 @@ account, so its parser reports nothing there; its `Invalid account name` for
 it is a load-time error in rledger's terms. rledger reports the mid-file BOM
 (`P0026`) instead, once per line however many BOMs or accounts the line
 holds, and no other syntax error on that line. Overlay `bom-in-account`.
+The parity harness compares that `P0026` with beancount's rejection of the
+account's name, where rledger reports it (`pair_bom_account_errors`).
 
 ### P12. A Repeated Metadata Key With the Same Value
 

@@ -87,8 +87,11 @@ Normalization, applied identically to both sides:
     such beancount error is dropped (`is_indented_comment_indent_error`).
     After a directive that takes no metadata (`option`, `pushtag`, ...)
     both report it, and it is kept. What bison's recovery from it keeps
-    quiet after it is not modeled, so a line after it that rledger reports
-    stays a mismatch.
+    quiet after it is not modeled, except in one shape: where beancount then
+    reports nothing at all and rledger reports the one line right after the
+    comment (`kept_after_indented_comment`, P5), which rledger keeps rather
+    than come out clean. Any other line after it that rledger reports stays
+    a mismatch.
   * A BOM on an orphan indented line: on an indented line after a gap whose
     first token is an invalid one holding a BOM, rledger's BOM diagnostic
     (`P0026`) stands for beancount's indent error and that token, a
@@ -661,6 +664,32 @@ def run_rledger(binary, items):
     }
 
 
+def kept_after_indented_comment(rl, bc, text):
+    """Whether rledger's `rl` errors are the one it keeps after a P5 indented
+    comment: beancount (`bc`, after P5's normalization) reports nothing, and
+    every rledger error is on the one line right after an indented comment
+    that follows a gap.
+
+    beancount reports that comment's indent and its error recovery then
+    swallows the line after it; rledger reports no error at the comment
+    (compatibility.md P5), so it has nothing to recover from, and its parse
+    keeps the error it found on that line rather than come out clean (a
+    parse rledger found an error in never comes out clean: `never_clean` in
+    `cst/oracle/beancount`). Documented in P5."""
+    if bc or not rl:
+        return False
+    lines = strip_bom(text).split("\n")
+    rl_lines_ = {0 if e[1] in RLEDGER_EOF_CODES else e[0] for e in rl}
+    if len(rl_lines_) != 1:
+        return False
+    (line,) = rl_lines_
+    return (
+        1 < line <= len(lines)
+        and _is_indented_comment(lines[line - 2])
+        and _after_gap(line - 1, lines)
+    )
+
+
 def keep_rledger_errors(rl, bc, text):
     """rledger's `rl` errors on `text`, minus its number errors
     (`number_error` set: a number beyond its decimal type's ~28 digits, an
@@ -771,6 +800,8 @@ def compare(inputs, bc_results, rl_results):
             out[cid] = ("crash", bc["crash"], rl)
             continue
         rl = keep_rledger_errors(rl, bc["errors"], text)
+        if kept_after_indented_comment(rl, bc["errors"], text):
+            rl = []
         out[cid] = (categorize(bc["errors"], rl, text), bc["errors"], rl)
     return out
 
@@ -834,6 +865,8 @@ def make_keys_of(binary, jobs):
                 results[cid] = ("crash", bc[cid]["crash"], rl[cid])
                 continue
             kept = keep_rledger_errors(rl[cid], bc[cid]["errors"], t)
+            if kept_after_indented_comment(kept, bc[cid]["errors"], t):
+                kept = []
             results[cid] = (categorize(bc[cid]["errors"], kept, t), bc[cid]["errors"], kept)
         keys = category_keys(dict(items), results, jobs)
         return [keys.get(cid) for cid, _ in items]
@@ -1295,6 +1328,12 @@ def self_test():
         errs += [LexerError(line, f"Invalid token: '{t}'") for t in toks]
         kept = keep_parse_errors(errs, lambda e: False, src)
         assert [e[1] for e in kept] == want, (src, kept)
+    # A file whose only beancount error was a P5 indent, and whose rledger
+    # errors are all on the line right after that comment, is P5's.
+    assert kept_after_indented_comment([[2, "P0012", ""]], [], "  ;c\nZ\n")
+    assert not kept_after_indented_comment([[3, "P0012", ""]], [], "  ;c\nok\nZ\n")
+    assert not kept_after_indented_comment([[2, "P0012", ""]], [[2, syn, ""]], "  ;c\nZ\n")
+    assert not kept_after_indented_comment([[2, "P0012", ""]], [], "x\n  ;c\nZ\n")
     # rledger's number errors stand only on lines beancount reports nothing
     # on (P9, P10); on a line it reports they are compared.
     rl = [[1, "P0012", "", "BeyondPrecision"], [2, "P0012", "", "UnevaluableExpression"]]

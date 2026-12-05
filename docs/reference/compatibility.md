@@ -1046,7 +1046,11 @@ takes no indented lines (`option`, `pushtag`, ...) both report it.
 `rledger format` keeps such a comment's indent wherever it stands, as
 bean-format does: moved to column 0 it would be an ordinary comment to
 beancount too, and the error beancount reports there would be gone. Overlay
-`indented-comment-after-gap`.
+`indented-comment-after-gap`. Where beancount's recovery from that indent
+swallows the next line, and the file holds no other error, rledger reports
+the error it finds on that line (`  ; c` then `Z`): with no error at the
+comment it has nothing to recover from, and a file rledger finds an error in
+never comes out of its parse clean.
 
 ### P6. A BOM on an Orphan Indented Line
 

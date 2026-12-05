@@ -1,0 +1,1 @@
+SELECT payee NOT IN ('Cafe')

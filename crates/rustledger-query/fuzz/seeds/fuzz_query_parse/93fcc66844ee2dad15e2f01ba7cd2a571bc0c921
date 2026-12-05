@@ -1,0 +1,4 @@
+SELECT year(date), month(date), sum(cost(position))
+WHERE account ~ "Expenses"
+GROUP BY 1, 2
+ORDER BY 1, 2

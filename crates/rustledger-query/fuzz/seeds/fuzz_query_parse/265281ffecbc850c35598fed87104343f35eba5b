@@ -1,0 +1,1 @@
+SELECT root(account, 2), sum(position) GROUP BY 1

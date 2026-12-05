@@ -1,0 +1,3 @@
+SELECT date, narration, account, position
+ORDER BY date DESC
+LIMIT 20

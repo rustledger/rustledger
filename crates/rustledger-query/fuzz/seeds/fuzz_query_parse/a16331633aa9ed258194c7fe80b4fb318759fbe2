@@ -1,0 +1,1 @@
+SELECT min(position), max(position) WHERE account = 'Assets:Stock'SELECT min(price), max(price)

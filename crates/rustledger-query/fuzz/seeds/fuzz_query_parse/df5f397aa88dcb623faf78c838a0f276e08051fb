@@ -1,0 +1,1 @@
+SELECT account, cost(sum(position)), sum(cost(position)) FROM #postings WHERE date < 2024-02-01 GROUP BY account ORDER BY account

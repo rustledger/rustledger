@@ -1,0 +1,1 @@
+SELECT DISTINCT narration WHERE narration ~ '\d'

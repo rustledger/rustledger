@@ -1,0 +1,1 @@
+SELECT quarter(max(date))

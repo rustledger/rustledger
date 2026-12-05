@@ -1,0 +1,1 @@
+SELECT account WHERE day = 15 OR day = 16SELECT date_trunc('year', date('2024-06-15'))

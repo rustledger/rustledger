@@ -1,0 +1,1 @@
+SELECT date.year, date.month, date.day, position.cost.date.year, entry.date.month WHERE account = 'Assets:Stock'

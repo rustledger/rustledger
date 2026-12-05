@@ -1,0 +1,1 @@
+INSERT INTO t (account) VALUES ('Assets:X')

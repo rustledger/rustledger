@@ -1,0 +1,1 @@
+SELECT abs(number + 1) ORDER BY abs(number + 1)

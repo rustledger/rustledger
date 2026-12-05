@@ -1,0 +1,1 @@
+SELECT DISTINCT account WHERE account ~ '^bank'

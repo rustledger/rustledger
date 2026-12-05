@@ -1,0 +1,1 @@
+SELECT weight(position) FROM (SELECT date, account, position, units(position) AS position) WHERE account = 'Assets:E' ORDER BY date

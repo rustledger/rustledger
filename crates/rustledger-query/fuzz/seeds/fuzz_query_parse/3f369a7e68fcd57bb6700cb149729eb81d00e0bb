@@ -1,0 +1,1 @@
+SELECT account, sum(weight(position)), cost(sum(position)) WHERE number(weight(position)) > 11 GROUP BY account ORDER BY account

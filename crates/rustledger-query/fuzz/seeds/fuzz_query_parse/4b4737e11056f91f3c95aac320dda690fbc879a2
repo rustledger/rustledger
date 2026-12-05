@@ -1,0 +1,1 @@
+SELECT position.units, units(position) WHERE account = 'Assets:Stock'SELECT position.units.number, position.units.currency, position.cost.number, position.cost.currency, position.cost.date, position.cost.label WHERE account = 'Assets:Stock'

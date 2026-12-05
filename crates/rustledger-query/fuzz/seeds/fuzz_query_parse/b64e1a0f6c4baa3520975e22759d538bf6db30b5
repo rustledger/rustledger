@@ -1,0 +1,1 @@
+SELECT account, cost(sum(position)) FROM (SELECT account, position FROM (SELECT account, position FROM #postings)) GROUP BY account ORDER BY account

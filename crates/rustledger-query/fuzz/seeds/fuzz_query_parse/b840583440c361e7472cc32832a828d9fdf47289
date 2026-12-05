@@ -1,0 +1,1 @@
+SELECT open.date.year, year(open.date) FROM #accounts LIMIT 1

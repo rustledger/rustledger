@@ -1,0 +1,1 @@
+SELECT account AS a, count(*) GROUP BY 1 ORDER BY account DESC

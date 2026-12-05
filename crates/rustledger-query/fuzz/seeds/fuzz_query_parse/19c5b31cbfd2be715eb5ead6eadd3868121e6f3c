@@ -1,0 +1,1 @@
+SELECT account WHERE payee IS NOT NULL AND substr(payee, 0, 2) = 'Ac' AND date = 2024-01-03

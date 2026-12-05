@@ -1,0 +1,1 @@
+SELECT date, units(position), RANK() OVER (ORDER BY date), MIN(number) OVER (ORDER BY date), MAX(number) OVER (ORDER BY date) WHERE account = 'Expenses:Food' ORDER BY date, number

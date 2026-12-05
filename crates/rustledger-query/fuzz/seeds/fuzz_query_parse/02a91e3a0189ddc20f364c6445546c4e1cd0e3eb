@@ -1,0 +1,1 @@
+SELECT neg(number), neg(units(position)), abs(neg(number)), neg(NULL), abs(NULL) WHERE account = 'Assets:Bank' AND narration = 'Groceries'

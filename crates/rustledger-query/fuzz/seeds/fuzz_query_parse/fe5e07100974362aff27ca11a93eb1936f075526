@@ -1,0 +1,3 @@
+SELECT year(date) AS y, month(date) AS m, sum(cost(position))
+GROUP BY y, m
+ORDER BY y, m

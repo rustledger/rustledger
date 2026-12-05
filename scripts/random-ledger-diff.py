@@ -412,14 +412,15 @@ def _pool_skip(entries, added: set[tuple[str, int]]):
 
 def _b15(ctx) -> bool:
     """B-15: beancount refuses AVERAGE booking; rledger books it. Explains a
-    ledger rledger accepts and beancount rejects ONLY with the refusal and
-    what follows from the refused transactions being dropped (a balance
-    assertion on an account one of them posts to).
+    ledger beancount rejects with the refusal and what follows from the
+    refused transactions being dropped (a balance assertion on an account
+    one of them posts to), and with nothing else, or nothing else than
+    errors of the kinds rledger rejects it with (a `--error-every` shape
+    both tools report). Its postings cannot be compared then: beancount
+    books none of the refused sales.
 
     Only a ledger with repeating averages gets here: an exact-average one is
     lowered (`lower_average`), and beancount refuses nothing of it."""
-    if ctx["bucket"] != "beancount_only":
-        return False
     refused, dropped = 0, set()
     for e in ctx["bc_errors"]:
         if "AVERAGE method is not supported" in e.message:
@@ -427,13 +428,15 @@ def _b15(ctx) -> bool:
             dropped |= {p.account for p in getattr(e.entry, "postings", None) or []}
     if not refused:
         return False
-    for e in ctx["bc_errors"]:
-        if "AVERAGE method is not supported" in e.message:
-            continue
-        acct = getattr(e.entry, "account", None)
-        if not (type(e).__name__ == "BalanceError" and acct in dropped):
-            return False
-    return True
+    others = [e for e in ctx["bc_errors"] if "AVERAGE method is not supported" not in e.message]
+    if ctx["bucket"] == "beancount_only":
+        return all(type(e).__name__ == "BalanceError"
+                   and getattr(e.entry, "account", None) in dropped for e in others)
+    # Both reject. A balance error on a dropped account may be one rledger
+    # reports too (an injected wrong balance), so every other error counts.
+    kinds = {f"{type(e).__module__}.{type(e).__name__}" for e in others}
+    rl_err, rl_codes = ctx["rledger_errors"]()
+    return bool(kinds) and bool(rl_err) and ctx["cv"].compare_error_kinds(kinds, rl_codes)[0] == "agree"
 
 
 def _b1_b3(marker: str):
@@ -489,7 +492,8 @@ class Python:
         entries, bc_errors, _ = self.loader.load_file(str(ref))
         if ref != main:
             skip = _pool_skip(entries, added)
-        ctx = {"bucket": bucket, "detail": detail, "bc_errors": bc_errors, "manifest": manifest}
+        ctx = {"bucket": bucket, "detail": detail, "bc_errors": bc_errors, "manifest": manifest,
+               "cv": cv, "rledger_errors": lambda: cv.rledger_errors(self.binary, main)}
         for dev_id, pred in DEVIATIONS.items():
             if pred(ctx):
                 return [], dev_id
@@ -708,6 +712,20 @@ os.execv({binary!r}, [{binary!r}, *args])
     found, dev = py.diverging(rep, manifest)
     if dev != "B-15" or found:
         failures.append(f"python: a repeating-average ledger is not B-15 alone: {dev} {found}")
+    # ... also with an error both tools report beside the refusal, and not
+    # with one only beancount reports.
+    files, manifest = gen.generate(seed, 200, "booking,inexact=0.001", "unopened")
+    rep = gen.write(tmp / "rep-err", files, manifest)
+    found, dev = py.diverging(rep, manifest)
+    if dev != "B-15" or found:
+        failures.append(f"python: a repeating-average ledger with an error both report "
+                        f"is not B-15 alone: {dev} {found}")
+    hiding = wrapper("hide", f'[ "$1" = check ] && exit 0; exec "{binary}" "$@"')
+    py.binary = hiding
+    found, dev = py.diverging(rep, manifest)
+    if dev or not found:
+        failures.append(f"python: B-15 explained an error rledger did not report: {dev} {found}")
+    py.binary = binary
     shutil.rmtree(tmp, ignore_errors=True)
     for f in failures:
         log(f"self-test FAILED: {f}")

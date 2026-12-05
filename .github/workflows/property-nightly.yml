@@ -82,7 +82,6 @@ jobs:
   deep:
     name: Deep run (${{ matrix.platform }})
     needs: [self-test]
-    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -125,7 +124,7 @@ jobs:
       - name: Run the property tests deep
         env:
           MULTIPLIER: ${{ steps.mult.outputs.value }}
-          PLANT: ${{ github.event.inputs.plant_failure == 'true' && '--plant' || '' }}
+          PLANT: ${{ (github.event.inputs.plant_failure == 'true' || github.event_name == 'pull_request') && '--plant' || '' }} # TEMP
           RUST_MIN_STACK: ${{ matrix.min_stack }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -148,7 +147,7 @@ jobs:
   report:
     name: Report
     needs: [deep]
-    if: always() && github.event_name != 'pull_request'
+    if: always() # TEMP
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

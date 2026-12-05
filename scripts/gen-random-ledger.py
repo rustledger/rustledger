@@ -60,11 +60,30 @@ lots). Where the outcome of a booking depends on a tie it does not write a
 number that depends on it: the gain is left to interpolation.
 
 Mixes (`--mix`): `all` (default) uses every shape; `python` leaves out
-what beancount does not support or rounds differently by design
-(AVERAGE booking, B-15; totals that do not divide evenly, B-1/B-2/B-3) so
-every ledger of it is comparable with beancount; `booking` weights lot
-shapes heavily. A mix can also be `name=weight,...` over `SHAPES`,
-optionally after a preset (`python,sell=9`).
+the totals beancount rounds differently by design (totals that do not divide
+evenly, B-1/B-2/B-3) so every ledger of it is comparable with beancount;
+`python-average` is `python` with AVERAGE booking weighted heavily;
+`booking` weights lot shapes heavily. A mix can also be `name=weight,...`
+over `SHAPES`, optionally after a preset (`python,sell=9`).
+
+AVERAGE booking and beancount (B-15). Beancount refuses every reduction of
+an AVERAGE account (`AVERAGE method is not supported`), so it cannot judge
+an AVERAGE ledger as written. It can judge an equivalent one: before each
+AVERAGE sale, sell the whole pool at its lots' own costs and buy it back as
+one lot at the pool's total cost (`{{T}}`, so beancount itself divides out
+the average). The pool then holds one lot, the sale names it, and booking
+needs no method. The generator writes what that needs as a comment just
+above each such sale, `; rl-average-pool <account> <commodity> <units>
+<total> <currency>`, which both tools ignore; `random-ledger-diff.py python`
+expands the comments into those transactions, books the accounts STRICT
+instead of AVERAGE, and compares beancount on that ledger with rledger on
+this one. For the buy-back to balance exactly in beancount, the pool's
+average must terminate: in an "exact-average" ledger (every `python` mix,
+nine in ten of the others; `manifest.json`'s `average_pools`) each buy
+into a non-empty AVERAGE pool picks its quantity so the pool's units are a
+2^a 5^b integer over a power of ten, and an average that would still need
+more than 20 digits is not written. The other ledgers keep arbitrary
+(repeating) averages for the fast-path check, and are the ones B-15 masks.
 """
 
 from __future__ import annotations
@@ -84,6 +103,15 @@ OPEN_DATE = START - timedelta(days=1)
 SPAN_DAYS = 1100
 MAX_DIGITS = 28
 EXACT = Context(prec=200)
+#: Digits an AVERAGE pool's average may take in an exact-average ledger: few
+#: enough that the pool's total (units times it) stays within 28.
+MAX_AVERAGE_DIGITS = 20
+#: 2^a 5^b: a pool whose units are one of these over a power of ten has an
+#: average that terminates, whatever its total cost.
+SMOOTH = sorted(2**a * 5**b for a in range(30) for b in range(13) if 2**a * 5**b <= 10**8)
+#: The comment above an AVERAGE sale that `random-ledger-diff.py` expands
+#: into the pool's buy-back for beancount (see the module docstring).
+POOL_NOTE = "; rl-average-pool"
 
 SHAPES: dict[str, float] = {
     "salary": 3, "expense": 5, "split": 2, "fx": 2, "fx_total": 1,
@@ -95,7 +123,8 @@ SHAPES: dict[str, float] = {
 }
 PRESETS = {
     "all": {},
-    "python": {"inexact": 0, "average": 0},
+    "python": {"inexact": 0},
+    "python-average": {"inexact": 0, "average": 8},
     "booking": {"buy": 10, "sell": 9, "transfer": 2, "dup_lot": 2,
                 "opening_lot": 1, "average": 3, "none": 2},
 }
@@ -173,7 +202,7 @@ class Gen:
         self.rng = random.Random(seed)
         self.seed, self.size, self.mix_spec, self.error = seed, size, mix, error
         self.weights = parse_mix(mix)
-        self.python_safe = self.weights["average"] == 0 and self.weights["inexact"] == 0
+        self.python_safe = self.weights["inexact"] == 0
         r = self.rng
         methods = ["STRICT", "FIFO", "LIFO", "HIFO"]
         if self.weights["average"] > 0 and r.random() < 0.15:
@@ -186,6 +215,9 @@ class Gen:
             self.plugins.remove("auto_accounts")
         self.render_commas = r.random() < 0.2
         self.glob_include = r.random() < 0.3
+        # Exact averages, so beancount can check every AVERAGE sale (see the
+        # module docstring): always where the mix is meant for beancount.
+        self.exact_average = self.weights["inexact"] == 0 or r.random() < 0.9
         self.bal: dict[tuple[str, str], Decimal] = {}
         self.unknown: set[tuple[str, str]] = set()
         self.sod: dict[tuple[str, str], Decimal] = {}
@@ -283,7 +315,7 @@ class Gen:
         return head, meta
 
     def txn(self, narration: str, postings: list[str], effects, payee=None,
-            flag=None, extra_meta=(), decorate=True) -> None:
+            flag=None, extra_meta=(), decorate=True, note: str | None = None) -> None:
         self.apply(self.interpolated(postings, effects))
         self.serial += 1
         r = self.rng
@@ -293,7 +325,7 @@ class Gen:
             head += ' "' + payee.replace('"', '\\"') + '"'
         head += f' "{narration} #{self.serial}"'
         tags, meta = self.decorate() if decorate else ("", [])
-        lines = [head + tags, *meta, *extra_meta]
+        lines = ([note] if note else []) + [head + tags, *meta, *extra_meta]
         for p in postings:
             lines.append("  " + p)
             if decorate and r.random() < 0.04:
@@ -621,6 +653,8 @@ class Gen:
                 qty += Decimal(r.randint(1, 999)) / 1000
         if cost is None:
             cost = self.walk(t)
+        if method == "AVERAGE" and self.exact_average:
+            qty = self.average_qty(self.holding(acct, t), qty, cost)
         form = form or r.choice(("unit", "unit", "unit", "total", "compound"))
         if method in ("AVERAGE",) and form == "compound":
             form = "unit"
@@ -666,6 +700,43 @@ class Gen:
 
     def shape_buy(self):
         self.buy(self.rng.choice(self.brokers()))
+
+    @staticmethod
+    def pool(held: list[Lot]) -> tuple[Decimal, Decimal]:
+        """(units, total cost) of an AVERAGE pool, exact."""
+        with localcontext(EXACT):
+            return (sum((l.units for l in held), Decimal(0)),
+                    sum((l.units * l.cost for l in held), Decimal(0)))
+
+    def average_qty(self, held: list[Lot], qty: Decimal, cost: Decimal) -> Decimal:
+        """A quantity to buy at `cost` into the AVERAGE pool `held` that
+        keeps the pool's average exact: the new pool's units are a 2^a 5^b
+        integer over 10^s, so its total divides by them, in at most
+        `MAX_AVERAGE_DIGITS` digits. Prefers whole units. Skip if none is
+        within 60 units."""
+        units, total = self.pool(held)
+        if units == 0:
+            return qty
+        r = self.rng
+        for s in range(4):
+            scale = 10**s
+            lo, hi = units * scale, (units + 60) * scale
+            cands = [k for k in SMOOTH if lo < k <= hi]
+            if not cands or (s < 3 and r.random() < 0.25):
+                continue
+            r.shuffle(cands)
+            for k in cands:
+                with localcontext(EXACT):
+                    new_units = Decimal(k) / scale
+                    u = new_units - units
+                    new_total = total + u * cost
+                    avg = new_total / new_units
+                    exact = avg * new_units == new_total
+                if (exact and digits(avg) <= MAX_AVERAGE_DIGITS and digits(u) <= 6
+                        and digits(new_total) <= MAX_DIGITS):
+                    self.count("average_qty_steered")
+                    return u
+        raise Skip
 
     def shape_dup_lot(self):
         """Two buys of one lot identity on one day: one inventory position (#2118)."""
@@ -724,6 +795,22 @@ class Gen:
             raise Skip
         t = r.choice(held_t)
         held = self.lots[(acct, t)]
+        note = None
+        if method == "AVERAGE" and self.exact_average:
+            # The pool as one lot at its average, dated today: what the sale
+            # reduces in rledger, and what beancount holds after the buy-back
+            # this note asks for (none needed when that is already so).
+            units, total = self.pool(held)
+            with localcontext(EXACT):
+                avg = total / units
+                exact = avg * units == total
+            assert exact, f"inexact AVERAGE pool {acct} {t}: {total} / {units}"
+            if digits(total) > MAX_DIGITS:
+                # beancount weighs the buy-back at 28 digits.
+                raise Skip
+            if not (len(held) == 1 and held[0].date == self.day):
+                note = f"{POOL_NOTE} {acct} {t} {fmt(units)} {fmt(total)} {ccy}"
+            held = [Lot(units, avg, ccy, self.day, None)]
         walk = "FIFO" if method in ("STRICT", "NONE", "AVERAGE") else method
         order = self.order(walk, held)
         total = sum((l.units for l in held), Decimal(0))
@@ -780,11 +867,13 @@ class Gen:
             effects.append(("Expenses:Fees", ccy, fee))
         posts.append(f"{cash_acct}  {fmt(proceeds - fee)} {ccy}")
         effects.append((cash_acct, ccy, proceeds - fee))
-        known = (method not in ("AVERAGE",) and all(held[i].exact for i, _ in consumed)
+        known = ((method != "AVERAGE" or self.exact_average)
+                 and all(held[i].exact for i, _ in consumed)
                  and not (method in ("FIFO", "LIFO", "HIFO") and self.tied(method, held)))
         if known and not error_overdraw and r.random() < 0.4:
-            basis = sum((held[i].cost * take for i, take in consumed), Decimal(0))
-            gain = basis - proceeds
+            with localcontext(EXACT):  # an average can take 24 digits
+                basis = sum((held[i].cost * take for i, take in consumed), Decimal(0))
+                gain = basis - proceeds
             if gain == 0:
                 raise Skip
             posts.append(f"{gains}  {fmt(gain)} {ccy}")
@@ -792,12 +881,14 @@ class Gen:
         else:
             posts.append(gains)
             effects.append((gains, ccy, None))
-        self.txn(f"Sell {t} ({kind})", posts, effects)
+        self.txn(f"Sell {t} ({kind})", posts, effects, note=note)
         self.window_dates.append(str(self.day))
+        if note:
+            self.count("average_pool_note")
         for i, take in consumed:
             held[i].units -= take
-        held[:] = [l for l in held if l.units > 0]
-        if method == "AVERAGE":
+        self.lots[(acct, t)] = held = [l for l in held if l.units > 0]
+        if method == "AVERAGE" and not self.exact_average:
             for l in held:
                 l.exact = False
         self.count(f"sell_{method.lower()}_{kind}")
@@ -1033,7 +1124,9 @@ class Gen:
             picks = dates[::step][:4]
         return {
             "seed": self.seed, "size": self.size, "mix": self.mix_spec, "error": self.error,
-            "python_safe": self.python_safe and self.global_method != "AVERAGE",
+            "python_safe": self.python_safe,
+            # Every AVERAGE sale carries its `POOL_NOTE` when one is needed.
+            "average_pools": self.exact_average,
             "booking_method": self.global_method, "plugins": self.plugins,
             "render_commas": self.render_commas, "glob_include": self.glob_include,
             "first_date": str(OPEN_DATE), "last_date": str(self.day),
@@ -1068,11 +1161,34 @@ def self_test() -> int:
     for e in ERRORS:
         files, man = generate(5, 120, "all", e)
         assert man["counts"].get(f"error_{e}") == 1, e
-    # Seed 374 of the booking mix drew a pad target 0.01 USD from the
+    # Seed 374 of the booking mix once drew a pad target 0.01 USD from the
     # balance, inside its tolerance: an unused pad both tools reject. The
-    # target must have been moved.
-    _, man = generate(374, 300, "booking")
-    assert man["counts"].get("pad_balance_moved", 0) >= 1, "seed 374: pad target not moved"
+    # target must be moved a whole unit away. (Planted: no seed is pinned,
+    # as any change to the generator reshuffles which seed draws it.)
+    g = Gen(1, 10, "all", None)
+    g.bal[("Assets:Bank:Savings", "USD")] = Decimal("100.00")
+    g.pending_pads["Assets:Bank:Savings"] = (g.day, Decimal("100.01"), "USD")
+    g.p_same = 0
+    g.advance()
+    assert g.stats.get("pad_balance_moved") == 1, "a pad target inside the tolerance was not moved"
+    assert any("balance Assets:Bank:Savings  101.01 USD" in b
+               for b in g.out[g.day.year]), "the moved target was not written"
+    # Exact averages (B-15): every AVERAGE sale from a pool that is not one
+    # lot of today carries its pool note, and every pool's average
+    # terminates within MAX_AVERAGE_DIGITS, so beancount can check it.
+    files, man = generate(4, 300, "python-average")
+    assert man["average_pools"] and man["python_safe"], man
+    notes = [line for text in files.values() for line in text.splitlines()
+             if line.startswith(POOL_NOTE + " ")]
+    sales = sum(v for k, v in man["counts"].items() if k.startswith("sell_average_"))
+    assert len(notes) >= 10 and sales >= len(notes), (len(notes), sales)
+    for line in notes:
+        _, _, _acct, _t, units, total, _ccy = line.split()
+        with localcontext(EXACT):
+            avg = Decimal(total) / Decimal(units)
+        assert avg * Decimal(units) == Decimal(total) and digits(avg) <= MAX_AVERAGE_DIGITS, line
+    # The mixes not meant for beancount keep some repeating averages.
+    assert any(not generate(s, 60, "booking")[1]["average_pools"] for s in range(1, 20))
     print("self-test ok")
     return 0
 

@@ -813,6 +813,56 @@ fn py_div_big(a: Decimal, b: Decimal) -> Option<Decimal> {
     py_to_decimal(&q, &a, &b)
 }
 
+/// Strip up to `room` trailing decimal zeros from `coeff`: as many as it has,
+/// but no more than `room`. Returns the stripped coefficient and the `room`
+/// left over, so `room - left` zeros were removed.
+///
+/// Exactly `while room > 0 && coeff % 10 == 0 { coeff /= 10; room -= 1 }`,
+/// in fewer divisions: steps of 10^16, 10^8, 10^4 and 10^2 while both the
+/// zeros and the room allow, then single zeros. After the 10^2 step fewer
+/// than two zeros remain to strip, so the single step finishes the job
+/// (`test_strip_zeros_matches_one_at_a_time` pins the two together). A
+/// coefficient that fits a `u64` is stripped in `u64` arithmetic, which the
+/// processor divides natively rather than through a `u128` library call.
+fn strip_zeros(coeff: u128, room: u32) -> (u128, u32) {
+    if let Ok(small) = u64::try_from(coeff) {
+        let mut c = small;
+        let mut room = room;
+        for (unit, k) in [
+            (10_000_000_000_000_000u64, 16),
+            (100_000_000, 8),
+            (10_000, 4),
+            (100, 2),
+            (10, 1),
+        ] {
+            while room >= k && c.is_multiple_of(unit) {
+                c /= unit;
+                room -= k;
+            }
+        }
+        return (u128::from(c), room);
+    }
+    let mut c = coeff;
+    let mut room = room;
+    for (unit, k) in [
+        (10_000_000_000_000_000u128, 16),
+        (100_000_000, 8),
+        (10_000, 4),
+        (100, 2),
+        (10, 1),
+    ] {
+        while room >= k && c.is_multiple_of(unit) {
+            c /= unit;
+            room -= k;
+            // Below `u64::MAX` the rest is cheaper in native arithmetic.
+            if u64::try_from(c).is_ok() {
+                return strip_zeros(c, room);
+            }
+        }
+    }
+    (c, room)
+}
+
 /// [`py_div`] in `u128`, for the common case: the same steps as
 /// [`py_div_num`], [`py_fix`] and [`py_to_decimal`], each written for a
 /// coefficient that fits a `u128`, so a quotient costs a few hundred
@@ -840,11 +890,19 @@ fn py_div_u128(a: Decimal, b: Decimal) -> Option<Decimal> {
     let num = ac.checked_mul(10u128.checked_pow(shift)?)?;
     let mut exp = ideal_exp - i64::from(shift);
     let mut coeff = num / bc;
-    if num % bc == 0 {
-        while exp < ideal_exp && coeff % 10 == 0 {
-            coeff /= 10;
-            exp += 1;
-        }
+    // The remainder from the quotient, not a second `u128` division.
+    if num - coeff * bc == 0 {
+        // Strip trailing zeros back toward the ideal exponent, at most
+        // `shift` of them. One at a time this was up to 30 `u128` divisions
+        // and remainders, each a library call: an exact `@@` total over one
+        // unit (`10 USD` → `10`) strips 28 zeros, and on a journal where two
+        // transactions in three carry a price that loop was most of `py_div`.
+        // In steps of 10^16, 10^8, .., 10^1 instead, the same zeros go in a
+        // handful; the last step strips one at a time, so the result is
+        // exactly what the one-at-a-time loop gives.
+        let (stripped, left) = strip_zeros(coeff, shift);
+        coeff = stripped;
+        exp = ideal_exp - i64::from(left);
     } else if coeff % 5 == 0 {
         coeff += 1;
     }
@@ -981,6 +1039,45 @@ mod tests {
     /// The `u128` fast path gives exactly the `BigUint` path's answer, digit
     /// for digit (mantissa and scale, not only the value), wherever it
     /// answers; and it answers for the divisions ledgers make.
+    #[test]
+    fn test_strip_zeros_matches_one_at_a_time() {
+        fn one_at_a_time(mut c: u128, mut room: u32) -> (u128, u32) {
+            while room > 0 && c.is_multiple_of(10) {
+                c /= 10;
+                room -= 1;
+            }
+            (c, room)
+        }
+        // Every count of trailing zeros a quotient can carry (up to 38), each
+        // against every room (the shift is at most 58), on both sides of
+        // `u64::MAX`, with zero digits inside the coefficient too.
+        let bodies: [u128; 8] = [
+            1,
+            7,
+            61,
+            101,
+            12_345_000_678,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX) + 1,
+            340_282_366_920_938_463_463,
+        ];
+        for body in bodies {
+            for zeros in 0..=38u32 {
+                let Some(c) = 10u128.checked_pow(zeros).and_then(|p| body.checked_mul(p)) else {
+                    continue;
+                };
+                for room in 0..=60u32 {
+                    assert_eq!(
+                        strip_zeros(c, room),
+                        one_at_a_time(c, room),
+                        "{c} with room {room}"
+                    );
+                }
+            }
+        }
+        assert_eq!(strip_zeros(0, 5), one_at_a_time(0, 5));
+    }
+
     #[test]
     fn test_py_div_u128_matches_big() {
         let lit = |text: &str| Decimal::from_str_exact(text).expect("literal");

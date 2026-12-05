@@ -1039,13 +1039,19 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     comments are one `TransactionExtras` box. A v92 blob read as v93 would
 ///     read every span and posting at the wrong offsets. `rustledger-wasm`
 ///     archives the same directives, so it bumps its own version too.
+/// v94: PARSER OUTPUT moved (#3233). A capital letter at the very end of an
+///     input with no final newline (`...\n  G`), which beancount's lexer
+///     rejects, is a parse error in an otherwise clean file, which loaded
+///     clean before, so an older entry for such a file replays no error. Such
+///     a file has a parse error and is never cached now. The layout is
+///     unchanged. `rustledger-wasm` bumps its own version too.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 93;
+pub const CACHE_VERSION: u32 = 94;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]

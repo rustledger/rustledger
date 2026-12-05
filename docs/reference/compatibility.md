@@ -1145,17 +1145,14 @@ error, in both.
 
 beancount's lexer reads a lone capital letter (its `CAPITAL` token) only
 before a space, a tab or a `\n`, so one that is the last byte of an input
-with no final newline is an invalid token there: `…\n0861-02-13T` and
-`…open Assets:C A` give `Invalid token: 'T'` and `'A'`. With a final newline
-beancount accepts both. rledger's lexer has no such rule, and what it reports
-depends on the rest of the file. In a file with other parse errors, rledger
-reports the capital as beancount does, since its emulation of beancount's
-error recovery runs there and reads beancount's tokens. In an otherwise clean
-file it accepts it: rledger skips that emulation where its own parse finds
-no error, and lexing every clean file again to catch this case would cost
-every parse more than it is worth. No overlay: the parity harnesses count such
-an input as it comes out (`scripts/compat-beancount-oracle-drift.py` counts
-the clean ones as a known gap).
+with no final newline (`\r`s after it included) is an invalid token there:
+`…\n0861-02-13T` and `…open Assets:C A` give `Invalid token: 'T'` and `'A'`.
+With a final newline beancount accepts both. rledger reports the same
+invalid token, in a file with other parse errors and in an otherwise clean
+one alike: on a clean file it runs its emulation of beancount's parser only
+when the last byte, past any `\r`s, is a capital no letter comes right before,
+a check of the last few bytes. This is no longer a difference (#3233); the
+section stays so the overlay list keeps its numbering.
 
 ### P14. An Expression Nested Past beancount's Parser Stack
 

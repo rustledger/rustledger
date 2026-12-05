@@ -884,7 +884,10 @@ use crate::types::{Error, LedgerOptions};
 /// v179: loader v93. A LAYOUT change: spans archive as two `u32` offsets, a
 /// posting's comment lists as one box, and a transaction's tags, links and
 /// trailing comments as one box.
-pub const CACHE_VERSION: u32 = 179;
+/// v180: loader v94 (#3233): a capital letter at the very end of an input
+/// with no final newline is a parse error in an otherwise clean file, which
+/// an older entry replays without.
+pub const CACHE_VERSION: u32 = 180;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -916,7 +919,7 @@ pub const CACHE_VERSION: u32 = 179;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 93;
+const LOADER_CACHE_VERSION_PIN: u32 = 94;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

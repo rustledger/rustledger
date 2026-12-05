@@ -525,13 +525,6 @@ user-login = "cuviper"
 user-name = "Josh Stone"
 
 [[publisher.object]]
-version = "0.39.1"
-when = "2026-04-21"
-user-id = 4415
-user-login = "philipc"
-user-name = "Philip Craig"
-
-[[publisher.object]]
 version = "0.40.0"
 when = "2026-08-01"
 user-id = 4415
@@ -657,22 +650,8 @@ user-login = "BurntSushi"
 user-name = "Andrew Gallant"
 
 [[publisher.regex-automata]]
-version = "0.3.9"
-when = "2023-09-30"
-user-id = 189
-user-login = "BurntSushi"
-user-name = "Andrew Gallant"
-
-[[publisher.regex-automata]]
 version = "0.4.19"
 when = "2026-11-18"
-user-id = 189
-user-login = "BurntSushi"
-user-name = "Andrew Gallant"
-
-[[publisher.regex-syntax]]
-version = "0.7.5"
-when = "2023-08-26"
 user-id = 189
 user-login = "BurntSushi"
 user-name = "Andrew Gallant"
@@ -934,11 +913,6 @@ when = "2026-10-30"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
 [[publisher.wasm-encoder]]
-version = "0.262.0"
-when = "2026-10-13"
-trusted-publisher = "github:bytecodealliance/wasm-tools"
-
-[[publisher.wasm-encoder]]
 version = "0.263.0"
 when = "2026-10-30"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
@@ -949,18 +923,13 @@ when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
 [[publisher.wasm-metadata]]
-version = "0.262.0"
-when = "2026-10-13"
-trusted-publisher = "github:bytecodealliance/wasm-tools"
-
-[[publisher.wasm-metadata]]
 version = "0.263.0"
 when = "2026-10-30"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
-[[publisher.wasmparser]]
-version = "0.262.0"
-when = "2026-10-13"
+[[publisher.wasm-metadata]]
+version = "0.264.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
 [[publisher.wasmparser]]
@@ -1170,43 +1139,43 @@ when = "2026-04-17"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
 
 [[publisher.wit-bindgen]]
-version = "0.63.0"
-when = "2026-10-14"
+version = "0.64.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
 
 [[publisher.wit-bindgen-core]]
-version = "0.63.0"
-when = "2026-10-14"
+version = "0.64.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
 
 [[publisher.wit-bindgen-rust]]
-version = "0.63.0"
-when = "2026-10-14"
+version = "0.64.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
 
 [[publisher.wit-bindgen-rust-macro]]
-version = "0.63.0"
-when = "2026-10-14"
+version = "0.64.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
 
 [[publisher.wit-component]]
-version = "0.262.0"
-when = "2026-10-13"
+version = "0.263.0"
+when = "2026-10-30"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
 [[publisher.wit-component]]
-version = "0.263.0"
-when = "2026-10-30"
-trusted-publisher = "github:bytecodealliance/wasm-tools"
-
-[[publisher.wit-parser]]
-version = "0.262.0"
-when = "2026-10-13"
+version = "0.264.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
 [[publisher.wit-parser]]
 version = "0.263.0"
 when = "2026-10-30"
+trusted-publisher = "github:bytecodealliance/wasm-tools"
+
+[[publisher.wit-parser]]
+version = "0.264.0"
+when = "2026-12-02"
 trusted-publisher = "github:bytecodealliance/wasm-tools"
 
 [[publisher.witx]]

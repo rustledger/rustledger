@@ -105,6 +105,10 @@ carries a CycloneDX SBOM, `rustledger-v<VERSION>.cdx.json`, listing every crate
 
 ### Nightly builds
 
+::: warning Unstable
+Nightly builds are unstable snapshots of `main`, built automatically and untested beyond CI. They may contain bugs or unfinished features, and anything new in them may change before a release. Use a release for your real books.
+:::
+
 A build of `main` is published most nights to
 [rustledger/rustledger-nightly](https://github.com/rustledger/rustledger-nightly/releases),
 with the same platforms and assets as a release, named `rustledger-nightly-<target>`:
@@ -112,6 +116,12 @@ with the same platforms and assets as a release, named `rustledger-nightly-<targ
 ```bash
 curl -LO https://github.com/rustledger/rustledger-nightly/releases/latest/download/rustledger-nightly-x86_64-unknown-linux-gnu.tar.gz
 gh attestation verify rustledger-nightly-x86_64-unknown-linux-gnu.tar.gz --repo rustledger/rustledger
+```
+
+With Nix, the nightly repository is a flake that always points at the newest build:
+
+```bash
+nix run github:rustledger/rustledger-nightly
 ```
 
 A nightly reports itself as `rledger <version>-nightly.<YYYYMMDD>+<commit>`.

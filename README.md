@@ -90,6 +90,21 @@ ______________________________________________________________________
 
 <sub>Missing your platform? [Open an issue](https://github.com/rustledger/rustledger/issues/new) to request it.</sub>
 
+### Nightly builds
+
+> [!WARNING]
+> Nightly builds are **unstable** snapshots of `main`, built automatically and untested beyond CI. They may contain bugs or unfinished features, and anything new in them may change before a release. Don't rely on them for your real books: use a release from the table above. If a nightly breaks, [open an issue](https://github.com/rustledger/rustledger/issues/new) and include the output of `rledger --version`.
+
+The newest build of `main` is published most nights to [rustledger/rustledger-nightly](https://github.com/rustledger/rustledger-nightly/releases), for the same platforms as a release:
+
+| Platform | Command |
+|----------|---------|
+| **Nix** | `nix run github:rustledger/rustledger-nightly` |
+| **Linux x86_64** | `curl -LO https://github.com/rustledger/rustledger-nightly/releases/latest/download/rustledger-nightly-x86_64-unknown-linux-gnu.tar.gz` |
+| **Other platforms** | Asset list and checksum/attestation verification in the [nightly README](https://github.com/rustledger/rustledger-nightly#download) |
+
+A nightly identifies itself as `rledger <version>-nightly.<YYYYMMDD>+<commit>`. Only the newest 14 are kept.
+
 **Coming from Python beancount?** See the [Migration Guide](docs/migration/index.md) for command equivalents and plugin mapping.
 
 ## AI & agents

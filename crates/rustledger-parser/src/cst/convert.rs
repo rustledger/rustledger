@@ -5785,9 +5785,35 @@ fn posting_line_check(
         // 2024-02-30}`) is reported by `report_invalid_dates`. beancount's
         // builder checks the cost spec it reads before the line's first
         // syntax error, and a grammatical line's posting (#3233).
-        if first_prior.is_none() {
+        // The end of the cost spec, when the line through its closing brace
+        // is grammatical: beancount has reduced the spec, and checked it,
+        // whatever fails after it. rledger can report that later failure
+        // from the end of the units on (an earlier pass's `trailing tokens
+        // after posting amount` over `{2 USD, 3 USD} 5`), so its own
+        // defect's start does not say where the line stopped being read.
+        let spec_read_to = tokens
+            .iter()
+            .position(|(k, _)| matches!(k, K::R_BRACE | K::R_DOUBLE_BRACE))
+            .filter(|&k| {
+                super::directive_header::first_posting_defect(
+                    &tokens[..=k],
+                    tokens[k].1.end,
+                    stripped,
+                )
+                .is_none()
+            })
+            .map(|k| tokens[k].1.end);
+        // Where the line stops being read: nowhere on a grammatical line,
+        // else after the cost spec where it was read, else at the defect.
+        let defect_at = match (&defect, first_prior, spec_read_to) {
+            (None, None, _) => None,
+            (Some(d), None, Some(end)) => Some(d.range.start.max(end)),
+            (Some(d), None, None) => Some(d.range.start),
+            (_, Some(_), Some(end)) => Some(end),
+            (_, Some(_), None) => Some(usize::MAX),
+        };
+        if defect_at != Some(usize::MAX) {
             let mut found = Vec::new();
-            let defect_at = defect.as_ref().map(|d| d.range.start);
             // On a copy: the defect's message below reads `tokens`.
             let mut copy = tokens.clone();
             if let Some(bad) = posting_builder_errors(&mut copy, stripped, defect_at, &mut found)
@@ -8862,24 +8888,22 @@ mod tests {
             ("1 HOOL {2 USD, 3 USD, 4 USD}", 2, 0),
             ("1 HOOL {2 USD, 3 USD} @ -1 USD", 2, 0),
             ("1 HOOL {2 USD, 2024-01-01, 2024-01-02, \"a\", \"b\"}", 2, 0),
-            // beancount also checks a spec the line fails after (`} 5`:
-            // one `Duplicate cost` and the syntax error); rledger's posting
-            // defect starts at the end of the units there, so it does not
-            // yet (#3233, open).
-            ("1 HOOL {2 USD, 3 USD} 5", 0, 1),
-            ("1 HOOL {2 USD, 2024}-01-01, \"lot\"}", 0, 1),
+            // A spec the line fails after is checked all the same (`} 5`:
+            // one `Duplicate cost` and the syntax error).
+            ("1 HOOL {2 USD, 3 USD} 5", 1, 1),
+            ("1 HOOL {2 USD, 2024}-01-01, \"lot\"}", 1, 1),
             ("1 HOOL {2 USD} @ -1 EUR", 2, 0),
             ("HOOL @@ -1 USD", 2, 0),
             ("HOOL {2 USD} @@ 1 EUR", 1, 0),
             ("1 HOOL {{2 # 3 USD, 4 USD}}", 2, 0),
             // A line that fails inside the cost spec: nothing of the
-            // builder's. (One that fails after it, `@ -1 USD x`, keeps the
-            // spec's `Duplicate cost` in beancount: open, as above.)
+            // builder's. One that fails after it keeps the spec's
+            // `Duplicate cost`, and none of the posting's (`@ -1 USD x`).
             ("1 HOOL {2 USD, 3 USD, 4 x}", 0, 1),
             // A number beancount's lexer rejects in the spec (`0,1`): the
             // spec is never reduced, so nothing of the builder's.
             ("1 HOOL {2 USD, 2024-0,1-01, \"lot\"}", 0, 1),
-            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 0, 1),
+            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 1, 1),
         ] {
             let src = format!("{p}{posting}\n  Assets:B\n");
             let errors = parse_via_cst(&src).errors;

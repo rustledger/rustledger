@@ -1,0 +1,179 @@
+# Every property test, run deep, every night, on Linux and Windows.
+#
+# A property test that runs a few hundred random cases per PR is a coin flip
+# against a bug only some inputs trigger: #3296's formatter regression failed
+# `test_lsp_formatting_keeps_meaning_on_broken_ledgers` about one run in
+# three, passed on the PR's own CI, and only showed up afterwards. Here each
+# property runs at its default case count times RLEDGER_PROPTEST_MULTIPLIER
+# (see crates/rustledger-proptest), so tonight's random cases are many times
+# more than any PR's.
+#
+# Windows as well as Linux because the two differ where these tests are
+# fragile: the default test-thread stack (the ledger generator overflowed it
+# on Windows and macOS first), and path and line-ending handling. Linux sets
+# RUST_MIN_STACK like ci.yml's Test leg; Windows does not, like ci.yml's
+# lsp-platform job, so each mirrors the PR job it backs up.
+#
+# A failure: the job is red, the run's artifact holds the logs and every new
+# `proptest-regressions` seed, and ONE tracking issue ("Property tests:
+# nightly deep run failed", found by its marker, the way dependency-updates.yml
+# keeps its issue) is created or updated with each failing test's minimal
+# input, the seed to commit, and the exact command that reproduces it.
+# nightly-health.yml derives its list from every scheduled workflow, so this
+# one is watched there without being registered.
+#
+# Never passes vacuously: scripts/property-nightly.py derives what must run
+# from the sources that call `rustledger_proptest::config!(`, and fails if a
+# property never started, ran at anything but its default times the
+# multiplier, or a test binary died without reporting.
+#
+# Multipliers, measured: see the matrix below. Reproduce a failure with the
+# command in the issue, or:
+#   gh workflow run property-nightly.yml -f multiplier=<n>
+# Prove the failure path end to end (plants an always-failing property and
+# writes the tracking issue, marked as planted):
+#   gh workflow run property-nightly.yml -f plant_failure=true
+name: Property Nightly
+on:
+  schedule:
+    # 02:00 UTC: before the 03:00-05:30 nightlies, and finished well before
+    # nightly-health (08:00) reads the night's results.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      multiplier:
+        description: 'Case-count multiplier for both platforms (empty = the per-platform default)'
+        required: false
+        default: ''
+        type: string
+      plant_failure:
+        description: 'Add an always-failing property, to prove the artifact and issue path'
+        required: false
+        default: false
+        type: boolean
+  # A change to the script or this file runs the SELF-TEST only: no deep run,
+  # no token, no issue. Same split as nightly-health.yml.
+  pull_request:
+    paths:
+      - 'scripts/property-nightly.py'
+      - '.github/workflows/property-nightly.yml'
+permissions:
+  contents: read
+concurrency:
+  group: property-nightly-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+defaults:
+  run:
+    shell: bash
+jobs:
+  self-test:
+    name: Self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Self-test
+        run: python3 -I scripts/property-nightly.py --self-test
+
+  deep:
+    name: Deep run (${{ matrix.platform }})
+    needs: [self-test]
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false # one platform's failure must not hide the other's
+      matrix:
+        include:
+          - platform: Linux
+            os: ubuntu-latest
+            multiplier: 20
+            min_stack: '8388608'
+          - platform: Windows
+            os: windows-latest
+            multiplier: 10
+            min_stack: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: property-nightly
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Choose the multiplier
+        id: mult
+        env:
+          # Dispatch input enters only through env and is validated numeric.
+          INPUT: ${{ github.event.inputs.multiplier || '' }}
+          DEFAULT: ${{ matrix.multiplier }}
+        run: |
+          set -euo pipefail
+          m="${INPUT:-$DEFAULT}"
+          [[ "$m" =~ ^[1-9][0-9]*$ ]] || { echo "::error::multiplier must be a positive integer, got '$m'"; exit 1; }
+          echo "value=$m" >> "$GITHUB_OUTPUT"
+      - name: Run the property tests deep
+        env:
+          MULTIPLIER: ${{ steps.mult.outputs.value }}
+          PLANT: ${{ github.event.inputs.plant_failure == 'true' && '--plant' || '' }}
+          RUST_MIN_STACK: ${{ matrix.min_stack }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # An empty RUST_MIN_STACK is not "unset": drop it so Windows keeps
+          # the platform default, as in ci.yml's lsp-platform job.
+          [ -n "$RUST_MIN_STACK" ] || unset RUST_MIN_STACK
+          # shellcheck disable=SC2086 # PLANT is one flag or nothing
+          python -I scripts/property-nightly.py run --out "$RUNNER_TEMP/property" \
+            --multiplier "$MULTIPLIER" $PLANT -- --all-features
+      - name: Upload logs, summary and new regression seeds
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: property-nightly-${{ matrix.platform }}
+          path: ${{ runner.temp }}/property
+          if-no-files-found: warn
+          retention-days: 30
+
+  report:
+    name: Report
+    needs: [deep]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # the tracking issue, written only by a failing run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: property-nightly-*
+          path: ${{ runner.temp }}/results
+      - name: Report and update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # The scheduled run on main writes the issue; so does a dispatch on
+          # main, and a planted dispatch anywhere (its body says it is planted).
+          # A plain dispatch on a branch only reports here.
+          PUBLISH: ${{ (github.event_name == 'schedule' || github.ref == 'refs/heads/main' || github.event.inputs.plant_failure == 'true') && '--publish' || '' }}
+        run: |
+          set -euo pipefail
+          r="$RUNNER_TEMP/results"
+          # shellcheck disable=SC2086 # PUBLISH is one flag or nothing
+          python3 -I scripts/property-nightly.py report $PUBLISH \
+            --platform "Linux=$r/property-nightly-Linux" \
+            --platform "Windows=$r/property-nightly-Windows"

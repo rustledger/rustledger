@@ -592,6 +592,12 @@ Property tests can take longer. Set a shorter case count:
 PROPTEST_CASES=10 cargo test proptest
 ```
 
+`PROPTEST_CASES` sets every property's count; `RLEDGER_PROPTEST_MULTIPLIER=20`
+multiplies each property's own default instead, which is what a deep run
+wants (`property-nightly.yml` runs that way every night). A failing seed is
+written to `crates/<crate>/proptest-regressions/` and replayed first on every
+later run: commit it with the fix.
+
 ### Compatibility tests fail to find beancount
 
 Run inside the nix development shell, which provides beancount and

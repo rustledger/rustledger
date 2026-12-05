@@ -48,7 +48,9 @@ test-cov:
 
 # Run property tests with more iterations
 # (No crate has a `proptest` feature: the property tests are ordinary tests,
-# and PROPTEST_CASES raises their case count.)
+# and PROPTEST_CASES sets every property's case count, via
+# rustledger_proptest::config!. RLEDGER_PROPTEST_MULTIPLIER scales each
+# property's own default instead; property-nightly.yml uses that.)
 test-prop iterations="10000":
     PROPTEST_CASES={{iterations}} cargo test --workspace --all-features
 

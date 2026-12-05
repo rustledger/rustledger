@@ -75,7 +75,7 @@ impl Period {
 /// The ledger is loaded before and after (plugins, booking, validation) and
 /// nothing is written unless the two agree.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// The beancount file to split (uses config default if not specified).
     /// It becomes the root: its options, plugins and includes stay in it.

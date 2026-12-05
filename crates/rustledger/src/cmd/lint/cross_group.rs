@@ -37,7 +37,7 @@ pub mod warning_codes {
 
 /// Report transactions that touch more than one configured account group.
 #[derive(Parser, Debug)]
-#[command(author, version, about)]
+#[command(author, version = crate::VERSION, about)]
 pub struct Args {
     /// Beancount files to scan, including their included files.
     #[arg(value_name = "FILE", required = true)]

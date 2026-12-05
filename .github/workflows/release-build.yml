@@ -23,6 +23,16 @@
 # cross, PGO (macOS, Windows) and packaging steps before a tag, since no PR
 # job builds them.
 #
+# NIGHTLY BUILDS
+# --------------
+# nightly.yml calls this workflow (`workflow_call`) as a dry run with three
+# extra inputs: `asset_tag` names the assets (`nightly`), `build_version` is
+# the version the binaries report (RLEDGER_BUILD_VERSION, see
+# `rustledger::VERSION`) and the wasm / vsix package version, and `attest`
+# signs build provenance even though nothing is released here. nightly.yml
+# then publishes the `release-preview` artifact to rustledger/rustledger-nightly.
+# A tagged release sets none of them, so it builds exactly as before.
+#
 # SECRETS REQUIRED
 # ----------------
 # - BOT_CLIENT_ID / BOT_PRIVATE_KEY: GitHub App for creating release (triggers release-publish.yml)
@@ -43,6 +53,34 @@ on:
         required: false
         type: boolean
         default: false
+  # nightly.yml (see NIGHTLY BUILDS above). `tag` and `dry_run` mean what they
+  # mean for a dispatch; nightly.yml passes the commit SHA and `true`.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Ref to build (a SHA, branch or tag)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build every artifact, but skip the version check and create no release'
+        required: false
+        type: boolean
+        default: false
+      asset_tag:
+        description: 'Version label in asset names (default: the tag, or v0.0.0-dry-run for a dry run)'
+        required: false
+        type: string
+        default: ''
+      build_version:
+        description: 'Version the binaries report (RLEDGER_BUILD_VERSION) and the wasm/vsix package version; empty for a release'
+        required: false
+        type: string
+        default: ''
+      attest:
+        description: 'Attest build provenance in a dry run too (nightly builds)'
+        required: false
+        type: boolean
+        default: false
 # Read-only. The one job that writes, `release`, authenticates with the GitHub
 # App token (so that its release event triggers release-publish.yml), never
 # with GITHUB_TOKEN, and nothing here publishes to crates.io, so no job needs
@@ -55,7 +93,12 @@ env:
   # The version in asset names and package versions. A dry run's ref can be a
   # branch such as `release/v1.2.3`, whose `/` would break the archive paths
   # and which `vsce` and npm reject as a version, so it gets a fixed semver.
-  ASSET_TAG: ${{ inputs.dry_run && 'v0.0.0-dry-run' || inputs.tag || github.ref_name }}
+  # A nightly passes its own label (`asset_tag`).
+  ASSET_TAG: ${{ inputs.asset_tag || (inputs.dry_run && 'v0.0.0-dry-run') || inputs.tag || github.ref_name }}
+  # The version the binaries report instead of the crate version
+  # (`rustledger::VERSION`, `rustledger_lsp::VERSION`). Empty, which the code
+  # treats as unset, for everything but a nightly.
+  RLEDGER_BUILD_VERSION: ${{ inputs.build_version }}
   # The oldest glibc the Linux glibc binaries may need (cargo-zigbuild's
   # `<triple>.<version>` target), checked by scripts/check-glibc-floor.sh.
   GLIBC_FLOOR: '2.28'
@@ -384,6 +427,32 @@ jobs:
                       d = date(2000, 1, 1) + timedelta(days=i // 10)
                       f.write(f'{d} * "P{i % 100}" "T{i}"\n  {random.choice(acc[2:4])}  {round(random.uniform(5, 500), 2)} USD\n  {random.choice(acc[:2])}\n\n')
           EOF
+      - name: Check the reported version
+        # The binaries must say what they are: a nightly, its build version
+        # (RLEDGER_BUILD_VERSION); a release, the tag's version. This is the
+        # end-to-end check that the override reaches both `rledger` and
+        # `rledger-lsp`, which read it in two separate constants. A plain dry
+        # run has no expected version to compare.
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RLEDGER_BUILD_VERSION" ]; then
+            want=$RLEDGER_BUILD_VERSION
+          elif [ "$DRY_RUN" != "true" ]; then
+            want=${RELEASE_TAG#v}
+          else
+            echo "dry run without a build version: nothing to compare"; exit 0
+          fi
+          for libc in gnu musl; do
+            for b in rledger rledger-lsp; do
+              got=$("bin/$libc/$b" --version)
+              echo "$libc $b: $got"
+              if [ "$got" != "$b $want" ]; then
+                echo "::error::bin/$libc/$b --version printed '$got', expected '$b $want'"; exit 1
+              fi
+            done
+          done
       - name: Run on Debian 10 and Rocky Linux 8
         run: |
           set -euo pipefail
@@ -450,7 +519,10 @@ jobs:
           wasm-pack build --target web --release
       - name: Prepare package
         run: |
-          VERSION=${ASSET_TAG#v}
+          # A nightly's package version is its build version, without the
+          # `+<sha>` build metadata.
+          VERSION=${RLEDGER_BUILD_VERSION:-${ASSET_TAG#v}}
+          VERSION=${VERSION%%+*}
           cd crates/rustledger-wasm/pkg
           sed -i "s/\"version\": \".*\"/\"version\": \"${VERSION}\"/" package.json
           sed -i 's/"name": "rustledger-wasm"/"name": "@rustledger\/wasm"/' package.json
@@ -507,8 +579,10 @@ jobs:
       - name: Build and package extension
         working-directory: packages/vscode
         run: |
-          # Sync extension version with release tag
-          VERSION=${ASSET_TAG#v}
+          # Sync extension version with release tag (a nightly: its build
+          # version, without the `+<sha>` build metadata).
+          VERSION=${RLEDGER_BUILD_VERSION:-${ASSET_TAG#v}}
+          VERSION=${VERSION%%+*}
           npm pkg set version="$VERSION"
           npm ci
           npm run package
@@ -655,7 +729,7 @@ jobs:
           done
           find subjects -type f | sort
       - name: Attest build provenance
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run || inputs.attest }}
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -668,18 +742,22 @@ jobs:
             artifacts/SHA256SUMS
             subjects/**/*
       - name: Attach the attestation bundle
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run || inputs.attest }}
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           # The Sigstore bundle, for offline verification:
           #   gh attestation verify <file> --bundle rustledger-<tag>.sigstore.json \
           #     --repo rustledger/rustledger
-          cp "$BUNDLE" "artifacts/rustledger-${RELEASE_TAG}.sigstore.json"
+          # (ASSET_TAG is the tag for a release, `nightly` for a nightly.)
+          cp "$BUNDLE" "artifacts/rustledger-${ASSET_TAG}.sigstore.json"
       - name: Dry run stops here
         if: ${{ inputs.dry_run }}
+        env:
+          ATTEST: ${{ inputs.attest || false }}
         run: |
-          echo "::notice::Dry run: skipped attestation, the draft release and publishing. The assets a release would carry are in the release-preview artifact."
+          if [ "$ATTEST" = "true" ]; then what="the draft release and publishing (assets attested)"; else what="attestation, the draft release and publishing"; fi
+          echo "::notice::Dry run: skipped $what. The assets a release would carry are in the release-preview artifact."
       - name: Upload release preview
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -692,6 +770,7 @@ jobs:
             artifacts/*.vsix
             artifacts/*.sha256
             artifacts/*.cdx.json
+            artifacts/*.sigstore.json
             artifacts/SHA256SUMS
             body.md
       - name: List artifacts

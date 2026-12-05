@@ -392,6 +392,65 @@ Trusted-publish tokens are publish-scoped only — they cannot run `npm dist-tag
 
 **Open VSX** also uses GitHub OIDC trusted publishing (`npx ovsx publish --trusted-publishing`), from its own workflow file, `openvsx-publish.yml`, never a job in `release-publish.yml`. A trusted publisher on each registry names one workflow file, and an OIDC token names the file that minted it. crates.io and npm trust `release-publish.yml`; Open VSX trusts `openvsx-publish.yml`. So the Open VSX job, which runs `npx ovsx` with dependencies npm resolves at run time, can mint a token Open VSX accepts and that crates.io and npm both refuse. Moving that job into `release-publish.yml` would hand it the power to publish crates; keep it separate.
 
+## Nightly builds
+
+`nightly.yml` publishes a build of `main` to a separate repository,
+[rustledger/rustledger-nightly](https://github.com/rustledger/rustledger-nightly),
+so this repository's Releases hold only real releases. A nightly is an
+unsupported snapshot of `main`; its README says so and tells users to take a
+release for anything that matters.
+
+**What it builds.** `nightly.yml` calls `release-build.yml` (`workflow_call`)
+as a dry run, so a nightly is built exactly as a release is: the eight targets
+with PGO, cargo-zigbuild and the glibc 2.28 floor, WASM, the FFI component, the
+vsix, the SBOM and `SHA256SUMS`. It passes three inputs a tagged release never
+sets:
+
+| Input | Nightly value | Effect |
+|-------|---------------|--------|
+| `asset_tag` | `nightly` | Asset names: `rustledger-nightly-<target>.tar.gz`, `rustledger-nightly.cdx.json`, ... The names are the same every night, so `releases/latest/download/<asset>` always serves the newest. |
+| `build_version` | `<crate version>-nightly.<YYYYMMDD>+<10-char sha>` | Exported as `RLEDGER_BUILD_VERSION` to every build; `rledger`, `ag-rledger` and `rledger-lsp` report it instead of the crate version (`rustledger::VERSION`, `rustledger_lsp::VERSION`). Also the wasm and vsix package version, without the `+<sha>`. `test-old-glibc` fails the build if a binary does not report it. |
+| `attest` | `true` when publishing | Signs build provenance in this repository, as for a release, so `gh attestation verify <file> --repo rustledger/rustledger` works on a nightly. |
+
+**When it publishes.** Daily at 01:17 UTC, and on dispatch. The `Decide` job
+skips the night when main's HEAD already has a nightly (the commit is recorded
+in each nightly's notes as `<!-- nightly-sha: ... -->`) or when HEAD's required
+checks, `build` and `Python-gated cargo tests`, are not both green. A
+scheduled run publishes; a dispatch publishes only with `publish=true`:
+
+```bash
+# Dry run from any branch: builds everything, renders the notes, publishes nothing.
+gh workflow run nightly.yml --ref <branch>
+# Publish now, from main (force skips the same-commit and green-checks gates).
+gh workflow run nightly.yml --ref main -f publish=true
+gh workflow run nightly.yml --ref main -f publish=true -f force=true
+```
+
+**What it publishes.** A release tagged `nightly-YYYY-MM-DD` (a second build
+the same day gets `.2`, then `.3`), not a prerelease and marked latest, with
+every asset a release carries plus the Sigstore bundle
+`rustledger-nightly.sigstore.json`. The notes give the commit, the
+`--version` string, the commits since the previous nightly (titles with links
+to their PRs here) and the workflow run. Only the newest 14 nightlies are
+kept; older releases are deleted together with their tags, which is why
+immutable releases stay **off** in the nightly repository.
+
+**What it never does.** Publish to crates.io, npm, Homebrew, Scoop, winget,
+COPR, AUR, Open VSX or Docker. Those all hang off `release-publish.yml`, which
+listens for releases of this repository only.
+
+**Access.** The publish job uses the release workflow's GitHub App
+(`BOT_CLIENT_ID` / `BOT_PRIVATE_KEY`, `rustledger-bot`), scoped to
+`rustledger-nightly` with `contents: write`. The App is installed on all of
+the organization's repositories, which covers `rustledger-nightly`. If that
+installation is ever narrowed to selected repositories, add
+`rustledger-nightly` to it (Organization settings → GitHub Apps →
+rustledger-bot → Configure → Repository access), or the publish step fails
+with a token error.
+
+A failing or silent nightly shows up in the Nightly Health issue like any other
+scheduled workflow (`scripts/nightly-health.py` finds every `schedule:`).
+
 ## Workflow files
 
 | File | Purpose |
@@ -400,6 +459,7 @@ Trusted-publish tokens are publish-scoped only — they cannot run `npm dist-tag
 | `release-publish.yml` | Distributes to crates.io, npm, Docker, Scoop, COPR, AUR, winget (Homebrew autobumps separately) |
 | `openvsx-publish.yml` | Publishes the release's vsix to Open VSX (trusted publishing, its own file on purpose) |
 | `release-test.yml` | Runs after Release Publish completes; verifies the published channels serve the new version |
+| `nightly.yml` | Daily build of `main` through `release-build.yml`, published to rustledger/rustledger-nightly (see [Nightly builds](#nightly-builds)) |
 
 ## Adding a new workspace crate
 

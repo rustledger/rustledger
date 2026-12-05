@@ -34,7 +34,7 @@ mod stats;
 /// Debugging tool for beancount files.
 #[derive(Parser, Debug)]
 #[command(name = "bean-doctor")]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// Generate shell completions and exit
     #[arg(long, value_name = "SHELL", hide = true)]

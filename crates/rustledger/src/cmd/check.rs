@@ -94,7 +94,7 @@ pub struct JsonOutput {
 
 /// Validate beancount files and report errors.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// The beancount file to check (uses config default if not specified)
     #[arg(value_name = "FILE")]

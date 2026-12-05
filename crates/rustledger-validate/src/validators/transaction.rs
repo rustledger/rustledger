@@ -96,6 +96,12 @@ pub fn validate_transaction_late(
     location: Option<(rustledger_parser::Span, u16)>,
     errors: &mut Vec<ValidationError>,
 ) {
+    // This transaction's account errors (presence, open/close dates), each
+    // with its account: listed in account order once the postings are read,
+    // as beancount lists them (it checks the sorted set of accounts an entry
+    // references: `Liabilities:X` then `Assets:Y` written is `Assets:Y`
+    // first; #3231). Empty, and so free, on a clean transaction.
+    let mut account_errors: Vec<(&str, ValidationError)> = Vec::new();
     for (i, posting) in txn.postings.iter().enumerate() {
         // Presence and the open/close dates are judged once per account per
         // transaction, as beancount does (it checks the set of accounts an
@@ -111,12 +117,21 @@ pub fn validate_transaction_late(
             Some(account_state) => validate_account_lifecycle(txn, posting, account_state, errors),
             None => push_account_not_open(state, &posting.account, txn.date, "Account", errors),
         }
-        if errors.len() > before && !first_posting_to_account(txn, i) {
-            errors.truncate(before);
+        if errors.len() > before {
+            if first_posting_to_account(txn, i) {
+                account_errors.extend(errors.drain(before..).map(|e| (posting.account.as_str(), e)));
+            } else {
+                errors.truncate(before);
+            }
         }
         if let Some(account_state) = account_state {
             validate_posting_currency(state, txn, posting, account_state, errors);
         }
+    }
+    if !account_errors.is_empty() {
+        // Stable: one account's errors keep their order.
+        account_errors.sort_by(|a, b| a.0.cmp(b.0));
+        errors.extend(account_errors.into_iter().map(|(_, e)| e));
     }
 
     // The early phase's held judgments of this transaction's postings: late

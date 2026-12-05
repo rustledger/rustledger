@@ -84,6 +84,9 @@ option \"operating_currency\" \"USD\"
             ("E2001", 27),
             ("E2001", 28),
             ("E1002", 5),
+            // rledger's own: `Assets:A` is closed holding a balance, which
+            // beancount does not check. With the other open/close findings.
+            ("E1004", 23),
             ("E1001", 9),
             ("E1001", 17),
             ("E1001", 18),
@@ -169,5 +172,31 @@ fn test_process_lists_booking_errors_first_and_unbalanced_last() {
             ("E3004", 8),
             ("E3001", 8),
         ])
+    );
+}
+
+/// Within one transaction, its unknown accounts in account order, once each,
+/// as bean-check lists them (it checks the sorted set of accounts the entry
+/// references), whatever order the postings name them in.
+#[test]
+fn test_process_lists_a_transactions_unknown_accounts_in_account_order() {
+    let source = "\
+2024-01-01 open Assets:A
+2024-01-02 *
+  Liabilities:Nope  1 USD
+  Assets:Nope  1 USD
+  Liabilities:Nope  1 USD
+  Assets:A
+";
+    let ledger_errors = codes_and_lines(source);
+    assert_eq!(ledger_errors, pairs(&[("E1001", 2), ("E1001", 2)]));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("ledger.beancount");
+    std::fs::write(&path, source).expect("write");
+    let ledger = load(&path, &LoadOptions::default()).expect("loads");
+    let messages: Vec<&str> = ledger.errors.iter().map(|e| e.message.as_str()).collect();
+    assert!(
+        messages[0].contains("Assets:Nope") && messages[1].contains("Liabilities:Nope"),
+        "{messages:?}"
     );
 }

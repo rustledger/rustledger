@@ -611,9 +611,12 @@ pub fn overlaid_slots(src: &str) -> Vec<(u32, &'static str)> {
 }
 
 /// Whether rledger's gate skips the oracle on `src`: its own parse reports
-/// no error. The drift check holds the gate to the reference.
+/// no error, and `src` is none of the clean files the oracle runs on anyway
+/// ([`runs_on_a_clean_file`]). The drift check holds the gate to the
+/// reference.
 pub fn gate_skips_grammar(src: &str) -> bool {
     super::without_reconciliation(|| crate::parse(src).errors.is_empty())
+        && !runs_on_a_clean_file(src)
 }
 
 /// The beancount reference's verdict on `source` (the text as given, a
@@ -672,6 +675,35 @@ pub fn may_exhaust_the_stack(source: &str) -> bool {
     source.len() - line_start >= SHORTEST_EXHAUSTING_LINE
 }
 
+/// Whether `source` may end in a capital letter beancount's lexer rejects:
+/// its last byte, past any `\r`s, is an ASCII capital no letter comes right
+/// before, with no `\n` after it. beancount reads a lone capital (its
+/// `CAPITAL` token) only before a space, a tab or a `\n`, so one at the very
+/// end of the input is an invalid token there (`2229-4/3G`, `...\n  G`), and
+/// with a final newline it is not (compatibility.md P13, #3233). One check of
+/// the last bytes: a clean file pays nothing more. Conservative: `Assets:C`
+/// at the end passes it, and the oracle then finds nothing there.
+fn may_end_in_a_lone_capital(source: &str) -> bool {
+    let b = source.trim_end_matches('\r').as_bytes();
+    match b {
+        [.., before, last] => last.is_ascii_uppercase() && !before.is_ascii_alphabetic(),
+        [last] => last.is_ascii_uppercase(),
+        [] => false,
+    }
+}
+
+/// Whether the oracle runs on `source` where rledger's own parse finds no
+/// error in it: beancount's verdict may still differ there in the two ways
+/// its lexer and parser disagree with rledger's on a clean file, a capital
+/// at the end of the input ([`may_end_in_a_lone_capital`], P13) and an
+/// expression nested past its parser's stack ([`may_exhaust_the_stack`],
+/// P14). Everywhere else a clean file is clean to beancount too, which
+/// `scripts/compat-beancount-oracle-drift.py` checks on every input of the
+/// parity corpora (through [`gate_skips_grammar`]).
+pub fn runs_on_a_clean_file(source: &str) -> bool {
+    may_end_in_a_lone_capital(source) || may_exhaust_the_stack(source)
+}
+
 /// [`reconcile_errors`], with `reference` ([`full_reference`] of `source`)
 /// already computed.
 pub fn reconcile_errors_with(
@@ -679,18 +711,16 @@ pub fn reconcile_errors_with(
     errors: Vec<ParseError>,
     reference: &Reference,
 ) -> Vec<ParseError> {
-    if errors.is_empty() && !reference.exhausted() {
+    if errors.is_empty() && reference.slots.is_empty() {
         // Where rledger reports nothing, beancount's grammar rejects nothing
-        // either (its overlaid reference has no syntax slot) on every input of
-        // the parity corpora: `scripts/compat-beancount-oracle-drift.py`
-        // checks that on each of them, so a clean file pays nothing for the
-        // oracle. Only beancount's lexer can disagree there (a capital at the
-        // end of the input, P13 in `docs/reference/compatibility.md`), on 20
-        // fuzz inputs, which the check counts. And beancount's parser can run
-        // out of stack on an expression nested about 10,000 deep, which
-        // rledger reads whole: the caller runs the oracle where that can
-        // happen ([`may_exhaust_the_stack`]), and the reconciliation below
-        // reports it (#3188).
+        // either (its overlaid reference has no slot) on every input of the
+        // parity corpora: `scripts/compat-beancount-oracle-drift.py` checks
+        // that on each of them, so a clean file pays nothing for the oracle.
+        // The two exceptions, a capital at the end of the input that
+        // beancount's lexer rejects (P13) and an expression nested past its
+        // parser's stack (P14, #3188), the caller runs the oracle for
+        // ([`runs_on_a_clean_file`]), and the reconciliation below reports
+        // what it finds.
         return errors;
     }
     let set = overlays::Overlays::new();
@@ -903,6 +933,18 @@ mod tests {
     /// The newline scan measures every line, the first and the last (with
     /// or without a final `\n`) included, and a line exactly
     /// `SHORTEST_EXHAUSTING_LINE` long counts while one byte shorter does not.
+    /// The capital check reads the last bytes only: a capital last (past
+    /// any `\r`s) with no letter right before it, and no `\n` after.
+    #[test]
+    fn test_may_end_in_a_lone_capital_reads_the_last_bytes() {
+        for yes in ["G", "2229-4/3G", "x\n  G", "x G\r", "1G", ":G"] {
+            assert!(may_end_in_a_lone_capital(yes), "{yes:?}");
+        }
+        for no in ["", "G\n", "x USD", "Gx", "x\n", "x G \n", "x G\r\n"] {
+            assert!(!may_end_in_a_lone_capital(no), "{no:?}");
+        }
+    }
+
     #[test]
     fn test_may_exhaust_the_stack_line_boundaries() {
         let at = "x".repeat(SHORTEST_EXHAUSTING_LINE);

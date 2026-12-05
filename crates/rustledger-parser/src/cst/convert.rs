@@ -1423,18 +1423,19 @@ impl<'s> Conversion<'s> {
         // builds, the reference the reconciliation below uses too. A file with
         // no error is one beancount's grammar reads whole, so every push and
         // pop in the tree takes effect, and the oracle is not run for it, unless
-        // a line is long enough to hold an expression nested too deep for
-        // beancount's parser, which gives up on the whole file there and which
-        // rledger reads whole (#3188): the oracle says whether this file holds
-        // one, and its reference is used only if it does.
+        // beancount may still reject it: a line long enough to hold an
+        // expression nested too deep for its parser, which gives up on the
+        // whole file there and which rledger reads whole (#3188), or a capital
+        // at the very end that its lexer rejects (P13, #3233). The oracle says
+        // whether this file holds either, and its reference is used only if
+        // it reports something.
         let oracle_on = outermost && super::oracle::enabled();
         let reference = if !oracle_on {
             None
         } else if !errors.is_empty() {
             Some(super::oracle::beancount::full_reference(source))
-        } else if super::oracle::beancount::may_exhaust_the_stack(source) {
-            Some(super::oracle::beancount::full_reference(source))
-                .filter(super::oracle::Reference::exhausted)
+        } else if super::oracle::beancount::runs_on_a_clean_file(source) {
+            Some(super::oracle::beancount::full_reference(source)).filter(|r| !r.slots.is_empty())
         } else {
             None
         };

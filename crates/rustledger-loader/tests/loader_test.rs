@@ -315,6 +315,48 @@ fn test_glob_error_is_located_at_its_include() {
     );
 }
 
+/// A missing include (E0001) is located at the `include` that names it, where
+/// bean-check 3.2.3 reports it at `<load>:0`: a documented difference
+/// (compatibility.md L-10, #3234), which the semantic differential normalizes
+/// (`LOCATED_LOAD_ERRORS` in `scripts/semantic_parity_hooks.py`).
+#[test]
+fn test_missing_include_is_located_at_its_include() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.beancount");
+    std::fs::write(
+        &main,
+        "2024-01-01 open Assets:A\n\ninclude \"missing.beancount\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        located_load_error(&main, Loader::new(), "E0001"),
+        ("main.beancount".to_string(), 3, 1)
+    );
+}
+
+/// A missing documents root (E7006) is located at the `option "documents"`
+/// that names it, where bean-check 3.2.3 reports it in its file at line 0
+/// (compatibility.md L-10, #3234).
+#[test]
+fn test_missing_documents_root_is_located_at_its_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.beancount");
+    std::fs::write(
+        &main,
+        "2024-01-01 open Assets:A\noption \"documents\" \"nosuchdir\"\n",
+    )
+    .unwrap();
+    let raw = Loader::new().load(&main).expect("loads");
+    let ledger = process(raw, &LoadOptions::default()).expect("process");
+    let err = ledger
+        .errors
+        .iter()
+        .find(|e| e.code == "E7006")
+        .unwrap_or_else(|| panic!("an E7006, got {:?}", ledger.errors));
+    let location = err.location.as_ref().expect("E7006 has a location");
+    assert_eq!(location.line, 2, "{err:?}");
+}
+
 /// #3238: an include outside the ledger's directory (E0003) is located at
 /// its `include`.
 #[test]

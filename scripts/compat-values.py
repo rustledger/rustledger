@@ -365,12 +365,17 @@ KNOWN_POSTING_DIVERGENCES: dict[tuple[str, str], str] = {
     ("test-cases_IncompleteInputs.PriceMissingNumber.beancount", "price_currency"):
         "negative inferred price refused by design (#1919)",
 
-    # Tracked regression fixture; the booked-value axis has reported it for as
-    # long as it has existed and compat.yml documents it by name.
-    ("issue-520.beancount", "number"): "tracked regression fixture (issue-520)",
-    ("issue-520.beancount", "currency"): "tracked regression fixture (issue-520)",
-    ("issue-520.beancount", "price_number"): "tracked regression fixture (issue-520)",
-    ("issue-520.beancount", "price_currency"): "tracked regression fixture (issue-520)",
+    # The `currency_accounts` plugin's posting order (compatibility.md, Plugin
+    # Differences, "The `currency_accounts` Plugin"): both tools add the same
+    # neutralizing postings with the same amounts, beancount ahead of each
+    # currency group's next one, rledger after the written ones. The postings
+    # are compared by position, so each field of the moved postings differs.
+    # Nothing else differs on this fixture (#3234: run against beancount
+    # 3.2.3, the posting order is the only difference).
+    ("issue-520.beancount", "number"): "currency_accounts posting order (documented)",
+    ("issue-520.beancount", "currency"): "currency_accounts posting order (documented)",
+    ("issue-520.beancount", "price_number"): "currency_accounts posting order (documented)",
+    ("issue-520.beancount", "price_currency"): "currency_accounts posting order (documented)",
     # The `{# total}` / `{per # }` compound-cost divergence, DECIDED in #1943:
     # we keep our behavior. beancount treats a `#` spec as incomplete and
     # solves it from the residual, discarding the written number when the two

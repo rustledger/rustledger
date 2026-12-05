@@ -43,8 +43,8 @@ UNPOPPED_PUSH = frozenset({"P0021", "P0023"})
 #: does not exist (`E7006`): rledger reports each on the `include` or
 #: `option "documents"` line that names it, beancount nowhere (`<load>:0`,
 #: `File glob "..." does not match any files` for all three include cases,
-#: or its file at line 0). Same finding; the place is placed where beancount
-#: places it.
+#: or its file at line 0). Same finding, placed where beancount places it:
+#: a documented difference of place only (compatibility.md L-10, #3234).
 LOCATED_LOAD_ERRORS = frozenset({"E0001", "E0005", "E0006", "E7006"})
 
 

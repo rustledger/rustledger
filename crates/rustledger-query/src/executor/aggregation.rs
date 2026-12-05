@@ -673,10 +673,13 @@ impl<'a> Executor<'a> {
                         // picking one would be a divergence with no upstream
                         // behavior to compare against.
                         //
-                        // Registered in `KNOWN_PYTHON_DIVERGENCES`
-                        // (scripts/compat-bql-test.py) with the root-cause
-                        // writeup in tests/compatibility/exclusions.toml, and
-                        // re-verifiable via
+                        // Not masked in the BQL compat suite: its
+                        // `first-balance-by-month` query selects
+                        // `LAST(balance)` too, which makes beanquery evaluate
+                        // `balance` on every row, and the two tools then agree
+                        // (see that query in
+                        // tests/compatibility/bql-queries.toml). The bug
+                        // itself is re-verifiable via
                         // scripts/verify-first-balance-divergence.py.
                         //
                         // NULLs are skipped, as beanquery's `First.update`

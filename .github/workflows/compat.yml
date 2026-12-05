@@ -826,8 +826,10 @@ jobs:
       # wrong numbers in them passes it silently. For an accounting tool that
       # is the failure that matters most.
       #
-      # Advisory, not gating. One known divergence remains once #1913 lands:
-      # issue-520.beancount, a tracked regression fixture. Flip
+      # Advisory, not gating. Every remaining divergence is pinned with its
+      # documented reason (`KNOWN_POSTING_DIVERGENCES` in the script, and
+      # tests/compatibility/known-value-divergences.json): issue-520.beancount
+      # is the `currency_accounts` plugin's posting order (#3234). Flip
       # `continue-on-error` off once that set is at zero.
       # SEPARATE STEP, and deliberately NOT continue-on-error. The comparison
       # below is advisory; this is not. It asserts the error axis can report a

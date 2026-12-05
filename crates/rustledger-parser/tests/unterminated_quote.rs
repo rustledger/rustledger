@@ -120,11 +120,12 @@ fn test_parse_unterminated_quote_keeps_the_following_directives() {
 }
 
 /// The reported shape: a narration typo. Everything after it is kept, as in
-/// beancount. The transaction itself is kept too, with the invalid token
-/// `"Lunch` (beancount's `Invalid token: '"Lunch'`, its only error there)
-/// reported once; beancount drops it. Keeping it is a deliberate divergence
-/// (Python Compatibility Policy): its postings still get checked, and the
-/// error already marks it.
+/// beancount. The parse keeps the transaction itself too, for the editor,
+/// with the invalid token `"Lunch` (beancount's `Invalid token: '"Lunch'`, its
+/// only error there) reported once. The loader leaves it out of the ledger it
+/// loads, as beancount drops it (`directives_beancount_drops`, #3081), so
+/// `rledger check` reports what bean-check reports: its postings move no
+/// balance (a `balance` after it fails in both).
 #[test]
 fn test_parse_unterminated_narration_keeps_the_rest_of_the_ledger() {
     let src = "2024-01-01 * \"Lunch\n  Assets:A  1 USD\n  Assets:B\n2024-01-02 open Assets:B\n";

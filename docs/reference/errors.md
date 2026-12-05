@@ -33,7 +33,7 @@ ledger.beancount:2: warning[E7010]: Option "account_previous_balances" names a l
 
 `rledger check --format json` gives every diagnostic as a record with its file, line and column range, severity, phase, code and message.
 
-Errors are listed in the order the pipeline raises them, as beancount lists them: load and parse errors first, then a missing document (`E8001`), then the plugins' errors, then the other validation findings. Columns count characters, not bytes.
+Errors are listed in the order bean-check lists them, pass by pass: load and parse errors first, then booking errors (`E3002`, `E4xxx`), a missing document (`E8001`), the plugins' errors, pad (`E2003`) and balance assertions (`E2001`), then the validation passes in beancount's order: open and close (`E1002`, `E1004`), unknown and inactive accounts (`E1001`, `E1003`), currency constraints (`E5002`), duplicate balances (`E2006`), duplicate commodities (`E5004`) and unbalanced transactions (`E3001`). Within a pass, findings come in entry order, and one transaction's unknown accounts in account order. Columns count characters, not bytes.
 
 ## Error Code Categories
 

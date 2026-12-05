@@ -3158,6 +3158,7 @@ name = "rustledger-loader"
 version = "0.24.0"
 dependencies = [
  "blake3",
+ "bytemuck",
  "dhat",
  "glob",
  "jiff",

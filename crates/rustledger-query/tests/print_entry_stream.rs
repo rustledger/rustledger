@@ -351,3 +351,36 @@ fn every_printed_entry_is_in_rledger_formats_canonical_form() {
         }
     }
 }
+
+/// Metadata keys come out in the order the file wrote them, on an entry and
+/// on a posting, as bean-query 0.2.0 prints them (#3232; this expected text
+/// is its output on the same ledger). They were sorted by key.
+#[test]
+fn test_print_writes_metadata_in_source_order() {
+    let ledger = load(
+        "2024-01-01 open Assets:A\n  zz: \"1\"\n  aa: \"2\"\n\
+         2024-01-01 open Assets:B\n\
+         2024-01-02 * \"x\"\n  zz: \"1\"\n  aa: \"2\"\n  \
+         Assets:A  1 USD\n    pz: 1\n    pa: 2\n  Assets:B  -1 USD\n",
+    );
+    assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+    let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+    let result = executor
+        .execute(&parse("PRINT").expect("parses"))
+        .expect("runs");
+    let printed: String = result
+        .rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [Value::String(text)] => text.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        printed,
+        "2024-01-01 open Assets:A\n  zz: \"1\"\n  aa: \"2\"\n\
+         2024-01-01 open Assets:B\n\
+         \n2024-01-02 * \"x\"\n  zz: \"1\"\n  aa: \"2\"\n  \
+         Assets:A   1 USD\n    pz: 1\n    pa: 2\n  Assets:B  -1 USD\n"
+    );
+}

@@ -1145,19 +1145,17 @@ error, in both.
 
 ### P13. A Capital Letter at the End of the Input
 
-beancount's lexer reads a lone capital letter (its `CAPITAL` token) only
-before a space, a tab or a `\n`, so one that is the last byte of an input
-with no final newline is an invalid token there: `…\n0861-02-13T` and
-`…open Assets:C A` give `Invalid token: 'T'` and `'A'`. With a final newline
-beancount accepts both. rledger's lexer has no such rule, and what it reports
-depends on the rest of the file. In a file with other parse errors, rledger
-reports the capital as beancount does, since its emulation of beancount's
-error recovery runs there and reads beancount's tokens. In an otherwise clean
-file it accepts it: rledger skips that emulation where its own parse finds
-no error, and lexing every clean file again to catch this case would cost
-every parse more than it is worth. No overlay: the parity harnesses count such
-an input as it comes out (`scripts/compat-beancount-oracle-drift.py` counts
-the clean ones as a known gap).
+No longer a difference (#3233). beancount's lexer reads a lone capital
+letter (its `CAPITAL` token, a one-letter currency) only before a space, a
+tab or a `\n`, so one that is the last byte of an input with no final
+newline (`\r`s after it included) is an invalid token there:
+`…\n0861-02-13T` and `…open Assets:C A` give `Invalid token: 'T'` and `'A'`.
+rledger reports the same invalid token, in an otherwise clean file too.
+`rledger format` copies a directive holding a parse error as written, so it
+leaves such a file as it is (adding the final newline by hand fixes it in
+both tools). rledger used to accept the capital, so that formatting, which
+writes a final newline on a clean file, would never turn an invalid file into
+a valid one; matching beancount was chosen over that. The section stays so the numbering of the others does not move.
 
 ### P14. An Expression Nested Past beancount's Parser Stack
 

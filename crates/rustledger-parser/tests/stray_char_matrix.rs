@@ -1229,11 +1229,14 @@ fn test_parse_evaluates_stacked_signs_in_a_posting_amount() {
 /// follows it, so before a `\r` it is an invalid token, here too.
 ///
 /// At the very end of a file with no final newline beancount rejects it as
-/// well, and we deliberately do not: `rledger format` adds the newline, after
-/// which the file is valid in both, so reporting it would make formatting not
-/// idempotent (it was found that way, by the fuzz corpus).
+/// well, and so does rledger (compatibility.md P13, #3233). `rledger format`
+/// copies a directive holding a parse error as written, so it leaves such a
+/// file as it is, and formatting stays idempotent. (It was accepted at the
+/// end of the file before, so that formatting, which writes a final newline
+/// on a clean file, would never turn an invalid file valid; matching beancount
+/// was chosen over that.)
 #[test]
-fn test_parse_reports_a_one_letter_currency_before_cr_but_not_at_eof() {
+fn test_parse_reports_a_one_letter_currency_before_cr_and_at_eof() {
     for src in [
         "2024-01-01 *\r\n  Assets:A  1 D\r\n  Assets:B\r\n",
         "2024-01-01 price HOOL 1 D\r\n",
@@ -1246,13 +1249,15 @@ fn test_parse_reports_a_one_letter_currency_before_cr_but_not_at_eof() {
             r.errors[0]
         );
     }
+    // With a final newline, valid in both.
+    assert!(parse_both("2024-01-01 price HOOL 1 D\n").errors.is_empty());
     for src in [
         "2024-01-01 price HOOL 1 D",
-        "2024-01-01 price HOOL 1 D\n",
         "2024-01-01 *\n  Assets:A  1 USD\n  Assets:B  -1 D",
         "2024-01-01 open Assets:A\n  kk: H",
     ] {
-        assert!(parse_both(src).errors.is_empty(), "{src:?}");
+        // bean-check 3.2.3: `Invalid token: 'D'` (or `'H'`), one error.
+        assert_eq!(parse_both(src).errors.len(), 1, "{src:?}");
         let once = rustledger_parser::format::format_source(src);
         assert_eq!(
             rustledger_parser::format::format_source(&once),

@@ -16,13 +16,10 @@ agree, before any of rledger's deliberate differences is applied:
   * errors: beancount's `parse_string` syntax errors (line and exact
     message) and lexer errors (line), against the model's;
   * the gate: rledger skips the oracle on an input its own parse reports no
-    error on, so the oracle (with rledger's deliberate differences applied)
-    must find no syntax error on any such input. A lexer error it finds
-    there is a known gap, counted: rledger reads a few lone capitals
-    beancount's lexer rejects (`2229-4/3G`, a capital at the end of the
-    input), and lexing every clean file to catch them would cost every parse
-    far more than they are worth. It is documented as P13 in
-    `docs/reference/compatibility.md`.
+    error on, unless beancount may still reject it there (a capital at the
+    end of the input, P13; an expression nested past its parser's stack,
+    P14: `runs_on_a_clean_file`), so the oracle (with rledger's deliberate
+    differences applied) must find no error at all on an input it skips.
 
 beancount is called as a black box, in ptadiff's forked workers (its C
 parser can crash); ptadiff is loaded as the parity harness loads it (the
@@ -143,15 +140,13 @@ def main():
         ok_tokens = tokens == b["tokens"]
         ok_errors = errors == b["errors"]
         gated = r["gated_slots"]
-        ok_gate = not any(kind != "lexical" for _, kind in gated)
+        ok_gate = not gated
         stats["compared"] += 1
         stats["tokens agree"] += ok_tokens
         stats["errors agree"] += ok_errors
         stats["gated off (rledger reports no error)"] += r["gate_skips_grammar"]
         if not ok_gate:
-            stats["GATE MISSES A BEANCOUNT SYNTAX ERROR"] += 1
-        elif gated:
-            stats["gated off, beancount's lexer rejects a token (known gap)"] += 1
+            stats["GATE MISSES A BEANCOUNT ERROR"] += 1
         if not (ok_tokens and ok_errors and ok_gate):
             stats["DISAGREE"] += 1
             if shown < args.show:

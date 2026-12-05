@@ -1038,22 +1038,7 @@ tracked	425c15f69eaa	match	tests/regressions/issue-593.beancount
 tracked	b7de69b87a5f	match	tests/regressions/issue-775.beancount
 tracked	75e1aaa08472	match	tests/regressions/precision-meta-on-commodity.beancount
 @ fuzz bc-only
-0e8ebc929c7c
-166ce6d2f6df
-357c0f696cb1
-43d5cd90b0a1
-47ced8b464c7
-51176d186aba
-5299cd199bec
-59e38d585d2d
-634b97efa204
-6a19d36d4f50
-7994a3cc26c4
-96c4015f6aca
-aba58d3dcc22
-ada69e51ee7f
 eba853b45f86
-fef640357c09
 @ fuzz crash
 02a09eee0a72
 035b6bae0e57
@@ -1179,8 +1164,6 @@ f9336cc443ab
 f9cf068c0855
 fab0e96c80da
 fd7698fe8b35
-@ fuzz eof
-aa8fdddf79d5
 @ fuzz rl-misses-line
 b604bc22710d
 @ fuzz rl-only
@@ -1525,16 +1508,10 @@ ff1f9b847b11
 ee976010e3fe
 fbefc65af0a9
 @ categories
-5	impl-fewer|oracle:lex:token|indented|NUMBER error
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
-4	impl-fewer|oracle:lex:token|top|DATE error
-3	impl-fewer|oracle:lex:token|indented|RPAREN error
 3	impl-more|impl:P0026|top|DATE OPEN
 2	impl-fewer|oracle:ParserError+syn:MINUS|indented|INDENT ACCOUNT
 2	impl-fewer|oracle:ParserError|top|DATE CAPITAL
-2	impl-fewer|oracle:lex:token|indented|COLON error
-1	eof|impl:P0023|eof|-
-1	impl-fewer|oracle:lex:token|top|NUMBER error
 1	impl-more|impl:P0006|top|ACCOUNT
 1	impl-more|impl:P0012|indented|-
 1	impl-more|impl:P0012|indented|DATE CLOSE

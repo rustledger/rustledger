@@ -435,6 +435,21 @@ to their PRs here) and the workflow run. Only the newest 14 nightlies are
 kept; older releases are deleted together with their tags, which is why
 immutable releases stay **off** in the nightly repository.
 
+**The Nix flake.** The nightly repository is also a Nix flake of the newest
+nightly's prebuilt binaries (`nix run github:rustledger/rustledger-nightly`;
+its README has the rest). `flake.nix` and `package.nix` there change rarely;
+what changes each night is `nightly.json`: the dated tag, the version, the
+commit, and per Nix system the archive URL at the dated tag and its SRI hash
+(the archive's sha256 from `SHA256SUMS`). Linux takes the static musl
+archives, macOS the apple-darwin ones. The publish job writes it (a dry run
+too, into its summary) and, when publishing, commits it to the nightly
+repository through the contents API as `nightly <date> (<sha>)`, skipping the
+commit when the file already says the same. Because the flake names a dated
+tag, the prune cannot break it while `nightly.json` names the newest. The
+flake's nixpkgs input is pinned to the 26.05 stable branch, the last to
+evaluate x86_64-darwin; moving it past 26.05 means dropping x86_64-darwin from
+the systems the publish job writes.
+
 **What it never does.** Publish to crates.io, npm, Homebrew, Scoop, winget,
 COPR, AUR, Open VSX or Docker. Those all hang off `release-publish.yml`, which
 listens for releases of this repository only.

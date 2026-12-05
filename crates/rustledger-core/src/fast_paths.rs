@@ -129,11 +129,15 @@ pub enum FastPath {
     /// marked nothing and no plugin changed the stream. Canonical: remove the
     /// mark from every posting.
     AutomaticMetaSkip,
+    /// Early validation judges a large stream's directives on several
+    /// threads and applies what it found in the stream's order. Canonical:
+    /// one thread walks.
+    ParallelValidation,
 }
 
 impl FastPath {
     /// Every fast path, in pipeline order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::StreamingParse,
         Self::ParallelParse,
         Self::TreelessParse,
@@ -155,6 +159,7 @@ impl FastPath {
         Self::RegisterSplice,
         Self::BalancesReuse,
         Self::AutomaticMetaSkip,
+        Self::ParallelValidation,
     ];
 
     /// A short name for diagnostics.
@@ -182,6 +187,7 @@ impl FastPath {
             Self::RegisterSplice => "register-splice",
             Self::BalancesReuse => "balances-reuse",
             Self::AutomaticMetaSkip => "automatic-meta-skip",
+            Self::ParallelValidation => "parallel-validation",
         }
     }
 
@@ -210,6 +216,7 @@ impl FastPath {
             Self::RegisterSplice => "RLEDGER_FAST_REGISTER_SPLICE",
             Self::BalancesReuse => "RLEDGER_FAST_BALANCES_REUSE",
             Self::AutomaticMetaSkip => "RLEDGER_FAST_AUTOMATIC_META_SKIP",
+            Self::ParallelValidation => "RLEDGER_FAST_PARALLEL_VALIDATION",
         }
     }
 
@@ -239,6 +246,7 @@ impl FastPath {
             Self::RegisterSplice => "RLEDGER_FAST_REGISTER_SPLICE=0",
             Self::BalancesReuse => "RLEDGER_FAST_BALANCES_REUSE=0",
             Self::AutomaticMetaSkip => "RLEDGER_FAST_AUTOMATIC_META_SKIP=0",
+            Self::ParallelValidation => "RLEDGER_FAST_PARALLEL_VALIDATION=0",
         }
     }
 

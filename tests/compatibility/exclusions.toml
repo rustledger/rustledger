@@ -10,6 +10,24 @@
 #   details = "Optional longer explanation"
 
 [[exclusions]]
+pattern = "beancount-lazy-plugins/tests_data_output_some_fund_output.beancount"
+reason = "Display precision from custom amounts (compatibility.md #5), not values"
+details = """
+Every BQL query on this file returns the same values in both tools, rendered
+differently: the file's `custom "valuation"` directives hold amounts written
+to 27-28 decimal places, which inform bean-query's display precision
+(`1000.000000000000000000000000000 USD`) and not rledger's (`1000 USD`), a
+documented difference (compatibility.md #5, BQL Display Precision; the
+semantic differential counts this file as the `custom-display-precision`
+deviation). Checked with the BQL comparison on this file (#3234): 11 queries
+differ, all in rendering only.
+
+It used to be excluded for a balance residual past rust_decimal's 28 digits;
+rledger has reported that residual since #1240 (two-tier balance check), and
+`rledger check` agrees with bean-check on it.
+"""
+
+[[exclusions]]
 pattern = "parser-lima/test-cases_ParserPlugin.Plugin.beancount"
 reason = "Uses beancount.plugins.unrealized removed in v3"
 

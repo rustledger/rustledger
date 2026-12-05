@@ -3555,7 +3555,10 @@ impl<'a> Executor<'a> {
     ///   to USD and EUR, and a position with no price keeps its units (#2826).
     /// - `Value::Amount` for an `Inventory` in the two-argument form, summed
     ///   in the explicit currency. A position that cannot be priced there is
-    ///   left out of that sum (beancount would keep it as its units).
+    ///   left out of that sum. This form is rledger's own: bean-query 0.2.0
+    ///   has no `value(inventory, str)` ("no function matches"). Its
+    ///   counterpart there, `convert(inventory, currency)`, keeps such a
+    ///   position as its units, and so does rledger's `convert` (#3234).
     /// - `Value::Null` when the input is null.
     pub(crate) fn convert_to_market_value(
         &self,
@@ -3664,10 +3667,10 @@ impl<'a> Executor<'a> {
             Value::Inventory(inv) => {
                 // The one-argument form returned above, position by position.
                 // Two-arg form: collapse to a single Amount in the explicit
-                // target currency. NOTE (pre-existing beanquery divergence,
-                // out of #1701's scope): positions with no available price are
-                // dropped from the total here; beanquery would keep them as
-                // their original units in an Inventory result.
+                // target currency (#1701). Positions with no available price
+                // are left out of the total. bean-query has no such form of
+                // `value`; `convert(inventory, currency)`, which keeps them as
+                // their units in both tools, is the one to compare (#3234).
                 let mut total = Decimal::ZERO;
                 for pos in inv.positions() {
                     if pos.units.currency == target_currency {

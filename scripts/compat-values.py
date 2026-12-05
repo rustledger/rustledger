@@ -44,7 +44,7 @@ rledger raised E3001 on a file beancount accepts.
 """
 from __future__ import annotations
 
-import argparse, csv, importlib, io, json, re, subprocess, sys
+import argparse, csv, importlib, io, json, os, re, subprocess, sys
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -365,12 +365,17 @@ KNOWN_POSTING_DIVERGENCES: dict[tuple[str, str], str] = {
     ("test-cases_IncompleteInputs.PriceMissingNumber.beancount", "price_currency"):
         "negative inferred price refused by design (#1919)",
 
-    # Tracked regression fixture; the booked-value axis has reported it for as
-    # long as it has existed and compat.yml documents it by name.
-    ("issue-520.beancount", "number"): "tracked regression fixture (issue-520)",
-    ("issue-520.beancount", "currency"): "tracked regression fixture (issue-520)",
-    ("issue-520.beancount", "price_number"): "tracked regression fixture (issue-520)",
-    ("issue-520.beancount", "price_currency"): "tracked regression fixture (issue-520)",
+    # The `currency_accounts` plugin's posting order (compatibility.md, Plugin
+    # Differences, "The `currency_accounts` Plugin"): both tools add the same
+    # neutralizing postings with the same amounts, beancount ahead of each
+    # currency group's next one, rledger after the written ones. The postings
+    # are compared by position, so each field of the moved postings differs.
+    # Nothing else differs on this fixture (#3234: run against beancount
+    # 3.2.3, the posting order is the only difference).
+    ("issue-520.beancount", "number"): "currency_accounts posting order (documented)",
+    ("issue-520.beancount", "currency"): "currency_accounts posting order (documented)",
+    ("issue-520.beancount", "price_number"): "currency_accounts posting order (documented)",
+    ("issue-520.beancount", "price_currency"): "currency_accounts posting order (documented)",
     # The `{# total}` / `{per # }` compound-cost divergence, DECIDED in #1943:
     # we keep our behavior. beancount treats a `#` spec as incomplete and
     # solves it from the residual, discarding the written number when the two
@@ -1281,6 +1286,11 @@ def self_test(binary: str) -> int:
     return 0
 
 
+#: The reason `--write-baseline` gives a divergence it has no reason for;
+#: `--baseline` refuses an entry that still has it.
+UNEXPLAINED = "UNEXPLAINED"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rledger", default="./target/release/rledger")
@@ -1288,14 +1298,17 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument(
         "--baseline",
-        help="JSON file of divergences already known and accepted. Any "
-             "divergence NOT listed makes this exit non-zero, so a NEW one "
-             "fails the build while the existing backlog does not.",
+        help="JSON file of divergences already known and accepted, each "
+             "`[file, field, reason]`. Any divergence NOT listed makes this "
+             "exit non-zero, so a NEW one fails the build while the existing "
+             "backlog does not; so does an entry with no reason.",
     )
     ap.add_argument(
         "--write-baseline",
-        help="write the divergences found in this run to PATH and exit 0. "
-             "Use to record the current state, then review the diff.",
+        help="write the divergences found in this run to PATH and exit 0, "
+             "keeping the reason of each one PATH already lists; a new one is "
+             "written with an UNEXPLAINED reason, which --baseline refuses "
+             "until it is replaced. Review the diff.",
     )
     ap.add_argument("--self-test", action="store_true",
                     help="verify the error axis on fixtures with known answers")
@@ -1518,10 +1531,20 @@ def main() -> int:
     found = _divergence_keys(divergent, posting_divergent, price_divergent)
 
     if args.write_baseline:
+        reasons = {}
+        if os.path.exists(args.write_baseline):
+            with open(args.write_baseline) as fh:
+                old = json.load(fh)
+            reasons = {(e[0], e[1]): e[2] for e in old if len(e) == 3}
+        rows = [
+            [f, field, reasons.get((f, field), UNEXPLAINED)] for f, field in sorted(found)
+        ]
         with open(args.write_baseline, "w") as fh:
-            json.dump(sorted(found), fh, indent=2)
+            json.dump(rows, fh, indent=2)
             fh.write("\n")
-        print(f"\nwrote {len(found)} divergence key(s) to {args.write_baseline}")
+        unexplained = sum(r[2] == UNEXPLAINED for r in rows)
+        print(f"\nwrote {len(rows)} divergence key(s) to {args.write_baseline}"
+              f" ({unexplained} with no reason yet)")
         return 0
 
     if not args.baseline:
@@ -1542,16 +1565,24 @@ def main() -> int:
 
     # Shape matters as much as syntax. `tuple("value:x")` is a tuple of
     # characters, not a key, so a hand-edit that leaves bare strings in the
-    # list would match nothing and report every real divergence as new.
+    # list would match nothing and report every real divergence as new. And
+    # every pin says why it is safe (#3234): a divergence nobody can explain
+    # is a finding, not a pin.
     if not isinstance(raw, list) or any(
-        not (isinstance(e, (list, tuple)) and len(e) == 2 and all(isinstance(x, str) for x in e))
+        not (isinstance(e, (list, tuple)) and len(e) == 3 and all(isinstance(x, str) for x in e))
         for e in raw
     ):
         print(
-            f"\nERROR: baseline must be a list of [file, field] string pairs: {args.baseline}"
+            f"\nERROR: baseline must be a list of [file, field, reason] strings: {args.baseline}"
         )
         return 1
-    known = {tuple(e) for e in raw}
+    unexplained = [e for e in raw if not e[2].strip() or e[2].startswith(UNEXPLAINED)]
+    if unexplained:
+        for e in unexplained:
+            print(f"  NO REASON: {e[0]} :: {e[1]}")
+        print(f"\nERROR: {len(unexplained)} baseline entr(y/ies) with no reason: {args.baseline}")
+        return 1
+    known = {(e[0], e[1]) for e in raw}
 
     new = sorted(k for k in found if k not in known)
     fixed = sorted(k for k in known if k not in found)

@@ -5972,8 +5972,14 @@ pub(super) fn posting_builder_errors(
             }
         };
         // beancount's builder checks the cost spec it reduces, at its closing
-        // brace: one the line fails inside is never checked.
-        if !closed {
+        // brace: one the line fails inside is never checked, nor one holding
+        // a token its lexer rejects (`{2 USD, 2024-0,1-01}`: `0,1`).
+        let spec = sig[units_end].1.start..sig.get(i - 1).map_or(src.len(), |t| t.1.end);
+        if !closed
+            || !src
+                .get(spec)
+                .is_some_and(super::oracle::beancount::lexer_reads_all_of)
+        {
             return;
         }
         out.extend(found);
@@ -8836,6 +8842,9 @@ mod tests {
             // A line that fails inside the cost spec, or before the price:
             // nothing of the builder's.
             ("1 HOOL {2 USD, 3 USD, 4 x}", 0, 1),
+            // A number beancount's lexer rejects in the spec (`0,1`): the
+            // spec is never reduced, so nothing of the builder's.
+            ("1 HOOL {2 USD, 2024-0,1-01, \"lot\"}", 0, 1),
             ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 1, 1),
         ] {
             let src = format!("{p}{posting}\n  Assets:B\n");
@@ -8864,6 +8873,19 @@ mod tests {
                 .filter(|e| matches!(e.kind, crate::ParseErrorKind::DeprecatedPipeSymbol))
                 .count();
             assert_eq!(pipes, want, "{src:?}");
+        }
+        // A pipe beancount does not read among the strings is its syntax
+        // error (`unexpected PIPE`): one error on the header, no warning.
+        for src in [
+            "2024-01-01 * \"p\" \"n\" #t |^l\n  Assets:A  1 USD\n  Assets:B\n",
+            "2024-01-02 | \"a\"\n  Assets:A  1 USD\n  Assets:B\n",
+        ] {
+            let errors = parse_via_cst(src).errors;
+            assert_eq!(errors.len(), 1, "{src:?}: {errors:?}");
+            assert!(
+                !matches!(errors[0].kind, crate::ParseErrorKind::DeprecatedPipeSymbol),
+                "{src:?}: {errors:?}"
+            );
         }
     }
 

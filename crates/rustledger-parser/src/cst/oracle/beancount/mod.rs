@@ -483,6 +483,16 @@ pub fn reference_errors(src: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// Whether beancount's lexer reads every token of `text`, a fragment of a
+/// line (a cost spec, from its opening brace to its closing one), without
+/// rejecting one: a number it cannot read (`0,1`, a grouping it refuses), a
+/// date that is no calendar date, a character no token starts with. Where
+/// it rejects one, its grammar never reduces what holds that token, and its
+/// builder checks nothing of it.
+pub(crate) fn lexer_reads_all_of(text: &str) -> bool {
+    Lexer::new(text.as_bytes()).all(|l| l.tok != Tok::Error)
+}
+
 /// Whether beancount's grammar drops the statement `text` starts with: it
 /// builds no statement starting at `text`'s first token (its recovery pops
 /// the one it had started, or its lexer rejects that first token). `text`

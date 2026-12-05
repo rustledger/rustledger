@@ -670,7 +670,10 @@ mod tests {
         // On beancount's own verdict, before any overlay.
         let lines = |src: &str| {
             use crate::cst::oracle::ReferenceOracle;
-            BomOrphanLine::lines(src, &super::super::BeancountOracle.reference(src, &[], false))
+            BomOrphanLine::lines(
+                src,
+                &super::super::BeancountOracle.reference(src, &[], false),
+            )
         };
         assert_eq!(lines("  \u{feff}x\n"), [1]);
         assert_eq!(lines("; c\n  \u{feff}x\n"), [2]);
@@ -703,9 +706,15 @@ mod tests {
         assert_eq!(codes("  \u{feff}x\ry\n"), ["P0026", "P0012"]);
         assert_eq!(codes("  \u{feff}\r\n"), ["P0026"]);
         assert_eq!(
-            codes("  \u{feff}1.5 EUR Assets:\u{feff}A \u{11} option Z\n"),
+            codes("  \u{feff}1.5 EUR \u{11} option Z\n"),
             ["P0026", "P0012"]
         );
+        // With a BOM account on the line too, the line still has beancount's
+        // two errors; rledger's account diagnostic names the BOM there
+        // (P11 reports a line's mid-file BOM once).
+        let both = codes("  \u{feff}1.5 EUR Assets:\u{feff}A \u{11} option Z\n");
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(both[1], "P0012", "{both:?}");
     }
 
     /// The lines of the stand-in slots on `src`.

@@ -110,7 +110,12 @@ pub fn config_for(
     manifest_dir: &'static str,
     source_file: &'static str,
 ) -> ProptestConfig {
-    config_with(default_cases, manifest_dir, source_file, &Env::from_process())
+    config_with(
+        default_cases,
+        manifest_dir,
+        source_file,
+        &Env::from_process(),
+    )
 }
 
 /// [`config_for`] with the environment injected.
@@ -129,8 +134,12 @@ pub fn config_with(
     source_file: &str,
     env: &Env,
 ) -> ProptestConfig {
-    let cases = cases(default_cases, env.cases.as_deref(), env.multiplier.as_deref())
-        .unwrap_or_else(|e| panic!("{source_file}: {e}"));
+    let cases = cases(
+        default_cases,
+        env.cases.as_deref(),
+        env.multiplier.as_deref(),
+    )
+    .unwrap_or_else(|e| panic!("{source_file}: {e}"));
     let mut config = ProptestConfig {
         cases,
         ..ProptestConfig::default()
@@ -267,7 +276,9 @@ mod tests {
         );
         assert_eq!(
             got,
-            Path::new("/w/crates/rustledger-lsp/proptest-regressions/tests/format_surface_parity.txt")
+            Path::new(
+                "/w/crates/rustledger-lsp/proptest-regressions/tests/format_surface_parity.txt"
+            )
         );
     }
 
@@ -277,23 +288,37 @@ mod tests {
             Path::new("/w/crates/rustledger-importer"),
             Path::new("crates/rustledger-importer/src/order.rs"),
         );
-        assert_eq!(got, Path::new("/w/crates/rustledger-importer/proptest-regressions/order.txt"));
+        assert_eq!(
+            got,
+            Path::new("/w/crates/rustledger-importer/proptest-regressions/order.txt")
+        );
         let nested = regression_file(
             Path::new("/w/crates/rustledger-plugin"),
             Path::new("crates/rustledger-plugin/src/native/plugins/valuation.rs"),
         );
         assert_eq!(
             nested,
-            Path::new("/w/crates/rustledger-plugin/proptest-regressions/native/plugins/valuation.txt")
+            Path::new(
+                "/w/crates/rustledger-plugin/proptest-regressions/native/plugins/valuation.txt"
+            )
         );
     }
 
     #[test]
     fn test_regression_file_standalone_and_absolute_sources() {
         let standalone = regression_file(Path::new("/w/crates/x"), Path::new("tests/a.rs"));
-        assert_eq!(standalone, Path::new("/w/crates/x/proptest-regressions/tests/a.txt"));
-        let absolute = regression_file(Path::new("/w/crates/x"), Path::new("/w/crates/x/tests/a.rs"));
-        assert_eq!(absolute, Path::new("/w/crates/x/proptest-regressions/tests/a.txt"));
+        assert_eq!(
+            standalone,
+            Path::new("/w/crates/x/proptest-regressions/tests/a.txt")
+        );
+        let absolute = regression_file(
+            Path::new("/w/crates/x"),
+            Path::new("/w/crates/x/tests/a.rs"),
+        );
+        assert_eq!(
+            absolute,
+            Path::new("/w/crates/x/proptest-regressions/tests/a.txt")
+        );
     }
 
     #[test]

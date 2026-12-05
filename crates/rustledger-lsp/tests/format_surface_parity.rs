@@ -349,13 +349,17 @@ fn cases() -> u32 {
 
 #[test]
 fn test_lsp_formatting_matches_cli_on_generated_ledgers() {
-    ledger_gen::run_property(rustledger_proptest::config!(cases()), ledger_gen::ledger, |src| {
-        prop_assume!(parse(&src).errors.is_empty());
-        if let Err(e) = check_clean(&src) {
-            prop_assert!(false, "{}", e);
-        }
-        Ok(())
-    });
+    ledger_gen::run_property(
+        rustledger_proptest::config!(cases()),
+        ledger_gen::ledger,
+        |src| {
+            prop_assume!(parse(&src).errors.is_empty());
+            if let Err(e) = check_clean(&src) {
+                prop_assert!(false, "{}", e);
+            }
+            Ok(())
+        },
+    );
 }
 
 /// A generated ledger, a line index, and a broken line to splice in there.
@@ -374,19 +378,23 @@ fn broken_ledger() -> impl Strategy<Value = (String, prop::sample::Index, &'stat
 
 #[test]
 fn test_lsp_formatting_keeps_meaning_on_broken_ledgers() {
-    ledger_gen::run_property(rustledger_proptest::config!(cases()), broken_ledger, |(src, at, junk)| {
-        // Splice the junk in at a line start.
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(src.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
-        let at = starts[at.index(starts.len())];
-        let src = format!("{}{junk}\n{}", &src[..at], &src[at..]);
-        prop_assume!(!parse(&src).errors.is_empty());
-        if let Err(e) = check_broken(&src) {
-            prop_assert!(false, "{}", e);
-        }
-        Ok(())
-    });
+    ledger_gen::run_property(
+        rustledger_proptest::config!(cases()),
+        broken_ledger,
+        |(src, at, junk)| {
+            // Splice the junk in at a line start.
+            let starts: Vec<usize> = std::iter::once(0)
+                .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let at = starts[at.index(starts.len())];
+            let src = format!("{}{junk}\n{}", &src[..at], &src[at..]);
+            prop_assume!(!parse(&src).errors.is_empty());
+            if let Err(e) = check_broken(&src) {
+                prop_assert!(false, "{}", e);
+            }
+            Ok(())
+        },
+    );
 }
 
 /// Surface cleanup converts a line's leading tabs and strips its trailing

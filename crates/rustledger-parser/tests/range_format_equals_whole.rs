@@ -137,16 +137,25 @@ mod ledger_gen;
 /// range edits must still be a step toward the whole-file form.
 #[test]
 fn test_range_formatting_equals_whole_file_on_generated_ledgers() {
-    ledger_gen::run_property(rustledger_proptest::config!(64), ledger_gen::ledger, |src| {
-        let by_ranges = format_by_ranges(&src);
-        let by_ranges = by_ranges.strip_prefix('\u{FEFF}').unwrap_or(&by_ranges);
-        if src.contains('\r') {
-            proptest::prop_assert_eq!(format_source(by_ranges), format_source(&src), "{:?}", src);
-        } else {
-            proptest::prop_assert_eq!(by_ranges, format_source(&src), "{:?}", src);
-        }
-        Ok(())
-    });
+    ledger_gen::run_property(
+        rustledger_proptest::config!(64),
+        ledger_gen::ledger,
+        |src| {
+            let by_ranges = format_by_ranges(&src);
+            let by_ranges = by_ranges.strip_prefix('\u{FEFF}').unwrap_or(&by_ranges);
+            if src.contains('\r') {
+                proptest::prop_assert_eq!(
+                    format_source(by_ranges),
+                    format_source(&src),
+                    "{:?}",
+                    src
+                );
+            } else {
+                proptest::prop_assert_eq!(by_ranges, format_source(&src), "{:?}", src);
+            }
+            Ok(())
+        },
+    );
 }
 
 /// The selection is exactly a comment whose line ends with a stray `\r`

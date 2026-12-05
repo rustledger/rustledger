@@ -51,7 +51,9 @@ fn test_every_property_uses_config_macro() {
                     .copied()
                     .collect();
                 if !header.contains("rustledger_proptest::config!(") {
-                    offenders.push(format!("{at}: proptest! block without rustledger_proptest::config!"));
+                    offenders.push(format!(
+                        "{at}: proptest! block without rustledger_proptest::config!"
+                    ));
                 }
             }
             if line.contains("TestRunner::new(")
@@ -66,12 +68,17 @@ fn test_every_property_uses_config_macro() {
             // update base) bypasses the macro just as a bare block does.
             for literal in ["ProptestConfig::with_cases(", "ProptestConfig::default()"] {
                 if line.contains(literal) && !line.trim_start().starts_with("//") {
-                    offenders.push(format!("{at}: `{literal}` instead of rustledger_proptest::config!"));
+                    offenders.push(format!(
+                        "{at}: `{literal}` instead of rustledger_proptest::config!"
+                    ));
                 }
             }
         }
     }
     // Not vacuous: the workspace has dozens of `proptest!` blocks.
-    assert!(blocks >= 60, "found only {blocks} proptest! blocks: is the walk broken?");
+    assert!(
+        blocks >= 60,
+        "found only {blocks} proptest! blocks: is the walk broken?"
+    );
     assert!(offenders.is_empty(), "{}", offenders.join("\n"));
 }

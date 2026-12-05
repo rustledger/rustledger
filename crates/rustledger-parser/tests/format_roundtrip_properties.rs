@@ -153,20 +153,24 @@ fn cases() -> u32 {
 /// and format idempotently; the CLI's entry agrees.
 #[test]
 fn test_format_roundtrip_on_generated_ledgers() {
-    ledger_gen::run_property(rustledger_proptest::config!(cases()), ledger_gen::ledger, |src| {
-        let parsed = parse(&src);
-        // The generator only writes clean ledgers; a generator bug must not
-        // turn the property into a check of error recovery.
-        prop_assert!(
-            parsed.errors.is_empty(),
-            "generator produced a broken ledger: {:?}\n{src:?}",
-            parsed.errors
-        );
-        if let Err(e) = format_roundtrip::check(&src) {
-            prop_assert!(false, "{}", e);
-        }
-        Ok(())
-    });
+    ledger_gen::run_property(
+        rustledger_proptest::config!(cases()),
+        ledger_gen::ledger,
+        |src| {
+            let parsed = parse(&src);
+            // The generator only writes clean ledgers; a generator bug must not
+            // turn the property into a check of error recovery.
+            prop_assert!(
+                parsed.errors.is_empty(),
+                "generator produced a broken ledger: {:?}\n{src:?}",
+                parsed.errors
+            );
+            if let Err(e) = format_roundtrip::check(&src) {
+                prop_assert!(false, "{}", e);
+            }
+            Ok(())
+        },
+    );
 }
 
 // ---- Minimized regressions, one per root cause -------------------------

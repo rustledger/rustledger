@@ -702,10 +702,13 @@ mod tests {
         };
         assert_eq!(codes("  \u{feff}x\ry\n"), ["P0026", "P0012"]);
         assert_eq!(codes("  \u{feff}\r\n"), ["P0026"]);
-        assert_eq!(
-            codes("  \u{feff}1.5 EUR Assets:\u{feff}A \u{11} option Z\n"),
-            ["P0026", "P0012"]
-        );
+        assert_eq!(codes("  \u{feff}1.5 EUR \u{11} option Z\n"), ["P0026", "P0012"]);
+        // With a BOM account on the line too, the line still has beancount's
+        // two errors; rledger's account diagnostic names the BOM there
+        // (P11 reports a line's mid-file BOM once).
+        let both = codes("  \u{feff}1.5 EUR Assets:\u{feff}A \u{11} option Z\n");
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(both[1], "P0012", "{both:?}");
     }
 
     /// The lines of the stand-in slots on `src`.

@@ -142,7 +142,7 @@ serde-wasm-bindgen = "0.6"
 # zstd 0.13 / zstd-safe 7 (RUSTSEC-2026-0391/0398/0403/0410, which need
 # zstd 0.14 to fix). Revisit when bumping wasmtime: re-sync this list with
 # the new version's `[features] default`, still omitting `cache`.
-wasmtime = { version = "51.0.0", default-features = false, features = [
+wasmtime = { version = "51.0.1", default-features = false, features = [
   "anyhow",
   "async",
   "backtrace",
@@ -169,7 +169,7 @@ wasmtime = { version = "51.0.0", default-features = false, features = [
   "compile-time-builtins",
   "wit-parser",
 ] }
-wasmtime-wasi = "51.0.0"
+wasmtime-wasi = "51.0.1"
 wat = "1"
 # WIT / Component Model guest bindings (rustledger-ffi-component, #1384)
 wit-bindgen = "0.63"

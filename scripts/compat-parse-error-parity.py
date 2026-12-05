@@ -458,10 +458,15 @@ def bom_orphan_lines(errors, lines):
         token = nmsg[len(INVALID_TOKEN) : -1]
         text = lines[line - 1]
         rest = text.lstrip(" \t")
+        # The token is the line's first: it starts at the indent's end and
+        # runs to a blank or the line's end (`<BOM>Assets:A 1 USD<BOM>` is an
+        # account first, P11, and its invalid token is the last BOM).
+        after = rest[len(token) : len(token) + 1]
         if (
             "\ufeff" in token
             and len(rest) < len(text)
             and rest.startswith(token)
+            and after in ("", " ", "\t", "\r")
             and _after_gap(line, lines)
         ):
             out.add(line)
@@ -1216,6 +1221,8 @@ def self_test():
     bom = "\ufeff"
     for src, toks, want in [
         (f"  {bom}x\ry\n", [f"{bom}x", "y"], ["LexerError", "LexerError"]),
+        # An account holding a BOM first, then an invalid BOM: not this case.
+        (f"  {bom}Assets:A 1 USD{bom} \n", [bom], ["ParserSyntaxError", "LexerError"]),
         (f"; c\n\t{bom}\n", [bom], ["LexerError"]),
         ("  $x\n", ["$x"], ["ParserSyntaxError", "LexerError"]),
         (f"  $x {bom}y\n", ["$x", f"{bom}y"], ["ParserSyntaxError", "LexerError", "LexerError"]),

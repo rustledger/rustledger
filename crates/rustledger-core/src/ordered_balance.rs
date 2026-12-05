@@ -65,7 +65,13 @@ impl Exact {
     /// The `Decimal` at Python's `scale`, padded once and, for a value a
     /// `Decimal` cannot hold, rounded once
     /// ([`decimal_from_big_python_scale`]).
+    ///
+    /// `scale` is capped at `Decimal::MAX_SCALE`: an at-cost key's scale is
+    /// the units' plus the cost's (`11.7230 × 2.184594387102277573999829395`
+    /// is 31 places), and `rescale` pads a nonzero value past 28 while the
+    /// mantissa has room, giving a `Decimal` whose `Display` panics.
     fn decimal(&self, scale: u32) -> Option<Decimal> {
+        let scale = scale.min(Decimal::MAX_SCALE);
         match self {
             Self::Fast(number) => {
                 let mut number = *number;
@@ -380,6 +386,34 @@ mod tests {
         let at_cost = balance.at_cost().positions().unwrap();
         assert_eq!(at_cost[0].units.number, Decimal::MAX);
         assert_eq!(at_cost[0].units.currency.as_str(), "USD");
+    }
+
+    /// A product's scale is the units' places plus the cost's, which can pass
+    /// the 28 a `Decimal` carries. The balance is read at 28 places: padded to
+    /// the product's 30 (or 31), its `Decimal` panicked when displayed.
+    #[test]
+    fn test_ordered_balance_at_cost_caps_a_products_scale_at_28() {
+        let date = naive_date(2018, 1, 1).unwrap();
+        let lot = |units: Decimal, per_unit: Decimal| {
+            Position::with_cost(
+                Amount::new(units, "N"),
+                Cost::new(per_unit, "GBP").with_date(date),
+            )
+        };
+        // 17 + 13 places: the product `0.01` fits a `Decimal` exactly.
+        let mut balance = OrderedBalance::new();
+        balance.add(&lot(dec!(0.10000000000000000), dec!(0.1000000000000)));
+        let number = balance.at_cost().positions().unwrap()[0].units.number;
+        assert_eq!(number.scale(), Decimal::MAX_SCALE);
+        assert_eq!(number.to_string(), "0.0100000000000000000000000000");
+
+        // 4 + 27 places, and the residual needs more digits than a `Decimal`.
+        let mut balance = OrderedBalance::new();
+        balance.add(&lot(dec!(11.7230), dec!(2.184594387102277573999829395)));
+        balance.add(&amount(dec!(-25.61), "GBP"));
+        let number = balance.at_cost().positions().unwrap()[0].units.number;
+        assert_eq!(number.scale(), Decimal::MAX_SCALE);
+        assert_eq!(number.to_string(), "-0.0000000000000000000000000024");
     }
 
     /// A zero term keeps its scale, as Python's addition does: `5 USD` and

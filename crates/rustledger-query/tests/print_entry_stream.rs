@@ -384,3 +384,49 @@ fn test_print_writes_metadata_in_source_order() {
          Assets:A   1 USD\n    pz: 1\n    pa: 2\n  Assets:B  -1 USD\n"
     );
 }
+
+/// A lot whose units and cost carry 31 places between them leaves an exact
+/// `CLOSE` residual of `-2.4150E-27 GBP`. Its `Decimal` was padded to that
+/// scale, past the 28 a `Decimal` may carry, and `PRINT` panicked displaying
+/// it (`CapacityError: insufficient capacity`); so did `PRINT FROM OPEN ON`.
+/// The residual is read at 28 places.
+#[test]
+fn test_print_from_close_on_a_residual_past_28_places() {
+    let ledger = load(
+        "2018-01-01 open Assets:P\n\
+         2018-01-01 open Equity:O\n\
+         2018-01-01 * \"x\"\n  Assets:P  11.7230 N {{25.61 GBP}}\n  Equity:O\n",
+    );
+    assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+    let run = |query: &str| {
+        let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+        executor.set_account_types(ledger.options.to_account_types());
+        executor.set_booking_method(ledger.booking_method);
+        executor.set_summary_accounts(SummaryAccounts::from_options(&ledger.options));
+        let result = executor
+            .execute(&parse(query).expect("parses"))
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        result
+            .rows
+            .iter()
+            .map(|row| match row.as_slice() {
+                [Value::String(text)] => text.clone(),
+                other => panic!("{query}: {other:?}"),
+            })
+            .collect::<String>()
+    };
+    let closed = run("PRINT FROM CLOSE ON 2018-01-02");
+    assert!(
+        closed.contains(
+            "2018-01-01 C \"Conversion for (-25.61 GBP, 11.7230 N {2.184594387102277573999829395 GBP, 2018-01-01})\"\n"
+        ),
+        "{closed}"
+    );
+    assert!(
+        closed
+            .contains("Equity:Conversions:Current  0.0000000000000000000000000024 GBP @ 0 NOTHING"),
+        "{closed}"
+    );
+    let opened = run("PRINT FROM OPEN ON 2018-01-02");
+    assert!(opened.contains("Equity:Opening-Balances"), "{opened}");
+}

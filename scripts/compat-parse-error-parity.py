@@ -478,6 +478,20 @@ def bom_orphan_lines(errors, lines):
     return out
 
 
+# beancount's grammar action rejects an account name holding a BOM
+# (`Invalid account name: <BOM>Assets:A`), an error the harness otherwise
+# leaves out as a load-time one (`is_not_syntax`). rledger reports the line's
+# mid-file BOM (`P0026`) in its place, once per line: compatibility.md P11,
+# overlay `bom-in-account`. So one such error per line is kept, the one
+# rledger's stands for.
+INVALID_ACCOUNT_NAME = "Invalid account name: "
+
+
+def is_bom_account_error(message):
+    """Whether beancount's `message` rejects an account name holding a BOM."""
+    return message.startswith(INVALID_ACCOUNT_NAME) and "\ufeff" in message
+
+
 # beancount's builder error for a tag line after a transaction's first
 # posting, which it reports on the transaction's header line.
 TAGS_AFTER_POSTING_ERROR = "Tags or links not allowed after first Posting"
@@ -553,10 +567,21 @@ def keep_parse_errors(errors, is_not_syntax, text=None):
     out = []
     # Per header line, the tag lines its errors are not yet moved to.
     tag_lines = {}
+    # The lines a BOM account's error was kept on (P11, once per line).
+    bom_account_lines = set()
     for e in errors:
+        line = int((e.source or {}).get("lineno") or 0)
+        if is_bom_account_error(str(e.message)):
+            # P11: rledger's BOM diagnostic stands for beancount's invalid
+            # account name, once per line however many such accounts it
+            # holds; the first is kept, as that one error.
+            if line in bom_account_lines:
+                continue
+            bom_account_lines.add(line)
+            out.append([line, type(e).__name__, str(e.message)])
+            continue
         if is_not_syntax(e) or any(m in str(e.message) for m in NOT_PARSE_ERRORS):
             continue
-        line = int((e.source or {}).get("lineno") or 0)
         if is_indented_comment_indent_error(str(e.message), line, lines):
             continue
         if str(e.message).startswith(TAGS_AFTER_POSTING_ERROR) and 0 < line <= len(lines):

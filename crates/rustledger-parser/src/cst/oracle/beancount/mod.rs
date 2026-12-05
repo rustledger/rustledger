@@ -610,10 +610,11 @@ pub fn overlaid_slots(src: &str) -> Vec<(u32, &'static str)> {
         .collect()
 }
 
-/// Whether rledger's gate skips the oracle on `src`: its own parse reports
-/// no error, and `src` is none of the clean files the oracle runs on anyway
-/// ([`runs_on_a_clean_file`]). The drift check holds the gate to the
-/// reference.
+/// Whether rledger's gate skips the oracle on `src`.
+///
+/// It does when its own parse reports no error and `src` is none of the
+/// clean files the oracle runs on anyway (`runs_on_a_clean_file`). The drift
+/// check holds the gate to the reference.
 pub fn gate_skips_grammar(src: &str) -> bool {
     super::without_reconciliation(|| crate::parse(src).errors.is_empty())
         && !runs_on_a_clean_file(src)
@@ -661,7 +662,7 @@ const SHORTEST_EXHAUSTING_LINE: usize = lr::YYMAXDEPTH / 2;
 /// `SHORTEST_EXHAUSTING_LINE` bytes long. A cheap, conservative test (one
 /// scan for line ends) for a file rledger finds no error in, where the oracle
 /// is not otherwise run: on such a file, [`full_reference`] then says whether
-/// the stack really runs out ([`Reference::exhausted`]).
+/// the stack really runs out (a [`SlotKind::Fatal`] slot).
 pub fn may_exhaust_the_stack(source: &str) -> bool {
     // Runs on every clean file, over all of it: `memchr`'s vectorized search
     // rather than `split('\n')`'s word-at-a-time one.

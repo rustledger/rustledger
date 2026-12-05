@@ -438,7 +438,7 @@ impl SourceFile {
         if !self.text_retained {
             return "";
         }
-        &self.source[span.start..span.end.min(self.source.len())]
+        &self.source[span.start()..span.end().min(self.source.len())]
     }
 
     /// Get a specific line (1-based).
@@ -674,7 +674,7 @@ impl SourceMap {
         if self.parse_errors.len() <= file_id {
             self.parse_errors.resize_with(file_id + 1, Vec::new);
         }
-        self.parse_errors[file_id] = errors.iter().map(|e| e.span.start).collect();
+        self.parse_errors[file_id] = errors.iter().map(|e| e.span.start()).collect();
     }
 
     /// Where each file's parse errors start, by file id
@@ -852,10 +852,10 @@ impl SourceMap {
     #[must_use]
     pub fn format_span(&self, file_id: usize, span: &Span) -> String {
         if let Some(file) = self.get(file_id) {
-            let (line, col) = file.line_col(span.start);
+            let (line, col) = file.line_col(span.start());
             format!("{}:{}:{}", file.path.display(), line, col)
         } else {
-            format!("?:{}..{}", span.start, span.end)
+            format!("?:{}..{}", span.start(), span.end())
         }
     }
 }
@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(file.line_col(2), (2, 0));
         assert_eq!(file.line_start(3), Some(5));
         assert_eq!(file.line(1), None);
-        assert_eq!(file.span_text(&Span { start: 0, end: 3 }), "");
+        assert_eq!(file.span_text(&Span::new(0, 3)), "");
     }
 
     /// The contract `process` relies on: positions answer with real lines

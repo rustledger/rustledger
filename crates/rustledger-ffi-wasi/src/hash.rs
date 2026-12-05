@@ -279,12 +279,12 @@ pub fn compute_directive_hash(directive: &Directive) -> String {
             // Tags and links are a `SortedSet` (#2545), so the order they were
             // written in, and a tag written twice, never reach the digest:
             // `#a #b` and `#b #a #a` are one entry, as in beancount.
-            count(&mut hasher, t.tags.len());
-            for tag in &t.tags {
+            count(&mut hasher, t.tags().len());
+            for tag in t.tags() {
                 field(&mut hasher, tag.as_bytes());
             }
-            count(&mut hasher, t.links.len());
-            for link in &t.links {
+            count(&mut hasher, t.links().len());
+            for link in t.links() {
                 field(&mut hasher, link.as_bytes());
             }
             count(&mut hasher, t.postings.len());

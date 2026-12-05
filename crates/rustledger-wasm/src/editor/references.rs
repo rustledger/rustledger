@@ -63,7 +63,7 @@ fn find_account_references(
     let mut references = Vec::new();
 
     for spanned_directive in &parse_result.directives {
-        let (start_line, _) = line_index.offset_to_position(spanned_directive.span.start);
+        let (start_line, _) = line_index.offset_to_position(spanned_directive.span.start());
         let directive_line = get_line(source, start_line as usize);
 
         match &spanned_directive.value {
@@ -213,10 +213,10 @@ fn find_currency_references(
         // The directive holding the token: directives are in source order,
         // so the last one starting at or before the token is the candidate.
         let holder = directives
-            .partition_point(|d| d.span.start <= occurrence.span.start)
+            .partition_point(|d| d.span.start() <= occurrence.span.start())
             .checked_sub(1)
             .map(|i| &directives[i])
-            .filter(|d| occurrence.span.end <= d.span.end);
+            .filter(|d| occurrence.span.end() <= d.span.end());
         // Whether the token is the first currency token of its directive:
         // the declared currency of a `commodity`, the priced one of a `price`.
         // Occurrences are in source order, so the first one at or after the
@@ -224,7 +224,7 @@ fn find_currency_references(
         // ask, so the walk stays O(n log n) (a linear scan per match made it
         // quadratic).
         let first_in_holder = |d: &rustledger_parser::Spanned<Directive>| {
-            let i = occurrences.partition_point(|o| o.span.start < d.span.start);
+            let i = occurrences.partition_point(|o| o.span.start() < d.span.start());
             occurrences
                 .get(i)
                 .is_some_and(|o| o.span == occurrence.span)
@@ -242,8 +242,8 @@ fn find_currency_references(
             Some((_, Directive::Transaction(_))) => (false, Some("posting")),
             _ => (false, None),
         };
-        let (start_line, start_character) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_character) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_character) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_character) = line_index.offset_to_position(occurrence.span.end());
         references.push(EditorReference {
             range: EditorRange {
                 start_line,
@@ -278,7 +278,7 @@ fn find_payee_references(
             && let Some(ref txn_payee) = txn.payee
             && txn_payee == payee
         {
-            let (start_line, _) = line_index.offset_to_position(spanned_directive.span.start);
+            let (start_line, _) = line_index.offset_to_position(spanned_directive.span.start());
             let line_text = get_line(source, start_line as usize);
 
             // Find the quoted payee in the line

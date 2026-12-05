@@ -41,7 +41,7 @@ fn per_line(src: &str) -> Vec<(usize, usize)> {
             ) {
                 0
             } else {
-                1 + src[..e.span.start].matches('\n').count()
+                1 + src[..e.span.start()].matches('\n').count()
             };
             match counts.iter_mut().find(|(l, _)| *l == line) {
                 Some((_, n)) => *n += 1,
@@ -64,7 +64,7 @@ fn tag_state(src: &str) -> Vec<(Vec<String>, Option<String>)> {
             .iter()
             .filter_map(|d| match &d.value {
                 Directive::Transaction(t) => Some((
-                    t.tags.iter().map(ToString::to_string).collect(),
+                    t.tags().iter().map(ToString::to_string).collect(),
                     t.meta.get("kk").map(ToString::to_string),
                 )),
                 _ => None,
@@ -256,7 +256,7 @@ fn test_parse_push_pop_errors_skip_leading_trivia() {
     let src = "; c\n\npushtag #a\n; d\npoptag #b\n";
     let result = parse(src);
     for e in &result.errors {
-        let at = &src[e.span.start..];
+        let at = &src[e.span.start()..];
         assert!(
             at.starts_with("pushtag #a") || at.starts_with("poptag #b"),
             "{e:?} starts at {at:?}"

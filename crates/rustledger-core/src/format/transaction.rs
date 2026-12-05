@@ -22,10 +22,10 @@ pub fn format_transaction_lines(txn: &Transaction, config: &FormatConfig) -> Vec
     }
     write!(header, " \"{}\"", super::escape_string(&txn.narration))
         .expect("write to String is infallible");
-    for tag in &txn.tags {
+    for tag in txn.tags() {
         write!(header, " #{tag}").expect("write to String is infallible");
     }
-    for link in &txn.links {
+    for link in txn.links() {
         write!(header, " ^{link}").expect("write to String is infallible");
     }
     lines.push(FormatLine::Plain(header));
@@ -38,13 +38,13 @@ pub fn format_transaction_lines(txn: &Transaction, config: &FormatConfig) -> Vec
 
     for posting in &txn.postings {
         // Comments that appear before this posting.
-        for comment in &posting.comments {
+        for comment in posting.comments.leading() {
             lines.push(FormatLine::Plain(format!("{}{}", config.indent, comment)));
         }
         // The posting line itself (account + amount + first trailing comment).
         lines.push(posting_format_line(posting, config));
         // Any additional trailing comments on their own lines.
-        for trailing in posting.trailing_comments.iter().skip(1) {
+        for trailing in posting.comments.trailing().iter().skip(1) {
             lines.push(FormatLine::Plain(format!("{}{}", config.indent, trailing)));
         }
         // Posting-level metadata.
@@ -54,7 +54,7 @@ pub fn format_transaction_lines(txn: &Transaction, config: &FormatConfig) -> Vec
     }
 
     // Transaction trailing comments (after all postings).
-    for comment in &txn.trailing_comments {
+    for comment in txn.trailing_comments() {
         lines.push(FormatLine::Plain(format!("{}{}", config.indent, comment)));
     }
 
@@ -140,7 +140,7 @@ fn build_posting_line(
     let prefix = posting_prefix(posting, config);
     let (number, rest) = posting_amount_split(posting, config);
     let comment = if include_trailing_comment {
-        posting.trailing_comments.first()
+        posting.comments.trailing().first()
     } else {
         None
     };

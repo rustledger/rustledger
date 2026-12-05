@@ -24,7 +24,7 @@ fn assert_invalid_date(label: &str, src: &str, date: &str, message: &str, direct
         .collect();
     assert_eq!(date_errors.len(), 1, "{label}: {:?}", result.errors);
     let err = date_errors[0];
-    assert_eq!(&src[err.span.start..err.span.end], date, "{label}");
+    assert_eq!(&src[err.span.start()..err.span.end()], date, "{label}");
     assert!(
         err.to_string().contains(message),
         "{label}: {err} does not contain {message:?}"
@@ -711,7 +711,7 @@ fn test_parse_keeps_a_grammar_error_before_an_invalid_date() {
 fn error_lines(src: &str, errors: &[rustledger_parser::ParseError]) -> Vec<usize> {
     let mut lines: Vec<usize> = errors
         .iter()
-        .map(|e| src[..e.span.start].matches('\n').count() + 1)
+        .map(|e| src[..e.span.start()].matches('\n').count() + 1)
         .collect();
     lines.sort_unstable();
     lines

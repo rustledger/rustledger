@@ -25,7 +25,7 @@ pub(super) fn cmd_lex<W: Write>(file: &PathBuf, writer: &mut W) -> Result<()> {
         writeln!(writer)?;
         writeln!(writer, "Parse errors:")?;
         for err in &result.errors {
-            writeln!(writer, "  Line {}: {}", err.span.start, err.message())?;
+            writeln!(writer, "  Line {}: {}", err.span.start(), err.message())?;
         }
     }
 

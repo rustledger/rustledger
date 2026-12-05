@@ -64,8 +64,8 @@ pub fn import_diagnostics(
             .map(|p| p.account.as_str())
             .unwrap_or("unknown");
 
-        let start = to_position(&line_index, spanned.span.start);
-        let end = to_position(&line_index, spanned.span.end.min(source.len()));
+        let start = to_position(&line_index, spanned.span.start());
+        let end = to_position(&line_index, spanned.span.end().min(source.len()));
         let range = Range { start, end };
 
         let (severity, message) = if confidence > 0.9 {
@@ -131,8 +131,8 @@ pub fn import_code_actions(
             high_confidence_count += 1;
         }
 
-        let start = to_position(&line_index, spanned.span.start);
-        let end = to_position(&line_index, spanned.span.end.min(source.len()));
+        let start = to_position(&line_index, spanned.span.start());
+        let end = to_position(&line_index, spanned.span.end().min(source.len()));
         let txn_range = Range { start, end };
 
         // Only offer actions for transactions that overlap the selection
@@ -206,7 +206,7 @@ pub fn import_code_lens(
         }
 
         if first_import_line.is_none() {
-            first_import_line = Some(to_position(&line_index, spanned.span.start));
+            first_import_line = Some(to_position(&line_index, spanned.span.start()));
         }
     }
 
@@ -288,8 +288,7 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "Test".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: rustledger_core::TransactionExtras::new(),
             meta: meta.into(),
             postings: vec![
                 rustledger_core::Spanned::synthesized(Posting::new(
@@ -301,12 +300,11 @@ mod tests {
                     rustledger_core::Amount::new(Decimal::from_str("50").unwrap(), "USD"),
                 )),
             ],
-            trailing_comments: Default::default(),
         };
 
         Spanned {
             value: Directive::Transaction(txn),
-            span: Span { start: 0, end: 100 },
+            span: Span::new(0, 100),
             file_id: 0,
         }
     }
@@ -353,7 +351,7 @@ mod tests {
         let txn = Transaction::new(date, "Not imported");
         let directives = vec![Spanned {
             value: Directive::Transaction(txn),
-            span: Span { start: 0, end: 50 },
+            span: Span::new(0, 50),
             file_id: 0,
         }];
         let diags = import_diagnostics(&directives, &source, PositionEncoding::Utf16);
@@ -421,8 +419,7 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "Test".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: rustledger_core::TransactionExtras::new(),
             meta: meta.into(),
             postings: vec![
                 rustledger_core::Spanned::synthesized(Posting::new(
@@ -434,12 +431,11 @@ mod tests {
                     rustledger_core::Amount::new(Decimal::from_str("50").unwrap(), "USD"),
                 )),
             ],
-            trailing_comments: Default::default(),
         };
 
         Spanned {
             value: Directive::Transaction(txn),
-            span: Span { start, end },
+            span: Span::new(start, end),
             file_id: 0,
         }
     }

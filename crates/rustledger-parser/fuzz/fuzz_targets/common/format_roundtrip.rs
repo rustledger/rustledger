@@ -64,7 +64,7 @@ pub fn comment_stream(src: &str, r: &ParseResult) -> Vec<String> {
 fn error_line_numbers(src: &str, r: &ParseResult) -> Vec<usize> {
     r.errors
         .iter()
-        .map(|e| newlines_before(src, e.span.start))
+        .map(|e| newlines_before(src, e.span.start()))
         .collect()
 }
 

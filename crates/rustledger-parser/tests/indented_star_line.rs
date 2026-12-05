@@ -20,7 +20,7 @@ fn errors(result: &ParseResult) -> Vec<(String, usize, usize)> {
     result
         .errors
         .iter()
-        .map(|e| (e.kind.to_string(), e.span.start, e.span.end))
+        .map(|e| (e.kind.to_string(), e.span.start(), e.span.end()))
         .collect()
 }
 
@@ -29,7 +29,7 @@ fn comments(result: &ParseResult) -> Vec<(String, usize, usize)> {
     result
         .comments
         .iter()
-        .map(|c| (c.value.clone(), c.span.start, c.span.end))
+        .map(|c| (c.value.clone(), c.span.start(), c.span.end()))
         .collect()
 }
 

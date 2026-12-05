@@ -19,7 +19,7 @@ fn errors(result: &ParseResult) -> Vec<(String, usize, usize)> {
     result
         .errors
         .iter()
-        .map(|e| (e.kind.to_string(), e.span.start, e.span.end))
+        .map(|e| (e.kind.to_string(), e.span.start(), e.span.end()))
         .collect()
 }
 

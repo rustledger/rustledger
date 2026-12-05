@@ -64,7 +64,7 @@ pub fn handle_document_color(
                         && let Some(number) = units.number()
                     {
                         let (posting_line, _) =
-                            line_index.offset_to_position(spanned_posting.span.start);
+                            line_index.offset_to_position(spanned_posting.span.start());
                         let line_text = lines.get(posting_line as usize).copied().unwrap_or("");
 
                         // Find the amount in the line
@@ -86,7 +86,7 @@ pub fn handle_document_color(
                 }
             }
             Directive::Balance(bal) => {
-                let (line, _) = line_index.offset_to_position(spanned.span.start);
+                let (line, _) = line_index.offset_to_position(spanned.span.start());
                 let line_text = source.lines().nth(line as usize).unwrap_or("");
 
                 let amount_str = bal.amount.number.to_string();
@@ -103,7 +103,7 @@ pub fn handle_document_color(
                 }
             }
             Directive::Price(price) => {
-                let (line, _) = line_index.offset_to_position(spanned.span.start);
+                let (line, _) = line_index.offset_to_position(spanned.span.start());
                 let line_text = source.lines().nth(line as usize).unwrap_or("");
 
                 let amount_str = price.amount.number.to_string();

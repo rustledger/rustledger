@@ -17,7 +17,7 @@ fn error_lines(src: &str) -> Vec<usize> {
     let mut lines: Vec<usize> = parse(src)
         .errors
         .iter()
-        .map(|e| src[..e.span.start].matches('\n').count() + 1)
+        .map(|e| src[..e.span.start()].matches('\n').count() + 1)
         .collect();
     lines.sort_unstable();
     lines

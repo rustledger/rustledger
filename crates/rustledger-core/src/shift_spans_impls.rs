@@ -32,7 +32,8 @@
 use crate::cost::{BookedCost, Cost, CostNumber, CostSpec};
 use crate::directive::{
     Balance, Close, CommentList, Commodity, Custom, Directive, Document, Event, MetaMap, MetaValue,
-    Note, Open, Pad, Posting, Price, PriceAnnotation, PriceKind, Query, Transaction,
+    Note, Open, Pad, Posting, PostingComments, Price, PriceAnnotation, PriceKind, Query,
+    Transaction, TransactionExtras,
 };
 use crate::identifiers::{Account, Currency, Link, Tag};
 use crate::{Amount, IncompleteAmount, InternedStr, ShiftSpans, Span};
@@ -241,6 +242,24 @@ impl ShiftSpans for CommentList {
     }
 }
 
+impl ShiftSpans for PostingComments {
+    fn shift_spans<F: Fn(&mut Span)>(&mut self, shift: &F) {
+        for comment in self.iter_mut() {
+            comment.shift_spans(shift);
+        }
+    }
+}
+
+impl ShiftSpans for TransactionExtras {
+    fn shift_spans<F: Fn(&mut Span)>(&mut self, shift: &F) {
+        if let Some((tags, links, trailing_comments)) = self.parts_mut() {
+            tags.shift_spans(shift);
+            links.shift_spans(shift);
+            trailing_comments.shift_spans(shift);
+        }
+    }
+}
+
 // --- Posting --------------------------------------------------------
 
 impl ShiftSpans for Posting {
@@ -253,7 +272,6 @@ impl ShiftSpans for Posting {
             flag,
             meta,
             comments,
-            trailing_comments,
             // Holds no span.
             booking: _,
         } = self;
@@ -264,7 +282,6 @@ impl ShiftSpans for Posting {
         flag.shift_spans(shift);
         meta.shift_spans(shift);
         comments.shift_spans(shift);
-        trailing_comments.shift_spans(shift);
     }
 }
 
@@ -277,21 +294,17 @@ impl ShiftSpans for Transaction {
             flag,
             payee,
             narration,
-            tags,
-            links,
+            extras,
             meta,
             postings,
-            trailing_comments,
         } = self;
         date.shift_spans(shift);
         flag.shift_spans(shift);
         payee.shift_spans(shift);
         narration.shift_spans(shift);
-        tags.shift_spans(shift);
-        links.shift_spans(shift);
+        extras.shift_spans(shift);
         meta.shift_spans(shift);
         postings.shift_spans(shift);
-        trailing_comments.shift_spans(shift);
     }
 }
 
@@ -516,16 +529,13 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "Test".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: crate::TransactionExtras::new(),
             meta: Default::default(),
             postings: vec![posting],
-            trailing_comments: Default::default(),
         };
         let mut d = Directive::Transaction(txn);
         d.shift_spans(&|s: &mut Span| {
-            s.start += 10;
-            s.end += 10;
+            *s = Span::new(s.start() + 10, s.end() + 10);
         });
         if let Directive::Transaction(t) = d {
             assert_eq!(t.postings[0].span, Span::new(60, 85));

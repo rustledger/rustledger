@@ -446,9 +446,9 @@ pub fn reconcile(
     // ends, as rledger places its own errors there.
     let synthesize = |slot: &Slot| {
         let mut e = synthesize(slot);
-        if lines.line_of(e.span.start) < slot.line {
-            let start = lines.line_start(slot.line).min(e.span.end);
-            e.span = crate::Span::new(start, e.span.end);
+        if lines.line_of(e.span.start()) < slot.line {
+            let start = lines.line_start(slot.line).min(e.span.end());
+            e.span = crate::Span::new(start, e.span.end());
         }
         e
     };
@@ -478,21 +478,21 @@ pub fn reconcile(
     // `option "a\nb"`, on line 2 too). Every surface maps a span's start to
     // its line, so the start moves there; the end, and the message, stay.
     let relocate = |e: &mut ParseError| {
-        let line = lines.line_of(e.span.start);
+        let line = lines.line_of(e.span.start());
         if in_order.is_empty() || has_slots(line) || owned_line(line) {
             return;
         }
         // The first slot at or after its start, on its span or right after
         // it (the end of the line it fails at, `option "a\nb"`).
-        let k = in_order.partition_point(|s| s.span.start < e.span.start);
-        let Some(slot) = in_order.get(k).filter(|s| s.span.start <= e.span.end) else {
+        let k = in_order.partition_point(|s| s.span.start < e.span.start());
+        let Some(slot) = in_order.get(k).filter(|s| s.span.start <= e.span.end()) else {
             return;
         };
-        if slot.line <= line || !one_statement(e.span.start, slot.span.start) {
+        if slot.line <= line || !one_statement(e.span.start(), slot.span.start) {
             return;
         }
         let start = lines.line_start(slot.line);
-        e.span = crate::Span::new(start, e.span.end.max(start));
+        e.span = crate::Span::new(start, e.span.end().max(start));
     };
 
     // Each kept diagnostic with its place in `errors`, so the result keeps
@@ -515,7 +515,7 @@ pub fn reconcile(
         if class == ErrorClass::Syntax {
             relocate(&mut e);
         }
-        let line = lines.line_of(e.span.start);
+        let line = lines.line_of(e.span.start());
         if owned_line(line) || class == ErrorClass::FileLevel {
             out.push((i, e));
         } else if !has_slots(line) && swallowed_lines.binary_search(&line).is_ok() {
@@ -541,9 +541,9 @@ pub fn reconcile(
             out.push((i, e));
         }
     }
-    pending.sort_by_key(|(line, i, e)| (*line, e.span.start, *i));
+    pending.sort_by_key(|(line, i, e)| (*line, e.span.start(), *i));
     standing.sort_unstable();
-    own_on_slot_lines.sort_by_key(|(line, i, e)| (*line, e.span.start, *i));
+    own_on_slot_lines.sort_by_key(|(line, i, e)| (*line, e.span.start(), *i));
     let own_standing: Vec<u32> = own_on_slot_lines.iter().map(|(l, _, _)| *l).collect();
     let mut own_errors = own_on_slot_lines.into_iter().peekable();
     let count_on =
@@ -614,13 +614,14 @@ pub fn reconcile(
                 .skip(j)
                 .take(8)
                 .take_while(|(_, c)| {
-                    c.as_ref()
-                        .is_none_or(|(_, e)| e.span.start < slot.span.end.max(slot.span.start + 1))
+                    c.as_ref().is_none_or(|(_, e)| {
+                        e.span.start() < slot.span.end.max(slot.span.start + 1)
+                    })
                 })
                 .filter_map(|(k, c)| {
                     c.as_ref()
                         .filter(|(_, e)| overlaps(e.span, &slot.span))
-                        .map(|(_, e)| (!names(e, slot), e.span.end - e.span.start, k))
+                        .map(|(_, e)| (!names(e, slot), e.span.end() - e.span.start(), k))
                 })
                 .min()
                 .map(|(_, _, k)| k);
@@ -673,20 +674,20 @@ pub fn reconcile(
             budget -= 1;
         }
     }
-    out.sort_by_key(|(i, e)| (e.span.start, *i));
+    out.sort_by_key(|(i, e)| (e.span.start(), *i));
     out.into_iter().map(|(_, e)| e).collect()
 }
 
 /// Whether a diagnostic ends before a slot's token starts (and so overlaps
 /// no later slot either).
 fn ends_before(span: crate::Span, slot: &Range<usize>) -> bool {
-    span.end.max(span.start + 1) <= slot.start
+    span.end().max(span.start() + 1) <= slot.start
 }
 
 /// Whether a diagnostic's span and a slot's token overlap (an empty range
 /// counts as its one position).
 fn overlaps(span: crate::Span, slot: &Range<usize>) -> bool {
-    span.start < slot.end.max(slot.start + 1) && slot.start < span.end.max(span.start + 1)
+    span.start() < slot.end.max(slot.start + 1) && slot.start < span.end().max(span.start() + 1)
 }
 
 #[cfg(test)]
@@ -726,7 +727,7 @@ mod tests {
             |_, _| false,
         )
         .into_iter()
-        .map(|e| format!("{}:{}", lines.line_of(e.span.start), e.message()))
+        .map(|e| format!("{}:{}", lines.line_of(e.span.start()), e.message()))
         .collect()
     }
 
@@ -807,7 +808,7 @@ mod tests {
                 |_, _| false,
             )
             .into_iter()
-            .map(|e| (lines.line_of(e.span.start), e.span.end, e.message()))
+            .map(|e| (lines.line_of(e.span.start()), e.span.end(), e.message()))
             .collect::<Vec<_>>()
         };
         // Within one statement it moves, keeping its end and message.

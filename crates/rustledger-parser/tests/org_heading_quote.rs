@@ -73,7 +73,7 @@ fn test_parse_org_heading_with_quote_keeps_the_following_directives() {
         let comments: Vec<(&str, usize, usize)> = result
             .comments
             .iter()
-            .map(|c| (c.value.as_str(), c.span.start, c.span.end))
+            .map(|c| (c.value.as_str(), c.span.start(), c.span.end()))
             .collect();
         assert_eq!(comments, [("", 0, heading.len())], "{src:?}");
         assert_lossless(&src);

@@ -781,7 +781,11 @@ fn test_parse_reports_a_stray_character_in_a_metadata_line_and_keeps_the_directi
         let result = parse(src);
         assert_eq!(result.errors.len(), 1, "{src:?}: {:?}", result.errors);
         let err = &result.errors[0];
-        assert_eq!(&src[err.span.start..err.span.end], bad, "{src:?}: {err:?}");
+        assert_eq!(
+            &src[err.span.start()..err.span.end()],
+            bad,
+            "{src:?}: {err:?}"
+        );
         assert!(
             err.message().contains("a metadata line"),
             "{src:?}: {}",
@@ -879,7 +883,7 @@ fn test_parse_reads_a_long_form_date_in_every_position_as_beancount_does() {
                 let lines: std::collections::HashSet<usize> = result
                     .errors
                     .iter()
-                    .map(|e| src[..e.span.start].matches('\n').count())
+                    .map(|e| src[..e.span.start()].matches('\n').count())
                     .collect();
                 assert_eq!(lines.len(), 1, "{src:?}: one line, {:?}", result.errors);
                 let named = result.errors.iter().any(|e| {

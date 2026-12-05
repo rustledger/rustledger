@@ -38,7 +38,7 @@ fn errors(result: &ParseResult) -> Vec<(String, usize, usize)> {
     result
         .errors
         .iter()
-        .map(|e| (e.kind.to_string(), e.span.start, e.span.end))
+        .map(|e| (e.kind.to_string(), e.span.start(), e.span.end()))
         .collect()
 }
 
@@ -469,7 +469,7 @@ fn test_try_format_source_stray_cr_formats_like_crlf() {
 fn per_line(src: &str) -> Vec<(usize, usize)> {
     let mut counts: Vec<(usize, usize)> = Vec::new();
     for e in &parse(src).errors {
-        let line = 1 + src[..e.span.start].matches('\n').count();
+        let line = 1 + src[..e.span.start()].matches('\n').count();
         match counts.iter_mut().find(|(l, _)| *l == line) {
             Some((_, n)) => *n += 1,
             None => counts.push((line, 1)),

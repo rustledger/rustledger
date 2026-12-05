@@ -19,7 +19,7 @@ pub(super) fn cmd_linked<W: Write>(file: &PathBuf, location: &str, writer: &mut 
             .iter()
             .filter(|d| {
                 if let Directive::Transaction(txn) = d {
-                    txn.links.iter().any(|l| l.as_str() == link_name)
+                    txn.links().iter().any(|l| l.as_str() == link_name)
                 } else {
                     false
                 }
@@ -32,7 +32,7 @@ pub(super) fn cmd_linked<W: Write>(file: &PathBuf, location: &str, writer: &mut 
             .iter()
             .filter(|d| {
                 if let Directive::Transaction(txn) = d {
-                    txn.tags.iter().any(|t| t.as_str() == tag_name)
+                    txn.tags().iter().any(|t| t.as_str() == tag_name)
                 } else {
                     false
                 }
@@ -49,11 +49,11 @@ pub(super) fn cmd_linked<W: Write>(file: &PathBuf, location: &str, writer: &mut 
         let mut links_to_find: HashSet<String> = HashSet::new();
 
         for spanned in &load_result.directives {
-            if spanned.span.start <= line
-                && spanned.span.end >= line
+            if spanned.span.start() <= line
+                && spanned.span.end() >= line
                 && let Directive::Transaction(txn) = &spanned.value
             {
-                links_to_find.extend(txn.links.iter().map(ToString::to_string));
+                links_to_find.extend(txn.links().iter().map(ToString::to_string));
             }
         }
 
@@ -66,7 +66,9 @@ pub(super) fn cmd_linked<W: Write>(file: &PathBuf, location: &str, writer: &mut 
             .iter()
             .filter(|d| {
                 if let Directive::Transaction(txn) = d {
-                    txn.links.iter().any(|l| links_to_find.contains(l.as_str()))
+                    txn.links()
+                        .iter()
+                        .any(|l| links_to_find.contains(l.as_str()))
                 } else {
                     false
                 }
@@ -90,11 +92,11 @@ pub(super) fn cmd_linked<W: Write>(file: &PathBuf, location: &str, writer: &mut 
                 txn.flag,
                 rustledger_plugin::escape_untrusted_line(&txn.narration)
             )?;
-            if !txn.links.is_empty() {
+            if !txn.links().is_empty() {
                 writeln!(
                     writer,
                     "  Links: {}",
-                    txn.links
+                    txn.links()
                         .iter()
                         .map(|l| format!("^{l}"))
                         .collect::<Vec<_>>()

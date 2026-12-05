@@ -110,7 +110,7 @@ proptest! {
             directives
                 .iter()
                 .filter_map(|d| match d {
-                    Directive::Transaction(t) => Some(t.links.iter().map(ToString::to_string)),
+                    Directive::Transaction(t) => Some(t.links().iter().map(ToString::to_string)),
                     _ => None,
                 })
                 .flatten()

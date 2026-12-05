@@ -3928,8 +3928,8 @@ fn describe_transaction(txn: &Transaction) -> String {
     let span = txn
         .postings
         .first()
-        .map(|p| p.span.start)
-        .zip(txn.postings.last().map(|p| p.span.end));
+        .map(|p| p.span.start())
+        .zip(txn.postings.last().map(|p| p.span.end()));
     let at = span.map_or_else(String::new, |(start, end)| {
         format!(" (postings at bytes {start}..{end})")
     });

@@ -232,7 +232,7 @@ fn same_meaning(what: &str, src: &str, out: &str) -> Result<(), String> {
     let skip = |s: &str, r: &rustledger_parser::ParseResult| -> Vec<usize> {
         r.errors
             .iter()
-            .map(|e| s[..e.span.start.min(s.len())].matches('\n').count())
+            .map(|e| s[..e.span.start().min(s.len())].matches('\n').count())
             .collect()
     };
     // Which node a comment hangs on (`comments` / `trailing_comments`) can
@@ -531,8 +531,8 @@ fn meaning(src: &str, r: &rustledger_parser::ParseResult, skip: &[usize]) -> Vec
     let lines_of = |span: rustledger_parser::Span| {
         let line = |at: usize| newlines_before(src, at);
         let (a, b) = (
-            line(span.start),
-            line(span.end.saturating_sub(1).max(span.start)),
+            line(span.start()),
+            line(span.end().saturating_sub(1).max(span.start())),
         );
         !skip.iter().any(|l| (a..=b).contains(l))
     };

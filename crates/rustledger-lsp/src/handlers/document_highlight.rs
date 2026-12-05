@@ -85,8 +85,8 @@ fn collect_account_highlights(
         if occurrence.value != account {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         let is_declaration = declaration_spans.contains(&occurrence.span);
         highlights.push(DocumentHighlight {
             range: Range {
@@ -134,8 +134,8 @@ fn collect_currency_highlights(
         if occurrence.value != currency {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         let is_declaration = declaration_spans.contains(&occurrence.span);
         highlights.push(DocumentHighlight {
             range: Range {
@@ -173,7 +173,7 @@ fn collect_payee_highlights(
             && let Some(ref txn_payee) = txn.payee
             && txn_payee.as_ref() == payee
         {
-            let (line, _) = line_index.offset_to_position(spanned.span.start);
+            let (line, _) = line_index.offset_to_position(spanned.span.start());
             let line_text = line_index.line_text(line).unwrap_or("");
 
             if let Some(quote_byte) = line_text.find(&format!("\"{}\"", payee))

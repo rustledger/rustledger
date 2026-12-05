@@ -330,8 +330,11 @@ mod tests {
             flag: '*',
             payee: Some("Grocery Store".into()),
             narration: "Weekly groceries".into(),
-            tags: vec!["food".into()].into(),
-            links: vec!["grocery-2024".into()].into(),
+            extras: rustledger_core::TransactionExtras::from_parts(
+                vec!["food".into()].into(),
+                vec!["grocery-2024".into()].into(),
+                Default::default(),
+            ),
             meta: Default::default(),
             postings: vec![
                 rustledger_core::Spanned::synthesized(Posting {
@@ -341,8 +344,7 @@ mod tests {
                     price: None,
                     flag: None,
                     meta: Default::default(),
-                    comments: Default::default(),
-                    trailing_comments: Default::default(),
+                    comments: rustledger_core::PostingComments::new(),
                     booking: Default::default(),
                 }),
                 rustledger_core::Spanned::synthesized(Posting {
@@ -352,12 +354,10 @@ mod tests {
                     price: None,
                     flag: None,
                     meta: Default::default(),
-                    comments: Default::default(),
-                    trailing_comments: Default::default(),
+                    comments: rustledger_core::PostingComments::new(),
                     booking: Default::default(),
                 }),
             ],
-            trailing_comments: Default::default(),
         };
 
         let directive = Directive::Transaction(txn);
@@ -370,8 +370,8 @@ mod tests {
             assert_eq!(orig.flag, rt.flag);
             assert_eq!(orig.payee, rt.payee);
             assert_eq!(orig.narration, rt.narration);
-            assert_eq!(orig.tags, rt.tags);
-            assert_eq!(orig.links, rt.links);
+            assert_eq!(orig.tags(), rt.tags());
+            assert_eq!(orig.links(), rt.links());
             assert_eq!(orig.postings.len(), rt.postings.len());
         } else {
             panic!("Expected Transaction directive");

@@ -100,7 +100,7 @@ pub(super) fn cmd_region<W: Write>(
         if let Directive::Transaction(txn) = &spanned.value {
             // Convert byte offset to line number using source map
             let txn_line = match source_file {
-                Some(sf) => sf.line_col(spanned.span.start).0,
+                Some(sf) => sf.line_col(spanned.span.start()).0,
                 None => continue,
             };
 

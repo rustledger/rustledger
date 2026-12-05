@@ -840,10 +840,10 @@ pub fn load_error_to_ledger_error(load_err: &LoadError, source_map: &SourceMap) 
     if let Some(site) = load_err.include_site() {
         // Prefer the source map for line/col so byte spans stay
         // authoritative, located by the rule every surface shares.
-        if let Some(location) = source_map.locate(site.file_id, site.span.start) {
+        if let Some(location) = source_map.locate(site.file_id, site.span.start()) {
             err = err
                 .with_location(location)
-                .with_source_span((site.span.start, site.span.end), site.file_id);
+                .with_source_span((site.span.start(), site.span.end()), site.file_id);
         } else {
             err = err.with_location(at_line_one(&site.file));
         }
@@ -1176,7 +1176,7 @@ pub const fn canonical_sort_key(d: &Spanned<Directive>) -> CanonicalSortKey {
         // and beancount sorts its line 0 first too.
         rustledger_parser::is_source_file_id(d.file_id),
         d.file_id,
-        d.span.start,
+        d.span.start(),
     )
 }
 
@@ -1591,7 +1591,9 @@ fn restated_e3002(
         .located_posting(txn)
         .map_or((file_id, directive_span), |p| (p.file_id, p.span));
     errors.iter().position(|e| {
-        e.code == "E3002" && e.file_id == Some(fid) && e.source_span == Some((span.start, span.end))
+        e.code == "E3002"
+            && e.file_id == Some(fid)
+            && e.source_span == Some((span.start(), span.end()))
     })
 }
 
@@ -1648,10 +1650,12 @@ fn enter_directive_context(
     file_id: u16,
     span: rustledger_parser::Span,
 ) -> rustledger_core::fast_paths::ContextGuard {
-    rustledger_core::fast_paths::enter_context(source_map.locate(file_id, span.start).map_or_else(
-        || format!("file #{file_id}, byte {}", span.start),
-        |at| format!("{}:{}", at.file.display(), at.line),
-    ))
+    rustledger_core::fast_paths::enter_context(
+        source_map.locate(file_id, span.start()).map_or_else(
+            || format!("file #{file_id}, byte {}", span.start()),
+            |at| format!("{}:{}", at.file.display(), at.line),
+        ),
+    )
 }
 
 /// Run booking and interpolation on transactions, returning the
@@ -1791,13 +1795,13 @@ fn run_booking(
                     let span = e.posting_span(txn).unwrap_or(directive_span);
                     let mut err =
                         LedgerError::error(booking_failure_code(&e), e.diagnostic_message(txn))
-                            .with_source_span((span.start, span.end), file_id);
+                            .with_source_span((span.start(), span.end()), file_id);
                     err.booking_failure = true;
                     err.restates_e3002 = restates;
                     // Resolve to file/line/column the same way the validator
                     // does, so CLI and LSP consumers need no lookup of their
                     // own (the pattern from #901).
-                    if let Some(location) = source_map.locate(file_id, span.start) {
+                    if let Some(location) = source_map.locate(file_id, span.start()) {
                         err = err.with_location(location);
                     }
                     errors.push(err);
@@ -2384,7 +2388,7 @@ fn build_wrappers(
         .iter()
         .map(|spanned| {
             let (filename, lineno) = if let Some(file) = source_map.get(spanned.file_id as usize) {
-                let (line, _col) = file.line_col(spanned.span.start);
+                let (line, _col) = file.line_col(spanned.span.start());
                 (Some(file.path.display().to_string()), Some(line as u32))
             } else if let Some((name, line)) = source_map.placeholder(spanned.file_id) {
                 // A later plugin sees the placeholder location an earlier
@@ -2537,14 +2541,14 @@ pub fn parse_errors_to_ledger_errors(
             err.hint.clone_from(&e.hint);
             err.blocking_load = failure.blocks_queries();
             if let Some(file) = file {
-                let (line, column) = file.line_col(e.span.start);
+                let (line, column) = file.line_col(e.span.start());
                 err = err
                     .with_location(ErrorLocation {
                         file: file.path.clone(),
                         line,
                         column,
                     })
-                    .with_source_span((e.span.start, e.span.end), file.id as u16);
+                    .with_source_span((e.span.start(), e.span.end()), file.id as u16);
             }
             err
         })
@@ -2811,9 +2815,9 @@ fn sanitize_inner_posting_spans(directive: &mut Directive, source_map: &SourceMa
             let ok = if p.file_id == SYNTHESIZED_FILE_ID {
                 true
             } else {
-                source_map
-                    .get(p.file_id as usize)
-                    .is_some_and(|f| p.span.start <= p.span.end && p.span.end <= f.source.len())
+                source_map.get(p.file_id as usize).is_some_and(|f| {
+                    p.span.start() <= p.span.end() && p.span.end() <= f.source.len()
+                })
             };
             if !ok {
                 let inner = std::mem::replace(
@@ -3168,13 +3172,13 @@ pub fn validation_error_to_ledger_error(
     // to do the lookup themselves (issue #901).
     let location = err
         .span
-        .and_then(|span| source_map.locate(err.file_id?, span.start));
+        .and_then(|span| source_map.locate(err.file_id?, span.start()));
     LedgerError {
         severity: severity_level,
         code: err.code.code().to_string(),
         message,
         location,
-        source_span: err.span.map(|s| (s.start, s.end)),
+        source_span: err.span.map(|s| (s.start(), s.end())),
         file_id: err.file_id,
         phase: phase.to_string(),
         hint: err.hint.clone(),

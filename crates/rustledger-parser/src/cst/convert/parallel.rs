@@ -164,6 +164,9 @@ pub fn parse_streamed_parallel_with(
     max_threads: usize,
     build: super::StreamedBuild,
 ) -> ParseResult {
+    if let Some(oversized) = super::oversized_source(source) {
+        return oversized;
+    }
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
     // A text of fewer than two regions, or one thread, gains nothing: each
     // region pays for its own caches and the merge copies the results

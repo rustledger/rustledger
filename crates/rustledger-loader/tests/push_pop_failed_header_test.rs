@@ -53,7 +53,7 @@ fn load(src: &str) -> Loaded {
         .iter()
         .filter_map(|d| match &d.value {
             Directive::Transaction(t) => Some((
-                t.tags.iter().map(ToString::to_string).collect(),
+                t.tags().iter().map(ToString::to_string).collect(),
                 t.meta.get("kk").map(ToString::to_string),
             )),
             _ => None,

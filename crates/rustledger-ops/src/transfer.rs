@@ -318,11 +318,11 @@ fn shares_link(a: &Directive, b: &Directive) -> bool {
     let (Directive::Transaction(txn_a), Directive::Transaction(txn_b)) = (a, b) else {
         return false;
     };
-    if txn_a.links.is_empty() || txn_b.links.is_empty() {
+    if txn_a.links().is_empty() || txn_b.links().is_empty() {
         return false;
     }
-    let set: HashSet<&str> = txn_a.links.iter().map(Link::as_str).collect();
-    txn_b.links.iter().any(|l| set.contains(l.as_str()))
+    let set: HashSet<&str> = txn_a.links().iter().map(Link::as_str).collect();
+    txn_b.links().iter().any(|l| set.contains(l.as_str()))
 }
 
 /// Check whether two dates are within a given window (in days).

@@ -85,7 +85,7 @@ pub fn get_symbol_at_position(
                     .currency_at(offset)
                     .map(|occ| (occ.value.to_string(), occ.span))
             })
-            .filter(|(_, span)| span.start >= line_start && span.end <= line_end)
+            .filter(|(_, span)| span.start() >= line_start && span.end() <= line_end)
             .map(|(value, _)| value)
     };
     if (character as usize) <= line_text.chars().count() {
@@ -107,7 +107,7 @@ pub fn get_symbol_at_position(
     let word_start = line_start + byte_of_char(start);
     if parse_result
         .account_at(word_start)
-        .is_some_and(|occ| occ.span.start == word_start)
+        .is_some_and(|occ| occ.span.start() == word_start)
         && let Some(symbol) = token_at(word_start)
     {
         return Some(symbol);

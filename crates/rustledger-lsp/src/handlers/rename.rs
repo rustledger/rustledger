@@ -232,8 +232,8 @@ fn collect_account_rename_edits(
         if occurrence.value != old_name {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         edits.push(TextEdit {
             range: Range {
                 start: Position::new(start_line, start_col),
@@ -285,8 +285,8 @@ fn collect_currency_rename_edits(
         if occurrence.value != old_name {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         edits.push(TextEdit {
             range: Range {
                 start: Position::new(start_line, start_col),

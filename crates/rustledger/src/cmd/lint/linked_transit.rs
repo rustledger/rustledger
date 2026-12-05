@@ -359,7 +359,7 @@ pub fn run_with_writer<W: std::io::Write>(
                 }
             }
             let links: Vec<&str> = txn
-                .links
+                .links()
                 .iter()
                 .map(Link::as_str)
                 .filter(|l| l.starts_with(link_prefix))

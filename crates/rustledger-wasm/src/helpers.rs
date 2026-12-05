@@ -23,8 +23,8 @@ pub fn parse_error_to_wasm(
     file: Option<String>,
 ) -> Error {
     parse_error_fields(e).with_file(file).with_span(
-        line_col_u32(index.line_col(e.span.start)),
-        line_col_u32(index.line_col(e.span.end)),
+        line_col_u32(index.line_col(e.span.start())),
+        line_col_u32(index.line_col(e.span.end())),
     )
 }
 
@@ -159,8 +159,8 @@ pub fn validation_error_to_wasm(
         .filter(|_| e.file_id.is_none_or(|id| id == 0))
         .and_then(|span| {
             Some((
-                source_map.locate(0, span.start)?,
-                source_map.locate(0, span.end)?,
+                source_map.locate(0, span.start())?,
+                source_map.locate(0, span.end())?,
             ))
         });
     if let Some((start, end)) = located {
@@ -326,15 +326,17 @@ fn restated_e3002_lines(ledger: &rustledger_loader::Ledger) -> Vec<u32> {
                 .booking_refused
                 .iter()
                 .filter_map(|&i| ledger.directives.get(i))
-                .filter(|d| d.file_id == file_id && d.span.start <= start && start <= d.span.end)
-                .max_by_key(|d| d.span.start)?;
+                .filter(|d| {
+                    d.file_id == file_id && d.span.start() <= start && start <= d.span.end()
+                })
+                .max_by_key(|d| d.span.start())?;
             let Directive::Transaction(txn) = &refused.value else {
                 return None;
             };
             let (file_id, offset) = rustledger_booking::ambiguous_elision(txn)?
                 .located_posting(txn)
-                .map_or((refused.file_id, refused.span.start), |p| {
-                    (p.file_id, p.span.start)
+                .map_or((refused.file_id, refused.span.start()), |p| {
+                    (p.file_id, p.span.start())
                 });
             let line = ledger.source_map.locate(file_id, offset)?.line;
             u32::try_from(line).ok()
@@ -557,7 +559,7 @@ pub fn run_validation(load: &ProcessedLedger) -> Vec<Error> {
     // Build date→line mapping from parse result for error locations
     let mut date_to_line: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     for spanned in &load.parse_result.directives {
-        let line = load.lookup.byte_to_line(spanned.span.start);
+        let line = load.lookup.byte_to_line(spanned.span.start());
         let date = spanned.value.date().to_string();
         date_to_line.entry(date).or_insert(line);
     }
@@ -703,7 +705,7 @@ pub fn validate_option_tuples(
         // on these single-source entry points.
         let site = rustledger_loader::OptionSite {
             file: String::new(),
-            line: lookup.byte_to_line(span.start) as usize,
+            line: lookup.byte_to_line(span.start()) as usize,
         };
         opts.set_scoped_at(key, value, true, Some(site));
     }
@@ -842,7 +844,7 @@ pub fn source_positions(
     let lines = rustledger_loader::source_lines(source_map);
     spans
         .iter()
-        .map(|(span, file_id)| lines.position(*file_id, span.start))
+        .map(|(span, file_id)| lines.position(*file_id, span.start()))
         .collect()
 }
 

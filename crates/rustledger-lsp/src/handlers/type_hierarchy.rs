@@ -218,7 +218,7 @@ fn find_account_location(
         if let Directive::Open(open) = &spanned.value
             && open.account.as_ref() == account
         {
-            let (line, _) = line_index.offset_to_position(spanned.span.start);
+            let (line, _) = line_index.offset_to_position(spanned.span.start());
             let line_text = line_index.line_text(line)?;
             if let Some(col) = line_text.find(account) {
                 let start = line_index.byte_in_line_to_position(line, col)?;
@@ -235,8 +235,8 @@ fn find_account_location(
     for spanned in &parse_result.directives {
         let accounts = get_accounts_from_directive(&spanned.value);
         if accounts.iter().any(|a| a == account) {
-            let directive_text = &source[spanned.span.start..spanned.span.end];
-            let mut byte_cursor = spanned.span.start;
+            let directive_text = &source[spanned.span.start()..spanned.span.end()];
+            let mut byte_cursor = spanned.span.start();
             for line_content in directive_text.lines() {
                 if let Some(col) = line_content.find(account) {
                     let needle_start = byte_cursor + col;
@@ -249,7 +249,7 @@ fn find_account_location(
                     });
                 }
                 byte_cursor += line_content.len();
-                let remaining = &source[byte_cursor.min(spanned.span.end)..spanned.span.end];
+                let remaining = &source[byte_cursor.min(spanned.span.end())..spanned.span.end()];
                 if remaining.starts_with("\r\n") {
                     byte_cursor += 2;
                 } else if remaining.starts_with('\n') {

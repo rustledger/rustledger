@@ -132,7 +132,7 @@ fn bom_removal_actions(
         if !matches!(err.kind, ParseErrorKind::BomInDirectiveBody) {
             continue;
         }
-        let span_text = source.get(err.span.start..err.span.end).unwrap_or("");
+        let span_text = source.get(err.span.start()..err.span.end()).unwrap_or("");
         // Walk EVERY U+FEFF in the diagnostic span. A span like
         // `\u{FEFF}foo\u{FEFF}` (non-adjacent BOMs) contributes two
         // distinct byte offsets; the BTreeSet collapses duplicates
@@ -140,7 +140,7 @@ fn bom_removal_actions(
         // span can also hold a BOM inside a string literal, which is string
         // content (beancount keeps it, #2910) and must survive the fix.
         for (offset_in_span, _) in span_text.match_indices('\u{FEFF}') {
-            let offset = err.span.start + offset_in_span;
+            let offset = err.span.start() + offset_in_span;
             if parse_result.is_stray_bom_at(offset) {
                 bom_offsets.insert(offset);
             }
@@ -269,8 +269,8 @@ fn is_account_in_range(
     // Also check if we're inside a transaction that uses this account
     for spanned in &parse_result.directives {
         if let Directive::Transaction(txn) = &spanned.value {
-            let (dir_line, _) = line_index.offset_to_position(spanned.span.start);
-            let (end_line, _) = line_index.offset_to_position(spanned.span.end);
+            let (dir_line, _) = line_index.offset_to_position(spanned.span.start());
+            let (end_line, _) = line_index.offset_to_position(spanned.span.end());
 
             // Check if range overlaps with transaction
             if (range.start.line <= end_line) && (range.end.line >= dir_line) {
@@ -430,7 +430,7 @@ fn find_open_directive_position(
 
     for spanned in &parse_result.directives {
         if matches!(&spanned.value, Directive::Open(_)) {
-            last_open_end = Some(spanned.span.end);
+            last_open_end = Some(spanned.span.end());
         }
     }
 
@@ -479,8 +479,8 @@ fn check_unbalanced_transactions(
 
     for spanned in &parse_result.directives {
         if let Directive::Transaction(txn) = &spanned.value {
-            let (start_line, _) = line_index.offset_to_position(spanned.span.start);
-            let (end_line, _) = line_index.offset_to_position(spanned.span.end);
+            let (start_line, _) = line_index.offset_to_position(spanned.span.start());
+            let (end_line, _) = line_index.offset_to_position(spanned.span.end());
 
             // Check if selection is within this transaction
             if range.start.line >= start_line && range.start.line <= end_line {
@@ -852,7 +852,7 @@ mod tests {
                 .errors
                 .iter()
                 .any(|e| matches!(e.kind, ParseErrorKind::BomInDirectiveBody)
-                    && source[e.span.start..e.span.end].contains("a\u{FEFF}b")),
+                    && source[e.span.start()..e.span.end()].contains("a\u{FEFF}b")),
             "expected a BomInDirectiveBody span covering the string: {:?}",
             result.errors
         );

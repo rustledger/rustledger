@@ -402,8 +402,8 @@ fn check<W: Write>(
                 // thousands of parse errors took seconds (#2632).
                 let index = rustledger_loader::LineIndex::new(&source);
                 for error in errors {
-                    let (start_line, start_col) = index.line_col(error.span.start);
-                    let (end_line, end_col) = index.line_col(error.span.end);
+                    let (start_line, start_col) = index.line_col(error.span.start());
+                    let (end_line, end_col) = index.line_col(error.span.end());
                     diagnostics.push(JsonDiagnostic {
                         file: path_str.clone(),
                         line: start_line,
@@ -782,7 +782,7 @@ fn check<W: Write>(
             .map(|spanned| {
                 let (filename, lineno) =
                     if let Some(file) = source_map.get(spanned.file_id as usize) {
-                        let (line, _col) = file.line_col(spanned.span.start);
+                        let (line, _col) = file.line_col(spanned.span.start());
                         (
                             Some(file.path.to_string_lossy().into_owned()),
                             u32::try_from(line).ok(),

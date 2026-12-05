@@ -121,12 +121,63 @@ pub fn parse_red_only(source: &str) -> ParseResult {
     )
 }
 
+/// The result for a source longer than a span can address
+/// ([`Span::MAX_OFFSET`], 4 GiB): no directives and one parse error, at the
+/// start of the file. Every parse entry point returns it for such a source
+/// before making any span, so an offset past the limit is an error at load
+/// rather than a span that wraps (see `Span`'s docs).
+fn oversized_source(source: &str) -> Option<ParseResult> {
+    oversized_source_len(source.len())
+}
+
+/// [`oversized_source`] by the source's length, so the boundary can be
+/// tested without a 4 GiB string.
+fn oversized_source_len(len: usize) -> Option<ParseResult> {
+    if len <= Span::MAX_OFFSET {
+        return None;
+    }
+    let mut result = parse_via_cst_inner("", false, true, None);
+    result.errors.push(crate::ParseError::new(
+        crate::ParseErrorKind::SyntaxError(format!(
+            "file is {len} bytes, longer than the {} bytes (4 GiB) a source file can be",
+            Span::MAX_OFFSET
+        )),
+        Span::ZERO,
+    ));
+    Some(result)
+}
+
+#[cfg(test)]
+mod oversized_source_tests {
+    use super::*;
+
+    #[test]
+    fn test_oversized_source_len_accepts_up_to_the_largest_offset() {
+        assert!(oversized_source_len(0).is_none());
+        assert!(oversized_source_len(Span::MAX_OFFSET).is_none());
+    }
+
+    #[test]
+    fn test_oversized_source_len_past_the_largest_offset_is_one_error() {
+        let result = oversized_source_len(Span::MAX_OFFSET + 1).expect("refused");
+        assert!(result.directives.is_empty());
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].span, Span::ZERO);
+        let message = result.errors[0].to_string();
+        assert!(message.contains("4294967296 bytes"), "{message}");
+        assert!(message.contains("4 GiB"), "{message}");
+    }
+}
+
 fn parse_via_cst_inner(
     source: &str,
     collect_occurrences: bool,
     use_green: bool,
     cache: Option<&mut Option<super::tree_builder::TreeCache>>,
 ) -> ParseResult {
+    if let Some(oversized) = oversized_source(source) {
+        return oversized;
+    }
     // Only the outermost parse consults the reference oracle: the
     // reconciler's own sub-parses (of the entries beancount's recovery
     // rebuilds) are inputs to the errors it reconciles.
@@ -305,6 +356,9 @@ pub fn parse_streamed_with(
     max_cached_tokens: usize,
     build: StreamedBuild,
 ) -> ParseResult {
+    if let Some(oversized) = oversized_source(source) {
+        return oversized;
+    }
     let nesting = super::oracle::NestingGuard::enter();
     let (stripped, has_leading_bom) = crate::bom::strip_leading(source);
     let mut conversion = Conversion::new(
@@ -1022,7 +1076,7 @@ impl<'s> Conversion<'s> {
             .filter(|n| ast::Directive::can_cast(n.kind()))
         {
             let raw_start: u32 = n.text_range().start().into();
-            let content_start = node_content_span(&n, bom_offset).start;
+            let content_start = node_content_span(&n, bom_offset).start();
             self.all_starts
                 .push([(raw_start + bom_offset) as usize, content_start]);
         }
@@ -1030,7 +1084,7 @@ impl<'s> Conversion<'s> {
         // Starts of the errors the walks above already reported, for the header
         // check below: a header that already has an error is not checked again
         // (one error per problem, as beancount reports the first one on a line).
-        let mut prior_error_starts: Vec<usize> = errors.iter().map(|e| e.span.start).collect();
+        let mut prior_error_starts: Vec<usize> = errors.iter().map(|e| e.span.start()).collect();
         prior_error_starts.sort_unstable();
         let header_tokens = &mut self.header_tokens;
         // `(error start, header start, grammar failure point)` for each directive
@@ -1204,7 +1258,7 @@ impl<'s> Conversion<'s> {
                 );
                 if !only_tag_rejections {
                     errors.push(err);
-                } else if err.span.start < errors[errors_before].span.start {
+                } else if err.span.start() < errors[errors_before].span.start() {
                     errors.truncate(errors_before);
                     errors.push(err);
                 }
@@ -1251,7 +1305,7 @@ impl<'s> Conversion<'s> {
                 );
             }
             if let Some(spanned) = pushed_directive {
-                let content_start = node_content_span(&cst_node, bom_offset).start;
+                let content_start = node_content_span(&cst_node, bom_offset).start();
                 let range = cst_node.text_range();
                 self.directives.push(spanned);
                 self.converted.push([
@@ -1278,7 +1332,7 @@ impl<'s> Conversion<'s> {
                     let end = header_line_tokens(&cst_node, header_tokens);
                     let header_start = header_tokens
                         .first()
-                        .map_or(span.start, |(_, r)| r.start + off);
+                        .map_or(span.start(), |(_, r)| r.start + off);
                     let failed_at = super::directive_header::first_header_defect(
                         cst_node.kind(),
                         header_tokens,
@@ -1286,8 +1340,8 @@ impl<'s> Conversion<'s> {
                         stripped,
                     )
                     .map_or(usize::MAX, |defect| defect.range.start + off);
-                    span = Span::new(header_start.min(span.end), span.end);
-                    grammar_failures.push((span.start, header_start, failed_at));
+                    span = Span::new(header_start.min(span.end()), span.end());
+                    grammar_failures.push((span.start(), header_start, failed_at));
                 }
                 errors.push(crate::ParseError::new(
                     crate::ParseErrorKind::SyntaxError("unexpected input".to_string()),
@@ -1359,8 +1413,8 @@ impl<'s> Conversion<'s> {
         // Merge in source order; the two helpers' classifiers are
         // disjoint today (STAR-first vs COMMENT-kind-first) but
         // dedup-by-start keeps the invariant local.
-        comments.sort_by_key(|s| s.span.start);
-        comments.dedup_by_key(|s| s.span.start);
+        comments.sort_by_key(|s| s.span.start());
+        comments.dedup_by_key(|s| s.span.start());
         let warnings = Vec::new();
         // Which push and pop directives take effect is beancount's grammar's
         // call (a push on a line it fails pushes nothing; one its recovery
@@ -1392,7 +1446,7 @@ impl<'s> Conversion<'s> {
             .collect();
         let state = push_pop_directives(state_nodes, reference.as_ref(), source);
         replay_push_pop_state(&state, &converted, &mut directives, &mut errors);
-        errors.sort_by_key(|e| e.span.start);
+        errors.sort_by_key(|e| e.span.start());
         // Before any pass quiets an error: the formatter copies a directive
         // holding a quieted one verbatim too (`ParseResult::defect_spans`).
         let defect_spans: Vec<crate::Span> = errors.iter().map(|e| e.span).collect();
@@ -2549,11 +2603,13 @@ fn convert_transaction(
         flag,
         payee,
         narration,
-        tags,
-        links,
+        extras: rustledger_core::TransactionExtras::from_parts(
+            tags,
+            links,
+            trailing_comments.into(),
+        ),
         meta: meta.into(),
         postings,
-        trailing_comments: trailing_comments.into(),
     };
     let span = node_span(node.syntax(), bom_offset);
     Some(Spanned::new(Directive::Transaction(txn), span))
@@ -2692,7 +2748,7 @@ fn collect_postings_with_comments(
                 if let Some(p) = ast::Posting::cast(n) {
                     if let Some(mut spanned) = convert_posting(&p, bom_offset, errors, strings) {
                         if !pending.is_empty() {
-                            spanned.value.comments = std::mem::take(&mut pending).into();
+                            *spanned.value.comments.leading_mut() = std::mem::take(&mut pending);
                         }
                         out.push(spanned);
                     } else {
@@ -2846,8 +2902,7 @@ fn convert_posting(
         price: price.map(Box::new),
         flag,
         meta: meta.into(),
-        comments: Default::default(),
-        trailing_comments: trailing_comments.into(),
+        comments: rustledger_core::PostingComments::from_parts(Vec::new(), trailing_comments),
         booking: Default::default(),
     };
     let span = posting_span(node.syntax(), bom_offset);
@@ -4443,8 +4498,11 @@ fn apply_inherited_state(
     tag_stack: &[(Tag, Span)],
     meta_stack: &[(String, MetaValue, Span)],
 ) {
+    // Only when a tag is pushed: a transaction's tags live in a box
+    // (`TransactionExtras`) that `tags_mut` allocates.
     let tags = match value {
-        Directive::Transaction(d) => Some(&mut d.tags),
+        _ if tag_stack.is_empty() => None,
+        Directive::Transaction(d) => Some(d.tags_mut()),
         Directive::Document(d) => Some(&mut d.tags),
         Directive::Note(d) => Some(&mut d.tags),
         Directive::Balance(_)
@@ -5015,7 +5073,7 @@ fn value_expression_check(
             token_span(&raw[i], bom_offset),
         ));
     }
-    found.sort_by_key(|e| e.span.start);
+    found.sort_by_key(|e| e.span.start());
     out.extend(found);
 }
 
@@ -5193,7 +5251,7 @@ fn push_pop_directives(
         return Vec::new();
     }
     let by_start: std::collections::HashMap<usize, (ast::Directive, Span)> =
-        in_tree.map(|(d, span)| (span.start, (d, span))).collect();
+        in_tree.map(|(d, span)| (span.start(), (d, span))).collect();
     built
         .into_iter()
         .filter_map(|range| {
@@ -5203,7 +5261,7 @@ fn push_pop_directives(
             let text = source.get(range.clone())?;
             let directive = SourceFile::parse(text).directives().next()?;
             let local = node_content_span(directive.syntax(), 0);
-            let span = Span::new(local.start + range.start, local.end + range.start);
+            let span = Span::new(local.start() + range.start, local.end() + range.start);
             Some((directive, span))
         })
         .collect()
@@ -5238,7 +5296,7 @@ fn replay_push_pop_state(
         let before = converted
             .get(k)
             .map_or(usize::MAX, |[_, content, _]| content);
-        while let Some((directive, span)) = ops.next_if(|(_, span)| span.start < before) {
+        while let Some((directive, span)) = ops.next_if(|(_, span)| span.start() < before) {
             let span = *span;
             match directive {
                 ast::Directive::Pushtag(node) => {
@@ -5466,7 +5524,7 @@ fn meta_entry_check(
     // Where this directive's errors so far start, sorted (see `MetaCheck`).
     let mut own_starts: Vec<usize> = errors[errors_before..]
         .iter()
-        .map(|e| e.span.start)
+        .map(|e| e.span.start())
         .collect();
     own_starts.sort_unstable();
     let mut ctx = MetaCheck {
@@ -5647,7 +5705,7 @@ fn posting_line_check(
     // later posting's range and the snapshot is enough.
     let mut own_starts: Vec<usize> = errors[errors_before..]
         .iter()
-        .map(|e| e.span.start)
+        .map(|e| e.span.start())
         .collect();
     own_starts.sort_unstable();
     let mut at = usize::from(node.text_range().start());
@@ -6809,7 +6867,7 @@ fn swallowing_error_starts(errors: &[crate::ParseError], off: usize) -> Vec<usiz
     let mut starts: Vec<usize> = errors
         .iter()
         .filter(|e| swallows_the_next_line(&e.kind))
-        .map(|e| e.span.start.saturating_sub(off))
+        .map(|e| e.span.start().saturating_sub(off))
         .collect();
     starts.sort_unstable();
     starts
@@ -6908,7 +6966,7 @@ fn report_invalid_dates(
     let reported: std::collections::HashSet<usize> = errors
         .iter()
         .filter(|e| matches!(e.kind, crate::ParseErrorKind::InvalidDateValue(_)))
-        .map(|e| e.span.start)
+        .map(|e| e.span.start())
         .collect();
     // Whether a lexer error starts in `from..to` (BOM frame).
     let lexer_error_in = |from: usize, to: usize| {
@@ -7009,16 +7067,16 @@ fn report_invalid_dates(
     let mut error_starts = std::mem::replace(carry, own.clone());
     error_starts.extend(own);
     let reaches_a_bad_date = |span: &Span| {
-        let j = grammar_failures.partition_point(|&(start, _, _)| start < span.start);
+        let j = grammar_failures.partition_point(|&(start, _, _)| start < span.start());
         let (anchor, failed_at) = match grammar_failures.get(j) {
-            Some(&(start, header_start, failed_at)) if start == span.start => {
+            Some(&(start, header_start, failed_at)) if start == span.start() => {
                 (header_start, failed_at)
             }
             _ => {
-                let from = span.start.saturating_sub(off).min(stripped.len());
+                let from = span.start().saturating_sub(off).min(stripped.len());
                 let failed_at =
                     grammar_fails_at(stripped, from, &multiline_strings, &error_starts) + off;
-                (span.start, failed_at)
+                (span.start(), failed_at)
             }
         };
         let i = lines.partition_point(|(_, stretch)| stretch.end <= anchor);
@@ -7026,12 +7084,12 @@ fn report_invalid_dates(
             return false;
         };
         *line_start <= anchor
-            && stretch.start < span.end.max(span.start + 1)
+            && stretch.start < span.end().max(span.start() + 1)
             && failed_at >= stretch.start
     };
     let covers_a_lexer_error = |span: &Span| {
-        let end = span.end.max(span.start + 1);
-        let i = lexer_errors.partition_point(|t| t.end <= span.start);
+        let end = span.end().max(span.start() + 1);
+        let i = lexer_errors.partition_point(|t| t.end <= span.start());
         lexer_errors.get(i).is_some_and(|t| t.start < end)
     };
     // A one-letter capital glued to a stray `\r` (`2229-2-37B\r`): rledger
@@ -7047,14 +7105,14 @@ fn report_invalid_dates(
     // to anything else (`P"x"`) is read as on main, whose error recovery this
     // pass does not model further (#2966 review).
     let glued_capital = |span: &Span| {
-        let at = span.start.saturating_sub(off);
+        let at = span.start().saturating_sub(off);
         let bytes = stripped.as_bytes();
         let stray_cr_after = bytes.get(at + 1) == Some(&b'\r') && bytes.get(at + 2) != Some(&b'\n');
         let cr_error_after = {
-            let i = lexer_errors.partition_point(|t| t.start < span.end);
-            lexer_errors.get(i).is_some_and(|t| t.start == span.end)
+            let i = lexer_errors.partition_point(|t| t.start < span.end());
+            lexer_errors.get(i).is_some_and(|t| t.start == span.end())
         };
-        span.end == span.start + 1
+        span.end() == span.start() + 1
             && bytes.get(at).is_some_and(u8::is_ascii_uppercase)
             && stray_cr_after
             && !cr_error_after
@@ -7472,18 +7530,18 @@ fn node_content_span(node: &crate::SyntaxNode, bom_offset: u32) -> Span {
         None
     }
     let span = node_span(node, bom_offset);
-    let start = first_content(node.green(), &mut 0).map_or(span.start, |at| span.start + at);
+    let start = first_content(node.green(), &mut 0).map_or(span.start(), |at| span.start() + at);
     debug_assert_eq!(
         start,
         node.descendants_with_tokens()
             .filter_map(rowan::NodeOrToken::into_token)
             .find(|t| !is_trivia_kind(t.kind()))
-            .map_or(span.start, |t| {
+            .map_or(span.start(), |t| {
                 (u32::from(t.text_range().start()) + bom_offset) as usize
             }),
         "the green walk finds the red walk's first content token"
     );
-    Span::new(start, span.end)
+    Span::new(start, span.end())
 }
 
 /// The tokens [`value_groups`] skips: whitespace, line ends and `;` comments.
@@ -7945,7 +8003,7 @@ mod tests {
         let spans: Vec<(usize, usize)> = parsed
             .directives
             .iter()
-            .map(|d| (d.span.start, d.span.end))
+            .map(|d| (d.span.start(), d.span.end()))
             .collect();
 
         assert_eq!(
@@ -8058,7 +8116,7 @@ mod tests {
         let result = parse_via_cst(src);
         assert!(result.has_leading_bom);
         let span = result.directives[0].span;
-        assert_eq!(span.start, 3, "span should include BOM offset");
+        assert_eq!(span.start(), 3, "span should include BOM offset");
     }
 
     #[test]
@@ -8333,7 +8391,7 @@ mod tests {
         let result = parse_via_cst(src);
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         assert_eq!(
-            (result.errors[0].span.start, result.errors[0].span.end),
+            (result.errors[0].span.start(), result.errors[0].span.end()),
             (11, 20)
         );
         let Directive::Transaction(t) = &result.directives[0].value else {
@@ -8349,10 +8407,10 @@ mod tests {
         let Directive::Transaction(t) = &result.directives[0].value else {
             panic!("expected Transaction");
         };
-        assert_eq!(t.tags.len(), 1);
-        assert_eq!(t.tags[0].as_str(), "daily");
-        assert_eq!(t.links.len(), 1);
-        assert_eq!(t.links[0].as_str(), "trip1");
+        assert_eq!(t.tags().len(), 1);
+        assert_eq!(t.tags()[0].as_str(), "daily");
+        assert_eq!(t.links().len(), 1);
+        assert_eq!(t.links()[0].as_str(), "trip1");
     }
 
     #[test]
@@ -8722,13 +8780,13 @@ mod tests {
             panic!("expected Transaction");
         };
         assert_eq!(
-            t.trailing_comments.len(),
+            t.trailing_comments().len(),
             2,
             "got: {:?}",
-            t.trailing_comments
+            t.trailing_comments()
         );
-        assert!(t.trailing_comments[0].contains("trailing one"));
-        assert!(t.trailing_comments[1].contains("trailing two"));
+        assert!(t.trailing_comments()[0].contains("trailing one"));
+        assert!(t.trailing_comments()[1].contains("trailing two"));
     }
 
     // ---- arithmetic AMOUNT evaluation (phase 3.7 flip blocker) -
@@ -8985,15 +9043,19 @@ mod tests {
             panic!("expected Transaction");
         };
         assert!(
-            !t.tags.iter().any(|tag| tag.as_str() == "late-tag"),
+            !t.tags().iter().any(|tag| tag.as_str() == "late-tag"),
             "a tag after the first posting is dropped: {:?}",
-            t.tags,
+            t.tags(),
         );
         // And the comment survives - attached to the next posting.
         let b = t.postings.last().expect("at least one posting");
         assert_eq!(b.value.account.as_str(), "Assets:B");
         assert!(
-            b.value.comments.iter().any(|c| c.contains("comment-for-B")),
+            b.value
+                .comments
+                .leading()
+                .iter()
+                .any(|c| c.contains("comment-for-B")),
             "expected comment-for-B to survive on Assets:B: {:?}",
             b.value.comments,
         );
@@ -9091,6 +9153,7 @@ mod tests {
         assert!(
             !b.value
                 .comments
+                .leading()
                 .iter()
                 .any(|c| c.contains("comment-for-bad")),
             "comment-for-bad leaked across failed posting onto Assets:B: {:?}",
@@ -9099,6 +9162,7 @@ mod tests {
         assert!(
             !b.value
                 .comments
+                .leading()
                 .iter()
                 .any(|c| c.contains("another-comment")),
             "another-comment leaked: {:?}",
@@ -9668,7 +9732,7 @@ mod tests {
                 let hit = result
                     .errors
                     .iter()
-                    .find(|e| e.span.start == expected_start && e.span.end == expected_end);
+                    .find(|e| e.span.start() == expected_start && e.span.end() == expected_end);
                 assert!(
                     hit.is_some(),
                     "{label} (bom={bom}): expected an error spanning {expected_start}..{expected_end} \
@@ -9676,7 +9740,7 @@ mod tests {
                     result
                         .errors
                         .iter()
-                        .map(|e| (e.span.start, e.span.end))
+                        .map(|e| (e.span.start(), e.span.end()))
                         .collect::<Vec<_>>()
                 );
             }
@@ -9788,12 +9852,12 @@ mod tests {
                     result
                         .errors
                         .iter()
-                        .any(|e| e.span.start == start && e.span.end == end),
+                        .any(|e| e.span.start() == start && e.span.end() == end),
                     "{label} (bom={bom}): expected a span {start}..{end}, got {:?}",
                     result
                         .errors
                         .iter()
-                        .map(|e| (e.span.start, e.span.end))
+                        .map(|e| (e.span.start(), e.span.end()))
                         .collect::<Vec<_>>()
                 );
             }
@@ -9853,9 +9917,9 @@ mod tests {
         };
         let first = &txn.postings[0];
         assert!(
-            first.trailing_comments.iter().any(|c| c.contains("why")),
+            first.comments.trailing().iter().any(|c| c.contains("why")),
             "expected the trailing comment on the posting, got {:?}",
-            first.trailing_comments
+            first.comments.trailing()
         );
     }
 
@@ -9927,11 +9991,12 @@ mod tests {
             };
             assert!(
                 txn.postings[0]
-                    .trailing_comments
+                    .comments
+                    .trailing()
                     .iter()
                     .any(|c| c.contains("why")),
                 "{label}: trailing comment lost, got {:?}",
-                txn.postings[0].trailing_comments
+                txn.postings[0].comments.trailing()
             );
         }
 
@@ -10435,7 +10500,7 @@ mod tests {
         let spans: Vec<&str> = result
             .errors
             .iter()
-            .map(|e| &src[e.span.start..e.span.end])
+            .map(|e| &src[e.span.start()..e.span.end()])
             .collect();
         assert_eq!(spans, vec!["1/0 USD"]);
     }
@@ -10458,7 +10523,7 @@ mod tests {
         let errors = green
             .errors
             .iter()
-            .map(|e| (e.message(), src[e.span.start..e.span.end].to_string()))
+            .map(|e| (e.message(), src[e.span.start()..e.span.end()].to_string()))
             .collect();
         let values = match green.directives.first().map(|d| &d.value) {
             Some(Directive::Custom(c)) => c.values.clone(),
@@ -10669,7 +10734,7 @@ mod tests {
         let errors: Vec<(String, &str)> = green
             .errors
             .iter()
-            .map(|e| (e.message(), &src[e.span.start..e.span.end]))
+            .map(|e| (e.message(), &src[e.span.start()..e.span.end()]))
             .collect();
         assert_eq!(
             errors,
@@ -11330,7 +11395,7 @@ fn report_no_metadata_continuations(
         let mut starts: Vec<usize> = errors
             .iter()
             .filter(|e| keep(&e.kind))
-            .map(|e| e.span.start)
+            .map(|e| e.span.start())
             .collect();
         starts.sort_unstable();
         starts
@@ -11603,7 +11668,7 @@ fn report_duplicate_metadata(
         return;
     }
     let bom = bom_offset as usize;
-    let mut starts: Vec<usize> = errors.iter().map(|e| e.span.start).collect();
+    let mut starts: Vec<usize> = errors.iter().map(|e| e.span.start()).collect();
     starts.sort_unstable();
     let has_error = |from: usize, to: usize| {
         let i = starts.partition_point(|&s| s < from + bom);
@@ -11708,8 +11773,10 @@ fn name_misspelled_booleans(errors: &mut [crate::ParseError], stripped: &str, bo
         if !matches!(&e.kind, crate::ParseErrorKind::SyntaxError(m) if m == "unexpected input") {
             continue;
         }
-        let (Some(start), Some(end)) = (e.span.start.checked_sub(bom), e.span.end.checked_sub(bom))
-        else {
+        let (Some(start), Some(end)) = (
+            e.span.start().checked_sub(bom),
+            e.span.end().checked_sub(bom),
+        ) else {
             continue;
         };
         if end > bytes.len() || start >= end || end - start > LIMIT {
@@ -11788,7 +11855,7 @@ fn name_mid_line_hash_comments(errors: &mut [crate::ParseError], stripped: &str,
     // on a list sorted by start (as `parse_via_cst_inner` leaves it) a
     // cursor finds the same first match a search from the front did.
     let bytes = stripped.as_bytes();
-    let sorted = errors.is_sorted_by_key(|e| e.span.start);
+    let sorted = errors.is_sorted_by_key(|e| e.span.start());
     let mut cursor = 0;
     let mut scanned_to = 0;
     let mut line_start = 0;
@@ -11821,14 +11888,14 @@ fn name_mid_line_hash_comments(errors: &mut [crate::ParseError], stripped: &str,
         let lo = if leads { line_start } else { at };
         let in_window = |e: &crate::ParseError| {
             e.span
-                .start
+                .start()
                 .checked_sub(bom)
                 .is_some_and(|s| (lo..=at).contains(&s))
         };
         let found = if sorted {
             while errors
                 .get(cursor)
-                .is_some_and(|e| e.span.start.checked_sub(bom).is_none_or(|s| s < lo))
+                .is_some_and(|e| e.span.start().checked_sub(bom).is_none_or(|s| s < lo))
             {
                 cursor += 1;
                 #[cfg(test)]
@@ -11854,7 +11921,7 @@ fn name_mid_line_hash_comments(errors: &mut [crate::ParseError], stripped: &str,
         );
         let message = if msg == "unexpected input" {
             format!("unexpected {marker:?}: {hint}")
-        } else if e.span.start == at + bom
+        } else if e.span.start() == at + bom
             && let Some(rest) = msg.strip_prefix("unexpected \"#\"")
         {
             let rest = rest.replace("`#` starts one", &format!("`{marker}` starts one"));
@@ -11890,7 +11957,7 @@ fn name_a_currency_tail(
     if msg != "unexpected input" {
         return err;
     }
-    let Some(start) = err.span.start.checked_sub(bom_offset as usize) else {
+    let Some(start) = err.span.start().checked_sub(bom_offset as usize) else {
         return err;
     };
     let Some(tail @ ('_' | '\'' | '.')) = stripped.get(start..).and_then(|s| s.chars().next())

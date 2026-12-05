@@ -147,12 +147,12 @@ fn directive_from_core(d: &Directive, line: u32, filename: &str) -> wit::Directi
                 Some(t.narration.to_string())
             },
             tags: t
-                .tags
+                .tags()
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect(),
             links: t
-                .links
+                .links()
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect(),
@@ -445,12 +445,12 @@ fn semantic_validation_errors(
                 // `rledger check` reports them; the column was left out
                 // (review of #2946, pinned by `check_parity`, whose BOM case
                 // reads a column past 1).
-                match loaded.source_map.locate(0, span.start) {
+                match loaded.source_map.locate(0, span.start()) {
                     Some(location) => {
                         e = e.with_line(location.line as u32);
                         e.column = Some(location.column as u32);
                     }
-                    None => e = e.with_line(loaded.line_lookup.byte_to_line(span.start)),
+                    None => e = e.with_line(loaded.line_lookup.byte_to_line(span.start())),
                 }
                 e.file = Some(SOURCE_NAME.to_string());
             }

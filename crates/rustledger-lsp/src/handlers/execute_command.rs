@@ -177,8 +177,8 @@ fn handle_sort_transactions(
 
     for spanned in &parse_result.directives {
         if let Directive::Transaction(txn) = &spanned.value {
-            let start = spanned.span.start;
-            let end = spanned.span.end;
+            let start = spanned.span.start();
+            let end = spanned.span.end();
             let text = source[start..end].to_string();
             transactions.push((txn.date, start, end, text));
         }

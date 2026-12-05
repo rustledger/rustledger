@@ -396,7 +396,7 @@ impl ParseResult {
     pub fn currency_at(&self, offset: usize) -> Option<&Spanned<rustledger_core::Currency>> {
         self.currency_occurrences
             .iter()
-            .find(|occ| occ.span.start <= offset && offset <= occ.span.end)
+            .find(|occ| occ.span.start() <= offset && offset <= occ.span.end())
     }
 
     /// The account token at byte `offset`, if the parser read one there.
@@ -413,10 +413,10 @@ impl ParseResult {
         // one ending at or after `offset` is the only candidate.
         let i = self
             .account_occurrences
-            .partition_point(|occ| occ.span.end < offset);
+            .partition_point(|occ| occ.span.end() < offset);
         self.account_occurrences
             .get(i)
-            .filter(|occ| occ.span.start <= offset)
+            .filter(|occ| occ.span.start() <= offset)
     }
 
     /// Whether a one-letter flag that lexes as a currency token starts
@@ -1168,7 +1168,7 @@ mod currency_at {
         let at = |offset| {
             result
                 .currency_at(offset)
-                .map(|o| (o.value.to_string(), o.span.start, o.span.end))
+                .map(|o| (o.value.to_string(), o.span.start(), o.span.end()))
         };
         for offset in [31, 32, 34] {
             assert_eq!(
@@ -1193,7 +1193,7 @@ mod currency_at {
         let texts: Vec<(String, usize)> = result
             .currency_occurrences
             .iter()
-            .map(|o| (o.value.to_string(), o.span.start))
+            .map(|o| (o.value.to_string(), o.span.start()))
             .collect();
         let currency_def = source.find("commodity T").unwrap() + "commodity ".len();
         let currency_use = source.find("1 T").unwrap() + 2;

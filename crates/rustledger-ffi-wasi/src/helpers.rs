@@ -132,7 +132,7 @@ pub fn load_source(source: &str) -> LoadResult {
         .iter()
         .map(|(path, span)| Include {
             path: path.clone(),
-            lineno: lookup.byte_to_line(span.start),
+            lineno: lookup.byte_to_line(span.start()),
         })
         .collect();
 
@@ -211,7 +211,7 @@ pub fn load_source(source: &str) -> LoadResult {
         // source map, so they fall through to line 0 — the "generated entry"
         // fingerprint embedders key on to forbid editing synthesized entries.
         let line = if ledger.source_map.get(spanned.file_id as usize).is_some() {
-            lookup.byte_to_line(spanned.span.start)
+            lookup.byte_to_line(spanned.span.start())
         } else {
             0
         };
@@ -576,7 +576,7 @@ pub fn load_file_with_fs(
         );
         let file_id = spanned.file_id as usize;
         if let Some(sf) = ledger.source_map.get(file_id) {
-            let (line, _col) = sf.line_col(spanned.span.start);
+            let (line, _col) = sf.line_col(spanned.span.start());
             directive_lines.push(line as u32);
             directive_files.push(sf.path.display().to_string());
         } else {

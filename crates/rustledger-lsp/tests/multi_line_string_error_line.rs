@@ -39,7 +39,7 @@ fn test_parse_errors_to_diagnostics_multi_line_string_line_matches_check() {
         let check: Vec<usize> = result
             .errors
             .iter()
-            .map(|e| index.line_col(e.span.start).0)
+            .map(|e| index.line_col(e.span.start()).0)
             .collect();
         for encoding in [PositionEncoding::Utf8, PositionEncoding::Utf16] {
             let lsp: Vec<usize> = parse_errors_to_diagnostics(&result, src, encoding)

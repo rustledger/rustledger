@@ -42,7 +42,7 @@ fn test_validating_load_gives_each_case_its_findings() {
             .map(|e| {
                 (
                     format!("P{:04}", e.kind_code()),
-                    index.line_col(e.span.start).0,
+                    index.line_col(e.span.start()).0,
                     e.message(),
                 )
             })

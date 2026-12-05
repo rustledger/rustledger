@@ -38,7 +38,12 @@ fn errors(src: &str, result: &ParseResult) -> Vec<(usize, String)> {
     result
         .errors
         .iter()
-        .map(|e| (src[..e.span.start].matches('\n').count() + 1, e.to_string()))
+        .map(|e| {
+            (
+                src[..e.span.start()].matches('\n').count() + 1,
+                e.to_string(),
+            )
+        })
         .collect()
 }
 

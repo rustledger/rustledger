@@ -182,8 +182,7 @@ mod tests {
                 flag: '*',
                 payee: Some("Corner Store".into()),
                 narration: "Groceries".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: crate::TransactionExtras::new(),
                 meta: Default::default(),
                 postings: vec![
                     crate::Spanned::synthesized(Posting {
@@ -196,8 +195,7 @@ mod tests {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: crate::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     crate::Spanned::synthesized(Posting {
@@ -207,23 +205,19 @@ mod tests {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: crate::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
-                trailing_comments: Default::default(),
             }),
             Directive::Transaction(Transaction {
                 date: date(2024, 1, 5),
                 flag: '*',
                 payee: Some("Coffee Shop".into()),
                 narration: "Coffee".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: crate::TransactionExtras::new(),
                 meta: Default::default(),
                 postings: vec![],
-                trailing_comments: Default::default(),
             }),
         ]
     }
@@ -321,11 +315,13 @@ mod tests {
                 narration: "".into(),
                 // Duplicate `coffee` (also on the Document below) must
                 // dedup; tags returned without the `#`.
-                tags: vec![Tag::new("coffee"), Tag::new("morning")].into(),
-                links: vec![Link::new("trip-2024")].into(),
+                extras: crate::TransactionExtras::from_parts(
+                    vec![Tag::new("coffee"), Tag::new("morning")].into(),
+                    vec![Link::new("trip-2024")].into(),
+                    Default::default(),
+                ),
                 meta: Default::default(),
                 postings: vec![],
-                trailing_comments: Default::default(),
             }),
             Directive::Document(Document {
                 date: date(2024, 1, 2),
@@ -381,8 +377,7 @@ mod tests {
                 flag: '*',
                 payee: None,
                 narration: "".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: crate::TransactionExtras::new(),
                 meta: txn_meta.into(),
                 postings: vec![crate::Spanned::synthesized(Posting {
                     account: "Assets:Stock".into(),
@@ -400,11 +395,9 @@ mod tests {
                     )))),
                     flag: None,
                     meta: posting_meta.into(),
-                    comments: Default::default(),
-                    trailing_comments: Default::default(),
+                    comments: crate::PostingComments::new(),
                     booking: Default::default(),
                 })],
-                trailing_comments: Default::default(),
             }),
             // Price directive carrying both AAPL (base) and SGD (amount).
             Directive::Price(Price {
@@ -483,11 +476,9 @@ mod tests {
                 flag: '*',
                 payee: None,
                 narration: "".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: crate::TransactionExtras::new(),
                 meta: txn_meta.into(),
                 postings: vec![],
-                trailing_comments: Default::default(),
             }),
             // Custom directive whose values include an Account.
             Directive::Custom(Custom {

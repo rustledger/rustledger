@@ -76,7 +76,7 @@ impl ParseError {
     /// Get the span of this error.
     #[must_use]
     pub const fn span(&self) -> (usize, usize) {
-        (self.span.start, self.span.end)
+        (self.span.start(), self.span.end())
     }
 
     /// Get a numeric code for the error kind.

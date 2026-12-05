@@ -32,7 +32,7 @@ fn per_line(src: &str) -> Vec<(usize, usize)> {
     let count = |errors: &[rustledger_parser::ParseError]| {
         let mut counts: Vec<(usize, usize)> = Vec::new();
         for e in errors {
-            let line = 1 + src[..e.span.start].matches('\n').count();
+            let line = 1 + src[..e.span.start()].matches('\n').count();
             match counts.iter_mut().find(|(l, _)| *l == line) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((line, 1)),
@@ -278,6 +278,6 @@ fn test_parse_multi_line_string_error_span_is_its_last_line() {
     let errors = parse(&src).errors;
     assert_eq!(errors.len(), 1, "{errors:?}");
     let e = &errors[0];
-    assert_eq!(&src[e.span.start..e.span.start + 2], "d\"", "{e:?}");
+    assert_eq!(&src[e.span.start()..e.span.start() + 2], "d\"", "{e:?}");
     assert!(e.message().contains("c\\nd"), "{}", e.message());
 }

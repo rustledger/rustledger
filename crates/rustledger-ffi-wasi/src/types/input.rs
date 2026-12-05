@@ -419,8 +419,7 @@ pub fn input_entry_to_directive_with(
                         price: price.map(Box::new),
                         flag: None,
                         meta: json_map_to_metadata(&p.meta).into(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }))
                 })
@@ -431,11 +430,13 @@ pub fn input_entry_to_directive_with(
                 flag,
                 payee: payee.clone().map(Into::into),
                 narration: narration.clone().unwrap_or_default().into(),
-                tags: tags.iter().map(|t| t.clone().into()).collect(),
-                links: links.iter().map(|l| l.clone().into()).collect(),
+                extras: rustledger_core::TransactionExtras::from_parts(
+                    tags.iter().map(|t| t.clone().into()).collect(),
+                    links.iter().map(|l| l.clone().into()).collect(),
+                    Default::default(),
+                ),
                 postings,
                 meta: json_map_to_metadata(meta).into(),
-                trailing_comments: Default::default(),
             }))
         }
         InputEntry::Open {

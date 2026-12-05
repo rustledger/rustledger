@@ -59,7 +59,7 @@ fn parse_errors(source: &str) -> Vec<(usize, String, String)> {
         .iter()
         .map(|e| {
             (
-                index.line_col(e.span.start).0,
+                index.line_col(e.span.start()).0,
                 format!("P{:04}", e.kind_code()),
                 e.message(),
             )

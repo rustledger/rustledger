@@ -25,7 +25,7 @@ const BOM: char = '\u{feff}';
 fn line_counts(src: &str, result: &ParseResult) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for e in &result.errors {
-        let line = src[..e.span.start].matches('\n').count() + 1;
+        let line = src[..e.span.start()].matches('\n').count() + 1;
         match out.iter_mut().find(|(l, _)| *l == line) {
             Some((_, n)) => *n += 1,
             None => out.push((line, 1)),

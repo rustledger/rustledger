@@ -76,8 +76,7 @@ fn posting(account: &str, number: i64) -> Spanned<Posting> {
         cost: None,
         price: None,
         flag: None,
-        comments: Default::default(),
-        trailing_comments: Default::default(),
+        comments: rustledger_core::PostingComments::new(),
         meta: Default::default(),
         booking: Default::default(),
     })
@@ -89,10 +88,8 @@ fn transaction(date: NaiveDate, postings: Vec<Spanned<Posting>>) -> Directive {
         flag: '*',
         payee: None,
         narration: "replay".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         postings,
-        trailing_comments: Default::default(),
         meta: Default::default(),
     })
 }

@@ -89,8 +89,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Initial deposit".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.clone().into(),
@@ -99,8 +98,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -110,13 +108,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
             // Balance assertion with wrong expected
             Directive::Balance(Balance {
@@ -172,8 +168,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Initial deposit".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.clone().into(),
@@ -182,8 +177,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -193,13 +187,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
             // Balance assertion with correct expected
             Directive::Balance(Balance {
@@ -251,8 +243,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: format!("Deposit {}", i + 1).into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.clone().into(),
@@ -261,8 +252,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -272,13 +262,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }));
         }
 
@@ -325,8 +313,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Test transaction".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.clone().into(),
@@ -335,8 +322,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -346,13 +332,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
         ];
 
@@ -437,8 +421,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Initial deposit".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.into(),
@@ -447,8 +430,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -458,13 +440,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
         ];
 
@@ -519,8 +499,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Initial deposit".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.clone().into(),
@@ -529,8 +508,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -540,13 +518,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
             Directive::Balance(Balance {
                 date: balance_date,
@@ -580,8 +556,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Initial deposit".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account.clone().into(),
@@ -590,8 +565,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -601,13 +575,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
             Directive::Balance(Balance {
                 date: balance_date,
@@ -665,8 +637,7 @@ proptest! {
                 flag: '*',
                 payee: None,
                 narration: "Initial deposits".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: rustledger_core::TransactionExtras::new(),
                 postings: vec![
                     Spanned::synthesized(Posting {
                         account: account1.clone().into(),
@@ -675,8 +646,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -686,8 +656,7 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                     Spanned::synthesized(Posting {
@@ -697,13 +666,11 @@ proptest! {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
                 ],
                 meta: Default::default(),
-                trailing_comments: Default::default(),
             }),
             Directive::Balance(Balance {
                 date: balance_date,

@@ -1015,7 +1015,7 @@ impl Loader {
         // numbers its lexer reads, a discarded statement's included.
         if !self.dropped.is_empty() {
             let dropped = std::mem::take(&mut self.dropped);
-            directives.retain(|d| !dropped.contains(&(d.file_id, d.span.start)));
+            directives.retain(|d| !dropped.contains(&(d.file_id, d.span.start())));
         }
 
         let base_dir = source_map.files().first().map(SourceFile::dir);
@@ -1107,7 +1107,7 @@ impl Loader {
         // context is built (`load`); read while the text is at hand.
         for i in rustledger_parser::directives_beancount_drops(&source, &result) {
             if let Some(d) = result.directives.get(i) {
-                self.dropped.insert((fid_u16, d.span.start));
+                self.dropped.insert((fid_u16, d.span.start()));
             }
         }
         // Add to source map (the map takes ownership of the shared text:
@@ -1146,7 +1146,7 @@ impl Loader {
             // rejection that refuses queries (`Options::query_refusal`).
             let site = source_map.get(file_id).map(|file| OptionSite {
                 file: file.path.display().to_string(),
-                line: file.line_forward(&mut line_cursor, span.start),
+                line: file.line_forward(&mut line_cursor, span.start()),
             });
             options.set_in_file_at(file_id, &key, &value, top_level, site);
         }
@@ -2133,7 +2133,7 @@ include "level2.beancount"
             .source_map
             .get(site.file_id as usize)
             .expect("include site file_id must resolve in the source map");
-        let (line, _col) = file.line_col(site.span.start);
+        let (line, _col) = file.line_col(site.span.start());
         assert_eq!(line, 2, "include site should be line 2, got {line}");
     }
 
@@ -2166,7 +2166,7 @@ include "level2.beancount"
             .source_map
             .get(site.file_id as usize)
             .expect("include site file_id must resolve in the source map");
-        let (line, _col) = file.line_col(site.span.start);
+        let (line, _col) = file.line_col(site.span.start());
         assert_eq!(line, 2, "nested include site should be line 2, got {line}");
     }
 
@@ -2478,9 +2478,9 @@ include "more.beancount"
             "Identical payee \"Cafe Bench\" across files must share one Arc<str>"
         );
 
-        assert!(!txns[0].tags.is_empty() && !txns[1].tags.is_empty());
+        assert!(!txns[0].tags().is_empty() && !txns[1].tags().is_empty());
         assert!(
-            txns[0].tags[0].ptr_eq(&txns[1].tags[0]),
+            txns[0].tags()[0].ptr_eq(&txns[1].tags()[0]),
             "Identical tag #morning across files must share one Arc<str>"
         );
     }

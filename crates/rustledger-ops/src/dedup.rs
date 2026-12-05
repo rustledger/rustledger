@@ -633,7 +633,7 @@ impl<'a> TxnKey<'a> {
         }
         let amounts = unique;
         let ids = txn
-            .links
+            .links()
             .iter()
             .map(rustledger_core::Link::as_str)
             .filter(|l| id_namespace(l).is_some())

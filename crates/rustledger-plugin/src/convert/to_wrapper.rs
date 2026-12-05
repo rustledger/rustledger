@@ -42,8 +42,8 @@ pub(super) fn transaction_to_data(txn: &Transaction) -> TransactionData {
         flag: txn.flag.to_string(),
         payee: txn.payee.as_ref().map(ToString::to_string),
         narration: txn.narration.to_string(),
-        tags: txn.tags.iter().map(ToString::to_string).collect(),
-        links: txn.links.iter().map(ToString::to_string).collect(),
+        tags: txn.tags().iter().map(ToString::to_string).collect(),
+        links: txn.links().iter().map(ToString::to_string).collect(),
         metadata: meta_to_data(&txn.meta),
         postings: txn.postings.iter().map(spanned_posting_to_data).collect(),
     }
@@ -59,8 +59,8 @@ pub(super) fn spanned_posting_to_data(spanned: &Spanned<Posting>) -> PostingData
         // (32-bit host or wasm32 → u64, 64-bit host → u64) so no
         // saturation or check is required.
         data.span = Some(SourceSpan {
-            start: spanned.span.start as u64,
-            end: spanned.span.end as u64,
+            start: spanned.span.start() as u64,
+            end: spanned.span.end() as u64,
             file_id: spanned.file_id,
         });
     }

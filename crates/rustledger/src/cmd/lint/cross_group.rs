@@ -321,7 +321,7 @@ fn padding_site(
 ) -> Site {
     let source_of = |d: &Spanned<Directive>| ledger.source_map.get(usize::from(d.file_id));
     if let Some(pad_source) = source_of(pad) {
-        let (line, _) = pad_source.line_col(pad.span.start);
+        let (line, _) = pad_source.line_col(pad.span.start());
         let balance_key = source_of(balance).map_or_else(
             || {
                 let what = match &balance.value {
@@ -330,10 +330,13 @@ fn padding_site(
                 };
                 (PathBuf::from(format!("<unlocated balance {what}>")), 0)
             },
-            |source| (source.path.clone(), balance.span.start),
+            |source| (source.path.clone(), balance.span.start()),
         );
         Site {
-            key: ((pad_source.path.clone(), pad.span.start), Some(balance_key)),
+            key: (
+                (pad_source.path.clone(), pad.span.start()),
+                Some(balance_key),
+            ),
             file: pad_source.path.display().to_string(),
             line,
             unidentified: None,

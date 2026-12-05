@@ -266,6 +266,12 @@ impl<'de> Deserialize<'de> for MetaMap {
 pub struct CommentList(Option<Box<Vec<String>>>);
 
 impl CommentList {
+    /// No comments (no allocation).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
     /// Append one comment. Allocates on the first one only.
     pub fn push(&mut self, comment: String) {
         self.0.get_or_insert_with(Default::default).push(comment);
@@ -348,6 +354,237 @@ impl<'de> Deserialize<'de> for CommentList {
         Vec::<String>::deserialize(deserializer).map(Self::from)
     }
 }
+
+/// The comments on a posting: the comment lines written before it, and the
+/// comment on its own line, after it.
+///
+/// One 8-byte box for both, absent when the posting has no comment, which
+/// is nearly every posting.
+///
+/// The two lists used to be two [`CommentList`] fields on [`Posting`], 8
+/// bytes each. They are always read and written together (the parser, the
+/// formatter, plugin and FFI conversions), so one box costs nothing and
+/// takes 8 bytes off every posting. Which list a comment is in is kept, so
+/// the formatter writes each where it was.
+///
+/// `None` and a box holding two empty lists mean the same thing and compare
+/// equal.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(
+    feature = "rkyv",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct PostingComments(Option<Box<PostingCommentLists>>);
+
+/// The storage behind [`PostingComments`].
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(
+    feature = "rkyv",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+struct PostingCommentLists {
+    leading: Vec<String>,
+    trailing: Vec<String>,
+}
+
+impl PostingComments {
+    /// No comments (no allocation).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    /// Both lists: the comment lines before the posting, and the comment(s)
+    /// on its own line. Allocates only when either is non-empty.
+    #[must_use]
+    pub fn from_parts(leading: Vec<String>, trailing: Vec<String>) -> Self {
+        if leading.is_empty() && trailing.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(PostingCommentLists { leading, trailing })))
+        }
+    }
+
+    /// Both lists, by value: `(leading, trailing)`.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<String>, Vec<String>) {
+        self.0.map(|b| (b.leading, b.trailing)).unwrap_or_default()
+    }
+
+    /// The comment lines written before the posting, one per line.
+    #[must_use]
+    pub fn leading(&self) -> &[String] {
+        self.0.as_deref().map_or(&[], |c| c.leading.as_slice())
+    }
+
+    /// The comment(s) on the posting's own line, after it.
+    #[must_use]
+    pub fn trailing(&self) -> &[String] {
+        self.0.as_deref().map_or(&[], |c| c.trailing.as_slice())
+    }
+
+    /// The leading comments, mutably. Allocates the box if there is none.
+    pub fn leading_mut(&mut self) -> &mut Vec<String> {
+        &mut self.0.get_or_insert_with(Default::default).leading
+    }
+
+    /// The trailing comments, mutably. Allocates the box if there is none.
+    pub fn trailing_mut(&mut self) -> &mut Vec<String> {
+        &mut self.0.get_or_insert_with(Default::default).trailing
+    }
+
+    /// Whether the posting has no comment at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0
+            .as_deref()
+            .is_none_or(|c| c.leading.is_empty() && c.trailing.is_empty())
+    }
+
+    /// Every comment, leading then trailing, mutably (no allocation).
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        self.0
+            .as_deref_mut()
+            .into_iter()
+            .flat_map(|c| c.leading.iter_mut().chain(c.trailing.iter_mut()))
+    }
+}
+
+impl PartialEq for PostingComments {
+    fn eq(&self, other: &Self) -> bool {
+        // `None` and a box of two empty lists are the same comments.
+        self.leading() == other.leading() && self.trailing() == other.trailing()
+    }
+}
+
+impl Eq for PostingComments {}
+
+/// The parts of a [`Transaction`] that are rarely written: its tags, its
+/// links and the comment lines after its last posting.
+///
+/// One 8-byte box for the three, absent when the transaction has none of
+/// them.
+///
+/// Measured on the example ledger (`bean-example`), about 8% of
+/// transactions carry a tag and none a link or a trailing comment; the
+/// benchmark journals carry none of the three. As three fields they took 24
+/// bytes of every transaction, and the transaction is the widest
+/// [`Directive`] variant, so they set the size of every directive in the
+/// ledger, prices and opens included. Boxed, the transaction is no wider
+/// than a `balance` or an `open`.
+///
+/// Read through [`Transaction::tags`], [`Transaction::links`] and
+/// [`Transaction::trailing_comments`]; the `_mut` methods allocate the box on
+/// first write, and the `set_` methods allocate only for a non-empty value.
+/// `None` and a box holding three empty values mean the same thing and
+/// compare equal.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(
+    feature = "rkyv",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct TransactionExtras(Option<Box<TransactionExtraFields>>);
+
+/// The storage behind [`TransactionExtras`].
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(
+    feature = "rkyv",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+struct TransactionExtraFields {
+    tags: crate::TagSet,
+    links: crate::LinkSet,
+    trailing_comments: CommentList,
+}
+
+static NO_TAGS: crate::TagSet = crate::TagSet::new();
+static NO_LINKS: crate::LinkSet = crate::LinkSet::new();
+static NO_COMMENTS: CommentList = CommentList::new();
+
+impl TransactionExtras {
+    /// No tags, links or trailing comments (no allocation).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    /// All three at once. Allocates only when one is non-empty.
+    #[must_use]
+    pub fn from_parts(
+        tags: crate::TagSet,
+        links: crate::LinkSet,
+        trailing_comments: CommentList,
+    ) -> Self {
+        if tags.is_empty() && links.is_empty() && trailing_comments.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(TransactionExtraFields {
+                tags,
+                links,
+                trailing_comments,
+            })))
+        }
+    }
+
+    /// All three, by value: `(tags, links, trailing_comments)`.
+    #[must_use]
+    pub fn into_parts(self) -> (crate::TagSet, crate::LinkSet, CommentList) {
+        self.0
+            .map(|b| (b.tags, b.links, b.trailing_comments))
+            .unwrap_or_default()
+    }
+
+    /// The tags (empty when there are none; no allocation).
+    #[must_use]
+    pub fn tags(&self) -> &crate::TagSet {
+        self.0.as_deref().map_or(&NO_TAGS, |e| &e.tags)
+    }
+
+    /// The links (empty when there are none; no allocation).
+    #[must_use]
+    pub fn links(&self) -> &crate::LinkSet {
+        self.0.as_deref().map_or(&NO_LINKS, |e| &e.links)
+    }
+
+    /// The comment lines after the last posting.
+    #[must_use]
+    pub fn trailing_comments(&self) -> &CommentList {
+        self.0
+            .as_deref()
+            .map_or(&NO_COMMENTS, |e| &e.trailing_comments)
+    }
+
+    /// Whether there are no tags, links or trailing comments.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.as_deref().is_none_or(|e| {
+            e.tags.is_empty() && e.links.is_empty() && e.trailing_comments.is_empty()
+        })
+    }
+
+    /// The three, mutably, if the box is allocated (no allocation).
+    pub(crate) fn parts_mut(
+        &mut self,
+    ) -> Option<(&mut crate::TagSet, &mut crate::LinkSet, &mut CommentList)> {
+        self.0
+            .as_deref_mut()
+            .map(|e| (&mut e.tags, &mut e.links, &mut e.trailing_comments))
+    }
+
+    fn fields_mut(&mut self) -> &mut TransactionExtraFields {
+        self.0.get_or_insert_with(Default::default)
+    }
+}
+
+impl PartialEq for TransactionExtras {
+    fn eq(&self, other: &Self) -> bool {
+        self.tags() == other.tags()
+            && self.links() == other.links()
+            && self.trailing_comments() == other.trailing_comments()
+    }
+}
+
+impl Eq for TransactionExtras {}
 
 /// The posting metadata key that marks a posting booking interpolated.
 ///
@@ -474,8 +711,10 @@ const fn meta_value_kind(v: &MetaValue) -> &'static str {
 /// interpolation algorithm to balance the transaction. When units is
 /// `Some(IncompleteAmount)`, it may still have missing components that
 /// need to be filled in.
-// `PartialEq` is written by hand, below: it leaves out `booking`.
-#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
+// `PartialEq` is written by hand, below: it leaves out `booking`. So are
+// `Serialize` / `Deserialize` (`PostingRepr`), which keep the wire shape of
+// the two comment lists `comments` holds.
+#[derive(Debug, Clone, Eq)]
 #[cfg_attr(
     feature = "rkyv",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -502,16 +741,14 @@ pub struct Posting {
     /// Posting metadata. Boxed-while-nonempty for the same reason as
     /// [`Self::cost`].
     pub meta: MetaMap,
-    /// Comments that appear before this posting (one per line)
-    #[serde(default, skip_serializing_if = "CommentList::is_empty")]
-    pub comments: CommentList,
-    /// Trailing comment(s) on the same line as the posting
-    #[serde(default, skip_serializing_if = "CommentList::is_empty")]
-    pub trailing_comments: CommentList,
+    /// The comment lines before this posting and the comment(s) on its own
+    /// line, in one box ([`PostingComments`]). Serialized as the two lists
+    /// `comments` and `trailing_comments`, each left out when empty, as when
+    /// they were two fields.
+    pub comments: PostingComments,
     /// What booking decided this posting does to its account's inventory
     /// (#2390). Not part of the posting's data: never serialized, never
     /// hashed, and left out of equality. See [`BookingDecision`].
-    #[serde(skip)]
     #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Skip))]
     pub booking: BookingDecision,
 }
@@ -530,7 +767,6 @@ impl PartialEq for Posting {
             flag,
             meta,
             comments,
-            trailing_comments,
             booking: _,
         } = self;
         *account == other.account
@@ -540,7 +776,79 @@ impl PartialEq for Posting {
             && *flag == other.flag
             && *meta == other.meta
             && *comments == other.comments
-            && *trailing_comments == other.trailing_comments
+    }
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` passes a reference to the field"
+)]
+const fn no_comments(comments: &&[String]) -> bool {
+    comments.is_empty()
+}
+
+/// `Posting` as serde writes it: the two comment lists as two keys, each
+/// left out when empty, as when they were two fields.
+#[derive(Serialize)]
+#[serde(rename = "Posting")]
+struct PostingRef<'a> {
+    account: &'a crate::Account,
+    units: &'a Option<IncompleteAmount>,
+    cost: &'a Option<Box<CostSpec>>,
+    price: &'a Option<Box<PriceAnnotation>>,
+    flag: &'a Option<char>,
+    meta: &'a MetaMap,
+    #[serde(skip_serializing_if = "no_comments")]
+    comments: &'a [String],
+    #[serde(skip_serializing_if = "no_comments")]
+    trailing_comments: &'a [String],
+}
+
+/// `Posting` as serde reads it; see [`PostingRef`].
+#[derive(Deserialize)]
+#[serde(rename = "Posting")]
+struct PostingRepr {
+    account: crate::Account,
+    units: Option<IncompleteAmount>,
+    cost: Option<Box<CostSpec>>,
+    price: Option<Box<PriceAnnotation>>,
+    flag: Option<char>,
+    meta: MetaMap,
+    #[serde(default)]
+    comments: Vec<String>,
+    #[serde(default)]
+    trailing_comments: Vec<String>,
+}
+
+impl Serialize for Posting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        PostingRef {
+            account: &self.account,
+            units: &self.units,
+            cost: &self.cost,
+            price: &self.price,
+            flag: &self.flag,
+            meta: &self.meta,
+            comments: self.comments.leading(),
+            trailing_comments: self.comments.trailing(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Posting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let r = PostingRepr::deserialize(deserializer)?;
+        Ok(Self {
+            account: r.account,
+            units: r.units,
+            cost: r.cost,
+            price: r.price,
+            flag: r.flag,
+            meta: r.meta,
+            comments: PostingComments::from_parts(r.comments, r.trailing_comments),
+            booking: BookingDecision::Undecided,
+        })
     }
 }
 
@@ -621,7 +929,6 @@ impl Posting {
             flag: None,
             meta: Default::default(),
             comments: Default::default(),
-            trailing_comments: Default::default(),
             booking: BookingDecision::Undecided,
         }
     }
@@ -637,7 +944,6 @@ impl Posting {
             flag: None,
             meta: Default::default(),
             comments: Default::default(),
-            trailing_comments: Default::default(),
             booking: BookingDecision::Undecided,
         }
     }
@@ -653,7 +959,6 @@ impl Posting {
             flag: None,
             meta: Default::default(),
             comments: Default::default(),
-            trailing_comments: Default::default(),
             booking: BookingDecision::Undecided,
         }
     }
@@ -1141,7 +1446,9 @@ pub const fn beancount_entry_sort_key(d: &Directive, lineno: usize) -> (NaiveDat
 ///
 /// Transactions are the most common directive type. They record transfers
 /// between accounts and must balance (sum of all postings equals zero).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Serialize` / `Deserialize` are written by hand (`TransactionRef`), to keep
+// `tags`, `links` and `trailing_comments` the keys they were as fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "rkyv",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -1158,10 +1465,11 @@ pub struct Transaction {
     /// Narration (description)
     #[cfg_attr(feature = "rkyv", rkyv(with = AsInternedStr))]
     pub narration: InternedStr,
-    /// Tags attached to this transaction
-    pub tags: crate::TagSet,
-    /// Links attached to this transaction
-    pub links: crate::LinkSet,
+    /// Tags, links and the comments after the last posting, boxed together
+    /// because they are rarely written ([`TransactionExtras`]). Read them
+    /// through [`Self::tags`], [`Self::links`] and
+    /// [`Self::trailing_comments`].
+    pub extras: TransactionExtras,
     /// Transaction metadata. Boxed-while-nonempty like [`Posting::meta`].
     pub meta: MetaMap,
     /// Postings (account entries), each wrapped with its source span and
@@ -1171,9 +1479,79 @@ pub struct Transaction {
     /// constructed postings use [`crate::Spanned::synthesized`] which
     /// pairs [`crate::Span::ZERO`] with [`crate::SYNTHESIZED_FILE_ID`].
     pub postings: Vec<crate::Spanned<Posting>>,
-    /// Comments that appear after all postings
-    #[serde(default, skip_serializing_if = "CommentList::is_empty")]
-    pub trailing_comments: CommentList,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` passes a reference to the field"
+)]
+const fn no_comment_list(comments: &&CommentList) -> bool {
+    comments.is_empty()
+}
+
+/// `Transaction` as serde writes it, with the fields [`TransactionExtras`]
+/// holds as keys of their own, as when they were fields.
+#[derive(Serialize)]
+#[serde(rename = "Transaction")]
+struct TransactionRef<'a> {
+    date: &'a NaiveDate,
+    flag: char,
+    payee: &'a Option<InternedStr>,
+    narration: &'a InternedStr,
+    tags: &'a crate::TagSet,
+    links: &'a crate::LinkSet,
+    meta: &'a MetaMap,
+    postings: &'a [crate::Spanned<Posting>],
+    #[serde(skip_serializing_if = "no_comment_list")]
+    trailing_comments: &'a CommentList,
+}
+
+/// `Transaction` as serde reads it; see [`TransactionRef`].
+#[derive(Deserialize)]
+#[serde(rename = "Transaction")]
+struct TransactionRepr {
+    date: NaiveDate,
+    flag: char,
+    payee: Option<InternedStr>,
+    narration: InternedStr,
+    tags: crate::TagSet,
+    links: crate::LinkSet,
+    meta: MetaMap,
+    postings: Vec<crate::Spanned<Posting>>,
+    #[serde(default)]
+    trailing_comments: CommentList,
+}
+
+impl Serialize for Transaction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        TransactionRef {
+            date: &self.date,
+            flag: self.flag,
+            payee: &self.payee,
+            narration: &self.narration,
+            tags: self.tags(),
+            links: self.links(),
+            meta: &self.meta,
+            postings: &self.postings,
+            trailing_comments: self.trailing_comments(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Transaction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let r = TransactionRepr::deserialize(deserializer)?;
+        Ok(Self {
+            date: r.date,
+            flag: r.flag,
+            payee: r.payee,
+            narration: r.narration,
+            extras: TransactionExtras::from_parts(r.tags, r.links, r.trailing_comments),
+            meta: r.meta,
+            postings: r.postings,
+        })
+    }
 }
 
 impl Transaction {
@@ -1185,12 +1563,73 @@ impl Transaction {
             flag: '*',
             payee: None,
             narration: narration.into(),
-            tags: crate::TagSet::new(),
-            links: crate::LinkSet::new(),
+            extras: TransactionExtras::new(),
             meta: Default::default(),
             postings: Vec::new(),
-            trailing_comments: Default::default(),
         }
+    }
+
+    /// The tags (empty when there are none).
+    #[must_use]
+    pub fn tags(&self) -> &crate::TagSet {
+        self.extras.tags()
+    }
+
+    /// The links (empty when there are none).
+    #[must_use]
+    pub fn links(&self) -> &crate::LinkSet {
+        self.extras.links()
+    }
+
+    /// The comment lines after the last posting.
+    #[must_use]
+    pub fn trailing_comments(&self) -> &CommentList {
+        self.extras.trailing_comments()
+    }
+
+    /// The tags, mutably. Allocates [`Self::extras`]' box if there is none;
+    /// prefer [`Self::set_tags`] to replace them.
+    pub fn tags_mut(&mut self) -> &mut crate::TagSet {
+        &mut self.extras.fields_mut().tags
+    }
+
+    /// The links, mutably. Allocates [`Self::extras`]' box if there is
+    /// none; prefer [`Self::set_links`] to replace them.
+    pub fn links_mut(&mut self) -> &mut crate::LinkSet {
+        &mut self.extras.fields_mut().links
+    }
+
+    /// The trailing comments, mutably. Allocates [`Self::extras`]' box if
+    /// there is none.
+    pub fn trailing_comments_mut(&mut self) -> &mut CommentList {
+        &mut self.extras.fields_mut().trailing_comments
+    }
+
+    /// Replace the tags. Allocates nothing for an empty set on a
+    /// transaction without extras.
+    pub fn set_tags(&mut self, tags: crate::TagSet) {
+        if tags.is_empty() && self.extras.0.is_none() {
+            return;
+        }
+        self.extras.fields_mut().tags = tags;
+    }
+
+    /// Replace the links. Allocates nothing for an empty set on a
+    /// transaction without extras.
+    pub fn set_links(&mut self, links: crate::LinkSet) {
+        if links.is_empty() && self.extras.0.is_none() {
+            return;
+        }
+        self.extras.fields_mut().links = links;
+    }
+
+    /// Replace the trailing comments. Allocates nothing for an empty list
+    /// on a transaction without extras.
+    pub fn set_trailing_comments(&mut self, comments: CommentList) {
+        if comments.is_empty() && self.extras.0.is_none() {
+            return;
+        }
+        self.extras.fields_mut().trailing_comments = comments;
     }
 
     /// Forget booking's decision on every posting
@@ -1231,14 +1670,14 @@ impl Transaction {
     /// Add a tag.
     #[must_use]
     pub fn with_tag(mut self, tag: impl Into<crate::Tag>) -> Self {
-        self.tags.insert(tag.into());
+        self.tags_mut().insert(tag.into());
         self
     }
 
     /// Add a link.
     #[must_use]
     pub fn with_link(mut self, link: impl Into<crate::Link>) -> Self {
-        self.links.insert(link.into());
+        self.links_mut().insert(link.into());
         self
     }
 
@@ -1349,10 +1788,10 @@ impl fmt::Display for Transaction {
             write!(f, "\"{}\" ", crate::format::escape_string(payee))?;
         }
         write!(f, "\"{}\"", crate::format::escape_string(&self.narration))?;
-        for tag in &self.tags {
+        for tag in self.tags() {
             write!(f, " #{tag}")?;
         }
-        for link in &self.links {
+        for link in self.links() {
             write!(f, " ^{link}")?;
         }
         // Transaction-level metadata
@@ -2102,6 +2541,104 @@ mod tests {
     }
 
     #[test]
+    fn test_posting_comments_keep_each_list() {
+        let c = PostingComments::from_parts(vec!["; a".into()], vec!["; b".into()]);
+        assert_eq!(c.leading(), ["; a".to_string()]);
+        assert_eq!(c.trailing(), ["; b".to_string()]);
+        assert_eq!(
+            c.clone().into_parts(),
+            (vec!["; a".to_string()], vec!["; b".to_string()])
+        );
+        assert!(!c.is_empty());
+        // Only the trailing list.
+        let t = PostingComments::from_parts(Vec::new(), vec!["; b".into()]);
+        assert!(t.leading().is_empty());
+        assert_ne!(t, c);
+    }
+
+    #[test]
+    fn test_posting_comments_empty_does_not_allocate_and_equals_an_empty_box() {
+        let none = PostingComments::new();
+        assert!(none.0.is_none());
+        assert!(
+            PostingComments::from_parts(Vec::new(), Vec::new())
+                .0
+                .is_none()
+        );
+        // A box left empty (`leading_mut` then nothing) is the same comments.
+        let mut boxed = PostingComments::new();
+        boxed.leading_mut();
+        assert!(boxed.0.is_some());
+        assert!(boxed.is_empty());
+        assert_eq!(boxed, none);
+    }
+
+    #[test]
+    fn test_posting_serde_keeps_the_two_comment_keys() {
+        let mut p = Posting::new("Assets:Cash", Amount::new(Decimal::from(5), "USD"));
+        let plain = serde_json::to_value(&p).unwrap();
+        assert!(plain.get("comments").is_none(), "{plain}");
+        assert!(plain.get("trailing_comments").is_none(), "{plain}");
+        p.comments = PostingComments::from_parts(vec!["; a".into()], vec!["; b".into()]);
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["comments"], serde_json::json!(["; a"]));
+        assert_eq!(json["trailing_comments"], serde_json::json!(["; b"]));
+        let back: Posting = serde_json::from_value(json).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(back.comments.leading(), ["; a".to_string()]);
+    }
+
+    #[test]
+    fn test_transaction_extras_accessors_and_setters() {
+        let mut t = Transaction::new(NaiveDate::constant(2024, 1, 2), "x");
+        assert!(t.extras.0.is_none());
+        assert!(t.tags().is_empty() && t.links().is_empty());
+        assert!(t.trailing_comments().is_empty());
+        // Setting an empty value allocates nothing.
+        t.set_tags(crate::TagSet::new());
+        t.set_links(crate::LinkSet::new());
+        t.set_trailing_comments(CommentList::new());
+        assert!(t.extras.0.is_none());
+        let t = t.with_tag("trip").with_link("l1");
+        assert_eq!(t.tags(), &["trip"]);
+        assert_eq!(t.links(), &["l1"]);
+        let (tags, links, comments) = t.extras.into_parts();
+        assert_eq!((tags.len(), links.len(), comments.len()), (1, 1, 0));
+    }
+
+    #[test]
+    fn test_transaction_extras_empty_box_equals_none() {
+        let a = Transaction::new(NaiveDate::constant(2024, 1, 2), "x");
+        let mut b = a.clone();
+        b.tags_mut();
+        assert!(b.extras.0.is_some());
+        assert_eq!(a, b);
+        assert!(b.extras.is_empty());
+    }
+
+    #[test]
+    fn test_transaction_serde_keeps_tags_links_and_trailing_comments_keys() {
+        let mut t = Transaction::new(NaiveDate::constant(2024, 1, 2), "x")
+            .with_tag("trip")
+            .with_link("l1");
+        let json = serde_json::to_value(&t).unwrap();
+        assert_eq!(json["tags"], serde_json::json!(["trip"]));
+        assert_eq!(json["links"], serde_json::json!(["l1"]));
+        assert!(json.get("trailing_comments").is_none(), "{json}");
+        assert!(json.get("extras").is_none(), "{json}");
+        t.set_trailing_comments(vec!["; end".to_string()].into());
+        let json = serde_json::to_value(&t).unwrap();
+        assert_eq!(json["trailing_comments"], serde_json::json!(["; end"]));
+        let back: Transaction = serde_json::from_value(json).unwrap();
+        assert_eq!(back, t);
+        // A transaction without any of the three reads back without a box.
+        let plain = Transaction::new(NaiveDate::constant(2024, 1, 2), "x");
+        let back: Transaction =
+            serde_json::from_value(serde_json::to_value(&plain).unwrap()).unwrap();
+        assert!(back.extras.0.is_none());
+    }
+
+    #[test]
     fn test_meta_map_reads_and_removals_do_not_allocate() {
         let mut meta = MetaMap::default();
         assert!(meta.is_empty());
@@ -2562,8 +3099,7 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "Example".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: crate::TransactionExtras::new(),
             meta: meta.into(),
             postings: vec![
                 crate::Spanned::synthesized(Posting::new(
@@ -2572,7 +3108,6 @@ mod tests {
                 )),
                 crate::Spanned::synthesized(Posting::auto("Expenses:Example")),
             ],
-            trailing_comments: Default::default(),
         };
 
         let output = txn.to_string();
@@ -2601,8 +3136,7 @@ mod tests {
             price: None,
             flag: None,
             meta: meta.into(),
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: crate::PostingComments::new(),
             booking: Default::default(),
         };
 

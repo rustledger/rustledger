@@ -6,20 +6,24 @@ use std::ops::Range;
 
 /// A span in the source code, represented as a byte range.
 ///
-/// # `#[non_exhaustive]` policy
+/// # Width
 ///
-/// Deliberately NOT `#[non_exhaustive]`, unlike
-/// `rustledger_parser::{ParseResult, ParseError, ParseErrorKind}`.
-/// `Span` is constructed via struct literal in hundreds of call sites
-/// across the workspace (every parser rule, every test fixture, every
-/// LSP/FFI/loader path that synthesizes a location). Marking it
-/// non-exhaustive would force a workspace-wide migration to
-/// [`Span::new`] for zero practical benefit — the struct has carried
-/// the same two fields since the project's inception and there is no
-/// realistic future field that would justify breaking that surface.
-/// If a future need arises (e.g., `line: Option<u32>` for faster LSP
-/// position lookups), the right move is to add a sibling type with
-/// `non_exhaustive` rather than retrofit it onto `Span`.
+/// The offsets are stored as `u32`, so a span is 8 bytes where two
+/// `usize`s took 16. Every directive and posting carries one (in its
+/// [`Spanned`]), so this is 8 bytes off each of them, and off every parse
+/// error, option and comment.
+///
+/// A source file can therefore be at most [`Span::MAX_OFFSET`] bytes (4
+/// GiB). The parser refuses a longer one up front with a parse error
+/// (`rustledger_parser::parse` and the streamed parses), before any span is
+/// made, so a ledger past that size is an error at load, never a span that
+/// silently wraps. The syntax tree's own offsets (rowan's `TextSize`) were
+/// `u32` already, so this is no new limit in practice.
+///
+/// The offsets are private so that no span can hold a wrapped value:
+/// [`Span::new`] checks them (and panics past the limit, which the parser's
+/// check makes unreachable for parsed text). Read them as `usize` through
+/// [`Span::start`] and [`Span::end`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "rkyv",
@@ -27,9 +31,9 @@ use std::ops::Range;
 )]
 pub struct Span {
     /// Start byte offset (inclusive).
-    pub start: usize,
+    start: u32,
     /// End byte offset (exclusive).
-    pub end: usize,
+    end: u32,
 }
 
 impl Span {
@@ -45,25 +49,67 @@ impl Span {
     /// ```
     pub const ZERO: Self = Self { start: 0, end: 0 };
 
+    /// The largest byte offset a span can hold (`u32::MAX`, 4 GiB): the
+    /// longest source the parser reads. See [the type's docs](Span#width).
+    pub const MAX_OFFSET: usize = u32::MAX as usize;
+
     /// Create a new span.
+    ///
+    /// # Panics
+    ///
+    /// If `start` or `end` is past [`Span::MAX_OFFSET`]. The parser refuses a
+    /// source that long before it makes a span, so for an offset into parsed
+    /// text this cannot happen; use [`Span::try_new`] for an offset from
+    /// anywhere else.
     #[must_use]
     pub const fn new(start: usize, end: usize) -> Self {
-        Self { start, end }
+        match Self::try_new(start, end) {
+            Some(span) => span,
+            None => panic!("span offset past Span::MAX_OFFSET (4 GiB)"),
+        }
+    }
+
+    /// Create a new span, or `None` if `start` or `end` is past
+    /// [`Span::MAX_OFFSET`].
+    #[must_use]
+    pub const fn try_new(start: usize, end: usize) -> Option<Self> {
+        if start > Self::MAX_OFFSET || end > Self::MAX_OFFSET {
+            return None;
+        }
+        Some(Self {
+            start: start as u32,
+            end: end as u32,
+        })
     }
 
     /// Create a span from a range.
+    ///
+    /// # Panics
+    ///
+    /// As [`Span::new`].
     #[must_use]
     pub const fn from_range(range: Range<usize>) -> Self {
-        Self {
-            start: range.start,
-            end: range.end,
-        }
+        Self::new(range.start, range.end)
+    }
+
+    /// Start byte offset (inclusive).
+    #[must_use]
+    #[inline]
+    pub const fn start(&self) -> usize {
+        self.start as usize
+    }
+
+    /// End byte offset (exclusive).
+    #[must_use]
+    #[inline]
+    pub const fn end(&self) -> usize {
+        self.end as usize
     }
 
     /// Get the length of this span in bytes.
     #[must_use]
     pub const fn len(&self) -> usize {
-        self.end - self.start
+        (self.end - self.start) as usize
     }
 
     /// Check if the span is empty.
@@ -84,13 +130,13 @@ impl Span {
     /// Get the source text for this span.
     #[must_use]
     pub fn text<'a>(&self, source: &'a str) -> &'a str {
-        &source[self.start..self.end]
+        &source[self.start()..self.end()]
     }
 
     /// Convert to a byte-offset `Range<usize>` for downstream span consumers.
     #[must_use]
     pub const fn into_range(self) -> Range<usize> {
-        self.start..self.end
+        self.start()..self.end()
     }
 }
 
@@ -102,7 +148,7 @@ impl From<Range<usize>> for Span {
 
 impl From<Span> for Range<usize> {
     fn from(span: Span) -> Self {
-        span.start..span.end
+        span.into_range()
     }
 }
 
@@ -300,6 +346,32 @@ impl<T> std::ops::DerefMut for Spanned<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_span_try_new_at_and_past_the_largest_offset() {
+        let max = Span::MAX_OFFSET;
+        let span = Span::try_new(max, max).expect("the largest offset fits");
+        assert_eq!((span.start(), span.end()), (max, max));
+        assert_eq!(Span::try_new(max + 1, max + 1), None);
+        assert_eq!(Span::try_new(0, max + 1), None);
+        assert_eq!(Span::try_new(max + 1, 0), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "Span::MAX_OFFSET")]
+    fn test_span_new_past_the_largest_offset_panics() {
+        let _ = Span::new(0, Span::MAX_OFFSET + 1);
+    }
+
+    #[test]
+    fn test_span_serde_shape_is_start_and_end() {
+        let json = serde_json::to_string(&Span::new(3, 7)).unwrap();
+        assert_eq!(json, r#"{"start":3,"end":7}"#);
+        let back: Span = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, Span::new(3, 7));
+        // An offset a span cannot hold is a deserialization error, not a wrap.
+        assert!(serde_json::from_str::<Span>(r#"{"start":0,"end":4294967296}"#).is_err());
+    }
 
     #[test]
     fn test_span_new() {

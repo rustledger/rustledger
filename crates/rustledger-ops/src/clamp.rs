@@ -125,8 +125,7 @@ fn synthetic_posting(
             price: None,
             flag: None,
             meta: Default::default(),
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
         },
         Span::ZERO,
@@ -139,11 +138,9 @@ fn synthetic_transaction(date: NaiveDate, postings: Vec<Spanned<Posting>>) -> Di
         flag: 'S',
         payee: None,
         narration: "Opening balance".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings,
-        trailing_comments: Default::default(),
     })
 }
 

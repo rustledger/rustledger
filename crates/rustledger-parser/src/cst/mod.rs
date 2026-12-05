@@ -128,7 +128,7 @@ pub fn directives_beancount_drops(source: &str, result: &crate::ParseResult) -> 
     if result.errors.is_empty() {
         return Vec::new();
     }
-    let mut starts: Vec<usize> = result.errors.iter().map(|e| e.span.start).collect();
+    let mut starts: Vec<usize> = result.errors.iter().map(|e| e.span.start()).collect();
     starts.sort_unstable();
     // The end of the line starting at `at`, its `\n` included.
     let line_end = |at: usize| {
@@ -145,7 +145,7 @@ pub fn directives_beancount_drops(source: &str, result: &crate::ParseResult) -> 
         .iter()
         .enumerate()
         .filter_map(|(i, d)| {
-            let end = d.span.end.min(source.len());
+            let end = d.span.end().min(source.len());
             // From the start of its header line: a token before the directive
             // on that line is part of the statement beancount reads (a second
             // BOM at the start of the file, which the tree keeps as a token
@@ -155,7 +155,7 @@ pub fn directives_beancount_drops(source: &str, result: &crate::ParseResult) -> 
             let file_start = source.len() - crate::bom::strip_leading(source).0.len();
             let start = source
                 .as_bytes()
-                .get(..d.span.start.min(source.len()))
+                .get(..d.span.start().min(source.len()))
                 .and_then(|before| before.iter().rposition(|&b| b == b'\n'))
                 .map_or(file_start, |nl| nl + 1);
             // Its own lines: the header, and the indented lines after it.

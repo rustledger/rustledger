@@ -78,8 +78,8 @@ fn collect_account_ranges(
         if occurrence.value != account {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         ranges.push(Range {
             start: Position::new(start_line, start_col),
             end: Position::new(end_line, end_col),
@@ -115,8 +115,8 @@ fn collect_currency_ranges(
         if occurrence.value != currency {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         ranges.push(Range {
             start: Position::new(start_line, start_col),
             end: Position::new(end_line, end_col),

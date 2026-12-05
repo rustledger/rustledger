@@ -46,10 +46,11 @@ See [Charts](#charts) for how they are drawn. The charts are redrawn after every
 
 ## Results
 
-Measured 2026-12-01 ([10K and 100K](https://github.com/rustledger/rustledger/actions/runs/46590607940/job/142447243850),
-[1M and the native shape at 100K](https://github.com/rustledger/rustledger/actions/runs/46590607940/job/142447243630)) on
-GitHub's `ubuntu-latest` runner (Ubuntu 26.04, AMD EPYC 7763, 4 vCPUs, 16 GB), at rustledger commit
-`d21206b`. Each cell is seconds and peak memory. Times are the hyperfine mean, or a single run where
+Measured 2026-12-05 ([10K and 100K](https://github.com/rustledger/rustledger/actions/runs/47579096717/job/145861614110),
+at rustledger commit `05b52c9`; [1M](https://github.com/rustledger/rustledger/actions/runs/47549470592/job/145768560980),
+at `337b6d3`) on GitHub's `ubuntu-latest` runner (Ubuntu 26.04, 4 vCPUs, 16 GB; the 10K and 100K run
+got an AMD EPYC 9V45), with rustledger built as the release ships it (fat LTO, mimalloc, PGO; see
+[Apps and versions](#apps-and-versions)). Each cell is seconds and peak memory. Times are the hyperfine mean, or a single run where
 marked ¹ (every 1M cell, as on hledger's page). "(cached)" rows are warm runs, each a hit on the app's
 own load cache; rows are sorted by the 10K time, fastest first. "killed" is a run stopped at the
 5-minute or 10 GB cap, and "killed cold" a cached run not attempted because the first run was killed.
@@ -59,37 +60,37 @@ The latest numbers are in each run's job summary.
 
 | tool | 10K txns | 100K txns | 1M txns |
 |---|---:|---:|---:|
-| Tackler | 0.04s, 43 MB | 0.23s, 152 MB | 2.0s¹, 1.1 GB |
-| rustledger (cached) | 0.05s, 22 MB | 0.32s, 111 MB | 3.1s¹, 1.0 GB |
-| rustledger | 0.11s, 32 MB | 0.98s, 246 MB | 11s¹, 2.3 GB |
-| hledger | 0.47s, 110 MB | 3.5s, 506 MB | 37s¹, 5.2 GB |
-| ledger | 0.58s, 48 MB | 53s¹, 352 MB | killed, over 5 min |
-| beancount 3 (cached) | 0.78s, 78 MB | 6.9s, 518 MB | 64s¹, 4.7 GB |
-| beancount 3 | 1.5s, 70 MB | 14s¹, 368 MB | 139s¹, 3.2 GB |
+| rustledger (cached) | 0.01s, 30 MB | 0.07s, 111 MB | 0.42s¹, 873 MB |
+| rustledger | 0.02s, 54 MB | 0.13s, 147 MB | 0.78s¹, 844 MB |
+| Tackler | 0.03s, 43 MB | 0.18s, 152 MB | 1.2s¹, 1.1 GB |
+| hledger | 0.32s, 120 MB | 2.4s, 510 MB | 26s¹, 5.2 GB |
+| Ledger | 0.35s, 48 MB | 47s¹, 352 MB | killed, over 5 min |
+| Beancount 3 (cached) | 0.57s, 78 MB | 5.1s, 519 MB | 71s¹, 4.7 GB |
+| Beancount 3 | 0.91s, 70 MB | 10s¹, 368 MB | 103s¹, 3.2 GB |
 
 ### Print
 
 | tool | 10K txns | 100K txns | 1M txns |
 |---|---:|---:|---:|
-| Tackler | 0.03s, 36 MB | 0.29s, 152 MB | 2.8s¹, 1.1 GB |
-| rustledger (cached) | 0.07s, 22 MB | 0.65s, 111 MB | 6.7s¹, 1.0 GB |
-| rustledger | 0.13s, 32 MB | 1.3s, 246 MB | 15s¹, 2.3 GB |
-| hledger | 0.55s, 106 MB | 5.7s, 539 MB | 56s¹, 5.2 GB |
-| beancount 3 (cached) | 1.0s, 78 MB | 11s¹, 519 MB | 109s¹, 4.7 GB |
-| beancount 3 | 1.7s, 69 MB | 19s¹, 390 MB | 183s¹, 3.5 GB |
-| ledger | 5.9s, 3.8 GB | killed, over 10 GB | killed, over 10 GB |
+| rustledger (cached) | <0.01s, 28 MB | 0.07s, 113 MB | 0.40s¹, 871 MB |
+| rustledger | 0.01s, 52 MB | 0.12s, 147 MB | 0.79s¹, 848 MB |
+| Tackler | 0.02s, 37 MB | 0.21s, 152 MB | 1.7s¹, 1.1 GB |
+| hledger | 0.34s, 117 MB | 3.4s, 542 MB | 33s¹, 5.2 GB |
+| Beancount 3 (cached) | 0.69s, 78 MB | 7.8s¹, 519 MB | 100s¹, 4.7 GB |
+| Beancount 3 | 1.1s, 70 MB | 12s¹, 390 MB | 126s¹, 3.5 GB |
+| Ledger | 3.5s, 3.8 GB | killed, over 10 GB | killed, over 10 GB |
 
 ### Register
 
 | tool | 10K txns | 100K txns | 1M txns |
 |---|---:|---:|---:|
-| Tackler | 0.05s, 39 MB | 0.43s, 153 MB | 4.3s¹, 1.1 GB |
-| rustledger (cached) | 0.13s, 23 MB | 1.3s, 153 MB | 14s¹, 1.5 GB |
-| rustledger | 0.19s, 32 MB | 2.2s, 246 MB | 27s¹, 2.3 GB |
-| hledger | 3.1s, 138 MB | 30s¹, 505 MB | 296s¹, 5.9 GB |
-| beancount 3 (cached) | 5.1s, 99 MB | 53s¹, 700 MB | killed cold |
-| beancount 3 | 5.5s, 100 MB | 58s¹, 709 MB | killed, over 5 min |
-| ledger | 16s¹, 3.8 GB | killed, over 10 GB | killed, over 10 GB |
+| rustledger (cached) | 0.01s, 28 MB | 0.09s, 112 MB | 0.56s¹, 873 MB |
+| rustledger | 0.02s, 52 MB | 0.14s, 147 MB | 0.96s¹, 813 MB |
+| Tackler | 0.03s, 38 MB | 0.31s, 153 MB | 2.5s¹, 1.1 GB |
+| hledger | 1.5s, 139 MB | 14s¹, 509 MB | 119s¹, 6.0 GB |
+| Beancount 3 (cached) | 3.3s, 99 MB | 35s¹, 700 MB | killed cold |
+| Beancount 3 | 3.5s, 100 MB | 37s¹, 709 MB | killed, over 5 min |
+| Ledger | 12s¹, 3.8 GB | killed, over 10 GB | killed, over 10 GB |
 
 ### Check
 
@@ -97,12 +98,12 @@ Validate the file and report nothing. Ledger has none (see [Commands](#commands)
 
 | tool | 10K txns | 100K txns | 1M txns |
 |---|---:|---:|---:|
-| Tackler | 0.02s, 36 MB | 0.19s, 152 MB | 1.9s¹, 1.1 GB |
-| rustledger (cached) | 0.04s, 23 MB | 0.32s, 111 MB | 3.3s¹, 1.0 GB |
-| rustledger | 0.09s, 33 MB | 1.00s, 246 MB | 11s¹, 2.3 GB |
-| beancount 3 (cached) | 0.26s, 70 MB | 3.0s, 511 MB | 29s¹, 4.6 GB |
-| hledger | 0.28s, 93 MB | 2.9s, 500 MB | 31s¹, 5.2 GB |
-| beancount 3 | 1.0s, 60 MB | 12s¹, 360 MB | 121s¹, 3.2 GB |
+| rustledger (cached) | <0.01s, 28 MB | 0.06s, 112 MB | 0.30s¹, 871 MB |
+| rustledger | 0.01s, 52 MB | 0.11s, 145 MB | 0.71s¹, 859 MB |
+| Tackler | 0.02s, 37 MB | 0.15s, 152 MB | 1.1s¹, 1.1 GB |
+| hledger | 0.18s, 99 MB | 2.0s, 505 MB | 21s¹, 5.2 GB |
+| Beancount 3 (cached) | 0.20s, 71 MB | 2.4s, 511 MB | 34s¹, 4.6 GB |
+| Beancount 3 | 0.64s, 61 MB | 8.1s¹, 360 MB | 92s¹, 3.2 GB |
 
 ### Throughput, first run
 
@@ -110,11 +111,11 @@ Transactions per second from the flat balance table, first run (cold), as on hle
 
 | tool | 10K txns | 100K txns | 1M txns |
 |---|---:|---:|---:|
-| rustledger | 90k | 102k | 90k |
-| Tackler | 227k | 431k | 490k |
-| ledger | 17k | 2k | killed |
-| hledger | 21k | 28k | 27k |
-| beancount 3 | 7k | 7k | 7k |
+| rustledger | 595k | 770k | 1.28M |
+| Tackler | 315k | 552k | 826k |
+| Ledger | 28k | 2k | killed |
+| hledger | 32k | 41k | 39k |
+| Beancount 3 | 11k | 10k | 10k |
 
 ### Beancount-native shape
 
@@ -124,38 +125,38 @@ Flat balance report:
 
 | tool | 10K txns | 100K txns |
 |---|---:|---:|
-| rustledger (cached) | 0.04s, 23 MB | 0.43s, 164 MB |
-| rustledger | 0.11s, 41 MB | 1.3s, 323 MB |
-| beancount 3 (cached) | 0.71s, 87 MB | 7.3s, 574 MB |
-| beancount 3 | 1.7s, 72 MB | 31s¹, 426 MB |
+| rustledger (cached) | 0.01s, 35 MB | 0.09s, 162 MB |
+| rustledger | 0.02s, 52 MB | 0.14s, 178 MB |
+| Beancount 3 (cached) | 0.48s, 87 MB | 7.9s¹, 574 MB |
+| Beancount 3 | 1.1s, 72 MB | 20s¹, 426 MB |
 
 Check:
 
 | tool | 10K txns | 100K txns |
 |---|---:|---:|
-| rustledger (cached) | 0.04s, 23 MB | 0.45s, 164 MB |
-| rustledger | 0.11s, 42 MB | 1.3s, 324 MB |
-| beancount 3 (cached) | 0.29s, 80 MB | 3.6s, 566 MB |
-| beancount 3 | 1.4s, 64 MB | 29s¹, 419 MB |
+| rustledger (cached) | 0.02s, 35 MB | 0.10s, 162 MB |
+| rustledger | 0.02s, 53 MB | 0.15s, 182 MB |
+| Beancount 3 (cached) | 0.22s, 80 MB | 4.0s, 566 MB |
+| Beancount 3 | 0.88s, 64 MB | 18s¹, 419 MB |
 
 ### Commentary
 
-- **rustledger's first run handles about 90-100K transactions a second at every size.** On the flat
-  balance that is 3.4-4.3x hledger (0.98s against 3.5s at 100K, 11s against 37s at 1M; measured on the
-  1.99.6 preview, and 2.0 times the same, 3.46s against 3.54s for the 100K balance) and
-  11-14x Beancount. Its cache makes a repeated run 2-3.5x faster again.
-- **Tackler is the fastest,** about 3-6x rustledger's first run, and ahead of its cached run too (2.0s
-  against 3.1s for a 1M balance). From 100K up it uses the least memory of any first run (rustledger's
-  cached runs use a little less). It also does the least work: see [Caveats](#caveats).
-- **Ledger grows superlinearly** on these journals, as hledger's page found: its balance takes 0.58s
-  at 10K, 53s at 100K and is killed at 1M; its print and register need 3.8 GB at 10K and are killed
+- **rustledger is the fastest on every report at every size, first run included.** Its first run
+  handles 0.6-1.3 million transactions a second (1.28M at 1M), about 1.4-2.6x Tackler's
+  (0.78s against 1.2s for a 1M balance, 0.96s against 2.5s for a 1M register), although Tackler
+  does less work: see [Caveats](#caveats). The load cache makes a repeated run about 2x faster again.
+- **Against the others,** rustledger's first run is 16-33x hledger on the flat balance (0.13s
+  against 2.4s at 100K, 0.78s against 26s at 1M) and 45-132x Beancount (10s and 103s).
+- **Ledger grows superlinearly** on these journals, as hledger's page found: its balance takes 0.35s
+  at 10K, 47s at 100K and is killed at 1M; its print and register need 3.8 GB at 10K and are killed
   over 10 GB at 100K.
-- **hledger and Beancount scale linearly.** hledger's register is its slowest report (296s at 1M,
-  just under the cap); Beancount's register is killed at 1M.
-- **Memory at 1M:** Tackler 1.1 GB, rustledger 2.3 GB (1.0 GB cached), Beancount 3.2 GB (4.7 GB
-  cached: loading its pickle costs more than parsing), hledger 5.2 GB.
-- **On the beancount-native shape** rustledger's first run is 12-24x faster than Beancount's (1.3s
-  against 31s for a 100K balance), and cached 7-18x.
+- **hledger and Beancount scale linearly.** hledger's register is its slowest report (119s at 1M);
+  Beancount's register is killed at 1M.
+- **Memory at 1M:** rustledger 844 MB (873 MB cached), Tackler 1.1 GB, Beancount 3.2 GB (4.7 GB
+  cached: loading its pickle costs more than parsing), hledger 5.2 GB. At 10K rustledger's first run
+  uses a little more than Tackler or Ledger (54 MB against 43 MB and 48 MB).
+- **On the beancount-native shape** rustledger's first run is 44-143x faster than Beancount's (0.14s
+  against 20s for a 100K balance), and cached 11-88x.
 - **Every app agrees on every balance:** the cross-check below passes for all five at 10K and 100K.
 
 ### Cross-check
@@ -170,20 +171,19 @@ Each app's flat balance against hledger's, row by row (see [Checking the outputs
 ### Booking methods
 
 `check` on the [booking ledger](#a-booking-method-ledger) at 10K transactions, cold, once per
-method. Measured 2026-12-03 ([run](https://github.com/rustledger/rustledger/actions/runs/47047297840))
+method. Measured 2026-12-05 ([run](https://github.com/rustledger/rustledger/actions/runs/47579096717))
 on the same runner, rustledger built as shipped. Both tools report the same balance for every
 account in every method they both run.
 
 | method | rustledger | Beancount 3 | Beancount / rustledger |
 |---|---:|---:|---:|
-| STRICT | 0.11s, 72 MB | 2.4s, 66 MB | 22x |
-| FIFO | 0.04s, 72 MB | 2.1s, 60 MB | 51x |
-| LIFO | 0.04s, 76 MB | 2.3s, 60 MB | 56x |
-| HIFO | 0.04s, 78 MB | 2.1s, 60 MB | 51x |
-| AVERAGE | 0.10s, 68 MB | not implemented | |
+| STRICT | 0.03s, 48 MB | 1.5s, 66 MB | 51x |
+| FIFO | 0.03s, 48 MB | 1.3s, 60 MB | 52x |
+| LIFO | 0.03s, 48 MB | 1.4s, 60 MB | 55x |
+| HIFO | 0.03s, 46 MB | 1.4s, 60 MB | 50x |
+| AVERAGE | 0.03s, 44 MB | not implemented |  |
 
-rustledger takes about 2.5x as long on STRICT (whose file is about 10% longer: every sale names
-each lot it takes, `{COST USD, DATE}`) and on AVERAGE as on the other three methods.
+Every method takes rustledger about the same time, and Beancount 50-55x as long.
 
 ## Method
 
@@ -292,8 +292,7 @@ which `release-build.yml` also runs to make the x86_64 Linux release binary:
 
 Each run records this as `rustledger_build` in its history entry, and the charts' versions line
 shows it after the commit. Runs before 2026-12 timed `cargo build --release -p rustledger
---no-default-features`: no mimalloc and no PGO, slower than the release binary (the
-[Results](#results) above are from such a run until the next nightly replaces them).
+--no-default-features`: no mimalloc and no PGO, slower than the release binary.
 
 Beancount 2 (2.3.6) was compared until 2026-12 and then dropped; history entries from before then
 still hold its numbers, which nothing draws any more.
@@ -363,7 +362,7 @@ to the commodity's display precision (Beancount's display context, so `-637.31 H
 
 GitHub's standard `ubuntu-latest` hosted runner for public repositories: a shared virtual machine
 with 4 vCPUs, 16 GB of RAM (about 15.5 GB visible) and a 14 GB SSD, running Ubuntu 26.04. The CPU
-model varies from run to run (these runs got an AMD EPYC 7763 and an Intel Xeon 6975P-C), and each
+model varies from run to run (runs have got an AMD EPYC 7763, an AMD EPYC 9V45 and an Intel Xeon 6975P-C), and each
 run records the one it got. The reports are single-threaded in every app but rustledger, which parses a file of 128 KiB or
 more on up to 4 threads (`RLEDGER_PARALLEL_PARSE=0` turns it off), so the shared machine's noise matters more than the
 vCPU count. Expect a recent laptop to be faster: hledger's page measured on an Apple M5 Pro.

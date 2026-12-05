@@ -116,24 +116,55 @@ def _average_accounts(m) -> set[str]:
     return out
 
 
+#: beancount's refusals of what it does not implement.
+_AVERAGE_REFUSALS = ("AVERAGE method is not supported", "Cost merging is not supported")
+#: The errors a refused reduction leaves behind in beancount: the sale's
+#: other legs move no balance (a later assertion on them fails), its gains
+#: account is never used, and the lots it would have reduced stay, in more
+#: than one currency.
+_AVERAGE_CASCADES = ("Balance failed for ", "Unused account ", "More than one currency in account ")
+
+
+def _units_totals(lots) -> dict:
+    out: dict = {}
+    for lot in lots or ():
+        units = lot.get("units") or {}
+        try:
+            n = Decimal(str(units.get("number")))
+        except (InvalidOperation, TypeError):
+            return {"?": lots}
+        out[units.get("currency")] = out.get(units.get("currency"), Decimal(0)) + n
+    return out
+
+
 def _average(m) -> bool:
     """Known Difference 20: beancount implements neither AVERAGE booking nor
     cost merging (`{*}`). A reduction from an AVERAGE account fails there
     (`AVERAGE method is not supported`) and the refused entry's effects
     cascade; rledger books it at the pool's average cost and presents an
-    AVERAGE account as its pools. Explains a ledger where beancount refuses
-    an AVERAGE or merge reduction, or whose first difference is about an
-    AVERAGE account's holdings."""
-    if any(
-        "AVERAGE method is not supported" in msg or "Cost merging is not supported" in msg
-        for msg in _oracle_msgs(m)
-    ):
-        return True
+    AVERAGE account as its pools.
+
+    Narrow on purpose (#3234), so a real bug on such a ledger is not counted
+    as this deviation:
+
+    * an error only beancount reports, in a ledger where beancount refused an
+      AVERAGE or merge reduction, each of which is that refusal or one of
+      the errors it leaves behind (`_AVERAGE_CASCADES`);
+    * an AVERAGE account's lots, where the two tools hold the same units of
+      each currency and differ only in how they are split into lots (pools
+      against per-purchase lots)."""
     d = m.diff
-    averaged = _average_accounts(m)
-    if d.field == "balances" and d.subject in averaged:
-        return True
-    return d.field == "entries" and d.subject in averaged
+    if d.field == "errors" and d.path == "impl-fewer":
+        if not any(r in msg for msg in _oracle_msgs(m) for r in _AVERAGE_REFUSALS):
+            return False
+        return all(
+            any(r in e["msg"] for r in _AVERAGE_REFUSALS)
+            or e["msg"].startswith(_AVERAGE_CASCADES)
+            for e in d.oracle or ()
+        )
+    if d.field == "balances" and d.path == "lots" and d.subject in _average_accounts(m):
+        return _units_totals(d.oracle) == _units_totals(d.impl)
+    return False
 
 
 _RESIDUAL = re.compile(r"does not balance: \(([^)]*)\)")
@@ -204,6 +235,15 @@ def _cost_currency_categorize(m) -> bool:
     )
 
 
+#: beancount's booking errors: what the order of a sale and its lots decides.
+_BOOKING_ERRORS = (
+    "Too many missing numbers",
+    "No position matches",
+    "Ambiguous",
+    "ambiguous",
+    "Not enough",
+)
+
 _TXN_DATE = re.compile(r"^(\d{4}-\d\d-\d\d)[ \t]+(?:[*!&#?%PSTCURM]|txn)(?=[ \t]|$)", re.M)
 
 
@@ -227,6 +267,12 @@ def _same_date_across_files(m) -> bool:
         return False
     d = m.diff
     if d.field == "errors":
+        # A booking error only (#3234): which lot a sale reduces, or whether
+        # an elided amount can be solved, is what the order changes.
+        if not all(
+            any(k in e["msg"] for k in _BOOKING_ERRORS) for e in (d.oracle or d.impl or ())
+        ):
+            return False
         text = m.text_of(d.file)
         lines = text.split("\n")[max(d.line - 1, 0) : d.line + 12]
         body = []
@@ -250,7 +296,13 @@ def _included_file_plugins(m) -> bool:
     plugins too, each distinct plugin once, from the first file that
     declares it (`rustledger_loader::plugins_in_run_order`). Explains any
     difference in a ledger where an included file declares a plugin the
-    main file does not: the two tools run different plugins over it."""
+    main file does not: the two tools run different plugins over it.
+
+    Broader than the others, and knowingly (#3234): which differences a
+    plugin causes depends on the plugin, so no shape of difference can be
+    told apart from a bug here. Making it narrow needs beancount's side run
+    with the included plugins declared in the main file (the oracle's input
+    rewritten, not its snapshot), which the hooks cannot do."""
     main = set(_PLUGIN.findall(m.ledger.text))
     return any(
         set(_PLUGIN.findall(text)) - main for text in m.ledger.files.values()

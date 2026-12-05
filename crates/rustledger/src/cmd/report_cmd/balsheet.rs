@@ -24,9 +24,11 @@ pub(super) struct CapAccounts<'a> {
 /// (income and expenses, booked to `account_current_earnings`) and the
 /// conversion residual that `@` price conversions leave between currencies
 /// (booked to `account_current_conversions`). Each is shown only when it is
-/// not zero. Over a date window the period is the window, and the income
-/// before it is already in `account_previous_earnings` (the clamp put it
-/// there).
+/// not zero. Over a date window the period is the window, the income
+/// before it is already in `account_previous_earnings`, and the window's
+/// conversion residual is already in `account_current_conversions` (the
+/// clamp put both there, as beancount's `clamp_opt` does), so the line
+/// computed here is zero and the account shows as the clamp booked it.
 pub(super) fn report_balsheet<W: Write>(
     balances: &rustledger_booking::Balances,
     account_types: &rustledger_core::AccountTypes,

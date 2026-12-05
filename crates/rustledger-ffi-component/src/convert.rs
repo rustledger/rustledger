@@ -1878,8 +1878,8 @@ fn loaded_directive_to_input(d: &wit::Directive) -> ffi::InputEntry {
 ///
 /// In-window entries and carried-forward prices are handed back as their
 /// **original** WIT directive (full fidelity + provenance) via the source index;
-/// only the synthesized opening-balance / earnings summaries are built fresh
-/// (with the `<clamped>` sentinel). This matches `SessionState::clamp` so the
+/// only the synthesized opening-balance / earnings summaries and the
+/// conversions entry are built fresh (with the `<clamped>` sentinel). This matches `SessionState::clamp` so the
 /// stateless and session clamp paths produce the same result — the divergence
 /// that the JSON `clamp_entries` workaround left open (#1425).
 ///
@@ -2577,25 +2577,23 @@ impl SessionState {
     }
 
     /// The held options' clamp configuration (#1806): the account-root
-    /// classifier plus the `account_previous_balances` / `_earnings`
-    /// summary account names. So `session.clamp` synthesizes opening
-    /// balances into the ledger's OWN accounts, where the options-less
-    /// builder free `clamp` falls back to beancount defaults.
+    /// classifier, the `account_previous_balances` / `_earnings` summary
+    /// account names, and the `account_current_conversions` /
+    /// `conversion_currency` of the conversions entry at the window's end.
+    /// So `session.clamp` books into the ledger's OWN accounts, where the
+    /// options-less builder free `clamp` falls back to beancount defaults.
     fn clamp_accounts(&self) -> rustledger_ops::clamp::ClampAccounts {
+        // Leaves under `name_equity`, as beancount's options map holds them
+        // (#2408), resolved the one way BQL's summaries resolve them.
+        let summary = summary_accounts_from(&summary_options!(self.options));
         rustledger_ops::clamp::ClampAccounts {
             types: self.account_types(),
-            // Leaves under `name_equity`, as beancount's options map holds
-            // them (#2408).
-            previous_balances: rustledger_loader::resolve_leaf_account(
-                &self.options.name_equity,
-                &self.options.account_previous_balances,
-            ),
-            previous_earnings: rustledger_loader::resolve_leaf_account(
-                &self.options.name_equity,
-                &self.options.account_previous_earnings,
-            ),
+            previous_balances: summary.previous_balances,
+            previous_earnings: summary.previous_earnings,
             // The held ledger's effective method, as its load resolved it.
             booking_method: booking_method_from(&self.options.booking_method),
+            current_conversions: summary.current_conversions,
+            conversion_currency: summary.conversion_currency,
         }
     }
 

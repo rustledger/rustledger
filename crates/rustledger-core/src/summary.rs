@@ -10,9 +10,16 @@
 //! window's first day, so a sale on that day was booked before the lot it
 //! sells, and it balanced a held lot with the lot itself negated, so the
 //! contra account booked lots. The balances themselves are summed by
-//! [`OrderedBalance`](crate::OrderedBalance).
+//! [`OrderedBalance`].
+//!
+//! It is also the home of beancount's `summarize.conversions` entry
+//! ([`conversions_transaction`]), which BQL's `CLOSE` and the date window's
+//! clamp both book at the end of their period.
 
-use crate::{Amount, CostNumber, CostSpec, NaiveDate, OverflowError, Position, Posting};
+use crate::{
+    Amount, CostNumber, CostSpec, Decimal, NaiveDate, OrderedBalance, OverflowError, Position,
+    Posting, PriceAnnotation, Transaction, python_inventory_str,
+};
 
 /// The date of the summary of everything before `begin`: the day before.
 ///
@@ -99,6 +106,80 @@ pub fn opening_summary_postings(
     Ok(postings)
 }
 
+/// The balance of every posting of `transactions`.
+///
+/// As beancount's `interpolate.compute_entries_balance` sums it: each
+/// posting's units under its lot, exactly (see [`OrderedBalance`]). What
+/// [`conversions_transaction`] reads.
+pub fn postings_balance<'a>(
+    transactions: impl IntoIterator<Item = &'a Transaction>,
+) -> OrderedBalance {
+    let mut balance = OrderedBalance::new();
+    for txn in transactions {
+        for posting in &txn.postings {
+            if let Some(units) = posting.amount() {
+                balance.add(&Position::from_posting(
+                    units,
+                    posting.cost.as_deref(),
+                    txn.date,
+                ));
+            }
+        }
+    }
+    balance
+}
+
+/// beancount's `summarize.conversions` entry for `balance`.
+///
+/// The transaction, flagged `C`, that brings `balance` (every posting of the
+/// period, summed by [`postings_balance`]) to zero at cost, by booking its
+/// balance at cost, negated, to `account` (`account_current_conversions`).
+///
+/// Each posting is priced at zero in `conversion_currency` (`NOTHING` unless
+/// the ledger sets the option), as beancount prices it: the one place its
+/// balance rule is bent. The narration names the balance at units, as
+/// beancount's `Conversion for (…)` does. Both are read from the same exact
+/// balance (see [`OrderedBalance`]), so they agree. `None` when the balance
+/// at cost is already zero.
+///
+/// The one implementation behind BQL's `CLOSE` (`rustledger-query`'s
+/// `close_conversions`) and the date window's clamp (`rustledger-ops`'s
+/// `clamp_indexed`, which books it at the window's end as beancount's
+/// `clamp_opt` does).
+///
+/// # Errors
+///
+/// [`OverflowError`] when the balance leaves the `Decimal` range.
+pub fn conversions_transaction(
+    balance: &OrderedBalance,
+    date: NaiveDate,
+    account: &str,
+    conversion_currency: &str,
+) -> Result<Option<Transaction>, OverflowError> {
+    let residual = balance.at_cost().positions()?;
+    if residual.is_empty() {
+        return Ok(None);
+    }
+    let narration = format!(
+        "Conversion for {}",
+        python_inventory_str(&balance.positions()?)
+    );
+    let mut txn = Transaction::new(date, narration).with_flag('C');
+    for position in residual {
+        txn = txn.with_synthesized_posting(
+            Posting::new(
+                account,
+                Amount::new(-position.units.number, position.units.currency),
+            )
+            .with_price(PriceAnnotation::unit(Amount::new(
+                Decimal::ZERO,
+                conversion_currency,
+            ))),
+        );
+    }
+    Ok(Some(txn))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +230,52 @@ mod tests {
         let spec = postings[0].cost.as_deref().unwrap();
         assert_eq!(spec.date, naive_date(2020, 1, 2));
         assert_eq!(spec.number.and_then(|n| n.per_unit()), Some(dec!(1.10)));
+    }
+
+    #[test]
+    fn test_conversions_transaction_books_the_cost_residual() {
+        let date = naive_date(2020, 3, 31).unwrap();
+        let fx = Transaction::new(date, "fx")
+            .with_synthesized_posting(
+                Posting::new("Assets:EUR", Amount::new(dec!(9.00), "EUR"))
+                    .with_price(PriceAnnotation::unit(Amount::new(dec!(1.10), "USD"))),
+            )
+            .with_synthesized_posting(Posting::new("Assets:USD", Amount::new(dec!(-9.90), "USD")));
+        let lot = Transaction::new(date, "buy")
+            .with_synthesized_posting(
+                Posting::new("Assets:B", Amount::new(dec!(2), "AAA")).with_cost(CostSpec {
+                    number: Some(CostNumber::PerUnit { value: dec!(5) }),
+                    currency: Some("USD".into()),
+                    date: None,
+                    label: None,
+                    merge: false,
+                }),
+            )
+            .with_synthesized_posting(Posting::new("Assets:USD", Amount::new(dec!(-10), "USD")));
+        let balance = postings_balance([&fx, &lot]);
+        let txn = conversions_transaction(&balance, date, "Equity:Conv", "NOTHING")
+            .unwrap()
+            .expect("a residual");
+        assert_eq!(txn.flag, 'C');
+        assert_eq!(txn.date, date);
+        assert_eq!(
+            txn.narration.as_str(),
+            "Conversion for (-19.90 USD, 9.00 EUR, 2 AAA {5 USD, 2020-03-31})"
+        );
+        let legs: Vec<String> = txn
+            .postings
+            .iter()
+            .map(|p| format!("{} {}", p.amount().unwrap(), p.price.as_ref().unwrap()))
+            .collect();
+        // The lot is at cost (10 USD), so it nets against its purchase.
+        assert_eq!(legs, ["-9.00 EUR @ 0 NOTHING", "9.90 USD @ 0 NOTHING"]);
+
+        // Balanced at cost: nothing to book.
+        let balance = postings_balance([&lot]);
+        assert!(
+            conversions_transaction(&balance, date, "Equity:Conv", "NOTHING")
+                .unwrap()
+                .is_none()
+        );
     }
 }

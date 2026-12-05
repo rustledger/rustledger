@@ -13,12 +13,11 @@
 //! ```
 //!
 //! Every asset, liability, income and expense account must match beancount
-//! exactly, lot by lot. Equity is compared at cost: beancount and rledger
-//! split the same opening equity differently between accounts (bean-query's
-//! `OPEN ON` books pre-window conversions to `Equity:Conversions:Previous`),
-//! and rledger's clamp books no end-of-window conversions entry, so
-//! `Equity:Conversions:Current` is left out of that comparison and checked
-//! on the balance sheet instead, where rledger computes it.
+//! exactly, lot by lot, and so must the end-of-window conversions entry
+//! `clamp_opt` books to `Equity:Conversions:Current`. The rest of equity is
+//! compared at cost: beancount and rledger split the same opening equity
+//! differently between accounts (bean-query's `OPEN ON` books pre-window
+//! conversions to `Equity:Conversions:Previous`).
 
 mod common;
 
@@ -276,8 +275,8 @@ fn is_equity(account: &str) -> bool {
 
 const CONVERSIONS: &str = "Equity:Conversions:Current";
 
-/// Non-equity accounts match beancount lot for lot; equity matches at cost,
-/// leaving out the conversions entry rledger's clamp does not book.
+/// Non-equity accounts and the conversions entry match beancount lot for
+/// lot; the rest of equity matches at cost.
 fn assert_matches_oracle(got: &Balances, want: &Balances, label: &str) {
     let non_equity = |b: &Balances| -> Balances {
         b.iter()
@@ -295,6 +294,11 @@ fn assert_matches_oracle(got: &Balances, want: &Balances, label: &str) {
         at_cost(got, equity),
         at_cost(want, equity),
         "{label}: equity at cost"
+    );
+    assert_eq!(
+        got.get(CONVERSIONS),
+        want.get(CONVERSIONS),
+        "{label}: the conversions entry at the window's end"
     );
 }
 
@@ -330,8 +334,8 @@ fn windowed_balances_match_beancounts_clamp() {
 }
 
 /// The window CLAMPS: earlier income is not lost, it moves to equity, so the
-/// windowed balances still sum to zero at cost once the conversion residual
-/// is accounted for (rledger's clamp leaves it unbooked).
+/// windowed balances sum to zero at cost, the window's conversion residual
+/// booked to `Equity:Conversions:Current` as beancount's `clamp_opt` books it.
 #[test]
 fn windowed_balances_carry_earlier_activity_into_equity() {
     let bin = common::rledger_binary();
@@ -344,12 +348,91 @@ fn windowed_balances_carry_earlier_activity_into_equity() {
     );
     // Nothing from 2024 survives the window's end.
     assert_eq!(got["Income:Salary"]["USD"], dec("-3100.00"));
-    // All accounts at cost: zero except the unbooked conversion residual.
+    // All accounts at cost: zero, the conversion residual included.
     let total = at_cost(&got, |_| true);
-    let mut want = BTreeMap::new();
-    want.insert("EUR".to_string(), dec("-300.00"));
-    want.insert("USD".to_string(), dec("330.00"));
-    assert_eq!(total, want);
+    assert!(total.is_empty(), "off by {total:?}\n{got:#?}");
+}
+
+/// The differential's reproducer (#3331 Q1): one `@` conversion inside the
+/// window. beancount 3.2.3's `clamp_opt(entries, 2020-02-01, 2020-03-02)`
+/// books `Equity:Conversions:Current -9.00 EUR / 9.90 USD`; `report
+/// balances --from` used to list no such row, where `balsheet` did.
+#[test]
+fn test_windowed_balances_book_the_conversions_entry() {
+    let bin = common::rledger_binary();
+    let f = write_fixture(
+        "2020-01-01 open Assets:USD\n\
+         2020-01-01 open Assets:EUR\n\
+         2020-01-01 open Equity:Opening-Balances\n\
+         2020-01-02 * \"fund\"\n  Assets:USD  100.00 USD\n  Equity:Opening-Balances\n\
+         2020-03-01 * \"fx\"\n  Assets:EUR   9.00 EUR @ 1.10 USD\n  Assets:USD  -9.90 USD\n",
+    );
+    let path = f.path().to_str().unwrap();
+    let csv = run(
+        &bin,
+        &[
+            "report",
+            path,
+            "-f",
+            "csv",
+            "balances",
+            "--from",
+            "2020-02-01",
+        ],
+    );
+    assert_eq!(
+        csv,
+        "account,amount,currency,cost\n\
+         Assets:EUR,9.00,EUR,\n\
+         Assets:USD,90.10,USD,\n\
+         Equity:Conversions:Current,-9.00,EUR,\n\
+         Equity:Conversions:Current,9.90,USD,\n\
+         Equity:Opening-Balances,-100.00,USD,\n"
+    );
+    // The balance sheet shows the same account, booked once.
+    let sheet = balances_from_rows(
+        json(
+            &bin,
+            &[
+                "report",
+                path,
+                "-f",
+                "json",
+                "balsheet",
+                "--from",
+                "2020-02-01",
+            ],
+        )["accounts"]
+            .as_array()
+            .unwrap(),
+        "amount",
+    );
+    let balances = balances_report(&bin, f.path(), &["--from", "2020-02-01"]);
+    assert_eq!(sheet[CONVERSIONS], balances[CONVERSIONS]);
+    // The journal lists the entry last, dated the window's last day,
+    // flagged `C`, as beancount's `conversions` books it.
+    let journal = json(
+        &bin,
+        &[
+            "report",
+            path,
+            "-f",
+            "json",
+            "journal",
+            "--from",
+            "2020-02-01",
+        ],
+    );
+    let last = journal.as_array().unwrap().last().unwrap();
+    assert_eq!(last["flag"], "C", "{journal}");
+    assert_eq!(last["date"], "2020-03-01", "{journal}");
+    assert_eq!(
+        last["narration"], "Conversion for (-9.90 USD, 9.00 EUR)",
+        "{journal}"
+    );
+    // No conversion in the window, no entry.
+    let none = balances_report(&bin, f.path(), &["--to", "2020-02-01"]);
+    assert!(!none.contains_key(CONVERSIONS), "{none:#?}");
 }
 
 #[test]
@@ -444,7 +527,9 @@ fn windowed_balance_sheet_balances() {
             .collect(),
         &oracle_2023()
             .into_iter()
-            .filter(|(a, _)| !a.starts_with("Income:") && !a.starts_with("Expenses:"))
+            .filter(|(a, _)| {
+                !a.starts_with("Income:") && !a.starts_with("Expenses:") && !a.ends_with(":Current")
+            })
             .collect(),
         "balsheet --year 2023",
     );
@@ -512,7 +597,7 @@ fn windowed_journal_lists_openings_then_the_window() {
     // The window's own transactions, in order, and nothing outside it.
     let own: Vec<&str> = txns
         .iter()
-        .filter(|t| t["flag"] != "S")
+        .filter(|t| t["flag"] != "S" && t["flag"] != "C")
         .map(|t| t["narration"].as_str().unwrap())
         .collect();
     assert_eq!(
@@ -641,14 +726,24 @@ fn window_uses_the_ledgers_summary_accounts() {
     let bin = common::rledger_binary();
     let src = "option \"name_equity\" \"Eigen\"\n\
                option \"account_previous_earnings\" \"Winst:Vorig\"\n\
+               option \"account_current_conversions\" \"Omrekening:Lopend\"\n\
+               option \"conversion_currency\" \"XCV\"\n\
                2022-01-01 open Assets:Bank\n\
+               2022-01-01 open Assets:Euro\n\
                2022-01-01 open Income:Pay\n\
                2022-06-01 * \"pay\"\n  Assets:Bank  100.00 USD\n  Income:Pay\n\
-               2023-06-01 * \"pay\"\n  Assets:Bank  50.00 USD\n  Income:Pay\n";
+               2023-06-01 * \"pay\"\n  Assets:Bank  50.00 USD\n  Income:Pay\n\
+               2023-07-01 * \"fx\"\n  Assets:Euro  10.00 EUR @ 1.20 USD\n  Assets:Bank\n";
     let f = write_fixture(src);
     let got = balances_report(&bin, f.path(), &["--year", "2023"]);
     assert_eq!(got["Eigen:Winst:Vorig"]["USD"], dec("-100.00"), "{got:#?}");
     assert_eq!(got["Income:Pay"]["USD"], dec("-50.00"));
+    // The conversions entry goes to the ledger's `account_current_conversions`
+    // (its `conversion_currency` price is pinned by the clamp's own tests;
+    // the journal does not print prices).
+    assert_eq!(got["Eigen:Omrekening:Lopend"]["EUR"], dec("-10.00"));
+    assert_eq!(got["Eigen:Omrekening:Lopend"]["USD"], dec("12.00"));
+    assert!(!got.contains_key(CONVERSIONS), "{got:#?}");
     let v = json(
         &bin,
         &[

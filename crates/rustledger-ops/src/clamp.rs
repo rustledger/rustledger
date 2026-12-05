@@ -25,8 +25,10 @@ use rustledger_core::{
 ///   `option "name_assets" "Activa"` ledger classifies its accounts instead
 ///   of silently summarizing nothing.
 /// - **Summary account names** — the contra leg of the opening-balance
-///   transaction (`account_previous_balances`) and the earnings rollup
-///   target (`account_previous_earnings`).
+///   transaction (`account_previous_balances`), the earnings rollup
+///   target (`account_previous_earnings`), and the account and currency of
+///   the conversions entry booked at the window's end
+///   (`account_current_conversions`, `conversion_currency`).
 /// - **Booking method** — the ledger's effective `booking_method`
 ///   (`Ledger::booking_method`), for accounts whose `open` declares none.
 ///
@@ -47,6 +49,12 @@ pub struct ClampAccounts {
     /// The ledger's effective booking method, which the history before the
     /// window is realized with (see [`BookingEngine::for_ledger`]).
     pub booking_method: BookingMethod,
+    /// Where the window's conversion residual is booked at its end
+    /// (`account_current_conversions`), as beancount's `clamp_opt` books it.
+    pub current_conversions: String,
+    /// The currency the conversions entry prices its postings in
+    /// (`conversion_currency`, `NOTHING` unless the ledger sets it).
+    pub conversion_currency: String,
 }
 
 impl Default for ClampAccounts {
@@ -56,6 +64,8 @@ impl Default for ClampAccounts {
             previous_balances: "Equity:Opening-Balances".to_string(),
             previous_earnings: "Equity:Earnings:Previous".to_string(),
             booking_method: BookingMethod::default(),
+            current_conversions: "Equity:Conversions:Current".to_string(),
+            conversion_currency: "NOTHING".to_string(),
         }
     }
 }
@@ -264,8 +274,10 @@ fn pnl_totals<'a>(
     earnings.positions()
 }
 
-/// Clamp `directives` to `[begin, end)`, synthesizing opening balances from
-/// pre-`begin` activity and carrying forward the latest prices.
+/// Clamp `directives` to `[begin, end)`, as beancount's `summarize.clamp_opt`.
+///
+/// Synthesizes opening balances from pre-`begin` activity, carries forward
+/// the latest prices, and books the window's conversion residual at its end.
 ///
 /// `accounts` supplies the classification and synthesized-summary account
 /// names (#1806); pass [`ClampAccounts::default`] for beancount defaults.
@@ -273,8 +285,8 @@ fn pnl_totals<'a>(
 /// # Errors
 ///
 /// [`ClampError::Overflow`] when a pre-`begin` balance, a held lot's cost, or
-/// the earnings roll-up cannot be held in a `Decimal`, so the opening-balance
-/// summary cannot be computed (#1863). The earnings are summed exactly, so a
+/// the earnings roll-up or the window's conversion residual cannot be held
+/// in a `Decimal`, so the summary cannot be computed (#1863). The earnings are summed exactly, so a
 /// total that leaves `rust_decimal`'s range part-way and comes back is not an
 /// error. Reported rather than clamped: the summary is emitted as a
 /// synthetic transaction that downstream consumers treat as real ledger data.
@@ -297,7 +309,7 @@ pub fn clamp(
 ///
 /// Each output directive is paired with the index of the input directive it was
 /// passed through from (`Some(i)`), or `None` when synthesized (an
-/// opening-balance / earnings summary). This lets callers restore the original
+/// opening-balance / earnings summary, or the conversions entry). This lets callers restore the original
 /// source provenance (filename/lineno) on pass-through entries — an in-window
 /// transaction or a carried-forward price keeps its real location, rather than
 /// every output being attributed to a synthetic `<clamped>` source (the loss
@@ -449,6 +461,34 @@ pub fn clamp_indexed(
             .cmp(&rustledger_core::booking_sort_key(&b.0))
             .then_with(|| a.1.cmp(&b.1))
     });
+
+    // The conversions entry at the window's end, as `clamp_opt` books it
+    // (beancount's `summarize.conversions(entries, account_current_conversions,
+    // conversion_currency, end)`): when the window's price conversions leave
+    // its balance at cost off zero, one `C` transaction books the residual,
+    // so a windowed trial balance sums to zero. The balance is every posting
+    // the clamped stream holds, the summaries included (they balance at cost
+    // by construction, so only the window's own conversions remain). Dated
+    // the day before `end` and placed after everything, where beancount
+    // inserts it: ahead of the first entry dated `end`, and the truncation
+    // kept none. `report balsheet` still caps the residual of the balances
+    // it is given (Fava's `Tree.cap`), which over a clamped window is now
+    // zero.
+    if let Ok(date) = rustledger_core::summary::summary_date(end) {
+        let balance =
+            rustledger_core::summary::postings_balance(all.iter().filter_map(|(d, _)| match d {
+                Directive::Transaction(t) => Some(t),
+                _ => None,
+            }));
+        if let Some(txn) = rustledger_core::summary::conversions_transaction(
+            &balance,
+            date,
+            &accounts.current_conversions,
+            &accounts.conversion_currency,
+        )? {
+            all.push((Directive::Transaction(txn), None));
+        }
+    }
     Ok(all)
 }
 
@@ -502,6 +542,7 @@ mod tests {
             previous_balances: "Vermogen:Beginsaldi".to_string(),
             previous_earnings: "Vermogen:Winst:Vorig".to_string(),
             booking_method: BookingMethod::default(),
+            ..ClampAccounts::default()
         };
         let clamped = clamp(&directives, d(2024, 1, 1), d(2024, 12, 31), &accounts)
             .expect("fixture fits in Decimal");
@@ -1204,6 +1245,66 @@ mod tests {
                 "Equity:Earnings:Previous".to_string(),
                 "-10.50".parse().unwrap()
             )],
+        );
+    }
+
+    /// beancount's `clamp_opt` ends with `conversions(…, end)`: the window's
+    /// price-conversion residual, booked negated to
+    /// `account_current_conversions` at zero `conversion_currency`, flagged
+    /// `C`, dated the day before `end`, after every kept entry. The
+    /// differential's reproducer; beancount 3.2.3 books
+    /// `Equity:Conversions:Current -9.00 EUR / 9.90 USD` on it.
+    #[test]
+    fn test_clamp_indexed_books_the_conversions_entry_at_the_end() {
+        let input = dirs(
+            "2020-01-01 open Assets:USD\n\
+             2020-01-01 open Assets:EUR\n\
+             2020-01-01 open Equity:Opening-Balances\n\
+             2020-01-02 * \"fund\"\n  Assets:USD  100.00 USD\n  Equity:Opening-Balances  -100.00 USD\n\
+             2020-03-01 * \"fx\"\n  Assets:EUR   9.00 EUR @ 1.10 USD\n  Assets:USD  -9.90 USD\n",
+        );
+        let accounts = ClampAccounts {
+            current_conversions: "Equity:Omrekening".to_string(),
+            conversion_currency: "XCV".to_string(),
+            ..ClampAccounts::default()
+        };
+        let out = clamp_indexed(&input, d(2020, 2, 1), d(2020, 4, 1), &accounts)
+            .expect("fixture fits in Decimal");
+        let (last, source) = out.last().expect("a clamped stream");
+        assert_eq!(*source, None, "the conversions entry is synthesized");
+        let Directive::Transaction(t) = last else {
+            panic!("the conversions entry is last: {last:?}")
+        };
+        assert_eq!(t.flag, 'C');
+        assert_eq!(t.date, d(2020, 3, 31));
+        assert_eq!(t.narration.as_str(), "Conversion for (-9.90 USD, 9.00 EUR)");
+        let legs: Vec<String> = t
+            .postings
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} {} {}",
+                    p.value.account,
+                    p.value.amount().unwrap(),
+                    p.value.price.as_ref().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(
+            legs,
+            [
+                "Equity:Omrekening -9.00 EUR @ 0 XCV",
+                "Equity:Omrekening 9.90 USD @ 0 XCV"
+            ]
+        );
+
+        // A window without a conversion books none.
+        let out = clamp_indexed(&input, d(2020, 1, 1), d(2020, 2, 1), &accounts)
+            .expect("fixture fits in Decimal");
+        assert!(
+            !out.iter()
+                .any(|(dir, _)| matches!(dir, Directive::Transaction(t) if t.flag == 'C')),
+            "{out:?}"
         );
     }
 }

@@ -1988,6 +1988,21 @@ mod tests {
         assert!(read_whole_file(&temp_dir.path().join("missing.beancount")).is_err());
     }
 
+    /// `at_end` is the check that sends a file which grew while it was read
+    /// in pieces back to `fs::read`: true at the file's length only. No test
+    /// can grow a file between `read_whole_file`'s two reads, so the v0.25
+    /// mutation run found the check unexercised; it is pinned here directly.
+    #[test]
+    fn at_end_is_true_only_at_the_files_length() {
+        let temp_dir = tempfile::tempdir().expect("create a temp dir");
+        let path = temp_dir.path().join("ten.beancount");
+        fs::write(&path, b"0123456789").expect("write");
+        let mut file = fs::File::open(&path).expect("open");
+        assert!(at_end(&mut file, 10));
+        assert!(!at_end(&mut file, 5), "five bytes remain after byte 5");
+        assert!(!at_end(&mut file, 0));
+    }
+
     #[test]
     fn test_save_load_cache_entry_roundtrip() {
         use std::io::Write;

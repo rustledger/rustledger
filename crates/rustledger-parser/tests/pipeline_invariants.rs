@@ -99,7 +99,7 @@ fn source() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     #[test]
     fn format_is_idempotent_and_preserves_ast(src in source()) {

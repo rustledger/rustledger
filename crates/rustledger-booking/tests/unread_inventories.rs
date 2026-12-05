@@ -158,7 +158,7 @@ fn compare(txns: &[Transaction], method: BookingMethod, pre_book: bool) -> bool 
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(rustledger_proptest::config!(512))]
 
     #[test]
     fn skipping_unread_inventories_books_as_keeping_them(

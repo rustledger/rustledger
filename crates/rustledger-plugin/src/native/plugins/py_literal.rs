@@ -851,7 +851,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4096))]
+        #![proptest_config(rustledger_proptest::config!(4096))]
         /// Any text: an answer, never a panic. Drawn from the characters the
         /// grammar cares about, so brackets, quotes, escapes, prefixes,
         /// comments and number forms all collide.

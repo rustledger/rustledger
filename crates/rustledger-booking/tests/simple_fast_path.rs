@@ -195,7 +195,7 @@ fn compare(txns: &[Transaction], method: BookingMethod, marks: bool, pre_book: b
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(rustledger_proptest::config!(512))]
 
     #[test]
     fn simple_fast_path_books_as_the_general_path(

@@ -96,10 +96,11 @@ jobs:
       # Two obvious alternatives do NOT work, which is why the skip is shaped
       # this way rather than as a knob:
       #
-      #   `PROPTEST_CASES` is ignored — every binary calls
-      #   `ProptestConfig::with_cases(N)`, i.e. `Config { cases: N,
-      #   ..Config::default() }`, so the literal overwrites the env-derived
-      #   default. Setting it would look like a fix and change nothing.
+      #   `PROPTEST_CASES` was ignored when this skip was written: every
+      #   binary called `ProptestConfig::with_cases(N)`, whose literal
+      #   overwrites the env-derived default. Property tests now take their
+      #   config from `rustledger_proptest::config!`, which honours it, so a
+      #   low count under Miri is possible; that switch has not been made.
       #
       #   Filtering by test NAME misses four properties that are not `prop_*`
       #   prefixed (`try_reduce_predicts_reduce`,

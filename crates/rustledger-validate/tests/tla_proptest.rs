@@ -46,7 +46,7 @@ fn complete(number: Decimal, currency: &str) -> Option<IncompleteAmount> {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ ValidationCorrect ErrorMeansFirstMismatch:
     /// If a balance assertion error is reported, the expected and actual differ
@@ -280,7 +280,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// Account must be opened before use
     #[test]
@@ -377,7 +377,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ ValidationCorrect: Validation is deterministic.
     ///

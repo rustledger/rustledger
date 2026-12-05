@@ -298,7 +298,7 @@ fn lean_observables(r: &rustledger_parser::ParseResult) -> Vec<(&'static str, St
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     /// `parse_without_occurrences` (the loader's parse) must equal
     /// `parse_red_only` on everything but the occurrence indices.

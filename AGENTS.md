@@ -89,7 +89,7 @@ rustledger is a pure Rust implementation of Beancount, the double-entry bookkeep
 
 ## Architecture
 
-The project is a Cargo workspace with 20 crates plus editor extensions:
+The project is a Cargo workspace with 21 crates plus editor extensions:
 
 | Crate | Purpose |
 |-------|---------|
@@ -112,6 +112,7 @@ The project is a Cargo workspace with 20 crates plus editor extensions:
 | `rustledger-ffi-wasi` | Slimmed FFI-support helpers crate reused by `rustledger-ffi-component` (loader orchestration + WIT-input construction + `compute_directive_hash`). Phase 5 (#1419) is complete: the wasip1 JSON-RPC surface AND the Directive→JSON DTO are removed; the crate is deliberately retained (its survivors are FFI glue kept out of core `rustledger-loader`). |
 | `rustledger-ffi-component` | FFI via WASI Preview 2 / Component Model (typed WIT contract, `rustledger:ledger@5.x`; the exact version is the `package` line of `wit/world.wit`): primary embedding surface, default in the rustfava embedder (#1384 Phase 4) |
 | `rustledger-ffi-component-tests` | Parity tests for the WIT component surface (#1384) |
+| `rustledger-proptest` | Dev-only: the `config!` every property test takes its `ProptestConfig` from (committed failure seeds, env-scaled case counts; see Property tests below) |
 | `rustledger-surface-parity-tests` | Cross-surface drift guard: every ledger of the corpus through `rledger check`, WASM, the FFI component and the LSP, diagnostics compared exactly (allowlist with reasons in the test) |
 
 | Package | Purpose |
@@ -249,6 +250,29 @@ Conventions that keep tests from failing on someone else's machine or run:
 - Inject environment-dependent settings instead of reading or setting process env (the loader cache takes a `CacheEnv` value; see also the hermetic rule under Canonical-Function Discipline).
 - A wall-clock "is linear" test compares a size with four times it, against a bound below the quadratic ratio (9x against 16x), and retries; it never asserts an absolute time.
 - A test that asserts on a process-wide counter runs alone in a child process of its test binary (see `in_own_process` in `rustledger-parser/tests/streamed_parse_parity.rs`), so other tests' work cannot satisfy it.
+
+**Property tests** take their config from `rustledger_proptest::config!(<default cases>)`
+(`#![proptest_config(rustledger_proptest::config!(256))]`, or
+`ProptestConfig { rng_seed: …, ..rustledger_proptest::config!(512) }`, or passed
+to `ledger_gen::run_property`). A drift guard in `rustledger-proptest` fails on
+any `proptest!` block or `TestRunner` that bypasses it. What that buys:
+
+- **Failing seeds are committed.** A failure appends its seed to
+  `crates/<crate>/proptest-regressions/<path>.txt` (`tests/foo.rs` →
+  `proptest-regressions/tests/foo.txt`; `src/a/b.rs` → `proptest-regressions/a/b.txt`),
+  and every run replays that file's seeds before any new case. **Commit the
+  file in the PR that fixes the bug**, so the failing input keeps running on
+  every machine from then on. The nightly deep run's issue quotes the line and
+  its artifact carries the file.
+- **Case counts scale.** `PROPTEST_CASES=<n>` sets every property's count;
+  `RLEDGER_PROPTEST_MULTIPLIER=<m>` multiplies each one's own default (they
+  range from 5 to 20,000, so that is the one to use for a deep run). A
+  non-number or zero panics instead of running nothing. Deep local run of one
+  crate: `RLEDGER_PROPTEST_MULTIPLIER=20 cargo test -p rustledger-parser --all-features`;
+  of one test: `PROPTEST_CASES=20000 cargo test -p rustledger-lsp --test format_surface_parity`.
+- **Nightly.** `property-nightly.yml` runs every property at 20x (Linux) and
+  10x (Windows) and keeps one tracking issue with each failure's minimal input,
+  seed and repro command (`scripts/property-nightly.py`).
 
 **Test naming:** `test_<function>_<scenario>`
 

@@ -341,7 +341,7 @@ one instead: above each AVERAGE sale the generator writes a comment,
 `; rl-average-pool <account> <commodity> <units> <total> <currency>`, and the
 check gives beancount the ledger with each comment expanded into a
 transaction that sells the whole pool at its lots' own costs and buys it back
-as one lot at the pool's total cost (`{{T}}`), with the AVERAGE accounts
+as one lot at the pool's total cost (<span v-pre>`{{T}}`</span>), with the AVERAGE accounts
 booked STRICT. Beancount divides out the average itself, so its booked sale
 cost, interpolated gain, cash and balances are an independent answer to
 rledger's pool; the added transactions are left out of the comparison. This
@@ -608,6 +608,12 @@ Property tests can take longer. Set a shorter case count:
 ```bash
 PROPTEST_CASES=10 cargo test proptest
 ```
+
+`PROPTEST_CASES` sets every property's count; `RLEDGER_PROPTEST_MULTIPLIER=20`
+multiplies each property's own default instead, which is what a deep run
+wants (`property-nightly.yml` runs that way every night). A failing seed is
+written to `crates/<crate>/proptest-regressions/` and replayed first on every
+later run: commit it with the fix.
 
 ### Compatibility tests fail to find beancount
 

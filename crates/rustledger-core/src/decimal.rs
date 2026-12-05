@@ -1300,6 +1300,8 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(rustledger_proptest::config!(if cfg!(miri) { 8 } else { 256 }))]
+
         /// [`test_py_div_by_pow10_matches_big`] over random dividends of the
         /// whole `Decimal` range and every power-of-ten divisor.
         #[test]

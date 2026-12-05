@@ -120,7 +120,7 @@ fn order_by_extremes(ledger: &str, column: &str) -> Vec<(Value, Value, Value)> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(rustledger_proptest::config!(32))]
 
     #[test]
     fn min_max_equal_first_value_of_each_sort_direction(ledger in ledger()) {

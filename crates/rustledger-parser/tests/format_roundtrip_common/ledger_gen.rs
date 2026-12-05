@@ -464,14 +464,17 @@ fn crlf_outside_strings(s: &str) -> String {
     out
 }
 
-/// Run `cases` cases of the property `test` over `strategy()` on a thread
-/// with a large stack, and panic with proptest's minimal failing input.
+/// Run the property `test` over `strategy()` under `config` on a thread with
+/// a large stack, and panic with proptest's minimal failing input.
+///
+/// `config` comes from `rustledger_proptest::config!` at the CALLER, so its
+/// failure seeds are committed beside the calling test, not this shared file.
 ///
 /// The ledger strategy is deeply nested (`prop_oneof!` over tuples of
 /// tuples), and in a debug build building and drawing from it overflows the
 /// default test-thread stack on macOS and Windows (Linux's is larger), so it
 /// is built and run on a thread of its own.
-pub fn run_property<S, F>(cases: u32, strategy: fn() -> S, test: F)
+pub fn run_property<S, F>(config: ProptestConfig, strategy: fn() -> S, test: F)
 where
     S: Strategy + 'static,
     S::Value: std::fmt::Debug,
@@ -481,8 +484,7 @@ where
         .name("ledger-property".into())
         .stack_size(256 << 20)
         .spawn(move || {
-            let mut runner =
-                proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(cases));
+            let mut runner = proptest::test_runner::TestRunner::new(config);
             if let Err(e) = runner.run(&strategy(), test) {
                 panic!("{e}");
             }

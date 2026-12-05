@@ -48,7 +48,7 @@ fn decimal() -> impl Strategy<Value = Decimal> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 20_000, ..ProptestConfig::default() })]
+    #![proptest_config(rustledger_proptest::config!(20_000))]
 
     #[test]
     fn prorate_matches_an_exactly_rounded_reference(v in decimal(), n in decimal(), d in decimal()) {

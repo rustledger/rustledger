@@ -62,6 +62,7 @@ toml = { workspace = true, optional = true }
 [dev-dependencies]
 tempfile.workspace = true
 proptest.workspace = true
+rustledger-proptest.workspace = true
 # WAT (WebAssembly text format) — used by wasm.rs unit tests to author
 # tiny modules inline rather than shipping `.wasm` test fixtures.
 wat = { workspace = true }

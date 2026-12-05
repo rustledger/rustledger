@@ -1126,7 +1126,7 @@ mod tests {
     // by that tiny amount. Computing the gain as one ratio would close that,
     // at the cost of multiplying the two denominators.
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+        #![proptest_config(rustledger_proptest::config!(4000))]
         #[test]
         fn exact_wherever_the_answer_is_representable(
             a in 1i64..400, b in 1i64..400,

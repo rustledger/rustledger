@@ -96,7 +96,7 @@ fn sorted_keys(txns: &[Transaction]) -> Vec<String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(rustledger_proptest::config!(512))]
 
     /// Importing the same statement twice adds nothing.
     #[test]

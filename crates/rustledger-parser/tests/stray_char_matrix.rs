@@ -476,12 +476,11 @@ fn mutated_header() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    // A fixed seed and no failure file: the same inputs run everywhere.
+    // A fixed seed: the same inputs run everywhere. A failure a deeper run
+    // finds past them is committed to `proptest-regressions/`.
     #![proptest_config(ProptestConfig {
-        cases: 2048,
         rng_seed: proptest::test_runner::RngSeed::Fixed(2802),
-        failure_persistence: None,
-        ..ProptestConfig::default()
+        ..rustledger_proptest::config!(2048)
     })]
 
     /// For a header line with zero parse errors, `rledger format` keeps every
@@ -732,10 +731,8 @@ fn mutated_meta_line() -> impl Strategy<Value = String> {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 2048,
         rng_seed: proptest::test_runner::RngSeed::Fixed(2802),
-        failure_persistence: None,
-        ..ProptestConfig::default()
+        ..rustledger_proptest::config!(2048)
     })]
 
     /// For a metadata line with zero parse errors, `rledger format` keeps every

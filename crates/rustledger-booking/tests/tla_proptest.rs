@@ -41,7 +41,7 @@ fn amount_strategy(currency: &'static str) -> impl Strategy<Value = Amount> {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(100))]
+    #![proptest_config(rustledger_proptest::config!(100))]
 
     /// TLA+ AtMostOneNull:
     /// At most one posting per currency can have a missing amount.
@@ -244,7 +244,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// No interpolation needed when transaction is already complete.
     #[test]

@@ -64,6 +64,9 @@ audit-as-crates-io = false
 [policy.rustledger-plugin-types]
 audit-as-crates-io = false
 
+[policy.rustledger-proptest]
+criteria = "safe-to-run"
+
 [policy.rustledger-query]
 audit-as-crates-io = false
 

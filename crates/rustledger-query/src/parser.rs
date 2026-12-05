@@ -1151,6 +1151,8 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(rustledger_proptest::config!(256))]
+
         /// Over inputs made of comment, string and multi-byte characters,
         /// `strip_comments` keeps every byte offset, keeps newlines and
         /// everything outside a comment, and leaves no comment behind (a

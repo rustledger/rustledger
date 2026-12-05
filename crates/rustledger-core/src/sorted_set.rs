@@ -393,10 +393,7 @@ mod tests {
         // cases took seven minutes of the `rustledger-core` Miri job's
         // 40-minute cap. A few cases still drive every path through the
         // allocator and `serde`; the property keeps full strength natively.
-        #![proptest_config(ProptestConfig {
-            cases: if cfg!(miri) { 8 } else { ProptestConfig::default().cases },
-            ..ProptestConfig::default()
-        })]
+        #![proptest_config(rustledger_proptest::config!(if cfg!(miri) { 8 } else { 256 }))]
 
         /// Every constructor and mutator yields a strictly increasing list
         /// holding exactly the distinct input elements.

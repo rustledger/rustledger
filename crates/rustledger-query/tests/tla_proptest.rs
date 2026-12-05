@@ -43,7 +43,7 @@ fn amount_strategy(max: i64) -> impl Strategy<Value = i64> {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ IdentityProperty:
     /// convert(X, X) = identity for any currency X.
@@ -195,7 +195,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(30))]
+    #![proptest_config(rustledger_proptest::config!(30))]
 
     /// TLA+ FilterCorrectness:
     /// WHERE clause selects only matching rows.
@@ -470,7 +470,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(20))]
+    #![proptest_config(rustledger_proptest::config!(20))]
 
     /// Query execution is deterministic.
     ///

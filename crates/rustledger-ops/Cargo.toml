@@ -37,6 +37,7 @@ unicode-normalization.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+rustledger-proptest.workspace = true
 rustledger-parser.workspace = true
 
 [lints]

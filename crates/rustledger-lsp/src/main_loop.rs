@@ -3210,6 +3210,8 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(rustledger_proptest::config!(256))]
+
         /// A response built by `ok_response` serializes to exactly the
         /// bytes `Response::new_ok` produced for the same result.
         #[test]

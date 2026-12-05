@@ -149,6 +149,8 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(rustledger_proptest::config!(256))]
+
         /// #2319: for any statement whose dates only go one way, which way
         /// the bank wrote it does not change the output: extract(F) ==
         /// extract(reverse(F)), and both are F, the oldest-first order.
@@ -164,6 +166,8 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(rustledger_proptest::config!(256))]
+
         /// An oldest-first statement's directives come back unchanged, as
         /// values and not just in order: its output is byte-identical to
         /// what `extract` wrote before ordering existed.

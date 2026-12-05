@@ -1222,7 +1222,7 @@ mod grouping_tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+        #![proptest_config(rustledger_proptest::config!(512))]
 
         /// The rope-free diff emits exactly the edits the rope-based one
         /// did, in both encodings, and they turn `source` into `formatted`.

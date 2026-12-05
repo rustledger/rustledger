@@ -162,7 +162,7 @@ fn run_pipeline_double_booked(raw: &[Directive]) -> Vec<ErrorCode> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(rustledger_proptest::config!(128))]
 
     #[test]
     fn coupled_pipeline_is_deterministic(directives in ledger()) {

@@ -3018,6 +3018,7 @@ dependencies = [
  "rust_decimal_macros",
  "rustc-hash 2.1.4",
  "rustledger-core",
+ "rustledger-proptest",
  "serde_json",
  "smallvec",
  "thiserror 2.0.21",
@@ -3057,6 +3058,7 @@ dependencies = [
  "rust_decimal",
  "rust_decimal_macros",
  "rustc-hash 2.1.4",
+ "rustledger-proptest",
  "serde",
  "serde_json",
  "smallvec",
@@ -3119,6 +3121,7 @@ dependencies = [
  "rustledger-ops",
  "rustledger-parser",
  "rustledger-plugin",
+ "rustledger-proptest",
  "rustledger-query",
  "rustledger-validate",
  "serde",
@@ -3145,6 +3148,7 @@ dependencies = [
  "rustledger-parser",
  "rustledger-plugin",
  "rustledger-plugin-types",
+ "rustledger-proptest",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -3199,6 +3203,7 @@ dependencies = [
  "rustledger-loader",
  "rustledger-parser",
  "rustledger-plugin",
+ "rustledger-proptest",
  "rustledger-validate",
  "serde",
  "serde_json",
@@ -3223,6 +3228,7 @@ dependencies = [
  "rustledger-core",
  "rustledger-parser",
  "rustledger-plugin-types",
+ "rustledger-proptest",
  "unicode-normalization",
 ]
 
@@ -3247,6 +3253,7 @@ dependencies = [
  "rust_decimal_macros",
  "rustc-hash 2.1.4",
  "rustledger-core",
+ "rustledger-proptest",
  "serde",
  "serde_json",
  "smallvec",
@@ -3272,6 +3279,7 @@ dependencies = [
  "rustledger-ops",
  "rustledger-parser",
  "rustledger-plugin-types",
+ "rustledger-proptest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3296,6 +3304,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustledger-proptest"
+version = "0.24.0"
+dependencies = [
+ "proptest",
+ "tempfile",
+]
+
+[[package]]
 name = "rustledger-query"
 version = "0.24.0"
 dependencies = [
@@ -3313,6 +3329,7 @@ dependencies = [
  "rustledger-core",
  "rustledger-loader",
  "rustledger-parser",
+ "rustledger-proptest",
  "rustledger-returns",
  "serde_json",
  "smallvec",
@@ -3366,6 +3383,7 @@ dependencies = [
  "rustledger-budget",
  "rustledger-core",
  "rustledger-parser",
+ "rustledger-proptest",
  "serde_json",
  "smallvec",
  "tempfile",

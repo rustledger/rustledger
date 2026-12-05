@@ -32,7 +32,7 @@ fn amount_strategy(currency: &'static str) -> impl Strategy<Value = Amount> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     /// Booking idempotence (#1235): re-interpolating an already-filled
     /// transaction is a no-op — `interpolate(interpolate(L)) ==

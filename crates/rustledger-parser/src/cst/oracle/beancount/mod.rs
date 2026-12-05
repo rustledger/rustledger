@@ -440,13 +440,24 @@ const fn classify(e: &ParseError) -> ErrorClass {
     }
 }
 
-/// Whether `e` is a check beancount's builder makes of an entry its grammar
-/// read: an [`EntryCheck`](crate::EntryCheck), or an invalid booking method.
-const fn is_builder_check(e: &ParseError) -> bool {
-    e.check.is_some() || matches!(e.kind, ParseErrorKind::InvalidBookingMethod(_))
+/// Whether `e` is a check beancount's builder makes of a whole entry, once
+/// its grammar has reduced the entry: too many strings on the header, tags
+/// after the first posting, an invalid booking method, or a key repeated on
+/// the entry (rledger reports those on the header's line, `at_header`). A
+/// posting's checks (a negative price, a cost spec's) are made when the
+/// posting is reduced, so beancount reports them even on an entry it drops
+/// later, and they are not these.
+fn is_entry_check(e: &ParseError, at_header: bool) -> bool {
+    use crate::EntryCheck as C;
+    match e.check {
+        Some(C::TooManyStrings | C::TagsAfterFirstPosting) => true,
+        Some(C::DuplicateMetadata) => at_header,
+        Some(_) => false,
+        None => matches!(e.kind, ParseErrorKind::InvalidBookingMethod(_)),
+    }
 }
 
-/// `errors` without the builder checks of statements beancount's grammar
+/// `errors` without the entry checks ([`is_entry_check`]) of statements beancount's grammar
 /// drops (its error recovery pops them, or an invalid token right after them
 /// fails them): beancount builds no such entry, so its builder checks nothing
 /// of it, and the loader leaves the entry out too
@@ -457,28 +468,33 @@ const fn is_builder_check(e: &ParseError) -> bool {
 /// stopped being loaded). A check outside every statement of the trace, or on
 /// one beancount builds, stands.
 fn without_checks_of_dropped_statements(
+    source: &str,
     errors: Vec<ParseError>,
     reference: &Reference,
 ) -> Vec<ParseError> {
-    if !errors.iter().any(is_builder_check) {
+    if !errors.iter().any(|e| is_entry_check(e, true)) {
         return errors;
     }
     errors
         .into_iter()
         .filter(|e| {
-            if !is_builder_check(e) {
-                return true;
-            }
             let at = e.span.start();
             // The innermost statement holding the error: statements nest
             // (a rebuilt entry inside a recovery), and the last one to
             // start before it is the tightest.
-            reference
+            let Some(s) = reference
                 .statements
                 .iter()
                 .filter(|s| s.start <= at && at < s.end.max(s.start + 1))
                 .max_by_key(|s| s.start)
-                .is_none_or(|s| s.built)
+            else {
+                return true;
+            };
+            let at_header = !source
+                .as_bytes()
+                .get(s.start..at)
+                .is_some_and(|b| b.contains(&b'\n'));
+            s.built || !is_entry_check(e, at_header)
         })
         .collect()
 }
@@ -681,7 +697,7 @@ pub fn reconcile_errors_with(
     let all = set.all();
     let first = errors.first().cloned();
     let errors = with_rebuilt_builder_errors(source, errors, reference);
-    let errors = without_checks_of_dropped_statements(errors, reference);
+    let errors = without_checks_of_dropped_statements(source, errors, reference);
     let mut claims = Claims {
         own: vec![false; errors.len()],
         own_lines: Vec::new(),

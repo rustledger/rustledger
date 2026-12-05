@@ -1939,6 +1939,11 @@ impl Options {
             tolerance_multiplier: self.inferred_tolerance_multiplier.to_string(),
             infer_tolerance_from_cost: self.infer_tolerance_from_cost,
             use_total_cost_lot_matching: self.use_total_cost_lot_matching,
+            // As booking resolves it, over the loader's default method.
+            booking_method: Some(
+                self.effective_booking_method(crate::LoadOptions::default().booking_method)
+                    .to_string(),
+            ),
         }
     }
 

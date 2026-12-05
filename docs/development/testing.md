@@ -331,8 +331,25 @@ It simulates the ledger as it writes it, so every ledger passes
 `rledger check` and `bean-check`, unless `--error <shape>` asks for exactly
 one error (an unbalanced transaction, a failing balance, an unopened or
 closed account, an oversold lot, an ambiguous STRICT match). The `python`
-mix leaves out what beancount does not support or rounds differently by
-design (AVERAGE booking, totals that do not divide evenly).
+mix leaves out the totals beancount rounds differently by design (totals
+that do not divide evenly); `python-average` is `python` with AVERAGE
+booking weighted heavily.
+
+Beancount refuses every sale from an AVERAGE account (B-15), so the `python`
+check cannot compare an AVERAGE ledger as written. It compares an equivalent
+one instead: above each AVERAGE sale the generator writes a comment,
+`; rl-average-pool <account> <commodity> <units> <total> <currency>`, and the
+check gives beancount the ledger with each comment expanded into a
+transaction that sells the whole pool at its lots' own costs and buys it back
+as one lot at the pool's total cost (`{{T}}`), with the AVERAGE accounts
+booked STRICT. Beancount divides out the average itself, so its booked sale
+cost, interpolated gain, cash and balances are an independent answer to
+rledger's pool; the added transactions are left out of the comparison. This
+needs an average that terminates, so the generator steers each buy into a
+non-empty pool to a quantity that keeps it so, in every `python` mix and in
+nine ledgers in ten of the others (`average_pools` in `manifest.json`).
+The rest keep repeating averages for the `fastpath` check, and only those are
+masked by B-15.
 
 The two checks:
 

@@ -369,7 +369,7 @@ impl<'de> Deserialize<'de> for CommentList {
 ///
 /// `None` and a box holding two empty lists mean the same thing and compare
 /// equal.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[cfg_attr(
     feature = "rkyv",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -450,6 +450,19 @@ impl PostingComments {
     }
 }
 
+// By content, like `PartialEq`: an allocated-but-empty box and no box must
+// print the same, or `Debug`-based comparisons (the format round-trip
+// property tests compare `{:?}` of directives) see a difference that is
+// only where the bytes live.
+impl fmt::Debug for PostingComments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostingComments")
+            .field("leading", &self.leading())
+            .field("trailing", &self.trailing())
+            .finish()
+    }
+}
+
 impl PartialEq for PostingComments {
     fn eq(&self, other: &Self) -> bool {
         // `None` and a box of two empty lists are the same comments.
@@ -478,7 +491,7 @@ impl Eq for PostingComments {}
 /// first write, and the `set_` methods allocate only for a non-empty value.
 /// `None` and a box holding three empty values mean the same thing and
 /// compare equal.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[cfg_attr(
     feature = "rkyv",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -573,6 +586,17 @@ impl TransactionExtras {
 
     fn fields_mut(&mut self) -> &mut TransactionExtraFields {
         self.0.get_or_insert_with(Default::default)
+    }
+}
+
+// By content, like `PartialEq` (see `PostingComments`' `Debug`).
+impl fmt::Debug for TransactionExtras {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransactionExtras")
+            .field("tags", self.tags())
+            .field("links", self.links())
+            .field("trailing_comments", self.trailing_comments())
+            .finish()
     }
 }
 
@@ -2547,6 +2571,30 @@ mod bool_vocabulary_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The format round-trip property tests compare `{:?}` of directives. A
+    // derived `Debug` printed whether the box was allocated, so an empty box
+    // (left behind by a `*_mut()` that wrote nothing) and no box differed,
+    // and LSP formatting of a broken ledger was reported as changing its
+    // meaning (CI on #3298).
+    #[test]
+    fn test_transaction_extras_debug_ignores_an_empty_allocation() {
+        let none = TransactionExtras::new();
+        let mut empty_box = TransactionExtras::new();
+        let _ = empty_box.fields_mut();
+        assert!(empty_box.parts_mut().is_some(), "the box is allocated");
+        assert_eq!(none, empty_box);
+        assert_eq!(format!("{none:?}"), format!("{empty_box:?}"));
+    }
+
+    #[test]
+    fn test_posting_comments_debug_ignores_an_empty_allocation() {
+        let none = PostingComments::default();
+        let mut empty_box = PostingComments::default();
+        let _ = empty_box.leading_mut();
+        assert_eq!(none, empty_box);
+        assert_eq!(format!("{none:?}"), format!("{empty_box:?}"));
+    }
 
     // #2365: until this test, the only coverage of the code below lived in
     // `rustledger-booking`, which `cargo mutants --package rustledger-core`

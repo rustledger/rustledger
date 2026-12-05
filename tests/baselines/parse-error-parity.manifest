@@ -577,6 +577,9 @@ tracked	be1b15c5f9ce	match	crates/rustledger-loader/tests/fixtures/simple.beanco
 tracked	38a0b8824ca7	match	crates/rustledger-loader/tests/fixtures/unknown_plugin.beancount
 tracked	f07681451281	match	crates/rustledger-loader/tests/fixtures/with_plugin.beancount
 tracked	213fa8574e66	match	crates/rustledger-loader/tests/fixtures/with_wasm_plugin.beancount
+tracked	0c59bb8c091e	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/arithmetic-price-annotation
+tracked	8c6698fe9240	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/orphan-sign-in-price-annotation
+tracked	232e3422bfd5	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/price-annotation-amount
 tracked	629db4ee7985	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/crlf-hash-comment-2769
 tracked	38848933d29b	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/currency-tail-multibyte-2802
 tracked	ea6b61d34b56	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/deep-paren-nesting-3188
@@ -602,6 +605,7 @@ tracked	ad41f50d7481	match	crates/rustledger-parser/tests/format_compat/cases/cr
 tracked	1f41aa057c0d	match	crates/rustledger-parser/tests/format_compat/cases/crlf_outside_strings_folded/input.bean
 tracked	790ceb6762ea	match	crates/rustledger-parser/tests/format_compat/cases/custom_directive_with_date_value/expected.bean
 tracked	c89286237ad5	match	crates/rustledger-parser/tests/format_compat/cases/document_with_tags_and_links/expected.bean
+tracked	7173c5ce5672	match	crates/rustledger-parser/tests/format_compat/cases/indented_comment_in_leading_gap/expected.bean
 tracked	13a929ff118b	match	crates/rustledger-parser/tests/format_compat/cases/issue_1252_destructive_repro/expected.bean
 tracked	75eddeafd34c	match	crates/rustledger-parser/tests/format_compat/cases/issue_1252_destructive_repro/input.bean
 tracked	f310becd34f6	match	crates/rustledger-parser/tests/format_compat/cases/metadata_arithmetic_value/expected.bean
@@ -783,10 +787,10 @@ tracked	ddeb83baf385	match	tests/fixtures/cross-file-order/first.beancount
 tracked	a2612ac6beac	match	tests/fixtures/cross-file-order/ledger.beancount
 tracked	7db2dd1bc3f2	match	tests/fixtures/cross-file-order/second.beancount
 tracked	a77d70d99f28	match	tests/fixtures/examples/example.beancount
-tracked	9da770fe6823	match	tests/fixtures/examples/forecast/forecast.beancount
+tracked	b679f0c3115d	match	tests/fixtures/examples/forecast/forecast.beancount
 tracked	7278c8565f0d	match	tests/fixtures/examples/ingest/office/example.beancount
-tracked	2e327181dae7	match	tests/fixtures/examples/sharing/cozumel2015.beancount
-tracked	d12c455069f8	match	tests/fixtures/examples/sharing/duxbury2015.beancount
+tracked	501bf727095c	match	tests/fixtures/examples/sharing/cozumel2015.beancount
+tracked	8a4951f54891	match	tests/fixtures/examples/sharing/duxbury2015.beancount
 tracked	fca081a81af7	match	tests/fixtures/examples/simple/basic.beancount
 tracked	8827e45ecac0	match	tests/fixtures/examples/simple/starter.beancount
 tracked	4613fab30ae2	match	tests/fixtures/examples/vesting/vesting.beancount
@@ -1189,17 +1193,7 @@ d7953babccac
 d9646616ddf3
 @ fuzz lexer-tokens-merged
 02be0d6ff380
-29ac17b79071
-4af2b22b7813
-7d246ce5d76d
-7f0ea757e7b5
-85531faeab54
-88285ed9bba1
-911a6ca4e2bf
 ad1836dec864
-ae68385be51f
-b4c1b6d1c06e
-e28af3cd23b0
 @ fuzz more-on-line
 0c1cc89647ea
 62d7ff558305
@@ -1238,255 +1232,6 @@ da59bbf0ea17
 16b769b55c47
 @ gen lexer-token-split
 aadb88aad951
-@ gen lexer-tokens-merged
-00af1395043a
-00d85127a664
-018dcc061a43
-03b5b656d596
-03f32e029d21
-06f53d319e7c
-06fd7ad8bb30
-072913a87b56
-07e1fbb9e924
-0bad486b5d56
-0c15e3410292
-105a6a14ce0b
-109b2c35fdb1
-130b45084915
-1327c027a937
-1531aa1cb4d2
-156750f6c374
-15d9d4d4d01b
-1686ce62cc04
-16a0ca866870
-16f91b190e0d
-170a121c5b84
-174d30e92d70
-18fcf1805fc2
-1937acd5e5d1
-19b27383fc59
-19f4f7b71758
-1b2f24080c9a
-1d759d0aacdc
-1e4cf33a41cf
-20a30aeecbc4
-21a8093eadd1
-2370ad8a6d7b
-2393d4cdb643
-25354349b2a8
-266f869586eb
-2693237f3fef
-28beb3fadf41
-2934ad29a19a
-29b66c0e0780
-29f7778d1313
-2aae8ee312be
-2e515fe0a4cd
-2e6490db2009
-2f7e3ebbdc88
-31b792508ac4
-334ea135bbad
-337d2fa1d9c7
-33ebaf581e11
-34207671108f
-34b855e5f6a6
-35ecd6f5ded1
-35fcd7ff1354
-38fe2640bac0
-3bb4788e5084
-3bc54bce8cd3
-3bd2ff636db6
-3c96027ec9a1
-3d18799aa4f7
-3d5499289aba
-3ffc1b312b33
-4179ca8bd59c
-41d1764ab050
-43115fa6609d
-45baaee189bb
-4627ce8aeb41
-46f6195d40d9
-47764fcdc302
-47fe0cc196af
-48c12ed060fd
-492e9064b43c
-49655e40299e
-4affa8afff06
-4b8d9ff6f7a1
-4c7dbd3990d0
-4cabf8471a47
-4dfca81a80e3
-4e12422f74ee
-4e54c7498a38
-4eaef3e28c2c
-4f9719132589
-5210382f6126
-523220196241
-52d8cc47657a
-539ced1282d9
-55387ee71edb
-558956ead169
-57723bfa5feb
-591cf6adb628
-5a93ba5e7800
-5b806c7c2ab3
-5b82da2e9c82
-5c0b6bdebe06
-5eaeb789948a
-5f21587bf401
-5f94330bb1fe
-63a59a963814
-63f02b86e37e
-64fa3a79e544
-65a97f1d26a1
-66ea61bdd93d
-676b95d82998
-685375d053ad
-6ad244e757d4
-6ccdbc60da3c
-6fa619ff5ae1
-7089cd0ab825
-710689ef0ee6
-71e9b07cdcf5
-7481cc7d2777
-74f416d4c843
-758c6ec8485d
-75bfb7fb5b1e
-77c8b0f71d44
-7b2b57afeb63
-7b55ca467e7e
-7cf8ae99e53a
-7d37bd86456e
-807ad72ff990
-816002898ba6
-81fdc2fdbb82
-82b2469d8c99
-82c8c7b75827
-8415e2456fe1
-853b88623f20
-87d2620cdf4e
-895843f51d67
-89599f1c52cb
-895bb245e029
-89893982aadc
-8a48e1b597f7
-8b6198e3fc2c
-8b8816da68cd
-8c40fc86fd22
-8cae95203363
-8e4bb1cb6ff3
-8ed5d8722cf5
-8fc87d2411a1
-8ff78b3f7d5e
-906d27a788ea
-906fd9f6996f
-913c7de26f15
-9297df666328
-9354d1547620
-9355e16757c2
-936ecc10f3bd
-9590534853d2
-985c2fc2cbbe
-996b5136e5d1
-9bd9f7b5ef28
-9c16ac67f759
-9d1f1f04d2b6
-9d7443b271ee
-9ddfc4b09ec1
-a2286c1713ea
-a236f0960bbd
-a47b12a946f4
-a5c69c69574d
-a5cfcebddab2
-a71c6f9a4625
-a7714d7d42f1
-a778b1d3bf32
-a7ee5360dc88
-a82bb8c98ebb
-a861224d4a8c
-a8adfa9b3d17
-abb62f18eec7
-ad0d7a485b86
-ae46d5c32b33
-ae86a34f686c
-b06dc2ac7bcf
-b0dd24a5dee6
-b18bd37f523f
-b2a778b073ce
-b3b2357dd190
-b44b82caecb7
-b49a59f09a32
-b550762998ee
-b69e2a5c4add
-b8d59128c8a9
-ba0e97606d3a
-ba65a42493cc
-bc190e7b8431
-c161f0135937
-c37c4de58544
-c3d40b050fb7
-c44f1cd72990
-c45d5ba74319
-c5660f88aab4
-c5c9ce77d5f3
-c5f219f83094
-c85ee88351dc
-c8fdea62863e
-c8fef24810ad
-c92fa2c3a55e
-c96a17a27ae0
-ca884067544b
-cb9153708e28
-cb9843fd8472
-ccc864716ae5
-cd743ea31a2d
-ce55f82768a2
-ce7ad485add7
-cec5e7027b60
-d12848d13c7d
-d2855c6ba379
-d2b7472697a7
-d42f4f12cebb
-d596359abe56
-d8368e896a17
-d8a877ffb425
-d9feded1d993
-db198f135618
-dbced510e249
-dbddf37684d9
-dd23a658a909
-dda8150c6131
-de6f0779ee17
-de70db944d40
-defca0d91d7a
-e0c96d89e8c2
-e10ab9d65abb
-e5feb452937a
-e730200cc437
-e8daaecae350
-e9451d1fef0f
-ebde1b20c5bd
-ec6fe26f0a1e
-ed8b8439fb4f
-ee8ce8f000b5
-f086a8804a41
-f1106ea49d27
-f172049723b0
-f3ee96994b12
-f4d4b5a2d589
-f51470ba916f
-f6c9cbdfe41a
-f863baf58731
-f88993481b27
-f99d9bc20ba9
-f9ee52de749d
-faa4e4e9a0be
-fb03d8fdf645
-fda0ead3777a
-fdd3648b25c1
-fe6b6cba8ec3
-feaabba66c95
-ffcdf5ea60b7
 @ gen rl-indented-line
 1a40f7781932
 61bd4e62b5bf
@@ -1886,15 +1631,12 @@ ff1f9b847b11
 ee976010e3fe
 fbefc65af0a9
 @ categories
-239	impl-fewer|oracle:lex:token+syn:INDENT|indented|INDENT error
 45	impl-more|impl:P0012|top|DATE ASTERISK
 14	impl-more|impl:P0012|indented|INDENT KEY
 14	impl-more|impl:P0025|top|DATE OPEN
-13	impl-fewer|oracle:lex:date+lex:token+syn:INDENT|indented|INDENT error
 8	impl-more|impl:P0012|top|DATE HASH
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
-4	impl-fewer|oracle:lex:number+lex:token+syn:INDENT|indented|INDENT error
 4	impl-fewer|oracle:lex:token|top|DATE error
 4	impl-more|impl:P0012+P0024|top|FLAG error
 3	impl-fewer|oracle:ParserError|indented|INDENT ACCOUNT
@@ -1902,7 +1644,6 @@ fbefc65af0a9
 3	impl-more|impl:P0026|top|DATE OPEN
 2	impl-fewer|oracle:ParserError+syn:MINUS|indented|INDENT ACCOUNT
 2	impl-fewer|oracle:ParserError|top|DATE CAPITAL
-2	impl-fewer|oracle:lex:date+lex:number+lex:token+syn:INDENT|indented|INDENT error
 2	impl-fewer|oracle:lex:token|indented|COLON error
 2	impl-more|impl:P0012+P0024|top|HASH error
 1	eof|impl:P0023|eof|-

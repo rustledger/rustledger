@@ -11,7 +11,10 @@
 #      over check, a full posting dump, the reports and windowed reports;
 #   2. python: rledger against beancount 3.2.3 / beanquery 0.2.0 (errors,
 #      booked postings, balances, prices), normalized by compat-values.py,
-#      masking only documented deviations by ID.
+#      masking only documented deviations by ID. Run twice: the `python` mix,
+#      and `python-average`, which weights AVERAGE booking heavily (beancount
+#      refuses AVERAGE sales, B-15, so it books an equivalent ledger the
+#      check derives: random-ledger-diff.py `lower_average`).
 #
 # A divergence fails the job, names the seed, and attaches the generated and
 # the minimized ledger (artifact + step summary). Nothing is skipped: the
@@ -138,10 +141,19 @@ jobs:
             --rledger target/release/rledger --seeds "${{ steps.seeds.outputs.python }}" \
             --size 300 --error-every 10 --jobs 4 --minimize-budget 900 \
             --out "$RUNNER_TEMP/out/python"
+      - name: Against Python beancount, AVERAGE booking
+        id: python-average
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bc/bin/python" -I scripts/random-ledger-diff.py python \
+            --rledger target/release/rledger --seeds "${{ steps.seeds.outputs.python }}" \
+            --mix python-average --size 300 --error-every 10 --jobs 4 --minimize-budget 900 \
+            --out "$RUNNER_TEMP/out/python-average"
       - name: Report
         if: always()
         run: |
-          for check in fastpath python; do
+          for check in fastpath python python-average; do
             report="$RUNNER_TEMP/out/$check/report.md"
             if [ -f "$report" ]; then
               cat "$report" >> "$GITHUB_STEP_SUMMARY"
@@ -150,9 +162,9 @@ jobs:
           s = json.load(open(sys.argv[1]))
           for f in s["findings"]:
               keys = ", ".join(d["key"] for d in f["divergences"][:3])
-              print(f"::error title=random ledger {s['check']}::seed {f['seed']} (size {f['size']}): {keys}")
+              print(f"::error title=random ledger {s['check']} ({s['mix']})::seed {f['seed']} (size {f['size']}): {keys}")
           for f in s["invalid"]:
-              print(f"::error title=random ledger {s['check']}::seed {f['seed']}: generated ledger rejected by rledger check")
+              print(f"::error title=random ledger {s['check']} ({s['mix']})::seed {f['seed']}: generated ledger rejected by rledger check")
           PYEOF
             else
               echo "::error::$check produced no report"

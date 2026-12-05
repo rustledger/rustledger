@@ -858,6 +858,9 @@ pub fn apply_plugins(
                 // `implicit_prices` / `sell_gains` only for a ledger that
                 // sets it, strictly otherwise.
                 use_total_cost_lot_matching: options.use_total_cost_lot_matching,
+                // The method booking used (`build_ledger_options` resolved
+                // it), as the loader hands it over.
+                booking_method: Some(options.booking_method.clone()),
             },
             config: None,
         };

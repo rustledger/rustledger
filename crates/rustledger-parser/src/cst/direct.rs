@@ -421,7 +421,7 @@ fn transaction<'s>(
     // The open posting: its indent, its metadata and keys.
     let mut open: Option<(usize, MetadataBuilder, Keys<'s>)> = None;
     while c.is(j, K::WHITESPACE) && !matches!(c.kind(j + 1), None | Some(K::NEWLINE)) {
-        let indent = c.tokens[j].1.len();
+        let indent = super::parser::indent_columns(c.text(j));
         match c.kind(j + 1) {
             Some(K::ACCOUNT) => {
                 if let Some((_, posting_meta, _)) = open.take() {

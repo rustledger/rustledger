@@ -28,10 +28,10 @@
 #   It runs on every event so a dispatch on a branch shows what it would
 #   publish (summary + `charts` artifact), but only main and releases push.
 #
-# COLD (`*_ms` in the history, the bars' light continuation): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
+# COLD (`*_ms` in the history, the charts' hollow dots): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
 # turns off rledger's and beancount's load caches and any cache file is deleted
 # first, so every run parses (before #3103 every "measured" run was a cache hit).
-# WARM (`*_warm_ms`, the bars' solid part): each tool's own cache written first and
+# WARM (`*_warm_ms`, the solid dots): each tool's own cache written first and
 # proven hit afterwards (beancount only writes its pickle for loads over 1 s,
 # so .github/bench/beancount_cache.py seeds and verifies it). Ledger, hledger
 # and Tackler have no load cache: their warm run at 10K is a plain second

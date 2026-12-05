@@ -1037,8 +1037,6 @@ tracked	0141179c9c21	match	tests/regressions/issue-532.beancount
 tracked	425c15f69eaa	match	tests/regressions/issue-593.beancount
 tracked	b7de69b87a5f	match	tests/regressions/issue-775.beancount
 tracked	75e1aaa08472	match	tests/regressions/precision-meta-on-commodity.beancount
-@ fuzz bc-only
-eba853b45f86
 @ fuzz crash
 02a09eee0a72
 035b6bae0e57
@@ -1164,24 +1162,11 @@ f9336cc443ab
 f9cf068c0855
 fab0e96c80da
 fd7698fe8b35
-@ fuzz rl-misses-line
-b604bc22710d
-@ fuzz rl-only
-71a860811bbd
 @ gen crash
 16b769b55c47
 @ gen rl-indented-line
 1a40f7781932
 61bd4e62b5bf
-@ gen rl-only
-7695d7c70506
-a36f569bbc52
-d7b070704f9c
-e8767a7dbc86
-@ gen rl-top-level-line
-acf322a8d540
-bb03ef6be208
-c4c12b2297bf
 @ matrix crash
 0151b2ac7c16
 019e5b10b510
@@ -1509,13 +1494,6 @@ ee976010e3fe
 fbefc65af0a9
 @ categories
 4	impl-fewer|oracle:ParserError+syn:NUMBER|indented|INDENT ACCOUNT
-3	impl-more|impl:P0026|top|DATE OPEN
 2	impl-fewer|oracle:ParserError+syn:MINUS|indented|INDENT ACCOUNT
-2	impl-fewer|oracle:ParserError|top|DATE CAPITAL
-1	impl-more|impl:P0006|top|ACCOUNT
 1	impl-more|impl:P0012|indented|-
 1	impl-more|impl:P0012|indented|DATE CLOSE
-1	impl-more|impl:P0012|top|CAPITAL
-1	impl-more|impl:P0012|top|CURRENCY
-1	impl-more|impl:P0012|top|CUSTOM PLUS
-1	impl-more|impl:P0012|top|FLAG RCURL

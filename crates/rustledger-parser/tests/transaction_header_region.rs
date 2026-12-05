@@ -53,7 +53,14 @@ fn txn_without_spans(result: &ParseResult) -> String {
     let postings: Vec<_> = t.postings.iter().map(|p| &p.value).collect();
     format!(
         "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {postings:?} {:?}",
-        t.date, t.flag, t.payee, t.narration, t.tags, t.links, t.meta, t.trailing_comments
+        t.date,
+        t.flag,
+        t.payee,
+        t.narration,
+        t.tags(),
+        t.links(),
+        t.meta,
+        t.trailing_comments()
     )
 }
 
@@ -84,18 +91,18 @@ fn leading_trivia_does_not_change_a_transaction() {
             };
             // The header-line comment belongs to no posting.
             assert_eq!(
-                t.postings[0].value.comments,
-                vec!["; before the first posting".to_string()].into(),
+                t.postings[0].value.comments.leading(),
+                ["; before the first posting".to_string()],
                 "{name} with prefix {prefix:?}"
             );
             assert_eq!(
-                t.postings[1].value.comments,
-                vec!["; before the second posting".to_string()].into(),
+                t.postings[1].value.comments.leading(),
+                ["; before the second posting".to_string()],
                 "{name} with prefix {prefix:?}"
             );
             assert_eq!(
-                t.trailing_comments,
-                vec!["; after the last posting".to_string()].into(),
+                t.trailing_comments(),
+                &rustledger_core::CommentList::from(vec!["; after the last posting".to_string()]),
                 "{name} with prefix {prefix:?}"
             );
         }
@@ -115,12 +122,12 @@ fn header_comment_reaches_no_posting_after_leading_trivia() {
             };
             for p in &t.postings {
                 assert!(
-                    p.value.comments.is_empty(),
+                    p.value.comments.leading().is_empty(),
                     "{name} {prefix:?}: {:?}",
                     p.value.comments
                 );
             }
-            assert!(t.trailing_comments.is_empty(), "{name} {prefix:?}");
+            assert!(t.trailing_comments().is_empty(), "{name} {prefix:?}");
         }
     }
 }

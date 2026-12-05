@@ -239,11 +239,9 @@ pub(super) fn convert_transaction_header<'a, N: GreenView<'a>>(
         flag,
         payee: payee_str.map(InternedStr::from),
         narration: InternedStr::from(narration_str),
-        tags,
-        links,
+        extras: rustledger_core::TransactionExtras::from_parts(tags, links, Default::default()),
         meta: Default::default(),
         postings: Vec::new(),
-        trailing_comments: Default::default(),
     };
     Some((txn, span))
 }
@@ -778,8 +776,7 @@ pub(super) fn convert_simple_posting<'a, N: GreenView<'a>>(
                 super::convert::drop_posting_location_keys(&mut meta);
                 meta.into()
             },
-            comments: Default::default(),
-            trailing_comments: trailing_comments.into(),
+            comments: rustledger_core::PostingComments::from_parts(Vec::new(), trailing_comments),
             booking: Default::default(),
         },
         Span::new(base, end),
@@ -1636,7 +1633,7 @@ fn tl_value_expression_check(
             Span::new(start + bom_offset as usize, end + bom_offset as usize),
         ));
     }
-    found.sort_by_key(|e| e.span.start);
+    found.sort_by_key(|e| e.span.start());
     out.extend(found);
 }
 
@@ -2126,8 +2123,8 @@ mod tests {
             assert_eq!(g.flag, r.flag, "flag {src:?}");
             assert_eq!(g.payee, r.payee, "payee {src:?}");
             assert_eq!(g.narration, r.narration, "narration {src:?}");
-            assert_eq!(g.tags, r.tags, "tags {src:?}");
-            assert_eq!(g.links, r.links, "links {src:?}");
+            assert_eq!(g.tags(), r.tags(), "tags {src:?}");
+            assert_eq!(g.links(), r.links(), "links {src:?}");
             assert_eq!(g_span, red_sp.span, "span {src:?}");
         }
     }
@@ -2190,8 +2187,8 @@ mod tests {
             };
             assert_eq!(g.payee, r.payee, "payee {header:?}");
             assert_eq!(g.narration, r.narration, "narration {header:?}");
-            assert_eq!(g.tags, r.tags, "tags {header:?}");
-            assert_eq!(g.links, r.links, "links {header:?}");
+            assert_eq!(g.tags(), r.tags(), "tags {header:?}");
+            assert_eq!(g.links(), r.links(), "links {header:?}");
         }
     }
 

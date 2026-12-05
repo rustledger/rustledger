@@ -39,8 +39,8 @@ pub fn handle_inlay_hints(
         // exclusive (byte after the directive), so an `end_line <
         // range.start.line` test cleanly excludes "directive ended
         // before the visible range started".
-        let (start_line, _) = line_index.offset_to_position(spanned.span.start);
-        let (end_line, _) = line_index.offset_to_position(spanned.span.end);
+        let (start_line, _) = line_index.offset_to_position(spanned.span.start());
+        let (end_line, _) = line_index.offset_to_position(spanned.span.end());
         if start_line > range.end.line || end_line < range.start.line {
             continue;
         }
@@ -120,7 +120,7 @@ pub fn handle_inlay_hints(
                 continue;
             }
 
-            let (posting_line, _) = line_index.offset_to_position(source_posting.span.start);
+            let (posting_line, _) = line_index.offset_to_position(source_posting.span.start());
             if posting_line < range.start.line || posting_line > range.end.line {
                 continue;
             }
@@ -147,7 +147,7 @@ pub fn handle_inlay_hints(
                 .transaction
                 .postings
                 .iter()
-                .find(|p| p.span.start == source_posting.span.start)
+                .find(|p| p.span.start() == source_posting.span.start())
             else {
                 continue;
             };

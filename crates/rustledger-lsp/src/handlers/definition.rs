@@ -115,8 +115,9 @@ fn find_account_definition(
                 .is_some_and(|rest| rest.starts_with(':'));
             if account == open_account || prefix_match {
                 let (start_line, start_col) =
-                    line_index.offset_to_position(spanned_directive.span.start);
-                let (end_line, end_col) = line_index.offset_to_position(spanned_directive.span.end);
+                    line_index.offset_to_position(spanned_directive.span.start());
+                let (end_line, end_col) =
+                    line_index.offset_to_position(spanned_directive.span.end());
 
                 return Some(Location {
                     uri: uri.clone(),
@@ -162,11 +163,12 @@ fn find_currency_definition(
     })?;
 
     let declaration_token = parse_result.currency_occurrences.iter().find(|o| {
-        o.span.start >= commodity_directive.span.start && o.span.end <= commodity_directive.span.end
+        o.span.start() >= commodity_directive.span.start()
+            && o.span.end() <= commodity_directive.span.end()
     })?;
 
-    let (start_line, start_col) = line_index.offset_to_position(declaration_token.span.start);
-    let (end_line, end_col) = line_index.offset_to_position(declaration_token.span.end);
+    let (start_line, start_col) = line_index.offset_to_position(declaration_token.span.start());
+    let (end_line, end_col) = line_index.offset_to_position(declaration_token.span.end());
 
     Some(Location {
         uri: uri.clone(),

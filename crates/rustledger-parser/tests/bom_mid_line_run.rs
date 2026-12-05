@@ -361,14 +361,14 @@ fn test_parse_bom_led_argument_error_is_at_the_token() {
         assert_eq!(bom_errors(&result), 1, "{src:?}");
         let start = src.find(&token).expect("the token");
         assert_eq!(
-            (error.span.start, error.span.end),
+            (error.span.start(), error.span.end()),
             (start, start + token.len()),
             "{src:?}"
         );
         // Line 3, after the two `open`s, at the BOM's column.
         let column = line.find(BOM).expect("a BOM");
         assert_eq!(
-            line_col(&src, error.span.start),
+            line_col(&src, error.span.start()),
             (3, line[..column].chars().count() + 1),
             "{src:?}"
         );
@@ -450,7 +450,7 @@ fn test_parse_bom_before_metadata_indentation_counts_the_key() {
         let on_line = result
             .errors
             .iter()
-            .filter(|e| src[..e.span.start].matches('\n').count() == 3)
+            .filter(|e| src[..e.span.start()].matches('\n').count() == 3)
             .count();
         assert_eq!(on_line, errors, "{src:?}: {:?}", result.errors);
     }
@@ -475,7 +475,7 @@ fn test_parse_bom_led_first_token_spends_the_bom_diagnostic() {
         let on_line = result
             .errors
             .iter()
-            .filter(|e| src[..e.span.start].matches('\n').count() + 1 == line)
+            .filter(|e| src[..e.span.start()].matches('\n').count() + 1 == line)
             .count();
         assert_eq!(on_line, errors, "{src:?}: {:?}", result.errors);
     }
@@ -732,7 +732,7 @@ fn test_parse_bom_before_price_or_cost_drops_it_issue_2954() {
         assert!(leg.cost.is_none(), "{src:?}: {:?}", leg.cost);
         let span = result.directives[2].span;
         assert!(
-            transaction_holds_invalid_token(&src[span.start..span.end]),
+            transaction_holds_invalid_token(&src[span.start()..span.end()]),
             "{src:?}"
         );
     }

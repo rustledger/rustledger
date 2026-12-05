@@ -6,7 +6,8 @@
 //! of peak RSS. That is the whole argument for keeping rare data
 //! (metadata maps, comment lists, cost specs, tag/link sets) behind
 //! `Option<Box<..>>` instead of inline (`MetaMap`/`CommentList`,
-//! `Posting::cost`, `SortedSet`).
+//! `Posting::cost`, `SortedSet`, `PostingComments`, `TransactionExtras`),
+//! and spans at two `u32` offsets.
 //!
 //! These are upper bounds, not exact sizes: a future shrink passes, a
 //! regression (a new inline field on a hot type) fails. The companion
@@ -20,30 +21,30 @@ use std::mem::size_of;
 #[test]
 fn directive_payloads_stay_compact() {
     assert!(
-        size_of::<Posting>() <= 104,
+        size_of::<Posting>() <= 96,
         "Posting grew to {} bytes; per-txn posting heaps pay this twice per \
          transaction. Box rare fields instead (see `MetaMap`/`CommentList` \
          for the pattern)",
         size_of::<Posting>()
     );
     assert!(
-        size_of::<Spanned<Posting>>() <= 128,
+        size_of::<Spanned<Posting>>() <= 112,
         "Spanned<Posting> grew to {} bytes",
         size_of::<Spanned<Posting>>()
     );
     assert!(
-        size_of::<Transaction>() <= 96,
+        size_of::<Transaction>() <= 80,
         "Transaction grew to {} bytes",
         size_of::<Transaction>()
     );
     assert!(
-        size_of::<Directive>() <= 96,
+        size_of::<Directive>() <= 88,
         "Directive grew to {} bytes; its size is the MAX variant, so one \
          fat variant inflates every directive in the ledger",
         size_of::<Directive>()
     );
     assert!(
-        size_of::<Spanned<Directive>>() <= 120,
+        size_of::<Spanned<Directive>>() <= 104,
         "Spanned<Directive> grew to {} bytes; the loader copies millions of \
          these",
         size_of::<Spanned<Directive>>()
@@ -98,6 +99,18 @@ fn rare_collections_stay_boxed() {
         size_of::<TagSet>()
     );
     assert!(
+        size_of::<PostingComments>() <= 8,
+        "PostingComments grew to {} bytes; both comment lists share one \
+         niche-optimized Option<Box<..>>",
+        size_of::<PostingComments>()
+    );
+    assert!(
+        size_of::<TransactionExtras>() <= 8,
+        "TransactionExtras grew to {} bytes; tags, links and trailing \
+         comments share one niche-optimized Option<Box<..>>",
+        size_of::<TransactionExtras>()
+    );
+    assert!(
         size_of::<LinkSet>() <= 8,
         "LinkSet grew to {} bytes",
         size_of::<LinkSet>()
@@ -106,9 +119,9 @@ fn rare_collections_stay_boxed() {
 
 #[test]
 fn spans_stay_narrow() {
-    assert_eq!(size_of::<Span>(), 16, "Span is two usizes by construction");
+    assert_eq!(size_of::<Span>(), 8, "Span is two u32 offsets");
     assert!(
-        size_of::<Spanned<()>>() <= 24,
+        size_of::<Spanned<()>>() <= 12,
         "Spanned<()> grew to {} bytes",
         size_of::<Spanned<()>>()
     );

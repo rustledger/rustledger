@@ -235,14 +235,14 @@ fn holds_a_parse_error(
     let (Some((span, file_id)), Some(lines)) = (location, options.source_lines.as_ref()) else {
         return false;
     };
-    match lines.parse_error_in(file_id, span.start..span.end) {
+    match lines.parse_error_in(file_id, span.start()..span.end()) {
         Some(true) => true,
         Some(false) => {
             // Only read the line after when an error starts at its start or
             // later.
-            lines.parse_error_in(file_id, span.end..usize::MAX) == Some(true) && {
-                let next = line_at(lines, file_id, span.end).len();
-                lines.parse_error_in(file_id, span.end..span.end + next.max(1)) == Some(true)
+            lines.parse_error_in(file_id, span.end()..usize::MAX) == Some(true) && {
+                let next = line_at(lines, file_id, span.end()).len();
+                lines.parse_error_in(file_id, span.end()..span.end() + next.max(1)) == Some(true)
             }
         }
         None => false,
@@ -269,10 +269,12 @@ fn directive_text(
 ) -> Option<String> {
     let (span, file_id) = location?;
     let lines = options.source_lines.as_ref()?;
-    lines.text(file_id, span.start..span.end).map(|mut text| {
-        text.push_str(&line_at(lines, file_id, span.end));
-        text
-    })
+    lines
+        .text(file_id, span.start()..span.end())
+        .map(|mut text| {
+            text.push_str(&line_at(lines, file_id, span.end()));
+            text
+        })
 }
 
 /// The line of file `file_id` that starts at byte `start`, with its line

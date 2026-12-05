@@ -84,7 +84,10 @@ fn sorted_keys(txns: &[Transaction]) -> Vec<String> {
         .map(|t| {
             format!(
                 "{} {:?} {:?} {:?}",
-                t.date, t.narration, t.links, t.postings[0]
+                t.date,
+                t.narration,
+                t.links(),
+                t.postings[0]
             )
         })
         .collect();

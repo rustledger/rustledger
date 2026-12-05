@@ -153,8 +153,8 @@ fn collect_account_references(
         if is_declaration && !include_declaration {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         locations.push(Location {
             uri: uri.clone(),
             range: Range {
@@ -212,8 +212,8 @@ fn collect_currency_references(
         if is_declaration && !include_declaration {
             continue;
         }
-        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start);
-        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end);
+        let (start_line, start_col) = line_index.offset_to_position(occurrence.span.start());
+        let (end_line, end_col) = line_index.offset_to_position(occurrence.span.end());
         locations.push(Location {
             uri: uri.clone(),
             range: Range {
@@ -249,7 +249,7 @@ fn collect_payee_references(
             && let Some(ref txn_payee) = txn.payee
             && txn_payee.as_ref() == payee
         {
-            let (line, _) = line_index.offset_to_position(spanned.span.start);
+            let (line, _) = line_index.offset_to_position(spanned.span.start());
             let line_text = source.lines().nth(line as usize).unwrap_or("");
 
             // Find the payee in quotes

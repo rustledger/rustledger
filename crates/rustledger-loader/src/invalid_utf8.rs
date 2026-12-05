@@ -97,7 +97,7 @@ mod tests {
         invalid_utf8_errors(&source)
             .iter()
             .map(|e| {
-                let line = crate::line_col_in(source.as_str(), e.span.start).0;
+                let line = crate::line_col_in(source.as_str(), e.span.start()).0;
                 (line, e.message().contains("string"))
             })
             .collect()

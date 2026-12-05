@@ -81,7 +81,7 @@ pub fn verify_streamed_parse(
             .directives
             .get(i)
             .or_else(|| streamed.directives.get(i))
-            .map(|d| d.span.start);
+            .map(|d| d.span.start());
         report(&format!("directive {i}"), at, &a, &b);
     }
     if let Some((i, a, b)) = first_difference(&whole.errors, &streamed.errors) {
@@ -89,7 +89,7 @@ pub fn verify_streamed_parse(
             .errors
             .get(i)
             .or_else(|| streamed.errors.get(i))
-            .map(|e| e.span.start);
+            .map(|e| e.span.start());
         report(&format!("error {i}"), at, &a, &b);
     }
     let fields = [

@@ -949,7 +949,7 @@ mod tests {
             panic!("expected a transaction");
         };
         assert_eq!(
-            txn.links
+            txn.links()
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),

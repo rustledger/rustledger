@@ -70,8 +70,7 @@ fn txn(date: NaiveDate, amount: i64) -> Directive {
             cost: None,
             price: None,
             flag: None,
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: rustledger_core::PostingComments::new(),
             meta: Default::default(),
             booking: Default::default(),
         })
@@ -81,10 +80,8 @@ fn txn(date: NaiveDate, amount: i64) -> Directive {
         flag: '*',
         payee: None,
         narration: "replay".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         postings: vec![leg(ACCOUNT, amount), leg("Equity:Aux", -amount)],
-        trailing_comments: Default::default(),
         meta: Default::default(),
     })
 }

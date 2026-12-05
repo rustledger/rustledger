@@ -19,7 +19,7 @@ fn error_lines(src: &str, result: &ParseResult) -> Vec<usize> {
     result
         .errors
         .iter()
-        .map(|e| src[..e.span.start].matches('\n').count() + 1)
+        .map(|e| src[..e.span.start()].matches('\n').count() + 1)
         .collect()
 }
 
@@ -271,7 +271,7 @@ fn sorted_lines_eof_at_0(src: &str) -> Vec<usize> {
             if matches!(e.kind_code(), 21 | 23) {
                 0
             } else {
-                src[..e.span.start].matches('\n').count() + 1
+                src[..e.span.start()].matches('\n').count() + 1
             }
         })
         .collect();

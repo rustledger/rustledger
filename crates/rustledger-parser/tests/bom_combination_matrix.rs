@@ -250,7 +250,7 @@ fn rledger_lines(src: &str) -> Kinds {
         let line = if file_level {
             0
         } else {
-            src[..e.span.start.min(src.len())].matches('\n').count() + 1
+            src[..e.span.start().min(src.len())].matches('\n').count() + 1
         };
         *kinds.all.entry(line).or_default() += 1;
         match e.kind {
@@ -1163,7 +1163,7 @@ fn invalid_token_texts(src: &str) -> String {
         if let ParseErrorKind::SyntaxError(m) = &e.kind
             && let Some(token) = m.strip_prefix("unexpected input: invalid token ")
         {
-            let line = src[..e.span.start.min(src.len())].matches('\n').count() + 1;
+            let line = src[..e.span.start().min(src.len())].matches('\n').count() + 1;
             out.push(format!("{line}:{token}"));
         }
     }
@@ -2342,7 +2342,7 @@ fn test_cause_line_start_bom_before_comment_takes_each_skipped_start() {
         let on_line_3 = parse(&src)
             .errors
             .iter()
-            .filter(|e| src[..e.span.start].matches('\n').count() == 2)
+            .filter(|e| src[..e.span.start()].matches('\n').count() == 2)
             .count();
         assert_eq!(on_line_3, beancount, "{text:?} counts as beancount does");
         assert_eq!(

@@ -127,12 +127,12 @@ impl Strings<'_> {
                 }
                 self.check(|| "narration".to_string(), &txn.narration);
                 self.meta(&txn.meta, "");
-                self.comments(&txn.trailing_comments, "comment");
+                self.comments(txn.trailing_comments(), "comment");
                 for posting in &txn.postings {
                     let prefix = format!("posting {} ", posting.account);
                     self.meta(&posting.meta, &prefix);
-                    self.comments(&posting.comments, &format!("{prefix}comment"));
-                    self.comments(&posting.trailing_comments, &format!("{prefix}comment"));
+                    self.comments(posting.comments.leading(), &format!("{prefix}comment"));
+                    self.comments(posting.comments.trailing(), &format!("{prefix}comment"));
                     if let Some(label) = posting.cost.as_deref().and_then(|c| c.label.as_deref()) {
                         self.check(|| format!("{prefix}cost label"), label);
                     }
@@ -216,7 +216,7 @@ pub fn run_with_writer<W: std::io::Write>(
                 continue;
             }
             let file = loaded.source_map.get(spanned.file_id as usize);
-            let line = file.map(|f| f.line_col(spanned.span.start).0);
+            let line = file.map(|f| f.line_col(spanned.span.start()).0);
             let file = file.map(|f| f.path.display().to_string());
             findings.extend(found.into_iter().map(|(field, text)| Finding {
                 file: file.clone(),

@@ -230,11 +230,11 @@ impl Executor<'_> {
         );
         obj.insert(
             "tags".to_string(),
-            Value::StringSet(txn.tags.iter().map(ToString::to_string).collect()),
+            Value::StringSet(txn.tags().iter().map(ToString::to_string).collect()),
         );
         obj.insert(
             "links".to_string(),
-            Value::StringSet(txn.links.iter().map(ToString::to_string).collect()),
+            Value::StringSet(txn.links().iter().map(ToString::to_string).collect()),
         );
         // Same filename/lineno augmentation the ENTRY_META function and
         // the posting-level `meta` column apply (via `augmented_meta`), so
@@ -414,14 +414,14 @@ impl Executor<'_> {
             "flag" => Ok(Value::String(ctx.transaction.flag.to_string())),
             "tags" => Ok(Value::StringSet(
                 ctx.transaction
-                    .tags
+                    .tags()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
             )),
             "links" => Ok(Value::StringSet(
                 ctx.transaction
-                    .links
+                    .links()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),

@@ -101,7 +101,7 @@ fn describe_load_errors(result: &LoadResult) -> String {
                     let at = source.map_or_else(
                         || path.display().to_string(),
                         |file| {
-                            let (line, _) = file.line_col(parse_error.span.start);
+                            let (line, _) = file.line_col(parse_error.span.start());
                             format!("{}:{line}", path.display())
                         },
                     );
@@ -218,8 +218,8 @@ fn span_lines(
     source: &rustledger_loader::SourceFile,
     span: rustledger_core::Span,
 ) -> (usize, usize) {
-    let (first, _) = source.line_col(span.start);
-    let (last, _) = source.line_col(span.end.saturating_sub(1).max(span.start));
+    let (first, _) = source.line_col(span.start());
+    let (last, _) = source.line_col(span.end().saturating_sub(1).max(span.start()));
     (first, last)
 }
 
@@ -285,7 +285,7 @@ impl ErrorIndex {
         site: &TransactionSite,
     ) -> BTreeSet<usize> {
         self.by_span
-            .get(&(directive.file_id, directive.span.start))
+            .get(&(directive.file_id, directive.span.start()))
             .into_iter()
             .flatten()
             .copied()
@@ -339,7 +339,7 @@ impl TransactionSites {
         for directive in &ledger.directives {
             if matches!(directive.value, Directive::Transaction(_)) {
                 *per_location
-                    .entry((directive.file_id, directive.span.start))
+                    .entry((directive.file_id, directive.span.start()))
                     .or_default() += 1;
             }
         }
@@ -367,14 +367,14 @@ impl LedgerSites<'_> {
     pub fn site(&mut self, directive: &Spanned<Directive>) -> TransactionSite {
         let ledger = self.ledger;
         if let Some(source) = ledger.source_map.get(directive.file_id as usize) {
-            let (line, _) = source.line_col(directive.span.start);
+            let (line, _) = source.line_col(directive.span.start());
             let (_, last) = span_lines(source, directive.span);
             let shared = self
                 .per_location
-                .get(&(directive.file_id, directive.span.start))
+                .get(&(directive.file_id, directive.span.start()))
                 .is_some_and(|&count| count > 1);
             TransactionSite {
-                key: (source.path.clone(), directive.span.start),
+                key: (source.path.clone(), directive.span.start()),
                 file: source.path.display().to_string(),
                 line,
                 lines: Some((source.path.clone(), line, last)),

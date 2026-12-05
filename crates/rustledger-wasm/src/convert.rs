@@ -129,8 +129,8 @@ pub fn directive_to_json(directive: &Directive) -> DirectiveJson {
             } else {
                 Some(txn.narration.to_string())
             },
-            tags: txn.tags.iter().map(ToString::to_string).collect(),
-            links: txn.links.iter().map(ToString::to_string).collect(),
+            tags: txn.tags().iter().map(ToString::to_string).collect(),
+            links: txn.links().iter().map(ToString::to_string).collect(),
             postings: txn
                 .postings
                 .iter()

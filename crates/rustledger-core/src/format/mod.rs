@@ -901,11 +901,9 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "Purchase".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: crate::TransactionExtras::new(),
             postings: vec![],
             meta: meta.into(),
-            trailing_comments: Default::default(),
         };
 
         let config = FormatConfig::default();
@@ -1004,8 +1002,7 @@ mod tests {
             cost: None,
             price: None,
             meta: Default::default(),
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: crate::PostingComments::new(),
             booking: Default::default(),
         };
 
@@ -1084,8 +1081,7 @@ mod tests {
                 "USD",
             )))),
             meta: Default::default(),
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: crate::PostingComments::new(),
             booking: Default::default(),
         };
 
@@ -1264,7 +1260,7 @@ mod tests {
 
         // Create a posting with an inline comment
         let mut posting = Posting::new("Expenses:Food", Amount::new(dec!(50), "USD"));
-        posting.comments = vec!["; This is an inline comment".to_string()].into();
+        *posting.comments.leading_mut() = vec!["; This is an inline comment".to_string()];
 
         let txn = Transaction::new(date(2024, 1, 15), "Test transaction")
             .with_flag('*')
@@ -1294,20 +1290,20 @@ mod tests {
 
         // Create first posting with pre-comments and trailing comment
         let mut posting1 = Posting::new("Expenses:Food", Amount::new(dec!(50), "USD"));
-        posting1.comments =
-            vec!["; Pre-comment 1".to_string(), "; Pre-comment 2".to_string()].into();
-        posting1.trailing_comments = vec!["; trailing on posting".to_string()].into();
+        *posting1.comments.leading_mut() =
+            vec!["; Pre-comment 1".to_string(), "; Pre-comment 2".to_string()];
+        *posting1.comments.trailing_mut() = vec!["; trailing on posting".to_string()];
 
         // Create second posting with pre-comment
         let mut posting2 = Posting::new("Assets:Bank", Amount::new(dec!(-50), "USD"));
-        posting2.comments = vec!["; Comment before second posting".to_string()].into();
+        *posting2.comments.leading_mut() = vec!["; Comment before second posting".to_string()];
 
         // Create transaction with trailing comments
         let mut txn = Transaction::new(date(2024, 1, 15), "Test transaction")
             .with_flag('*')
             .with_synthesized_posting(posting1)
             .with_synthesized_posting(posting2);
-        txn.trailing_comments = vec![
+        *txn.trailing_comments_mut() = vec![
             "; Transaction trailing 1".to_string(),
             "; Transaction trailing 2".to_string(),
         ]
@@ -1346,7 +1342,7 @@ mod tests {
         let config = FormatConfig::default();
 
         let mut posting = Posting::new("Expenses:Food", Amount::new(dec!(50), "USD"));
-        posting.trailing_comments = vec!["; This goes on same line".to_string()].into();
+        *posting.comments.trailing_mut() = vec!["; This goes on same line".to_string()];
 
         let txn = Transaction::new(date(2024, 1, 15), "Test")
             .with_flag('*')
@@ -1384,14 +1380,12 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "my expense".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: crate::TransactionExtras::new(),
             postings: vec![
                 crate::Spanned::synthesized(posting),
                 crate::Spanned::synthesized(Posting::auto("Assets:Wallet")),
             ],
             meta: Default::default(),
-            trailing_comments: Default::default(),
         };
 
         let config = FormatConfig::default();

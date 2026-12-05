@@ -29,7 +29,7 @@ fn observed(src: &str, key: &str) -> Vec<(String, &'static str, Option<String>, 
                 Directive::Transaction(t) => (
                     "transaction",
                     t.meta.as_map().get(key).cloned(),
-                    t.tags.iter().map(ToString::to_string).collect(),
+                    t.tags().iter().map(ToString::to_string).collect(),
                 ),
                 Directive::Open(o) => ("open", o.meta.as_map().get(key).cloned(), vec![]),
                 Directive::Note(n) => (

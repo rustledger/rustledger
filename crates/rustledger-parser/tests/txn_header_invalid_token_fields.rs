@@ -98,8 +98,8 @@ fn check(c: &Case, junk: &str) {
             c.narration,
             "{name} narration {src:?}"
         );
-        let tags: Vec<&str> = t.tags.iter().map(Tag::as_str).collect();
-        let links: Vec<&str> = t.links.iter().map(Link::as_str).collect();
+        let tags: Vec<&str> = t.tags().iter().map(Tag::as_str).collect();
+        let links: Vec<&str> = t.links().iter().map(Link::as_str).collect();
         assert_eq!(tags, c.tags, "{name} tags {src:?}");
         assert_eq!(links, c.links, "{name} links {src:?}");
         assert_eq!(t.postings.len(), 2, "{name} postings {src:?}");
@@ -109,7 +109,7 @@ fn check(c: &Case, junk: &str) {
             "{name} {src:?}: {:?}",
             result.errors
         );
-        assert_eq!(result.errors[0].span.start, junk_at, "{name} {src:?}");
+        assert_eq!(result.errors[0].span.start(), junk_at, "{name} {src:?}");
     }
     // The typed accessors (which the formatter reads) use the same rule.
     let file = ast::SourceFile::parse(&src);

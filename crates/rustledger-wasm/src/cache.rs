@@ -881,7 +881,10 @@ use crate::types::{Error, LedgerOptions};
 /// file that loaded clean.
 /// v178: loader v92, unchanged (#3239): `LedgerPayload` gained `pads`, whether
 /// the ledger's queries pad (not in raw mode unless declared). A LAYOUT change.
-pub const CACHE_VERSION: u32 = 178;
+/// v179: loader v93. A LAYOUT change: spans archive as two `u32` offsets, a
+/// posting's comment lists as one box, and a transaction's tags, links and
+/// trailing comments as one box.
+pub const CACHE_VERSION: u32 = 179;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -913,7 +916,7 @@ pub const CACHE_VERSION: u32 = 178;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 92;
+const LOADER_CACHE_VERSION_PIN: u32 = 93;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";
@@ -1192,7 +1195,11 @@ mod tests {
         // Moved for loader v91 (this file's v176): every `InternedStr` archives
         // as a string-table index, and each directive is now hashed archived
         // with its table, so the strings are still covered.
-        const DIRECTIVE_LAYOUT_HASH: u64 = 0x529f_0a03_6fa8_04eb;
+        //
+        // Moved for loader v93 (this file's v179): `Span` archives as two
+        // `u32` offsets, and a posting's comment lists and a transaction's
+        // tags, links and trailing comments are each one box.
+        const DIRECTIVE_LAYOUT_HASH: u64 = 0x95f5_2877_bb59_bfa3;
 
         // One of every `Directive` variant, in declaration order.
         let src = "\
@@ -1314,7 +1321,10 @@ mod tests {
         //
         // Moved for loader v91 (this file's v176): the string-table layout, as
         // in `directive_archived_form_is_pinned`.
-        const PROCESSED_LAYOUT_HASH: u64 = 0xeac3_9961_d3d4_4b1c;
+        //
+        // Moved for loader v93 (this file's v179): the narrower `Span` and the
+        // boxed rare fields, as in `directive_archived_form_is_pinned`.
+        const PROCESSED_LAYOUT_HASH: u64 = 0x4894_4e21_5df1_02dc;
 
         let src = "\
 2024-01-01 open Assets:Bank USD\n\

@@ -47,7 +47,8 @@ fn find_account_definition_cached(
         if let Directive::Open(open) = &spanned_directive.value {
             let open_account = open.account.to_string();
             if open_account == account || account.starts_with(&format!("{open_account}:")) {
-                let (line, character) = line_index.offset_to_position(spanned_directive.span.start);
+                let (line, character) =
+                    line_index.offset_to_position(spanned_directive.span.start());
                 return Some(EditorLocation { line, character });
             }
         }
@@ -77,7 +78,7 @@ fn find_currency_definition_cached(
         if let Directive::Commodity(comm) = &spanned_directive.value
             && comm.currency.as_ref() == currency
         {
-            let (line, character) = line_index.offset_to_position(spanned_directive.span.start);
+            let (line, character) = line_index.offset_to_position(spanned_directive.span.start());
             return Some(EditorLocation { line, character });
         }
     }

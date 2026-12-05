@@ -1023,7 +1023,7 @@ impl<'a> Executor<'a> {
             .get_or_init(|| {
                 spanned
                     .iter()
-                    .map(|spanned| location_in(source_map, spanned.file_id, spanned.span.start))
+                    .map(|spanned| location_in(source_map, spanned.file_id, spanned.span.start()))
                     .collect()
             })
             .get(directive_index)
@@ -1077,7 +1077,7 @@ impl<'a> Executor<'a> {
     /// `None` (synthesized posting / no source map).
     fn posting_source_location(&self, ctx: &PostingContext) -> Option<SourceLocation> {
         let posting = ctx.transaction.postings.get(ctx.posting_index)?;
-        self.span_source_location(posting.file_id, posting.span.start)
+        self.span_source_location(posting.file_id, posting.span.start())
     }
 
     /// Resolve the source location for a posting row's `filename`/`lineno`/
@@ -1183,7 +1183,6 @@ impl<'a> Executor<'a> {
                 let mut posting = self.source_posting(&source)?.clone();
                 posting.meta = Default::default();
                 posting.comments = Default::default();
-                posting.trailing_comments = Default::default();
                 Some(types::PostingSource::Detached(Arc::new(posting)))
             }
             kept @ (types::PostingSource::Shared { .. } | types::PostingSource::Detached(_)) => {

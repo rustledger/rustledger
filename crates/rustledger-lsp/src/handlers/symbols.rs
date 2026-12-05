@@ -31,11 +31,11 @@ pub fn handle_document_symbols(
             directive_to_symbol(
                 &spanned.value,
                 source,
-                spanned.span.start,
+                spanned.span.start(),
                 // Trim trailing whitespace so a symbol's range ends at its own
                 // content, not at the next directive (which made sibling symbol
                 // ranges overlap and broke editor breadcrumb/enclosing logic).
-                trim_span_end(source, spanned.span.end),
+                trim_span_end(source, spanned.span.end()),
                 &line_index,
             )
         })
@@ -111,9 +111,9 @@ fn directive_to_symbol(
                     // truncated long ones, and started mid-account on
                     // non-2-space indentation.
                     let (posting_start_line, posting_start_col) =
-                        line_index.offset_to_position(spanned_posting.span.start);
+                        line_index.offset_to_position(spanned_posting.span.start());
                     let (posting_end_line, posting_end_col) = line_index
-                        .offset_to_position(trim_span_end(source, spanned_posting.span.end));
+                        .offset_to_position(trim_span_end(source, spanned_posting.span.end()));
                     let posting_range = Range {
                         start: Position::new(posting_start_line, posting_start_col),
                         end: Position::new(posting_end_line, posting_end_col),

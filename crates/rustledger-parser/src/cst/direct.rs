@@ -469,8 +469,7 @@ fn transaction<'s>(
         flag,
         payee: payee.map(InternedStr::from),
         narration: InternedStr::from(narration),
-        tags,
-        links,
+        extras: rustledger_core::TransactionExtras::from_parts(tags, links, Default::default()),
         // A repeated key keeps its first value (#2893); none repeats here.
         meta: meta.build_keeping_first().into(),
         // Exactly sized, and the scratch keeps its buffer.
@@ -479,7 +478,6 @@ fn transaction<'s>(
             postings.append(&mut scratch.postings);
             postings
         },
-        trailing_comments: Default::default(),
     };
     Some((
         Spanned::new(
@@ -620,8 +618,7 @@ fn posting(
                 price: price.map(Box::new),
                 flag: None,
                 meta: Default::default(),
-                comments: Default::default(),
-                trailing_comments: comments.into(),
+                comments: rustledger_core::PostingComments::from_parts(Vec::new(), comments),
                 booking: Default::default(),
             },
             Span::new(start + bom, newline + bom),

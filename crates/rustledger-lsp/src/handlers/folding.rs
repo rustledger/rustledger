@@ -28,11 +28,11 @@ pub fn handle_folding_ranges(
         if let Directive::Transaction(txn) = &spanned.value
             && !txn.postings.is_empty()
         {
-            let (start_line, _) = line_index.offset_to_position(spanned.span.start);
+            let (start_line, _) = line_index.offset_to_position(spanned.span.start());
             // Trim the span end so the fold doesn't swallow trailing blank
             // lines and the next directive's header (which made folds overlap).
             let (end_line, _) =
-                line_index.offset_to_position(trim_span_end(source, spanned.span.end));
+                line_index.offset_to_position(trim_span_end(source, spanned.span.end()));
 
             // Only fold if spans multiple lines
             if end_line > start_line {

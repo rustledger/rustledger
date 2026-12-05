@@ -200,7 +200,7 @@ pub fn visit_accounts<'a>(directive: &'a Directive, visit: &mut impl FnMut(&'a s
 pub fn visit_tags<'a>(directive: &'a Directive, visit: &mut impl FnMut(&'a str)) {
     match directive {
         Directive::Transaction(txn) => {
-            for tag in &txn.tags {
+            for tag in txn.tags() {
                 visit(tag.as_str());
             }
             visit_meta_tags(&txn.meta, visit);
@@ -253,7 +253,7 @@ pub fn visit_tags<'a>(directive: &'a Directive, visit: &mut impl FnMut(&'a str))
 pub fn visit_links<'a>(directive: &'a Directive, visit: &mut impl FnMut(&'a str)) {
     match directive {
         Directive::Transaction(txn) => {
-            for link in &txn.links {
+            for link in txn.links() {
                 visit(link.as_str());
             }
             visit_meta_links(&txn.meta, visit);
@@ -636,8 +636,7 @@ mod tests {
                 flag: '*',
                 payee: None,
                 narration: "".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: crate::TransactionExtras::new(),
                 meta: txn_meta.into(),
                 postings: vec![Spanned::synthesized(Posting {
                     account: "Assets:Stock".into(),
@@ -652,11 +651,9 @@ mod tests {
                     price: Some(Box::new(PriceAnnotation::unit(Amount::new(dec!(1), "USD")))),
                     flag: None,
                     meta: Default::default(),
-                    comments: Default::default(),
-                    trailing_comments: Default::default(),
+                    comments: crate::PostingComments::new(),
                     booking: Default::default(),
                 })],
-                trailing_comments: Default::default(),
             }),
             // Custom.values with Currency and Amount variants.
             Directive::Custom(Custom {
@@ -747,11 +744,9 @@ mod tests {
                 flag: '*',
                 payee: None,
                 narration: "".into(),
-                tags: Default::default(),
-                links: Default::default(),
+                extras: crate::TransactionExtras::new(),
                 meta: meta_with_account.into(),
                 postings: vec![Spanned::synthesized(Posting::auto("Assets:X"))],
-                trailing_comments: Default::default(),
             }),
             Directive::Custom(Custom {
                 date: date(2024, 1, 8),
@@ -800,11 +795,13 @@ mod tests {
                 flag: '*',
                 payee: None,
                 narration: "".into(),
-                tags: vec![Tag::new("proj")].into(),
-                links: vec![Link::new("inv-1")].into(),
+                extras: crate::TransactionExtras::from_parts(
+                    vec![Tag::new("proj")].into(),
+                    vec![Link::new("inv-1")].into(),
+                    Default::default(),
+                ),
                 meta: txn_meta.into(),
                 postings: vec![],
-                trailing_comments: Default::default(),
             }),
             // Document.tags / Document.links.
             Directive::Document(Document {
@@ -858,8 +855,7 @@ mod tests {
             flag: '*',
             payee: None,
             narration: "".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: crate::TransactionExtras::new(),
             meta: Default::default(),
             postings: vec![Spanned::synthesized(Posting {
                 account: "Assets:X".into(),
@@ -868,11 +864,9 @@ mod tests {
                 price: Some(Box::new(price)),
                 flag: None,
                 meta: Default::default(),
-                comments: Default::default(),
-                trailing_comments: Default::default(),
+                comments: crate::PostingComments::new(),
                 booking: Default::default(),
             })],
-            trailing_comments: Default::default(),
         };
 
         // Unit + Total: each surface one currency.

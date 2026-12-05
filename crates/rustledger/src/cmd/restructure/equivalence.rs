@@ -178,7 +178,7 @@ impl Anchors {
             by_file
                 .entry(d.file_id)
                 .or_default()
-                .push((d.span.start, d.span.end, i));
+                .push((d.span.start(), d.span.end(), i));
         }
         for v in by_file.values_mut() {
             v.sort_unstable();

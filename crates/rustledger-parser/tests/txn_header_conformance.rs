@@ -142,7 +142,7 @@ fn a_header_with_no_flag_is_rejected() {
             let first = header.find('"').unwrap();
             let end = first + 1 + header[first + 1..].find('"').unwrap() + 1;
             assert_eq!(
-                (result.errors[0].span.start, result.errors[0].span.end),
+                (result.errors[0].span.start(), result.errors[0].span.end()),
                 (first, end),
                 "{name} {header:?}"
             );
@@ -195,7 +195,7 @@ fn nothing_after_a_missing_flag_is_reported_on_the_line() {
             "{name}: {errors:?}"
         );
         assert_eq!(
-            (errors[1].span.start, errors[1].span.end),
+            (errors[1].span.start(), errors[1].span.end()),
             (y_at, y_at + 1),
             "{name}: {errors:?}"
         );
@@ -267,7 +267,7 @@ fn a_header_opening_with_a_tag_or_link_is_one_error() {
             );
             let start = header.find(at).unwrap();
             assert_eq!(
-                (result.errors[0].span.start, result.errors[0].span.end),
+                (result.errors[0].span.start(), result.errors[0].span.end()),
                 (start, start + at.len()),
                 "{name} {header:?}"
             );
@@ -286,7 +286,7 @@ fn a_header_with_no_flag_and_an_invalid_token_reports_both() {
         assert_eq!(errs.len(), 2, "{name}: {errs:?}");
         assert!(errs[0].contains("needs a flag"), "{name}: {errs:?}");
         assert_eq!(
-            result.errors[1].span.start,
+            result.errors[1].span.start(),
             src.find('$').unwrap(),
             "{name}"
         );
@@ -497,12 +497,12 @@ fn a_second_date_in_the_header_is_one_error_at_that_date() {
                 "{name} {header:?}"
             );
             assert_eq!(
-                (err.span.start, err.span.end),
+                (err.span.start(), err.span.end()),
                 (date_at, date_at + date_len),
                 "{name} {header:?}"
             );
             assert_eq!(
-                line_col(&src, err.span.start),
+                line_col(&src, err.span.start()),
                 (4, at + 1),
                 "{name} {header:?}"
             );

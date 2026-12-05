@@ -17,11 +17,13 @@ fn txn(payee: Option<&str>, narration: &str, tags: &[&str], links: &[&str]) -> D
         flag: '*',
         payee: payee.map(std::convert::Into::into),
         narration: narration.into(),
-        tags: tags.iter().copied().map(Tag::new).collect(),
-        links: links.iter().copied().map(Link::new).collect(),
+        extras: rustledger_core::TransactionExtras::from_parts(
+            tags.iter().copied().map(Tag::new).collect(),
+            links.iter().copied().map(Link::new).collect(),
+            Default::default(),
+        ),
         meta: Default::default(),
         postings: Vec::new(),
-        trailing_comments: Default::default(),
     })
 }
 
@@ -534,7 +536,7 @@ fn comments_are_deliberately_not_part_of_the_identity() {
     let Directive::Transaction(mut t) = txn(None, "n", &[], &[]) else {
         unreachable!()
     };
-    t.trailing_comments = vec!["; a note to self".to_owned()].into();
+    t.set_trailing_comments(vec!["; a note to self".to_owned()].into());
     let commented = Directive::Transaction(t);
 
     assert_eq!(

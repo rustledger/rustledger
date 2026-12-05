@@ -205,7 +205,7 @@ fn every_directive_either_keeps_tags_or_refuses_them() {
             .find_map(|d| match &d.value {
                 Directive::Note(n) => Some((n.tags.len(), n.links.len())),
                 Directive::Document(x) => Some((x.tags.len(), x.links.len())),
-                Directive::Transaction(t) => Some((t.tags.len(), t.links.len())),
+                Directive::Transaction(t) => Some((t.tags().len(), t.links().len())),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("`{name}` produced no directive"));
@@ -480,9 +480,9 @@ fn test_parse_transaction_with_tags_and_links() {
     assert_eq!(count_directive_type(&result, "transaction"), 1);
 
     if let Directive::Transaction(txn) = &result.directives[0].value {
-        assert!(txn.tags.iter().any(|t| t.as_str() == "food"));
-        assert!(txn.tags.iter().any(|t| t.as_str() == "restaurant"));
-        assert!(txn.links.iter().any(|l| l.as_str() == "receipt-123"));
+        assert!(txn.tags().iter().any(|t| t.as_str() == "food"));
+        assert!(txn.tags().iter().any(|t| t.as_str() == "restaurant"));
+        assert!(txn.links().iter().any(|l| l.as_str() == "receipt-123"));
     } else {
         panic!("expected transaction");
     }
@@ -1976,7 +1976,7 @@ fn tags_after_first_posting_are_an_error_and_dropped() {
         let lines: Vec<usize> = result
             .errors
             .iter()
-            .map(|e| line_of(e.span.start))
+            .map(|e| line_of(e.span.start()))
             .collect();
         assert_eq!(lines, [4, 6], "{path}");
 
@@ -1988,9 +1988,13 @@ fn tags_after_first_posting_are_an_error_and_dropped() {
         let Directive::Transaction(txn) = &result.directives[0].value else {
             panic!("{path}: expected a transaction");
         };
-        let tags: Vec<&str> = txn.tags.iter().map(rustledger_core::Tag::as_str).collect();
+        let tags: Vec<&str> = txn
+            .tags()
+            .iter()
+            .map(rustledger_core::Tag::as_str)
+            .collect();
         let links: Vec<&str> = txn
-            .links
+            .links()
             .iter()
             .map(rustledger_core::Link::as_str)
             .collect();
@@ -2019,7 +2023,7 @@ fn test_parse_tags_after_first_posting_are_reported_on_the_tag_line() {
         let lines: Vec<usize> = result
             .errors
             .iter()
-            .map(|e| src[..e.span.start].matches('\n').count() + 1)
+            .map(|e| src[..e.span.start()].matches('\n').count() + 1)
             .collect();
         assert_eq!(lines, [3], "{path}: {:?}", result.errors);
         assert!(
@@ -2049,13 +2053,13 @@ fn account_occurrences_are_sorted_for_account_at() {
     let occ = &parsed.account_occurrences;
     assert!(occ.len() >= 9, "{occ:?}");
     assert!(
-        occ.windows(2).all(|w| w[0].span.end < w[1].span.start),
+        occ.windows(2).all(|w| w[0].span.end() < w[1].span.start()),
         "{occ:?}"
     );
     for offset in 0..=source.len() {
         let linear = occ
             .iter()
-            .find(|o| o.span.start <= offset && offset <= o.span.end);
+            .find(|o| o.span.start() <= offset && offset <= o.span.end());
         assert_eq!(
             parsed.account_at(offset).map(|o| o.span),
             linear.map(|o| o.span),

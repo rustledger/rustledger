@@ -53,11 +53,13 @@ pub(super) fn data_to_transaction(
         flag,
         payee: data.payee.as_ref().map(|p| p.as_str().into()),
         narration: data.narration.as_str().into(),
-        tags: data.tags.iter().map(|t| t.as_str().into()).collect(),
-        links: data.links.iter().map(|l| l.as_str().into()).collect(),
+        extras: rustledger_core::TransactionExtras::from_parts(
+            data.tags.iter().map(|t| t.as_str().into()).collect(),
+            data.links.iter().map(|l| l.as_str().into()).collect(),
+            Default::default(),
+        ),
         meta,
         postings,
-        trailing_comments: Default::default(),
     })
 }
 
@@ -100,8 +102,7 @@ pub(super) fn data_to_posting(
         price: price.map(Box::new),
         flag,
         meta,
-        comments: Default::default(),
-        trailing_comments: Default::default(),
+        comments: rustledger_core::PostingComments::new(),
         booking: Default::default(),
     })
 }
@@ -117,25 +118,23 @@ pub(super) fn data_to_spanned_posting(
     let posting = data_to_posting(data, stated_totals)?;
     match data.span {
         Some(s) => {
-            // u64-to-usize is a no-op on 64-bit hosts, which is every
-            // platform rustledger runs the host on. The wasm-plugin
-            // guest never calls this function — it manipulates
-            // PostingData directly. Surface a clear error on the
-            // (hypothetical) 32-bit-host overflow rather than
-            // silently truncating to a wrong span.
-            let start = usize::try_from(s.start).map_err(|_| {
-                ConversionError::SpanOverflow(format!(
-                    "PostingData.span.start ({}) exceeds usize::MAX on this target",
-                    s.start
-                ))
-            })?;
-            let end = usize::try_from(s.end).map_err(|_| {
-                ConversionError::SpanOverflow(format!(
-                    "PostingData.span.end ({}) exceeds usize::MAX on this target",
-                    s.end
-                ))
-            })?;
-            Ok(Spanned::new(posting, Span::new(start, end)).with_file_id(s.file_id as usize))
+            // A span holds offsets up to `Span::MAX_OFFSET` (4 GiB, the
+            // longest source the parser reads). A plugin can return any
+            // `u64`; surface a clear error for one past that rather than
+            // panicking or truncating to a wrong span.
+            let span = usize::try_from(s.start)
+                .ok()
+                .zip(usize::try_from(s.end).ok())
+                .and_then(|(start, end)| Span::try_new(start, end))
+                .ok_or_else(|| {
+                    ConversionError::SpanOverflow(format!(
+                        "PostingData.span ({}..{}) is past the largest source offset ({})",
+                        s.start,
+                        s.end,
+                        Span::MAX_OFFSET
+                    ))
+                })?;
+            Ok(Spanned::new(posting, span).with_file_id(s.file_id as usize))
         }
         None => Ok(Spanned::synthesized(posting)),
     }

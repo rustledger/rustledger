@@ -62,7 +62,7 @@ pub(super) fn cmd_context<W: Write>(file: &PathBuf, line: usize, writer: &mut W)
         .iter()
         .filter(|spanned| spanned.file_id == 0)
         .map(|spanned| {
-            let lines = span_lines(&source, spanned.span.start, spanned.span.end);
+            let lines = span_lines(&source, spanned.span.start(), spanned.span.end());
             (spanned, lines)
         })
         .find(|(_, (first, last))| *first <= line && line <= *last);

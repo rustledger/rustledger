@@ -787,8 +787,7 @@ fn test_meta_functions() {
         flag: '*',
         payee: Some("Coffee Shop".into()),
         narration: "Coffee".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: txn_meta.into(),
         postings: vec![
             rustledger_core::Spanned::synthesized(Posting {
@@ -801,8 +800,7 @@ fn test_meta_functions() {
                 price: None,
                 flag: None,
                 meta: posting_meta.into(),
-                comments: Default::default(),
-                trailing_comments: Default::default(),
+                comments: rustledger_core::PostingComments::new(),
                 booking: Default::default(),
             }),
             rustledger_core::Spanned::synthesized(Posting::new(
@@ -810,7 +808,6 @@ fn test_meta_functions() {
                 Amount::new(dec!(-5), "USD"),
             )),
         ],
-        trailing_comments: Default::default(),
     };
 
     let directives = vec![Directive::Transaction(txn)];
@@ -857,8 +854,7 @@ fn test_getitem_meta_eager_path_postings() {
         flag: '*',
         payee: None,
         narration: "Coffee".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings: vec![
             rustledger_core::Spanned::synthesized(Posting {
@@ -871,8 +867,7 @@ fn test_getitem_meta_eager_path_postings() {
                 price: None,
                 flag: None,
                 meta: posting_meta.into(),
-                comments: Default::default(),
-                trailing_comments: Default::default(),
+                comments: rustledger_core::PostingComments::new(),
                 booking: Default::default(),
             }),
             rustledger_core::Spanned::synthesized(Posting::new(
@@ -880,7 +875,6 @@ fn test_getitem_meta_eager_path_postings() {
                 Amount::new(dec!(-5), "USD"),
             )),
         ],
-        trailing_comments: Default::default(),
     };
     let directives = vec![Directive::Transaction(txn)];
     let mut executor = Executor::new(&directives);
@@ -1310,8 +1304,7 @@ fn test_source_location_columns_return_null_without_sources() {
         flag: '*',
         payee: Some("Test".into()),
         narration: "Test transaction".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings: vec![
             rustledger_core::Spanned::synthesized(Posting::new(
@@ -1323,7 +1316,6 @@ fn test_source_location_columns_return_null_without_sources() {
                 Amount::new(dec!(-100), "USD"),
             )),
         ],
-        trailing_comments: Default::default(),
     })];
 
     let mut executor = Executor::new(&directives);
@@ -1361,8 +1353,7 @@ fn test_source_location_columns_with_sources() {
         flag: '*',
         payee: Some("Test".into()),
         narration: "Test transaction".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings: vec![
             rustledger_core::Spanned::synthesized(Posting::new(
@@ -1374,12 +1365,11 @@ fn test_source_location_columns_with_sources() {
                 Amount::new(dec!(-100), "USD"),
             )),
         ],
-        trailing_comments: Default::default(),
     };
 
     let spanned_directives = vec![Spanned {
         value: Directive::Transaction(txn),
-        span: rustledger_parser::Span { start: 0, end: 50 },
+        span: rustledger_parser::Span::new(0, 50),
         file_id: file_id as u16,
     }];
 
@@ -1429,8 +1419,7 @@ fn test_journal_via_source_mapped_executor_returns_rows() {
         flag: '*',
         payee: None,
         narration: "Lunch".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings: vec![
             rustledger_core::Spanned::synthesized(Posting::new(
@@ -1442,11 +1431,10 @@ fn test_journal_via_source_mapped_executor_returns_rows() {
                 Amount::new(dec!(12.00), "USD"),
             )),
         ],
-        trailing_comments: Default::default(),
     };
     let spanned_directives = vec![Spanned {
         value: Directive::Transaction(txn),
-        span: Span { start: 0, end: 60 },
+        span: Span::new(0, 60),
         file_id: file_id as u16,
     }];
 
@@ -1488,7 +1476,7 @@ fn test_system_table_via_source_mapped_executor() {
         .iter()
         .map(|d| Spanned {
             value: d.clone(),
-            span: Span { start: 0, end: 1 },
+            span: Span::new(0, 1),
             file_id: 0,
         })
         .collect();
@@ -1529,26 +1517,24 @@ fn test_per_posting_source_location() {
         flag: '*',
         payee: Some("Test".into()),
         narration: "Test".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings: vec![
             Spanned {
                 value: Posting::new("Assets:Bank", Amount::new(dec!(100), "USD")),
-                span: Span { start: 20, end: 42 },
+                span: Span::new(20, 42),
                 file_id,
             },
             Spanned {
                 value: Posting::new("Expenses:Food", Amount::new(dec!(-100), "USD")),
-                span: Span { start: 43, end: 67 },
+                span: Span::new(43, 67),
                 file_id,
             },
         ],
-        trailing_comments: Default::default(),
     };
     let spanned = vec![Spanned {
         value: Directive::Transaction(txn),
-        span: Span { start: 0, end: 67 },
+        span: Span::new(0, 67),
         file_id,
     }];
     let mut executor = Executor::new_with_sources(&spanned, &source_map);
@@ -1591,8 +1577,7 @@ fn test_meta_includes_source_location() {
         flag: '*',
         payee: Some("Test".into()),
         narration: "Test".into(),
-        tags: Default::default(),
-        links: Default::default(),
+        extras: rustledger_core::TransactionExtras::new(),
         meta: Default::default(),
         postings: vec![
             Spanned {
@@ -1606,24 +1591,22 @@ fn test_meta_includes_source_location() {
                     price: None,
                     flag: None,
                     meta: p1_meta.into(),
-                    comments: Default::default(),
-                    trailing_comments: Default::default(),
+                    comments: rustledger_core::PostingComments::new(),
                     booking: Default::default(),
                 },
-                span: Span { start: 20, end: 42 },
+                span: Span::new(20, 42),
                 file_id,
             },
             Spanned {
                 value: Posting::new("Expenses:Food", Amount::new(dec!(-100), "USD")),
-                span: Span { start: 43, end: 67 },
+                span: Span::new(43, 67),
                 file_id,
             },
         ],
-        trailing_comments: Default::default(),
     };
     let spanned = vec![Spanned {
         value: Directive::Transaction(txn),
-        span: Span { start: 0, end: 67 },
+        span: Span::new(0, 67),
         file_id,
     }];
     let mut executor = Executor::new_with_sources(&spanned, &source_map);
@@ -1674,11 +1657,9 @@ fn test_postings_balance_excludes_filtered_commodities() {
             flag: '*',
             payee: None,
             narration: "t".into(),
-            tags: Default::default(),
-            links: Default::default(),
+            extras: rustledger_core::TransactionExtras::new(),
             meta: Default::default(),
             postings,
-            trailing_comments: Default::default(),
         })
     };
     let directives = vec![
@@ -2470,7 +2451,7 @@ fn commodity_meta_resolves_under_the_sourced_constructor() {
                 currency: "USD".into(),
                 meta: usd_meta.into(),
             }),
-            span: rustledger_parser::Span { start: 0, end: 40 },
+            span: rustledger_parser::Span::new(0, 40),
             file_id: file_id as u16,
         },
         Spanned {
@@ -2486,7 +2467,7 @@ fn commodity_meta_resolves_under_the_sourced_constructor() {
                         Amount::new(dec!(-1.00), "USD"),
                     )),
             ),
-            span: rustledger_parser::Span { start: 40, end: 90 },
+            span: rustledger_parser::Span::new(40, 90),
             file_id: file_id as u16,
         },
     ];

@@ -28,7 +28,7 @@ fn error_lines(src: &str) -> Vec<String> {
         .errors
         .iter()
         .map(|e| {
-            let start = src[..e.span.start].rfind('\n').map_or(0, |i| i + 1);
+            let start = src[..e.span.start()].rfind('\n').map_or(0, |i| i + 1);
             let end = src[start..].find('\n').map_or(src.len(), |i| start + i);
             src[start..end].trim_end().to_string()
         })
@@ -279,7 +279,7 @@ fn error_line_numbers(src: &str) -> Vec<usize> {
     parse(src)
         .errors
         .iter()
-        .map(|e| src[..e.span.start.min(src.len())].matches('\n').count())
+        .map(|e| src[..e.span.start().min(src.len())].matches('\n').count())
         .collect()
 }
 

@@ -1270,14 +1270,14 @@ fn validate_phase_inner<D: ValidatableDirective>(
                                 if rustledger_core::is_source_file_id(file_id) {
                                     // After line 0, as any source line is.
                                     rustledger_booking::SourcePosition::in_file(
-                                        span.start + 1,
+                                        span.start() + 1,
                                         file_id,
                                     )
                                 } else {
                                     rustledger_booking::SourcePosition::from_plugin(0)
                                 }
                             },
-                            |lines| lines.position(file_id, span.start),
+                            |lines| lines.position(file_id, span.start()),
                         )
                     },
                 );
@@ -2025,7 +2025,7 @@ impl ValidationSession<LateDone> {
             .drain()
             .filter(|(key, _)| refused.contains(key))
             .collect();
-        held.sort_by_key(|((file_id, span), _)| (*file_id, span.start, span.end));
+        held.sort_by_key(|((file_id, span), _)| (*file_id, span.start(), span.end()));
         errors.extend(
             held.into_iter()
                 .flat_map(|(_, pending)| pending.into_iter().map(|p| p.error)),
@@ -3964,8 +3964,7 @@ mod tests {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     })
                     .with_synthesized_posting(Posting {
@@ -3975,8 +3974,7 @@ mod tests {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
             ),
@@ -4011,8 +4009,7 @@ mod tests {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     }),
             ),
@@ -4043,8 +4040,7 @@ mod tests {
             price: None,
             flag: None,
             meta: Default::default(),
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
         };
 
@@ -4091,8 +4087,7 @@ mod tests {
             price: None,
             flag: None,
             meta: Default::default(),
-            comments: Default::default(),
-            trailing_comments: Default::default(),
+            comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
         };
 
@@ -4453,7 +4448,7 @@ mod tests {
                 let expected = ambiguity
                     .located_posting(&txn)
                     .map_or(rustledger_parser::Span::new(100, 150), |p| {
-                        rustledger_parser::Span::new(p.span.start, p.span.end)
+                        rustledger_parser::Span::new(p.span.start(), p.span.end())
                     });
                 assert_eq!(e3002[0].span, Some(expected), "{txn:?}");
             }
@@ -5305,8 +5300,7 @@ mod tests {
                         price: None,
                         flag: None,
                         meta: Default::default(),
-                        comments: Default::default(),
-                        trailing_comments: Default::default(),
+                        comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
                     },
                     Posting::new("Equity:Opening", Amount::new(dec!(-100), "USD")),

@@ -151,7 +151,7 @@ impl CsvImporter {
             ) {
                 Ok(Some(txn)) => {
                     if csv_config.transaction_id_column.is_some()
-                        && let Some(link) = txn.links.iter().find(|l| {
+                        && let Some(link) = txn.links().iter().find(|l| {
                             l.as_str()
                                 .starts_with(rustledger_ops::dedup::CSV_ID_LINK_PREFIX)
                         })
@@ -873,7 +873,7 @@ mod tests {
             .iter()
             .map(|d| match d {
                 Directive::Transaction(t) => {
-                    t.links.iter().map(|l| l.as_str().to_string()).collect()
+                    t.links().iter().map(|l| l.as_str().to_string()).collect()
                 }
                 _ => unreachable!(),
             })
@@ -909,7 +909,7 @@ mod tests {
             .directives
             .iter()
             .filter_map(|d| match d {
-                Directive::Transaction(t) => t.links.first().map(|l| l.as_str().to_string()),
+                Directive::Transaction(t) => t.links().first().map(|l| l.as_str().to_string()),
                 _ => None,
             })
             .collect();

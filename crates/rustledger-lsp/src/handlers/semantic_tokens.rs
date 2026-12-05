@@ -328,7 +328,7 @@ fn apply_directive_modifiers(
     parse_result: &ParseResult,
 ) {
     for spanned in &parse_result.directives {
-        let (dir_line, _) = line_index.offset_to_position(spanned.span.start);
+        let (dir_line, _) = line_index.offset_to_position(spanned.span.start());
 
         match &spanned.value {
             Directive::Open(open) => {

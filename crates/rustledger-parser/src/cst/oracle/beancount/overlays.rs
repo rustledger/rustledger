@@ -449,7 +449,7 @@ impl DeviationOverlay<Lexeme> for DivideByZero {
                     syntax.sort_unstable();
                     (lines, quiet, syntax)
                 });
-                let line = lines.line_of(e.span.start);
+                let line = lines.line_of(e.span.start());
                 // Not in beancount's recovery either: it evaluates nothing
                 // there.
                 *own = quiet.binary_search(&line).is_err() && syntax.binary_search(&line).is_err();
@@ -502,7 +502,7 @@ impl DeviationOverlay<Lexeme> for DecimalPrecision {
                     reported.sort_unstable();
                     (lines, quiet, reported)
                 });
-                let line = lines.line_of(e.span.start);
+                let line = lines.line_of(e.span.start());
                 *own =
                     quiet.binary_search(&line).is_err() && reported.binary_search(&line).is_err();
             }

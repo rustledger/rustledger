@@ -90,7 +90,7 @@ pub fn handle_code_lens(
     let account_stats = collect_account_stats(parse_result);
 
     for spanned in &parse_result.directives {
-        let (line, _) = line_index.offset_to_position(spanned.span.start);
+        let (line, _) = line_index.offset_to_position(spanned.span.start());
 
         match &spanned.value {
             Directive::Open(open) => {

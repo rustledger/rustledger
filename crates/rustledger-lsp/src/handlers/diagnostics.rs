@@ -129,8 +129,8 @@ pub fn parse_errors_to_diagnostics(
 
 /// Convert a single parse error to an LSP diagnostic.
 pub fn parse_error_to_diagnostic(error: &ParseError, line_index: &LineIndex) -> Diagnostic {
-    let (start_line, start_col) = line_index.offset_to_position(error.span.start);
-    let (end_line, end_col) = line_index.offset_to_position(error.span.end);
+    let (start_line, start_col) = line_index.offset_to_position(error.span.start());
+    let (end_line, end_col) = line_index.offset_to_position(error.span.end());
 
     Diagnostic {
         range: Range {
@@ -805,8 +805,8 @@ pub(crate) fn map_validation_to_diagnostics(
                 rustledger_plugin::ExternalPluginKind::Python => "Python",
                 rustledger_plugin::ExternalPluginKind::Unknown => continue,
             };
-            let (start_line, start_col) = line_index.offset_to_position(plugin.span.start);
-            let (end_line, end_col) = line_index.offset_to_position(plugin.span.end);
+            let (start_line, start_col) = line_index.offset_to_position(plugin.span.start());
+            let (end_line, end_col) = line_index.offset_to_position(plugin.span.end());
             extra_diagnostics.push(Diagnostic {
                 range: Range {
                     start: Position::new(start_line, start_col),
@@ -886,11 +886,11 @@ pub(crate) fn map_validation_to_diagnostics(
 /// the following directive). Trimming ends the range at the directive's last
 /// non-blank character.
 fn span_to_range(span: Span, source: &str, line_index: &LineIndex) -> (Position, Position) {
-    let (sl, sc) = line_index.offset_to_position(span.start);
-    let clamped_end = span.end.min(source.len());
+    let (sl, sc) = line_index.offset_to_position(span.start());
+    let clamped_end = span.end().min(source.len());
     let end = source
-        .get(span.start..clamped_end)
-        .map_or(clamped_end, |s| span.start + s.trim_end().len());
+        .get(span.start()..clamped_end)
+        .map_or(clamped_end, |s| span.start() + s.trim_end().len());
     let (el, ec) = line_index.offset_to_position(end);
     (Position::new(sl, sc), Position::new(el, ec))
 }
@@ -1241,7 +1241,7 @@ pub fn all_diagnostics(
             validation_options.source_lines = validation_options.source_lines.map(|lines| {
                 lines.with_file_parse_errors(
                     fid,
-                    result.errors.iter().map(|e| e.span.start).collect(),
+                    result.errors.iter().map(|e| e.span.start()).collect(),
                 )
             });
         }
@@ -1374,7 +1374,7 @@ pub fn all_diagnostics(
                 file: current_file_path
                     .map(|p| p.display().to_string())
                     .unwrap_or_default(),
-                line: line_index.offset_to_position(span.start).0 as usize + 1,
+                line: line_index.offset_to_position(span.start()).0 as usize + 1,
             };
             opts.set_scoped_at(key, value, true, Some(site));
         }
@@ -4462,8 +4462,14 @@ plugin "auto_accounts"
             "booking must refuse a transaction: {:?}",
             ledger.errors
         );
-        let identity =
-            |d: &Spanned<Directive>| (d.file_id, d.span.start, d.value.type_name(), d.value.date());
+        let identity = |d: &Spanned<Directive>| {
+            (
+                d.file_id,
+                d.span.start(),
+                d.value.type_name(),
+                d.value.date(),
+            )
+        };
         let loader: Vec<_> = ledger.directives.iter().map(identity).collect();
 
         let mut lsp: Vec<Spanned<Directive>> = ledger.directives.clone();

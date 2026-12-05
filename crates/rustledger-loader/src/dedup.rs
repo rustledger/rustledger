@@ -476,18 +476,24 @@ fn reintern_directive(
             if memos.narrations.intern(&mut txn.narration) {
                 dedup_count += 1;
             }
-            intern_typed_set(
-                &mut txn.tags,
-                interner,
-                &mut dedup_count,
-                rustledger_core::Tag::as_interned_mut,
-            );
-            intern_typed_set(
-                &mut txn.links,
-                interner,
-                &mut dedup_count,
-                rustledger_core::Link::as_interned_mut,
-            );
+            // Guarded: `tags_mut` / `links_mut` allocate the transaction's
+            // extras box, which most transactions do without.
+            if !txn.tags().is_empty() {
+                intern_typed_set(
+                    txn.tags_mut(),
+                    interner,
+                    &mut dedup_count,
+                    rustledger_core::Tag::as_interned_mut,
+                );
+            }
+            if !txn.links().is_empty() {
+                intern_typed_set(
+                    txn.links_mut(),
+                    interner,
+                    &mut dedup_count,
+                    rustledger_core::Link::as_interned_mut,
+                );
+            }
             intern_meta(&mut txn.meta, interner, &mut memos.entry, &mut dedup_count);
 
             for posting in &mut txn.postings {

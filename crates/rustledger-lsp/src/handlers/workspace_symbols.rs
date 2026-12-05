@@ -61,11 +61,11 @@ fn token_location<T: AsRef<str>>(
     line_index: &LineIndex,
     uri: &Uri,
 ) -> Option<Location> {
-    let occ = occurrences
-        .iter()
-        .find(|o| o.value.as_ref() == name && o.span.start >= dir_start && o.span.end <= dir_end)?;
-    let (sl, sc) = line_index.offset_to_position(occ.span.start);
-    let (el, ec) = line_index.offset_to_position(occ.span.end);
+    let occ = occurrences.iter().find(|o| {
+        o.value.as_ref() == name && o.span.start() >= dir_start && o.span.end() <= dir_end
+    })?;
+    let (sl, sc) = line_index.offset_to_position(occ.span.start());
+    let (el, ec) = line_index.offset_to_position(occ.span.end());
     Some(Location {
         uri: uri.clone(),
         range: Range {
@@ -95,10 +95,10 @@ fn collect_symbols_from_document(
         // result jumps to the symbol token (e.g. the account name) rather than a
         // hardcoded 10-column window anchored at the directive's date.
         let locate = |name: &str| -> Location {
-            let dir_text = source.get(dir_span.start..dir_span.end).unwrap_or("");
+            let dir_text = source.get(dir_span.start()..dir_span.end()).unwrap_or("");
             let off = dir_text
                 .find(name)
-                .map_or(dir_span.start, |rel| dir_span.start + rel);
+                .map_or(dir_span.start(), |rel| dir_span.start() + rel);
             let (sl, sc) = line_index.offset_to_position(off);
             let (el, ec) = line_index.offset_to_position(off + name.len());
             Location {
@@ -124,8 +124,8 @@ fn collect_symbols_from_document(
                         location: token_location(
                             &parse_result.account_occurrences,
                             &account,
-                            dir_span.start,
-                            dir_span.end,
+                            dir_span.start(),
+                            dir_span.end(),
                             &line_index,
                             uri,
                         )
@@ -149,8 +149,8 @@ fn collect_symbols_from_document(
                             location: token_location(
                                 &parse_result.currency_occurrences,
                                 &curr_str,
-                                dir_span.start,
-                                dir_span.end,
+                                dir_span.start(),
+                                dir_span.end(),
                                 &line_index,
                                 uri,
                             )
@@ -175,8 +175,8 @@ fn collect_symbols_from_document(
                         location: token_location(
                             &parse_result.currency_occurrences,
                             &curr,
-                            dir_span.start,
-                            dir_span.end,
+                            dir_span.start(),
+                            dir_span.end(),
                             &line_index,
                             uri,
                         )

@@ -18,8 +18,8 @@ pub fn get_document_symbols_cached(
         .filter_map(|spanned| {
             directive_to_symbol_cached(
                 &spanned.value,
-                spanned.span.start,
-                spanned.span.end,
+                spanned.span.start(),
+                spanned.span.end(),
                 &cache.line_index,
             )
         })
@@ -36,8 +36,8 @@ pub fn get_document_symbols(source: &str, parse_result: &ParseResult) -> Vec<Edi
         .filter_map(|spanned| {
             directive_to_symbol_cached(
                 &spanned.value,
-                spanned.span.start,
-                spanned.span.end,
+                spanned.span.start(),
+                spanned.span.end(),
                 &line_index,
             )
         })

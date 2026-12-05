@@ -71,19 +71,23 @@ fn same_metadata_order(a: &Directive, b: &Directive) -> bool {
 
 /// Remove the trailing blanks of every comment attached to `d`.
 fn trim_comment_blanks(d: &mut Directive) {
-    fn trim(list: &mut rustledger_core::CommentList) {
-        if let Some(comments) = list.as_comments_mut() {
-            for c in comments {
-                let kept = c.trim_end_matches([' ', '\t']).len();
-                c.truncate(kept);
-            }
+    fn trim<'a>(comments: impl IntoIterator<Item = &'a mut String>) {
+        for c in comments {
+            let kept = c.trim_end_matches([' ', '\t']).len();
+            c.truncate(kept);
         }
     }
     if let Directive::Transaction(t) = d {
-        trim(&mut t.trailing_comments);
+        if !t.trailing_comments().is_empty() {
+            trim(
+                t.trailing_comments_mut()
+                    .as_comments_mut()
+                    .into_iter()
+                    .flatten(),
+            );
+        }
         for p in &mut t.postings {
-            trim(&mut p.value.comments);
-            trim(&mut p.value.trailing_comments);
+            trim(p.value.comments.iter_mut());
         }
     }
 }
@@ -119,22 +123,22 @@ pub fn meanings(r: &ParseResult) -> Vec<(std::ops::Range<usize>, Meaning<'_>)> {
     out.extend(
         r.directives
             .iter()
-            .map(|d| (d.span.start..d.span.end, Meaning::Directive(&d.value))),
+            .map(|d| (d.span.start()..d.span.end(), Meaning::Directive(&d.value))),
     );
     out.extend(
         r.options
             .iter()
-            .map(|(k, v, s)| (s.start..s.end, Meaning::Option(k, v))),
+            .map(|(k, v, s)| (s.start()..s.end(), Meaning::Option(k, v))),
     );
     out.extend(
         r.includes
             .iter()
-            .map(|(p, s)| (s.start..s.end, Meaning::Include(p))),
+            .map(|(p, s)| (s.start()..s.end(), Meaning::Include(p))),
     );
     out.extend(
         r.plugins
             .iter()
-            .map(|(n, c, s)| (s.start..s.end, Meaning::Plugin(n, c.as_deref()))),
+            .map(|(n, c, s)| (s.start()..s.end(), Meaning::Plugin(n, c.as_deref()))),
     );
     out
 }
@@ -292,7 +296,7 @@ pub fn __error_lines(src: &str, r: &ParseResult) -> Vec<String> {
     lines_at(
         src,
         &LineIndex::new(src),
-        r.errors.iter().map(|e| e.span.start),
+        r.errors.iter().map(|e| e.span.start()),
     )
     .into_iter()
     .map(|l| format!("{l:?}"))
@@ -309,8 +313,8 @@ pub fn __defect_lines(src: &str, r: &ParseResult) -> Vec<String> {
         &LineIndex::new(src),
         r.errors
             .iter()
-            .map(|e| e.span.start)
-            .chain(r.defect_spans.iter().map(|s| s.start)),
+            .map(|e| e.span.start())
+            .chain(r.defect_spans.iter().map(rustledger_core::Span::start)),
     )
     .into_iter()
     .map(|l| format!("{l:?}"))

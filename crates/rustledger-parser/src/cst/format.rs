@@ -575,7 +575,12 @@ impl certify::Frontend for Beancount<'_> {
     }
 
     fn errors(&self, reading: &Reading<'_>) -> Vec<usize> {
-        reading.parsed.errors.iter().map(|e| e.span.start).collect()
+        reading
+            .parsed
+            .errors
+            .iter()
+            .map(|e| e.span.start())
+            .collect()
     }
 
     fn defects(&self, reading: &Reading<'_>) -> Vec<usize> {
@@ -583,7 +588,7 @@ impl certify::Frontend for Beancount<'_> {
             .parsed
             .defect_spans
             .iter()
-            .map(|s| s.start)
+            .map(rustledger_core::Span::start)
             .collect()
     }
 
@@ -1353,8 +1358,8 @@ impl ErrorRanges {
             .map(|e| e.span)
             .chain(parsed.defect_spans.iter().copied())
             .map(|span| {
-                let start = span.start.saturating_sub(bom_offset);
-                let end = span.end.saturating_sub(bom_offset).max(start + 1);
+                let start = span.start().saturating_sub(bom_offset);
+                let end = span.end().saturating_sub(bom_offset).max(start + 1);
                 (start, end)
             })
             .collect();

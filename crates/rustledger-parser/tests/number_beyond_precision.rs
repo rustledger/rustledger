@@ -41,7 +41,7 @@ fn assert_one_error_at_the_number(label: &str, src: &str, n: &str, what: &str) {
         Some(NumberError::BeyondPrecision),
         "{label}: {e:?}"
     );
-    assert_eq!(&src[e.span.start..e.span.end], n, "{label}: {e:?}");
+    assert_eq!(&src[e.span.start()..e.span.end()], n, "{label}: {e:?}");
     assert_eq!(
         e.kind,
         ParseErrorKind::SyntaxError(format!(
@@ -300,7 +300,7 @@ fn test_parse_does_not_load_a_tiny_amount_as_zero() {
     assert_eq!(result.errors.len(), 2, "{:?}", result.errors);
     for e in &result.errors {
         assert_eq!(e.number_error, Some(NumberError::BeyondPrecision), "{e:?}");
-        assert_eq!(&src[e.span.start..e.span.end], TINY, "{e:?}");
+        assert_eq!(&src[e.span.start()..e.span.end()], TINY, "{e:?}");
     }
     for d in &result.directives {
         if let Directive::Transaction(t) = &d.value {

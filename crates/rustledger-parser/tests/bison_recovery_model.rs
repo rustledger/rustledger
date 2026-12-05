@@ -28,7 +28,7 @@ fn per_line(src: &str) -> Vec<(usize, usize)> {
     let count = |errors: &[rustledger_parser::ParseError]| {
         let mut counts: Vec<(usize, usize)> = Vec::new();
         for e in errors {
-            let line = 1 + src[..e.span.start].matches('\n').count();
+            let line = 1 + src[..e.span.start()].matches('\n').count();
             match counts.iter_mut().find(|(l, _)| *l == line) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((line, 1)),

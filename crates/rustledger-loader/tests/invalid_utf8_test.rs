@@ -25,7 +25,7 @@ fn test_load_reports_bytes_that_are_not_utf8() {
             _ => None,
         })
         .flatten()
-        .map(|e| (line_col_in(&source, e.span.start).0, e.message()))
+        .map(|e| (line_col_in(&source, e.span.start()).0, e.message()))
         .collect();
     assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(found[0].0, 2, "{found:?}");

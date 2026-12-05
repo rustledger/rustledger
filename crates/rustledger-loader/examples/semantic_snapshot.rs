@@ -201,7 +201,7 @@ impl Ctx<'_> {
     }
 
     fn entry(&self, s: &Spanned<Directive>) -> Value {
-        let (file, line) = self.location(s.file_id, s.span.start);
+        let (file, line) = self.location(s.file_id, s.span.start());
         let d = &s.value;
         let mut base = json!({ "date": date(d.date()), "file": file, "line": line });
         let obj = base.as_object_mut().expect("an object");
@@ -217,8 +217,8 @@ impl Ctx<'_> {
                     json!(t.payee.as_ref().map(|p| p.as_str().to_string())),
                 );
                 put("narration", json!(t.narration.as_str()));
-                put("tags", json!(sorted_strings(t.tags.iter())));
-                put("links", json!(sorted_strings(t.links.iter())));
+                put("tags", json!(sorted_strings(t.tags().iter())));
+                put("links", json!(sorted_strings(t.links().iter())));
                 let postings: Vec<Value> = t
                     .postings
                     .iter()
@@ -234,7 +234,7 @@ impl Ctx<'_> {
                     })
                     .collect();
                 put("postings", Value::Array(postings));
-                if let Some(tol) = self.tolerances.get(&(s.file_id, s.span.start))
+                if let Some(tol) = self.tolerances.get(&(s.file_id, s.span.start()))
                     && !rustledger_booking::is_synthesized_pad(t)
                 {
                     put("tolerances", tol.clone());
@@ -365,7 +365,7 @@ fn snapshot(root: &Path, main: &Path) -> Result<Value, String> {
                 .map(|(c, n)| (c, Value::String(n)))
                 .collect();
             ctx.tolerances
-                .insert((s.file_id, s.span.start), Value::Object(map));
+                .insert((s.file_id, s.span.start()), Value::Object(map));
         }
     }
 

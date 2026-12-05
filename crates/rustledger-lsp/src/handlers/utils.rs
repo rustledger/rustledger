@@ -539,8 +539,8 @@ pub fn get_symbol_at_position(
                     .currency_at(offset)
                     .map(|occ| (occ.value.to_string(), occ.span))
             })?;
-        let (start_line, start_col) = index.offset_to_position(span.start);
-        let (end_line, end_col) = index.offset_to_position(span.end);
+        let (start_line, start_col) = index.offset_to_position(span.start());
+        let (end_line, end_col) = index.offset_to_position(span.end());
         (start_line == position.line && end_line == position.line).then_some((
             value,
             start_col as usize,
@@ -573,7 +573,7 @@ pub fn get_symbol_at_position(
     // `:` (`open Assets:Bank:`), the scan takes the colon too, but the
     // symbol is the account the lexer read, as it is with the cursor on it.
     if let Some(occ) = parse_result.account_at(word_start)
-        && occ.span.start == word_start
+        && occ.span.start() == word_start
         && let Some(symbol) = token_at(word_start)
     {
         return Some(symbol);
@@ -638,7 +638,7 @@ pub fn commodity_declaration_spans(
             parse_result
                 .currency_occurrences
                 .iter()
-                .find(|o| o.span.start >= d.span.start && o.span.end <= d.span.end)
+                .find(|o| o.span.start() >= d.span.start() && o.span.end() <= d.span.end())
                 .map(|o| o.span)
         })
         .collect()
@@ -1265,7 +1265,7 @@ mod tests {
         // First decl = source byte offset of Open's Assets:Bank
         // (line 0, col 16 == byte 16); Second = Close's
         // (line 4, col 17). The exact byte math is the contract.
-        let mut starts: Vec<usize> = decl_occurrences.iter().map(|o| o.span.start).collect();
+        let mut starts: Vec<usize> = decl_occurrences.iter().map(|o| o.span.start()).collect();
         starts.sort_unstable();
         assert_eq!(
             starts[0], 16,

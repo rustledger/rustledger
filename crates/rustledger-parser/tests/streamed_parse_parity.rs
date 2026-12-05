@@ -672,7 +672,7 @@ fn test_streamed_parse_keeps_a_multi_line_string_before_a_chunk() {
     let spans = |r: &ParseResult| {
         r.__defect_spans()
             .iter()
-            .map(|s| (s.start, s.end))
+            .map(|s| (s.start(), s.end()))
             .collect::<Vec<_>>()
     };
     assert_eq!(spans(&parse_without_occurrences(source)), [(0, 5), (6, 14)]);

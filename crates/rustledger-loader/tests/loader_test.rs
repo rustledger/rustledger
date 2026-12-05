@@ -219,7 +219,7 @@ fn test_include_cycle_is_located_at_the_include_that_closes_it() {
     assert_eq!(site.file.file_name(), Some("cycle_b.beancount".as_ref()));
     let b = raw.source_map.get(site.file_id as usize).expect("cycle_b");
     assert!(
-        b.source.as_str()[site.span.start..site.span.end]
+        b.source.as_str()[site.span.start()..site.span.end()]
             .starts_with("include \"cycle_a.beancount\""),
         "the include directive"
     );
@@ -287,7 +287,7 @@ fn test_glob_no_match_is_located_at_its_include() {
     let site = err.include_site().expect("the glob's include site");
     let file = raw.source_map.get(site.file_id as usize).expect("the file");
     assert!(
-        file.source.as_str()[site.span.start..site.span.end]
+        file.source.as_str()[site.span.start()..site.span.end()]
             .starts_with("include \"nonexistent/*.beancount\""),
         "the include directive"
     );
@@ -443,7 +443,7 @@ fn test_source_map_line_lookup() {
     // Should be able to look up line/column for positions
     // The first directive should have valid span info
     if let Some(first) = result.directives.first() {
-        let (line, col) = file.line_col(first.span.start);
+        let (line, col) = file.line_col(first.span.start());
         assert!(line >= 1, "line should be >= 1");
         assert!(col >= 1, "col should be >= 1");
     }

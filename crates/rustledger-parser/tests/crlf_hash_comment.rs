@@ -108,7 +108,7 @@ fn test_parse_hash_comment_crlf_at_eof_keeps_spans_in_bounds() {
     let result = parse(src);
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(result.directives.len(), 1);
-    assert_eq!(result.directives[0].span.end, src.len());
+    assert_eq!(result.directives[0].span.end(), src.len());
     assert_eq!(result.comments.len(), 1);
     assert_eq!(result.comments[0].value, "# last");
 }

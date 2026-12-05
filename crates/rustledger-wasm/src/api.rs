@@ -64,8 +64,8 @@ pub fn load_errors_to_errors(
                     err = err.with_file(Some(site.file.display().to_string()));
                     if source_map.get(usize::from(site.file_id)).is_some()
                         && let (Some(start), Some(end)) = (
-                            source_map.locate(site.file_id, site.span.start),
-                            source_map.locate(site.file_id, site.span.end),
+                            source_map.locate(site.file_id, site.span.start()),
+                            source_map.locate(site.file_id, site.span.end()),
                         )
                     {
                         err = err.with_span(

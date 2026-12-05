@@ -65,7 +65,11 @@ fn test_parse_indented_hash_bang_line_names_the_marker() {
         let result = parse_both(src);
         assert_eq!(result.errors.len(), errors, "{src:?}: {:?}", result.errors);
         let e = &result.errors[0];
-        assert_eq!((e.span.start, e.span.end), (at, at + 2), "{src:?}: {e:?}");
+        assert_eq!(
+            (e.span.start(), e.span.end()),
+            (at, at + 2),
+            "{src:?}: {e:?}"
+        );
         assert_eq!(e.message(), hint(marker), "{src:?}");
     }
 }
@@ -79,7 +83,7 @@ fn test_parse_same_line_hash_bang_defect_names_the_marker() {
     assert_eq!(result.errors.len(), 2, "{:?}", result.errors);
     let e = &result.errors[0];
     let at = src.find("#!").expect("the marker");
-    assert_eq!((e.span.start, e.span.end), (at, at + 2), "{e:?}");
+    assert_eq!((e.span.start(), e.span.end()), (at, at + 2), "{e:?}");
     assert_eq!(
         e.message(),
         "parse error: unexpected \"#!\" in a posting: expected the end of the line. Only \
@@ -91,7 +95,7 @@ fn test_parse_same_line_hash_bang_defect_names_the_marker() {
     assert_eq!(result.errors.len(), 2, "{:?}", result.errors);
     let e = &result.errors[0];
     let at = src.find("#+").expect("the marker");
-    assert_eq!((e.span.start, e.span.end), (at, at + 2), "{e:?}");
+    assert_eq!((e.span.start(), e.span.end()), (at, at + 2), "{e:?}");
     assert!(
         e.message()
             .starts_with("parse error: unexpected \"#+\" in the open directive"),
@@ -119,7 +123,7 @@ fn test_parse_hash_bang_in_a_string_or_comment_or_at_column_0_is_left_alone() {
 
 /// The errors, sorted by where they start, as every consumer reads them.
 fn assert_sorted(src: &str, result: &ParseResult) {
-    let starts: Vec<usize> = result.errors.iter().map(|e| e.span.start).collect();
+    let starts: Vec<usize> = result.errors.iter().map(|e| e.span.start()).collect();
     let mut sorted = starts.clone();
     sorted.sort_unstable();
     assert_eq!(starts, sorted, "{src:?}: {:?}", result.errors);
@@ -146,7 +150,7 @@ fn test_parse_hash_bang_after_another_bad_token_leaves_its_error_alone() {
         let e = result
             .errors
             .iter()
-            .find(|e| e.span.start <= at && e.span.end > at)
+            .find(|e| e.span.start() <= at && e.span.end() > at)
             .unwrap_or_else(|| panic!("{src:?}: no error over {bad}: {:?}", result.errors));
         assert!(!e.message().contains("starts a comment"), "{src:?}: {e:?}");
         // Nothing before the `#` was moved onto the marker.
@@ -155,7 +159,7 @@ fn test_parse_hash_bang_after_another_bad_token_leaves_its_error_alone() {
             result
                 .errors
                 .iter()
-                .all(|e| e.span.start != marker || e.message().contains(&src[marker..marker + 2])),
+                .all(|e| e.span.start() != marker || e.message().contains(&src[marker..marker + 2])),
             "{src:?}: {:?}",
             result.errors
         );
@@ -171,7 +175,7 @@ fn test_parse_stray_cr_before_hash_bang_is_a_blank() {
     let result = parse_both(src);
     assert_sorted(src, &result);
     let marker = src.find("#!").expect("the marker");
-    let starts: Vec<usize> = result.errors.iter().map(|e| e.span.start).collect();
+    let starts: Vec<usize> = result.errors.iter().map(|e| e.span.start()).collect();
     assert_eq!(starts, [marker, marker + 2], "{:?}", result.errors);
     assert!(
         result.errors[0].message().contains("#!"),
@@ -195,7 +199,7 @@ fn test_parse_hash_bang_in_a_string_renames_no_error() {
             result
                 .errors
                 .iter()
-                .any(|e| e.span.start == at && !e.message().contains("starts a comment")),
+                .any(|e| e.span.start() == at && !e.message().contains("starts a comment")),
             "{src:?}: {:?}",
             result.errors
         );
@@ -217,6 +221,11 @@ fn test_parse_hash_bang_span_after_the_leading_bom() {
     let src = "\u{FEFF}  #+x\n";
     let result = parse_both(src);
     let e = &result.errors[0];
-    assert_eq!((e.span.start, e.span.end), (5, 7), "{:?}", result.errors);
+    assert_eq!(
+        (e.span.start(), e.span.end()),
+        (5, 7),
+        "{:?}",
+        result.errors
+    );
     assert_eq!(e.message(), hint("#+"));
 }

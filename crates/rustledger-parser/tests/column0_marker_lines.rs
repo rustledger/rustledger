@@ -49,7 +49,7 @@ fn summary(src: &str) -> (Vec<String>, Vec<usize>) {
     let lines = result
         .errors
         .iter()
-        .map(|e| src[..e.span.start].matches('\n').count() + 1)
+        .map(|e| src[..e.span.start()].matches('\n').count() + 1)
         .collect();
     (opens, lines)
 }

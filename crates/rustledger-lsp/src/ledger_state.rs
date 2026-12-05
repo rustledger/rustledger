@@ -585,7 +585,7 @@ impl LedgerState {
             if let Directive::Open(open) = &spanned.value {
                 // Use file_id from the spanned directive to get the correct source file
                 if let Some(file) = ledger.source_map.get(spanned.file_id as usize) {
-                    let (line, _col) = file.line_col(spanned.span.start);
+                    let (line, _col) = file.line_col(spanned.span.start());
                     self.account_locations
                         .insert(open.account.to_string(), (file.path.clone(), line as u32));
                 }

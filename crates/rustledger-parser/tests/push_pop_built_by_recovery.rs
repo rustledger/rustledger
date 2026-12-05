@@ -28,7 +28,7 @@ fn errors(result: &ParseResult, src: &str) -> Vec<(usize, &'static str)> {
             ) {
                 0
             } else {
-                1 + src[..e.span.start].matches('\n').count()
+                1 + src[..e.span.start()].matches('\n').count()
             };
             let kind = match e.kind {
                 ParseErrorKind::UnclosedPushtag(_) => "unclosed tag",
@@ -52,7 +52,7 @@ fn transactions(result: &ParseResult) -> Vec<(String, Vec<String>, Option<String
         .filter_map(|d| match &d.value {
             Directive::Transaction(t) => Some((
                 t.narration.to_string(),
-                t.tags.iter().map(ToString::to_string).collect(),
+                t.tags().iter().map(ToString::to_string).collect(),
                 t.meta.get("where").map(ToString::to_string),
             )),
             _ => None,

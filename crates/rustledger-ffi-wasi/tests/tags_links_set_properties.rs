@@ -31,7 +31,7 @@ fn set(v: impl IntoIterator<Item = String>) -> Vec<String> {
 /// The entry's tags and links as strings, in stored order.
 fn tags_links(d: &Directive) -> (Vec<String>, Vec<String>) {
     let (t, l) = match d {
-        Directive::Transaction(x) => (&x.tags, &x.links),
+        Directive::Transaction(x) => (x.tags(), x.links()),
         Directive::Document(x) => (&x.tags, &x.links),
         Directive::Note(x) => (&x.tags, &x.links),
         other => panic!("no tags on {other:?}"),

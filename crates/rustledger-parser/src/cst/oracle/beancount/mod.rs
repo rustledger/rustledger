@@ -660,11 +660,11 @@ pub fn reconcile_errors_with(
 fn names_line_1_bom_led_token(source: &str, e: &ParseError, slot: &Slot) -> bool {
     const BOM: &[u8] = b"\xEF\xBB\xBF";
     matches!(e.kind, ParseErrorKind::BomInDirectiveBody)
-        && e.span.start == BOM.len()
+        && e.span.start() == BOM.len()
         && source.as_bytes().starts_with(BOM)
         && source.as_bytes().get(BOM.len()..2 * BOM.len()) == Some(BOM)
         && slot.kind == SlotKind::Lexical
-        && slot.span.start == e.span.start
+        && slot.span.start == e.span.start()
 }
 
 /// The message rledger's parser gives a token it cannot read, before it is
@@ -687,9 +687,9 @@ fn name_invalid_tokens(source: &str, out: &mut [ParseError], reference: &Referen
         return;
     }
     let overlaps = |e: &ParseError, s: &Slot| {
-        s.span.start < e.span.end.max(e.span.start + 1) && e.span.start < s.span.end
+        s.span.start < e.span.end().max(e.span.start() + 1) && e.span.start() < s.span.end
     };
-    let width = |e: &ParseError| e.span.end - e.span.start;
+    let width = |e: &ParseError| e.span.end() - e.span.start();
     // For each error, the first lexical slot it overlaps and how many it
     // does; for each slot, the narrowest error on it. Both lists are sorted
     // by start, so each error steps over only the slots it overlaps.
@@ -697,7 +697,7 @@ fn name_invalid_tokens(source: &str, out: &mut [ParseError], reference: &Referen
     let mut first_slot: Vec<Option<(usize, usize)>> = Vec::with_capacity(out.len());
     let mut k = 0;
     for e in out.iter() {
-        while lexical.get(k).is_some_and(|s| s.span.end <= e.span.start) {
+        while lexical.get(k).is_some_and(|s| s.span.end <= e.span.start()) {
             k += 1;
         }
         let n = lexical[k.min(lexical.len())..]
@@ -794,20 +794,20 @@ fn with_rebuilt_builder_errors(
             if !wanted {
                 continue;
             }
-            e.span = Span::new(e.span.start + r.start, e.span.end + r.start);
-            let at = errors[..given].partition_point(|x| x.span.start < e.span.start);
+            e.span = Span::new(e.span.start() + r.start, e.span.end() + r.start);
+            let at = errors[..given].partition_point(|x| x.span.start() < e.span.start());
             let reported = errors[at..given]
                 .iter()
-                .take_while(|x| x.span.start == e.span.start)
+                .take_while(|x| x.span.start() == e.span.start())
                 .any(|x| x.span == e.span && x.kind == e.kind);
-            let kinds = added.entry((e.span.start, e.span.end)).or_default();
+            let kinds = added.entry((e.span.start(), e.span.end())).or_default();
             if !reported && !kinds.contains(&e.kind) {
                 kinds.push(e.kind.clone());
                 errors.push(e);
             }
         }
     }
-    errors.sort_by_key(|e| e.span.start);
+    errors.sort_by_key(|e| e.span.start());
     errors
 }
 

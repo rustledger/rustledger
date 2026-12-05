@@ -36,7 +36,7 @@ pub fn handle_document_links(
             // Create link for document path
             let path_str = doc.path.to_string();
             if let Some(link) =
-                create_document_link(&line_index, spanned.span.start, &path_str, base_uri)
+                create_document_link(&line_index, spanned.span.start(), &path_str, base_uri)
             {
                 links.push(link);
             }

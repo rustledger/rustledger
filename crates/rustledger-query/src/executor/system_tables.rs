@@ -784,8 +784,8 @@ impl Executor<'_> {
         transactions.sort_by_key(|t| t.date);
 
         for txn in transactions {
-            let tags: Vec<String> = txn.tags.iter().map(ToString::to_string).collect();
-            let links: Vec<String> = txn.links.iter().map(ToString::to_string).collect();
+            let tags: Vec<String> = txn.tags().iter().map(ToString::to_string).collect();
+            let links: Vec<String> = txn.links().iter().map(ToString::to_string).collect();
             let accounts = TxnAccounts::of(txn).accounts();
 
             let row = vec![
@@ -903,8 +903,8 @@ impl Executor<'_> {
 
         let (flag, payee, narration, description, tags, links, accounts) =
             if let Directive::Transaction(txn) = directive {
-                let tags: Vec<String> = txn.tags.iter().map(ToString::to_string).collect();
-                let links: Vec<String> = txn.links.iter().map(ToString::to_string).collect();
+                let tags: Vec<String> = txn.tags().iter().map(ToString::to_string).collect();
+                let links: Vec<String> = txn.links().iter().map(ToString::to_string).collect();
                 let accounts = TxnAccounts::of(txn).accounts();
                 let description = Self::transaction_description(txn);
                 (
@@ -1165,8 +1165,8 @@ impl Executor<'_> {
                 Value::Null
             };
 
-            let tags: Vec<String> = txn.tags.iter().map(ToString::to_string).collect();
-            let links: Vec<String> = txn.links.iter().map(ToString::to_string).collect();
+            let tags: Vec<String> = txn.tags().iter().map(ToString::to_string).collect();
+            let links: Vec<String> = txn.links().iter().map(ToString::to_string).collect();
 
             // Built once per transaction by the scan, not per posting:
             // rebuilding the set for every row made a transaction of n
@@ -1189,7 +1189,7 @@ impl Executor<'_> {
             // Per-posting source location (the posting's own span), falling back
             // to the transaction's when the posting has no real span.
             let posting_loc = self
-                .span_source_location(posting.file_id, posting.span.start)
+                .span_source_location(posting.file_id, posting.span.start())
                 .or_else(|| source_loc.cloned());
             let loc = posting_loc.as_ref();
             let (filename, lineno, location) = (

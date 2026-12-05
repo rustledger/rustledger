@@ -2581,7 +2581,7 @@ fn convert_transaction(
     // PIPE token in the header region. Legacy treats this as a
     // recoverable warning-shaped error (`DeprecatedPipeSymbol`)
     // and keeps the directive, so we do the same here.
-    if header_has_pipe(node) {
+    for _ in 0..header_pipe_count(node) {
         errors.push(crate::ParseError::new(
             crate::ParseErrorKind::DeprecatedPipeSymbol,
             node_content_span(node.syntax(), bom_offset),
@@ -2605,38 +2605,54 @@ fn convert_transaction(
     Some(Spanned::new(Directive::Transaction(txn), span))
 }
 
-/// Returns true if the TRANSACTION header (direct-child tokens
-/// up to the first NEWLINE) contains a `PIPE` token. The legacy
-/// parser surfaces a `DeprecatedPipeSymbol` diagnostic for this
-/// shape; the CST lexer classifies `|` as `PIPE`, so we just
-/// scan the header directly.
+/// How many `DeprecatedPipeSymbol` warnings the TRANSACTION header (its
+/// direct-child tokens up to the first NEWLINE) gives: one per `PIPE` token
+/// beancount's grammar reads, as bean-check 3.2.3 gives one per pipe
+/// (`* "a" | "b" | "c"` is two, `* ||||` four; #3233). The CST lexer
+/// classifies `|` as `PIPE`, so the header is scanned directly.
 ///
-/// beancount warns about the pipe from its grammar, as it reads it, so a
-/// header its grammar fails on before the pipe (no flag, #2905; a second
-/// flag, a keyword or a tag before the strings, a lone capital glued to what
-/// follows it) is discarded to the end of the line, pipe included, with no
-/// warning. Too many strings is its builder's error, raised once the header
-/// is read, pipe and all, so it keeps the warning.
-fn header_has_pipe(node: &AstTransaction) -> bool {
+/// beancount warns about a pipe from its grammar, as it reads it among the
+/// header's strings, so a pipe it never reads there gives none:
+///
+/// * one after a tag or a link (`* "a" ^l | "b"`), which is its syntax error
+///   (`unexpected PIPE`);
+/// * one after an invalid token on the header (`!\x00 |`), which its lexer
+///   rejects, and its error recovery then discards the rest of the line;
+/// * one after a defect its grammar fails the header on (no flag, #2905; a
+///   second flag, a keyword or a tag before the strings, a lone capital
+///   glued to what follows it), discarded to the end of the line too.
+///
+/// Too many strings is its builder's error, raised once the header is read,
+/// pipes and all, so it leaves every warning standing. So does a syntax
+/// error after the pipes (`* |||| #` is four warnings and the error): each
+/// pipe is warned about as it is read.
+fn header_pipe_count(node: &AstTransaction) -> usize {
     // Leading trivia (blank lines, comments) can precede the header inside the
     // node; `HeaderEnd` skips it (#2628).
     let mut header = HeaderEnd::default();
-    let mut pipe_at = None;
+    let mut pipes = Vec::new();
+    let mut after_tag_or_link = false;
     for el in node.syntax().children_with_tokens() {
-        let rowan::NodeOrToken::Token(t) = el else {
-            continue;
+        let t = match el {
+            rowan::NodeOrToken::Token(t) => t,
+            // A node inside the header holds what the header's tokens do not
+            // say; the pipes before it are the ones read.
+            rowan::NodeOrToken::Node(_) => break,
         };
         if !header.in_header(t.kind()) {
             break;
         }
-        if t.kind() == crate::SyntaxKind::PIPE {
-            pipe_at = Some(usize::from(t.text_range().start()));
-            break;
+        match t.kind() {
+            crate::SyntaxKind::PIPE if after_tag_or_link => break,
+            crate::SyntaxKind::PIPE => pipes.push(usize::from(t.text_range().start())),
+            crate::SyntaxKind::TAG | crate::SyntaxKind::LINK => after_tag_or_link = true,
+            crate::SyntaxKind::ERROR_TOKEN => break,
+            _ => {}
         }
     }
-    let Some(pipe_at) = pipe_at else {
-        return false;
-    };
+    if pipes.is_empty() {
+        return 0;
+    }
     // In the node's own frame, which the glued-flag check reads its text in
     // (only for a header with a pipe).
     let node_start = usize::from(node.syntax().text_range().start());
@@ -2651,12 +2667,17 @@ fn header_has_pipe(node: &AstTransaction) -> bool {
             )
         })
         .collect::<Vec<_>>();
-    !matches!(
-        super::txn_header::first_header_defect_in(&tokens, &text),
+    match super::txn_header::first_header_defect_in(&tokens, &text) {
         Some((defect, range))
-            if !matches!(defect, super::txn_header::HeaderDefect::TooManyStrings(_))
-                && range.start + node_start < pipe_at
-    )
+            if !matches!(defect, super::txn_header::HeaderDefect::TooManyStrings(_)) =>
+        {
+            pipes
+                .iter()
+                .filter(|&&at| at < range.start + node_start)
+                .count()
+        }
+        _ => pipes.len(),
+    }
 }
 
 /// Walk a `TRANSACTION`'s children in source order, attaching any
@@ -5153,7 +5174,7 @@ pub(super) const fn body_tag_joins_transaction(posting_seen: bool) -> bool {
 /// warning was lost, but only after a blank line or a comment.
 ///
 /// THE rule for every walk that splits a transaction into header and body:
-/// red `collect_postings_with_comments` and `header_has_pipe`, green
+/// red `collect_postings_with_comments` and `header_pipe_count`, green
 /// `convert_transaction_header`. (The body checks keep their own
 /// `saw_header_content` flag, which is the same rule.) "Trivia" is
 /// [`is_trivia_kind`], the set `Transaction::header_tokens` skips.
@@ -8753,6 +8774,28 @@ mod tests {
         assert_eq!(pipe_count, 1, "errors: {:?}", result.errors);
         // and the transaction itself is kept (legacy behavior).
         assert_eq!(result.directives.len(), 1);
+    }
+
+    /// One warning per pipe beancount's grammar reads, none for a pipe it
+    /// never reads (#3233). Each count is bean-check 3.2.3's `Pipe symbol is
+    /// deprecated.` count on the same header.
+    #[test]
+    fn test_parse_pipe_warning_per_pipe_beancount_reads() {
+        for (src, want) in [
+            ("2024-01-02 * \"a\" | \"b\"\n", 1),
+            ("2024-01-02 * \"a\" | \"b\" | \"c\"\n", 2),
+            ("2024-01-02 * ||\n", 2),
+            ("2024-01-02 * |||| #\n", 4),
+            ("2024-01-02 * \"a\" ^l | \"b\"\n", 0),
+            ("2024-01-02 * \"a\" |\n  Assets:A 1 $\n", 1),
+        ] {
+            let pipes = parse_via_cst(src)
+                .errors
+                .iter()
+                .filter(|e| matches!(e.kind, crate::ParseErrorKind::DeprecatedPipeSymbol))
+                .count();
+            assert_eq!(pipes, want, "{src:?}");
+        }
     }
 
     #[test]

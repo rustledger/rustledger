@@ -405,7 +405,7 @@ impl<'a> Input<'a> {
         ])
     }
 
-    /// The FROM modifiers (OPEN ON, CLOSE [ON], CLEAR) and the filter.
+    /// The FROM modifiers (`OPEN ON`, `CLOSE [ON]`, `CLEAR`) and the filter.
     ///
     /// beanquery's grammar (`bql.ebnf`, `from`) puts the filter FIRST:
     /// `FROM <expr> [OPEN ON d] [CLOSE [ON d]] [CLEAR]`, or the modifiers

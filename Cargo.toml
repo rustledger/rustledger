@@ -21,6 +21,7 @@ members = [
   "crates/rustledger-ffi-component-tests",
   "crates/rustledger-surface-parity-tests",
   "crates/rustledger-lsp",
+  "crates/rustledger-proptest",
 ]
 # Exclude wasm from default builds (requires wasm32 target)
 default-members = [
@@ -198,6 +199,9 @@ imbl = { version = "7", features = ["serde"] }
 
 # Testing
 proptest = "1"
+# The property tests' shared config (committed failure seeds, env-scaled
+# case counts). Path-only: a dev-dependency cargo strips when publishing.
+rustledger-proptest = { path = "crates/rustledger-proptest" }
 criterion = "0.8"
 insta = { version = "1", features = ["yaml"] }
 rust_decimal_macros = "1.40"

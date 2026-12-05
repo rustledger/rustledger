@@ -133,7 +133,7 @@ fn fingerprint(output: &PluginOutput) -> String {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(rustledger_proptest::config!(128))]
 
     #[test]
     fn plugin_process_is_deterministic(directives in ledger()) {

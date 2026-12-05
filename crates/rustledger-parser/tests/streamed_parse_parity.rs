@@ -341,7 +341,7 @@ fn ledger() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(
+    #![proptest_config(rustledger_proptest::config!(
         std::env::var("STREAMED_PARITY_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
     ))]
 

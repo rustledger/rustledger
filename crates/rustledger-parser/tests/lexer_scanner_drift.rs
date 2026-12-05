@@ -521,11 +521,7 @@ fn input() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 4096,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(rustledger_proptest::config!(4096))]
 
     #[test]
     fn test_lexer_scanners_match_reference_on_generated_inputs(src in input()) {

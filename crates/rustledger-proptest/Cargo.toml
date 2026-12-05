@@ -1,0 +1,19 @@
+[package]
+name = "rustledger-proptest"
+description = "Shared proptest configuration for the workspace's property tests: committed failure seeds, env-scalable case counts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# A dev-dependency only. Cargo strips path-only dev-dependencies when it
+# packages a crate, so the published crates never reference this one.
+publish = false
+
+[dependencies]
+proptest.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

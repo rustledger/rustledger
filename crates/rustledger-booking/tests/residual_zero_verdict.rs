@@ -159,7 +159,7 @@ fn as_written(got: &Transaction, written: &Transaction) -> bool {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4096))]
+    #![proptest_config(rustledger_proptest::config!(4096))]
 
     /// Booking never says zero where the check would not, whatever the
     /// postings: balanced by construction (a negated copy of each weight)

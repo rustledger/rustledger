@@ -72,7 +72,7 @@ fn inventory_snapshot(inv: &Inventory) -> LotSnapshot {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(100))]
+    #![proptest_config(rustledger_proptest::config!(100))]
 
     /// TLA+ ConservationInvariant:
     /// inventory + totalReduced = totalAdded
@@ -187,7 +187,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ FIFOCorrect:
     /// FIFO selects the lot with the oldest date
@@ -315,7 +315,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(100))]
+    #![proptest_config(rustledger_proptest::config!(100))]
 
     /// TLA+ TransactionsBalance:
     /// For any transfer, debits = credits (amount is conserved)
@@ -370,7 +370,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ STRICTCorrect (Python-compatible, issue #737):
     /// STRICT booking errors with `AmbiguousMatch` when a wildcard reduction
@@ -450,7 +450,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ NONECorrect:
     /// NONE booking allows any reduction (most permissive)
@@ -536,7 +536,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ AVERAGECorrect:
     /// AVERAGE booking computes weighted average cost
@@ -619,7 +619,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// TLA+ ConservationPerCurrency:
     /// inventory[c] + totalReduced[c] = totalAdded[c] for each currency.
@@ -828,7 +828,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// StrictWithSize exact-size property:
     /// When a reduction amount exactly matches one lot's size,
@@ -979,7 +979,7 @@ proptest! {
 // `reduce` can produce.
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(rustledger_proptest::config!(300))]
 
     /// For every booking method and any (possibly unsatisfiable) reduction —
     /// oversell, wrong currency, unknown label, ambiguous match — a failed

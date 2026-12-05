@@ -1035,6 +1035,8 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(rustledger_proptest::config!(256))]
+
         #[test]
         fn parse_default_round_trips_through_display(
             mantissa in i64::MIN..=i64::MAX,

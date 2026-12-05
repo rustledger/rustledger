@@ -244,7 +244,7 @@ fn run_sized(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     /// Whatever the booked postings add up to is what the account holds.
     #[test]
@@ -282,7 +282,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2048))]
+    #![proptest_config(rustledger_proptest::config!(2048))]
 
     /// The same agreement, with lots small enough to exhaust inside one
     /// transaction (#2368).

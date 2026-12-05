@@ -60,6 +60,8 @@ fn carets(v: &[String]) -> String {
 }
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Parser + pushtag: each of transaction, document and note gets exactly
     /// the sorted union of its written tags and the pushed ones.
     #[test]

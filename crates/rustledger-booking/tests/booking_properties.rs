@@ -103,6 +103,8 @@ fn sell_spec(label: Option<usize>) -> CostSpec {
 }
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Randomized buy/sell sequences hold the five invariants under every
     /// booking method. Errors (insufficient units, ambiguous match, no
     /// matching lot) are legitimate outcomes — the invariant there is that

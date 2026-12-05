@@ -157,7 +157,7 @@ fn a_star_merge_on_the_2363_pool_matches_the_independent_value() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 20_000, ..ProptestConfig::default() })]
+    #![proptest_config(rustledger_proptest::config!(20_000))]
 
     #[test]
     fn average_cost_is_correctly_rounded(

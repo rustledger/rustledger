@@ -226,10 +226,7 @@ static UNREALIZABLE: AtomicUsize = AtomicUsize::new(0);
 
 proptest! {
     // 256 by default; `PROPTEST_CASES` overrides it for a longer search.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(256),
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     #[test]
     fn sum_position_agrees_with_balances(

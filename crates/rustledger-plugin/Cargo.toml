@@ -64,6 +64,7 @@ tempfile = { workspace = true, optional = true }
 rust_decimal_macros.workspace = true
 wat.workspace = true
 proptest.workspace = true
+rustledger-proptest.workspace = true
 # `tempfile` is *also* an optional dep above (under `python-plugins`),
 # but unit tests in `runtime.rs` use it unconditionally and would
 # otherwise fail to compile under `cargo test --no-default-features

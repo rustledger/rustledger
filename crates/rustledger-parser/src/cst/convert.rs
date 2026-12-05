@@ -7876,6 +7876,8 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(rustledger_proptest::config!(256))]
+
         /// [`plain_decimal`] against the general path on random numeric
         /// text, plain and not.
         #[test]

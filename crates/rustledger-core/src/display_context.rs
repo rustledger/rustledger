@@ -1576,10 +1576,7 @@ mod tests {
         // path, bit for bit, over random numbers × precisions × separators.
         // Wherever the fast path takes a number it must write exactly what
         // the general path writes; where it declines it must write nothing.
-        #![proptest_config(ProptestConfig {
-            cases: if cfg!(miri) { 8 } else { 4096 },
-            ..ProptestConfig::default()
-        })]
+        #![proptest_config(rustledger_proptest::config!(if cfg!(miri) { 8 } else { 4096 }))]
 
         #[test]
         fn push_fast_matches_push_general(

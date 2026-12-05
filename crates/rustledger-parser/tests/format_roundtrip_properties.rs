@@ -153,7 +153,7 @@ fn cases() -> u32 {
 /// and format idempotently; the CLI's entry agrees.
 #[test]
 fn test_format_roundtrip_on_generated_ledgers() {
-    ledger_gen::run_property(cases(), ledger_gen::ledger, |src| {
+    ledger_gen::run_property(rustledger_proptest::config!(cases()), ledger_gen::ledger, |src| {
         let parsed = parse(&src);
         // The generator only writes clean ledgers; a generator bug must not
         // turn the property into a check of error recovery.

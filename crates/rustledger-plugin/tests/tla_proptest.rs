@@ -117,7 +117,7 @@ fn extract_transaction_date(wrapper: &DirectiveWrapper) -> Option<&str> {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(30))]
+    #![proptest_config(rustledger_proptest::config!(30))]
 
     /// TLA+ PluginsInOrder:
     /// Plugin N+1 doesn't start before plugin N completes.
@@ -339,7 +339,7 @@ proptest! {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(20))]
+    #![proptest_config(rustledger_proptest::config!(20))]
 
     /// Registry lookup is consistent.
     ///

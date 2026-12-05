@@ -3021,7 +3021,7 @@ fn test_implicit_prices_emitted_excludes_input_price_directives() {
 // covered; integer units (1..=1000) keep `total = per_unit * units`
 // exactly representable.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_implicit_prices_emits_per_unit_for_both_annotation_forms(
@@ -4541,7 +4541,7 @@ fn make_open_with_currencies(date: &str, account: &str, currencies: Vec<&str>) -
 // counts a `cost+price` posting in the price-only bucket) would make
 // the assertion fail.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_coherent_cost_errors_match_intersection(
@@ -5303,7 +5303,7 @@ fn test_sell_gains_leaves_an_interpolated_posting_out_of_the_tolerance() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     /// Proceeds off by `delta` cents from `units × price`: an error iff
     /// `|delta|` exceeds twice the tolerance the cash posting's two decimal
@@ -6316,7 +6316,7 @@ fn test_generate_base_ccy_prices_skips_prices_already_in_base() {
 // the lone integration test only checked `price_count > 2` — a
 // rounding bug in the multiplication would still pass.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_generate_base_ccy_prices_multiplies_chain_exactly(
@@ -6622,7 +6622,7 @@ fn test_split_expenses_skips_non_expenses_postings() {
 // sum of split amounts equals the original amount exactly. Pins
 // the division-and-rounding invariant under random inputs.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_split_expenses_sum_preserves_total(
@@ -6946,7 +6946,7 @@ fn test_unrealized_silent_when_quote_currency_is_not_usd() {
 //     0.01, or above when multiplied by units)
 //   - large unit counts (up to 1000)
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_unrealized_warning_amount_matches_units_times_delta(
@@ -7367,7 +7367,7 @@ fn test_check_average_cost_respects_custom_tolerance() {
 // A rounding bug or off-by-one in the running totals would surface
 // as an unexpected warning.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_check_average_cost_sell_at_weighted_mean_produces_no_warning(
@@ -7918,7 +7918,7 @@ fn test_box_accrual_two_capital_losses_postings_unchanged() {
 // `test_box_accrual_multi_year_splits_preserve_total` pins one
 // specific case; this catches the surrounding input space.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_box_accrual_split_amounts_preserve_total(
@@ -11698,7 +11698,7 @@ fn test_option_assignment_call_error_names_the_fee_window() {
 // more than the half-cent-per-share tolerance fails exactly once. Same for
 // calls with proceeds = strike × shares + premium.
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #![proptest_config(rustledger_proptest::config!(64))]
 
     #[test]
     fn prop_option_assignment_basis_invariant(

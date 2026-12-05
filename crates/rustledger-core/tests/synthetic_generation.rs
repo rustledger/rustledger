@@ -448,7 +448,7 @@ fn arb_synthetic_ledger() -> impl Strategy<Value = SyntheticLedger> {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(rustledger_proptest::config!(50))]
 
     /// All generated directives should have valid format output
     #[test]
@@ -676,7 +676,7 @@ mod tests {
     // Run with: cargo test -p rustledger-core --test synthetic_generation -- --ignored prop_beancheck
     // Requires: bean-check to be installed (pip install beancount)
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(5))]
+        #![proptest_config(rustledger_proptest::config!(5))]
 
         #[test]
         #[ignore = "requires bean-check to be installed"]

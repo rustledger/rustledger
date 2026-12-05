@@ -101,7 +101,7 @@ fn lots(inv: &Inventory) -> Vec<String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+    #![proptest_config(rustledger_proptest::config!(512))]
 
     #[test]
     fn a_shared_store_holds_what_an_owned_one_holds(steps in prop::collection::vec(step(), 1..40)) {

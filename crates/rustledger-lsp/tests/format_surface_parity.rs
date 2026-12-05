@@ -349,7 +349,7 @@ fn cases() -> u32 {
 
 #[test]
 fn test_lsp_formatting_matches_cli_on_generated_ledgers() {
-    ledger_gen::run_property(cases(), ledger_gen::ledger, |src| {
+    ledger_gen::run_property(rustledger_proptest::config!(cases()), ledger_gen::ledger, |src| {
         prop_assume!(parse(&src).errors.is_empty());
         if let Err(e) = check_clean(&src) {
             prop_assert!(false, "{}", e);
@@ -374,7 +374,7 @@ fn broken_ledger() -> impl Strategy<Value = (String, prop::sample::Index, &'stat
 
 #[test]
 fn test_lsp_formatting_keeps_meaning_on_broken_ledgers() {
-    ledger_gen::run_property(cases(), broken_ledger, |(src, at, junk)| {
+    ledger_gen::run_property(rustledger_proptest::config!(cases()), broken_ledger, |(src, at, junk)| {
         // Splice the junk in at a line start.
         let starts: Vec<usize> = std::iter::once(0)
             .chain(src.match_indices('\n').map(|(i, _)| i + 1))

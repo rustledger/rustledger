@@ -37,6 +37,7 @@ rust_decimal_macros.workspace = true
 insta.workspace = true
 criterion.workspace = true
 proptest.workspace = true
+rustledger-proptest.workspace = true
 
 [[bench]]
 name = "query_bench"

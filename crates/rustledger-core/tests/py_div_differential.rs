@@ -149,6 +149,8 @@ fn any_decimal() -> impl proptest::strategy::Strategy<Value = Decimal> {
 }
 
 proptest::proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Over the whole `Decimal` range `py_div` never panics, and whatever it
     /// returns is within half a unit in its last place of the exact quotient
     /// (Python's rounding, or the single 28-place rounding below `1e-28`).

@@ -85,6 +85,8 @@ fn duplicates(new: &Transaction, existing: &Transaction) -> usize {
 }
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Every emitted link uses only the link charset (beancount's and the
     /// lexer's `\^[a-zA-Z0-9-_/.]+`), encodes the importer name losslessly,
     /// and comes back unchanged through parse -> canonical format -> parse.

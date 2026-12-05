@@ -108,7 +108,7 @@ fn ledger_strategy() -> impl Strategy<Value = Vec<Directive>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(rustledger_proptest::config!(128))]
 
     #[test]
     fn query_execution_is_deterministic(ledger in ledger_strategy()) {
@@ -234,7 +234,7 @@ fn row_keys(ledger: &[Directive], predicate: Option<&str>) -> Vec<String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(rustledger_proptest::config!(96))]
 
     /// `WHERE p` and `WHERE NOT p` must PARTITION the unfiltered rows.
     ///

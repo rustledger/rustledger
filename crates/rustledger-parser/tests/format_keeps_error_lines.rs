@@ -357,14 +357,13 @@ fn broken_source() -> impl Strategy<Value = (String, Vec<usize>)> {
 }
 
 proptest! {
-    // A fixed seed and no failure file: the same inputs run everywhere, in
-    // well under a second.
+    // A fixed seed: the same inputs run everywhere, in well under a second.
+    // A failure a deeper run finds past them is committed to
+    // `proptest-regressions/` and replayed first.
     #![proptest_config(ProptestConfig {
-        cases: 512,
         max_global_rejects: 8192,
         rng_seed: proptest::test_runner::RngSeed::Fixed(2794),
-        failure_persistence: None,
-        ..ProptestConfig::default()
+        ..rustledger_proptest::config!(512)
     })]
 
     /// For a file with parse errors, `format_source` keeps every non-whitespace

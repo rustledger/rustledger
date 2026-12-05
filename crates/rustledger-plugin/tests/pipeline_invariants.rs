@@ -156,7 +156,7 @@ fn arb_directive() -> impl Strategy<Value = Directive> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     #[test]
     fn directive_survives_json_wire_roundtrip(d in arb_directive()) {

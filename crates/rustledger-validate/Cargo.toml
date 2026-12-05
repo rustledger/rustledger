@@ -42,6 +42,7 @@ serde_json.workspace = true
 rust_decimal_macros = "1.40"
 criterion.workspace = true
 proptest.workspace = true
+rustledger-proptest.workspace = true
 tempfile.workspace = true
 
 [[bench]]

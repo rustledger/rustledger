@@ -87,7 +87,7 @@ fn spec_strategy() -> impl Strategy<Value = Option<CostSpec>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(500))]
+    #![proptest_config(rustledger_proptest::config!(500))]
 
     /// For any inventory, method, spec, and (possibly excessive) amount, the
     /// preview and the commit agree exactly.

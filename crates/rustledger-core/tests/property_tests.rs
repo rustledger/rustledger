@@ -85,7 +85,7 @@ fn arb_inventory() -> impl Strategy<Value = Inventory> {
 // ============================================================================
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(rustledger_proptest::config!(256))]
 
     /// P5: Addition is commutative
     #[test]
@@ -137,6 +137,8 @@ proptest! {
 // ============================================================================
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Amount negation is its own inverse
     #[test]
     fn prop_amount_negation_inverse(amount in arb_amount()) {
@@ -165,6 +167,8 @@ proptest! {
 // ============================================================================
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// P12: Adding positions increases units
     #[test]
     fn prop_inventory_add_increases_units(
@@ -226,6 +230,8 @@ proptest! {
 // ============================================================================
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// P14: Inventory stays non-negative with proper booking (FIFO/LIFO/STRICT)
     #[test]
     fn prop_inventory_non_negative_after_add(positions in prop::collection::vec(arb_position(), 0..10)) {
@@ -271,6 +277,8 @@ proptest! {
 // ============================================================================
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// CostSpec matching is reflexive (a spec matches its own cost)
     #[test]
     fn prop_cost_spec_matches_self(cost in arb_cost()) {
@@ -311,6 +319,8 @@ proptest! {
 // ============================================================================
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Amount Display/parsing roundtrip
     #[test]
     fn prop_amount_display_roundtrip(amount in arb_amount()) {

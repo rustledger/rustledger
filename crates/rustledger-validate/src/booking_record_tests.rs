@@ -324,7 +324,7 @@ fn check(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2048))]
+    #![proptest_config(rustledger_proptest::config!(2048))]
 
     /// Small lots, so a transaction routinely sells a lot out and keeps
     /// selling (the same-transaction oversell the booking fuzzer misses).

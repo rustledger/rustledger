@@ -84,7 +84,7 @@ fn holdings(engine: &BookingEngine) -> Vec<(String, Decimal, Option<Decimal>, Op
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(192))]
+    #![proptest_config(rustledger_proptest::config!(192))]
 
     /// A transaction that fails part-way leaves the account EXACTLY as it was.
     ///

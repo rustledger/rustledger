@@ -184,6 +184,8 @@ fn test_format_source_preserves_multiline_strings_with_trailing_comment() {
 }
 
 proptest! {
+    #![proptest_config(rustledger_proptest::config!(256))]
+
     /// Any string body (newlines, `;`, spaces and `#` included) in any
     /// string slot, with or without a trailing comment, keeps its meaning.
     #[test]

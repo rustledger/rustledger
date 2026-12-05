@@ -47,7 +47,7 @@
 //!   the header is the grammar's (`txn_header::first_header_defect`: one
 //!   flag, at most two strings, tags and links after them), a posting is
 //!   `directive_header::is_plain_posting`'s shape (which that rule already
-//!   takes as defect-free) with none of `convert::posting_builder_error`'s
+//!   takes as defect-free) with none of `convert::posting_builder_errors`'s
 //!   cases (no negative price, a price only after a number, matching
 //!   currencies), a metadata line passes the recorder's own metadata rules
 //!   (`is_plain_meta_line`, else `first_meta_defect`,
@@ -605,7 +605,7 @@ fn posting(
             }
             let (number, currency, after) = c.amount(k + 3)?;
             // Both currencies written and different: the posting
-            // builder's error (`posting_builder_error`).
+            // builder's error (`posting_builder_errors`).
             if cost_currency.is_some_and(|cost| cost != currency) {
                 return None;
             }

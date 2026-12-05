@@ -5778,15 +5778,19 @@ fn posting_line_check(
         let Some(before) = report_defects_before(first_prior, tokens, off) else {
             continue;
         };
-        let Some(defect) = super::directive_header::first_posting_defect(tokens, end, stripped)
-            .filter(|d| d.range.start + off < before)
-        else {
-            // A cost date that is not a real calendar date (`{1 USD,
-            // 2024-02-30}`) is reported by `report_invalid_dates`.
-            // Grammatical; beancount's builder still rejects some postings.
-            if first_prior.is_none()
-                && let Some((range, message, check)) = posting_builder_error(tokens, stripped)
-            {
+        let defect = super::directive_header::first_posting_defect(tokens, end, stripped)
+            .filter(|d| d.range.start + off < before);
+        // A cost date that is not a real calendar date (`{1 USD,
+        // 2024-02-30}`) is reported by `report_invalid_dates`. beancount's
+        // builder checks the cost spec it reads before the line's first
+        // syntax error, and a grammatical line's posting (#3233).
+        if first_prior.is_none() {
+            let mut found = Vec::new();
+            let defect_at = defect.as_ref().map(|d| d.range.start);
+            // On a copy: the defect's message below reads `tokens`.
+            let mut copy = tokens.clone();
+            posting_builder_errors(&mut copy, stripped, defect_at, &mut found);
+            for (range, message, check) in found {
                 errors.push(
                     crate::ParseError::new(
                         crate::ParseErrorKind::SyntaxError(message),
@@ -5795,6 +5799,8 @@ fn posting_line_check(
                     .with_check(check),
                 );
             }
+        }
+        let Some(defect) = defect else {
             continue;
         };
         let text = stripped.get(defect.range.clone()).unwrap_or_default();
@@ -5820,18 +5826,25 @@ fn posting_line_check(
     }
 }
 
-/// What beancount's grammar BUILDER rejects in a grammatical posting line
-/// (`grammar.py`'s `cost_spec` and `posting`), reported at parse time there
-/// like a syntax error, so here too (#2802, stage 3). The first, in
-/// beancount's order:
+/// One error beancount's grammar BUILDER raises on a posting: its range, its
+/// message and which check it is.
+pub(super) type BuilderError = (std::ops::Range<usize>, String, crate::EntryCheck);
+
+/// What beancount's grammar BUILDER rejects in a posting line (`grammar.py`'s
+/// `cost_spec` and `posting`), reported at parse time there like a syntax
+/// error, so here too (#2802, stage 3). Every one, in beancount's order
+/// (bean-check 3.2.3 reports them all, #3233):
 ///
-/// - a cost spec with two numbers-and-currencies, two dates or two labels
-///   (`{2, USD}` is the number `2` and the currency `USD`, two costs);
-/// - a `#` in a `{{ }}` total cost ("Per-unit cost may not be specified using
-///   total cost syntax");
-/// - a negative price (`@ -3 USD`), evaluated by the shared reader;
-/// - `@@` on a posting without a number for its units;
-/// - a cost and a price whose currencies are both written and differ
+/// - the cost spec's, raised once its closing brace is read, whatever comes
+///   after it on the line: each component that repeats a number-and-currency,
+///   a date or a label (`{2, USD}` is the number `2` and the currency `USD`,
+///   two costs; `{2 USD, 3 USD, 4 USD}` is two errors), then a `#` in a
+///   `{{ }}` total cost ("Per-unit cost may not be specified using total cost
+///   syntax");
+/// - the posting's, raised once the whole line is read: a negative price
+///   (`@ -3 USD`), evaluated by the shared reader; `@@` on a posting without
+///   a number for its units, after which beancount checks nothing more; a
+///   cost and a price whose currencies are both written and differ
 ///   (`{100 USD} @ 120 EUR`): "Cost and price currencies must match", for a
 ///   buy and a sale alike. A cost spec written without a currency (`{}`,
 ///   `{100}`) or a price without one is not checked, as in beancount. A sale
@@ -5839,13 +5852,18 @@ fn posting_line_check(
 ///   beancount books it, and booking says so
 ///   (`BookingError::CostPriceCurrencyMismatch`, #2571).
 ///
-/// `tokens` is the posting line as [`posting_line_check`] flattens it, and
-/// grammatical: [`super::directive_header::first_posting_defect`] found
-/// nothing. Returns the range, the message and which check it is.
-pub(super) fn posting_builder_error(
+/// `tokens` is the posting line as [`posting_line_check`] flattens it.
+/// `defect_at` is where its first syntax error starts
+/// ([`super::directive_header::first_posting_defect`]), `None` for a
+/// grammatical line: before it, beancount's parser reads (and its builder
+/// checks) a cost spec that closes there, and none of the posting's checks.
+/// The errors are appended to `out`.
+pub(super) fn posting_builder_errors(
     tokens: &mut Vec<(crate::SyntaxKind, std::ops::Range<usize>)>,
     src: &str,
-) -> Option<(std::ops::Range<usize>, String, crate::EntryCheck)> {
+    defect_at: Option<usize>,
+    out: &mut Vec<BuilderError>,
+) {
     use crate::SyntaxKind as K;
     // Most postings have neither a cost spec nor a price: nothing to check.
     if !tokens.iter().any(|(k, _)| {
@@ -5854,13 +5872,15 @@ pub(super) fn posting_builder_error(
             K::L_BRACE | K::L_BRACE_HASH | K::L_DOUBLE_BRACE | K::AT | K::AT_AT
         )
     }) {
-        return None;
+        return;
     }
     // In place, so the caller's reused buffer is the only allocation: this
     // runs on every posting with a cost or a price.
     tokens.retain(|(k, _)| !is_trivia_kind(*k) && *k != K::BOM);
     let sig = tokens.as_slice();
-    let account = sig.iter().position(|(k, _)| *k == K::ACCOUNT)?;
+    let Some(account) = sig.iter().position(|(k, _)| *k == K::ACCOUNT) else {
+        return;
+    };
     let opener = |k: K| matches!(k, K::L_BRACE | K::L_BRACE_HASH | K::L_DOUBLE_BRACE);
     let units_end = sig[account + 1..]
         .iter()
@@ -5869,6 +5889,7 @@ pub(super) fn posting_builder_error(
     let units_have_number = sig[account + 1..units_end]
         .iter()
         .any(|(k, _)| *k == K::NUMBER);
+    let before_defect = |at: usize| defect_at.is_none_or(|d| at < d);
 
     // The cost spec, component by component; a component is `sig[start..i]`.
     let mut i = units_end;
@@ -5882,15 +5903,19 @@ pub(super) fn posting_builder_error(
             K::R_BRACE
         };
         let (mut costs, mut dates, mut labels, mut merges) = (0usize, 0usize, 0usize, 0usize);
+        let mut found: Vec<BuilderError> = Vec::new();
+        let mut per_unit: Option<BuilderError> = None;
         // `{#` begins the first component with its `#`.
         let mut component_has_hash = *open == K::L_BRACE_HASH;
         i += 1;
         let mut start = i;
-        loop {
+        let closed = loop {
             let token = sig.get(i);
             let ends = token.is_none_or(|(k, _)| *k == K::COMMA || *k == close);
             if !ends {
-                component_has_hash |= token?.0 == K::HASH;
+                if let Some((k, _)) = token {
+                    component_has_hash |= *k == K::HASH;
+                }
                 i += 1;
                 continue;
             }
@@ -5899,17 +5924,17 @@ pub(super) fn posting_builder_error(
                 // `{# 2 USD}`: the hash was the opener.
                 component_has_hash.then_some(&sig[units_end])
             }) {
-                let duplicate = |n: &mut usize, what: &str| {
+                let mut duplicate = |n: &mut usize, what: &str| {
                     *n += 1;
-                    (*n > 1).then(|| {
-                        (
+                    if *n > 1 {
+                        found.push((
                             first.1.start..component.last().map_or(first.1.end, |t| t.1.end),
                             format!("duplicate {what} in the cost spec, as beancount reports"),
                             crate::EntryCheck::DuplicateCostComponent,
-                        )
-                    })
+                        ));
+                    }
                 };
-                let found = match (component.len(), first.0) {
+                match (component.len(), first.0) {
                     (1, K::DATE) => duplicate(&mut dates, "date"),
                     (1, K::STRING) => duplicate(&mut labels, "label"),
                     // Cost merging, `{*}`. Deliberately NOT reported, unlike
@@ -5922,13 +5947,13 @@ pub(super) fn posting_builder_error(
                     // accepted without a word.
                     (1, K::STAR) => duplicate(&mut merges, "merge marker `*`"),
                     _ => duplicate(&mut costs, "cost"),
-                };
-                if found.is_some() {
-                    return found;
                 }
-                if is_total && component_has_hash {
-                    let hash = component.iter().find(|(k, _)| *k == K::HASH)?;
-                    return Some((
+                if is_total
+                    && component_has_hash
+                    && per_unit.is_none()
+                    && let Some(hash) = component.iter().find(|(k, _)| *k == K::HASH)
+                {
+                    per_unit = Some((
                         hash.1.clone(),
                         "a per-unit cost (`#`) cannot be written with the total-cost `{{ }}` \
                          syntax, as beancount reports"
@@ -5940,16 +5965,30 @@ pub(super) fn posting_builder_error(
             component_has_hash = false;
             i += 1;
             start = i;
-            if token.is_none_or(|(k, _)| *k == close) {
-                break;
+            match token {
+                Some((k, r)) if *k == close => break before_defect(r.start),
+                None => break defect_at.is_none(),
+                _ => {}
             }
+        };
+        // beancount's builder checks the cost spec it reduces, at its closing
+        // brace: one the line fails inside is never checked.
+        if !closed {
+            return;
         }
+        out.extend(found);
+        out.extend(per_unit);
+    }
+    if defect_at.is_some() {
+        return;
     }
 
     // The price.
-    let (at, at_range) = sig.get(i)?;
+    let Some((at, at_range)) = sig.get(i) else {
+        return;
+    };
     if !matches!(at, K::AT | K::AT_AT) {
-        return None;
+        return;
     }
     let price = &sig[i + 1..];
     let number_tokens = match price.last() {
@@ -5973,7 +6012,7 @@ pub(super) fn posting_builder_error(
         {
             let from = number_tokens[0].1.start;
             let to = price.last().map_or(from, |t| t.1.end);
-            return Some((
+            out.push((
                 from..to,
                 format!(
                     "negative prices are not allowed: {}, as in beancount",
@@ -5984,13 +6023,15 @@ pub(super) fn posting_builder_error(
         }
     }
     if *at == K::AT_AT && !units_have_number {
-        return Some((
+        // beancount checks nothing more of such a posting.
+        out.push((
             at_range.clone(),
             "a total price (`@@`) on a posting without a number for its units, \
              as beancount reports"
                 .to_string(),
             crate::EntryCheck::TotalPriceWithoutUnits,
         ));
+        return;
     }
     // Both currencies written and different: beancount's builder rejects the
     // posting for a buy and a sale alike (`grammar.py` `posting`). A cost
@@ -6003,7 +6044,7 @@ pub(super) fn posting_builder_error(
             src.get(price_currency.clone()).unwrap_or_default(),
         );
         if cost_text != price_text {
-            return Some((
+            out.push((
                 cost.start..price_currency.end,
                 format!(
                     "{}: {cost_text} != {price_text}",
@@ -6013,7 +6054,6 @@ pub(super) fn posting_builder_error(
             ));
         }
     }
-    None
 }
 
 /// Append every token under `node` to `out`, with absolute ranges starting at
@@ -8774,6 +8814,35 @@ mod tests {
         assert_eq!(pipe_count, 1, "errors: {:?}", result.errors);
         // and the transaction itself is kept (legacy behavior).
         assert_eq!(result.directives.len(), 1);
+    }
+
+    /// Every builder error beancount raises on a posting, each repeated
+    /// cost component one, and a cost spec's even where the line fails after
+    /// its closing brace (#3233). Each count is bean-check 3.2.3's on the
+    /// same posting line; the second number is the line's syntax errors.
+    #[test]
+    fn test_parse_posting_builder_errors_all_reported() {
+        let p = "2024-01-01 *\n  Assets:A  ";
+        for (posting, checks, syntax) in [
+            ("1 HOOL {2 USD, 3 USD, 4 USD}", 2, 0),
+            ("1 HOOL {2 USD, 3 USD} @ -1 USD", 2, 0),
+            ("1 HOOL {2 USD, 2024-01-01, 2024-01-02, \"a\", \"b\"}", 2, 0),
+            ("1 HOOL {2 USD, 3 USD} 5", 1, 1),
+            ("1 HOOL {2 USD, 2024}-01-01, \"lot\"}", 1, 1),
+            ("1 HOOL {2 USD} @ -1 EUR", 2, 0),
+            ("HOOL @@ -1 USD", 2, 0),
+            ("HOOL {2 USD} @@ 1 EUR", 1, 0),
+            ("1 HOOL {{2 # 3 USD, 4 USD}}", 2, 0),
+            // A line that fails inside the cost spec, or before the price:
+            // nothing of the builder's.
+            ("1 HOOL {2 USD, 3 USD, 4 x}", 0, 1),
+            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 1, 1),
+        ] {
+            let src = format!("{p}{posting}\n  Assets:B\n");
+            let errors = parse_via_cst(&src).errors;
+            let got = errors.iter().filter(|e| e.check.is_some()).count();
+            assert_eq!((got, errors.len() - got), (checks, syntax), "{posting}: {errors:?}");
+        }
     }
 
     /// One warning per pipe beancount's grammar reads, none for a pipe it

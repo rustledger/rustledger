@@ -386,7 +386,9 @@ impl BuildObserver for Recorder<'_> {
         }) {
             self.tokens.clear();
             self.tokens.extend_from_slice(tokens);
-            if super::convert::posting_builder_error(&mut self.tokens, self.src).is_some() {
+            let mut found = Vec::new();
+            super::convert::posting_builder_errors(&mut self.tokens, self.src, None, &mut found);
+            if !found.is_empty() {
                 self.flags |= POSTING;
             }
         }

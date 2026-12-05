@@ -220,3 +220,66 @@ fn test_switched_runs_neither_read_nor_write_the_load_cache() {
     assert!(run_cached(&[]).status.success());
     assert!(cache.exists(), "the default run writes the load cache");
 }
+
+/// A ledger past the early walk's parallel threshold (4096 directives,
+/// `FastPath::ParallelValidation`), with findings spread through it:
+/// postings to an account never opened and to one already closed. The
+/// ledger above is far below the threshold, so without this neither the
+/// parallel walk nor its verify-mode check ran in any binary test.
+fn large_ledger_with_findings() -> String {
+    let mut s = String::from(
+        "2024-01-01 open Assets:Cash USD\n\
+         2024-01-01 open Expenses:Food USD\n\
+         2024-01-01 open Expenses:Old USD\n\
+         2024-01-02 close Expenses:Old\n",
+    );
+    for i in 0..5000u32 {
+        let day = 1 + i % 28;
+        let month = 2 + (i / 28) % 10;
+        let expense = match i % 997 {
+            0 => "Expenses:Never",
+            500 => "Expenses:Old",
+            _ => "Expenses:Food",
+        };
+        s.push_str(&format!(
+            "2024-{month:02}-{day:02} * \"t{i}\"\n  {expense}  1.00 USD\n  Assets:Cash\n\n"
+        ));
+    }
+    s
+}
+
+#[test]
+fn test_parallel_validation_verify_and_switch_agree_on_a_large_ledger() {
+    let bin = common::rledger_binary();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("large.beancount");
+    std::fs::write(&file, large_ledger_with_findings()).expect("write ledger");
+    let default = run(&bin, &file, dir.path(), &["check"], &[]);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&default.stdout),
+        String::from_utf8_lossy(&default.stderr)
+    );
+    // The findings are there to compare (11 postings to the two accounts).
+    let never = report.matches("Expenses:Never").count();
+    let old = report.matches("Expenses:Old").count();
+    assert!(
+        !default.status.success() && never >= 5 && old >= 5,
+        "{default:?}"
+    );
+    for env in [
+        &[("RLEDGER_FAST_PARALLEL_VALIDATION", "0")][..],
+        &[("RLEDGER_VERIFY", "1")][..],
+    ] {
+        let other = run(&bin, &file, dir.path(), &["check"], env);
+        assert!(
+            !String::from_utf8_lossy(&other.stderr).contains("rledger verify:"),
+            "{env:?}: {other:?}"
+        );
+        assert_eq!(
+            (other.status.code(), &other.stdout, &other.stderr),
+            (default.status.code(), &default.stdout, &default.stderr),
+            "{env:?} rledger check differs from the default run"
+        );
+    }
+}

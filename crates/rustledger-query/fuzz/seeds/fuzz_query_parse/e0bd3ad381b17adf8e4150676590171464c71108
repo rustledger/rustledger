@@ -1,0 +1,1 @@
+SELECT JOINSTR("A", "B", "C") LIMIT 1

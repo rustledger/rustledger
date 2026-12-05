@@ -1,0 +1,1 @@
+SELECT str(123)

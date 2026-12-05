@@ -1,0 +1,1 @@
+SELECT type FROM #events WHERE 'venue' IN meta

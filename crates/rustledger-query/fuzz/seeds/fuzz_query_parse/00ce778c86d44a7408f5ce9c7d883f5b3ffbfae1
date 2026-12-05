@@ -1,0 +1,1 @@
+SELECT account, sum(position) AT COST

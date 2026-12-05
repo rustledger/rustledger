@@ -1,0 +1,3 @@
+SELECT account, COUNT(*) as cnt
+           GROUP BY account
+           HAVING cnt > 1

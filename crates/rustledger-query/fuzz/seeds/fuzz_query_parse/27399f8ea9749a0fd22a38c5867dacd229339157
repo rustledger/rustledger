@@ -1,0 +1,1 @@
+SELECT narration WHERE 5 NOT IN meta

@@ -1,0 +1,1 @@
+SELECT AVG(number) as avg_amount WHERE account ~ "Expenses:Food"SELECT * FROM #postings

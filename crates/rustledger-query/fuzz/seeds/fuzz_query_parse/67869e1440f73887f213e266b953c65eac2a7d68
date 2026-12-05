@@ -1,0 +1,1 @@
+SELECT grep('Ex[a-z]+', 'Hello Expenses World')

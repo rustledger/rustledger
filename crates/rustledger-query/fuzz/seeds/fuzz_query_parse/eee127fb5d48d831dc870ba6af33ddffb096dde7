@@ -1,0 +1,1 @@
+SELECT weight(position) FROM (SELECT units(position) AS position, 0 AS weight FROM #postings WHERE account = 'Assets:E')

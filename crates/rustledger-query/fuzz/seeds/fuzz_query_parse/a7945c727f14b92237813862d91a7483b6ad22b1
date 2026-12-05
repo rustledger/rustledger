@@ -1,0 +1,1 @@
+SELECT * WHERE currency IN ('EUR',)

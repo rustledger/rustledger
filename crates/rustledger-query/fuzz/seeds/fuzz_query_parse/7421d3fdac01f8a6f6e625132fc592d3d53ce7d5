@@ -1,0 +1,2 @@
+SELECT year(date), month(date), sum(position)
+GROUP BY year(date), month(date)

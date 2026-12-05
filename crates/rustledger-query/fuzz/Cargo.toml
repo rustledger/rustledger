@@ -38,3 +38,10 @@ path = "fuzz_targets/fuzz_query_execute.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_query_roundtrip"
+path = "fuzz_targets/fuzz_query_roundtrip.rs"
+test = false
+doc = false
+bench = false

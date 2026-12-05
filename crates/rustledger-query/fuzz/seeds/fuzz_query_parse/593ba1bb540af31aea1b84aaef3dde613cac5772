@@ -1,0 +1,1 @@
+SELECT account, year, sum(number) GROUP BY account, year ORDER BY account DESC PIVOT BY account, year 

@@ -1,0 +1,1 @@
+SELECT balance FROM number > 0 WHERE account = 'Assets:A0'SELECT account, sum(position) WHERE number < 0 GROUP BY account

@@ -1,0 +1,1 @@
+SELECT (number > 0) AND (number < 5) FROM #postings

@@ -1,0 +1,1 @@
+BALANCES WHERE account_balance IS NULL

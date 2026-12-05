@@ -1,66 +1,41 @@
-//! BQL Parser implementation.
+//! BQL parser.
 //!
-//! Uses chumsky for parser combinators.
+//! A hand-written recursive descent (`grammar.rs`) over a cursor that keeps
+//! the best syntax error among the alternatives it tried (`input.rs`).
+//! Before the grammar runs, [`parse`] blanks comments ([`strip_comments`])
+//! and refuses input that nests too deep (`scan_delimiters`), so the
+//! grammar's recursion, and the depth of the tree it builds, stay bounded.
 
-use chumsky::error::RichReason;
-use chumsky::prelude::*;
-use rust_decimal::Decimal;
-use std::str::FromStr;
+mod grammar;
+mod input;
 
-use crate::ast::{
-    BalancesQuery, BinaryOperator, ColumnDef, CreateTableStmt, Expr, FromClause, FunctionCall,
-    InsertSource, InsertStmt, JournalQuery, Literal, OrderSpec, PrintQuery, Query, QuoteStyle,
-    QuotedString, SelectQuery, SortDirection, Target, UnaryOperator, WindowFunction, WindowSpec,
-};
+use crate::ast::Query;
 use crate::error::{ParseError, ParseErrorKind};
-use rustledger_core::NaiveDate;
-
-type ParserInput<'a> = &'a str;
-type ParserExtra<'a> = extra::Err<Rich<'a, char>>;
-
-/// Helper enum for parsing comparison suffix (BETWEEN, IN, or binary comparison).
-enum ComparisonSuffix {
-    Between(Expr, Expr),
-    Binary(BinaryOperator, Expr),
-    /// IN with right-hand side (set literal or expression).
-    In(Expr),
-    /// NOT IN with right-hand side (set literal or expression).
-    NotIn(Expr),
-}
+use grammar::Statement;
+use input::{Input, SyntaxError};
 
 /// Maximum nesting depth of parenthesized expressions / subqueries the
-/// parser accepts. The recursive (chumsky) grammar descends one stack
-/// frame per open paren, so without a bound a deeply-nested input (e.g.
-/// `(((((…`) overflows the stack and parses in super-linear time — a
-/// denial-of-service surfaced by the query fuzzer's slow-unit corpus
-/// (a ~2 KB input of
-/// 1023 nested parens took >10 s and overflowed an 8 MB stack). Real
-/// queries nest only a handful deep; 60 is far above any legitimate
-/// query yet shallow enough to stay fast and stack-safe.
+/// parser accepts. The grammar descends one level per open bracket, so
+/// without a bound a deeply-nested input (e.g. `(((((…`) would overflow the
+/// stack. Real queries nest only a handful deep; 60 is far above any
+/// legitimate query. (The combinator grammar this parser replaced also
+/// parsed such input in super-linear time: a ~2 KB input of 1023 nested
+/// parens took >10 s in the query fuzzer's slow-unit corpus.)
 ///
-/// 60 is sized by the tightest stack a query runs on: the wasm32-wasip2
+/// 60 was sized by the tightest stack a query runs on: the wasm32-wasip2
 /// component under wasmtime's default 512 KiB `max_wasm_stack`, where the
-/// grammar's recursion takes about 4 KiB per bracket and an optimized
-/// build ran out of stack at 127 brackets. 60 keeps half of it free. Each
-/// bracket also costs [`BRACKET_WEIGHT`] in [`MAX_EXPR_DEPTH`], so brackets
-/// and operator chains cannot add up past either limit.
+/// combinator grammar took about 4 KiB per bracket and ran out of stack at
+/// 127 brackets. The hand-written grammar takes far less per bracket
+/// (`test_parse_deepest_nesting_fits_a_small_stack` parses the deepest
+/// query allowed on a small thread in an unoptimized build), and the limit
+/// is kept so that the queries accepted are unchanged. Each bracket also
+/// costs [`BRACKET_WEIGHT`] in [`MAX_EXPR_DEPTH`], so brackets and operator
+/// chains cannot add up past either limit.
 ///
-/// STACK SAFETY: the cap alone is not what keeps recursion safe — frame
-/// sizes drift with toolchains (Rust 1.97's debug frames grew enough
-/// that even 50 levels overflowed a 2 MiB cargo-test thread where 1.96
-/// handled 100+). On native targets [`parse`] therefore runs the
-/// recursive grammar on a dedicated [`PARSE_STACK_SIZE`] thread, making
-/// the depth budget explicit instead of inherited from whichever thread
-/// happens to call it (main = 8 MiB, cargo-test/rayon workers = 2 MiB).
-/// On wasm32 there are no threads; the pre-scan cap and the engine's own
-/// stack limits apply as before.
+/// The grammar bounds its own recursion as well (`grammar::MAX_RECURSION`),
+/// whatever this pre-scan lets through, so [`parse`] runs on the caller's
+/// stack.
 const MAX_NESTING_DEPTH: usize = 60;
-
-/// Stack size for the dedicated parse thread on native targets. Sized
-/// for `MAX_NESTING_DEPTH` recursion levels at worst-case (debug-build)
-/// frame sizes with generous headroom.
-#[cfg(not(target_arch = "wasm32"))]
-const PARSE_STACK_SIZE: usize = 16 * 1024 * 1024;
 
 /// Byte offset at which parenthesis nesting first exceeds
 /// [`MAX_NESTING_DEPTH`], or `None` if the input stays within the bound.
@@ -68,9 +43,9 @@ const PARSE_STACK_SIZE: usize = 16 * 1024 * 1024;
 /// Parens inside string literals (`"..."` / `'...'`) are skipped so they
 /// don't count — matching the grammar, which treats them as opaque string
 /// bytes rather than expression delimiters. String lexing here MUST agree
-/// with [`string_literal`] (upstream semantics, #1797): backslash is an
-/// ordinary byte (never an escape), and `''` continues a single-quoted
-/// string. Pinned by the MAX_NESTING_DEPTH-straddling guards in
+/// with the grammar's string literal (`Input::quoted_string`; upstream
+/// semantics, #1797): backslash is an ordinary byte (never an escape), and
+/// `''` continues a single-quoted string. Pinned by the MAX_NESTING_DEPTH-straddling guards in
 /// `string_literal_escapes_test.rs`. (A third, DELIBERATELY divergent
 /// string scanner exists: `completions::tokenize_bql`, a heuristic
 /// completion-context tokenizer that only understands double quotes —
@@ -79,7 +54,7 @@ const PARSE_STACK_SIZE: usize = 16 * 1024 * 1024;
 /// A run of unary `-` counts toward the same depth, as each sign nests the
 /// expression after it one level: the grammar caps a run on its own, but
 /// 128 signs before each of 20 brackets would nest 2,580 levels and overflow
-/// the parse thread's stack (#2830 review). The scan cannot tell a binary
+/// the stack (#2830 review). The scan cannot tell a binary
 /// `-` from a unary one, so every `-` counts: a bracket written right after
 /// a `-` costs two levels, its own and the sign's. A chain that nests a
 /// bracket after each binary minus, `a - (b - (c - (...)))`, therefore
@@ -107,12 +82,7 @@ fn nesting_error(source: &str) -> Option<ParseError> {
         (Some(b), Some(o)) => b.min(o),
         (b, o) => b.or(o)?,
     };
-    Some(ParseError::new(
-        ParseErrorKind::SyntaxError(format!(
-            "expression nesting too deep (exceeds maximum of {limit})"
-        )),
-        offset,
-    ))
+    Some(nesting_too_deep(offset, limit))
 }
 
 /// Maximum depth of the expression tree a query may build, as bounded by
@@ -121,7 +91,7 @@ fn nesting_error(source: &str) -> Option<ParseError> {
 ///
 /// [`MAX_NESTING_DEPTH`] bounds the brackets, which is what the recursive
 /// grammar descends into. An operator chain does not recurse in the grammar
-/// (`foldl` builds it in a loop), but it builds a left-deep tree:
+/// (it is read in a loop), but it builds a left-deep tree:
 /// `a AND b AND c` is `(a AND b) AND c`, so a chain of N operators is N levels
 /// deep, and so are N stacked `NOT`s. Everything that walks the tree after the
 /// parse (planning, evaluation, header naming, `Display`, `Drop`) recurses one
@@ -468,1167 +438,125 @@ pub fn parse(source: &str) -> Result<Query, ParseError> {
     if let Some(error) = nesting_error(source) {
         return Err(error);
     }
-
-    // Run the recursive descent on a thread with an explicit, generous
-    // stack: the caller's stack budget is unknown (2 MiB on cargo-test
-    // and rayon/tokio workers) and grammar frame sizes drift across
-    // toolchains — see the note on `MAX_NESTING_DEPTH`. Scoped so
-    // `source` can be borrowed; the join panics only if the parse thread
-    // panicked, which propagates the panic as before.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("bql-parse".to_string())
-                .stack_size(PARSE_STACK_SIZE)
-                .spawn_scoped(scope, || parse_on_current_stack(source))
-                .expect("spawn bql-parse thread")
-                .join()
-                .expect("bql-parse thread panicked")
-        })
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        parse_on_current_stack(source)
-    }
+    parse_checked(source)
 }
 
-/// The recursive grammar proper — must only be called with a known-adequate
-/// stack (the dedicated thread in [`parse`], or wasm's engine stack).
-fn parse_on_current_stack(source: &str) -> Result<Query, ParseError> {
-    let (result, errs) = query_parser()
-        .then_ignore(ws())
-        .then_ignore(end())
-        .parse(source)
-        .into_output_errors();
+/// The grammar proper, on input [`nesting_error`] has passed.
+fn parse_checked(source: &str) -> Result<Query, ParseError> {
+    let mut input = Input::new(source);
+    let result: Result<Query, ()> = (|| {
+        let query = input.query()?;
+        input.ws();
+        input.end()?;
+        Ok(query)
+    })();
+    if let Some(at) = input.too_deep {
+        return Err(nesting_too_deep(at, MAX_NESTING_DEPTH));
+    }
+    let parsed = result.is_ok();
+    let errs = input.into_errors(!parsed);
 
-    // An output is not success on its own: an error emitted by `validate`
-    // leaves the output in place. Were errors ignored whenever an output
-    // exists, a query the grammar refused (a FROM modifier given twice,
-    // #2407) would run as if nothing were wrong.
-    let parsed = result.is_some();
-    if let Some(query) = result
+    // An output is not success on its own: an error emitted on the way
+    // (a FROM modifier given twice, #2407) leaves the output in place. Were
+    // errors ignored whenever an output exists, a query the grammar refused
+    // would run as if nothing were wrong.
+    if let Ok(query) = result
         && errs.is_empty()
     {
-        Ok(query)
-    } else {
-        // When every statement fails, the error reported is the last
-        // alternative's `kw` refusal at the statement keyword (`expected
-        // keyword 'PRINT'` over `SELECT`), not the one the named statement
-        // failed with further in, so ``SELECT `payee` `` read as an error in
-        // `SELECT` at position 0 (#2830). Ask the statement the keyword names
-        // for its own error instead.
-        let narrowed;
-        let errs = if !parsed
-            && errs
-                .first()
-                .is_some_and(|e| e.span().start == source.len() - source.trim_start().len())
-        {
-            narrowed = statement_errors(source);
-            if narrowed.is_empty() { errs } else { narrowed }
-        } else {
-            errs
-        };
-        // A bracket or quote never closed is what the parser trips over at
-        // its opener (`SELECT (1` read as "found '('"), so name the missing
-        // closer at the end, where it belongs.
-        if !parsed
-            && let Some(first) = errs.first()
-            && let Some(&(opened, opener)) = scan_delimiters(source)
-                .unclosed
-                .iter()
-                .find(|(at, _)| *at == first.span().start)
-        {
-            let closer = if opener == '(' { ')' } else { opener };
-            return Err(ParseError::new(
-                ParseErrorKind::SyntaxError(format!(
-                    "expected '{closer}' to close the '{opener}' at position {opened}"
-                )),
-                source.len(),
-            ));
-        }
-        let err = errs.first().map(|e| {
-            let start = e.span().start;
-            let kind = if parsed {
-                // The query parsed and a rule then refused it (`validate`), so
-                // this is that rule's own message ("a FROM modifier ... is
-                // given twice"), not a stray token: report it as written. The
-                // token-naming below is for parses that FAILED, whose custom
-                // errors are `kw`'s "expected keyword" and must not win.
-                ParseErrorKind::SyntaxError(e.to_string())
-            } else if is_operand_refusal(e) {
-                // Emitted by an operand that then parsed on, so it is no
-                // stray token either, though the query failed further in.
-                ParseErrorKind::SyntaxError(e.to_string())
-            } else if e.found().is_some() {
-                // chumsky found a concrete unexpected token: keep its rich
-                // message ("expected keyword …", "invalid number", …).
-                ParseErrorKind::SyntaxError(e.to_string())
-            } else if start >= source.len() {
-                // `found() == None` at/past the end is a genuine premature EOF.
-                ParseErrorKind::UnexpectedEof
-            } else if let Some(rest) = source.get(start..) {
-                // `found() == None` mid-input is the `end()` combinator
-                // rejecting leftover tokens after a valid prefix. The span
-                // points at the real token; name it instead of mislabeling it
-                // "unexpected end of input".
-                let token = rest.split_whitespace().next().unwrap_or(rest);
-                ParseErrorKind::SyntaxError(format!("unexpected token '{token}'"))
-            } else {
-                ParseErrorKind::SyntaxError(e.to_string())
-            };
-            ParseError::new(kind, start)
-        });
-        Err(err.unwrap_or_else(|| ParseError::new(ParseErrorKind::UnexpectedEof, 0)))
+        return Ok(query);
     }
+
+    // When every statement fails, the error kept is the last alternative's
+    // keyword refusal at the statement keyword (`expected keyword 'PRINT'`
+    // over `SELECT`), not the one the named statement failed with further
+    // in, so ``SELECT `payee` `` read as an error in `SELECT` at position 0
+    // (#2830). Ask the statement the keyword names for its own error instead.
+    let errs = if !parsed
+        && errs
+            .first()
+            .is_some_and(|e| e.span.start == source.len() - source.trim_start().len())
+    {
+        let narrowed = statement_errors(source);
+        if narrowed.is_empty() { errs } else { narrowed }
+    } else {
+        errs
+    };
+    // A bracket or quote never closed is what the parser trips over at its
+    // opener (`SELECT (1` read as "found '('"), so name the missing closer
+    // at the end, where it belongs.
+    if !parsed
+        && let Some(first) = errs.first()
+        && let Some(&(opened, opener)) = scan_delimiters(source)
+            .unclosed
+            .iter()
+            .find(|(at, _)| *at == first.span.start)
+    {
+        let closer = if opener == '(' { ')' } else { opener };
+        return Err(ParseError::new(
+            ParseErrorKind::SyntaxError(format!(
+                "expected '{closer}' to close the '{opener}' at position {opened}"
+            )),
+            source.len(),
+        ));
+    }
+    let err = errs.first().map(|e| {
+        let start = e.span.start;
+        let kind = if parsed || is_operand_refusal(e) || e.found().is_some() {
+            // The query parsed and an emitted error refused it (its own
+            // message, "a FROM modifier ... is given twice"); or an operand
+            // refused what it read and parsed on, though the query failed
+            // further in; or a concrete character was found where something
+            // else was expected ("found '`' expected ..."): as written.
+            ParseErrorKind::SyntaxError(e.to_string())
+        } else if start >= source.len() {
+            // Nothing found, at the end: a genuine premature end.
+            ParseErrorKind::UnexpectedEof
+        } else if let Some(rest) = source.get(start..) {
+            // Nothing found mid-input: a rule refused a whole token (a word
+            // that is not the keyword wanted, typically the leftover after a
+            // valid prefix). Name the token.
+            let token = rest.split_whitespace().next().unwrap_or(rest);
+            ParseErrorKind::SyntaxError(format!("unexpected token '{token}'"))
+        } else {
+            ParseErrorKind::SyntaxError(e.to_string())
+        };
+        ParseError::new(kind, start)
+    });
+    Err(err.unwrap_or_else(|| ParseError::new(ParseErrorKind::UnexpectedEof, 0)))
 }
 
-/// The errors of the one statement parser `source`'s first keyword names,
-/// run as [`query_parser`] runs it, or none when the first word names no
-/// statement. See the narrowing in [`parse_on_current_stack`].
-fn statement_errors(source: &str) -> Vec<Rich<'_, char>> {
-    fn run<'a, P>(statement: P, source: &'a str) -> Vec<Rich<'a, char>>
-    where
-        P: Parser<'a, ParserInput<'a>, (), ParserExtra<'a>>,
-    {
-        ws().ignore_then(statement)
-            .then_ignore(ws())
-            .then_ignore(just(';').or_not())
-            .then_ignore(ws())
-            .then_ignore(end())
-            .parse(source)
-            .into_errors()
-    }
+/// The nesting error at `offset`, for passing `limit`.
+fn nesting_too_deep(offset: usize, limit: usize) -> ParseError {
+    ParseError::new(
+        ParseErrorKind::SyntaxError(format!(
+            "expression nesting too deep (exceeds maximum of {limit})"
+        )),
+        offset,
+    )
+}
+
+/// The errors of the one statement `source`'s first keyword names, read as
+/// [`parse`] reads it, or none when the first word names no statement. See
+/// the narrowing in [`parse_checked`].
+fn statement_errors(source: &str) -> Vec<SyntaxError> {
     let keyword = source
         .trim_start()
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .next()
         .unwrap_or("")
         .to_ascii_uppercase();
-    match keyword.as_str() {
-        "SELECT" => run(select_query().ignored(), source),
-        "CREATE" => run(create_table_stmt().ignored(), source),
-        "INSERT" => run(insert_stmt().ignored(), source),
-        "JOURNAL" => run(journal_query().ignored(), source),
-        "BALANCES" => run(balances_query().ignored(), source),
-        "PRINT" => run(print_query().ignored(), source),
-        _ => Vec::new(),
-    }
-}
-
-/// Parse whitespace (spaces, tabs, newlines).
-fn ws<'a>() -> impl Parser<'a, ParserInput<'a>, (), ParserExtra<'a>> + Clone {
-    one_of(" \t\r\n").repeated().ignored()
-}
-
-/// Parse required whitespace.
-fn ws1<'a>() -> impl Parser<'a, ParserInput<'a>, (), ParserExtra<'a>> + Clone {
-    one_of(" \t\r\n").repeated().at_least(1).ignored()
-}
-
-/// Case-insensitive keyword parser.
-fn kw<'a>(keyword: &'static str) -> impl Parser<'a, ParserInput<'a>, (), ParserExtra<'a>> + Clone {
-    text::ident().try_map(move |s: &str, span| {
-        if s.eq_ignore_ascii_case(keyword) {
-            Ok(())
-        } else {
-            Err(Rich::custom(span, format!("expected keyword '{keyword}'")))
-        }
-    })
-}
-
-/// Parse digits.
-fn digits<'a>() -> impl Parser<'a, ParserInput<'a>, &'a str, ParserExtra<'a>> + Clone {
-    one_of("0123456789").repeated().at_least(1).to_slice()
-}
-
-/// Parse the main query.
-fn query_parser<'a>() -> impl Parser<'a, ParserInput<'a>, Query, ParserExtra<'a>> {
-    ws().ignore_then(choice((
-        create_table_stmt().map(Query::CreateTable),
-        insert_stmt().map(Query::Insert),
-        select_query().map(|sq| Query::Select(Box::new(sq))),
-        journal_query().map(Query::Journal),
-        balances_query().map(Query::Balances),
-        print_query().map(Query::Print),
-    )))
-    .then_ignore(ws())
-    .then_ignore(just(';').or_not())
-}
-
-/// Parse a SELECT query with optional subquery support.
-fn select_query<'a>() -> impl Parser<'a, ParserInput<'a>, SelectQuery, ParserExtra<'a>> {
-    recursive(|select_parser| {
-        // Subquery in FROM clause: FROM (SELECT ...)
-        let subquery_from = ws1()
-            .ignore_then(kw("FROM"))
-            .ignore_then(ws1())
-            .ignore_then(just('('))
-            .ignore_then(ws())
-            .ignore_then(select_parser)
-            .then_ignore(ws())
-            .then_ignore(just(')'))
-            .map(|sq| Some(FromClause::from_subquery(sq)));
-
-        // Table name FROM clause: FROM tablename (where tablename is not a keyword)
-        // A table name is an identifier followed by WHERE/GROUP/ORDER/HAVING/LIMIT/PIVOT or end
-        // Supports system tables like #prices, #entries
-        let table_from = ws1()
-            .ignore_then(kw("FROM"))
-            .ignore_then(ws1())
-            .ignore_then(table_identifier().try_map(|name, span| {
-                // Check if this looks like a table name (uppercase convention or doesn't look like account)
-                // Table names should not contain ':' which accounts have
-                // System tables starting with '#' are always valid
-                if !name.starts_with('#') && name.contains(':') {
-                    Err(Rich::custom(
-                        span,
-                        "table names cannot contain ':' - this looks like an account filter expression",
-                    ))
-                } else if ["OPEN", "CLOSE", "CLEAR"]
-                    .iter()
-                    .any(|kw| name.eq_ignore_ascii_case(kw))
-                {
-                    // The FROM modifiers are keywords, as in beanquery's
-                    // grammar. Read as a table, `FROM CLEAR` / `FROM CLOSE`
-                    // failed with "table 'CLEAR' does not exist" (#2406).
-                    Err(Rich::custom(span, "a FROM modifier, not a table name"))
-                } else {
-                    Ok(name)
-                }
-            }))
-            .then_ignore(
-                // Must be followed by WHERE, GROUP, ORDER, HAVING, LIMIT, PIVOT,
-                // or the end of the query: the input's end, the `)` closing a
-                // subquery, or a `;`. Without the last two, a table that ends a
-                // subquery or a statement, `FROM (SELECT ... FROM #postings)`,
-                // failed the lookahead and the parse backtracked to a syntax
-                // error at the outer `(` (#2435).
-                ws().then(choice((
-                    kw("WHERE").ignored(),
-                    kw("GROUP").ignored(),
-                    kw("ORDER").ignored(),
-                    kw("HAVING").ignored(),
-                    kw("LIMIT").ignored(),
-                    kw("PIVOT").ignored(),
-                    just(')').ignored(),
-                    just(';').ignored(),
-                    end().ignored(),
-                )))
-                .rewind(),
-            )
-            .map(|name| Some(FromClause::from_table(name)));
-
-        // Regular FROM clause
-        let regular_from = from_clause().map(Some);
-
-        kw("SELECT")
-            .ignore_then(ws1())
-            .ignore_then(
-                kw("DISTINCT")
-                    .then_ignore(ws())
-                    .or_not()
-                    .map(|d| d.is_some()),
-            )
-            .then(targets())
-            .then(
-                subquery_from
-                    .or(table_from)
-                    .or(regular_from)
-                    .or_not()
-                    .map(std::option::Option::flatten),
-            )
-            .then(where_clause().or_not())
-            .then(group_by_clause().or_not())
-            .then(having_clause().or_not())
-            // Clause order matches bean-query (#1034): ORDER BY before
-            // PIVOT BY. Pre-#1034 rledger had PIVOT BY before ORDER BY,
-            // which is bean-query-incompatible — flipping the order here
-            // gives upstream parity for queries that use both.
-            .then(order_by_clause().or_not())
-            .then(pivot_by_clause().or_not())
-            .then(limit_clause().or_not())
-            .map(
-                |(
-                    (
-                        (
-                            (((((distinct, targets), from), where_clause), group_by), having),
-                            order_by,
-                        ),
-                        pivot_by,
-                    ),
-                    limit,
-                )| {
-                    SelectQuery {
-                        distinct,
-                        targets,
-                        from,
-                        where_clause,
-                        group_by,
-                        having,
-                        pivot_by,
-                        order_by,
-                        limit,
-                    }
-                },
-            )
-    })
-}
-
-/// Parse FROM clause.
-fn from_clause<'a>() -> impl Parser<'a, ParserInput<'a>, FromClause, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("FROM"))
-        .ignore_then(ws1())
-        .ignore_then(from_modifiers())
-}
-
-/// Parse target expressions.
-fn targets<'a>() -> impl Parser<'a, ParserInput<'a>, Vec<Target>, ParserExtra<'a>> + Clone {
-    target()
-        .separated_by(ws().then(just(',')).then(ws()))
-        .at_least(1)
-        .collect()
-}
-
-/// Parse a single target.
-///
-/// A `*` target is bean-query's whole target list (`SELECT *`); rledger
-/// also takes it beside other targets (`SELECT *, account`), an extension.
-/// It is read here, before an expression, because `*` is no operand (see
-/// `primary_expr`): a `*` that an operator, a sign, `.` or `[` follows
-/// (`* * 2`, `*.x`) is not a target but a `*` used as a value, and falls
-/// through to `expr` to be refused there by name (#2871).
-fn target<'a>() -> impl Parser<'a, ParserInput<'a>, Target, ParserExtra<'a>> + Clone {
-    // A hand-written copy of what may follow an operand in `expr`: the
-    // symbols in `OPERATOR_STARTS` and these keywords. A new operator in
-    // `expr` belongs here too, with its row in
-    // `test_star_before_every_operator_is_named`, which pins that every
-    // `BinaryOperator` gets the named error.
-    let operator_follows = choice((
-        ws().then(one_of(OPERATOR_STARTS)).ignored(),
-        ws1()
-            .then(choice((
-                kw("AND"),
-                kw("OR"),
-                kw("IN"),
-                kw("IS"),
-                kw("NOT"),
-                kw("BETWEEN"),
-            )))
-            .ignored(),
-    ));
-    let wildcard = just('*')
-        .to(Expr::Wildcard)
-        .then_ignore(operator_follows.not());
-    choice((wildcard, expr()))
-        .then(
-            ws1()
-                .ignore_then(kw("AS"))
-                .ignore_then(alias_identifier())
-                .or_not(),
-        )
-        .map(|(expr, alias)| Target { expr, alias })
-}
-
-/// Parse FROM modifiers (OPEN ON, CLOSE ON, CLEAR, filter).
-fn from_modifiers<'a>() -> impl Parser<'a, ParserInput<'a>, FromClause, ParserExtra<'a>> + Clone {
-    // Each modifier consumes its LEADING separator whitespace and never its
-    // trailing whitespace, so the boundary space before a following clause
-    // (`ORDER BY`/`GROUP BY`/`WHERE`/…) is left intact for that clause's
-    // required `ws1()`. (Previously each modifier ate its trailing whitespace,
-    // which starved the following clause and turned
-    // `FROM CLOSE ON <date> ORDER BY …` into a syntax error.) `open_on` is
-    // always first, so its leading whitespace is already consumed by `FROM ` in
-    // `from_clause`.
-    let open_on = kw("OPEN")
-        .ignore_then(ws1())
-        .ignore_then(kw("ON"))
-        .ignore_then(ws1())
-        .ignore_then(date_literal());
-
-    // `CLOSE [ON] <date>`, or a bare `CLOSE`: close at the end of the ledger,
-    // which truncates nothing but still books the conversions entry, as in
-    // beanquery (#2406). `Some(None)` is the bare form.
-    //
-    // The dated form is one all-or-nothing unit: the separator, an optional
-    // `ON`, then the date. Were the separator outside it, a failed `ON` would
-    // leave the date unparsed, and `CLOSE 2024-03-01` read as a bare CLOSE
-    // with the date as a FILTER expression: the whole ledger, silently.
-    // beanquery requires `ON`; the bare-date form is accepted as the old
-    // parser intended (and never managed).
-    let close_on = ws().ignore_then(kw("CLOSE")).ignore_then(
-        ws1()
-            .ignore_then(kw("ON").then(ws1()).or_not())
-            .ignore_then(date_literal())
-            .map(Some)
-            .or(empty().to(None)),
-    );
-    let clear = ws().ignore_then(kw("CLEAR"));
-
-    // beanquery's grammar (`bql.ebnf`, `from`) puts the filter expression
-    // FIRST: `FROM <expr> [OPEN ON d] [CLOSE [ON d]] [CLEAR]`, or the
-    // modifiers alone. rledger parsed only the modifiers followed by the
-    // filter, so `FROM year = 2024 OPEN ON 2024-02-01` was a syntax error
-    // (#2407). Both orders parse now: modifiers, then the filter, then
-    // modifiers again. The old order keeps working for queries written
-    // against it; a modifier given on both sides of the filter is refused.
-    //
-    // A single sequence, not a choice between the two orders: a
-    // modifiers-first alternative succeeds on `year = 2024` and leaves
-    // ` OPEN ON ...` unparsed with no way back, and a filter-first one reads
-    // `OPEN` as a column name.
-    let modifiers = |leading_ws: bool| {
-        let open = if leading_ws {
-            ws1().ignore_then(open_on.clone()).boxed()
-        } else {
-            open_on.clone().boxed()
-        };
-        open.or_not()
-            .then(close_on.clone().or_not())
-            .then(clear.clone().or_not().map(|c| c.is_some()))
+    let statement = match keyword.as_str() {
+        "SELECT" => Statement::Select,
+        "CREATE" => Statement::CreateTable,
+        "INSERT" => Statement::Insert,
+        "JOURNAL" => Statement::Journal,
+        "BALANCES" => Statement::Balances,
+        "PRINT" => Statement::Print,
+        _ => return Vec::new(),
     };
-    modifiers(false)
-        .then(from_filter().or_not())
-        .then(modifiers(true))
-        // `validate`, not `try_map`: a failed `try_map` backtracks out of the
-        // whole FROM clause and chumsky reports "unexpected token 'FROM'";
-        // emitting here keeps the parse and reports what is actually wrong.
-        .validate(
-            |((((open1, close1), clear1), filter), ((open2, close2), clear2)), e, emitter| {
-                if (open1.is_some() && open2.is_some())
-                    || (close1.is_some() && close2.is_some())
-                    || (clear1 && clear2)
-                {
-                    emitter.emit(Rich::custom(
-                        e.span(),
-                        "a FROM modifier (OPEN ON, CLOSE, CLEAR) is given twice",
-                    ));
-                }
-                let close = close1.or(close2);
-                FromClause {
-                    open_on: open1.or(open2),
-                    close_on: close.flatten(),
-                    close: close.is_some(),
-                    clear: clear1 || clear2,
-                    filter,
-                    subquery: None,
-                    table_name: None,
-                }
-            },
-        )
-}
-
-/// Parse FROM filter expression (predicates).
-///
-/// A FROM filter is a bare expression preceded by separator whitespace, but it
-/// must not start with a following-clause keyword (`WHERE`/`GROUP`/`ORDER`/
-/// `HAVING`/`LIMIT`/`PIVOT`) — otherwise the optional filter greedily parses
-/// e.g. the `ORDER` in `FROM CLOSE ON <date> ORDER BY …` as a column reference,
-/// consuming the keyword and producing a syntax error. Peek past the leading
-/// whitespace; if a clause keyword follows, decline (leaving the boundary for
-/// that clause).
-fn from_filter<'a>() -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    let clause_keyword = choice((
-        kw("WHERE").ignored(),
-        kw("GROUP").ignored(),
-        kw("ORDER").ignored(),
-        kw("HAVING").ignored(),
-        kw("LIMIT").ignored(),
-        kw("PIVOT").ignored(),
-    ));
-    ws().ignore_then(clause_keyword.not().rewind())
-        .ignore_then(expr())
-}
-
-/// Parse WHERE clause.
-fn where_clause<'a>() -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("WHERE"))
-        .ignore_then(ws1())
-        .ignore_then(expr())
-}
-
-/// Parse GROUP BY clause.
-fn group_by_clause<'a>() -> impl Parser<'a, ParserInput<'a>, Vec<Expr>, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("GROUP"))
-        .ignore_then(ws1())
-        .ignore_then(kw("BY"))
-        .ignore_then(ws1())
-        .ignore_then(
-            expr()
-                .separated_by(ws().then(just(',')).then(ws()))
-                .at_least(1)
-                .collect(),
-        )
-}
-
-/// Parse HAVING clause (filter on aggregated results).
-fn having_clause<'a>() -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("HAVING"))
-        .ignore_then(ws1())
-        .ignore_then(expr())
-}
-
-/// Parse PIVOT BY clause (pivot table transformation).
-fn pivot_by_clause<'a>() -> impl Parser<'a, ParserInput<'a>, Vec<Expr>, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("PIVOT"))
-        .ignore_then(ws1())
-        .ignore_then(kw("BY"))
-        .ignore_then(ws1())
-        .ignore_then(
-            expr()
-                .separated_by(ws().then(just(',')).then(ws()))
-                .at_least(1)
-                .collect(),
-        )
-}
-
-/// Parse ORDER BY clause.
-fn order_by_clause<'a>() -> impl Parser<'a, ParserInput<'a>, Vec<OrderSpec>, ParserExtra<'a>> + Clone
-{
-    ws1()
-        .ignore_then(kw("ORDER"))
-        .ignore_then(ws1())
-        .ignore_then(kw("BY"))
-        .ignore_then(ws1())
-        .ignore_then(
-            order_spec()
-                .separated_by(ws().then(just(',')).then(ws()))
-                .at_least(1)
-                .collect(),
-        )
-}
-
-/// Parse a single ORDER BY spec.
-fn order_spec<'a>() -> impl Parser<'a, ParserInput<'a>, OrderSpec, ParserExtra<'a>> + Clone {
-    expr()
-        .then(
-            ws1()
-                .ignore_then(choice((
-                    kw("ASC").to(SortDirection::Asc),
-                    kw("DESC").to(SortDirection::Desc),
-                )))
-                .or_not(),
-        )
-        .map(|(expr, dir)| OrderSpec {
-            expr,
-            direction: dir.unwrap_or_default(),
-        })
-}
-
-/// Parse LIMIT clause.
-fn limit_clause<'a>() -> impl Parser<'a, ParserInput<'a>, u64, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("LIMIT"))
-        .ignore_then(ws1())
-        .ignore_then(integer())
-        .map(|n| n as u64)
-}
-
-/// Parse JOURNAL query.
-fn journal_query<'a>() -> impl Parser<'a, ParserInput<'a>, JournalQuery, ParserExtra<'a>> + Clone {
-    kw("JOURNAL")
-        .ignore_then(
-            // Account pattern is optional - can be JOURNAL or JOURNAL "pattern"
-            ws1().ignore_then(string_literal()).or_not(),
-        )
-        .then(at_function().or_not())
-        .then(
-            ws1()
-                .ignore_then(kw("FROM"))
-                .ignore_then(ws1())
-                .ignore_then(from_modifiers())
-                .or_not(),
-        )
-        .map(|((account_pattern, at_function), from)| JournalQuery {
-            account_pattern: account_pattern.unwrap_or_default(),
-            at_function,
-            from,
-        })
-}
-
-/// Parse BALANCES query.
-fn balances_query<'a>() -> impl Parser<'a, ParserInput<'a>, BalancesQuery, ParserExtra<'a>> + Clone
-{
-    // Use rewind-based lookahead so optional clauses don't consume whitespace
-    // that subsequent clauses need. Without this, `BALANCES WHERE ...` fails
-    // because at_function() consumes whitespace before failing on "WHERE" != "AT".
-    let at_fn = ws1().then(kw("AT")).rewind().ignore_then(at_function());
-
-    let from = ws1().then(kw("FROM")).rewind().ignore_then(
-        ws1()
-            .ignore_then(kw("FROM"))
-            .ignore_then(ws1())
-            .ignore_then(from_modifiers()),
-    );
-
-    kw("BALANCES")
-        .ignore_then(at_fn.or_not())
-        .then(from.or_not())
-        .then(where_clause().or_not())
-        .map(|((at_function, from), where_clause)| BalancesQuery {
-            at_function,
-            from,
-            where_clause,
-        })
-}
-
-/// Parse PRINT query.
-fn print_query<'a>() -> impl Parser<'a, ParserInput<'a>, PrintQuery, ParserExtra<'a>> + Clone {
-    kw("PRINT")
-        .ignore_then(
-            ws1()
-                .ignore_then(kw("FROM"))
-                .ignore_then(ws1())
-                .ignore_then(from_modifiers())
-                .or_not(),
-        )
-        .map(|from| PrintQuery { from })
-}
-
-/// Parse CREATE TABLE statement.
-fn create_table_stmt<'a>() -> impl Parser<'a, ParserInput<'a>, CreateTableStmt, ParserExtra<'a>> {
-    // CREATE TABLE name (col1, col2, ...) or CREATE TABLE name AS SELECT ...
-    let column_def = identifier()
-        .then(ws().ignore_then(identifier()).or_not())
-        .map(|(name, type_hint)| ColumnDef { name, type_hint });
-
-    let column_list = just('(')
-        .ignore_then(ws())
-        .ignore_then(
-            column_def
-                .separated_by(ws().ignore_then(just(',')).then_ignore(ws()))
-                .collect::<Vec<_>>(),
-        )
-        .then_ignore(ws())
-        .then_ignore(just(')'));
-
-    let as_select = ws1()
-        .ignore_then(kw("AS"))
-        .ignore_then(ws1())
-        .ignore_then(select_query())
-        .map(Box::new);
-
-    kw("CREATE")
-        .ignore_then(ws1())
-        .ignore_then(kw("TABLE"))
-        .ignore_then(ws1())
-        .ignore_then(identifier())
-        .then(ws().ignore_then(column_list).or_not())
-        .then(as_select.or_not())
-        .map(|((table_name, columns), as_select)| CreateTableStmt {
-            table_name,
-            columns: columns.unwrap_or_default(),
-            as_select,
-        })
-}
-
-/// Parse INSERT statement.
-fn insert_stmt<'a>() -> impl Parser<'a, ParserInput<'a>, InsertStmt, ParserExtra<'a>> {
-    // Column list: (col1, col2, ...)
-    let column_list = just('(')
-        .ignore_then(ws())
-        .ignore_then(
-            identifier()
-                .separated_by(ws().ignore_then(just(',')).then_ignore(ws()))
-                .collect::<Vec<_>>(),
-        )
-        .then_ignore(ws())
-        .then_ignore(just(')'));
-
-    // VALUES clause: VALUES (v1, v2), (v3, v4), ...
-    let value_row = just('(')
-        .ignore_then(ws())
-        .ignore_then(
-            expr()
-                .separated_by(ws().ignore_then(just(',')).then_ignore(ws()))
-                .collect::<Vec<_>>(),
-        )
-        .then_ignore(ws())
-        .then_ignore(just(')'));
-
-    let values_source = kw("VALUES")
-        .ignore_then(ws())
-        .ignore_then(
-            value_row
-                .separated_by(ws().ignore_then(just(',')).then_ignore(ws()))
-                .collect::<Vec<_>>(),
-        )
-        .map(InsertSource::Values);
-
-    // SELECT as source
-    let select_source = select_query().map(|sq| InsertSource::Select(Box::new(sq)));
-
-    let source = choice((values_source, select_source));
-
-    kw("INSERT")
-        .ignore_then(ws1())
-        .ignore_then(kw("INTO"))
-        .ignore_then(ws1())
-        .ignore_then(identifier())
-        .then(ws().ignore_then(column_list).or_not())
-        .then_ignore(ws())
-        .then(source)
-        .map(|((table_name, columns), source)| InsertStmt {
-            table_name,
-            columns,
-            source,
-        })
-}
-
-/// Parse AT function (e.g., AT cost, AT units).
-fn at_function<'a>() -> impl Parser<'a, ParserInput<'a>, String, ParserExtra<'a>> + Clone {
-    ws1()
-        .ignore_then(kw("AT"))
-        .ignore_then(ws1())
-        // As written: the mode is matched case-insensitively (`AtMode`).
-        .ignore_then(text::ident().map(ToString::to_string))
-}
-
-/// Parse an expression (with precedence climbing).
-#[allow(clippy::large_stack_frames)]
-fn expr<'a>() -> Boxed<'a, 'a, ParserInput<'a>, Expr, ParserExtra<'a>> {
-    recursive(|expr| {
-        // Postfix attribute/subscript access binds tighter than any
-        // operator (upstream bql.ebnf: `primary = attribute | subscript |
-        // atom`, both left-recursive on primary — here a postfix fold so
-        // `entry.meta['key']` and `a.b.c` chain, #1796). Number literals
-        // are consumed whole by `literal()` first, so `1.5` never reaches
-        // the attribute dot.
-        enum Postfix {
-            Attr(String),
-            Sub(String),
-        }
-        let postfix = choice((
-            // Whitespace is allowed on BOTH sides of the dot — upstream's
-            // tatsu grammar skips whitespace between tokens, so
-            // `entry . meta` parses there (#1800 review).
-            ws().ignore_then(just('.'))
-                .ignore_then(ws())
-                .ignore_then(identifier())
-                .map(Postfix::Attr),
-            ws().ignore_then(just('['))
-                .ignore_then(ws())
-                .ignore_then(string_literal())
-                .then_ignore(ws())
-                .then_ignore(just(']'))
-                .map(Postfix::Sub),
-        ));
-        let atom = primary_expr(expr.clone()).boxed();
-        let primary = atom
-            .clone()
-            .foldl(postfix.repeated(), |operand, p| match p {
-                Postfix::Attr(name) => Expr::Attribute {
-                    operand: Box::new(operand),
-                    name,
-                },
-                Postfix::Sub(key) => Expr::Subscript {
-                    operand: Box::new(operand),
-                    key,
-                },
-            })
-            .boxed();
-
-        // Unary signs as beanquery's grammar has them (#2830): `-` stacks
-        // (`---6` is -6, `-- 6` is 6) and may be followed by a `+`, but a `+`
-        // (`uplus: '+' atom`) takes a bare atom only, so `-+6` is -6 while
-        // `++6`, `+-6`, `+(1)` and `+x.y` are syntax errors there and here,
-        // as is any sign before `*` (the `*` atom in `primary_expr` refuses
-        // it).
-        // A run of `-` is bounded by the nesting limit, and
-        // `nesting_exceeds_limit` counts it toward the same depth as the
-        // brackets around it, so signs and brackets cannot multiply into a
-        // stack overflow.
-        let plus_atom = just('+')
-            .ignore_then(ws())
-            // Not a bracket and not a sign: `-6` reads as a literal here, but
-            // bean-query's atom has no sign, so `+-6` is refused there.
-            // bean-query's atom does include a list constant, so it takes
-            // `+(1, 2)` and `'a' IN +('a', 'b')`; rledger has no list
-            // constant outside `IN` (`SELECT (1, 2)` is refused too), so every
-            // `+(` is refused here, a known gap.
-            //
-            // The check comes first, not as `atom.and_is(..)`: `and_is`
-            // rewinds past the atom, and with it the error the `*` atom
-            // emits, so `SELECT +*` parsed.
-            .ignore_then(choice((
-                one_of("(-+").not().ignore_then(atom.clone()),
-                // A sign after the `+` (`++6`, `+-6`, `+-*`) is refused at
-                // that sign by name, and the signs and operand after it are
-                // read on so that the refusal is the error kept. Read as a
-                // run, not by recursion, so it adds no nesting.
-                one_of("-+")
-                    .then(ws())
-                    .repeated()
-                    .at_least(1)
-                    .at_most(MAX_NESTING_DEPTH)
-                    .validate(|(), e, emitter| {
-                        emitter.emit(Rich::custom(
-                            e.span(),
-                            SIGN_AFTER_PLUS,
-                        ));
-                    })
-                    .ignore_then(primary.clone()),
-            )));
-        let operand = choice((plus_atom, primary.clone()));
-        let unary = just('-')
-            .then_ignore(ws())
-            .repeated()
-            .at_most(MAX_NESTING_DEPTH)
-            .count()
-            .then(operand)
-            .map(|(negations, e)| {
-                (0..negations).fold(e, |acc, _| Expr::unary(UnaryOperator::Neg, acc))
-            })
-            .boxed();
-
-        // Multiplicative: * / %
-        //
-        // Every operator here and below (and the postfix `.` and `[`
-        // above) is copied by hand into `OPERATOR_STARTS` and `target`'s
-        // `operator_follows`, so a `*` before it gets the named error (#2880).
-        // A new operator goes there too.
-        let multiplicative = unary
-            .clone()
-            .foldl(
-                ws().ignore_then(choice((
-                    just('*').to(BinaryOperator::Mul),
-                    just('/').to(BinaryOperator::Div),
-                    just('%').to(BinaryOperator::Mod),
-                )))
-                .then_ignore(ws())
-                .then(unary)
-                .repeated(),
-                |left, (op, right)| Expr::binary(left, op, right),
-            )
-            .boxed();
-
-        // Additive: + -
-        let additive = multiplicative
-            .clone()
-            .foldl(
-                ws().ignore_then(choice((
-                    just('+').to(BinaryOperator::Add),
-                    just('-').to(BinaryOperator::Sub),
-                )))
-                .then_ignore(ws())
-                .then(multiplicative)
-                .repeated(),
-                |left, (op, right)| Expr::binary(left, op, right),
-            )
-            .boxed();
-
-        // Comparison: = != < <= > >= ~ !~ IN NOT IN BETWEEN IS NULL
-        let comparison = additive
-            .clone()
-            .then(
-                choice((
-                    // BETWEEN ... AND
-                    ws1()
-                        .ignore_then(kw("BETWEEN"))
-                        .ignore_then(ws1())
-                        .ignore_then(additive.clone())
-                        .then_ignore(ws1())
-                        .then_ignore(kw("AND"))
-                        .then_ignore(ws1())
-                        .then(additive.clone())
-                        .map(|(low, high)| ComparisonSuffix::Between(low, high)),
-                    // NOT IN - try set literal first, then fall back to expression
-                    ws1()
-                        .ignore_then(kw("NOT"))
-                        .ignore_then(ws1())
-                        .ignore_then(kw("IN"))
-                        .ignore_then(ws())
-                        .ignore_then(choice((
-                            set_literal(expr.clone()),
-                            not_a_set().ignore_then(additive.clone()),
-                        )))
-                        .map(ComparisonSuffix::NotIn),
-                    // IN - try set literal first, then fall back to expression
-                    ws1()
-                        .ignore_then(kw("IN"))
-                        .ignore_then(ws())
-                        .ignore_then(choice((
-                            set_literal(expr.clone()),
-                            not_a_set().ignore_then(additive.clone()),
-                        )))
-                        .map(ComparisonSuffix::In),
-                    // Regular comparison operators
-                    ws()
-                        .ignore_then(comparison_op())
-                        .then_ignore(ws())
-                        .then(additive)
-                        .map(|(op, right)| ComparisonSuffix::Binary(op, right)),
-                ))
-                .or_not(),
-            )
-            .map(|(left, suffix)| match suffix {
-                Some(ComparisonSuffix::Between(low, high)) => Expr::between(left, low, high),
-                Some(ComparisonSuffix::Binary(op, right)) => Expr::binary(left, op, right),
-                Some(ComparisonSuffix::In(right)) => Expr::binary(left, BinaryOperator::In, right),
-                Some(ComparisonSuffix::NotIn(right)) => {
-                    Expr::binary(left, BinaryOperator::NotIn, right)
-                }
-                None => left,
-            })
-            // IS NULL / IS NOT NULL (postfix)
-            .then(
-                ws1()
-                    .ignore_then(kw("IS"))
-                    .ignore_then(ws1())
-                    .ignore_then(choice((
-                        kw("NOT")
-                            .ignore_then(ws1())
-                            .ignore_then(kw("NULL"))
-                            .to(UnaryOperator::IsNotNull),
-                        kw("NULL").to(UnaryOperator::IsNull),
-                    )))
-                    .or_not(),
-            )
-            .map(|(expr, is_null)| {
-                if let Some(op) = is_null {
-                    Expr::unary(op, expr)
-                } else {
-                    expr
-                }
-            })
-            .boxed();
-
-        // NOT
-        let not_expr = kw("NOT")
-            .ignore_then(ws1())
-            .repeated()
-            .collect::<Vec<_>>()
-            .then(comparison)
-            .map(|(nots, e)| {
-                nots.into_iter()
-                    .fold(e, |acc, ()| Expr::unary(UnaryOperator::Not, acc))
-            })
-            .boxed();
-
-        // AND
-        let and_expr = not_expr
-            .clone()
-            .foldl(
-                ws1()
-                    .ignore_then(kw("AND"))
-                    .ignore_then(ws1())
-                    .ignore_then(not_expr)
-                    .repeated(),
-                |left, right| Expr::binary(left, BinaryOperator::And, right),
-            )
-            .boxed();
-
-        // OR (lowest precedence)
-        and_expr.clone().foldl(
-            ws1()
-                .ignore_then(kw("OR"))
-                .ignore_then(ws1())
-                .ignore_then(and_expr)
-                .repeated(),
-            |left, right| Expr::binary(left, BinaryOperator::Or, right),
-        )
-    })
-    .boxed()
-}
-
-/// Parse comparison operators (excluding IN/NOT IN which are handled specially).
-fn comparison_op<'a>() -> impl Parser<'a, ParserInput<'a>, BinaryOperator, ParserExtra<'a>> + Clone
-{
-    choice((
-        // Multi-char operators first
-        just("!=").to(BinaryOperator::Ne),
-        just("!~").to(BinaryOperator::NotRegex),
-        just("<=").to(BinaryOperator::Le),
-        just(">=").to(BinaryOperator::Ge),
-        // Single-char operators
-        just('=').to(BinaryOperator::Eq),
-        just('<').to(BinaryOperator::Lt),
-        just('>').to(BinaryOperator::Gt),
-        just('~').to(BinaryOperator::Regex),
-    ))
-}
-
-/// The guard on the expression an `IN` falls back to when [`set_literal`]
-/// fails: it refuses a bracket that [`bracket_holds_a_comma`], so that
-/// bracket is parsed once, as a set, and not again as `( expr )`.
-///
-/// That second parse could never succeed: a parenthesized expression needs
-/// its `)` right after the expression, and this bracket has a `,` at its own
-/// level first. But when the set failed (a syntax error in its first
-/// element), the retry parsed the bracket all over again, so a nest of
-/// such sets, `1 IN (1 IN (1 +, 2), 2)`, took time doubling with its depth.
-/// What a query means, and the error a refused one gets, are unchanged.
-fn not_a_set<'a>() -> impl Parser<'a, ParserInput<'a>, (), ParserExtra<'a>> + Clone {
-    custom(|inp| {
-        let before = inp.cursor();
-        let rest: &str = inp.slice_from(&before..);
-        if bracket_holds_a_comma(rest) {
-            Err(Rich::custom(
-                inp.span_since(&before),
-                "a bracket with a ',' after its first element is a set",
-            ))
-        } else {
-            Ok(())
-        }
-    })
-}
-
-/// Whether `source` opens with a `(` whose bracket holds a `,` at its own
-/// level, before the `)` that closes it: the `,` a set literal needs after
-/// its first element (see [`set_literal`]).
-///
-/// A first element is an expression, whose brackets (`(`, and `[` of a
-/// subscript) are balanced and whose commas are all inside them, so the
-/// first `,` at the bracket's own level is the one after it. Strings are
-/// skipped so a `,` or bracket in one does not count: lexed as
-/// [`string_literal`] reads them, as [`nesting_exceeds_limit`] describes
-/// (backslash is an ordinary byte, `''` continues a single-quoted string).
-/// Reads only up to the closing `)`, so a query's `IN` brackets are each
-/// read twice (by [`set_literal`] and [`not_a_set`]) per nesting level
-/// around them, of which there are at most [`MAX_NESTING_DEPTH`].
-fn bracket_holds_a_comma(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    if bytes.first() != Some(&b'(') {
-        return false;
-    }
-    let mut depth = 0usize;
-    let mut i = 1;
-    while let Some(&b) = bytes.get(i) {
-        match b {
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                loop {
-                    match bytes.get(i) {
-                        None => return false,
-                        Some(&c) if c == quote => {
-                            if quote == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
-                                i += 2;
-                                continue;
-                            }
-                            break;
-                        }
-                        Some(_) => i += 1,
-                    }
-                }
-            }
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => {
-                if depth == 0 {
-                    return false;
-                }
-                depth -= 1;
-            }
-            b',' if depth == 0 => return true,
-            _ => {}
-        }
-        i += 1;
-    }
-    false
-}
-
-/// Parse a set literal for IN operator, e.g., `('EUR', 'USD')`.
-///
-/// To distinguish from parenthesized expressions like `IN (tags)`, set literals
-/// require either:
-/// - Two or more comma-separated elements: `('EUR', 'USD')`
-/// - A single element with trailing comma: `('EUR',)`
-///
-/// This ensures `IN (tags)` is parsed as `IN <parenthesized-column>` rather than
-/// `IN <single-element-set>`.
-///
-/// The set is tried only when [`bracket_holds_a_comma`] finds a `,` at the
-/// bracket's own level, which a set needs after its first element. Without
-/// that check, a bracket with one element was parsed twice: in full here,
-/// failing at the missing `,`, then again as the parenthesized expression
-/// the `IN` falls back to. Nested, that doubled at every level, so
-/// `1 IN (1 IN (1 IN (...)))` took time exponential in its depth. With it,
-/// a bracket with no such `,` is parsed once, and the queries accepted, and
-/// what they mean, are unchanged: a set still needs that `,`, and the check
-/// finds every `,` that can follow a first element.
-fn set_literal<'a>(
-    expr: impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone + 'a,
-) -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    custom(|inp| {
-        let before = inp.cursor();
-        let rest: &str = inp.slice_from(&before..);
-        if bracket_holds_a_comma(rest) {
-            Ok(())
-        } else {
-            Err(Rich::custom(
-                inp.span_since(&before),
-                "a set needs a ',' after its first element",
-            ))
-        }
-    })
-    .ignore_then(just('('))
-    .ignore_then(ws())
-    .ignore_then(
-        // Parse first element
-        expr.clone()
-            .then(
-                // Then require either:
-                // - comma + more elements (with optional trailing comma)
-                // - trailing comma (for single-element sets)
-                ws().ignore_then(just(',')).ignore_then(ws()).ignore_then(
-                    expr.separated_by(ws().then(just(',')).then(ws()))
-                        .allow_trailing()
-                        .collect::<Vec<_>>(),
-                ),
-            )
-            .map(|(first, rest)| {
-                let mut elements = Vec::with_capacity(1 + rest.len());
-                elements.push(first);
-                elements.extend(rest);
-                elements
-            }),
-    )
-    .then_ignore(ws())
-    .then_ignore(just(')'))
-    .map(Expr::Set)
-}
-
-/// Parse primary expressions.
-fn primary_expr<'a>(
-    expr: impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone + 'a,
-) -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    choice((
-        // Parenthesized expression
-        just('(')
-            .ignore_then(ws())
-            .ignore_then(expr.clone())
-            .then_ignore(ws())
-            .then_ignore(just(')'))
-            .map(|e| Expr::Paren(Box::new(e))),
-        // Literals MUST come before the column/function branch: a bare
-        // identifier otherwise greedily parses `TRUE`/`FALSE`/`NULL` as a column
-        // name, so those literals were unreachable in expression position. The
-        // literal parser only matches the reserved keywords plus number/string/
-        // date literals, so ordinary column and function names still fall
-        // through to `function_call_or_column`.
-        literal().map(|literal| {
-            note_literal_parsed();
-            Expr::Literal(literal)
-        }),
-        // Function call or column reference (must come before wildcard check)
-        // Pass expr to allow nested function calls like units(sum(position))
-        function_call_or_column(expr),
-        // `*` is no operand: bean-query 0.2.0's grammar takes it only as the
-        // whole target list and as a call's only argument (`count(*)`), and
-        // refuses `1 + *`, `(*)`, `*.x` and `-*` as syntax errors (#2871).
-        // `WHERE 1 + *` used to parse and give no rows, with no error. The
-        // places that take a `*` read it before reaching an expression
-        // (`target`, `function_args`); one that gets here is parsed only so
-        // that the error, kept by `validate`, names it.
-        just('*').validate(|_, e, emitter| {
-            emitter.emit(Rich::custom(e.span(), STAR_IS_NOT_A_VALUE));
-            Expr::Wildcard
-        }),
-    ))
+    let mut input = Input::new(source);
+    let failed = input.statement_to_end(statement).is_err();
+    input.into_errors(failed)
 }
 
 #[cfg(test)]
@@ -1664,8 +592,8 @@ const STAR_IS_NOT_A_VALUE: &str = "'*' is not a value: it stands only for the wh
 /// The error for a sign after a unary `+` (`++6`, `+-*`).
 const SIGN_AFTER_PLUS: &str = "a '+' sign takes a bare value, not another sign after it";
 
-/// The error for a value after a call's `*` (`count(* 1)`, #2880). The
-/// generic error listed `,` among what may follow the `*`, which it may not.
+/// The error for a value after a call's `*` (`count(* 1)`, #2880). A generic
+/// error listed `,` among what may follow the `*`, which it may not.
 const STAR_STANDS_ALONE: &str =
     "expected ')' after the '*': it stands alone in a call such as count(*)";
 
@@ -1674,394 +602,16 @@ const STAR_STANDS_ALONE: &str =
 /// raises at the value after it ([`STAR_STANDS_ALONE`]). Such an error names
 /// what is wrong where it is, so it is reported as written even when a later
 /// part of the query also fails to parse (``SELECT -*, `x` ``).
-fn is_operand_refusal(error: &Rich<'_, char>) -> bool {
-    matches!(
-        error.reason(),
-        RichReason::Custom(message)
-            if message == STAR_IS_NOT_A_VALUE
-                || message == SIGN_AFTER_PLUS
-                || message == STAR_STANDS_ALONE
-    )
-}
-
-/// Parse function call, window function, or column reference.
-fn function_call_or_column<'a>(
-    expr: impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone + 'a,
-) -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    // The name as written: a function keeps it (its lookup is
-    // case-insensitive and its header echoes the source), a column is
-    // folded to lower case like every other unquoted identifier (#2577).
-    text::ident()
-        .map(ToString::to_string)
-        .then(
-            ws().ignore_then(just('('))
-                .ignore_then(ws())
-                .ignore_then(function_args(expr))
-                .then_ignore(ws())
-                .then_ignore(just(')'))
-                .or_not(),
-        )
-        .then(
-            // Optional OVER clause for window functions
-            ws1()
-                .ignore_then(kw("OVER"))
-                .ignore_then(ws())
-                .ignore_then(just('('))
-                .ignore_then(ws())
-                .ignore_then(window_spec())
-                .then_ignore(ws())
-                .then_ignore(just(')'))
-                .or_not(),
-        )
-        .map(|((name, args), over)| {
-            if let Some(args) = args {
-                if let Some(window_spec) = over {
-                    // Window function
-                    Expr::Window(WindowFunction {
-                        name,
-                        args,
-                        over: window_spec,
-                    })
-                } else {
-                    // Regular function
-                    Expr::Function(FunctionCall { name, args })
-                }
-            } else {
-                Expr::Column(name.to_lowercase())
-            }
-        })
-}
-
-/// Parse window specification (PARTITION BY and ORDER BY).
-fn window_spec<'a>() -> impl Parser<'a, ParserInput<'a>, WindowSpec, ParserExtra<'a>> + Clone {
-    let partition_by = kw("PARTITION")
-        .ignore_then(ws1())
-        .ignore_then(kw("BY"))
-        .ignore_then(ws1())
-        .ignore_then(
-            simple_arg()
-                .separated_by(ws().then(just(',')).then(ws()))
-                .at_least(1)
-                .collect::<Vec<_>>(),
-        )
-        .then_ignore(ws());
-
-    let window_order_by = kw("ORDER")
-        .ignore_then(ws1())
-        .ignore_then(kw("BY"))
-        .ignore_then(ws1())
-        .ignore_then(
-            window_order_spec()
-                .separated_by(ws().then(just(',')).then(ws()))
-                .at_least(1)
-                .collect::<Vec<_>>(),
-        );
-
-    partition_by
-        .or_not()
-        .then(window_order_by.or_not())
-        .map(|(partition_by, order_by)| WindowSpec {
-            partition_by,
-            order_by,
-        })
-}
-
-/// Parse ORDER BY spec within window (simple version).
-fn window_order_spec<'a>() -> impl Parser<'a, ParserInput<'a>, OrderSpec, ParserExtra<'a>> + Clone {
-    simple_arg()
-        .then(
-            ws1()
-                .ignore_then(choice((
-                    kw("ASC").to(SortDirection::Asc),
-                    kw("DESC").to(SortDirection::Desc),
-                )))
-                .or_not(),
-        )
-        .map(|(expr, dir)| OrderSpec {
-            expr,
-            direction: dir.unwrap_or_default(),
-        })
-}
-
-/// Parse function arguments.
-fn function_args<'a>(
-    expr: impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone + 'a,
-) -> impl Parser<'a, ParserInput<'a>, Vec<Expr>, ParserExtra<'a>> + Clone {
-    // A `*` alone (`count(*)`), as bean-query's grammar has it
-    // (`function: fname '(' asterisk ')'`); any other `*` is an operand and
-    // refused by `primary_expr` (`count(1 + *)`, `count(*, 1)`, #2871).
-    let wildcard = just('*')
-        .then_ignore(ws().then(just(')')).rewind())
-        .to(vec![Expr::Wildcard]);
-    // A `*` and then a value, not an operator, `,` or `)` (`count(* 1)`):
-    // name the `)` the lone `*` needs, at the value, where the generic error
-    // listed `,` too (#2880). The value is parsed, and the error kept by
-    // `validate`, so that the call parses on and the error survives; a
-    // failing branch's error loses to the other branches'. Anything else
-    // after the `*` is left to the expression branch, which refuses the `*`
-    // by name.
-    let star_then_value = just('*')
-        .ignore_then(ws())
-        .ignore_then(
-            any()
-                .filter(|c: &char| *c != ')' && *c != ',' && !OPERATOR_STARTS.contains(*c))
-                .rewind(),
-        )
-        .ignore_then(expr.clone().map_with(|_, e| e.span()))
-        .validate(|span, _, emitter| {
-            emitter.emit(Rich::custom(span, STAR_STANDS_ALONE));
-            vec![Expr::Wildcard]
-        });
-    // Otherwise empty args or comma-separated full expressions
-    // This enables nested function calls like units(sum(position))
-    choice((
-        wildcard,
-        star_then_value,
-        expr.separated_by(ws().then(just(',')).then(ws())).collect(),
-    ))
-}
-
-/// The characters an operator (or the postfix `.` and `[`) after an operand
-/// in `expr` starts with. Kept beside the operators' definitions by hand
-/// (the `multiplicative`, `additive` and `comparison` folds, and the
-/// postfix loop); `test_star_before_every_operator_is_named` pins it.
-const OPERATOR_STARTS: &str = ".[*/%+-=<>!~";
-
-/// Parse a simple argument of a window's `PARTITION BY` or `ORDER BY`
-/// (column or literal).
-///
-/// A `*` is no value there either (#2880): it is parsed only so that the
-/// error, kept by `validate`, names it, as `primary_expr` does.
-fn simple_arg<'a>() -> impl Parser<'a, ParserInput<'a>, Expr, ParserExtra<'a>> + Clone {
-    choice((
-        just('*').validate(|_, e, emitter| {
-            emitter.emit(Rich::custom(e.span(), STAR_IS_NOT_A_VALUE));
-            Expr::Wildcard
-        }),
-        identifier().map(Expr::Column),
-        literal().map(Expr::Literal),
-    ))
-}
-
-/// Parse a literal.
-fn literal<'a>() -> impl Parser<'a, ParserInput<'a>, Literal, ParserExtra<'a>> + Clone {
-    choice((
-        // Keywords first
-        kw("TRUE").to(Literal::Boolean(true)),
-        kw("FALSE").to(Literal::Boolean(false)),
-        kw("NULL").to(Literal::Null),
-        // Date literal (must be before number to avoid parsing year as number)
-        date_literal().map(Literal::Date),
-        // Number — Integer if no decimal point, Number otherwise
-        number_literal(),
-        // String
-        quoted_string_literal().map(Literal::String),
-    ))
-}
-
-/// Parse an unquoted identifier (column, attribute, table or alias name),
-/// folded to lower case.
-///
-/// bean-query folds every unquoted identifier to lower case
-/// (`def unquoted_identifier(self, value): return value.lower()` in its
-/// parser semantics), so `SELECT ACCOUNT` reads the `account` column and
-/// `AS Total` names the result `total`. Read case-sensitively, `ACCOUNT`
-/// was an unknown column (#2577). Keywords were already case-insensitive
-/// (`kw`).
-///
-/// A FUNCTION name keeps its spelling, see [`function_call_or_column`]:
-/// lookup is case-insensitive there, and the header echoes the source
-/// text, as bean-query's does (`SUM(position)` heads `SUM(position)`).
-fn identifier<'a>() -> impl Parser<'a, ParserInput<'a>, String, ParserExtra<'a>> + Clone {
-    text::ident().map(str::to_lowercase)
-}
-
-/// Parse a double-quoted identifier, case kept: `"2023"`, `"Net Worth"`.
-///
-/// bean-query's grammar: `quoted_identifier = /\"((?:[^\"]|\"\")+)\"/`,
-/// with `""` standing for one `"` (`value.replace('""', '"')`). It is not
-/// folded to lower case and may hold any character, a leading digit or a
-/// space included, which is what an unquoted name cannot (#2577).
-fn quoted_identifier<'a>() -> impl Parser<'a, ParserInput<'a>, String, ParserExtra<'a>> + Clone {
-    just('"')
-        .ignore_then(
-            choice((just("\"\"").to('"'), none_of('"')))
-                .repeated()
-                .at_least(1)
-                .collect::<String>(),
-        )
-        .then_ignore(just('"'))
-}
-
-/// The name after `AS`: an unquoted identifier (folded to lower case) after
-/// whitespace, or a quoted one, case kept (#2577). Whitespace is optional
-/// before the quote, as in bean-query, whose tokens need no separator there.
-fn alias_identifier<'a>() -> impl Parser<'a, ParserInput<'a>, String, ParserExtra<'a>> + Clone {
-    choice((
-        ws().ignore_then(quoted_identifier()),
-        ws1().ignore_then(identifier()),
-    ))
-}
-
-/// Parse a table identifier, which can be a regular identifier or a system table
-/// starting with `#` (e.g., `#prices`, `#entries`).
-fn table_identifier<'a>() -> impl Parser<'a, ParserInput<'a>, String, ParserExtra<'a>> + Clone {
-    choice((
-        // System table: #identifier (e.g., #prices)
-        just('#')
-            .ignore_then(text::ident())
-            .map(|s: &str| format!("#{s}")),
-        // Regular table identifier, folded to lower case like every unquoted
-        // identifier (#2577), so `FROM Postings` and a table made by
-        // `CREATE TABLE Foo` (whose name `identifier` folds) are found. A
-        // `#` system table name is matched as written, as in bean-query.
-        identifier(),
-    ))
-}
-
-/// Parse a string literal.
-///
-/// Upstream beanquery's grammar is quote-stripping ONLY (#1797):
-///
-/// ```text
-/// string = /\"[^\"]*\"|\'(?:[^\']|\'\')*\'/    (bql.ebnf)
-/// def string(value): return value[1:-1]        (parser semantics)
-/// ```
-///
-/// A backslash is an ordinary byte — `'\)'` must reach `subst()` as the
-/// two characters `\)`, not be collapsed to `)` (which turns a valid
-/// regex into "unopened group"). A doubled `''` lets a single-quoted
-/// string continue past a quote but is kept VERBATIM — upstream's own
-/// `parser_test.py` pins `'rainy''day'` -> `rainy''day`. Double-quoted
-/// strings have no escapes at all and end at the first `"`.
-/// [`string_literal`] keeping the quote character the source used.
-///
-/// Only the literal-expression site needs the style -- headers echo it
-/// (#2176) -- so the other callers stay on the plain-`String` wrapper below.
-fn quoted_string_literal<'a>()
--> impl Parser<'a, ParserInput<'a>, QuotedString, ParserExtra<'a>> + Clone {
-    let double_quoted = just('"')
-        .ignore_then(
-            none_of("\"")
-                .ignored()
-                .repeated()
-                .to_slice()
-                .map(ToString::to_string),
-        )
-        .then_ignore(just('"'))
-        .map(|v| QuotedString::parsed(v, QuoteStyle::Double));
-
-    let single_quoted = just('\'')
-        .ignore_then(
-            just("''")
-                .ignored()
-                .or(none_of("'").ignored())
-                .repeated()
-                .to_slice()
-                .map(ToString::to_string),
-        )
-        .then_ignore(just('\''))
-        .map(|v| QuotedString::parsed(v, QuoteStyle::Single));
-
-    choice((double_quoted, single_quoted))
-}
-
-fn string_literal<'a>() -> impl Parser<'a, ParserInput<'a>, String, ParserExtra<'a>> + Clone {
-    // Delegates so there is ONE grammar for a string literal. The two arms
-    // were duplicated here and in `quoted_string_literal`; a fix applied to
-    // one and not the other would make a literal parse differently depending
-    // on which caller reached it.
-    //
-    // Double-quoted: body is everything up to the first `"`. Single-quoted
-    // (SQL-style): `''` continues the string and stays as-is in the value;
-    // anything else ends at the first `'`.
-    quoted_string_literal().map(|q| q.value().to_string())
-}
-
-/// Parse a date literal (YYYY-MM-DD).
-fn date_literal<'a>() -> impl Parser<'a, ParserInput<'a>, NaiveDate, ParserExtra<'a>> + Clone {
-    digits()
-        .then_ignore(just('-'))
-        .then(digits())
-        .then_ignore(just('-'))
-        .then(digits())
-        .try_map(|((year, month), day): ((&str, &str), &str), span| {
-            let year: i32 = year
-                .parse()
-                .map_err(|_| Rich::custom(span, "invalid year"))?;
-            let month: u32 = month
-                .parse()
-                .map_err(|_| Rich::custom(span, "invalid month"))?;
-            let day: u32 = day.parse().map_err(|_| Rich::custom(span, "invalid day"))?;
-            rustledger_core::naive_date(year, month, day)
-                .ok_or_else(|| Rich::custom(span, "invalid date"))
-        })
-}
-
-/// Parse a numeric literal as either `Literal::Integer` (no fractional part) or
-/// `Literal::Number` (has a fractional part, or whole-number value exceeds i64).
-///
-/// Distinguishing integer from decimal at the parser level matches BQL/SQL
-/// semantics and lets functions that strictly require integer arguments
-/// (e.g. `ROOT(account, n)`, `SUBSTR(s, start, len)`) work with literal
-/// arguments. See issue #938.
-///
-/// A dot may start or end a decimal, as in beanquery (#2830): `.5` is 0.5 and
-/// `5.` is the decimal 5. A lone `.` is not a number.
-fn number_literal<'a>() -> impl Parser<'a, ParserInput<'a>, Literal, ParserExtra<'a>> + Clone {
-    // `5`, `5.5` or `5.` (the digits after the dot may be absent) ...
-    let int_first = digits()
-        .then(just('.').ignore_then(digits().or_not()).or_not())
-        .map(|(int_part, frac): (&str, Option<Option<&str>>)| (Some(int_part), frac));
-    // ... or `.5` (no digits before the dot, at least one after).
-    let dot_first = just('.')
-        .ignore_then(digits())
-        .map(|frac: &str| (None, Some(Some(frac))));
-    just('-')
-        .or_not()
-        .then(choice((int_first, dot_first)))
-        .try_map(
-            |(neg, (int_part, frac_part)): (Option<char>, (Option<&str>, Option<Option<&str>>)),
-             span| {
-                let mut s = String::new();
-                if neg.is_some() {
-                    s.push('-');
-                }
-                s.push_str(int_part.unwrap_or("0"));
-                match frac_part {
-                    None => match s.parse::<i64>() {
-                        Ok(i) => Ok(Literal::Integer(i)),
-                        // Whole-number value out of i64 range — fall back to Decimal.
-                        Err(_) => Decimal::from_str(&s)
-                            .map(Literal::Number)
-                            .map_err(|_| Rich::custom(span, "invalid number")),
-                    },
-                    Some(frac) => {
-                        // `5.` is the decimal 5, as `Decimal('5.')` is.
-                        if let Some(frac) = frac {
-                            s.push('.');
-                            s.push_str(frac);
-                        }
-                        Decimal::from_str(&s)
-                            .map(Literal::Number)
-                            .map_err(|_| Rich::custom(span, "invalid number"))
-                    }
-                }
-            },
-        )
-}
-
-/// Parse an integer.
-fn integer<'a>() -> impl Parser<'a, ParserInput<'a>, i64, ParserExtra<'a>> + Clone {
-    digits().try_map(|s: &str, span| {
-        s.parse::<i64>()
-            .map_err(|_| Rich::custom(span, "invalid integer"))
+fn is_operand_refusal(error: &SyntaxError) -> bool {
+    error.custom_message().is_some_and(|message| {
+        message == STAR_IS_NOT_A_VALUE || message == SIGN_AFTER_PLUS || message == STAR_STANDS_ALONE
     })
 }
-
 #[cfg(test)]
 mod tests {
+    use super::grammar::bracket_holds_a_comma;
     use super::*;
+    use crate::ast::{BinaryOperator, Expr, Literal, SortDirection, UnaryOperator};
     use rust_decimal_macros::dec;
 
     #[test]
@@ -3233,7 +1783,7 @@ mod tests {
         assert!(parse(&src).is_ok(), "string-literal query should parse");
     }
 
-    /// Parse `source` as [`parse`] does, on a thread with [`PARSE_STACK_SIZE`]
+    /// Parse `source` as [`parse`] does, on a thread with 16 MiB
     /// of stack, letting the grammar read at most `budget` literals. `None`
     /// if it needed more: the parse thread panics at the budget, so a parse
     /// that re-reads its input exponentially fails here at once rather than
@@ -3241,13 +1791,13 @@ mod tests {
     fn parse_within_literal_budget(source: &str, budget: usize) -> Option<bool> {
         std::thread::scope(|scope| {
             std::thread::Builder::new()
-                .stack_size(PARSE_STACK_SIZE)
+                .stack_size(16 * 1024 * 1024)
                 .spawn_scoped(scope, || {
                     LITERAL_BUDGET.with(|b| b.set(Some(budget)));
                     if nesting_error(source).is_some() {
                         return false;
                     }
-                    parse_on_current_stack(source).is_ok()
+                    parse_checked(source).is_ok()
                 })
                 .expect("spawn parse thread")
                 .join()
@@ -3357,5 +1907,169 @@ mod tests {
         assert!(!bracket_holds_a_comma("(x['a,b'])"));
         assert!(!bracket_holds_a_comma("('a,"));
         assert!(!bracket_holds_a_comma("a, b"));
+    }
+
+    /// `expr` as a fully bracketed prefix form, so a test can pin how the
+    /// parser grouped it.
+    fn sexp(expr: &Expr) -> String {
+        match expr {
+            Expr::Wildcard => "*".into(),
+            Expr::Column(name) => name.clone(),
+            Expr::Literal(Literal::Integer(n)) => n.to_string(),
+            Expr::Literal(Literal::String(s)) => format!("'{}'", s.value()),
+            Expr::Literal(other) => format!("{other:?}"),
+            Expr::Function(f) => format!(
+                "{}({})",
+                f.name,
+                f.args.iter().map(sexp).collect::<Vec<_>>().join(" ")
+            ),
+            Expr::Window(w) => format!("{}(..) over", w.name),
+            Expr::BinaryOp(op) => format!("({:?} {} {})", op.op, sexp(&op.left), sexp(&op.right)),
+            Expr::UnaryOp(op) => format!("({:?} {})", op.op, sexp(&op.operand)),
+            Expr::Paren(inner) => format!("[{}]", sexp(inner)),
+            Expr::Between { value, low, high } => {
+                format!("(Between {} {} {})", sexp(value), sexp(low), sexp(high))
+            }
+            Expr::Set(items) => format!(
+                "{{{}}}",
+                items.iter().map(sexp).collect::<Vec<_>>().join(" ")
+            ),
+            Expr::Attribute { operand, name } => format!("(. {} {name})", sexp(operand)),
+            Expr::Subscript { operand, key } => format!("([] {} '{key}')", sexp(operand)),
+        }
+    }
+
+    /// The grouping of `SELECT <expr>`.
+    fn grouping(expr: &str) -> String {
+        let query = format!("SELECT {expr}");
+        match parse(&query).unwrap_or_else(|e| panic!("{query}: {e}")) {
+            Query::Select(sel) => sexp(&sel.targets[0].expr),
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+
+    /// Operator precedence, loosest first: `OR`, `AND`, `NOT`, the
+    /// comparisons (`= != < <= > >= ~ !~ IN NOT IN BETWEEN`, then a postfix
+    /// `IS [NOT] NULL`), `+ -`, `* / %`, unary `-`/`+`, and the postfix `.`
+    /// and `[...]`. Binary operators associate to the left; a comparison
+    /// takes one comparison operator, so `a = b = c` is no expression.
+    #[test]
+    fn test_parse_operator_precedence_and_associativity() {
+        for (expr, expected) in [
+            ("a OR b AND c", "(Or a (And b c))"),
+            ("a AND b OR c", "(Or (And a b) c)"),
+            ("a OR b OR c", "(Or (Or a b) c)"),
+            ("a AND b AND c", "(And (And a b) c)"),
+            ("NOT a AND b", "(And (Not a) b)"),
+            ("NOT a OR b", "(Or (Not a) b)"),
+            ("NOT NOT a", "(Not (Not a))"),
+            ("NOT a = b", "(Not (Eq a b))"),
+            ("a = b AND c != d", "(And (Eq a b) (Ne c d))"),
+            ("a + b = c * d", "(Eq (Add a b) (Mul c d))"),
+            ("a < b + 1", "(Lt a (Add b 1))"),
+            ("a + b * c", "(Add a (Mul b c))"),
+            ("a * b + c", "(Add (Mul a b) c)"),
+            ("a - b - c", "(Sub (Sub a b) c)"),
+            ("a - b + c", "(Add (Sub a b) c)"),
+            ("a / b * c", "(Mul (Div a b) c)"),
+            ("a % b + c", "(Add (Mod a b) c)"),
+            ("a * (b + c)", "(Mul a [(Add b c)])"),
+            ("-a * b", "(Mul (Neg a) b)"),
+            ("--a", "(Neg (Neg a))"),
+            ("-a.b", "(Neg (. a b))"),
+            ("3--2", "(Sub 3 (Neg 2))"),
+            ("a.b['k'].c", "(. ([] (. a b) 'k') c)"),
+            ("a = b IS NULL", "(IsNull (Eq a b))"),
+            ("a + 1 IS NOT NULL", "(IsNotNull (Add a 1))"),
+            ("NOT a IS NULL", "(Not (IsNull a))"),
+            (
+                "a BETWEEN b + 1 AND c AND d",
+                "(And (Between a (Add b 1) c) d)",
+            ),
+            ("a IN (1, 2) AND b", "(And (In a {1 2}) b)"),
+            ("a NOT IN (1,) OR b", "(Or (NotIn a {1}) b)"),
+            ("a IN b + c", "(In a (Add b c))"),
+            ("a ~ 'x' OR b !~ 'y'", "(Or (Regex a 'x') (NotRegex b 'y'))"),
+            ("a <= b", "(Le a b)"),
+            ("a >= b", "(Ge a b)"),
+            ("f(a + b, c) * 2", "(Mul f((Add a b) c) 2)"),
+        ] {
+            assert_eq!(grouping(expr), expected, "{expr}");
+        }
+        for expr in ["a = b = c", "a < b > c", "a IN (1, 2) IN (3, 4)"] {
+            assert!(parse(&format!("SELECT {expr}")).is_err(), "{expr}");
+        }
+    }
+
+    /// `n` subqueries, each in the FROM of the one around it.
+    fn subqueries(n: usize) -> String {
+        (0..n).fold("SELECT x".to_string(), |inner, _| {
+            format!("SELECT x FROM ({inner})")
+        })
+    }
+
+    /// Run `f` on a thread with `stack` bytes of stack.
+    fn on_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn_scoped(scope, f)
+                .expect("spawn test thread")
+                .join()
+                .expect("test thread panicked")
+        })
+    }
+
+    /// The stack the deepest query [`parse`] accepts must fit in, in this
+    /// (unoptimized) test build. `parse` runs on the caller's stack, and a
+    /// cargo-test or rayon worker thread has 2 MiB.
+    const SMALL_STACK: usize = 1024 * 1024;
+
+    /// Every bracketed shape at the deepest nesting the limits accept parses
+    /// on [`SMALL_STACK`].
+    #[test]
+    fn test_parse_deepest_nesting_fits_a_small_stack() {
+        let n = MAX_NESTING_DEPTH;
+        let shapes = [
+            format!("SELECT {}1{}", "(".repeat(n), ")".repeat(n)),
+            format!("SELECT {}x{}", "abs(".repeat(n), ")".repeat(n)),
+            format!("SELECT {}1{}", "1 IN (".repeat(n - 5), ", 2)".repeat(n - 5)),
+            subqueries(n),
+            format!(
+                "SELECT x WHERE {}a = 1{}",
+                "(NOT ".repeat(n / 2),
+                ")".repeat(n / 2)
+            ),
+        ];
+        for shape in shapes {
+            let result = on_stack(SMALL_STACK, || parse(&shape).map(drop));
+            assert!(result.is_ok(), "{}...: {result:?}", &shape[..60]);
+        }
+    }
+
+    /// 10,000 nested brackets are refused with the nesting error, on a small
+    /// stack: by the pre-scan in [`parse`], and by the grammar's own
+    /// recursion bound when the grammar is handed them directly.
+    #[test]
+    fn test_parse_10000_nested_brackets_on_a_small_stack() {
+        let n = 10_000;
+        for query in [
+            format!("SELECT {}1{}", "(".repeat(n), ")".repeat(n)),
+            format!("SELECT {}x{}", "abs(".repeat(n), ")".repeat(n)),
+            subqueries(n),
+            format!("SELECT {}1{}", "1 IN (".repeat(n), ", 2)".repeat(n)),
+        ] {
+            for (via, result) in [
+                ("parse", on_stack(SMALL_STACK, || parse(&query))),
+                ("grammar", on_stack(SMALL_STACK, || parse_checked(&query))),
+            ] {
+                let err = result.expect_err("nesting past the limit");
+                assert!(
+                    err.to_string().contains("nesting too deep"),
+                    "{via}: {}...: {err}",
+                    &query[..40]
+                );
+            }
+        }
     }
 }

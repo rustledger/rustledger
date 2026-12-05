@@ -1,0 +1,1 @@
+SELECT _entry_meta FROM #entries

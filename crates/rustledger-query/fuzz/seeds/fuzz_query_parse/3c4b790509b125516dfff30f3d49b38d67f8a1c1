@@ -1,0 +1,1 @@
+SELECT account IN other_accounts, account NOT IN other_accounts, 'A' IN other_accounts, 'B' IN other_accounts, 'Z' IN other_accounts, account IN accounts, 'Z' NOT IN accounts, payee IN other_accounts

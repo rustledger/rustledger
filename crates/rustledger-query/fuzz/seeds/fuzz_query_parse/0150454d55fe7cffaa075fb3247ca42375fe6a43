@@ -1,0 +1,1 @@
+SELECT SUM(number) PIVOT BY currency, account

@@ -1,0 +1,1 @@
+INSERT INTO prices VALUES ('food', 10), ('food', 20), ('transport', 15), ('transport', 25)

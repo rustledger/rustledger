@@ -1,0 +1,1 @@
+SELECT type, tags IS NULL, links IS NULL, length(tags), str(tags) FROM #entries

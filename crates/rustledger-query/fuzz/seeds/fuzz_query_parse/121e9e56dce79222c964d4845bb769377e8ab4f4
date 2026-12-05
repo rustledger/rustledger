@@ -1,0 +1,1 @@
+SELECT CONVERT('100 usd', 'EUR') WHERE account = 'Assets:Bank'SELECT flag, payee, narration FROM #entries WHERE type = 'open'

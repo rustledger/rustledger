@@ -1,0 +1,1 @@
+SELECT account, MIN(number) OVER (PARTITION BY account), MAX(number) OVER (PARTITION BY account) ORDER BY account

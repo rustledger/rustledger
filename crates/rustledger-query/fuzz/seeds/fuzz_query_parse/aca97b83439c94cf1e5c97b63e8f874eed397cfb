@@ -1,0 +1,1 @@
+SELECT filter_currency(position, 'MAD'), filter_currency(position, 'EUR') WHERE account = 'Expenses:Food' AND narration = 'Fruit'

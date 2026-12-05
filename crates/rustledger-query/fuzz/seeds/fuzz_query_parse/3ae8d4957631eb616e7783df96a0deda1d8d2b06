@@ -1,0 +1,1 @@
+SELECT a FROM (SELECT account AS a, discrepancy FROM #balances)

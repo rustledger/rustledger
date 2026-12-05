@@ -1,0 +1,1 @@
+INSERT INTO FOO (NAME, amount) VALUES ('a', 1)

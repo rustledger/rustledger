@@ -1,0 +1,3 @@
+SELECT DISTINCT payee
+WHERE payee IS NOT NULL
+ORDER BY payee

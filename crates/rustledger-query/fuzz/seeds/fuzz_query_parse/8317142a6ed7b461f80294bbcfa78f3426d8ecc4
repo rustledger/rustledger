@@ -1,0 +1,1 @@
+SELECT s FROM (SELECT account, sum(position) AS s GROUP BY account) ORDER BY s

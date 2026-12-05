@@ -1,0 +1,3 @@
+SELECT safediv(number(cost(sum(position))), number(cost(sum(position)))) as ratio
+           WHERE account ~ "Cash"
+           GROUP BY accountINSERT INTO nulls_test (a) VALUES ('x'), ('y'), ('x')

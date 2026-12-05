@@ -1,0 +1,1 @@
+SELECT date, payee, MIN(payee) OVER (ORDER BY date), MAX(payee) OVER (ORDER BY date), MIN(payee) OVER () WHERE account = 'Expenses:Food' ORDER BY date, number

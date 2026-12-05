@@ -1,0 +1,1 @@
+SELECT year, account, number WHERE year IN (2023, 2024)

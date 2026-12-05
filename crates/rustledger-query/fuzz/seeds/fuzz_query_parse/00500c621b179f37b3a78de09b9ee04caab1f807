@@ -1,0 +1,1 @@
+SELECT account, date, MIN(date) OVER (PARTITION BY account), MAX(date) OVER (PARTITION BY account), MIN(date) OVER (PARTITION BY account ORDER BY date), MAX(date) OVER (PARTITION BY account ORDER BY date)

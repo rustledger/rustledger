@@ -1,0 +1,1 @@
+SELECT account, ROW_NUMBER() OVER (PARTITION BY account ORDER BY date), ROW_NUMBER() OVER (ORDER BY date, account, number), MIN(number) OVER (PARTITION BY account), MIN(number) OVER () WHERE account ~ '^Assets' ORDER BY date, account, number

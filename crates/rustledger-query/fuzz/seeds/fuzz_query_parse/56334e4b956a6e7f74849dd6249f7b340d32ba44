@@ -1,0 +1,1 @@
+SELECT weight(position) FROM (SELECT * FROM (SELECT account))SELECT weight(account) FROM (SELECT account FROM #postings) WHERE account = 'none'

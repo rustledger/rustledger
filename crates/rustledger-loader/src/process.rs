@@ -978,6 +978,9 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     #[cfg(not(feature = "plugins"))]
     let early_view: Option<Vec<Spanned<Directive>>> = None;
 
+    // Where the findings of validation, booking and the regular plugins
+    // begin: everything after the load and the synth plugins.
+    let findings_start = errors.len();
     #[cfg(feature = "validation")]
     let (directives, validation_session) = synthed.early_validate(
         validation_session,
@@ -1041,10 +1044,6 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         &raw.source_map,
     );
 
-    // Where the regular plugins' errors begin: late validation lists the
-    // missing documents here, ahead of them (`late_validate`).
-    #[cfg(feature = "validation")]
-    let regular_plugin_errors_start = errors.len();
     let (regular_applied, booking_record) = booked.apply_regular_plugins(
         booking_record,
         &raw.plugins,
@@ -1066,7 +1065,6 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         &failed,
         booking_record,
         today,
-        regular_plugin_errors_start,
         &raw.source_map,
         &mut errors,
     );
@@ -1075,6 +1073,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         regular_applied.late_validate(booking_record, &raw.source_map, &mut errors);
 
     let (finalized, booking_refused) = late_validated.finalize(failed);
+    order_findings_as_beancount(&mut errors[findings_start..]);
 
     // The text's last consumer was the pipeline above: every error location
     // is resolved by now. Drop it here when the caller asked for the memory
@@ -1412,17 +1411,8 @@ impl crate::Directives<crate::RegularPluginsApplied> {
     /// errors early held for those transactions, which late never sees, and
     /// drops the ones of transactions a regular plugin deleted (#2686).
     ///
-    /// `regular_plugin_errors_start` is where the regular plugins' errors
-    /// begin in `errors`. The missing documents (E8001) are listed there,
-    /// ahead of those errors and of every other late finding, which is where
-    /// beancount lists them: it checks document files in
-    /// `beancount.ops.documents`, a plugin it runs before the user's plugins,
-    /// and checks balances and everything else after them. So its `File does
-    /// not exist` errors come before a user plugin's errors and before a
-    /// `Balance failed` dated earlier. Late still checks the documents the
-    /// plugins produced; only the place the finding is listed follows
-    /// beancount. (v0.24.0 listed them there because it checked documents in
-    /// the early phase; #2683 moved the check to late.)
+    /// The findings are appended in the validator's order; `process` then
+    /// lists them in beancount's ([`order_findings_as_beancount`]).
     #[cfg(feature = "validation")]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn late_validate(
@@ -1433,7 +1423,6 @@ impl crate::Directives<crate::RegularPluginsApplied> {
         failed: &crate::phase::FailedBookings,
         record: Option<rustledger_booking::BookingRecord>,
         today: rustledger_core::NaiveDate,
-        regular_plugin_errors_start: usize,
         source_map: &SourceMap,
         errors: &mut Vec<LedgerError>,
     ) -> (
@@ -1463,16 +1452,7 @@ impl crate::Directives<crate::RegularPluginsApplied> {
                 session.reuse_booking(record);
             }
             let (session, phase_errors) = session.run_late_spanned(self.as_slice(), today);
-            let (documents, rest): (Vec<_>, Vec<_>) = phase_errors
-                .into_iter()
-                .partition(|e| e.code == rustledger_validate::ErrorCode::DocumentNotFound);
-            errors.splice(
-                regular_plugin_errors_start..regular_plugin_errors_start,
-                documents
-                    .iter()
-                    .map(|err| validation_error_to_ledger_error(err, source_map)),
-            );
-            ledger_errors_extend(errors, &rest, source_map);
+            ledger_errors_extend(errors, &phase_errors, source_map);
             // Harvested BEFORE `finalize()` consumes the session. Only the
             // failing assertions: a passing one has no discrepancy to report,
             // which is what beancount's `diff_amount` does too (#2180).
@@ -1574,6 +1554,53 @@ impl crate::Directives<crate::LateValidated> {
 
         (crate::Directives::new_unchecked(v), refused)
     }
+}
+
+/// Lists the findings of booking, validation and the regular plugins in the
+/// order `bean-check` (beancount 3.2.3) lists them: pass by pass, and within
+/// a pass in the order the pass found them (#3231, after #3214).
+///
+/// beancount books, runs `ops.documents` (before the user's plugins), the
+/// user's plugins, then `ops.pad` and `ops.balance`, then its validation
+/// passes in turn: open and close, active accounts, currency constraints,
+/// duplicate balances, duplicate commodities, transaction balances. Each
+/// reports in entry order, so a `Balance failed` comes before an unknown
+/// account dated earlier. rledger finds the same things in other phases
+/// (Early, booking, the regular plugins, Late, each in date order); the
+/// findings are the same, only the order they are listed in follows
+/// beancount. Black-box, from `bean-check` on ledgers with each kind
+/// (`tests/diagnostic_pass_order_test.rs` pins it).
+///
+/// One order is not beancount's: E1003 is both a second `close` (beancount's
+/// open-and-close pass) and a posting to a closed account (its active-accounts
+/// pass), told apart only by wording, so both sort as the latter. Findings
+/// beancount does not make (E1004, E3004, E5001, E10002, ...) keep their
+/// place among the others of their pass, or come last.
+fn order_findings_as_beancount(findings: &mut [LedgerError]) {
+    /// The pass a finding is listed in; a stable sort keeps the order within.
+    fn pass(e: &LedgerError) -> u8 {
+        if e.is_booking_failure() {
+            return 0;
+        }
+        match e.code.as_str() {
+            // The parser's account check, before anything is booked.
+            "E1005" => 0,
+            // Interpolation and lot matching, while booking.
+            "E3002" | "E4001" | "E4002" | "E4003" | "E4004" | "E4005" | "E4006" => 1,
+            "E8001" => 2,
+            _ if e.phase == "plugin" => 3,
+            "E2003" | "E2005" => 4,
+            "E2001" | "E2002" => 5,
+            "E1002" | "E1004" => 6,
+            "E1001" | "E1003" => 7,
+            "E5002" => 8,
+            "E2006" => 9,
+            "E5004" => 10,
+            "E3001" | "E3003" | "E3004" => 11,
+            _ => 12,
+        }
+    }
+    findings.sort_by_key(pass);
 }
 
 /// The Early validator's E3002 for `txn`, by index into `errors`: the one
@@ -2256,7 +2283,13 @@ fn dispatch_plugins(
 
     // The ledger's roots (#1964) and tolerance options (#2653): without them
     // a plugin silently judges by beancount's defaults.
-    let plugin_options = file_options.plugin_options();
+    let mut plugin_options = file_options.plugin_options();
+    // The method booking used here, over this load's own default.
+    plugin_options.booking_method = Some(
+        file_options
+            .effective_booking_method(options.booking_method)
+            .to_string(),
+    );
 
     // Dispatch each entry: resolve it to a concrete runtime, then run + apply
     // uniformly. Resolution (classification, path-security, feature-gating, the

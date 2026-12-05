@@ -180,17 +180,26 @@ impl DeviationOverlay<Lexeme> for IndentedCommentAfterGap {
 
 /// On an indented line no entry continues (an orphan, after a gap), beancount
 /// reports its indent and then each invalid token; where the line's first
-/// token is an invalid one holding a BOM, rledger's BOM diagnostic stands for
-/// both (it names the BOM), so such a line keeps rledger's own errors. After a
-/// directive that takes no indented lines (`option`, `pushtag`), rledger
-/// reports both, as beancount does, and the line is not claimed.
+/// token is an invalid one holding a BOM, rledger's BOM diagnostic (`P0026`)
+/// names that token and stands for both, so the overlay drops the indent's
+/// slot and keeps the token's, which `P0026` fills. The rest of the line is
+/// held to the reference as any line is (#3233: the overlay used to claim the
+/// whole line, so every other diagnostic of rledger's there stood too, an
+/// invalid token beancount reads as a blank or an account it reads as one).
+/// After a directive that takes no indented lines (`option`, `pushtag`),
+/// rledger reports both, as beancount does, and the slot stays.
+///
+/// The parity harness (`scripts/compat-parse-error-parity.py`,
+/// `bom_orphan_lines`) drops the same indent error from beancount's side,
+/// from beancount's own output: the two must agree, or the harness reports
+/// the line.
 pub(super) struct BomOrphanLine;
 
 impl BomOrphanLine {
-    /// The 1-based lines of `reference` (over `src`, which the reference read
-    /// whole) where an orphan line's indent error is followed right away by
-    /// an invalid token holding a BOM.
-    fn lines(src: &str, reference: &Reference) -> Vec<u32> {
+    /// The indices in `reference.slots` (over `src`, which the reference
+    /// read whole) of an orphan line's indent error followed right away by an
+    /// invalid token holding a BOM.
+    fn indent_slots(src: &str, reference: &Reference) -> Vec<usize> {
         let b = src.as_bytes();
         let holds_bom = |r: &std::ops::Range<usize>| {
             b.get(r.clone())
@@ -211,10 +220,19 @@ impl BomOrphanLine {
                 && holds_bom(&next.span)
                 && gaps.after_gap(b, s.span.start)
             {
-                out.push(s.line);
+                out.push(i);
             }
         }
         out
+    }
+
+    /// The 1-based lines of those indent errors.
+    #[cfg(test)]
+    fn lines(src: &str, reference: &Reference) -> Vec<u32> {
+        Self::indent_slots(src, reference)
+            .into_iter()
+            .map(|i| reference.slots[i].line)
+            .collect()
     }
 }
 
@@ -225,26 +243,19 @@ impl DeviationOverlay<Lexeme> for BomOrphanLine {
     fn compatibility_section(&self) -> &'static str {
         "p6-a-bom-on-an-orphan-indented-line"
     }
-    fn claim_own_lines(
-        &self,
-        src: &str,
-        _errors: &[ParseError],
-        reference: &Reference,
-        lines: &mut Vec<u32>,
-    ) {
-        // The claim hooks see the source rledger parsed: read past a byte-0
-        // BOM as the reference did, with the reference's offsets moved back
-        // into that frame.
-        let start = ByteZeroBom.input_start(src);
-        let mut moved = reference.clone();
-        if start > 0 {
-            // Its line index is of `src`, not of the frame it moves to.
-            moved.lines = std::cell::OnceCell::new();
-            for s in &mut moved.slots {
-                s.span = s.span.start - start..s.span.end - start;
-            }
+    fn transform_reference(&self, src: &str, reference: &mut Reference) {
+        let drop = Self::indent_slots(src, reference);
+        if drop.is_empty() {
+            return;
         }
-        lines.extend(Self::lines(&src[start..], &moved));
+        let mut k = 0;
+        let mut i = 0;
+        reference.slots.retain(|_| {
+            let keep = drop.get(k) != Some(&i);
+            k += usize::from(!keep);
+            i += 1;
+            keep
+        });
     }
 }
 
@@ -655,8 +666,15 @@ mod tests {
     }
 
     #[test]
-    fn test_bom_orphan_line_keeps_rledgers_errors() {
-        let lines = |src: &str| BomOrphanLine::lines(src, &reference(src, false));
+    fn test_bom_orphan_line_finds_the_indent_errors() {
+        // On beancount's own verdict, before any overlay.
+        let lines = |src: &str| {
+            use crate::cst::oracle::ReferenceOracle;
+            BomOrphanLine::lines(
+                src,
+                &super::super::BeancountOracle.reference(src, &[], false),
+            )
+        };
         assert_eq!(lines("  \u{feff}x\n"), [1]);
         assert_eq!(lines("; c\n  \u{feff}x\n"), [2]);
         assert_eq!(lines("  $x\n"), [] as [u32; 0]);
@@ -665,8 +683,38 @@ mod tests {
             lines("pushtag #a\n  \u{feff}x\npoptag #a\n"),
             [] as [u32; 0]
         );
-        // The reference keeps both of beancount's errors there.
-        assert_eq!(slot_lines("  \u{feff}x\n"), [1, 1]);
+        // The overlaid reference keeps the invalid token's slot only.
+        assert_eq!(slot_lines("  \u{feff}x\n"), [1]);
+        assert_eq!(slot_lines("pushtag #a\n  \u{feff}x\npoptag #a\n"), [2, 2]);
+    }
+
+    /// rledger's `P0026` stands for the indent and the BOM token, and the
+    /// rest of the line is held to beancount's verdict (#3233): bean-check
+    /// 3.2.3 reports, besides the indent, `Invalid token: '<BOM>x'` and `'y'`
+    /// on the first line, and `'<BOM>1.5'` and `'\x11'` on the second
+    /// (a bare `\r` is a blank to it, and `Assets:<BOM>A` an account). Each
+    /// line's other errors stood when the overlay claimed the whole line.
+    #[test]
+    fn test_parse_bom_orphan_line_reports_the_bom_for_the_indent_only() {
+        let codes = |src: &str| -> Vec<String> {
+            crate::parse(src)
+                .errors
+                .iter()
+                .map(|e| format!("P{:04}", e.kind_code()))
+                .collect()
+        };
+        assert_eq!(codes("  \u{feff}x\ry\n"), ["P0026", "P0012"]);
+        assert_eq!(codes("  \u{feff}\r\n"), ["P0026"]);
+        assert_eq!(
+            codes("  \u{feff}1.5 EUR \u{11} option Z\n"),
+            ["P0026", "P0012"]
+        );
+        // With a BOM account on the line too, the line still has beancount's
+        // two errors; rledger's account diagnostic names the BOM there
+        // (P11 reports a line's mid-file BOM once).
+        let both = codes("  \u{feff}1.5 EUR Assets:\u{feff}A \u{11} option Z\n");
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(both[1], "P0012", "{both:?}");
     }
 
     /// The lines of the stand-in slots on `src`.

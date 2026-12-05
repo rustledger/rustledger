@@ -2790,6 +2790,11 @@ impl Inventory {
     /// lots, that booked posting matched the short and no long, and became a
     /// new short. Beancount has no `AVERAGE` booking, so there is no answer
     /// of its to follow.
+    ///
+    /// The `implicit_prices` plugin, which sees booked postings and no
+    /// inventory, keeps its own copy of the `AVERAGE` half of this rule (a
+    /// posting reduces when its account holds units at cost on the opposite
+    /// side); a change to it here must reach that copy too.
     #[must_use]
     pub fn is_booking_reduction(
         &self,

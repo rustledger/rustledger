@@ -5,7 +5,7 @@ use crate::types::{
     PluginOutput, PriceAnnotationData, PriceAnnotationView, PriceData,
 };
 use rust_decimal::Decimal;
-use rustledger_core::extract_per_unit_price;
+use rustledger_core::{BookingMethod, extract_per_unit_price};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
@@ -101,6 +101,16 @@ fn cost_fingerprint(cost: &CostData, units_number: Decimal) -> Option<String> {
 /// earlier in the pipeline, the gate would over-suppress on
 /// pre-split crossing postings.
 ///
+/// An `AVERAGE` account is the exception to the lot-key test: booking
+/// writes a sale from its pool at the pool's average, dated the sale, a key
+/// no lot of the account has, so the test read every such sale as a new lot
+/// and emitted its cost as a price, which a sale from a `FIFO` account never
+/// gets. There the posting reduces when the account holds units of the
+/// opposite sign at cost, the pool it is taken from, as
+/// `Inventory::is_booking_reduction` decides it under `AVERAGE`. Beancount
+/// books no `AVERAGE` sale to compare with; it emits no price for a sale
+/// from a pool it can book (one lot), and this matches that.
+///
 /// Lots with a cost spec that carries no `number` at all (e.g. bare
 /// `{2024-01-01}` — `CostNumber` is `None`) aren't tracked in the
 /// inventory — `cost_fingerprint` returns `None` and the posting
@@ -130,6 +140,33 @@ impl NativePlugin for ImplicitPricesPlugin {
         // `Inventory.add_amount`. Used solely to detect REDUCED for
         // the cost-derived emit gate.
         let mut inventory: HashMap<LotKey, Decimal> = HashMap::new();
+
+        // The accounts that book AVERAGE, by their `open` or else the
+        // ledger's method, and the units each holds at cost per currency,
+        // long and short apart: one pool per side, as booking keeps them.
+        let ledger_method = input
+            .options
+            .booking_method
+            .as_deref()
+            .and_then(|m| m.parse::<BookingMethod>().ok())
+            .unwrap_or(BookingMethod::Strict);
+        let average: HashSet<&str> = input
+            .directives
+            .iter()
+            .filter_map(|w| match &w.data {
+                DirectiveData::Open(open) => Some(open),
+                _ => None,
+            })
+            .filter(|open| {
+                open.booking
+                    .as_deref()
+                    .and_then(|m| m.parse::<BookingMethod>().ok())
+                    .unwrap_or(ledger_method)
+                    == BookingMethod::Average
+            })
+            .map(|open| open.account.as_str())
+            .collect();
+        let mut pools: HashMap<(&str, &str), (Decimal, Decimal)> = HashMap::new();
 
         // Dedup of emitted prices by `(date, base_currency, number,
         // quote_currency)` — mirrors Python's `new_price_entry_map`
@@ -316,12 +353,28 @@ impl NativePlugin for ImplicitPricesPlugin {
                 let reduced = if let Some(c) = posting.cost.as_ref()
                     && let Some(fp) = cost_fingerprint(c, units_number)
                 {
-                    let key = (posting.account.clone(), units.currency.clone(), Some(fp));
-                    let prior = inventory.get(&key).copied().unwrap_or(Decimal::ZERO);
-                    let was_reduction = !prior.is_zero()
-                        && prior.is_sign_negative() != units_number.is_sign_negative();
-                    inventory.insert(key, prior + units_number);
-                    was_reduction
+                    if average.contains(posting.account.as_str()) {
+                        // Taken from the opposite side's pool when there is
+                        // one, whatever cost booking wrote (see above).
+                        let (long, short) = pools
+                            .entry((posting.account.as_str(), units.currency.as_str()))
+                            .or_default();
+                        let (opposite, own) = if units_number.is_sign_negative() {
+                            (long, short)
+                        } else {
+                            (short, long)
+                        };
+                        let reduces = !opposite.is_zero();
+                        *(if reduces { opposite } else { own }) += units_number;
+                        reduces
+                    } else {
+                        let key = (posting.account.clone(), units.currency.clone(), Some(fp));
+                        let prior = inventory.get(&key).copied().unwrap_or(Decimal::ZERO);
+                        let was_reduction = !prior.is_zero()
+                            && prior.is_sign_negative() != units_number.is_sign_negative();
+                        inventory.insert(key, prior + units_number);
+                        was_reduction
+                    }
                 } else {
                     false
                 };

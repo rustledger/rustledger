@@ -422,7 +422,10 @@ pub fn syntax_message(tok: Tok, expected: u64) -> String {
 /// makes in its builder (after its grammar has read the entry: an
 /// [`EntryCheck`](crate::EntryCheck), an invalid booking method) and the
 /// state errors of push/pop directives are no syntax errors, so the oracle
-/// does not model them and they stand. Decided by the error's kind and check,
+/// does not model them and they stand. They stand on an entry beancount
+/// drops for a syntax error too, where beancount builds nothing and checks
+/// nothing: rledger keeps that entry, on purpose (compatibility.md P7,
+/// overlay `kept-entries`). Decided by the error's kind and check,
 /// never by its wording, so rewording a message cannot reclassify it.
 const fn classify(e: &ParseError) -> ErrorClass {
     if e.check.is_some() {

@@ -377,9 +377,15 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
 }
 
 /// beancount drops an entry whose next column-0 line starts with an invalid
-/// token (its parser still waits for the entry's indented lines there), and
-/// with it the builder's errors; rledger keeps the entry and those errors.
-/// In the reduction trace, such an entry counts as built.
+/// token (its parser still waits for the entry's indented lines there), or
+/// whose own lines hold a syntax error, and with it the builder's errors;
+/// rledger keeps the entry under error recovery (#2932), and those errors
+/// with it. In the reduction trace, an entry of the first kind counts as
+/// built (its push or pop takes effect). The builder's errors themselves
+/// stand whatever the reference says, on either kind of entry: `classify`
+/// makes them [`ErrorClass::Other`](crate::cst::oracle::ErrorClass::Other).
+/// The parity harness leaves them out on an entry beancount drops
+/// (`keep_rledger_errors` in `scripts/compat-parse-error-parity.py`).
 pub(super) struct KeptEntries;
 
 impl DeviationOverlay<Lexeme> for KeptEntries {
@@ -387,7 +393,7 @@ impl DeviationOverlay<Lexeme> for KeptEntries {
         "kept-entries"
     }
     fn compatibility_section(&self) -> &'static str {
-        "p7-an-entry-before-an-unreadable-line"
+        "p7-an-entry-beancount-drops-for-a-syntax-error"
     }
     fn transform_reference(&self, src: &str, reference: &mut Reference) {
         let b = src.as_bytes();

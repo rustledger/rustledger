@@ -70,7 +70,7 @@ parse-error mismatches) and #3234 (harness masks).
 | P-3 | A tag line after the first posting | F | error on the transaction's first line | error on the tag line | #2575, P4 | `test_parse_tags_after_first_posting_are_reported_on_the_tag_line` | yes |
 | P-4 | An indented `;` comment after a gap | F | `syntax error, unexpected INDENT` | a comment | #3036, P5 | `test_parse_indented_comment_after_a_column_0_comment_is_accepted` | yes |
 | P-5 | A BOM on an orphan indented line | F | two errors | one `P0026` | P6 | `test_bom_orphan_line_keeps_rledgers_errors` | yes |
-| P-6 | An entry just before an unreadable line | F | entry dropped with its errors | entry kept, errors reported | #3061, P7 | `test_parse_deliberate_differences_keep_rledger_counts` | yes |
+| P-6 | An entry with a syntax error in it, or just before an unreadable line | F | entry dropped with its errors | entry kept, errors reported | #3061, #3233, P7 | `test_parse_deliberate_differences_keep_rledger_counts` | yes |
 | P-7 | Cost merging `{*}` | F | `Cost merging is not supported yet` | supported | #2802, P8, §20 | `test_parse_accepts_cost_merging_unlike_beancount` | yes |
 | P-8 | Division by zero in an expression | F | the C parser crashes (exit 139) | `invalid arithmetic expression` | #2814, P9 | `tests/invalid_value_dates.rs` | yes |
 | P-9 | An expression that overflows (`kk: 79228162514264337593543950335 * 10`) | N | evaluates it | `invalid arithmetic expression` | #2814, P9 | `test_meta_value_reports_an_overflowing_expression` | yes |
@@ -1059,13 +1059,21 @@ beancount's verdict as any line is: `  <BOM>x<CR>y` is `P0026` and an invalid
 parity harness drops beancount's indent error on such a line
 (`bom_orphan_lines`).
 
-### P7. An Entry Before an Unreadable Line
+### P7. An Entry Beancount Drops for a Syntax Error
 
-beancount drops an entry whose next column-0 line starts with an invalid
-token (its parser is still waiting for the entry's indented lines when the
-token arrives), and with it the errors its builder would report (too many
-strings, an invalid booking method). rledger keeps the entry and those
-errors. Overlay `kept-entries`.
+beancount drops an entry whose own lines hold a syntax or lexer error (a
+posting line with an invalid token, a header with a stray `#`), or whose
+next column-0 line starts with an invalid token (its parser is still waiting
+for the entry's indented lines when the token arrives), and with it the
+errors its builder would report on that entry: too many strings on the
+header, an invalid booking method, a repeated metadata key. rledger keeps
+such an entry under error recovery (issue #2932), so it reports those errors
+too, beside the syntax error, where beancount reports the syntax error only:
+`2024-01-02 * "a" "b" "c"` then `  Assets:A 1 $` is two errors here and one
+there. Overlay `kept-entries` (the builder's checks always stand in the
+reconciler, `classify`); the parity harness leaves them out on such an entry
+(`keep_rledger_errors`), and compares them on every entry beancount builds
+(issue #3233).
 
 ### P8. Cost Merging
 

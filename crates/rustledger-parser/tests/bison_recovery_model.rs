@@ -281,7 +281,10 @@ fn test_parse_lone_capital_before_cr_or_end_is_an_invalid_token() {
 ///   invalid token (bison pops it unreduced on the lexer's `YYerror`), and
 ///   with it the errors its builder raises (too many strings, a booking
 ///   method). rledger keeps the entry and its error: dropping a valid entry
-///   is a beancount bug, not copied.
+///   is a beancount bug, not copied. The same holds for an entry whose own
+///   lines hold an invalid token (compatibility.md P7, #3233): bean-check
+///   3.2.3 reports only `Invalid token: '$'` on line 3 of both of the
+///   entries below, rledger the header's check on line 2 as well.
 /// * A lone posting flag (`  !`) fails at its end of line, which beancount
 ///   reports on the next line and rledger on the flag's.
 #[test]
@@ -293,6 +296,14 @@ fn test_parse_deliberate_differences_keep_rledger_counts() {
         ),
         (
             format!("{P}2024-01-02 open Assets:B \"FOO\"\nfoo\n"),
+            vec![(2, 1), (3, 1)],
+        ),
+        (
+            format!("{P}2024-01-02 * \"a\" \"b\" \"c\"\n  Assets:A 1 $\n"),
+            vec![(2, 1), (3, 1)],
+        ),
+        (
+            format!("{P}2024-01-02 open Assets:B \"FOO\"\n  kk: 1 $\n"),
             vec![(2, 1), (3, 1)],
         ),
         (format!("{P}{T}  !\n  Assets:A 1 USD\n"), vec![(3, 1)]),

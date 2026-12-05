@@ -26,7 +26,11 @@
 //! {"id":"<id>","errors":[{"line":<line>,"code":"P0003","msg":"<message>"},...]}
 //! ```
 //!
-//! with the same lines, codes and messages as the framed form.
+//! with the same lines, codes and messages as the framed form. An error that
+//! is a check beancount's builder makes of an entry its grammar read (an
+//! [`EntryCheck`](rustledger_parser::EntryCheck), or an invalid booking
+//! method) also carries `"check":"<name>"`: the harness holds those to
+//! beancount only on the entries beancount builds (compatibility.md P7).
 //!
 //! Run with `cargo run -p rustledger-loader --no-default-features --example
 //! parse_error_lines [-- --jsonl]`; it needs no plugin runtime.
@@ -50,8 +54,12 @@ fn header(rest: &[u8]) -> io::Result<(&str, &[u8])> {
     Ok((line, &rest[end + 1..]))
 }
 
-/// The parse errors of `source`, as `(line, code, message)`.
-fn parse_errors(source: &str) -> Vec<(usize, String, String)> {
+/// One parse error: its line, code, message, and the builder check it is,
+/// if it is one.
+type Row = (usize, String, String, Option<String>);
+
+/// The parse errors of `source`.
+fn parse_errors(source: &str) -> Vec<Row> {
     let result = rustledger_parser::parse(source);
     let index = LineIndex::new(source);
     result
@@ -62,6 +70,13 @@ fn parse_errors(source: &str) -> Vec<(usize, String, String)> {
                 index.line_col(e.span.start()).0,
                 format!("P{:04}", e.kind_code()),
                 e.message(),
+                match (&e.check, &e.kind) {
+                    (Some(check), _) => Some(format!("{check:?}")),
+                    (None, rustledger_parser::ParseErrorKind::InvalidBookingMethod(_)) => {
+                        Some("InvalidBookingMethod".to_string())
+                    }
+                    (None, _) => None,
+                },
             )
         })
         .collect()
@@ -84,7 +99,7 @@ fn run_framed(input: &[u8], out: &mut impl Write) -> io::Result<()> {
         rest = &body[n..];
         let errors: Vec<serde_json::Value> = parse_errors(source)
             .into_iter()
-            .map(|(line, code, msg)| serde_json::json!([line, code, msg]))
+            .map(|(line, code, msg, _)| serde_json::json!([line, code, msg]))
             .collect();
         writeln!(out, "{}", serde_json::json!({ "id": id, "errors": errors }))?;
     }
@@ -109,7 +124,13 @@ fn run_jsonl(input: &[u8], out: &mut impl Write) -> io::Result<()> {
         };
         let errors: Vec<serde_json::Value> = parse_errors(source)
             .into_iter()
-            .map(|(line, code, msg)| serde_json::json!({ "line": line, "code": code, "msg": msg }))
+            .map(|(line, code, msg, check)| {
+                let mut e = serde_json::json!({ "line": line, "code": code, "msg": msg });
+                if let Some(check) = check {
+                    e["check"] = serde_json::Value::String(check);
+                }
+                e
+            })
             .collect();
         writeln!(out, "{}", serde_json::json!({ "id": id, "errors": errors }))?;
     }

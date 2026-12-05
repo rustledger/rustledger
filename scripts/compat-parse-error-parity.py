@@ -148,6 +148,7 @@ keys with ptadiff's key-preserving minimizer, for the report.
 
 import argparse
 import collections
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -597,18 +598,96 @@ def run_beancount(items, jobs):
 
 
 def run_rledger(binary, items):
-    """rledger's `[line, code, message]` errors for every `(id, text)`,
-    through `parse_error_lines --jsonl` (ptadiff's JSON-lines protocol)."""
-    impl = ptadiff.JsonlImplementation([binary, "--jsonl"], name="rledger")
+    """rledger's `[line, code, message, check]` errors for every `(id,
+    text)`, through `parse_error_lines --jsonl` (ptadiff's JSON-lines
+    protocol). `check` names the builder check an error is (its `check`
+    field, which ptadiff's `Error` does not keep), else None."""
+    if not items:
+        return {}
+    payload = "".join(json.dumps({"id": i, "text": t}) + "\n" for i, t in items)
+    proc = subprocess.run(
+        [binary, "--jsonl"], input=payload.encode("utf-8"), capture_output=True, check=False
+    )
+    if proc.returncode != 0:
+        sys.exit(f"error: rledger exited {proc.returncode}:\n{proc.stderr.decode()[-4000:]}")
+    stdout = proc.stdout.decode("utf-8")
     try:
-        results = impl.run(items)
+        # ptadiff checks the protocol: one answer per input, in order.
+        results = ptadiff.protocol.parse_output(stdout, [i for i, _ in items], "rledger")
     except ptadiff.ProtocolError as exc:
         sys.exit(f"error: {exc}")
-    return {cid: [[e.line, e.code, e.msg] for e in errors] for cid, errors in results.items()}
+    checks = {}
+    for line in stdout.split("\n"):
+        if line:
+            obj = json.loads(line)
+            checks[obj["id"]] = [e.get("check") for e in obj["errors"]]
+    return {
+        cid: [[e.line, e.code, e.msg, c] for e, c in zip(errors, checks[cid], strict=True)]
+        for cid, errors in results.items()
+    }
 
 
-# --------------------------------------------------------------------------
-# Comparison and categories
+def _entry_extent(line, lines):
+    """`(head, last)`, the lines (1-based) of the entry `line` of `lines` is
+    in: from the column-0 line at or above it down over its indented lines.
+    A line of blanks ends an entry, as it does in beancount's grammar."""
+
+    def continues(text):
+        return text[:1] in (" ", "\t") and text.strip(" \t\r") != ""
+
+    head = line
+    while head > 1 and continues(lines[head - 1]):
+        head -= 1
+    last = line
+    while last < len(lines) and continues(lines[last]):
+        last += 1
+    return head, last
+
+
+def _led_by_invalid_token(errors, line, lines):
+    """Whether beancount's lexer rejects the first token of column-0 line
+    `line` of `lines`: its `errors` hold an invalid token there that starts
+    the line, or a date there it cannot read (`2024-13-45`) that does."""
+    if not 0 < line <= len(lines) or lines[line - 1][:1] in ("", " ", "\t"):
+        return False
+    text = lines[line - 1]
+    first = text.split()[0] if text.split() else ""
+    for n, kind, msg in (e[:3] for e in errors):
+        if n != line or kind != "LexerError":
+            continue
+        if msg.startswith(INVALID_TOKEN) and text.startswith(msg[len(INVALID_TOKEN) : -1]):
+            return True
+        if msg.startswith("ValueError") and first[:1].isdigit():
+            try:
+                datetime.date(*map(int, first.replace("/", "-").split("-")))
+            except (TypeError, ValueError):
+                return True
+    return False
+
+
+def keep_rledger_errors(rl, bc, text):
+    """rledger's `rl` errors on `text`, minus its builder checks (`check`
+    set) on an entry beancount drops: one whose own lines hold a syntax or
+    lexer error of beancount's (`bc`), or whose next line starts with a
+    token beancount's lexer rejects. beancount builds no such entry, so it
+    checks nothing there; rledger keeps the entry under error recovery
+    (#2932), and its checks with it, on purpose (compatibility.md P7, the
+    reconciler's `classify` in `cst/oracle/beancount`). A check on an entry
+    beancount builds is compared as any error is."""
+    if not any(len(e) > 3 and e[3] for e in rl):
+        return rl
+    lines = text.split("\n")
+    broken = {e[0] for e in bc if e[1] in ("ParserSyntaxError", "LexerError")}
+    out = []
+    for e in rl:
+        if len(e) > 3 and e[3] and 0 < e[0] <= len(lines):
+            head, last = _entry_extent(e[0], lines)
+            if any(n in broken for n in range(head, last + 1)) or _led_by_invalid_token(
+                bc, last + 1, lines
+            ):
+                continue
+        out.append(e)
+    return out
 
 
 def line_counts(lines):
@@ -703,6 +782,7 @@ def compare(inputs, bc_results, rl_results):
         if "crash" in bc:
             out[cid] = ("crash", bc["crash"], rl)
             continue
+        rl = keep_rledger_errors(rl, bc["errors"], text)
         out[cid] = (categorize(bc["errors"], rl, text), bc["errors"], rl)
     return out
 
@@ -760,14 +840,13 @@ def make_keys_of(binary, jobs):
         items = [(f"m{i}", t) for i, t in enumerate(texts)]
         rl = run_rledger(binary, items)
         bc = run_beancount(items, jobs)
-        results = {
-            cid: (
-                ("crash", bc[cid]["crash"], rl[cid])
-                if "crash" in bc[cid]
-                else (categorize(bc[cid]["errors"], rl[cid], t), bc[cid]["errors"], rl[cid])
-            )
-            for cid, t in items
-        }
+        results = {}
+        for cid, t in items:
+            if "crash" in bc[cid]:
+                results[cid] = ("crash", bc[cid]["crash"], rl[cid])
+                continue
+            kept = keep_rledger_errors(rl[cid], bc[cid]["errors"], t)
+            results[cid] = (categorize(bc[cid]["errors"], kept, t), bc[cid]["errors"], kept)
         keys = category_keys(dict(items), results, jobs)
         return [keys.get(cid) for cid, _ in items]
 

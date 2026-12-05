@@ -2256,7 +2256,13 @@ fn dispatch_plugins(
 
     // The ledger's roots (#1964) and tolerance options (#2653): without them
     // a plugin silently judges by beancount's defaults.
-    let plugin_options = file_options.plugin_options();
+    let mut plugin_options = file_options.plugin_options();
+    // The method booking used here, over this load's own default.
+    plugin_options.booking_method = Some(
+        file_options
+            .effective_booking_method(options.booking_method)
+            .to_string(),
+    );
 
     // Dispatch each entry: resolve it to a concrete runtime, then run + apply
     // uniformly. Resolution (classification, path-security, feature-gating, the

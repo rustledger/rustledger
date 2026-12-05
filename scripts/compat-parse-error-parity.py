@@ -87,8 +87,11 @@ Normalization, applied identically to both sides:
     such beancount error is dropped (`is_indented_comment_indent_error`).
     After a directive that takes no metadata (`option`, `pushtag`, ...)
     both report it, and it is kept. What bison's recovery from it keeps
-    quiet after it is not modeled, so a line after it that rledger reports
-    stays a mismatch.
+    quiet after it is not modeled, except in one shape: where beancount then
+    reports nothing at all and rledger reports the one line right after the
+    comment (`kept_after_indented_comment`, P5), which rledger keeps rather
+    than come out clean. Any other line after it that rledger reports stays
+    a mismatch.
   * A BOM on an orphan indented line: on an indented line after a gap whose
     first token is an invalid one holding a BOM, rledger's BOM diagnostic
     (`P0026`) stands for beancount's indent error and that token, a
@@ -478,6 +481,35 @@ def bom_orphan_lines(errors, lines):
     return out
 
 
+# beancount's grammar action rejects an account name holding a BOM
+# (`Invalid account name: <BOM>Assets:A`), an error the harness otherwise
+# leaves out as a load-time one (`is_not_syntax`). rledger reports the line's
+# mid-file BOM (`P0026`) in its place, once per line: compatibility.md P11,
+# overlay `bom-in-account`. So one such error per line is kept, the one
+# rledger's stands for.
+INVALID_ACCOUNT_NAME = "Invalid account name: "
+
+
+def is_bom_account_error(message):
+    """Whether beancount's `message` rejects an account name holding a BOM."""
+    return message.startswith(INVALID_ACCOUNT_NAME) and "\ufeff" in message
+
+
+# The type `keep_parse_errors` gives such an error: kept only where rledger's
+# BOM diagnostic stands for it (`pair_bom_account_errors`).
+BOM_ACCOUNT_NAME = "BomAccountName"
+
+
+def pair_bom_account_errors(bc, rl):
+    """`bc` with each BOM account's error (P11) kept where rledger reports
+    its mid-file BOM (`P0026`) on that line, which stands for it, and left
+    out elsewhere, as a load-time error is."""
+    if not any(e[1] == BOM_ACCOUNT_NAME for e in bc):
+        return bc
+    bom_lines = {e[0] for e in rl if e[1] == "P0026"}
+    return [e for e in bc if e[1] != BOM_ACCOUNT_NAME or e[0] in bom_lines]
+
+
 # beancount's builder error for a tag line after a transaction's first
 # posting, which it reports on the transaction's header line.
 TAGS_AFTER_POSTING_ERROR = "Tags or links not allowed after first Posting"
@@ -553,10 +585,21 @@ def keep_parse_errors(errors, is_not_syntax, text=None):
     out = []
     # Per header line, the tag lines its errors are not yet moved to.
     tag_lines = {}
+    # The lines a BOM account's error was kept on (P11, once per line).
+    bom_account_lines = set()
     for e in errors:
+        line = int((e.source or {}).get("lineno") or 0)
+        if is_bom_account_error(str(e.message)):
+            # P11: rledger's BOM diagnostic stands for beancount's invalid
+            # account name, once per line however many such accounts it
+            # holds; the first is kept, as that one error.
+            if line in bom_account_lines:
+                continue
+            bom_account_lines.add(line)
+            out.append([line, BOM_ACCOUNT_NAME, str(e.message)])
+            continue
         if is_not_syntax(e) or any(m in str(e.message) for m in NOT_PARSE_ERRORS):
             continue
-        line = int((e.source or {}).get("lineno") or 0)
         if is_indented_comment_indent_error(str(e.message), line, lines):
             continue
         if str(e.message).startswith(TAGS_AFTER_POSTING_ERROR) and 0 < line <= len(lines):
@@ -634,6 +677,32 @@ def run_rledger(binary, items):
         cid: [[e.line, e.code, e.msg, n] for e, n in zip(errors, extra[cid], strict=True)]
         for cid, errors in results.items()
     }
+
+
+def kept_after_indented_comment(rl, bc, text):
+    """Whether rledger's `rl` errors are the one it keeps after a P5 indented
+    comment: beancount (`bc`, after P5's normalization) reports nothing, and
+    every rledger error is on the one line right after an indented comment
+    that follows a gap.
+
+    beancount reports that comment's indent and its error recovery then
+    swallows the line after it; rledger reports no error at the comment
+    (compatibility.md P5), so it has nothing to recover from, and its parse
+    keeps the error it found on that line rather than come out clean (a
+    parse rledger found an error in never comes out clean: `never_clean` in
+    `cst/oracle/beancount`). Documented in P5."""
+    if bc or not rl:
+        return False
+    lines = strip_bom(text).split("\n")
+    rl_lines_ = {0 if e[1] in RLEDGER_EOF_CODES else e[0] for e in rl}
+    if len(rl_lines_) != 1:
+        return False
+    (line,) = rl_lines_
+    return (
+        1 < line <= len(lines)
+        and _is_indented_comment(lines[line - 2])
+        and _after_gap(line - 1, lines)
+    )
 
 
 def keep_rledger_errors(rl, bc, text):
@@ -746,7 +815,10 @@ def compare(inputs, bc_results, rl_results):
             out[cid] = ("crash", bc["crash"], rl)
             continue
         rl = keep_rledger_errors(rl, bc["errors"], text)
-        out[cid] = (categorize(bc["errors"], rl, text), bc["errors"], rl)
+        bce = pair_bom_account_errors(bc["errors"], rl)
+        if kept_after_indented_comment(rl, bce, text):
+            rl = []
+        out[cid] = (categorize(bce, rl, text), bce, rl)
     return out
 
 
@@ -809,7 +881,10 @@ def make_keys_of(binary, jobs):
                 results[cid] = ("crash", bc[cid]["crash"], rl[cid])
                 continue
             kept = keep_rledger_errors(rl[cid], bc[cid]["errors"], t)
-            results[cid] = (categorize(bc[cid]["errors"], kept, t), bc[cid]["errors"], kept)
+            bce = pair_bom_account_errors(bc[cid]["errors"], kept)
+            if kept_after_indented_comment(kept, bce, t):
+                kept = []
+            results[cid] = (categorize(bce, kept, t), bce, kept)
         keys = category_keys(dict(items), results, jobs)
         return [keys.get(cid) for cid, _ in items]
 
@@ -1270,6 +1345,12 @@ def self_test():
         errs += [LexerError(line, f"Invalid token: '{t}'") for t in toks]
         kept = keep_parse_errors(errs, lambda e: False, src)
         assert [e[1] for e in kept] == want, (src, kept)
+    # A file whose only beancount error was a P5 indent, and whose rledger
+    # errors are all on the line right after that comment, is P5's.
+    assert kept_after_indented_comment([[2, "P0012", ""]], [], "  ;c\nZ\n")
+    assert not kept_after_indented_comment([[3, "P0012", ""]], [], "  ;c\nok\nZ\n")
+    assert not kept_after_indented_comment([[2, "P0012", ""]], [[2, syn, ""]], "  ;c\nZ\n")
+    assert not kept_after_indented_comment([[2, "P0012", ""]], [], "x\n  ;c\nZ\n")
     # rledger's number errors stand only on lines beancount reports nothing
     # on (P9, P10); on a line it reports they are compared.
     rl = [[1, "P0012", "", "BeyondPrecision"], [2, "P0012", "", "UnevaluableExpression"]]

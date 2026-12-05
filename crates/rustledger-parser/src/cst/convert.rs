@@ -5772,11 +5772,45 @@ fn posting_line_check(
             .get(first_after)
             .copied()
             .filter(|&s| s < to);
+        // The end of the cost spec, when the line through its closing brace
+        // is grammatical: beancount has reduced the spec, and checked it,
+        // whatever fails after it. rledger can report that later failure
+        // from the end of the units on (an earlier pass's `trailing tokens
+        // after posting amount` over `{2 USD, 3 USD} 5`), so its own
+        // defect's start does not say where the line stopped being read.
+        let spec_read_to = tokens
+            .iter()
+            .position(|(k, _)| matches!(k, K::R_BRACE | K::R_DOUBLE_BRACE))
+            .filter(|&k| {
+                super::directive_header::first_posting_defect(
+                    &tokens[..=k],
+                    tokens[k].1.end,
+                    stripped,
+                )
+                .is_none()
+            })
+            .map(|k| tokens[k].1.end);
+        // A line already reported (by this walk, or an error that is not an
+        // invalid token) is not checked again, but a cost spec read before
+        // what fails it is: beancount checked it at its closing brace.
         let i = own_starts.partition_point(|&s| s < from);
-        if own_starts.get(i).is_some_and(|&s| s < to) {
-            continue;
-        }
-        let Some(before) = report_defects_before(first_prior, tokens, off) else {
+        let before = report_defects_before(first_prior, tokens, off)
+            .filter(|_| own_starts.get(i).is_none_or(|&s| s >= to));
+        let Some(before) = before else {
+            if let Some(end) = spec_read_to {
+                let mut found = Vec::new();
+                let mut copy = tokens.clone();
+                let _ = posting_builder_errors(&mut copy, stripped, Some(end), &mut found);
+                for (range, message, check) in found {
+                    errors.push(
+                        crate::ParseError::new(
+                            crate::ParseErrorKind::SyntaxError(message),
+                            Span::new(range.start + off, range.end + off),
+                        )
+                        .with_check(check),
+                    );
+                }
+            }
             continue;
         };
         let defect = super::directive_header::first_posting_defect(tokens, end, stripped)
@@ -5785,9 +5819,17 @@ fn posting_line_check(
         // 2024-02-30}`) is reported by `report_invalid_dates`. beancount's
         // builder checks the cost spec it reads before the line's first
         // syntax error, and a grammatical line's posting (#3233).
-        if first_prior.is_none() {
+        // Where the line stops being read: nowhere on a grammatical line,
+        // else after the cost spec where it was read, else at the defect.
+        let defect_at = match (&defect, first_prior, spec_read_to) {
+            (None, None, _) => None,
+            (Some(d), None, Some(end)) => Some(d.range.start.max(end)),
+            (Some(d), None, None) => Some(d.range.start),
+            (_, Some(_), Some(end)) => Some(end),
+            (_, Some(_), None) => Some(usize::MAX),
+        };
+        if defect_at != Some(usize::MAX) {
             let mut found = Vec::new();
-            let defect_at = defect.as_ref().map(|d| d.range.start);
             // On a copy: the defect's message below reads `tokens`.
             let mut copy = tokens.clone();
             if let Some(bad) = posting_builder_errors(&mut copy, stripped, defect_at, &mut found)
@@ -8851,6 +8893,22 @@ mod tests {
         assert_eq!(result.directives.len(), 1);
     }
 
+    /// Blanks then a bare `\r` after a directive that takes no metadata are
+    /// no indent to beancount (no `unexpected INDENT`): bean-check 3.2.3 is
+    /// quiet on ` \r;c` and ` \r2024-01-01 open Assets:A` there, and reports
+    /// only the invalid token on ` \rx` (#3233).
+    #[test]
+    fn test_parse_cr_after_blanks_is_no_indent_after_a_bodyless_directive() {
+        for (src, want) in [
+            ("option \"title\" \"b\"\n \r;c\n", 0),
+            ("option \"title\" \"b\"\n \r2024-01-01 open Assets:A\n", 0),
+            ("option \"title\" \"b\"\n  ;c\n", 1),
+        ] {
+            let errors = parse_via_cst(src).errors;
+            assert_eq!(errors.len(), want, "{src:?}: {errors:?}");
+        }
+    }
+
     /// Every builder error beancount raises on a posting, each repeated
     /// cost component one, and a cost spec's even where the line fails after
     /// its closing brace (#3233). Each count is bean-check 3.2.3's on the
@@ -8862,24 +8920,22 @@ mod tests {
             ("1 HOOL {2 USD, 3 USD, 4 USD}", 2, 0),
             ("1 HOOL {2 USD, 3 USD} @ -1 USD", 2, 0),
             ("1 HOOL {2 USD, 2024-01-01, 2024-01-02, \"a\", \"b\"}", 2, 0),
-            // beancount also checks a spec the line fails after (`} 5`:
-            // one `Duplicate cost` and the syntax error); rledger's posting
-            // defect starts at the end of the units there, so it does not
-            // yet (#3233, open).
-            ("1 HOOL {2 USD, 3 USD} 5", 0, 1),
-            ("1 HOOL {2 USD, 2024}-01-01, \"lot\"}", 0, 1),
+            // A spec the line fails after is checked all the same (`} 5`:
+            // one `Duplicate cost` and the syntax error).
+            ("1 HOOL {2 USD, 3 USD} 5", 1, 1),
+            ("1 HOOL {2 USD, 2024}-01-01, \"lot\"}", 1, 1),
             ("1 HOOL {2 USD} @ -1 EUR", 2, 0),
             ("HOOL @@ -1 USD", 2, 0),
             ("HOOL {2 USD} @@ 1 EUR", 1, 0),
             ("1 HOOL {{2 # 3 USD, 4 USD}}", 2, 0),
             // A line that fails inside the cost spec: nothing of the
-            // builder's. (One that fails after it, `@ -1 USD x`, keeps the
-            // spec's `Duplicate cost` in beancount: open, as above.)
+            // builder's. One that fails after it keeps the spec's
+            // `Duplicate cost`, and none of the posting's (`@ -1 USD x`).
             ("1 HOOL {2 USD, 3 USD, 4 x}", 0, 1),
             // A number beancount's lexer rejects in the spec (`0,1`): the
             // spec is never reduced, so nothing of the builder's.
             ("1 HOOL {2 USD, 2024-0,1-01, \"lot\"}", 0, 1),
-            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 0, 1),
+            ("1 HOOL {2 USD, 3 USD} @ -1 USD x", 1, 1),
         ] {
             let src = format!("{p}{posting}\n  Assets:B\n");
             let errors = parse_via_cst(&src).errors;
@@ -8888,6 +8944,29 @@ mod tests {
                 (got, errors.len() - got),
                 (checks, syntax),
                 "{posting}: {errors:?}"
+            );
+        }
+    }
+
+    /// A metadata value beyond 28 digits is rledger's own error (P10), and
+    /// its key still counts: a repeat of it is reported, as bean-check 3.2.3
+    /// reports `Duplicate metadata field on entry` whichever value comes
+    /// first (#3233).
+    #[test]
+    fn test_parse_repeat_of_a_key_whose_value_is_beyond_precision() {
+        let big = "8-7-511111011111111111111111111111111111";
+        for src in [
+            format!("2024-01-01 *\n  zR: 1\n  zR: {big}\n  Assets:A 1 USD\n  Assets:B\n"),
+            format!("2024-01-01 *\n  zR: {big}\n  zR: 1\n  Assets:A 1 USD\n  Assets:B\n"),
+        ] {
+            let errors = parse_via_cst(&src).errors;
+            assert_eq!(
+                errors
+                    .iter()
+                    .filter(|e| e.check == Some(crate::EntryCheck::DuplicateMetadata))
+                    .count(),
+                1,
+                "{src:?}: {errors:?}"
             );
         }
     }
@@ -11578,8 +11657,13 @@ fn report_no_metadata_continuations(
         let body = line.trim_start_matches([' ', '\t']);
         let indented = body.len() < line.len();
         let blank = body.trim_start_matches([' ', '\t', '\r', '\n']).is_empty();
+        // Blanks then a bare `\r` are no indent to beancount's lexer: it
+        // reads them as whitespace and emits no INDENT (` \r;c`, ` \r2024-01-02
+        // close ...` are quiet there; #3233).
+        let cr_after_indent = body.starts_with('\r');
         let line_end = line_start + line.len();
-        if !indented || blank || error_in(&swallowing, header_start, line_start) {
+        if !indented || blank || cr_after_indent || error_in(&swallowing, header_start, line_start)
+        {
             continue;
         }
         lines.push((line_start, line_end, keyword));
@@ -11830,7 +11914,14 @@ fn report_duplicate_metadata(
         return;
     }
     let bom = bom_offset as usize;
-    let mut starts: Vec<usize> = errors.iter().map(|e| e.span.start()).collect();
+    // A number rledger cannot hold or evaluate (P9, P10: `number_error`) is
+    // rledger's own error: beancount reads the value, and its builder sees
+    // the key, so a repeat of it is still a repeat (#3233).
+    let mut starts: Vec<usize> = errors
+        .iter()
+        .filter(|e| e.number_error.is_none())
+        .map(|e| e.span.start())
+        .collect();
     starts.sort_unstable();
     let has_error = |from: usize, to: usize| {
         let i = starts.partition_point(|&s| s < from + bom);

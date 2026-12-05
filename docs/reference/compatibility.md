@@ -1046,7 +1046,11 @@ takes no indented lines (`option`, `pushtag`, ...) both report it.
 `rledger format` keeps such a comment's indent wherever it stands, as
 bean-format does: moved to column 0 it would be an ordinary comment to
 beancount too, and the error beancount reports there would be gone. Overlay
-`indented-comment-after-gap`.
+`indented-comment-after-gap`. Where beancount's recovery from that indent
+swallows the next line, and the file holds no other error, rledger reports
+the error it finds on that line (`  ; c` then `Z`): with no error at the
+comment it has nothing to recover from, and a file rledger finds an error in
+never comes out of its parse clean.
 
 ### P6. A BOM on an Orphan Indented Line
 
@@ -1098,7 +1102,8 @@ and its tolerance, a metadata, `custom` or `pushmeta` value (the message names
 the place: `in cost`, `in metadata value`, ...), alone or in an expression. Its
 value is not loaded: a cost with such a number is unknown, a `price` or
 `balance` directive whose amount holds it is dropped, a balance keeps no
-tolerance, a metadata value has none. On a line beancount reports an error
+tolerance, a metadata value has none (its key still counts: a repeat of it is
+reported, as in beancount). On a line beancount reports an error
 on, or skips while recovering from one, its verdict on the line stands
 instead. See "Decimal Precision" in the project's `AGENTS.md`. Overlay
 `decimal-precision`.
@@ -1125,6 +1130,8 @@ account, so its parser reports nothing there; its `Invalid account name` for
 it is a load-time error in rledger's terms. rledger reports the mid-file BOM
 (`P0026`) instead, once per line however many BOMs or accounts the line
 holds, and no other syntax error on that line. Overlay `bom-in-account`.
+The parity harness compares that `P0026` with beancount's rejection of the
+account's name, where rledger reports it (`pair_bom_account_errors`).
 
 ### P12. A Repeated Metadata Key With the Same Value
 

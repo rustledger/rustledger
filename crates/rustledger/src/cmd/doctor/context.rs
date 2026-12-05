@@ -1,20 +1,21 @@
 use anyhow::{Context, Result};
 use rustledger_core::format::{FormatConfig, format_directives};
-use rustledger_loader::{Loader, line_col_in};
+use rustledger_core::{Directive, Spanned};
+use rustledger_loader::{LineIndex, Loader};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-
-/// Convert a byte offset to a 1-based line number.
-fn byte_offset_to_line(source: &str, offset: usize) -> usize {
-    line_col_in(source, offset).0
-}
 
 /// The 1-based first and last lines a directive spanning `start..end`
 /// occupies. The span runs to the directive's trailing newline, which must
 /// not count as the next line: counted, asking for the line after a
 /// directive answered with that directive rather than the one on the line.
-fn span_lines(source: &str, start: usize, end: usize) -> (usize, usize) {
+///
+/// The lines come from `index`, built once for the file: every directive is
+/// looked up, and `line_col_in` rescanned the file from its first byte for
+/// each, which made `doctor context` quadratic (minutes on a 100K-transaction
+/// ledger). [`LineIndex`] answers exactly as `line_col_in` does.
+fn span_lines(source: &str, index: &LineIndex<'_>, start: usize, end: usize) -> (usize, usize) {
     let text = source
         .as_bytes()
         .get(start..end.min(source.len()))
@@ -23,10 +24,26 @@ fn span_lines(source: &str, start: usize, end: usize) -> (usize, usize) {
         .iter()
         .rposition(|b| !b.is_ascii_whitespace())
         .unwrap_or(0);
-    (
-        byte_offset_to_line(source, start),
-        byte_offset_to_line(source, start + trimmed),
-    )
+    (index.line_col(start).0, index.line_col(start + trimmed).0)
+}
+
+/// The first of the file's own `directives` whose lines hold `line`, with
+/// its first and last line. Only the file's own: file 0 is the root, and an
+/// included file's byte offsets say nothing about this file's lines.
+fn directive_at<'a>(
+    source: &str,
+    directives: &'a [Spanned<Directive>],
+    line: usize,
+) -> Option<(&'a Spanned<Directive>, (usize, usize))> {
+    let index = LineIndex::new(source);
+    directives
+        .iter()
+        .filter(|spanned| spanned.file_id == 0)
+        .map(|spanned| {
+            let lines = span_lines(source, &index, spanned.span.start(), spanned.span.end());
+            (spanned, lines)
+        })
+        .find(|(_, (first, last))| *first <= line && line <= *last)
 }
 
 pub(super) fn cmd_context<W: Write>(file: &PathBuf, line: usize, writer: &mut W) -> Result<()> {
@@ -53,20 +70,8 @@ pub(super) fn cmd_context<W: Write>(file: &PathBuf, line: usize, writer: &mut W)
         writeln!(writer, "{marker} {line_num:4} | {src_line}")?;
     }
 
-    // Find which directive contains this line. Only the file's own
-    // directives: file 0 is the root, and an included file's byte offsets
-    // say nothing about this file's lines.
     writeln!(writer)?;
-    let found = load_result
-        .directives
-        .iter()
-        .filter(|spanned| spanned.file_id == 0)
-        .map(|spanned| {
-            let lines = span_lines(&source, spanned.span.start(), spanned.span.end());
-            (spanned, lines)
-        })
-        .find(|(_, (first, last))| *first <= line && line <= *last);
-    match found {
+    match directive_at(&source, &load_result.directives, line) {
         Some((spanned, (first, last))) => {
             let range = if first == last {
                 format!("line {first}")
@@ -154,5 +159,53 @@ mod tests {
             2,
         );
         assert!(out.contains("No directive at this location."), "{out}");
+    }
+
+    /// Finding the directive must stay linear in the file: every directive
+    /// before the asked line is located, and locating each by rescanning
+    /// the file from its first byte made `doctor context` quadratic (7 s on
+    /// a 10K-transaction ledger, over 600 s on 100K). 4x the transactions
+    /// must cost about 4x, where the rescan cost 16x. The last line is asked
+    /// for, so every directive is looked at; only the search is timed, not
+    /// the parse.
+    #[test]
+    fn test_directive_at_scales_linearly_in_the_directives() {
+        use std::fmt::Write as _;
+        use std::time::{Duration, Instant};
+
+        let time = |n: usize| {
+            let mut source = String::from("2020-01-01 open Assets:Bank\n");
+            for i in 0..n {
+                writeln!(
+                    source,
+                    "2020-01-02 * \"Lunch {i}\"\n  Assets:Bank  -5.00 USD\n  Expenses:Food\n"
+                )
+                .unwrap();
+            }
+            let directives = rustledger_parser::parse(&source).directives;
+            let last = source.lines().count() - 1;
+            let mut fastest = Duration::MAX;
+            for _ in 0..3 {
+                let started = Instant::now();
+                let found = directive_at(&source, &directives, last);
+                fastest = fastest.min(started.elapsed());
+                let (_, lines) = found.expect("the last transaction");
+                assert_eq!(lines, (last - 2, last));
+            }
+            fastest
+        };
+
+        // Linear is ~4x and quadratic ~16x; retried, so one slow sample on a
+        // loaded machine does not fail it.
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            let small = time(2_000);
+            let large = time(8_000);
+            if large < 9 * small + Duration::from_millis(20) {
+                return;
+            }
+            samples.push((small, large));
+        }
+        panic!("4x the transactions cost far more than 4x: {samples:?}");
     }
 }

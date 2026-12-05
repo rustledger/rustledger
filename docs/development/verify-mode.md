@@ -1,3 +1,4 @@
+| `RLEDGER_FAST_AUTOMATIC_META_SKIP=0` | After the regular plugins, no pass removes booking's interpolation mark (`__automatic__`) when booking marked nothing and no plugin changed the stream | The mark removed from every posting | No posting may carry the mark |
 # Fast-path switches and verify mode
 
 Many stages of the pipeline have a **fast path**: a shortcut that gives the

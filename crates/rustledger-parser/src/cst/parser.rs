@@ -965,28 +965,29 @@ fn emit_directive_body<'s, B: TreeSink<'s>, O: BuildObserver>(
 ///   to be uniform**: a transaction with postings at different
 ///   indent depths produces sibling POSTING nodes whose
 ///   `open_posting_indent` reflects each one's own header indent.
-///   Subsequent metadata then attributes against the
-///   most-recently-opened POSTING's indent, which means
-///   metadata can attribute differently depending on which
-///   posting precedes it. Beancount's grammar uses uniform
+///   Subsequent metadata belongs to the most-recently-opened
+///   POSTING, whatever either line's indent (by position, as in
+///   beancount). Beancount's grammar uses uniform
 ///   indentation by convention, so this is a defensive (not
 ///   primary) shape; pinned by
 ///   `postings_at_increasing_indents_produce_siblings_and_meta_attributes_to_latest`.
 /// - **Metadata sub-line** (`WS META_KEY ...`): if a POSTING is
-///   open AND this line's indent is `>=` the POSTING's indent, emit
-///   the `META_ENTRY` INSIDE the POSTING. Otherwise (no open POSTING,
-///   or strictly shallower indent), close any open POSTING and emit
-///   the `META_ENTRY` at TRANSACTION level. The `>=` (not `>`) match
-///   mirrors Beancount, which attributes metadata to the preceding
-///   posting by POSITION, so same-indent `key: value` is posting
-///   metadata.
+///   open, emit the `META_ENTRY` INSIDE it, whatever the line's
+///   indent; otherwise (before the first posting) at TRANSACTION
+///   level. Beancount attributes metadata by POSITION: a `key: value`
+///   line after a posting and before the next one is that posting's,
+///   even indented less than the posting (`    Assets:A 1 USD` then
+///   `\tkey: 1`, or ` key: 1`; bean-check 3.2.3, #3305).
 /// - **Indented comment line** (`WS COMMENT` / `WS PERCENT_COMMENT`):
 ///   apply the same indent-attribution rule as metadata. If the
 ///   comment is strictly more indented than the open POSTING, it
 ///   stays INSIDE the POSTING (preserving the doc-comment-for-
 ///   following-posting-metadata idiom — a deeper-indented `; doc`
 ///   followed by deeper-indented `key: value` should both belong
-///   to the same posting). Otherwise close any open POSTING and
+///   to the same posting). So does a comment, at any indent, that
+///   only comments lie between and a metadata line: that metadata is
+///   the posting's (by position), and the comment stays with it.
+///   Otherwise close any open POSTING and
 ///   emit the comment flat at TRANSACTION level (matches the
 ///   `posting_with_indented_comment_between_postings_terminates_posting`
 ///   test, where the comment is at the SAME indent as the postings
@@ -1042,28 +1043,24 @@ fn emit_transaction_body<'s, B: TreeSink<'s>, O: BuildObserver>(
             observer.posting(&tokens[line..i]);
         } else if starts_meta_sub_line(tokens, i) {
             // Beancount attributes metadata by POSITION: a `key: value`
-            // line following a posting attaches to that posting, even
-            // at the SAME indent (`attach_on_equal = true`).
-            close_open_posting_unless_attached(
-                builder,
-                &mut open_posting_indent,
-                sub_line_indent,
-                true,
-            );
+            // line following a posting attaches to that posting, at any
+            // indent, so an open POSTING stays open.
             let on_posting = open_posting_indent.is_some();
             i = emit_body_sub_line(builder, source, tokens, i, on_posting, observer);
         } else if starts_indented_comment(tokens, i) {
             // Comments use the STRICT (`>`) rule: deeper-indented
             // comments stay INSIDE the open POSTING; same-or-shallower
             // comments close the POSTING and emit flat at TRANSACTION
-            // level. Comments are AST-invisible, so this only affects
-            // formatter emission placement.
-            close_open_posting_unless_attached(
-                builder,
-                &mut open_posting_indent,
-                sub_line_indent,
-                false,
-            );
+            // level, unless metadata follows them before anything else:
+            // that metadata is the posting's by position, so the POSTING
+            // stays open for it, and the comments with it.
+            if open_posting_indent.is_none() || !upcoming_indented_block_has_meta(tokens, i) {
+                close_open_posting_unless_attached(
+                    builder,
+                    &mut open_posting_indent,
+                    sub_line_indent,
+                );
+            }
             let line = i;
             i = emit_through_terminator(builder, source, tokens, i);
             observer.body(&tokens[line..i]);
@@ -1534,48 +1531,24 @@ fn emit_price_annotation<'s, B: TreeSink<'s>>(
     i
 }
 
-/// Close any currently-open POSTING node IF the next sub-line at
-/// `sub_line_indent` should NOT be attached to it. Shared between the
-/// `META_ENTRY` and indented-comment branches of
-/// `emit_transaction_body`, which differ ONLY in their same-indent
-/// tie-break (`attach_on_equal`).
+/// Close any currently-open POSTING node unless the indented comment
+/// sub-line at `sub_line_indent` attaches to it: a `; doc` / `% doc`
+/// sub-line attaches only when STRICTLY more indented (`>`). A
+/// same-indent or shallower comment closes the POSTING and emits as
+/// transaction-level inter-posting trivia, which
+/// `posting_with_indented_comment_between_postings_terminates_posting`
+/// pins as the formatter's contract. (Metadata attaches by position, not
+/// indent, and never calls this; `emit_transaction_body` keeps the
+/// POSTING open for a comment that metadata follows.)
 ///
-/// `attach_on_equal` selects the attachment threshold:
-///
-/// - **Metadata (`true`)**: a `key: value` sub-line attaches when it
-///   is indented `>=` the open POSTING. This matches Beancount, whose
-///   grammar attributes metadata by POSITION (any `key_value` line
-///   following a posting, before the next posting, attaches to that
-///   posting) rather than by relative indent — so the common
-///   `key: value` at the SAME column as the posting (e.g. the
-///   `effective_date:` idiom) is posting metadata, not transaction
-///   metadata. Pinned by
-///   `same_indent_metadata_attaches_to_preceding_posting`.
-/// - **Indented comment (`false`)**: a `; doc` / `% doc` sub-line
-///   attaches only when STRICTLY more indented (`>`). A same-indent
-///   comment closes the POSTING and emits as transaction-level
-///   inter-posting trivia. Comments are AST-invisible, so this
-///   threshold only affects CST/formatter emission placement; it is
-///   pinned by
-///   `posting_with_indented_comment_between_postings_terminates_posting`
-///   and must stay strict to preserve that formatter contract.
-///
-/// A sub-line below the attachment threshold closes the POSTING.
 /// Called with `open_posting_indent = None` is a no-op (no POSTING to
 /// close).
 fn close_open_posting_unless_attached<'s, B: TreeSink<'s>>(
     builder: &mut B,
     open_posting_indent: &mut Option<usize>,
     sub_line_indent: usize,
-    attach_on_equal: bool,
 ) {
-    let attach = open_posting_indent.is_some_and(|p_indent| {
-        if attach_on_equal {
-            sub_line_indent >= p_indent
-        } else {
-            sub_line_indent > p_indent
-        }
-    });
+    let attach = open_posting_indent.is_some_and(|p_indent| sub_line_indent > p_indent);
     if !attach && open_posting_indent.is_some() {
         builder.finish_node();
         *open_posting_indent = None;
@@ -1647,9 +1620,9 @@ fn indent_width(source: &str, tokens: &[(SyntaxKind, Range<usize>)], i: usize) -
 /// each tab is written as two spaces, which is what the LSP's surface cleanup
 /// (`textDocument/formatting` on a file with errors) writes for a leading tab.
 ///
-/// The body walk compares a line's indent with its posting's to decide where
-/// a comment or metadata line hangs ([`emit_transaction_body`]; the tree-less
-/// path, `direct::parse_item`, makes the same decision with this function).
+/// The body walk compares a comment line's indent with its posting's to
+/// decide where it hangs ([`emit_transaction_body`]; a metadata line hangs by
+/// position, as in beancount, whatever its indent).
 /// Counted in bytes, a tab was one column, so a `  ; note` line after a
 /// tab-indented posting was "deeper" and hung on that posting, while after
 /// formatting (two spaces each) it was not and became the next posting's
@@ -2218,6 +2191,66 @@ mod tests {
         ));
         // Nothing at all.
         assert!(!last_line_starts_in_a_string("", &[]));
+    }
+
+    /// The transaction's metadata and each posting's, by key.
+    fn meta_of(source: &str) -> (Vec<String>, Vec<Vec<String>>) {
+        let result = crate::parse(source);
+        assert!(result.errors.is_empty(), "{source:?}: {:?}", result.errors);
+        let rustledger_core::Directive::Transaction(t) = &result.directives[0].value else {
+            panic!("a transaction");
+        };
+        let keys = |m: &rustledger_core::Metadata| m.iter().map(|(k, _)| k.to_string()).collect();
+        (
+            keys(&t.meta),
+            t.postings.iter().map(|p| keys(&p.value.meta)).collect(),
+        )
+    }
+
+    /// A metadata line after a posting, before the next one, is that
+    /// posting's whatever its indent: beancount attributes metadata by
+    /// position (#3305 follow-up). Each expectation is bean-check 3.2.3's
+    /// on the same transaction; before the first posting, it is the
+    /// transaction's. The tree and the tree-less path agree
+    /// (`crate::parse` takes the latter where it can, and the tree on the
+    /// comment cases).
+    #[test]
+    fn test_parse_posting_metadata_attaches_by_position() {
+        let t = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        for (source, txn, postings) in [
+            // A tab-indented key after a four-space posting.
+            (
+                "2024-01-02 * \"x\"\n    Assets:A  1 USD\n\tkey: 1\n    Assets:B -1 USD\n",
+                t(&[]),
+                vec![t(&["key"]), t(&[])],
+            ),
+            // Two spaces, and one, under four.
+            (
+                "2024-01-02 * \"x\"\n    Assets:A  1 USD\n  key: 1\n    Assets:B -1 USD\n",
+                t(&[]),
+                vec![t(&["key"]), t(&[])],
+            ),
+            (
+                "2024-01-02 * \"x\"\n    Assets:A  1 USD\n key: 1\n    Assets:B -1 USD\n",
+                t(&[]),
+                vec![t(&["key"]), t(&[])],
+            ),
+            // Before the first posting it is the transaction's; after a
+            // shallower comment, still the posting's.
+            (
+                "2024-01-02 * \"x\"\n  key: 0\n    Assets:A  1 USD\n  ; c\n key: 1\n    Assets:B -1 USD\n",
+                t(&["key"]),
+                vec![t(&["key"]), t(&[])],
+            ),
+            // Deeper, and on the last posting at the posting's own indent.
+            (
+                "2024-01-02 * \"x\"\n    Assets:A  1 USD\n      key: 1\n    Assets:B -1 USD\n  key2: 2\n",
+                t(&[]),
+                vec![t(&["key"]), t(&["key2"])],
+            ),
+        ] {
+            assert_eq!(meta_of(source), (txn, postings), "{source:?}");
+        }
     }
 
     #[test]

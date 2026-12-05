@@ -2108,7 +2108,7 @@ mod tests {
         // parser output only); no archived encoding moves.
         // v93 narrows `Span` to `u32` offsets and boxes rare transaction and
         // posting fields; a `CostNumber` holds none, so the arrays still hold.
-        const FIXTURE_VERSION: u32 = 93;
+        const FIXTURE_VERSION: u32 = 94;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2302,7 +2302,7 @@ mod tests {
         // parser output only); the hash is unchanged.
         // v93 narrows `Span` to `u32` offsets and boxes rare transaction and
         // posting fields; a `MetaValue` holds none, so the hash is unchanged.
-        const FIXTURE_VERSION: u32 = 93;
+        const FIXTURE_VERSION: u32 = 94;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(

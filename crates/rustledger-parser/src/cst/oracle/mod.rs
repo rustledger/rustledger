@@ -162,12 +162,6 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// Whether the reference's parser gave up on the input: a [`SlotKind::Fatal`]
-    /// slot (its stack ran out, #3188).
-    pub fn exhausted(&self) -> bool {
-        self.slots.iter().any(|s| s.kind == SlotKind::Fatal)
-    }
-
     /// The [`LineIndex`] of `src`, the text this reference's offsets are in,
     /// built once and then shared.
     pub fn line_index(&self, src: &str) -> &LineIndex {

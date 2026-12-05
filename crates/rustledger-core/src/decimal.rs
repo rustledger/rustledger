@@ -107,6 +107,11 @@ where
 /// in its 28-digit context, rounds such a sum as well. `None` only when the
 /// magnitude cannot fit at all.
 ///
+/// `scale` is capped at `Decimal::MAX_SCALE`. `Decimal::rescale` pads a
+/// NONZERO value past 28 places while its mantissa has room (`0.5` asked for
+/// 36 places comes back at 29), and such a `Decimal` panics when displayed.
+/// A product's Python scale is the sum of its factors' and can exceed 28.
+///
 /// The tail of [`checked_exact_sum_python_scale`], for a caller that keeps
 /// its own `BigDecimal` accumulator (`rustledger-query`'s `OPEN ON` and `CLOSE`
 /// balances).
@@ -119,6 +124,7 @@ pub fn decimal_from_big_python_scale(
     // `Display` switches to exponent form. Parsing rounds to what a `Decimal`
     // can hold and fails only when the magnitude cannot fit at all.
     let mut sum = <Decimal as core::str::FromStr>::from_str(&exact.to_plain_string()).ok()?;
+    let scale = scale.min(Decimal::MAX_SCALE);
     if sum.scale() < scale {
         sum.rescale(scale);
     }
@@ -1800,6 +1806,12 @@ mod tests {
             Some("312.96666666666666666666666666")
         );
         assert_eq!(at("1E+30", 0), None, "past Decimal::MAX");
+        // Never past 28 places: `rescale` would pad `1E-27` to 31, a
+        // `Decimal` whose `Display` panics.
+        assert_eq!(
+            at("1E-27", 31).as_deref(),
+            Some("0.0000000000000000000000000010")
+        );
     }
 
     /// Where the fold succeeds, the exact sum agrees with it, value AND scale,

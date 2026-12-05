@@ -110,7 +110,7 @@ LLVM_PROFILE_FILE="$profiles/rledger_%m_%p.profraw" scripts/pgo-train.sh "$rledg
 # Step 3: Build optimized binary using profile data. LLVM reports each
 # function of the optimized build the profile has no entry for. A few are
 # expected: on macOS the instrumented link dead-strips functions nothing
-# calls, entries and all (957 of ~29K functions). When the two builds name
+# calls, entries and all (957 of 21,932 functions). When the two builds name
 # functions differently, though, nearly every function of the workspace
 # crates is reported (13,770 of 29,317 on x86_64 Linux before
 # instrument_env), and the profile is silently not applied. More than a

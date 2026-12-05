@@ -178,6 +178,9 @@ wit-bindgen = "0.63"
 # Parallelization
 rayon = "1.12"
 
+# Safe byte views of plain-old-data buffers (the load cache reads into one)
+bytemuck = "1"
+
 # Fast hashing
 rustc-hash = "2"
 blake3 = "1"

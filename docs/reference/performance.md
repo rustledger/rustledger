@@ -285,7 +285,7 @@ which `release-build.yml` also runs to make the x86_64 Linux release binary:
 
 | Setting | Value |
 |---|---|
-| Cargo profile | `release`: thin LTO, `codegen-units = 1`, stripped (the PGO targets use `release`, not the fat-LTO `release-linux` of the non-PGO Linux targets) |
+| Cargo profile | `release-linux`: fat LTO, `codegen-units = 1`, stripped; the optimized build goes through [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild) against glibc 2.28, so the binary runs on older distributions (macOS PGO builds use `release`, thin LTO, since fat LTO crashed Apple's linker) |
 | Features | `--no-default-features --features mimalloc`: the `mimalloc` allocator; no `python-plugin-wasm`, which only adds the WASM plugin runtime that the benchmark's ledgers never load |
 | PGO | yes: an instrumented build, trained on ten `rledger check` runs over a generated 10K-transaction ledger, then rebuilt with the profile ([`cargo-pgo`](https://github.com/Kobzol/cargo-pgo)) |
 | Packages | the workspace's default members, as the release builds them |

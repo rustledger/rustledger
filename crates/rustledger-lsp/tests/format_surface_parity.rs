@@ -238,7 +238,10 @@ fn same_meaning(what: &str, src: &str, out: &str) -> Result<(), String> {
     // Which node a comment hangs on (`comments` / `trailing_comments`) can
     // follow the indent surface cleanup rewrites on a broken file (an
     // indented comment at the end of the file); the comments themselves are
-    // compared, in order, below.
+    // compared, in order, below. A posting's own comments (`PostingComments`,
+    // not a `CommentList` since #3296) keep their attachment in the
+    // comparison: the parser counts a tab of indent as the two spaces cleanup
+    // writes for it, so cleanup cannot move a comment between postings.
     let drop_attachment = |items: Vec<String>| -> Vec<String> {
         items.into_iter().map(|s| strip_comment_lists(&s)).collect()
     };
@@ -429,6 +432,43 @@ fn test_range_formatting_does_not_duplicate_a_posting() {
     }
 }
 
+/// The generated ledgers CI shrank two failures of
+/// `test_lsp_formatting_keeps_meaning_on_broken_ledgers` to, with each broken
+/// line of `broken_ledger` spliced in at each line start. A `  ; 生活` line
+/// after a tab-indented posting hung on that posting (a tab was one column
+/// of indent), and on the next posting once surface cleanup wrote the tab as
+/// two spaces; the comparison saw the move only after #3296 replaced the
+/// `CommentList`s it ignores with `PostingComments`.
+#[test]
+fn test_lsp_formatting_keeps_comment_attachment_after_tab_indented_posting() {
+    let ledgers = [
+        "pushtag #a\n2000-01-01 balance Assets:Bank:Checking  1,234.56 USD\npoptag #a\n2024-11-11 # \"tab\there\" ; note\n  xgmy11: FALSE\n  j8--V5K: 6137.3 A_B-C\n\t#x\n  ^k.o.0k_ #smq-\n  ! Income:Salary \t  1.50 A_B-C\n      nOSMFH0I_:\t\"multi\nline\"\t;\n      s__O__BP_: 90952 BTC.X\t;\n\tExpenses:生活  48.378 A_B-C {0.000 EUR, 2012-08-18}\t;\n  ; 生活\n  Expenses:生活\t;\n      kqmk4m4_S: -12,345,678.00 BTC.X  ;; \"quoted\" ; nested\n",
+        "\u{feff}2000-01-01 * \"\"\r\n  Assets:Bank:Checking\r\n2000-01-01 txn \"tab\there\" \"back\\\\slash\"\t;\r\n    ; body\r\n\tAssets:Bank:Checking ; note\r\n      yd8jQ_vE:   #if ; note\r\n      wi_G3v: FALSE\r\n  ; 生活\r\n",
+    ];
+    let junks = [
+        "@@@ junk",
+        "2024-01-01 open Assets:A junk",
+        "\tstray-indent",
+        "  \tbad posting 1 USD USD",
+    ];
+    for src in ledgers {
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        for junk in junks {
+            for &at in &starts {
+                let broken = format!("{}{junk}\n{}", &src[..at], &src[at..]);
+                if parse(&broken).errors.is_empty() {
+                    continue;
+                }
+                if let Err(e) = check_broken(&broken) {
+                    panic!("{e}");
+                }
+            }
+        }
+    }
+}
+
 /// `debug` with the contents of every `CommentList(...)` removed.
 fn strip_comment_lists(debug: &str) -> String {
     const OPEN: &str = "CommentList(";
@@ -479,16 +519,26 @@ fn strip_spans(debug: &str) -> String {
 }
 
 /// `debug` with the trailing blanks of every comment string inside a
-/// `CommentList(...)` removed. A comment's value keeps the blanks after its
-/// text, and the canonical form trims trailing whitespace; that is a
-/// whitespace change, not a change of meaning.
+/// `CommentList(...)` or a `PostingComments` list removed. A comment's value
+/// keeps the blanks after its text, and the canonical form trims trailing
+/// whitespace; that is a whitespace change, not a change of meaning.
 fn trim_comment_blanks(debug: &str) -> String {
-    const OPEN: &str = "CommentList(Some([";
+    // Where a list of comment strings opens: a `CommentList`, and since #3296
+    // a posting's two lists, as `PostingComments`' `Debug` prints them.
+    const OPENS: [&str; 3] = [
+        "CommentList(Some([",
+        "PostingComments { leading: [",
+        ", trailing: [",
+    ];
     let mut out = String::with_capacity(debug.len());
     let mut rest = debug;
-    while let Some(i) = rest.find(OPEN) {
-        out.push_str(&rest[..i + OPEN.len()]);
-        rest = &rest[i + OPEN.len()..];
+    while let Some((i, open)) = OPENS
+        .iter()
+        .filter_map(|open| rest.find(open).map(|i| (i, *open)))
+        .min()
+    {
+        out.push_str(&rest[..i + open.len()]);
+        rest = &rest[i + open.len()..];
         // Walk the list's string literals (Debug-escaped) up to its `]`.
         let mut chars = rest.char_indices();
         let mut in_string = false;

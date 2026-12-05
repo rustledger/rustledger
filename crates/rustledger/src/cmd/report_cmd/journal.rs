@@ -97,7 +97,23 @@ impl<'a> RunningTotal<'a> {
         }
         self.moved = true;
         let currency = amount.currency.as_str();
-        let i = match self.balances.binary_search_by(|b| b.currency.cmp(currency)) {
+        // By address first: a loaded ledger holds each distinct currency in
+        // one allocation (the cache restores one string per text, a parse
+        // re-interns across files), so the currency is found by comparing
+        // pointers, not text. The binary search, whose every step compared
+        // two strings' bytes, was a tenth of a register over a 27-currency
+        // journal. A currency not found by address (another allocation of
+        // the same text, or a new one) falls through to the search, so the
+        // position is the search's either way.
+        let by_address = self
+            .balances
+            .iter()
+            .position(|b| std::ptr::eq(b.currency, currency));
+        let found = match by_address {
+            Some(i) => Ok(i),
+            None => self.balances.binary_search_by(|b| b.currency.cmp(currency)),
+        };
+        let i = match found {
             Ok(i) => i,
             Err(i) => {
                 self.balances.insert(

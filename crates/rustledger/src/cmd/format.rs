@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 /// Format beancount files in the canonical opinionated form.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// The beancount file(s) to format (uses config default if not specified)
     #[arg(value_name = "FILE")]

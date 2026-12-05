@@ -64,7 +64,7 @@ pub mod warning_codes {
 
 /// Inspect linked transfer legs in the booked ledger.
 #[derive(Parser, Debug)]
-#[command(author, version, about)]
+#[command(author, version = crate::VERSION, about)]
 pub struct Args {
     /// Beancount files to scan, including their included files.
     #[arg(value_name = "FILE", required = true)]

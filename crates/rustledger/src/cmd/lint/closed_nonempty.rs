@@ -37,7 +37,7 @@ const CLOSE_NONEMPTY_CODE: &str = ErrorCode::AccountCloseNotEmpty.code();
 
 /// Report accounts that are closed while still holding a non-zero balance.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// Beancount files to scan. At least one is required.
     #[arg(value_name = "FILE", required = true)]

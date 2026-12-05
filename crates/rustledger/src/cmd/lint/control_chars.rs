@@ -43,7 +43,7 @@ use super::OutputFormat;
 
 /// Report control characters in the ledger's strings.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// Beancount files to scan. At least one is required.
     #[arg(value_name = "FILE", required = true)]

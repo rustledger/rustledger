@@ -42,7 +42,7 @@ const SYSTEM_TABLES: &[&str] = &[
 /// Query beancount files with BQL.
 #[derive(Parser, Debug)]
 #[command(name = "query")]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// The beancount file to query (uses config default if not specified)
     #[arg(value_name = "FILE")]

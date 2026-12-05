@@ -30,7 +30,7 @@ use std::process::ExitCode;
 /// The ledger is loaded before and after (plugins, booking, validation) and
 /// nothing is written unless the two agree.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// The beancount file whose includes to inline (uses config default if
     /// not specified)

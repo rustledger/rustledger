@@ -51,7 +51,7 @@ pub enum OutputFormat {
 
 /// Detect inter-account transfer pairs across imported beancount files.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// Beancount files to scan. At least one is required.
     #[arg(value_name = "FILE", required = true)]

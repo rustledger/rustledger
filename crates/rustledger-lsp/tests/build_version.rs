@@ -5,7 +5,7 @@
 use std::process::Command;
 
 /// This test binary is compiled with the same environment as `rledger-lsp`.
-fn expected_version() -> &'static str {
+const fn expected_version() -> &'static str {
     match option_env!("RLEDGER_BUILD_VERSION") {
         Some(v) if !v.is_empty() => v,
         _ => env!("CARGO_PKG_VERSION"),

@@ -34,7 +34,7 @@ pub enum OutputFormat {
 
 /// Run non-fatal advisory passes over one or more beancount files.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
     /// The specific lint to run.
     #[command(subcommand)]

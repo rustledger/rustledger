@@ -1909,6 +1909,12 @@ mod tests {
         assert!(!bracket_holds_a_comma("(x['a,b'])"));
         assert!(!bracket_holds_a_comma("('a,"));
         assert!(!bracket_holds_a_comma("a, b"));
+        // A string right after another, or holding a doubled quote, ends
+        // where the grammar ends it (v0.25 mutation run).
+        assert!(bracket_holds_a_comma("('', b)"));
+        assert!(bracket_holds_a_comma("('it''s', b)"));
+        assert!(!bracket_holds_a_comma("('it''s, b')"));
+        assert_eq!(set_len(right("SELECT 'x' IN ('it''s', 'b')")), Some(2));
     }
 
     /// `expr` as a fully bracketed prefix form, so a test can pin how the
@@ -2047,6 +2053,27 @@ mod tests {
             let result = on_stack(SMALL_STACK, || parse(&shape).map(drop));
             assert!(result.is_ok(), "{}...: {result:?}", &shape[..60]);
         }
+    }
+
+    /// A subquery gives its recursion depth back when it ends, on every
+    /// path the grammar retries: subqueries left open, which the grammar
+    /// re-reads as it backtracks, up to the nesting limit, are an unclosed
+    /// bracket and not a nesting past the limit (v0.25 mutation run:
+    /// `depth -= 1` as `+= 1` or `/= 1` was not caught).
+    #[test]
+    fn test_parse_open_subqueries_are_unclosed_not_too_deep() {
+        for open in [
+            format!("{}SELECT *", "SELECT * FROM (".repeat(30)),
+            "SELECT account FROM (".repeat(MAX_NESTING_DEPTH),
+        ] {
+            let err = parse(&open).expect_err("brackets left open");
+            assert!(
+                err.to_string().contains("expected ')' to close the '('"),
+                "{err}"
+            );
+        }
+        let closed = format!("{}SELECT *{}", "SELECT * FROM (".repeat(30), ")".repeat(30));
+        assert!(parse(&closed).is_ok());
     }
 
     /// 10,000 nested brackets are refused with the nesting error, on a small

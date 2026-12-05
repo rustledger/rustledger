@@ -95,6 +95,11 @@ Normalization, applied identically to both sides:
     deliberate difference (compatibility.md P6, overlay `bom-orphan-line`).
     The indent error is dropped there and the token kept, so the rest of the
     line is still compared (`bom_orphan_lines`).
+  * Numbers: a number beyond rledger's ~28-digit decimal type, or an
+    expression it cannot evaluate, is rledger's own error (compatibility.md
+    P9 and P10). On a line beancount reports nothing on, it is dropped from
+    rledger's side; on a line beancount reports, it is compared
+    (`keep_rledger_errors`, by the error's `number_error`).
 
 beancount can crash on some inputs (`1./00` in an amount segfaults its C
 parser; some `pushmeta` / `popmeta` values make its builder raise). Each
@@ -602,18 +607,50 @@ def run_beancount(items, jobs):
 
 
 def run_rledger(binary, items):
-    """rledger's `[line, code, message]` errors for every `(id, text)`,
-    through `parse_error_lines --jsonl` (ptadiff's JSON-lines protocol)."""
-    impl = ptadiff.JsonlImplementation([binary, "--jsonl"], name="rledger")
+    """rledger's `[line, code, message, number_error]` errors for every
+    `(id, text)`, through `parse_error_lines --jsonl` (ptadiff's JSON-lines
+    protocol). `number_error` is rledger's own verdict on a number (a field
+    ptadiff's `Error` does not keep), else None."""
+    if not items:
+        return {}
+    payload = "".join(json.dumps({"id": i, "text": t}) + "\n" for i, t in items)
+    proc = subprocess.run(
+        [binary, "--jsonl"], input=payload.encode("utf-8"), capture_output=True, check=False
+    )
+    if proc.returncode != 0:
+        sys.exit(f"error: rledger exited {proc.returncode}:\n{proc.stderr.decode()[-4000:]}")
+    stdout = proc.stdout.decode("utf-8")
     try:
-        results = impl.run(items)
+        # ptadiff checks the protocol: one answer per input, in order.
+        results = ptadiff.protocol.parse_output(stdout, [i for i, _ in items], "rledger")
     except ptadiff.ProtocolError as exc:
         sys.exit(f"error: {exc}")
-    return {cid: [[e.line, e.code, e.msg] for e in errors] for cid, errors in results.items()}
+    extra = {}
+    for line in stdout.split("\n"):
+        if line:
+            obj = json.loads(line)
+            extra[obj["id"]] = [e.get("number_error") for e in obj["errors"]]
+    return {
+        cid: [[e.line, e.code, e.msg, n] for e, n in zip(errors, extra[cid], strict=True)]
+        for cid, errors in results.items()
+    }
 
 
-# --------------------------------------------------------------------------
-# Comparison and categories
+def keep_rledger_errors(rl, bc, text):
+    """rledger's `rl` errors on `text`, minus its number errors
+    (`number_error` set: a number beyond its decimal type's ~28 digits, an
+    expression it cannot evaluate) on a line beancount (`bc`) reports
+    nothing on: beancount's decimals are arbitrary precision, and its parser
+    crashes or garbles its tokens on a division by zero, so there rledger's
+    error is its own, on purpose (compatibility.md P9 and P10, overlays
+    `divide-by-zero` and `decimal-precision`). On a line beancount reports,
+    it is compared. `text` is unused, kept for the shape of the other
+    normalizations."""
+    del text
+    if not any(len(e) > 3 and e[3] for e in rl):
+        return rl
+    reported = {e[0] for e in bc}
+    return [e for e in rl if not (len(e) > 3 and e[3] and e[0] not in reported)]
 
 
 def line_counts(lines):
@@ -708,6 +745,7 @@ def compare(inputs, bc_results, rl_results):
         if "crash" in bc:
             out[cid] = ("crash", bc["crash"], rl)
             continue
+        rl = keep_rledger_errors(rl, bc["errors"], text)
         out[cid] = (categorize(bc["errors"], rl, text), bc["errors"], rl)
     return out
 
@@ -765,14 +803,13 @@ def make_keys_of(binary, jobs):
         items = [(f"m{i}", t) for i, t in enumerate(texts)]
         rl = run_rledger(binary, items)
         bc = run_beancount(items, jobs)
-        results = {
-            cid: (
-                ("crash", bc[cid]["crash"], rl[cid])
-                if "crash" in bc[cid]
-                else (categorize(bc[cid]["errors"], rl[cid], t), bc[cid]["errors"], rl[cid])
-            )
-            for cid, t in items
-        }
+        results = {}
+        for cid, t in items:
+            if "crash" in bc[cid]:
+                results[cid] = ("crash", bc[cid]["crash"], rl[cid])
+                continue
+            kept = keep_rledger_errors(rl[cid], bc[cid]["errors"], t)
+            results[cid] = (categorize(bc[cid]["errors"], kept, t), bc[cid]["errors"], kept)
         keys = category_keys(dict(items), results, jobs)
         return [keys.get(cid) for cid, _ in items]
 
@@ -1233,6 +1270,12 @@ def self_test():
         errs += [LexerError(line, f"Invalid token: '{t}'") for t in toks]
         kept = keep_parse_errors(errs, lambda e: False, src)
         assert [e[1] for e in kept] == want, (src, kept)
+    # rledger's number errors stand only on lines beancount reports nothing
+    # on (P9, P10); on a line it reports they are compared.
+    rl = [[1, "P0012", "", "BeyondPrecision"], [2, "P0012", "", "UnevaluableExpression"]]
+    rl.append([2, "P0012", "", None])
+    got = [e[0] for e in keep_rledger_errors(rl, [[2, syn, ""]], "x\n")]
+    assert got == [2, 2], got
     assert bucket("more-on-line", [[1, syn, ""]], [[1, "P0012", ""]] * 2) == "count"
     assert bucket("off-by-one", [[3, syn, ""]], [[2, "P0012", ""]]) == "lines"
     assert set(CATEGORIES) == {w for _, _, w in cases} | {"crash"}

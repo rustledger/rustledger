@@ -495,6 +495,21 @@ def is_bom_account_error(message):
     return message.startswith(INVALID_ACCOUNT_NAME) and "\ufeff" in message
 
 
+# The type `keep_parse_errors` gives such an error: kept only where rledger's
+# BOM diagnostic stands for it (`pair_bom_account_errors`).
+BOM_ACCOUNT_NAME = "BomAccountName"
+
+
+def pair_bom_account_errors(bc, rl):
+    """`bc` with each BOM account's error (P11) kept where rledger reports
+    its mid-file BOM (`P0026`) on that line, which stands for it, and left
+    out elsewhere, as a load-time error is."""
+    if not any(e[1] == BOM_ACCOUNT_NAME for e in bc):
+        return bc
+    bom_lines = {e[0] for e in rl if e[1] == "P0026"}
+    return [e for e in bc if e[1] != BOM_ACCOUNT_NAME or e[0] in bom_lines]
+
+
 # beancount's builder error for a tag line after a transaction's first
 # posting, which it reports on the transaction's header line.
 TAGS_AFTER_POSTING_ERROR = "Tags or links not allowed after first Posting"
@@ -581,7 +596,7 @@ def keep_parse_errors(errors, is_not_syntax, text=None):
             if line in bom_account_lines:
                 continue
             bom_account_lines.add(line)
-            out.append([line, type(e).__name__, str(e.message)])
+            out.append([line, BOM_ACCOUNT_NAME, str(e.message)])
             continue
         if is_not_syntax(e) or any(m in str(e.message) for m in NOT_PARSE_ERRORS):
             continue
@@ -800,9 +815,10 @@ def compare(inputs, bc_results, rl_results):
             out[cid] = ("crash", bc["crash"], rl)
             continue
         rl = keep_rledger_errors(rl, bc["errors"], text)
-        if kept_after_indented_comment(rl, bc["errors"], text):
+        bce = pair_bom_account_errors(bc["errors"], rl)
+        if kept_after_indented_comment(rl, bce, text):
             rl = []
-        out[cid] = (categorize(bc["errors"], rl, text), bc["errors"], rl)
+        out[cid] = (categorize(bce, rl, text), bce, rl)
     return out
 
 
@@ -865,9 +881,10 @@ def make_keys_of(binary, jobs):
                 results[cid] = ("crash", bc[cid]["crash"], rl[cid])
                 continue
             kept = keep_rledger_errors(rl[cid], bc[cid]["errors"], t)
-            if kept_after_indented_comment(kept, bc[cid]["errors"], t):
+            bce = pair_bom_account_errors(bc[cid]["errors"], kept)
+            if kept_after_indented_comment(kept, bce, t):
                 kept = []
-            results[cid] = (categorize(bc[cid]["errors"], kept, t), bc[cid]["errors"], kept)
+            results[cid] = (categorize(bce, kept, t), bce, kept)
         keys = category_keys(dict(items), results, jobs)
         return [keys.get(cid) for cid, _ in items]
 

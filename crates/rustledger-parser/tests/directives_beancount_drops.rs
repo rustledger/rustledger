@@ -67,8 +67,10 @@ fn test_directives_beancount_drops_every_directive_kind() {
 #[test]
 fn test_directives_beancount_drops_keeps_one_a_later_line_fails() {
     // beancount drops an entry whose next column-0 line starts with an
-    // invalid token; rledger keeps it on purpose (P7, overlay
-    // `kept-entries`).
+    // invalid token. This predicate asks only about a directive's own
+    // lines, so it does not name it; the entry's postings move no balance
+    // in `rledger check` all the same (as in bean-check), and its builder
+    // checks are not reported (the reconciler, #3233).
     let src =
         "2024-01-02 * \"x\"\n  Assets:A  1 USD\n  Assets:B  -1 USD\nthis line is not beancount\n";
     assert!(!parse(src).errors.is_empty());

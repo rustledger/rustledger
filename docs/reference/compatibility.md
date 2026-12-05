@@ -70,7 +70,6 @@ parse-error mismatches) and #3234 (harness masks).
 | P-3 | A tag line after the first posting | F | error on the transaction's first line | error on the tag line | #2575, P4 | `test_parse_tags_after_first_posting_are_reported_on_the_tag_line` | yes |
 | P-4 | An indented `;` comment after a gap | F | `syntax error, unexpected INDENT` | a comment | #3036, P5 | `test_parse_indented_comment_after_a_column_0_comment_is_accepted` | yes |
 | P-5 | A BOM on an orphan indented line | F | two errors | one `P0026` | P6 | `test_bom_orphan_line_keeps_rledgers_errors` | yes |
-| P-6 | An entry just before an unreadable line | F | entry dropped with its errors | entry kept, errors reported | #3061, P7 | `test_parse_deliberate_differences_keep_rledger_counts` | yes |
 | P-7 | Cost merging `{*}` | F | `Cost merging is not supported yet` | supported | #2802, P8, §20 | `test_parse_accepts_cost_merging_unlike_beancount` | yes |
 | P-8 | Division by zero in an expression | F | the C parser crashes (exit 139) | `invalid arithmetic expression` | #2814, P9 | `tests/invalid_value_dates.rs` | yes |
 | P-9 | An expression that overflows (`kk: 79228162514264337593543950335 * 10`) | N | evaluates it | `invalid arithmetic expression` | #2814, P9 | `test_meta_value_reports_an_overflowing_expression` | yes |
@@ -1062,11 +1061,13 @@ parity harness drops beancount's indent error on such a line
 
 ### P7. An Entry Before an Unreadable Line
 
-beancount drops an entry whose next column-0 line starts with an invalid
-token (its parser is still waiting for the entry's indented lines when the
-token arrives), and with it the errors its builder would report (too many
-strings, an invalid booking method). rledger keeps the entry and those
-errors. Overlay `kept-entries`.
+No longer a difference (#3233). beancount drops an entry whose own lines
+hold a syntax error, or whose next column-0 line starts with an invalid
+token, and with it the errors its builder would report on that entry (too
+many strings, an invalid booking method, a repeated metadata key). rledger
+used to report those errors too; it does not load such an entry either, so
+it now reports the syntax error only, as beancount does. The section stays
+so the numbering of the others does not move.
 
 ### P8. Cost Merging
 

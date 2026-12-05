@@ -341,7 +341,7 @@ one instead: above each AVERAGE sale the generator writes a comment,
 `; rl-average-pool <account> <commodity> <units> <total> <currency>`, and the
 check gives beancount the ledger with each comment expanded into a
 transaction that sells the whole pool at its lots' own costs and buys it back
-as one lot at the pool's total cost (`{{T}}`), with the AVERAGE accounts
+as one lot at the pool's total cost (<span v-pre>`{{T}}`</span>), with the AVERAGE accounts
 booked STRICT. Beancount divides out the average itself, so its booked sale
 cost, interpolated gain, cash and balances are an independent answer to
 rledger's pool; the added transactions are left out of the comparison. This

@@ -136,3 +136,41 @@ fn a_plugins_own_marks_are_removed() {
     );
     assert!(marked(&ledger).is_empty(), "{:?}", marked(&ledger));
 }
+
+/// Without a plugin booking marks nothing, so the load skips the pass that
+/// removes the marks (`FastPath::AutomaticMetaSkip`); the ledger must carry
+/// none all the same. Also when the plugins `--auto` runs change the
+/// stream (`auto_accounts` inserts the opens), which takes the removal pass
+/// again, and when a checking plugin leaves the stream as booking marked it
+/// (`sellgains_reads_the_interpolation_mark`, above, holds that one).
+#[test]
+fn test_unmarked_ledger_carries_no_mark() {
+    let source = "2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
+                  2024-01-02 * \"dinner\"\n  Expenses:Food  10.00 USD\n  Assets:Cash\n\
+                  2024-01-03 * \"lunch\"\n  Expenses:Food  4 EUR @@ 4.40 USD\n  Assets:Cash\n";
+    let ledger = load_source(source);
+    assert_eq!(messages(&ledger), Vec::<&str>::new());
+    assert!(marked(&ledger).is_empty(), "{:?}", marked(&ledger));
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("main.beancount");
+    std::fs::write(
+        &path,
+        "2024-01-02 * \"dinner\"\n  Expenses:Food  10.00 USD\n  Assets:Cash\n",
+    )
+    .expect("write fixture");
+    let options = LoadOptions {
+        auto_accounts: true,
+        ..LoadOptions::default()
+    };
+    let ledger = load(&path, &options).expect("the ledger loads");
+    assert_eq!(messages(&ledger), Vec::<&str>::new());
+    assert!(
+        ledger
+            .directives
+            .iter()
+            .any(|d| matches!(d.value, Directive::Open(_))),
+        "auto_accounts ran"
+    );
+    assert!(marked(&ledger).is_empty(), "{:?}", marked(&ledger));
+}

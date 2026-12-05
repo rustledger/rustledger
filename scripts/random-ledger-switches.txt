@@ -24,4 +24,5 @@ RLEDGER_FAST_VALIDATE_SORTED_SKIP=0  # validation's sorted-stream skip (#3210)
 RLEDGER_FAST_VALIDATE_ANCHOR_SKIP=0  # validation's no-error anchoring skip (#3210)
 RLEDGER_FAST_REGISTER_SPLICE=0       # register splice (#3215)
 RLEDGER_FAST_BALANCES_REUSE=0        # balances reads booking's inventories (#3226)
+RLEDGER_FAST_AUTOMATIC_META_SKIP=0   # no interpolation-mark removal pass when nothing is marked
 RLEDGER_FAST_PARALLEL_VALIDATION=0   # early validation on one thread

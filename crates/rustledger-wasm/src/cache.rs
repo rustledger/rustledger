@@ -884,7 +884,9 @@ use crate::types::{Error, LedgerOptions};
 /// v179: loader v93. A LAYOUT change: spans archive as two `u32` offsets, a
 /// posting's comment lists as one box, and a transaction's tags, links and
 /// trailing comments as one box.
-pub const CACHE_VERSION: u32 = 179;
+/// v180: loader v94. A LAYOUT change: an `open`'s booking method archives as
+/// a string-table index, where it was an inline string.
+pub const CACHE_VERSION: u32 = 180;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -916,7 +918,7 @@ pub const CACHE_VERSION: u32 = 179;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 93;
+const LOADER_CACHE_VERSION_PIN: u32 = 94;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";
@@ -1199,7 +1201,11 @@ mod tests {
         // Moved for loader v93 (this file's v179): `Span` archives as two
         // `u32` offsets, and a posting's comment lists and a transaction's
         // tags, links and trailing comments are each one box.
-        const DIRECTIVE_LAYOUT_HASH: u64 = 0x95f5_2877_bb59_bfa3;
+        //
+        // Moved for loader v94 (this file's v180): an `open`'s booking
+        // method archives as a string-table index. (`Balance`'s boxed
+        // tolerance archives as the same inline decimal, so it moves nothing.)
+        const DIRECTIVE_LAYOUT_HASH: u64 = 0x4634_1593_75db_7167;
 
         // One of every `Directive` variant, in declaration order.
         let src = "\

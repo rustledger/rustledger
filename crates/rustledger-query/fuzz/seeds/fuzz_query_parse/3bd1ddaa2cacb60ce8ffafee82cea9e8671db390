@@ -1,0 +1,1 @@
+SELECT balance['USD'], getitem(balance, 'USD')

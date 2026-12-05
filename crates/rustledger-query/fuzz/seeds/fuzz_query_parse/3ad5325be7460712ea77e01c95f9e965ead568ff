@@ -1,0 +1,1 @@
+BALANCES FROM date >= 2020-01-15BALANCES FROM number < 0

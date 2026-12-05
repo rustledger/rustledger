@@ -569,16 +569,16 @@ fn every_directive_field_reaches_the_digest() {
     let amount = rustledger_core::Amount::new(rustledger_core::Decimal::ONE, "USD");
 
     let mut open_fifo = Open::new(d, "Assets:A");
-    open_fifo.booking = Some("FIFO".to_owned());
+    open_fifo.booking = Some("FIFO".into());
     let mut open_lifo = Open::new(d, "Assets:A");
-    open_lifo.booking = Some("LIFO".to_owned());
+    open_lifo.booking = Some("LIFO".into());
     let open_none = Open::new(d, "Assets:A");
 
     let bal_plain = Balance::new(d, "Assets:A", amount.clone());
     let mut bal_tol = Balance::new(d, "Assets:A", amount.clone());
-    bal_tol.tolerance = Some("0.05".parse().unwrap());
+    bal_tol.set_tolerance(Some("0.05".parse().unwrap()));
     let mut bal_tol2 = Balance::new(d, "Assets:A", amount);
-    bal_tol2.tolerance = Some("0.50".parse().unwrap());
+    bal_tol2.set_tolerance(Some("0.50".parse().unwrap()));
 
     let doc_plain = Document::new(d, "Assets:A", "/x.pdf");
     let mut doc_tagged = Document::new(d, "Assets:A", "/x.pdf");

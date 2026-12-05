@@ -89,6 +89,12 @@ Normalization, applied identically to both sides:
     both report it, and it is kept. What bison's recovery from it keeps
     quiet after it is not modeled, so a line after it that rledger reports
     stays a mismatch.
+  * A BOM on an orphan indented line: on an indented line after a gap whose
+    first token is an invalid one holding a BOM, rledger's BOM diagnostic
+    (`P0026`) stands for beancount's indent error and that token, a
+    deliberate difference (compatibility.md P6, overlay `bom-orphan-line`).
+    The indent error is dropped there and the token kept, so the rest of the
+    line is still compared (`bom_orphan_lines`).
 
 beancount can crash on some inputs (`1./00` in an amount segfaults its C
 parser; some `pushmeta` / `popmeta` values make its builder raise). Each
@@ -415,10 +421,56 @@ def is_indented_comment_indent_error(message, line, lines):
         return False
     if not _is_indented_comment(lines[line - 1]):
         return False
+    return _after_gap(line, lines)
+
+
+def _after_gap(line, lines):
+    """Whether `line` (1-based) of `lines` follows a gap (`_is_gap`) or the
+    top of the file, with only indented comments between."""
     before = line - 2
     while before >= 0 and _is_indented_comment(lines[before]):
         before -= 1
     return before < 0 or _is_gap(lines[before])
+
+
+# How beancount words a lexer error, up to the token.
+INVALID_TOKEN = "Invalid token: '"
+
+
+def bom_orphan_lines(errors, lines):
+    """The lines (1-based) of `lines` where beancount's `errors` (`[line,
+    type, message]`, in its order) hold the indent error of an orphan
+    indented line (one after a gap, `_after_gap`) and, right after it, an
+    invalid token that starts at the indent's end and holds a BOM.
+
+    rledger's BOM diagnostic (`P0026`) names that token and stands for both,
+    on purpose (compatibility.md P6, overlay `bom-orphan-line`): the indent
+    error is dropped there, the invalid token kept, so rledger's other errors
+    on the line are still held to beancount's. After a directive that takes
+    no indented lines (`option`, `pushtag`) both report the indent, and the
+    line is not one of these."""
+    out = set()
+    for (line, _, msg), (nline, ntype, nmsg) in zip(errors, errors[1:]):
+        if not msg.startswith(INDENT_SYNTAX_ERROR) or not 0 < line <= len(lines):
+            continue
+        if nline != line or ntype != "LexerError" or not nmsg.startswith(INVALID_TOKEN):
+            continue
+        token = nmsg[len(INVALID_TOKEN) : -1]
+        text = lines[line - 1]
+        rest = text.lstrip(" \t")
+        # The token is the line's first: it starts at the indent's end and
+        # runs to a blank or the line's end (`<BOM>Assets:A 1 USD<BOM>` is an
+        # account first, P11, and its invalid token is the last BOM).
+        after = rest[len(token) : len(token) + 1]
+        if (
+            "\ufeff" in token
+            and len(rest) < len(text)
+            and rest.startswith(token)
+            and after in ("", " ", "\t", "\r")
+            and _after_gap(line, lines)
+        ):
+            out.add(line)
+    return out
 
 
 # beancount's builder error for a tag line after a transaction's first
@@ -512,6 +564,13 @@ def keep_parse_errors(errors, is_not_syntax, text=None):
         if str(e.message).startswith(EOL_SYNTAX_ERROR) and line > 1:
             line -= 1
         out.append([line, type(e).__name__, str(e.message)])
+    if text is not None:
+        bom_lines = bom_orphan_lines(out, lines)
+        out = [
+            e
+            for e in out
+            if not (e[0] in bom_lines and e[2].startswith(INDENT_SYNTAX_ERROR))
+        ]
     return out
 
 
@@ -1153,6 +1212,27 @@ def self_test():
         errs = [ParserSyntaxError(1, tags) for _ in want]
         kept = keep_parse_errors(errs, lambda e: False, src)
         assert [e[0] for e in kept] == want, (src, kept)
+    # A BOM on an orphan indented line (P6): the indent error is dropped and
+    # the invalid tokens kept, after a gap only, and only where the token
+    # right after the indent holds the BOM.
+    class LexerError(ParserSyntaxError):
+        pass
+
+    bom = "\ufeff"
+    for src, toks, want in [
+        (f"  {bom}x\ry\n", [f"{bom}x", "y"], ["LexerError", "LexerError"]),
+        # An account holding a BOM first, then an invalid BOM: not this case.
+        (f"  {bom}Assets:A 1 USD{bom} \n", [bom], ["ParserSyntaxError", "LexerError"]),
+        (f"; c\n\t{bom}\n", [bom], ["LexerError"]),
+        ("  $x\n", ["$x"], ["ParserSyntaxError", "LexerError"]),
+        (f"  $x {bom}y\n", ["$x", f"{bom}y"], ["ParserSyntaxError", "LexerError", "LexerError"]),
+        (f'option "a" "b"\n  {bom}x\n', [f"{bom}x"], ["ParserSyntaxError", "LexerError"]),
+    ]:
+        line = src.count("\n")
+        errs = [ParserSyntaxError(line, indent)]
+        errs += [LexerError(line, f"Invalid token: '{t}'") for t in toks]
+        kept = keep_parse_errors(errs, lambda e: False, src)
+        assert [e[1] for e in kept] == want, (src, kept)
     assert bucket("more-on-line", [[1, syn, ""]], [[1, "P0012", ""]] * 2) == "count"
     assert bucket("off-by-one", [[3, syn, ""]], [[2, "P0012", ""]]) == "lines"
     assert set(CATEGORIES) == {w for _, _, w in cases} | {"crash"}

@@ -1,0 +1,1 @@
+SELECT min(account), max(account), min(date), max(date), min(narration), max(narration), max(number > 0), min(number > 0)

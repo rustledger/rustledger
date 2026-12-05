@@ -1,0 +1,1 @@
+SELECT account WHERE account ~ "Food" OR account ~ "Transport"

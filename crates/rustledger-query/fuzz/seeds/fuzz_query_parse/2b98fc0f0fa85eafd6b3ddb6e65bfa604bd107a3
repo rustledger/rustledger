@@ -1,0 +1,1 @@
+SELECT max(number > 0)SELECT max(number)

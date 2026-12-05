@@ -1,0 +1,2 @@
+SELECT year(date), sum(position)
+GROUP BY 1

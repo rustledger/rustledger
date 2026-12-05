@@ -330,7 +330,7 @@ fn balance_tolerance_accepts_one_reading_and_diagnoses_none() {
         r.directives
             .iter()
             .find_map(|d| match &d.value {
-                Directive::Balance(b) => Some((b.amount.clone(), b.tolerance)),
+                Directive::Balance(b) => Some((b.amount.clone(), b.tolerance())),
                 _ => None,
             })
             .expect("a balance")
@@ -1150,7 +1150,7 @@ fn test_parse_booking_method() {
     assert_eq!(count_directive_type(&result, "open"), 1);
 
     if let Directive::Open(open) = &result.directives[0].value {
-        assert_eq!(open.booking, Some("FIFO".to_string()));
+        assert_eq!(open.booking.as_deref(), Some("FIFO"));
     } else {
         panic!("expected open");
     }
@@ -1318,7 +1318,7 @@ fn test_accept_strict_with_size_booking_method() {
     );
 
     if let Directive::Open(open) = &result.directives[0].value {
-        assert_eq!(open.booking, Some("STRICT_WITH_SIZE".to_string()));
+        assert_eq!(open.booking.as_deref(), Some("STRICT_WITH_SIZE"));
     } else {
         panic!("expected open directive");
     }

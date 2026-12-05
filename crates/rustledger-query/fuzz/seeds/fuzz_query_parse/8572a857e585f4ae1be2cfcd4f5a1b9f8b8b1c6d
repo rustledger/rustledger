@@ -1,0 +1,5 @@
+SELECT account,
+       sum(position) AS total  /* per account */
+WHERE account ~ 'Expenses'
+GROUP BY account
+ORDER BY account

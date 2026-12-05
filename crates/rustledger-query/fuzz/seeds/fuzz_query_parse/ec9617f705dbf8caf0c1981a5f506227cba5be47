@@ -1,0 +1,1 @@
+SELECT val FROM many_rows LIMIT 3

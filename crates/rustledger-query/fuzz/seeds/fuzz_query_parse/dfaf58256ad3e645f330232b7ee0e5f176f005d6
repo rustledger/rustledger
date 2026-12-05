@@ -1,0 +1,1 @@
+SELECT abs(sum(number(value(position)))) GROUP BY currency LIMIT 1

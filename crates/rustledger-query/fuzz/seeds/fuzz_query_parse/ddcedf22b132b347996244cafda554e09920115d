@@ -1,0 +1,1 @@
+SELECT number(balance), currency(balance), get(balance, 'USD') WHERE account = 'Assets:Bank'SELECT substr(payee, 0, 2) WHERE date = 2024-01-02

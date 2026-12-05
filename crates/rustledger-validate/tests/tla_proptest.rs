@@ -115,13 +115,7 @@ proptest! {
                 meta: Default::default(),
             }),
             // Balance assertion with wrong expected
-            Directive::Balance(Balance {
-                date: balance_date,
-                account: account.into(),
-                amount: Amount::new(Decimal::from(wrong_expected), "USD"),
-                tolerance: None,
-                meta: Default::default(),
-            }),
+            Directive::Balance(Balance::new(balance_date, account, Amount::new(Decimal::from(wrong_expected), "USD"))),
         ];
 
         let errors = validate(&directives);
@@ -194,13 +188,7 @@ proptest! {
                 meta: Default::default(),
             }),
             // Balance assertion with correct expected
-            Directive::Balance(Balance {
-                date: balance_date,
-                account: account.into(),
-                amount: Amount::new(Decimal::from(balance_amount), "USD"),
-                tolerance: None,
-                meta: Default::default(),
-            }),
+            Directive::Balance(Balance::new(balance_date, account, Amount::new(Decimal::from(balance_amount), "USD"))),
         ];
 
         let errors = validate(&directives);
@@ -272,13 +260,7 @@ proptest! {
 
         // Add balance assertion at end
         let balance_date = open_date.checked_add(jiff::ToSpan::days(deposits.len() as i64 + 2)).unwrap();
-        directives.push(Directive::Balance(Balance {
-            date: balance_date,
-            account: account.into(),
-            amount: Amount::new(Decimal::from(total), "USD"),
-            tolerance: None,
-            meta: Default::default(),
-        }));
+        directives.push(Directive::Balance(Balance::new(balance_date, account, Amount::new(Decimal::from(total), "USD"))));
 
         let errors = validate(&directives);
 
@@ -524,13 +506,7 @@ proptest! {
                 ],
                 meta: Default::default(),
             }),
-            Directive::Balance(Balance {
-                date: balance_date,
-                account: account.clone().into(),
-                amount: Amount::new(within_tol, "USD"),
-                tolerance: None,
-                meta: Default::default(),
-            }),
+            Directive::Balance(Balance::new(balance_date, account.clone(), Amount::new(within_tol, "USD"))),
         ];
 
         let errors_within = validate(&directives_within);
@@ -581,13 +557,7 @@ proptest! {
                 ],
                 meta: Default::default(),
             }),
-            Directive::Balance(Balance {
-                date: balance_date,
-                account: account.into(),
-                amount: Amount::new(outside_tol, "USD"),
-                tolerance: None,
-                meta: Default::default(),
-            }),
+            Directive::Balance(Balance::new(balance_date, account, Amount::new(outside_tol, "USD"))),
         ];
 
         let errors_outside = validate(&directives_outside);
@@ -672,20 +642,8 @@ proptest! {
                 ],
                 meta: Default::default(),
             }),
-            Directive::Balance(Balance {
-                date: balance_date,
-                account: account1.into(),
-                amount: Amount::new(Decimal::from(wrong_expected1), "USD"),
-                tolerance: None,
-                meta: Default::default(),
-            }),
-            Directive::Balance(Balance {
-                date: balance_date,
-                account: account2.into(),
-                amount: Amount::new(Decimal::from(wrong_expected2), "USD"),
-                tolerance: None,
-                meta: Default::default(),
-            }),
+            Directive::Balance(Balance::new(balance_date, account1, Amount::new(Decimal::from(wrong_expected1), "USD"))),
+            Directive::Balance(Balance::new(balance_date, account2, Amount::new(Decimal::from(wrong_expected2), "USD"))),
         ];
 
         let errors = validate(&directives);

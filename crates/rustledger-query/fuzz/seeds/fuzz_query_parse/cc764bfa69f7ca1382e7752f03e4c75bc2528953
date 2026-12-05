@@ -1,0 +1,1 @@
+SELECT getitem(meta, 'note', 1, 2)

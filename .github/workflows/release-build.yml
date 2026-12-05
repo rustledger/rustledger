@@ -197,39 +197,6 @@ jobs:
         # through cargo-zigbuild.
         if: matrix.pgo && runner.os == 'Windows'
         run: cargo install cargo-pgo --locked
-      - name: Generate benchmark for PGO (Windows)
-        if: matrix.pgo && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # The PowerShell twin of the workload scripts/pgo-build.sh generates for
-          # the Unix PGO targets (same shape); keep the two in step.
-          $benchmarkPath = Join-Path $env:RUNNER_TEMP "benchmark.beancount"
-          $random = New-Object System.Random(42)
-          $accounts = @(
-              "Assets:Bank:Checking", "Assets:Bank:Savings", "Assets:Investments:Stocks",
-              "Liabilities:CreditCard", "Expenses:Food:Groceries", "Expenses:Food:Restaurant",
-              "Expenses:Transport:Gas", "Expenses:Utilities:Electric", "Income:Salary", "Equity:Opening-Balances"
-          )
-          $expenseAccounts = $accounts | Where-Object { $_ -like "Expenses:*" }
-          $sourceAccounts = @("Assets:Bank:Checking", "Liabilities:CreditCard")
-          $content = @('option "operating_currency" "USD"', '')
-          foreach ($acc in $accounts) {
-              $content += "2020-01-01 open $acc"
-          }
-          $content += ''
-          $startDate = [DateTime]::new(2020, 1, 1)
-          for ($i = 0; $i -lt 10000; $i++) {
-              $d = $startDate.AddDays([Math]::Floor($i / 10)).ToString("yyyy-MM-dd")
-              $amount = [Math]::Round($random.NextDouble() * 495 + 5, 2)
-              $expense = $expenseAccounts[$random.Next($expenseAccounts.Length)]
-              $source = $sourceAccounts[$random.Next($sourceAccounts.Length)]
-              $content += "$d * `"Payee $($i % 100)`" `"Transaction $i`""
-              $content += "  $expense  $amount USD"
-              $content += "  $source"
-              $content += ''
-          }
-          $content | Out-File -FilePath $benchmarkPath -Encoding utf8
-          Write-Host "Generated benchmark at $benchmarkPath"
       - name: Build with PGO (Unix)
         if: matrix.pgo && runner.os != 'Windows'
         shell: bash
@@ -258,21 +225,27 @@ jobs:
           # Build the agent-native CLI (ag-rledger) separately — feature-gated
           # (pulls agcli/tokio), no PGO.
           "${build[@]}" --locked --profile "$PROFILE" -p rustledger --bin ag-rledger --no-default-features --features ag-rledger
+      - name: Build instrumented for PGO (Windows)
+        if: matrix.pgo && runner.os == 'Windows'
+        shell: pwsh
+        run: cargo pgo build -- --locked --no-default-features --features mimalloc
+      - name: Train PGO (Windows)
+        # The same training run as the Unix targets (scripts/pgo-train.sh, run
+        # by scripts/pgo-build.sh there), under Git Bash. The instrumented
+        # binary writes its profile where cargo-pgo built it to.
+        if: matrix.pgo && runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHON: python
+          # The generated ledgers hold a few non-ASCII characters, which
+          # Python would otherwise write in the Windows code page.
+          PYTHONUTF8: '1'
+        run: scripts/pgo-train.sh "./target/${{ matrix.target }}/release/rledger.exe" "$(cygpath -m "$RUNNER_TEMP")"
       - name: Build with PGO (Windows)
         if: matrix.pgo && runner.os == 'Windows'
         shell: pwsh
         run: |
-          $benchmarkPath = Join-Path $env:RUNNER_TEMP "benchmark.beancount"
-
-          # Step 1: Build instrumented binary
-          cargo pgo build -- --locked --no-default-features --features mimalloc
-
-          # Step 2: Run workload to collect profile data
-          for ($i = 0; $i -lt 10; $i++) {
-            & "./target/${{ matrix.target }}/release/rledger.exe" check $benchmarkPath | Out-Null
-          }
-
-          # Step 3: Build optimized binary using profile data
+          # Build optimized binary using the profile from the training step
           cargo pgo optimize build -- --locked --no-default-features --features mimalloc
 
           # Build LSP separately (no PGO needed)

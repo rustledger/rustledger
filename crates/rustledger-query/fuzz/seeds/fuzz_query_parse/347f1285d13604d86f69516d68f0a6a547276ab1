@@ -1,0 +1,1 @@
+INSERT INTO range_test VALUES (1), (5), (10), (15), (20)

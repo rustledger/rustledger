@@ -1534,24 +1534,18 @@ const VALID_BOOKING_METHODS: &[&str] = &[
 /// directives would break the two cases that are currently right, which is why
 /// this is a per-directive call rather than one check in the dispatcher.
 ///
-/// REPORTS BUT DOES NOT DROP, and that is a deliberate divergence in the error
-/// SET (both tools still reject the file). beancount treats this as a parser
-/// syntax error, so the directive never exists and every later reference to it
-/// cascades:
+/// The parse reports the tag and keeps the directive, for the editor. beancount
+/// treats it as a syntax error, so the directive never exists and every later
+/// reference to it cascades; the loader leaves the directive out of the ledger
+/// it loads in the same way (`directives_beancount_drops`, #3081), so
+/// `rledger check` reports what bean-check reports:
 ///
 ///   2018-06-01 open Assets:N #tag
 ///   2018-06-02 * "t"
 ///     Assets:N   1.00 USD
 ///     ...
 ///
-///   beancount   `ParserSyntaxError` + `ValidationError`: unknown account
-///   rledger     the tag error alone; the account is still opened
-///
-/// Keeping the directive means the user gets one error naming the real
-/// problem instead of that error plus a cascade of unopened-account noise
-/// pointing at innocent lines. The compat oracle cannot flag the difference,
-/// because its error axis compares only WHETHER a file errs and not which
-/// errors, so it is written down here rather than left to be rediscovered.
+///   both   the tag's syntax error, then `Assets:N` unknown on line 3
 fn reject_tags_and_links(
     node: &crate::SyntaxNode,
     directive: &str,
@@ -1636,7 +1630,7 @@ fn convert_open(
         date,
         account,
         currencies,
-        booking,
+        booking: booking.map(|b| strings.booking(&b)),
         meta: meta.into(),
     };
     Some(Spanned::new(Directive::Open(open), span))
@@ -2143,13 +2137,9 @@ fn convert_balance(
     let tolerance = check_balance_tolerance(node.syntax(), bom_offset, errors);
     let meta = convert_meta_entries(node.syntax());
 
-    let balance = rustledger_core::directive::Balance {
-        date,
-        account,
-        amount,
-        tolerance,
-        meta: meta.into(),
-    };
+    let mut balance =
+        rustledger_core::directive::Balance::new(date, account, amount).with_meta(meta);
+    balance.set_tolerance(tolerance);
     let span = node_span(node.syntax(), bom_offset);
     Some(Spanned::new(Directive::Balance(balance), span))
 }
@@ -8197,7 +8187,7 @@ mod tests {
         assert_eq!(b.account.as_str(), "Assets:Cash");
         assert_eq!(b.amount.number, Decimal::new(10000, 2));
         assert_eq!(b.amount.currency.as_str(), "USD");
-        assert!(b.tolerance.is_none());
+        assert!(b.tolerance().is_none());
     }
 
     #[test]
@@ -8209,7 +8199,7 @@ mod tests {
             panic!("expected Balance");
         };
         assert_eq!(b.amount.number, Decimal::new(10000, 2));
-        assert_eq!(b.tolerance, Some(Decimal::new(5, 2)));
+        assert_eq!(b.tolerance(), Some(Decimal::new(5, 2)));
     }
 
     #[test]

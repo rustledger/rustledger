@@ -1,0 +1,1 @@
+SELECT min(convert(units(position), 'USD')), max(convert(units(position), 'USD')) WHERE account = 'Assets:Stock'SELECT min(units(position)), max(units(position)) FROM #postings WHERE account = 'Assets:A'

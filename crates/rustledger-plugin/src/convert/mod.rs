@@ -381,13 +381,8 @@ mod tests {
     #[test]
     fn test_roundtrip_balance() {
         let date = rustledger_core::naive_date(2024, 1, 1).unwrap();
-        let balance = Balance {
-            date,
-            account: "Assets:Checking".into(),
-            amount: Amount::new(dec("1000.00"), "USD"),
-            tolerance: Some(dec("0.01")),
-            meta: Default::default(),
-        };
+        let balance = Balance::new(date, "Assets:Checking", Amount::new(dec("1000.00"), "USD"))
+            .with_tolerance(dec("0.01"));
 
         let directive = Directive::Balance(balance);
         let wrapper = directive_to_wrapper(&directive);
@@ -397,7 +392,7 @@ mod tests {
             assert_eq!(orig.date, rt.date);
             assert_eq!(orig.account, rt.account);
             assert_eq!(orig.amount, rt.amount);
-            assert_eq!(orig.tolerance, rt.tolerance);
+            assert_eq!(orig.tolerance(), rt.tolerance());
         } else {
             panic!("Expected Balance directive");
         }
@@ -410,7 +405,7 @@ mod tests {
             date,
             account: "Assets:Checking".into(),
             currencies: vec!["USD".into(), "EUR".into()],
-            booking: Some("FIFO".to_string()),
+            booking: Some("FIFO".into()),
             meta: Default::default(),
         };
 

@@ -132,6 +132,7 @@ parse-error mismatches) and #3234 (harness masks).
 | L-7 | ... with an invalid `booking_method` | F | prints rows booked STRICT | refuses | #2911 | `invalid_booking_method_refusal_test.rs` | yes |
 | L-8 | ... with an include under an unreadable directory | F | treats it as missing, answers | refuses | #2861 | `test_blocks_queries_refuses_an_include_under_a_locked_directory` | test |
 | L-9 | A symlink cycle under a documents root | F | `os.walk` does not finish | stops and warns | #1997 | `symlink_cycle_terminates_and_warns` | test |
+| L-10 | A missing include, an include glob that matches nothing or cannot be expanded, a missing documents root | O | at `<load>:0`, or its file at line 0 | on the `include` or `option "documents"` line that names it | #3238, #3234 | `test_missing_include_is_located_at_its_include`, `test_glob_no_match_is_located_at_its_include`, `test_missing_documents_root_is_located_at_its_option` | yes |
 
 ### BQL
 
@@ -1053,7 +1054,11 @@ beancount too, and the error beancount reports there would be gone. Overlay
 On an indented line that no entry continues, beancount reports the indent and
 then each invalid token on the line. Where the line's invalid token holds a
 BOM, rledger's BOM diagnostic (`P0026`) names it and stands for both, so the
-line has one error where beancount has two. Overlay `bom-orphan-line`.
+line has one error where beancount has two. The rest of the line is held to
+beancount's verdict as any line is: `  <BOM>x<CR>y` is `P0026` and an invalid
+`y`, as beancount reports `<BOM>x` and `y`. Overlay `bom-orphan-line`; the
+parity harness drops beancount's indent error on such a line
+(`bom_orphan_lines`).
 
 ### P7. An Entry Before an Unreadable Line
 

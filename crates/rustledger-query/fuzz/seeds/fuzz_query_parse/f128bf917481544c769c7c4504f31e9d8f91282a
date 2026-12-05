@@ -1,0 +1,1 @@
+SELECT account, accounts, other_accounts FROM OPEN ON 2024-02-01 WHERE 'Assets:Bank' NOT IN accounts AND 'Assets:Savings' NOT IN accounts AND 'Equity:Earnings:Previous' NOT IN accounts

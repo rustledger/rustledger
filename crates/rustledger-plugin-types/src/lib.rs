@@ -431,6 +431,16 @@ pub struct PluginOptions {
     /// always reads `false`.
     #[serde(skip)]
     pub use_total_cost_lot_matching: bool,
+    /// The ledger's booking method: what an account whose `open` names none
+    /// books by (`option "booking_method"`, else the host's default), as
+    /// its name (`"STRICT"`, `"AVERAGE"`, ...). `None` when the host did not
+    /// say; read it as `STRICT`. `implicit_prices` reads it to tell an
+    /// `AVERAGE` sale from a purchase.
+    ///
+    /// HOST-SIDE ONLY, like `use_total_cost_lot_matching`: a guest always
+    /// reads `None`.
+    #[serde(skip)]
+    pub booking_method: Option<String>,
 }
 
 impl Default for PluginOptions {
@@ -445,6 +455,7 @@ impl Default for PluginOptions {
             tolerance_multiplier: default_tolerance_multiplier(),
             infer_tolerance_from_cost: false,
             use_total_cost_lot_matching: false,
+            booking_method: None,
         }
     }
 }

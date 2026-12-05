@@ -1,0 +1,1 @@
+SELECT count(*) FROM payee;SELECT count(*) FROM nosuchthing;

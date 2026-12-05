@@ -1,0 +1,1 @@
+SELECT account, number, currency, position, weight, balance, account_balance, cost_number, cost_currency

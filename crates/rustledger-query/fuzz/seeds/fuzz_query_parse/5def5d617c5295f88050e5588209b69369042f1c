@@ -1,0 +1,3 @@
+SELECT currency, sum(number) AS total
+          GROUP BY currency
+          HAVING currency IN ('EUR')

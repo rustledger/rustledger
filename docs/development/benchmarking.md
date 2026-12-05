@@ -127,8 +127,8 @@ was dropped in 2026-12; history entries from before then still hold its cells.
 
 **The rustledger build** is the binary the release ships (#3206): a `build` job runs
 `scripts/pgo-build.sh`, the release's own recipe (`[profile.release]`,
-`--no-default-features --features mimalloc`, profile-guided optimization trained on
-`rledger check` runs), uploads the binary once, and both timing jobs download it. The
+`--no-default-features --features mimalloc`, profile-guided optimization trained by
+`scripts/pgo-train.sh` on `check`, reports, BQL queries and `format`), uploads the binary once, and both timing jobs download it. The
 history records it as `versions.rustledger_build`, and the charts' versions line shows it.
 
 **Test data:**
@@ -169,7 +169,7 @@ register (`rledger report FILE register`, `bean-query FILE journal`, `ledger reg
   writes its pickle cache only for loads over 1 s, so `.github/bench/beancount_cache.py seed` writes
   it through beancount's own loader first, and `verify` fails the job unless the timed runs hit it.
   ledger, hledger and Tackler have no load cache: their warm run at 10K is a second measurement
-  (kept so the README's 10K bars keep every tool), and above 10K they are not run warm.
+  (kept so the website's 10K series keep every tool), and above 10K they are not run warm.
 
 **Timing and memory:** each cell runs once under a watchdog that kills it past 5 minutes or 10 GB of
 resident memory (recorded as `killed`, not a failure); that run's GNU time peak RSS is the cell's
@@ -485,7 +485,7 @@ View the benchmark charts on the `benchmarks` branch, each as `NAME-light.svg`, 
 and a `NAME.png` fallback:
 
 - `commands-chart` - the README's headline: `check`, `balance` and `register` at 100K side by
-  side, warm and cold in one bar per tool, on one log time axis
+  side, a dot per run (hollow cold, solid warm) on one log time axis
 - `booking-chart` - `check` on the booking ledger per booking method, rustledger and Beancount 3
 - `throughput-chart`, `memory-chart` - every size, one line per tool
 - `performance-tables.md` - the result tables (also in each run's job summary)

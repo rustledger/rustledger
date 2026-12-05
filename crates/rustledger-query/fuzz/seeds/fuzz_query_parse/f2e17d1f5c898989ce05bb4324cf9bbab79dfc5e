@@ -1,0 +1,1 @@
+SELECT name, score FROM scores ORDER BY score DESCSELECT name FROM items WHERE price > 1

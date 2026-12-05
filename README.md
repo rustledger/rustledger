@@ -447,19 +447,19 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart-light.svg">
-  <img alt="check, balance and register on a 100K-transaction journal, one bar per tool on a shared log time axis: the solid part is the warm run (load cache hit), the lighter continuation the cold first run; rustledger highlighted, each other tool's cold time shown as a multiple of rustledger's" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart.png" width="100%">
+  <img alt="check, balance and register on a 100K-transaction journal, a dot plot on one shared log time axis, one row per tool per command: a hollow dot is the cold first run, a solid dot joined to it the warm run on the tool's load cache (a hollow dot alone: no load cache); rustledger highlighted, each value labeled with the other tools' cold time as a multiple of rustledger's; the title states how much faster rustledger is than the fastest other tool and than Beancount 3" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart.png" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-light.svg">
-  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), rustledger against Beancount 3, first run, with Beancount's time as a multiple of rustledger's" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
+  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), first run, a dot plot on a log time axis with one row per method: a rustledger dot and a Beancount 3 dot joined by a line, each labeled with its time and Beancount's as a multiple of rustledger's; the title states the speedup range" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart-light.svg">
-  <img alt="Transactions per second against journal size (10K, 100K, 1M), log-log, one line per tool, flat balance report, first run" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart.png" width="100%">
+  <img alt="Transactions per second against journal size (10K, 100K, 1M), log-log, one line per tool, each named with its rate at its last point, flat balance report, first run; the title states rustledger's rate at the largest size against the fastest other tool's and Beancount 3's" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart.png" width="100%">
 </picture>
 
 <sub>Benchmarks run nightly (10K and 100K transactions, the booking ledger) and weekly (1M), built from `main` exactly as the release ships it (release profile, mimalloc, PGO). The command chart uses hledger's synthetic 100K-transaction journal (the one hledger's own [comparison](https://hledger.org/PERFORMANCE.html#other-apps) uses), converted for the beancount-syntax tools. Cold: caches off, every run parses the whole file. Warm: each tool's own load cache on, as in everyday use (Ledger, hledger and Tackler have none). The booking chart compares only rustledger and Beancount 3: Tackler does no lot booking, and Ledger and hledger match lots differently. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>

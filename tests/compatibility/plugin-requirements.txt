@@ -1,0 +1,13 @@
+# Third-party beancount plugins the compat corpus loads, installed into every
+# oracle environment that runs beancount over the corpus (`compat.yml`: the
+# compatibility-test and semantic-parity jobs). Without them beancount fails
+# to import the plugin and the ledger has no verdict, so the plugin is never
+# compared (#3234). Pinned to immutable commits where installed from git, so
+# an upstream commit cannot turn CI red; bump deliberately.
+beanahead
+tariochbctools
+beancount_plugin_utils
+beancount-share
+# Includes the box_accrual plugin (added upstream in 6d67ce6cbdb5, #990).
+beancount_reds_plugins @ git+https://github.com/redstreet/beancount_reds_plugins@c94911f15ddb8776eac8280e6688ead578aaf344
+beancount_lazy_plugins @ git+https://github.com/Evernight/beancount-lazy-plugins@1a685eddbd5e15e420fdf93604506eed6ca94c45

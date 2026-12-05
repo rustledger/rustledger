@@ -28,10 +28,10 @@
 #   It runs on every event so a dispatch on a branch shows what it would
 #   publish (summary + `charts` artifact), but only main and releases push.
 #
-# COLD (`*_ms` in the history, the bars' light continuation): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
+# COLD (`*_ms` in the history, the charts' hollow dots): `BEANCOUNT_DISABLE_LOAD_CACHE=1`
 # turns off rledger's and beancount's load caches and any cache file is deleted
 # first, so every run parses (before #3103 every "measured" run was a cache hit).
-# WARM (`*_warm_ms`, the bars' solid part): each tool's own cache written first and
+# WARM (`*_warm_ms`, the solid dots): each tool's own cache written first and
 # proven hit afterwards (beancount only writes its pickle for loads over 1 s,
 # so .github/bench/beancount_cache.py seeds and verifies it). Ledger, hledger
 # and Tackler have no load cache: their warm run at 10K is a plain second
@@ -252,8 +252,9 @@ jobs:
           files=()
           if [ "$NIGHTLY_OK" = true ]; then files+=(results/results-nightly.json); fi
           if [ "$LARGE_OK" = true ]; then files+=(results/results-large.json); fi
-          # The renderer's doctests first (release markers, footer labels).
-          python3 -m doctest .github/bench/render_charts.py
+          # The renderer's doctests first (release markers, footer labels,
+          # takeaway titles, axis fitting).
+          python3 -m doctest .github/bench/render_charts.py .github/bench/charts_svg.py
           python3 .github/bench/render_charts.py update --badges .github/badges --png "${files[@]}"
       - name: Upload charts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

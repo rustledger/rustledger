@@ -1,0 +1,1 @@
+SELECT 'blank' IN metaSELECT narration WHERE NOT 'note' IN meta

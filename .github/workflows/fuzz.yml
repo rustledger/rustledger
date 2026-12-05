@@ -54,6 +54,7 @@ on:
           - fuzz_format_roundtrip
           - fuzz_query_parse
           - fuzz_query_execute
+          - fuzz_query_roundtrip
           - fuzz_booking
           - fuzz_options
           - fuzz_include_path
@@ -155,6 +156,7 @@ jobs:
               {"target": "fuzz_format_roundtrip", "crate": "rustledger-parser", "seed_from": "fuzz_parse", "replay_budget": 1200, "timeout": 90},
               {"target": "fuzz_query_parse", "crate": "rustledger-query"},
               {"target": "fuzz_query_execute", "crate": "rustledger-query"},
+              {"target": "fuzz_query_roundtrip", "crate": "rustledger-query"},
               {"target": "fuzz_booking", "crate": "rustledger-booking"},
               {"target": "fuzz_options", "crate": "rustledger-loader"},
               {"target": "fuzz_include_path", "crate": "rustledger-loader"},
@@ -291,6 +293,15 @@ jobs:
           if [ -d "$REGRESSIONS" ]; then
             cp -a "$REGRESSIONS/." "$CORPUS/"
             echo "seeded $(find "$REGRESSIONS" -type f 2>/dev/null | wc -l) in-tree crash regressions"
+          fi
+          # Hand-picked starting inputs (real queries, say), so a target
+          # starts from its language rather than from nothing while the
+          # fuzz-corpus branch holds nothing for it, and keeps them if `cmin`
+          # ever drops them.
+          SEEDS="crates/${{ matrix.crate }}/fuzz/seeds/${{ matrix.target }}"
+          if [ -d "$SEEDS" ]; then
+            cp -a "$SEEDS/." "$CORPUS/"
+            echo "seeded $(find "$SEEDS" -type f 2>/dev/null | wc -l) in-tree seeds"
           fi
 
       - name: Determine mode

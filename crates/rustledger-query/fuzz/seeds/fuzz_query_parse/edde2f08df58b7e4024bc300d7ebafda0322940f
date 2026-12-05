@@ -1,0 +1,1 @@
+SELECT a, b FROM bools WHERE a = 1 OR b = 1

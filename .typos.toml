@@ -19,7 +19,7 @@ SELEKT = "SELEKT"
 flate = "flate"
 # ICU crate name (not a typo of "writable")
 writeable = "writeable"
-# Chumsky parser combinator method name (British spelling)
+# British spelling, used in comments
 labelled = "labelled"
 # Intentional typos in parser for typo-correction suggestions
 opne = "opne"

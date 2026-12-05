@@ -1,0 +1,1 @@
+SELECT number + 1 ORDER BY number + 1

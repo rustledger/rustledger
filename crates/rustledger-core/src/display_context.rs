@@ -2551,7 +2551,7 @@ mod custom_directive_precision_tests {
 
     fn balance(amount: Amount, tolerance: Option<Decimal>) -> Directive {
         let mut b = crate::Balance::new(naive_date(2024, 1, 3).unwrap(), "Assets:Cash", amount);
-        b.tolerance = tolerance;
+        b.set_tolerance(tolerance);
         Directive::Balance(b)
     }
 

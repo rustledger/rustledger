@@ -1,0 +1,1 @@
+SELECT DISTINCT date ORDER BY date ASCSELECT account, position

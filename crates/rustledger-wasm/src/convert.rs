@@ -179,7 +179,7 @@ pub fn directive_to_json(directive: &Directive) -> DirectiveJson {
             date: bal.date.to_string(),
             account: bal.account.to_string(),
             amount: amount_value(&bal.amount),
-            tolerance: bal.tolerance.map(|t| t.to_string()),
+            tolerance: bal.tolerance().map(|t| t.to_string()),
             meta: metadata_to_json(&bal.meta),
         },
         Directive::Open(open) => DirectiveJson::Open {
@@ -191,7 +191,7 @@ pub fn directive_to_json(directive: &Directive) -> DirectiveJson {
             // instead of `"STRICT"`. Matches the FFI-WASI shape now
             // (no quote-wrapping). Issue #1200 audit caught it; the
             // glaring-bug-in-same-crate gets fixed alongside #1168.
-            booking: open.booking.clone(),
+            booking: open.booking.as_deref().map(String::from),
             meta: metadata_to_json(&open.meta),
         },
         Directive::Close(close) => DirectiveJson::Close {

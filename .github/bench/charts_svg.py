@@ -6,19 +6,24 @@ so the two variants differ only in color.
 
 Visual language (shared by every chart):
 
+- The title states the result (computed by `render_charts.py` from the
+  data); the descriptive line below it says what was measured.
 - One series is highlighted: rustledger in the accent hue, every other tool
   in one neutral gray. The row labels carry identity; color only says
   "this is us". Text always wears the text inks, never a series color.
-- Bars are thin (`BAR` px), grow from one baseline, are square there and
-  rounded 4 px at the data end. Where a bar has two parts (warm, then cold),
-  the parts are separated by a 2 px surface gap, as are adjacent bars.
+- Times are dots on one shared log axis, never bars: a bar's length means
+  nothing on a log axis, which has no zero. On the command chart a tool
+  with a load cache is a dumbbell, a hollow dot for its cold (first) run
+  joined by a thin line to a solid dot for its warm (cache hit) run; a tool
+  without one is a single hollow dot. Dots are 10 px across.
+- Values are labeled next to their dot (the smaller one to its left, the
+  larger to its right, with the multiplier after it), never in a far column.
 - Gridlines are solid hairlines one step off the surface; one axis only.
 - Each image ends with one footer line: build, runner, date, versions.
 
 The palette was checked with the dataviz skill's `validate_palette.js`
 against both surfaces (see docs/reference/performance.md, "Charts"):
-accent vs gray and accent tint vs gray tint as categorical pairs, and each
-hue's solid -> tint as an ordinal pair.
+accent vs gray as a categorical pair.
 """
 
 from __future__ import annotations
@@ -36,11 +41,9 @@ THEMES = {
         "ink": "#1f2328",       # primary text
         "ink2": "#59636e",      # secondary text: axis ticks, notes, footer
         "grid": "#eaeef2",      # gridline hairline
-        "axis": "#d1d9e0",      # baseline
-        "accent": "#d9480f",    # rustledger, warm / solid
-        "accent_tint": "#ee8048",  # rustledger, cold continuation
-        "neutral": "#6b6b6b",   # every other tool, warm / solid
-        "neutral_tint": "#a6a6a6",  # every other tool, cold continuation
+        "axis": "#d1d9e0",      # leader lines, booking connectors
+        "accent": "#d9480f",    # rustledger
+        "neutral": "#6b6b6b",   # every other tool
     },
     "dark": {
         "surface": "#0d1117",
@@ -49,18 +52,17 @@ THEMES = {
         "grid": "#21262d",
         "axis": "#3d444d",
         "accent": "#ec6a2c",
-        "accent_tint": "#c05010",
         "neutral": "#9e9e9e",
-        "neutral_tint": "#666666",
     },
 }
 
 WIDTH = 960
 PAD = 24
-BAR = 12          # bar thickness
-RADIUS = 4        # data-end corner radius
-GAP = 2           # surface gap between touching fills
+DOT_R = 5         # dot radius: 10 px across
+RING = 2          # hollow dot stroke; the surface ring around a solid dot is half that
+LABEL_GAP = 5     # dot edge -> its label
 TITLE_PX = 17
+TITLE_MIN_PX = 14
 SUB_PX = 12.5
 TEXT_PX = 12
 SMALL_PX = 11
@@ -112,11 +114,16 @@ def fmt_ratio(r: float) -> str:
 
 
 def tick_ms(ms: float) -> str:
+    """An axis tick: 10 ms, 1 s, 1,000 s (seconds all the way up, so the
+    decades stay round).
+
+    >>> [tick_ms(v) for v in (20, 1000, 100000, 10000000)]
+    ['20 ms', '1 s', '100 s', '10,000 s']
+    """
     if ms < 1000:
         return f"{ms:g} ms"
-    if ms < 120000:
-        return f"{ms / 1000:g} s"
-    return f"{ms / 60000:g} min"
+    s = ms / 1000
+    return f"{s:,.0f} s" if s == int(s) else f"{s:g} s"
 
 
 def fmt_count(v: float) -> str:
@@ -149,30 +156,25 @@ class Svg:
              anchor: str = "start", bold: bool = False, tabular: bool = False) -> None:
         weight = ' font-weight="600"' if bold else ""
         num = ' style="font-variant-numeric: tabular-nums"' if tabular else ""
-        self.add(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{px}" fill="{self.t[ink]}" '
+        self.add(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{px:g}" fill="{self.t[ink]}" '
                  f'text-anchor="{anchor}"{weight}{num}>{escape(s)}</text>')
 
     def line(self, x1: float, y1: float, x2: float, y2: float, color: str, width: float = 1) -> None:
         self.add(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                  f'stroke="{self.t[color]}" stroke-width="{width}"/>')
 
-    def bar(self, x0: float, x1: float, y: float, color: str, rounded: bool, tip: str = "") -> None:
-        """A horizontal bar from x0 to x1, square at x0, rounded at x1 if `rounded`."""
-        w = x1 - x0
-        if w <= 0:
-            return
-        h, c = BAR, self.t[color]
-        r = min(RADIUS, w, h / 2) if rounded else 0
+    def dot(self, x: float, y: float, color: str, hollow: bool = False, tip: str = "") -> None:
+        """A data dot centred on (x, y): solid with a surface ring (so it
+        stays distinct where it overlaps another mark), or hollow, a ring
+        in the series color with a transparent middle."""
         title = f"<title>{escape(tip)}</title>" if tip else ""
-        if r:
-            d = (f"M{x0:.1f},{y:.1f} H{x1 - r:.1f} A{r},{r} 0 0 1 {x1:.1f},{y + r:.1f} "
-                 f"V{y + h - r:.1f} A{r},{r} 0 0 1 {x1 - r:.1f},{y + h:.1f} H{x0:.1f} Z")
-            self.add(f'<path d="{d}" fill="{c}">{title}</path>')
+        c = self.t[color]
+        if hollow:
+            self.add(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{DOT_R - RING / 2:g}" fill="none" '
+                     f'stroke="{c}" stroke-width="{RING}">{title}</circle>')
         else:
-            self.add(f'<rect x="{x0:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h}" fill="{c}">{title}</rect>')
-
-    def swatch(self, x: float, y: float, color: str, w: float = 14) -> None:
-        self.bar(x, x + w, y, color, True)
+            self.add(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{DOT_R}" fill="{c}" '
+                     f'stroke="{self.t["surface"]}" stroke-width="{RING / 2:g}">{title}</circle>')
 
     def render(self) -> str:
         head = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w:.0f}" height="{self.h:.0f}" '
@@ -204,19 +206,90 @@ class LogScale:
         return self.x0 + (math.log10(v) - math.log10(self.lo)) / (
             math.log10(self.hi) - math.log10(self.lo)) * (self.x1 - self.x0)
 
-    def decades(self) -> list[float]:
-        out, d = [], 10 ** math.floor(math.log10(self.lo))
-        while d <= self.hi * 1.0001:
-            if d >= self.lo * 0.9999:
-                out.append(d)
-            d *= 10
-        return out
+    def ticks(self, data: list[float] | None = None) -> list[float]:
+        """The decades in the domain, or only those from the one at or
+        below the smallest of `data` to the one at or above its largest
+        (the domain also holds the labels' room, which needs no ticks);
+        plus 2 and 5 of each where that leaves fewer than three.
+
+        >>> LogScale(5, 2000, 0, 100).ticks()
+        [10, 100, 1000]
+        >>> LogScale(15, 400, 0, 100).ticks()
+        [20, 50, 100, 200]
+        >>> LogScale(1, 1e9, 0, 100).ticks([42, 900000])
+        [10, 100, 1000, 10000, 100000, 1000000]
+        """
+        lo, hi = self.lo, self.hi
+        vals = [v for v in data or [] if v and v > 0]
+        if vals:
+            lo = max(lo, 10 ** math.floor(math.log10(min(vals)) + 1e-9))
+            hi = min(hi, 10 ** math.ceil(math.log10(max(vals)) - 1e-9))
+        steps = (1,)
+        while True:
+            out, d = [], 10 ** math.floor(math.log10(lo))
+            while d <= hi * 1.0001:
+                out += [v for v in (d * s for s in steps) if lo * 0.9999 <= v <= hi * 1.0001]
+                d *= 10
+            if len(out) >= 3 or steps != (1,):
+                return [round(v) if v >= 1 else v for v in out]
+            steps = (1, 2, 5)
+
+
+@dataclass
+class Mark:
+    """A dot's value and the room it needs on either side of its center,
+    in px (its radius plus any label); `fit_scale` keeps both inside."""
+    value: float
+    left: float = DOT_R
+    right: float = DOT_R
+
+
+def fit_scale(marks: list[Mark], x0: float, width: float, max_px_per_decade: float = 240) -> LogScale:
+    """The widest log scale over [x0, x0 + width] that keeps every dot and
+    the labels beside it inside: the largest px-per-decade `k` for which
+    some left edge `a` (log10 of the domain's low end) satisfies, for every
+    mark, k * (log v - a) >= left and k * (log v - a) + right <= width.
+    No value is ever clipped off the axis: the domain is fitted to the data.
+
+    >>> sc = fit_scale([Mark(10, left=50), Mark(1000, right=50)], 0, 300)
+    >>> round(sc(10)), round(sc(1000))
+    (50, 250)
+    """
+    marks = [m for m in marks if m.value and m.value > 0]
+    if not marks:
+        return LogScale(10, 1000, x0, x0 + width)
+
+    def bounds(k: float) -> tuple[float, float]:
+        # `a` must be at least `lo` (right text fits) and at most `hi` (left text fits).
+        lo = max(math.log10(m.value) - (width - m.right) / k for m in marks)
+        hi = min(math.log10(m.value) - m.left / k for m in marks)
+        return lo, hi
+
+    def feasible(k: float) -> bool:
+        lo, hi = bounds(k)
+        return lo <= hi
+
+    k = float(max_px_per_decade)
+    if not feasible(k):
+        k_lo, k_hi = 1e-3, k
+        for _ in range(60):
+            mid = (k_lo + k_hi) / 2
+            k_lo, k_hi = (mid, k_hi) if feasible(mid) else (k_lo, mid)
+        k = k_lo
+    lo, hi = bounds(k)
+    # Any slack (only when the cap on k binds) goes to both sides equally.
+    a = (lo + hi) / 2
+    return LogScale(10 ** a, 10 ** (a + width / k), x0, x0 + width)
 
 
 def header(svg: Svg, title: str, subtitles: list[str]) -> float:
-    """Title and subtitle lines; returns the y below them."""
+    """Title and subtitle lines; returns the y below them. A title too long
+    for the width is set smaller (down to TITLE_MIN_PX), never cut."""
+    px = TITLE_PX
+    while px > TITLE_MIN_PX and text_width(title, px, bold=True) > svg.w - 2 * PAD:
+        px -= 0.5
     y = PAD + TITLE_PX
-    svg.text(PAD, y, title, TITLE_PX, bold=True)
+    svg.text(PAD, y, title, px, bold=True)
     y += 6
     for s in subtitles:
         y += SUB_PX + 6
@@ -224,12 +297,44 @@ def header(svg: Svg, title: str, subtitles: list[str]) -> float:
     return y
 
 
+def header_height(subtitles: int) -> float:
+    return PAD + TITLE_PX + 6 + subtitles * (SUB_PX + 6)
+
+
 def footer(svg: Svg, parts: list[str]) -> None:
     svg.text(PAD, svg.h - PAD + 4, fit_line(parts, FOOT_PX, svg.w - 2 * PAD), FOOT_PX, ink="ink2")
 
 
+def time_axis(svg: Svg, sc: LogScale, top: float, bottom: float, data: list[float]) -> None:
+    ticks = sc.ticks(data)
+    for d in ticks:
+        x = sc(d)
+        svg.line(x, top, x, bottom, "grid")
+    # Labels from the largest down, skipping any that would touch the one
+    # to its right.
+    left_edge = float("inf")
+    for d in reversed(ticks):
+        label, x = tick_ms(d), sc(d)
+        half = text_width(label, SMALL_PX) / 2
+        if x + half + 6 > left_edge:
+            continue
+        svg.text(x, bottom + 15, label, SMALL_PX, ink="ink2", anchor="middle", tabular=True)
+        left_edge = x - half
+
+
+def legend_item(svg: Svg, x: float, y: float, text: str, color: str = "neutral",
+                hollow: bool = False, dot: bool = True) -> float:
+    """A legend dot (or none) and its text on the line centred at y;
+    returns the x after it."""
+    if dot:
+        svg.dot(x + DOT_R, y, color, hollow)
+        x += 2 * DOT_R + 6
+    svg.text(x, y + 4, text, SMALL_PX, ink="ink2")
+    return x + text_width(text, SMALL_PX) + 22
+
+
 # --------------------------------------------------------------------------
-# Bars: per-panel cells
+# Dot rows: one tool (or booking method) per row
 # --------------------------------------------------------------------------
 
 
@@ -239,98 +344,81 @@ class Cell:
     cold: float | None = None   # ms; None when there is no number
     warm: float | None = None   # ms; only for a tool with a load cache
     cached: bool = False        # the tool has a load cache
-    note: str = ""              # shown instead of a bar when there is no number
+    note: str = ""              # shown instead of a dot when there is no number
     ratio: float | None = None  # cold time relative to rustledger's
 
-    def label(self) -> str:
-        if self.cold is None:
-            return ""
-        if self.warm is not None:
-            return f"{fmt_ms(self.cold)} · {fmt_ms(self.warm)} warm"
-        return fmt_ms(self.cold)
+
+@dataclass
+class Label:
+    """A dot and its label: `text` in `ink`, then `extra` (the multiplier)
+    in the secondary ink."""
+    value: float
+    text: str
+    extra: str = ""
+    ink: str = "ink"
+    color: str = "neutral"
+    hollow: bool = False
+    tip: str = ""
+
+    def width(self) -> float:
+        w = text_width(self.text, SMALL_PX)
+        return w + (6 + text_width(self.extra, SMALL_PX) if self.extra else 0)
 
 
-NO_CACHE = "no cache"
-LABEL_GAP = 6     # bar end -> its label
+TAIL_GAP = 14     # a row's last label -> its note
+OVERLAP_NUDGE = 3.5  # vertical offset of each of two overlapping dots
 
 
-def _bar_extent(cell: Cell) -> tuple[float, float]:
-    """Text width after the bar end (label, plus the 'no cache' note)."""
-    w = text_width(cell.label(), SMALL_PX)
-    if cell.cold is not None and not cell.cached:
-        w += 6 + text_width(NO_CACHE, SMALL_PX - 1)
-    return w, LABEL_GAP
+def row_marks(dots: list[Label], tail: str = "") -> list[Mark]:
+    """A row's dots by value, with the room their labels take: the smallest
+    is labeled on its left, the largest (or a single dot) on its right,
+    followed by `tail` (a note for a missing partner), so no label ever sits
+    between two dots, however close they are."""
+    dots = sorted(dots, key=lambda d: d.value)
+    side = DOT_R + LABEL_GAP
+    marks = [Mark(d.value) for d in dots]
+    if len(dots) > 1:
+        marks[0].left = side + dots[0].width()
+    if dots:
+        marks[-1].right = side + dots[-1].width() + (TAIL_GAP + text_width(tail, SMALL_PX) if tail else 0)
+    return marks
 
 
-def ratio_width(cells: list[Cell]) -> float:
-    """The multiplier column: the widest multiplier, plus a gap before it."""
-    return max((text_width(fmt_ratio(c.ratio), SMALL_PX) for c in cells if c.ratio), default=0) + 12
-
-
-def _fit_plot_width(cells: list[Cell], lo: float, hi: float, avail: float) -> float:
-    """The widest plot area for which every bar's label still ends before
-    the multiplier column, on the shared scale."""
-    best = avail
-    ratio_w = ratio_width(cells)
-    span = math.log10(hi) - math.log10(lo)
-    for c in cells:
-        if c.cold is None:
-            continue
-        frac = (math.log10(max(c.cold, lo)) - math.log10(lo)) / span
-        text, gap = _bar_extent(c)
-        room = avail - ratio_w - text - gap
-        if frac > 0:
-            best = min(best, room / frac)
-    return max(best, 60)
-
-
-def draw_bar_cell(svg: Svg, sc: LogScale, y: float, cell: Cell, highlight: bool, tip: str) -> None:
-    solid, tint = ("accent", "accent_tint") if highlight else ("neutral", "neutral_tint")
-    if cell.cold is None:
-        svg.text(sc.x0 + 2, y + BAR - 2, cell.note, SMALL_PX, ink="ink2")
+def draw_row(svg: Svg, sc: LogScale, y: float, dots: list[Label], connector: str, width: float = 1.5,
+             tail: str = "") -> None:
+    """A row's dots on the center line y, the connector between the
+    outermost two (stopping at their edges), and the labels laid out as
+    `row_marks` reserves room for them."""
+    dots = sorted(dots, key=lambda d: d.value)
+    if not dots:
         return
-    end = sc(cell.cold)
-    if cell.warm is not None and cell.warm < cell.cold:
-        mid = sc(cell.warm)
-        if end - mid > GAP + 1:
-            svg.bar(sc.x0, mid, y, solid, False, f"{tip}: warm {fmt_ms(cell.warm)}")
-            svg.bar(mid + GAP, end, y, tint, True, f"{tip}: cold {fmt_ms(cell.cold)}")
-        else:  # the two are one pixel apart: no room for a visible tint
-            svg.bar(sc.x0, end, y, solid, True, f"{tip}: cold {fmt_ms(cell.cold)}, warm {fmt_ms(cell.warm)}")
-    else:
-        svg.bar(sc.x0, end, y, solid, True, f"{tip}: {fmt_ms(cell.cold)}")
-    lx = end + LABEL_GAP
-    svg.text(lx, y + BAR - 2, cell.label(), SMALL_PX)
-    if not cell.cached:
-        svg.text(lx + text_width(cell.label(), SMALL_PX) + 6, y + BAR - 2, NO_CACHE, SMALL_PX - 1, ink="ink2")
-
-
-def time_axis(svg: Svg, sc: LogScale, top: float, bottom: float) -> None:
-    for d in sc.decades():
-        x = sc(d)
-        svg.line(x, top, x, bottom, "grid")
-    svg.line(sc.x0, top, sc.x0, bottom, "axis")
-    # Labels from the largest down, skipping any that would touch the one
-    # to its right (a narrow panel over four decades cannot fit them all).
-    left_edge = float("inf")
-    for d in reversed(sc.decades()):
-        label, x = tick_ms(d), sc(d)
-        half = text_width(label, SMALL_PX) / 2
-        if x + half + 6 > left_edge:
-            continue
-        svg.text(x, bottom + 15, label, SMALL_PX, ink="ink2", anchor="middle", tabular=True)
-        left_edge = x - half
-
-
-def time_domain(values: list[float]) -> tuple[float, float]:
-    vals = [v for v in values if v and v > 0]
-    if not vals:
-        return 10.0, 1000.0
-    lo = 10 ** math.floor(math.log10(min(vals)))
-    hi = max(vals) * 1.02
-    if hi < lo * 10:
-        hi = lo * 10
-    return lo, hi
+    xs = [sc(d.value) for d in dots]
+    if len(dots) > 1 and xs[-1] - xs[0] > 2 * DOT_R:
+        svg.line(xs[0] + DOT_R, y, xs[-1] - DOT_R, y, connector, width)
+    # Two dots closer than a dot's radius would hide one another (Beancount's
+    # warm register run is a few percent under its cold one): nudge them
+    # apart vertically, the x positions stay exact.
+    dy = [0.0] * len(dots)
+    if len(dots) == 2 and xs[1] - xs[0] < DOT_R + 1:
+        dy = [-OVERLAP_NUDGE, OVERLAP_NUDGE]
+    # Solid dots first, so a hollow ring drawn after stays visible on top.
+    for d, x, off in sorted(zip(dots, xs, dy), key=lambda p: p[0].hollow):
+        svg.dot(x, y + off, d.color, d.hollow, d.tip)
+    side = DOT_R + LABEL_GAP
+    if len(dots) > 1:
+        d, x = dots[0], xs[0] - side
+        if d.extra:  # the multiplier stays next to its value: `25 ms ×0.83 ●`
+            svg.text(x, y + 4, d.extra, SMALL_PX, ink="ink2", anchor="end", tabular=True)
+            x -= text_width(d.extra, SMALL_PX) + 6
+        svg.text(x, y + 4, d.text, SMALL_PX, ink=d.ink, anchor="end", tabular=True)
+    d, x = dots[-1], xs[-1] + side
+    svg.text(x, y + 4, d.text, SMALL_PX, ink=d.ink, tabular=True)
+    x += text_width(d.text, SMALL_PX)
+    if d.extra:
+        svg.text(x + 6, y + 4, d.extra, SMALL_PX, ink="ink2", tabular=True)
+        x += 6 + text_width(d.extra, SMALL_PX)
+    if tail:
+        svg.text(x + TAIL_GAP, y + 4, tail, SMALL_PX, ink="ink2")
 
 
 # --------------------------------------------------------------------------
@@ -345,55 +433,62 @@ class Row:
     cells: list[Cell]
 
 
+def command_dots(cell: Cell, highlight: bool, tip: str = "") -> list[Label]:
+    """A cell's dots: cold hollow (labeled with the multiplier), warm solid."""
+    if cell.cold is None:
+        return []
+    color = "accent" if highlight else "neutral"
+    ratio = fmt_ratio(cell.ratio) if cell.ratio is not None and not highlight else ""
+    dots = [Label(cell.cold, fmt_ms(cell.cold), ratio, color=color, hollow=True,
+                  tip=f"{tip}: cold (first run) {fmt_ms(cell.cold)}"
+                  + (f", {ratio} rustledger's" if ratio else ""))]
+    if cell.warm is not None:
+        dots.append(Label(cell.warm, fmt_ms(cell.warm), ink="ink2", color=color,
+                          tip=f"{tip}: warm (load cache hit) {fmt_ms(cell.warm)}"))
+    return dots
+
+
 def commands_chart(theme: str, panels: list[str], rows: list[Row], title: str, subtitle: str,
                    foot: list[str]) -> str:
     t = THEMES[theme]
     label_w = max(text_width(r.label, TEXT_PX, bold=r.key == "rustledger") for r in rows) + 18
-    gutter = 20
+    gutter = 28
     panel_w = (WIDTH - 2 * PAD - label_w - gutter * (len(panels) - 1)) / len(panels)
-    row_h = 30
-    all_cells = [c for r in rows for c in r.cells]
-    lo, hi = time_domain([v for c in all_cells for v in (c.cold, c.warm) if v])
-    plot_w = _fit_plot_width(all_cells, lo, hi, panel_w)
+    row_h = 28
+    # One scale for every panel: fitted to all of their dots and labels.
+    marks = [m for r in rows for c in r.cells for m in row_marks(command_dots(c, r.key == "rustledger"))]
+    shared = fit_scale(marks, 0, panel_w)
 
-    top0 = PAD + TITLE_PX + 6 + (SUB_PX + 6) + 52
-    plot_top = top0 + 20
+    top0 = header_height(1) + 46
+    plot_top = top0 + 16
     plot_bottom = plot_top + row_h * len(rows)
     height = plot_bottom + 22 + 16 + FOOT_PX + PAD
     svg = Svg(WIDTH, height, t, title, subtitle)
     y = header(svg, title, [subtitle])
 
-    # Legend: what the two tints and the multiplier mean.
-    ly = y + 12
-    x = PAD
-    svg.bar(x, x + 22, ly, "neutral", False)
-    svg.bar(x + 22 + GAP, x + 40, ly, "neutral_tint", True)
-    x += 48
-    s = "warm (load cache hit), then cold (first run, no cache)"
-    svg.text(x, ly + BAR - 2, s, SMALL_PX, ink="ink2")
-    x += text_width(s, SMALL_PX) + 22
-    svg.swatch(x, ly, "neutral", 18)
-    x += 26
-    s = "no load cache: one bar"
-    svg.text(x, ly + BAR - 2, s, SMALL_PX, ink="ink2")
-    x += text_width(s, SMALL_PX) + 22
-    svg.text(x, ly + BAR - 2, "×  cold time relative to rustledger", SMALL_PX, ink="ink2")
+    # Legend: what the two dots and the multiplier mean.
+    ly = y + 20
+    x = legend_item(svg, PAD, ly, "cold: first run, no cache", hollow=True)
+    x = legend_item(svg, x, ly, "warm: load cache hit")
+    x = legend_item(svg, x, ly, "cold dot alone: the tool has no load cache", hollow=True)
+    legend_item(svg, x, ly, "×  cold time relative to rustledger's", dot=False)
 
     for i, name in enumerate(panels):
         px0 = PAD + label_w + i * (panel_w + gutter)
-        sc = LogScale(lo, hi, px0, px0 + plot_w)
-        svg.text(px0, top0 + 10, name, TEXT_PX + 1, bold=True)
-        time_axis(svg, sc, plot_top - 6, plot_bottom)
+        sc = LogScale(shared.lo, shared.hi, px0, px0 + panel_w)
+        svg.text(px0, top0 + 8, name, TEXT_PX + 1, bold=True)
+        time_axis(svg, sc, plot_top - 4, plot_bottom, [m.value for m in marks])
         for j, r in enumerate(rows):
-            ry = plot_top + j * row_h + (row_h - BAR) / 2 - 3
-            cell = r.cells[i]
-            draw_bar_cell(svg, sc, ry, cell, r.key == "rustledger", f"{r.label}, {name}")
-            if cell.ratio is not None and r.key != "rustledger":
-                svg.text(px0 + panel_w, ry + BAR - 2, fmt_ratio(cell.ratio), SMALL_PX,
-                         ink="ink2", anchor="end", tabular=True)
+            cy = plot_top + j * row_h + row_h / 2
+            cell, hl = r.cells[i], r.key == "rustledger"
+            if cell.cold is None:
+                svg.text(px0 + 2, cy + 4, cell.note, SMALL_PX, ink="ink2")
+                continue
+            draw_row(svg, sc, cy, command_dots(cell, hl, f"{r.label}, {name}"),
+                     "accent" if hl else "neutral")
     for j, r in enumerate(rows):
-        ry = plot_top + j * row_h + (row_h - BAR) / 2 - 3
-        svg.text(PAD, ry + BAR - 1, r.label, TEXT_PX, bold=r.key == "rustledger")
+        cy = plot_top + j * row_h + row_h / 2
+        svg.text(PAD, cy + 4, r.label, TEXT_PX, bold=r.key == "rustledger")
     footer(svg, foot)
     return svg.render()
 
@@ -410,47 +505,53 @@ class MethodRow:
     bc: Cell
 
 
+def method_dots(r: MethodRow, other_label: str) -> tuple[list[Label], str]:
+    """A method's dots (rustledger accent, the other tool neutral; both are
+    first runs, so both solid) and the note standing in for a missing one."""
+    dots, notes = [], []
+    for cell, name, color in ((r.rl, "rustledger", "accent"), (r.bc, other_label, "neutral")):
+        if cell.cold is None:
+            notes.append(cell.note)
+            continue
+        ratio = fmt_ratio(cell.ratio) if cell.ratio is not None else ""
+        dots.append(Label(cell.cold, fmt_ms(cell.cold), ratio, color=color,
+                          tip=f"{r.method}, {name}: {fmt_ms(cell.cold)}"
+                          + (f", {ratio} rustledger's" if ratio else "")))
+    return dots, "; ".join(notes)
+
+
 def booking_chart(theme: str, rows: list[MethodRow], title: str, subtitles: list[str],
                   foot: list[str], other_label: str = "Beancount 3") -> str:
     t = THEMES[theme]
-    method_w = max(text_width(r.method, TEXT_PX, bold=True) for r in rows) + 18
-    tool_w = max(text_width("rustledger", SMALL_PX), text_width(other_label, SMALL_PX)) + 14
-    x0 = PAD + method_w + tool_w
-    avail = WIDTH - PAD - x0
-    cells = [c for r in rows for c in (r.rl, r.bc)]
-    lo, hi = time_domain([c.cold for c in cells if c.cold])
-    plot_w = min(_fit_plot_width(cells, lo, hi, avail), avail - ratio_width(cells) - 40)
-    sc = LogScale(lo, hi, x0, x0 + plot_w)
-    pair_h = 2 * BAR + GAP
-    row_h = pair_h + 18
+    method_w = max(text_width(r.method, TEXT_PX, bold=True) for r in rows) + 24
+    x0 = PAD + method_w
+    marks = [m for r in rows for m in row_marks(*method_dots(r, other_label))]
+    sc = fit_scale(marks, x0, WIDTH - PAD - x0)
+    row_h = 30
 
-    top = PAD + TITLE_PX + 6 + len(subtitles) * (SUB_PX + 6) + 36
+    top = header_height(len(subtitles)) + 46
     plot_bottom = top + row_h * len(rows)
     height = plot_bottom + 22 + 16 + FOOT_PX + PAD
     svg = Svg(WIDTH, height, t, title, " ".join(subtitles))
     y = header(svg, title, subtitles)
 
-    ly = y + 12
-    x = PAD
-    for color, name in (("accent", "rustledger"), ("neutral", other_label)):
-        svg.swatch(x, ly, color, 18)
-        svg.text(x + 24, ly + BAR - 2, name, SMALL_PX, ink="ink2")
-        x += 24 + text_width(name, SMALL_PX) + 20
-    svg.text(x, ly + BAR - 2, f"×  {other_label}'s time relative to rustledger's", SMALL_PX, ink="ink2")
+    ly = y + 20
+    x = legend_item(svg, PAD, ly, "rustledger", "accent")
+    x = legend_item(svg, x, ly, other_label)
+    legend_item(svg, x, ly, f"×  {other_label}'s time relative to rustledger's", dot=False)
 
-    time_axis(svg, sc, top - 4, plot_bottom)
+    time_axis(svg, sc, top - 4, plot_bottom, [m.value for m in marks])
     for j, r in enumerate(rows):
-        ry = top + j * row_h + (row_h - pair_h) / 2
-        svg.text(PAD, ry + BAR + GAP / 2 + 4, r.method, TEXT_PX, bold=True)
-        for k, (cell, name, hl) in enumerate(((r.rl, "rustledger", True), (r.bc, other_label, False))):
-            by = ry + k * (BAR + GAP)
-            svg.text(PAD + method_w, by + BAR - 2, name, SMALL_PX, ink="ink2")
-            draw_bar_cell(svg, sc, by, cell, hl, f"{r.method}, {name}")
-        if r.bc.ratio is not None:
-            svg.text(WIDTH - PAD, ry + BAR + GAP / 2 + 4, fmt_ratio(r.bc.ratio), TEXT_PX,
-                     ink="ink2", anchor="end", tabular=True)
+        cy = top + j * row_h + row_h / 2
+        svg.text(PAD, cy + 4, r.method, TEXT_PX, bold=True)
+        dots, note = method_dots(r, other_label)
+        if not dots:
+            svg.text(x0 + 2, cy + 4, note, SMALL_PX, ink="ink2")
+            continue
+        draw_row(svg, sc, cy, dots, "axis", 2, tail=note)
     footer(svg, foot)
     return svg.render()
+
 
 
 # --------------------------------------------------------------------------
@@ -479,21 +580,14 @@ def scaling_chart(theme: str, series: list[Series], title: str, subtitles: list[
     end_label = {s.key: f"{s.label} {fmt_value(s.points[-1][1])}" for s in series if s.points}
     label_w = max((text_width(v, SMALL_PX, bold=True) for v in end_label.values()), default=80)
     axis_w = max(text_width(fmt_tick(v), SMALL_PX) for v in (ylo, yhi)) + 10
-    top = PAD + TITLE_PX + 6 + len(subtitles) * (SUB_PX + 6) + 62
+    top = PAD + TITLE_PX + 6 + len(subtitles) * (SUB_PX + 6) + 40
     plot_h = 300
     left = PAD + axis_w
     right = WIDTH - PAD - label_w - 30
     height = top + plot_h + 44 + 16 + FOOT_PX + PAD
     svg = Svg(WIDTH, height, t, title, " ".join(subtitles))
-    y = header(svg, title, subtitles)
-    # Key: what the two line colors mean (each line is named at its end).
-    ly, x = y + 12, left
-    for color, name in (("accent", "rustledger"), ("neutral", "every other tool, named at its line's end")):
-        svg.add(f'<line x1="{x:.1f}" y1="{ly + BAR / 2:.1f}" x2="{x + 18:.1f}" y2="{ly + BAR / 2:.1f}" '
-                f'stroke="{t[color]}" stroke-width="2" stroke-linecap="round"/>')
-        svg.text(x + 24, ly + BAR - 2, name, SMALL_PX, ink="ink2")
-        x += 24 + text_width(name, SMALL_PX) + 20
-
+    # No legend: every line is named at its end, rustledger's in bold.
+    header(svg, title, subtitles)
     xlo, xhi = xs[0] / 1.6, xs[-1] * 1.6
 
     def X(v: float) -> float:

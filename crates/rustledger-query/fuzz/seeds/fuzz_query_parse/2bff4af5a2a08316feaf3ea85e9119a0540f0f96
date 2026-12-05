@@ -1,0 +1,1 @@
+SELECT getitem(entry.meta, 'empty', 'dflt'), getitem(entry.meta, 'missing', 'dflt') WHERE narration = 'Groceries' LIMIT 1SELECT neg(position), abs(neg(position)), neg(sum(position)) WHERE account = 'Assets:Stock' GROUP BY position

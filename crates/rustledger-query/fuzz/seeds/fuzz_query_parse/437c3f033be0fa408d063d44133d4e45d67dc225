@@ -1,0 +1,3 @@
+SELECT date, narration, account, position
+WHERE "vacation" IN tags
+ORDER BY date

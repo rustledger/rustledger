@@ -300,8 +300,12 @@ pub fn validate_balance_late(
 
     // Determine tolerance via the shared helper so out-of-pipeline
     // consumers (LSP code lens) and the validator stay in lockstep.
-    let is_explicit = bal.tolerance.is_some();
-    let tolerance = balance_tolerance(expected, bal.tolerance, state.options.tolerance_multiplier);
+    let is_explicit = bal.tolerance().is_some();
+    let tolerance = balance_tolerance(
+        expected,
+        bal.tolerance(),
+        state.options.tolerance_multiplier,
+    );
 
     // Record the computed result so consumers can render per-assertion pass/fail
     // without re-deriving the balance (#1663). `diff` is signed (`computed −

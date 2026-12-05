@@ -167,7 +167,7 @@ fn directive_from_core(d: &Directive, line: u32, filename: &str) -> wit::Directi
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect(),
-            booking: o.booking.clone(),
+            booking: o.booking.as_deref().map(String::from),
             meta: meta(&o.meta),
         }),
         Directive::Close(c) => wit::Directive::Close(wit::CloseDir {
@@ -179,7 +179,7 @@ fn directive_from_core(d: &Directive, line: u32, filename: &str) -> wit::Directi
             date: b.date.to_string(),
             account: b.account.to_string(),
             amount: amount_from_core(&b.amount),
-            tolerance: b.tolerance.map(|t| t.to_string()),
+            tolerance: b.tolerance().map(|t| t.to_string()),
             // Filled in by `attach_balance_diffs` after validation runs (#1663);
             // `directive_from_core` has no ledger-wide context on its own.
             diff: None,

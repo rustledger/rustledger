@@ -311,7 +311,7 @@ impl Executor<'_> {
                         b.date,
                         b.account.as_ref(),
                         b.amount.clone(),
-                        b.tolerance,
+                        b.tolerance(),
                         &b.meta,
                     ))
                 } else {

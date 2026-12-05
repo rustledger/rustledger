@@ -51,7 +51,7 @@ fn amount_split(amount: &Amount, config: &FormatConfig) -> (String, String) {
 /// Render a balance directive into format lines.
 pub fn format_balance_lines(bal: &Balance, config: &FormatConfig) -> Vec<FormatLine> {
     let (number, mut suffix) = amount_split(&bal.amount, config);
-    if let Some(tol) = &bal.tolerance {
+    if let Some(tol) = bal.tolerance() {
         // beancount's grammar is `number_expr TILDE number_expr currency`: ONE
         // currency, after the tolerance. `1.00 USD ~ 0.01` is a syntax error
         // there, and in our parser too since #2802, so writing it would emit
@@ -62,7 +62,7 @@ pub fn format_balance_lines(bal: &Balance, config: &FormatConfig) -> Vec<FormatL
         // of #1807).
         suffix = format!(
             "~ {} {}",
-            super::render_number(*tol, bal.amount.currency.as_str(), config),
+            super::render_number(tol, bal.amount.currency.as_str(), config),
             bal.amount.currency
         );
     }

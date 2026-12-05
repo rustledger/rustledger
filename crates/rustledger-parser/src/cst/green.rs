@@ -513,6 +513,11 @@ impl ParseStrings {
         Currency::from(self.name(text))
     }
 
+    /// The parse's shared copy of an `open`'s booking method.
+    pub(super) fn booking(&mut self, text: &str) -> InternedStr {
+        self.name(text)
+    }
+
     /// The parse's shared copy of `text`.
     ///
     /// The name last handed out with `text`'s shape is compared first: a
@@ -963,13 +968,11 @@ pub(super) fn convert_balance<'a, N: GreenView<'a>>(
 ) -> Option<Spanned<rustledger_core::Directive>> {
     use crate::SyntaxKind as K;
     let (date, account, number, currency) = plain_value_directive(node, K::BALANCE_KW, K::ACCOUNT)?;
-    let balance = rustledger_core::directive::Balance {
+    let balance = rustledger_core::directive::Balance::new(
         date,
-        account: strings.account(account),
-        amount: Amount::new(number, strings.currency(currency)),
-        tolerance: None,
-        meta: Default::default(),
-    };
+        strings.account(account),
+        Amount::new(number, strings.currency(currency)),
+    );
     let span = Span::new(base, base + node.glen());
     Some(Spanned::new(
         rustledger_core::Directive::Balance(balance),

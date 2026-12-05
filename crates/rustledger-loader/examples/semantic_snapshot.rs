@@ -263,7 +263,7 @@ impl Ctx<'_> {
                 put("type", json!("balance"));
                 put("account", json!(b.account.to_string()));
                 put("amount", amount(&b.amount));
-                put("tolerance", json!(b.tolerance.map(|t| t.to_string())));
+                put("tolerance", json!(b.tolerance().map(|t| t.to_string())));
             }
             Directive::Price(p) => {
                 put("type", json!("price"));

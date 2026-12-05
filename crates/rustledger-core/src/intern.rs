@@ -1160,6 +1160,45 @@ mod rkyv_decimal {
             Ok(Decimal::deserialize(*field))
         }
     }
+
+    // A boxed decimal (`Balance`'s rare tolerance) archives exactly as an
+    // inline one: the box is a memory-layout choice, not part of the cache.
+    impl ArchiveWith<Box<Decimal>> for AsDecimal {
+        type Archived = [u8; 16];
+        type Resolver = [(); 16];
+
+        fn resolve_with(
+            field: &Box<Decimal>,
+            resolver: Self::Resolver,
+            out: Place<Self::Archived>,
+        ) {
+            <Self as ArchiveWith<Decimal>>::resolve_with(field, resolver, out);
+        }
+    }
+
+    impl<S> SerializeWith<Box<Decimal>, S> for AsDecimal
+    where
+        S: Fallible + ?Sized,
+    {
+        fn serialize_with(
+            _field: &Box<Decimal>,
+            _serializer: &mut S,
+        ) -> Result<Self::Resolver, S::Error> {
+            Ok([(); 16])
+        }
+    }
+
+    impl<D> DeserializeWith<[u8; 16], Box<Decimal>, D> for AsDecimal
+    where
+        D: Fallible + ?Sized,
+    {
+        fn deserialize_with(
+            field: &[u8; 16],
+            _deserializer: &mut D,
+        ) -> Result<Box<Decimal>, D::Error> {
+            Ok(Box::new(Decimal::deserialize(*field)))
+        }
+    }
 }
 
 // rkyv wrapper for jiff::civil::Date (re-exported as NaiveDate) - serialize

@@ -322,7 +322,7 @@ pub fn compute_directive_hash(directive: &Directive) -> String {
             field(&mut hasher, b.amount.currency.as_bytes());
             // Never consulted before: `100 USD` and `100 USD ~ 0.05` are
             // different assertions and hashed the same.
-            let tolerance = b.tolerance.map(|t| t.to_string());
+            let tolerance = b.tolerance().map(|t| t.to_string());
             opt(&mut hasher, tolerance.as_deref().map(str::as_bytes));
             metadata(&mut hasher, &b.meta);
         }

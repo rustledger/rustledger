@@ -6656,7 +6656,7 @@ mod tests {
                     .directives
                     .iter()
                     .find_map(|d| match &d.value {
-                        rustledger_core::Directive::Balance(b) => Some(b.tolerance),
+                        rustledger_core::Directive::Balance(b) => Some(b.tolerance()),
                         _ => None,
                     })
                     .flatten()

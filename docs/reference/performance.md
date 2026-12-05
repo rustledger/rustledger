@@ -21,19 +21,19 @@ They are a rough sketch of where each app stands, not a regression gate: see
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart-light.svg">
-  <img alt="check, balance and register on a 100K-transaction journal, one bar per app on a shared log time axis: warm (load cache hit) solid, cold (first run) as its lighter continuation, each app's cold time as a multiple of rustledger's" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart.png" width="100%">
+  <img alt="check, balance and register on a 100K-transaction journal, a dot plot on one shared log time axis, one row per tool per command: a hollow dot is the cold first run, a solid dot joined to it the warm run on the tool's load cache (a hollow dot alone: no load cache); rustledger highlighted, each value labeled with the other tools' cold time as a multiple of rustledger's; the title states how much faster rustledger is than the fastest other tool and than Beancount 3" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/commands-chart.png" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-light.svg">
-  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method, rustledger against Beancount 3, first run" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
+  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), first run, a dot plot on a log time axis with one row per method: a rustledger dot and a Beancount 3 dot joined by a line, each labeled with its time and Beancount's as a multiple of rustledger's; the title states the speedup range" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart-light.svg">
-  <img alt="Throughput: transactions per second against journal size, log scale, one line per app, flat balance report, first run" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart.png" width="100%">
+  <img alt="Transactions per second against journal size (10K, 100K, 1M), log-log, one line per tool, each named with its rate at its last point, flat balance report, first run; the title states rustledger's rate at the largest size against the fastest other tool's and Beancount 3's" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart.png" width="100%">
 </picture>
 
 <picture>
@@ -378,29 +378,38 @@ one), on the `benchmarks` branch:
 
 | Chart | Shows |
 |---|---|
-| `commands-chart` | `check`, `balance` and `register` at 100K side by side, one bar per app |
-| `booking-chart` | `check` on the booking ledger, one row per method, rustledger and Beancount 3 |
+| `commands-chart` | `check`, `balance` and `register` at 100K side by side, one row of dots per app |
+| `booking-chart` | `check` on the booking ledger, one row per method, a rustledger dot and a Beancount 3 dot |
 | `throughput-chart`, `memory-chart` | transactions per second and peak memory against size, log-log |
 
+- **The title states the result**, computed from the data on every render: how much faster
+  rustledger is than the fastest other app and than Beancount 3 (a range over the commands or
+  booking methods where both have a first-run time), or, on the throughput chart, rustledger's rate
+  at the largest size against theirs. The line below it says what was measured.
 - **One series is highlighted.** rustledger is drawn in an orange accent, every other app in one
   gray; the row labels say which app is which, and color only says "this is rustledger".
-- **Warm and cold in one bar.** On the command chart the solid part runs from the baseline to the
-  warm time and a lighter tint of the same hue continues to the cold time; an app with no load
-  cache has one solid bar and a "no cache" note. The label at the bar's end gives both times, and
-  the right-aligned multiplier is the app's cold time over rustledger's for the same command.
-- **One log time axis** shared by every panel, rows aligned across panels, no second axis.
-- **Thin bars** (12 px), square at the baseline and rounded 4 px at the data end, with a 2 px gap
-  of the background between touching parts; hairline gridlines.
+- **Dots, not bars.** A time axis spanning four decades has to be logarithmic, and a log axis has no
+  zero, so a bar's length would mean nothing (a bar to 32 ms would look a third as long as one to
+  1.8 s). Each time is a dot. On the command chart an app with a load cache is a dumbbell: a hollow
+  dot for the cold first run joined by a thin line to a solid dot for the warm run; an app without
+  one is a single hollow dot. Two dots closer than a dot's radius are nudged apart vertically,
+  never horizontally. The booking chart joins each method's rustledger and Beancount 3 dots with a
+  faint line, to show the gap.
+- **Values next to their dots**: the smaller of a row's two to its left, the larger to its right,
+  followed by the multiplier (the app's time over rustledger's for the same command or method).
+  The time axis is fitted so that every dot and label is inside it.
+- **One log time axis** shared by every panel, rows aligned across panels, no second axis;
+  hairline gridlines at each decade, and at 2 and 5 where an axis spans fewer than three.
+- **Lines are named at their ends** on the throughput and memory charts, so they need no legend.
 - **Each image ends with one footer line:** rustledger's commit and build, the date, the runner and
   the other apps' versions.
 
 The colors were checked with a palette validator (lightness band, color-vision-deficiency
 separation, normal-vision separation, contrast) against both backgrounds, `#ffffff` and GitHub's
-dark `#0d1117`: the accent against the gray and the accent's tint against the gray's tint as pairs
-that must be told apart, and each hue's solid and tint as a two-step ramp. All of them pass but
-two expected results: the grays fail the chroma floor (they are meant to be gray), and on white
-the two tints are below 3:1 contrast, which every bar's printed value makes up for. Text uses
-the text colors, never a series color.
+dark `#0d1117`: the accent against the gray as a pair
+that must be told apart. All of them pass but one expected result: the gray fails the chroma
+floor (it is meant to be gray). Cold and warm are told apart by shape (hollow or solid), not by a
+tint. Text uses the text colors, never a series color.
 
 To look at a chart change before it runs, draw the charts from the published history (needs
 `rsvg-convert` for `--png`):
@@ -430,7 +439,7 @@ python3 .github/bench/render_charts.py render --history bench-history.json --out
 - **A cache only helps on unchanged files.** The cold rows are the time after every edit.
 - **Times are for one report per process,** startup included.
 - **The booking ledger is synthetic and small.** At 10K transactions rustledger's `check` takes tens
-  of milliseconds, so its process startup is a visible part of the bar; Beancount's is not.
+  of milliseconds, so its process startup is a visible part of its time; Beancount's is not.
 
 ## Regression testing
 

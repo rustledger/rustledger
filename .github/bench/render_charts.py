@@ -30,7 +30,7 @@ Files in <badges> (the `benchmarks` branch's `.github/badges/`):
 - The charts, each as `<name>-light.svg`, `<name>-dark.svg` and, with
   `--png`, a `<name>.png` fallback (the light variant at 2x):
   - `commands-chart`: the README's headline, `check`, `balance` and
-    `register` at 100K side by side, warm and cold in one bar per tool;
+    `register` at 100K side by side, a dot each for the cold and warm runs;
   - `booking-chart`: `check` on the lot-heavy ledger once per booking
     method, rustledger against Beancount 3;
   - `throughput-chart`: transactions per second against journal size,
@@ -227,6 +227,150 @@ def scaling_rows(history: list[dict], command: str = "balance", mode: str = "col
 
 
 # --------------------------------------------------------------------------
+# Takeaway titles: each chart's title states its result, from the data
+# --------------------------------------------------------------------------
+
+
+def fmt_times(r: float) -> str:
+    """A speed multiple for a title: one decimal below 10, whole above.
+
+    >>> fmt_times(1.4951), fmt_times(9.96), fmt_times(98.6), fmt_times(288.4)
+    ('1.5', '10', '99', '288')
+    """
+    return f"{r:.1f}" if round(r, 1) < 10 else f"{r:.0f}"
+
+
+def times_range(ratios: list[float]) -> str:
+    """`1.4–2.2×`, or `1.5×` where the ends round alike.
+
+    >>> times_range([1.5, 1.42, 2.2]), times_range([54.2, 54.4])
+    ('1.4–2.2×', '54×')
+    """
+    lo, hi = fmt_times(min(ratios)), fmt_times(max(ratios))
+    return f"{lo}×" if lo == hi else f"{lo}–{hi}×"
+
+
+def compare_phrase(name: str, ratios: list[float]) -> str:
+    """rustledger against one tool, from that tool's times over rustledger's
+    (above 1: rustledger is faster).
+
+    >>> compare_phrase("Tackler", [1.5, 1.42, 2.2])
+    '1.4–2.2× faster than Tackler'
+    >>> compare_phrase("Tackler", [0.5, 0.8])
+    '1.2–2.0× slower than Tackler'
+    >>> compare_phrase("Tackler", [0.8, 1.5])
+    'from 1.2× slower to 1.5× faster than Tackler'
+    >>> compare_phrase("Tackler", [1.01, 0.98])
+    'as fast as Tackler'
+    """
+    lo, hi = min(ratios), max(ratios)
+    if fmt_times(max(hi, 1 / lo)) == "1.0":
+        return f"as fast as {name}"
+    if lo >= 1:
+        return f"{times_range(ratios)} faster than {name}"
+    if hi <= 1:
+        return f"{times_range([1 / r for r in ratios])} slower than {name}"
+    return f"from {fmt_times(1 / lo)}× slower to {fmt_times(hi)}× faster than {name}"
+
+
+def _join(phrases: list[str]) -> str:
+    return phrases[0] if len(phrases) == 1 else ", ".join(phrases[:-1]) + " and " + phrases[-1]
+
+
+def takeaway_title(versus: list[tuple[str, list[float]]], tail: str) -> str | None:
+    """`rustledger is <phrase> and <phrase> <tail>` for every tool with at
+    least one ratio; None when no tool has one (the caller's descriptive
+    title stands instead).
+
+    >>> takeaway_title([("Tackler", [1.5, 1.42, 2.2]), ("Beancount 3", [99.1, 97.9, 288.5])],
+    ...                "on 100K transactions")
+    'rustledger is 1.4–2.2× faster than Tackler and 98–288× faster than Beancount 3 on 100K transactions'
+    >>> takeaway_title([("Beancount 3", [])], "on 100K transactions") is None
+    True
+    """
+    phrases = [compare_phrase(name, ratios) for name, ratios in versus if ratios]
+    if not phrases:
+        return None
+    return f"rustledger is {_join(phrases)} {tail}"
+
+
+def commands_title(rows: list[cs.Row], size: str) -> str:
+    """The command chart's takeaway: rustledger against the fastest other
+    tool and against Beancount 3 (the tool it reimplements), over the
+    commands where both have a cold time. A killed or missing cell gives
+    no ratio, so it narrows the range rather than inventing one.
+
+    >>> rl = cs.Row("rustledger", "rustledger", [cs.Cell(cold=100), cs.Cell(cold=100)])
+    >>> tk = cs.Row("tackler", "Tackler", [cs.Cell(cold=150, ratio=1.5), cs.Cell(cold=220, ratio=2.2)])
+    >>> bc = cs.Row("beancount", "Beancount 3", [cs.Cell(note="killed: over 10 GB"),
+    ...                                          cs.Cell(cold=9000, ratio=90)])
+    >>> commands_title([rl, tk, bc], "100K")
+    'rustledger is 1.5–2.2× faster than Tackler and 90× faster than Beancount 3 on 100K transactions'
+    >>> commands_title([rl, bc], "100K")
+    'rustledger is 90× faster than Beancount 3 on 100K transactions'
+    >>> commands_title([rl], "100K")
+    'Time per command on 100K transactions'
+    """
+    ratios = {r.key: [c.ratio for c in r.cells if c.ratio] for r in rows if r.key != "rustledger"}
+    # `rows` lists the other tools fastest first (commands_rows).
+    fastest = next((r for r in rows if r.key != "rustledger" and ratios[r.key]), None)
+    named = [r for r in rows if r is fastest or r.key == "beancount"]
+    named.sort(key=lambda r: r.key == "beancount")
+    title = takeaway_title([(r.label, ratios[r.key]) for r in named], f"on {size} transactions")
+    return title or f"Time per command on {size} transactions"
+
+
+def booking_title(rows: list[cs.MethodRow], other_label: str = "Beancount 3") -> str:
+    """The booking chart's takeaway, over the methods both tools ran.
+
+    >>> rows = [cs.MethodRow(m, cs.Cell(cold=30), cs.Cell(cold=30 * r, ratio=r))
+    ...         for m, r in (("STRICT", 54.2), ("FIFO", 51.0), ("HIFO", 50.0), ("LIFO", 56.1))]
+    >>> booking_title(rows + [cs.MethodRow("AVERAGE", cs.Cell(cold=35), cs.Cell(note="n/a"))])
+    'rustledger is 50–56× faster than Beancount 3 across booking methods'
+    >>> booking_title(rows[-1:])
+    'rustledger is 56× faster than Beancount 3 on LIFO booking'
+    >>> booking_title([])
+    'Booking methods: rustledger and Beancount 3'
+    """
+    ratios = [r.bc.ratio for r in rows if r.bc.ratio]
+    tail = "across booking methods" if len(ratios) > 1 else \
+        f"on {next((r.method for r in rows if r.bc.ratio), '')} booking"
+    title = takeaway_title([(other_label, ratios)], tail)
+    return title or f"Booking methods: rustledger and {other_label}"
+
+
+def throughput_title(series: list[cs.Series]) -> str:
+    """The throughput chart's takeaway, at the largest size rustledger ran:
+    its rate, and that rate against the fastest other tool's and Beancount
+    3's at the same size.
+
+    >>> s = [cs.Series("rustledger", "rustledger", [(10000, 609756), (1000000, 649351)]),
+    ...      cs.Series("tackler", "Tackler", [(1000000, 497512)]),
+    ...      cs.Series("ledger", "Ledger", [(10000, 26178)]),
+    ...      cs.Series("beancount", "Beancount 3", [(1000000, 7312)])]
+    >>> throughput_title(s)
+    "rustledger processes 650k transactions/s at 1M, 1.3× Tackler's rate and 89× Beancount 3's"
+    >>> throughput_title(s[:1])
+    'rustledger processes 650k transactions/s at 1M'
+    >>> throughput_title(s[1:])
+    'Throughput: flat balance report, first run'
+    """
+    rl = next((s for s in series if s.key == "rustledger" and s.points), None)
+    if not rl:
+        return "Throughput: flat balance report, first run"
+    n, rate = rl.points[-1]
+    at = {s.key: (s.label, dict(s.points)[n]) for s in series if s.key != "rustledger" and n in dict(s.points)}
+    title = f"rustledger processes {cs.fmt_count(float(f'{rate:.2g}'))} transactions/s at {_size_label(int(n))}"
+    others = sorted(at.items(), key=lambda kv: -kv[1][1])
+    named = [kv for i, kv in enumerate(others) if i == 0 or kv[0] == "beancount"]
+    parts = [f"{fmt_times(rate / v)}× {label}'s" for _, (label, v) in named]
+    if parts:
+        parts[0] += " rate"
+        title += ", " + _join(parts)
+    return title
+
+
+# --------------------------------------------------------------------------
 # Charts
 # --------------------------------------------------------------------------
 
@@ -274,10 +418,9 @@ def commands_chart(history: list[dict], theme: str) -> str | None:
     rows = commands_rows(item["commands"])
     n = _size_label(HEADLINE_SIZE)
     return cs.commands_chart(
-        theme, HEADLINE_COMMANDS, rows,
-        f"Time per command on {n} transactions",
-        f"hledger's synthetic {n}-transaction journal, converted for each tool · "
-        "one log time axis for all three · shorter is faster",
+        theme, HEADLINE_COMMANDS, rows, commands_title(rows, n),
+        f"Time per command on hledger's synthetic {n}-transaction journal, converted for each tool · "
+        "one log time axis for all three · further left is faster",
         footer_parts(item["run"], [r.key for r in rows]))
 
 
@@ -307,9 +450,9 @@ def booking_chart(history: list[dict], theme: str) -> str | None:
         return None
     b = run["booking"]
     n = _size_label(int(b.get("size", 0)))
+    rows = booking_rows(b)
     return cs.booking_chart(
-        theme, booking_rows(b),
-        "Booking methods: rustledger and Beancount 3",
+        theme, rows, booking_title(rows),
         [f"check, first run, on a {n}-transaction lot-heavy ledger: repeated buys of four "
          "commodities at varying costs, partial sells matched by each method",
          "Only these two: Tackler does no lot booking, and Ledger and hledger match lots differently"],
@@ -332,8 +475,9 @@ def _scaling(history: list[dict], theme: str, field: str) -> str | None:
     foot = footer_parts(run, [s.key for s in series])
     if field == "tps":
         return cs.scaling_chart(
-            theme, series, "Throughput: flat balance report, first run",
-            [f"transactions per second, cold (no cache), log-log · higher is better{note}"],
+            theme, series, throughput_title(series),
+            [f"Throughput of the flat balance report, first run: transactions per second, cold (no cache), "
+             f"log-log · higher is better{note}"],
             foot, lambda v: f"{cs.fmt_count(float(f'{v:.2g}'))}/s", "transactions per second")
     return cs.scaling_chart(
         theme, [cs.Series(s.key, s.label, [(x, y) for x, y in s.points]) for s in series],

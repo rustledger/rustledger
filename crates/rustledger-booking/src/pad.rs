@@ -974,7 +974,7 @@ where
 
             Directive::Balance(bal) => {
                 let tolerance =
-                    balance_tolerance(bal.amount.number, bal.tolerance, tolerance_multiplier);
+                    balance_tolerance(bal.amount.number, bal.tolerance(), tolerance_multiplier);
                 // Every group the balance is in: its account's and its
                 // ancestors'. Each measures its own account AND sub-accounts,
                 // as the balance check sums them.

@@ -713,13 +713,11 @@ fn value_directive(
         if !c.is(subject, K::ACCOUNT) {
             return None;
         }
-        Directive::Balance(Balance {
+        Directive::Balance(Balance::new(
             date,
-            account: strings.account(c.text(subject)),
-            amount: Amount::new(number, strings.currency(currency)),
-            tolerance: None,
-            meta: Default::default(),
-        })
+            strings.account(c.text(subject)),
+            Amount::new(number, strings.currency(currency)),
+        ))
     };
     Some((Spanned::new(directive, span), next))
 }

@@ -465,7 +465,7 @@ pub fn visit_numbers<'a>(directive: &'a Directive, visit: &mut impl FnMut(&'a De
         }
         Directive::Balance(bal) => {
             visit(&bal.amount.number);
-            if let Some(tolerance) = &bal.tolerance {
+            if let Some(tolerance) = bal.tolerance.as_deref() {
                 visit(tolerance);
             }
             visit_meta_numbers(&bal.meta, visit);
@@ -932,7 +932,7 @@ mod tests {
         let txn =
             Transaction::new(date(2024, 1, 1), "t").with_posting(Spanned::synthesized(posting));
         let mut balance = Balance::new(date(2024, 1, 2), "Assets:A", Amount::new(dec!(7), "X"));
-        balance.tolerance = Some(dec!(0.01));
+        balance.set_tolerance(Some(dec!(0.01)));
         let price = Price::new(date(2024, 1, 3), "X", Amount::new(dec!(8.10), "USD"));
         let mut custom = Custom::new(date(2024, 1, 4), "budget");
         custom.values = vec![

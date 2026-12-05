@@ -1821,9 +1821,16 @@ pub struct Balance {
     pub account: crate::Account,
     /// Expected amount
     pub amount: Amount,
-    /// Tolerance (if explicitly specified)
+    /// Tolerance (if explicitly specified), read through
+    /// [`Balance::tolerance`].
+    ///
+    /// Boxed because an explicit `~ tolerance` is rare and an inline
+    /// `Option<Decimal>` (20 bytes) made `Balance` 80 bytes, which with
+    /// `Open` and `Transaction` at 80 too left `Directive` no niche for its
+    /// tag (88 bytes). Boxed, `Balance` is 72 and `Directive` 80. The
+    /// archived form is still the inline 16-byte decimal.
     #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Map<AsDecimal>))]
-    pub tolerance: Option<Decimal>,
+    pub(crate) tolerance: Option<Box<Decimal>>,
     /// Metadata
     pub meta: MetaMap,
 }
@@ -1843,9 +1850,20 @@ impl Balance {
 
     /// Set explicit tolerance.
     #[must_use]
-    pub const fn with_tolerance(mut self, tolerance: Decimal) -> Self {
-        self.tolerance = Some(tolerance);
+    pub fn with_tolerance(mut self, tolerance: Decimal) -> Self {
+        self.set_tolerance(Some(tolerance));
         self
+    }
+
+    /// The explicit tolerance (`~ TOLERANCE`), if one was written.
+    #[must_use]
+    pub fn tolerance(&self) -> Option<Decimal> {
+        self.tolerance.as_deref().copied()
+    }
+
+    /// Set or clear the explicit tolerance.
+    pub fn set_tolerance(&mut self, tolerance: Option<Decimal>) {
+        self.tolerance = tolerance.map(Box::new);
     }
 
     /// Set metadata.
@@ -1860,7 +1878,7 @@ impl fmt::Display for Balance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // beancount's form, `NUMBER ~ TOLERANCE CURRENCY`: one currency, after
         // the tolerance (#2802).
-        match self.tolerance {
+        match self.tolerance() {
             Some(tol) => write!(
                 f,
                 "{} balance {} {} ~ {tol} {}",
@@ -1887,8 +1905,13 @@ pub struct Open {
     pub account: crate::Account,
     /// Allowed currencies (empty = any currency allowed)
     pub currencies: Vec<crate::Currency>,
-    /// Booking method for this account
-    pub booking: Option<String>,
+    /// Booking method for this account, as written (an unknown method is
+    /// kept, for its diagnostic). Interned: the few methods recur across
+    /// accounts, and `Option<InternedStr>` (16 bytes, against
+    /// `Option<String>`'s 24) keeps `Open` at 72 bytes, so `Directive` has
+    /// a niche for its tag (80 bytes, not 88).
+    #[cfg_attr(feature = "rkyv", rkyv(with = AsOptionInternedStr))]
+    pub booking: Option<InternedStr>,
     /// Metadata
     pub meta: MetaMap,
 }
@@ -1915,7 +1938,7 @@ impl Open {
 
     /// Set booking method.
     #[must_use]
-    pub fn with_booking(mut self, booking: impl Into<String>) -> Self {
+    pub fn with_booking(mut self, booking: impl Into<InternedStr>) -> Self {
         self.booking = Some(booking.into());
         self
     }
@@ -2638,6 +2661,47 @@ mod tests {
         assert!(back.extras.0.is_none());
     }
 
+    /// Boxing `Balance::tolerance` and interning `Open::booking` moved
+    /// memory, not the serde shape: the keys and values are what the inline
+    /// `Option<Decimal>` and `Option<String>` wrote.
+    #[test]
+    fn test_balance_and_open_serde_shape_is_unchanged() {
+        let date = NaiveDate::constant(2024, 1, 2);
+        let keys = |json: &serde_json::Value| {
+            let mut keys: Vec<String> = json.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+
+        let bal = Balance::new(date, "Assets:A", Amount::new(Decimal::ONE, "USD"));
+        let json = serde_json::to_value(&bal).unwrap();
+        assert_eq!(
+            keys(&json),
+            ["account", "amount", "date", "meta", "tolerance"]
+        );
+        assert_eq!(json["tolerance"], serde_json::Value::Null);
+        let tol = Decimal::new(1, 2);
+        let with_tol = bal.with_tolerance(tol);
+        let json = serde_json::to_value(&with_tol).unwrap();
+        assert_eq!(json["tolerance"], serde_json::to_value(tol).unwrap());
+        let back: Balance = serde_json::from_value(json).unwrap();
+        assert_eq!(back, with_tol);
+        assert_eq!(back.tolerance(), Some(tol));
+
+        let open = Open::new(date, "Assets:A");
+        let json = serde_json::to_value(&open).unwrap();
+        assert_eq!(
+            keys(&json),
+            ["account", "booking", "currencies", "date", "meta"]
+        );
+        assert_eq!(json["booking"], serde_json::Value::Null);
+        let fifo = open.with_booking("FIFO");
+        let json = serde_json::to_value(&fifo).unwrap();
+        assert_eq!(json["booking"], serde_json::json!("FIFO"));
+        let back: Open = serde_json::from_value(json).unwrap();
+        assert_eq!(back, fifo);
+    }
+
     #[test]
     fn test_meta_map_reads_and_removals_do_not_allocate() {
         let mut meta = MetaMap::default();
@@ -2784,7 +2848,7 @@ mod tests {
             .with_booking("FIFO");
 
         assert_eq!(open.currencies, vec![InternedStr::from("USD")]);
-        assert_eq!(open.booking, Some("FIFO".to_string()));
+        assert_eq!(open.booking.as_deref(), Some("FIFO"));
     }
 
     #[test]

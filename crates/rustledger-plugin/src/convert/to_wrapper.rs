@@ -177,7 +177,7 @@ pub(super) fn balance_to_data(bal: &Balance) -> BalanceData {
     BalanceData {
         account: bal.account.to_string(),
         amount: amount_to_data(&bal.amount),
-        tolerance: bal.tolerance.map(|t| t.to_string()),
+        tolerance: bal.tolerance().map(|t| t.to_string()),
         metadata: meta_to_data(&bal.meta),
     }
 }
@@ -186,7 +186,7 @@ pub(super) fn open_to_data(open: &Open) -> OpenData {
     OpenData {
         account: open.account.to_string(),
         currencies: open.currencies.iter().map(ToString::to_string).collect(),
-        booking: open.booking.clone(),
+        booking: open.booking.as_deref().map(String::from),
         metadata: meta_to_data(&open.meta),
     }
 }

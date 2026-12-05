@@ -38,13 +38,13 @@ fn directive_payloads_stay_compact() {
         size_of::<Transaction>()
     );
     assert!(
-        size_of::<Directive>() <= 88,
+        size_of::<Directive>() <= 80,
         "Directive grew to {} bytes; its size is the MAX variant, so one \
          fat variant inflates every directive in the ledger",
         size_of::<Directive>()
     );
     assert!(
-        size_of::<Spanned<Directive>>() <= 104,
+        size_of::<Spanned<Directive>>() <= 96,
         "Spanned<Directive> grew to {} bytes; the loader copies millions of \
          these",
         size_of::<Spanned<Directive>>()
@@ -53,16 +53,19 @@ fn directive_payloads_stay_compact() {
 
 #[test]
 fn variant_payloads_stay_compact() {
-    // The widest variants set Directive's size: Balance/Open sit at the
-    // max (with an amount/currency pair), Note/Document just below (tags +
-    // links + comment). None of them may carry an inline map or list.
+    // Directive is 80 only because `Transaction` (80, the widest) has a
+    // niche for the tag and every other variant fits in 72 beside it: one
+    // more 80-byte variant and Directive is 88 again. Balance boxes its rare
+    // `~ tolerance` and Open interns its booking method to stay at 72;
+    // Note/Document sit at 72 too (tags + links + comment). None of them may
+    // carry an inline map or list.
     assert!(
-        size_of::<Balance>() <= 80,
+        size_of::<Balance>() <= 72,
         "Balance grew to {} bytes",
         size_of::<Balance>()
     );
     assert!(
-        size_of::<Open>() <= 80,
+        size_of::<Open>() <= 72,
         "Open grew to {} bytes",
         size_of::<Open>()
     );
@@ -76,6 +79,20 @@ fn variant_payloads_stay_compact() {
         "Document grew to {} bytes",
         size_of::<Document>()
     );
+    for (name, size) in [
+        ("Close", size_of::<Close>()),
+        ("Commodity", size_of::<Commodity>()),
+        ("Pad", size_of::<Pad>()),
+        ("Event", size_of::<Event>()),
+        ("Query", size_of::<Query>()),
+        ("Price", size_of::<Price>()),
+        ("Custom", size_of::<Custom>()),
+    ] {
+        assert!(
+            size <= 72,
+            "{name} grew to {size} bytes; at 80 it costs Directive its niche"
+        );
+    }
 }
 
 #[test]

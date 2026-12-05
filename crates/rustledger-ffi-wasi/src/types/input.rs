@@ -452,7 +452,7 @@ pub fn input_entry_to_directive_with(
                 date,
                 account: parse_account("open", account)?,
                 currencies: currencies.iter().map(|c| c.clone().into()).collect(),
-                booking: booking.clone(),
+                booking: booking.as_deref().map(Into::into),
                 meta: json_map_to_metadata(meta).into(),
             }))
         }
@@ -477,13 +477,14 @@ pub fn input_entry_to_directive_with(
         } => {
             let date = rustledger_parser::parse_date(date)
                 .map_err(|e| format!("Invalid date '{date}': {e}"))?;
-            Ok(Directive::Balance(rustledger_core::Balance {
-                date,
-                account: parse_account("balance", account)?,
-                amount: parse_input_amount("balance amount", amount)?,
-                tolerance: None,
-                meta: json_map_to_metadata(meta).into(),
-            }))
+            Ok(Directive::Balance(
+                rustledger_core::Balance::new(
+                    date,
+                    parse_account("balance", account)?,
+                    parse_input_amount("balance amount", amount)?,
+                )
+                .with_meta(json_map_to_metadata(meta)),
+            ))
         }
         InputEntry::Pad {
             date,

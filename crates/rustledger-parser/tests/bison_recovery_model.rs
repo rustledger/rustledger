@@ -275,26 +275,46 @@ fn test_parse_lone_capital_before_cr_or_end_is_an_invalid_token() {
     ]);
 }
 
+/// beancount drops an entry whose next column-0 line starts with an invalid
+/// token (bison pops it unreduced on the lexer's `YYerror`), or whose own
+/// lines hold one, and with it the errors its builder raises (too many
+/// strings, a booking method): bean-check 3.2.3 reports the invalid token
+/// only. rledger matches it (#3233); it used to report the builder's error
+/// too, on an entry it does not load either.
+#[test]
+fn test_parse_builder_errors_of_a_dropped_entry_are_not_reported() {
+    assert_counts(&[
+        (
+            format!("{P}2024-01-02 * \"a\" \"b\" \"c\"\nfoo\n"),
+            vec![(3, 1)],
+        ),
+        (
+            format!("{P}2024-01-02 open Assets:B \"FOO\"\nfoo\n"),
+            vec![(3, 1)],
+        ),
+        (
+            format!("{P}2024-01-02 * \"a\" \"b\" \"c\"\n  Assets:A 1 $\n"),
+            vec![(3, 1)],
+        ),
+        (
+            format!("{P}2024-01-02 open Assets:B \"FOO\"\n  kk: 1 $\n"),
+            vec![(3, 1)],
+        ),
+        // Built: the builder's error stands, as in beancount.
+        (
+            format!("{P}2024-01-02 * \"a\" \"b\" \"c\"\n  Assets:A 1 USD\n  Assets:B\n"),
+            vec![(2, 1)],
+        ),
+    ]);
+}
+
 /// The deliberate differences, pinned at rledger's count.
 ///
-/// * beancount drops an entry whose next column-0 line starts with an
-///   invalid token (bison pops it unreduced on the lexer's `YYerror`), and
-///   with it the errors its builder raises (too many strings, a booking
-///   method). rledger keeps the entry and its error: dropping a valid entry
-///   is a beancount bug, not copied.
 /// * A lone posting flag (`  !`) fails at its end of line, which beancount
 ///   reports on the next line and rledger on the flag's.
 #[test]
 fn test_parse_deliberate_differences_keep_rledger_counts() {
     assert_counts(&[
-        (
-            format!("{P}2024-01-02 * \"a\" \"b\" \"c\"\nfoo\n"),
-            vec![(2, 1), (3, 1)],
-        ),
-        (
-            format!("{P}2024-01-02 open Assets:B \"FOO\"\nfoo\n"),
-            vec![(2, 1), (3, 1)],
-        ),
         (format!("{P}{T}  !\n  Assets:A 1 USD\n"), vec![(3, 1)]),
         (format!("{P}{T}  !\n  h\n"), vec![(3, 1), (4, 1)]),
     ]);

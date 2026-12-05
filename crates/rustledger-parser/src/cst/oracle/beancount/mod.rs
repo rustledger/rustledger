@@ -440,6 +440,65 @@ const fn classify(e: &ParseError) -> ErrorClass {
     }
 }
 
+/// Whether `e` is a check beancount's builder makes of a whole entry, once
+/// its grammar has reduced the entry: too many strings on the header, tags
+/// after the first posting, an invalid booking method, or a key repeated on
+/// the entry (rledger reports those on the header's line, `at_header`). A
+/// posting's checks (a negative price, a cost spec's) are made when the
+/// posting is reduced, so beancount reports them even on an entry it drops
+/// later, and they are not these.
+const fn is_entry_check(e: &ParseError, at_header: bool) -> bool {
+    use crate::EntryCheck as C;
+    match e.check {
+        Some(C::TooManyStrings | C::TagsAfterFirstPosting) => true,
+        Some(C::DuplicateMetadata) => at_header,
+        Some(_) => false,
+        None => matches!(e.kind, ParseErrorKind::InvalidBookingMethod(_)),
+    }
+}
+
+/// `errors` without the entry checks ([`is_entry_check`]) of statements beancount's grammar
+/// drops (its error recovery pops them, or an invalid token right after them
+/// fails them): beancount builds no such entry, so its builder checks nothing
+/// of it, and the loader leaves the entry out too
+/// (`directives_beancount_drops`). A header with too many strings, an invalid
+/// booking method or a repeated metadata key on such an entry is no error
+/// then; the syntax error that drops it is (#3233; it was a documented
+/// difference, rledger reporting both, until the entry it reported them on
+/// stopped being loaded). A check outside every statement of the trace, or on
+/// one beancount builds, stands.
+fn without_checks_of_dropped_statements(
+    source: &str,
+    errors: Vec<ParseError>,
+    reference: &Reference,
+) -> Vec<ParseError> {
+    if !errors.iter().any(|e| is_entry_check(e, true)) {
+        return errors;
+    }
+    errors
+        .into_iter()
+        .filter(|e| {
+            let at = e.span.start();
+            // The innermost statement holding the error: statements nest
+            // (a rebuilt entry inside a recovery), and the last one to
+            // start before it is the tightest.
+            let Some(s) = reference
+                .statements
+                .iter()
+                .filter(|s| s.start <= at && at < s.end.max(s.start + 1))
+                .max_by_key(|s| s.start)
+            else {
+                return true;
+            };
+            let at_header = !source
+                .as_bytes()
+                .get(s.start..at)
+                .is_some_and(|b| b.contains(&b'\n'));
+            s.built || !is_entry_check(e, at_header)
+        })
+        .collect()
+}
+
 /// The diagnostic for a slot no rledger diagnostic covers.
 fn synthesize(src: &str, slot: &Slot) -> ParseError {
     let span = Span::new(slot.span.start, slot.span.end);
@@ -638,6 +697,7 @@ pub fn reconcile_errors_with(
     let all = set.all();
     let first = errors.first().cloned();
     let errors = with_rebuilt_builder_errors(source, errors, reference);
+    let errors = without_checks_of_dropped_statements(source, errors, reference);
     let mut claims = Claims {
         own: vec![false; errors.len()],
         own_lines: Vec::new(),

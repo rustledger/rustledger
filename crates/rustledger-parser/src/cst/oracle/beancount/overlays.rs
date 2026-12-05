@@ -376,33 +376,6 @@ impl DeviationOverlay<Lexeme> for BomInAccount {
     }
 }
 
-/// beancount drops an entry whose next column-0 line starts with an invalid
-/// token (its parser still waits for the entry's indented lines there), and
-/// with it the builder's errors; rledger keeps the entry and those errors.
-/// In the reduction trace, such an entry counts as built.
-pub(super) struct KeptEntries;
-
-impl DeviationOverlay<Lexeme> for KeptEntries {
-    fn name(&self) -> &'static str {
-        "kept-entries"
-    }
-    fn compatibility_section(&self) -> &'static str {
-        "p7-an-entry-before-an-unreadable-line"
-    }
-    fn transform_reference(&self, src: &str, reference: &mut Reference) {
-        let b = src.as_bytes();
-        for s in &mut reference.statements {
-            let at = s.end;
-            let at_column_0 = at > 0
-                && b.get(at - 1) == Some(&b'\n')
-                && b.get(at).is_some_and(|c| !matches!(c, b' ' | b'\t'));
-            if !s.built && at_column_0 {
-                s.built = true;
-            }
-        }
-    }
-}
-
 /// rledger supports cost merging (`{*}`), which beancount's builder refuses
 /// ("Cost merging is not supported yet"). That is no syntax error to the
 /// reference either (its grammar takes `*` in a cost), so this overlay has no
@@ -542,7 +515,6 @@ impl Overlays {
             &self.indented_comment,
             &BomOrphanLine,
             &self.bom_in_account,
-            &KeptEntries,
             &CostMerge,
             &DivideByZero,
             &DecimalPrecision,
@@ -835,15 +807,5 @@ mod tests {
             slot_lines("2024-01-01 * \"x\"\n  Assets:A -1 ABC {*}\n  Assets:B\n"),
             [] as [u32; 0]
         );
-    }
-
-    #[test]
-    fn test_kept_entries_count_as_built() {
-        let src = "2024-01-01 open Assets:A \"FIFO\"\n$\n";
-        let r = reference(src, false);
-        assert!(r.statements.iter().all(|s| s.built), "{:?}", r.statements);
-        // A statement dropped inside its own line stays dropped.
-        let r = reference("2024-01-01 open Assets:A $\n", false);
-        assert!(r.statements.iter().any(|s| !s.built));
     }
 }

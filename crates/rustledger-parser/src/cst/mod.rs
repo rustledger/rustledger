@@ -120,7 +120,8 @@ pub fn beancount_drops_directive(source: &str) -> bool {
 /// asked now). Only a directive a parse error starts in is asked
 /// ([`beancount_drops_directive`] over its text and the line after it), so
 /// a clean source costs one pass over its errors; one whose next line alone
-/// fails it is kept, a documented difference (P7). The validator asks the same of a
+/// fails it is not named here (its builder checks are dropped by the
+/// reconciler, #3233). The validator asks the same of a
 /// directive it reads from source text (`dropped_by_beancount` in
 /// `rustledger-validate`, for the surfaces that validate a parse directly).
 #[must_use]
@@ -160,10 +161,10 @@ pub fn directives_beancount_drops(source: &str, result: &crate::ParseResult) -> 
                 .map_or(file_start, |nl| nl + 1);
             // Its own lines: the header, and the indented lines after it.
             // An error on a later column-0 line alone (one that starts with
-            // an invalid token) is P7 in `docs/reference/compatibility.md`:
-            // rledger keeps such an entry on purpose (overlay
-            // `kept-entries`). The span runs on over such lines to the next
-            // directive, so they are cut off here.
+            // an invalid token) is not asked about here: the span runs on
+            // over such lines to the next directive, so they are cut off.
+            // (The entry's builder checks are dropped by the reconciler,
+            // and its postings move no balance; #3233.)
             let own_end = {
                 let mut at = line_end(start);
                 while at < end

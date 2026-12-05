@@ -364,7 +364,7 @@ fn test_print_writes_metadata_in_source_order() {
          Assets:A  1 USD\n    pz: 1\n    pa: 2\n  Assets:B  -1 USD\n",
     );
     assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
-    let executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+    let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
     let result = executor
         .execute(&parse("PRINT").expect("parses"))
         .expect("runs");

@@ -1046,6 +1046,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
 
     let (regular_applied, booking_record) = booked.apply_regular_plugins(
         booking_record,
+        mark_interpolated,
         &raw.plugins,
         &raw.options,
         options,
@@ -1362,9 +1363,16 @@ impl crate::Directives<crate::Booked> {
     /// (`run_plugins_reporting_change`): a record describes the stream
     /// booking produced and no other, so after any change the validator
     /// recomputes everything itself.
+    ///
+    /// `marked` is whether booking put its interpolation marks on (it was
+    /// asked to, `with_interpolated_marks`): without them, and with the
+    /// stream as booking left it, no posting carries one, and the pass that
+    /// removes them is skipped (`FastPath::AutomaticMetaSkip`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_regular_plugins(
         mut self,
         record: rustledger_booking::BookingRecord,
+        marked: bool,
         plugins: &[crate::Plugin],
         file_options: &crate::Options,
         options: &LoadOptions,
@@ -1388,10 +1396,11 @@ impl crate::Directives<crate::Booked> {
             source_map,
             errors,
             PluginPass::PostBooking,
+            marked,
         )?;
         #[cfg(not(feature = "plugins"))]
         let changed = {
-            let _ = (plugins, file_options, options, source_map, errors);
+            let _ = (plugins, file_options, options, source_map, errors, marked);
             false
         };
         Ok((
@@ -1983,6 +1992,8 @@ pub fn run_plugins(
         source_map,
         errors,
         pass,
+        // Any caller's postings may carry marks: always remove them.
+        true,
     )
     .map(|_| ())
 }
@@ -1993,7 +2004,16 @@ pub fn run_plugins(
 /// does). Booking's record of the stream (`rustledger_booking::BookingRecord`)
 /// still describes it only then. The removal of the interpolation marks
 /// changes no posting's amount, cost or price, and does not count.
+///
+/// `marked` is whether postings may carry booking's marks when the pass
+/// starts. When they cannot (booking was not asked for marks, and nothing
+/// else writes the key: the parser does not accept a key starting with `_`)
+/// and the plugins left the stream as it was, no posting carries one, and
+/// the removal, which reads every posting of the ledger, is skipped
+/// (`FastPath::AutomaticMetaSkip`; verify mode checks that no posting
+/// carries the key).
 #[cfg(feature = "plugins")]
+#[allow(clippy::too_many_arguments)]
 fn run_plugins_reporting_change(
     directives: &mut Vec<Spanned<Directive>>,
     file_plugins: &[Plugin],
@@ -2002,6 +2022,7 @@ fn run_plugins_reporting_change(
     source_map: &SourceMap,
     errors: &mut Vec<LedgerError>,
     pass: PluginPass,
+    marked: bool,
 ) -> Result<bool, ProcessError> {
     let result = dispatch_plugins(
         directives,
@@ -2014,13 +2035,42 @@ fn run_plugins_reporting_change(
         None,
     );
     if pass == PluginPass::PostBooking {
-        for directive in directives.iter_mut() {
-            if let Directive::Transaction(txn) = &mut directive.value {
-                rustledger_booking::clear_interpolated_marks(txn);
+        use rustledger_core::fast_paths::{self, FastPath};
+        let unmarked = !marked && matches!(result, Ok(false));
+        if unmarked && fast_paths::on(FastPath::AutomaticMetaSkip) {
+            if fast_paths::verifying() {
+                verify_no_interpolation_marks(directives);
+            }
+        } else {
+            for directive in directives.iter_mut() {
+                if let Directive::Transaction(txn) = &mut directive.value {
+                    rustledger_booking::clear_interpolated_marks(txn);
+                }
             }
         }
     }
     result
+}
+
+/// Verify mode: no posting of `directives` carries booking's interpolation
+/// mark ([`rustledger_core::AUTOMATIC_META`]), which the regular plugin pass
+/// leaves in place when it cannot be there (`FastPath::AutomaticMetaSkip`).
+#[cfg(feature = "plugins")]
+#[cold]
+#[inline(never)]
+fn verify_no_interpolation_marks(directives: &[Spanned<Directive>]) {
+    let marked = directives.iter().position(|d| match &d.value {
+        Directive::Transaction(txn) => txn
+            .postings
+            .iter()
+            .any(|p| p.meta.contains_key(rustledger_core::AUTOMATIC_META)),
+        _ => false,
+    });
+    rustledger_core::verify_assert!(
+        rustledger_core::fast_paths::FastPath::AutomaticMetaSkip,
+        marked.is_none(),
+        "directive {marked:?} carries the interpolation mark the regular plugin pass did not remove"
+    );
 }
 
 /// The stream Early validation judges posting accounts against, if not `directives`.

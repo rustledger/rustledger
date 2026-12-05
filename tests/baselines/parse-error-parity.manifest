@@ -1052,6 +1052,7 @@ tracked	75e1aaa08472	match	tests/regressions/precision-meta-on-commodity.beancou
 96c4015f6aca
 aba58d3dcc22
 ada69e51ee7f
+eba853b45f86
 fef640357c09
 @ fuzz crash
 02a09eee0a72
@@ -1202,27 +1203,11 @@ ad1836dec864
 b546be3662ae
 b600414d5dc4
 @ fuzz rl-indented-line
-25bdf4f828bf
-34ffa0d6b85d
-488ead96b589
-726963dc721b
-906f905760ef
-a4fd723ec864
-af769deafcc1
-b32c9bf313ea
-ce6718d8f714
-f96e150accc3
 fae11df07030
-fd450b592b2a
 @ fuzz rl-misses-line
 b604bc22710d
-eba853b45f86
 @ fuzz rl-only
-039e98a6d28f
-33c41eb415a3
-62e96534e24b
 71a860811bbd
-e5d1810c65e3
 @ fuzz rl-top-level-line
 75a23c4a8537
 7a454489e6b3
@@ -1632,7 +1617,6 @@ ee976010e3fe
 fbefc65af0a9
 @ categories
 45	impl-more|impl:P0012|top|DATE ASTERISK
-14	impl-more|impl:P0012|indented|INDENT KEY
 14	impl-more|impl:P0025|top|DATE OPEN
 8	impl-more|impl:P0012|top|DATE HASH
 5	impl-fewer|oracle:lex:token|indented|NUMBER error
@@ -1658,7 +1642,6 @@ fbefc65af0a9
 1	impl-more|impl:P0012+P0024|top|STRING error
 1	impl-more|impl:P0012|indented|-
 1	impl-more|impl:P0012|indented|DATE CLOSE
-1	impl-more|impl:P0012|indented|INDENT ACCOUNT
 1	impl-more|impl:P0012|indented|INDENT DATE
 1	impl-more|impl:P0012|top|CAPITAL
 1	impl-more|impl:P0012|top|CURRENCY

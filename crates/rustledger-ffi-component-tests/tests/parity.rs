@@ -954,6 +954,89 @@ fn clamp_opening_balance_contra_is_the_lots_weight() -> Result<()> {
     Ok(())
 }
 
+/// beancount's `clamp_opt`, which Fava's time filter runs, ends with the
+/// window's conversions entry: the price-conversion residual booked to
+/// `account_current_conversions` at zero `conversion_currency`, flagged `C`,
+/// on the window's last day, after everything else. The session books it
+/// into the held ledger's own account and currency; the builder, which has
+/// no options, into beancount's defaults. beancount 3.2.3 books
+/// `-9.00 EUR` and `9.90 USD` on this ledger.
+#[test]
+fn clamp_books_the_windows_conversions_entry() -> Result<()> {
+    use rustledger::ledger::types::Directive;
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let comp = inst.rustledger_ledger_ledger();
+    let session = comp.session();
+    let body = "\
+2020-01-01 open Assets:USD
+2020-01-01 open Assets:EUR
+2020-01-01 open Equity:Opening-Balances
+2020-01-02 * \"fund\"
+  Assets:USD  100.00 USD
+  Equity:Opening-Balances
+2020-03-01 * \"fx\"
+  Assets:EUR   9.00 EUR @ 1.10 USD
+  Assets:USD  -9.90 USD
+";
+    let legs = |clamped: &[Directive]| -> (String, String, Vec<String>) {
+        let Some(Directive::Transaction(t)) = clamped.last() else {
+            panic!("the conversions entry is last: {clamped:?}")
+        };
+        let legs = t
+            .postings
+            .iter()
+            .map(|p| {
+                let units = p.units.as_ref().expect("units");
+                let price = p.price.as_ref().expect("priced at zero");
+                format!(
+                    "{} {} {} @ {} {}",
+                    p.account, units.number, units.currency, price.number, price.currency
+                )
+            })
+            .collect();
+        (t.flag.clone(), t.date.clone(), legs)
+    };
+
+    let renamed = format!(
+        "option \"account_current_conversions\" \"Omrekening\"\n\
+         option \"conversion_currency\" \"XCV\"\n{body}"
+    );
+    let handle = session.call_constructor(&mut store, &renamed)?;
+    let clamped = session.call_clamp(&mut store, handle, "2020-02-01", "2020-04-01")?;
+    assert_eq!(
+        legs(&clamped),
+        (
+            "C".to_string(),
+            "2020-03-31".to_string(),
+            vec![
+                "Equity:Omrekening -9.00 EUR @ 0 XCV".to_string(),
+                "Equity:Omrekening 9.90 USD @ 0 XCV".to_string(),
+            ]
+        )
+    );
+    handle.resource_drop(&mut store)?;
+
+    let loaded = comp.call_load(&mut store, body, "<stdin>", false)?;
+    let clamped = inst.rustledger_ledger_builder().call_clamp(
+        &mut store,
+        &loaded.entries,
+        "2020-02-01",
+        "2020-04-01",
+        false,
+    )?;
+    assert_eq!(
+        legs(&clamped).2,
+        [
+            "Equity:Conversions:Current -9.00 EUR @ 0 NOTHING",
+            "Equity:Conversions:Current 9.90 USD @ 0 NOTHING",
+        ]
+    );
+    Ok(())
+}
+
 /// `builder.query-entries` (rustfava#173): query an already-loaded directive
 /// set directly, matching the source-based `query` — the typed alternative to
 /// re-rendering entries to source.

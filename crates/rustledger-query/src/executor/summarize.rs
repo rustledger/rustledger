@@ -55,8 +55,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustledger_core::{
-    Amount, Decimal, Directive, Inventory, NaiveDate, OrderedBalance, Position, Posting,
-    Transaction, python_inventory_str, summary,
+    Amount, Directive, Inventory, NaiveDate, OrderedBalance, Position, Posting, Transaction,
+    summary,
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -352,12 +352,10 @@ impl<'a> Executor<'a> {
 
 impl Executor<'_> {
     /// `CLOSE`'s conversions entry: dated `date`, the period's balance at
-    /// cost negated into `account_current_conversions`, each posting priced
-    /// at zero in `conversion_currency` as beancount prices it (the one
-    /// place its balance rule is bent; see beancount's `conversions`).
-    /// `None` when the balance at cost is already zero. The narration names
-    /// the balance, and the postings book it at cost, both exactly (see
-    /// [`OrderedBalance`]), so they agree.
+    /// cost negated into `account_current_conversions`. Built by the
+    /// canonical [`summary::conversions_transaction`], which the date
+    /// window's clamp shares; `None` when the balance at cost is already
+    /// zero.
     ///
     /// # Errors
     ///
@@ -367,40 +365,19 @@ impl Executor<'_> {
         stream: &[(Option<usize>, EntryRef<'_>)],
         date: NaiveDate,
     ) -> Result<Option<Arc<Transaction>>, QueryError> {
-        let mut balance = OrderedBalance::default();
-        for txn in stream.iter().filter_map(|(_, entry)| entry.transaction()) {
-            for posting in &txn.postings {
-                if let Some(units) = posting.amount() {
-                    balance.add(&Position::from_posting(
-                        units,
-                        posting.cost.as_deref(),
-                        txn.date,
-                    ));
-                }
-            }
-        }
-        let residual = balance_positions(&balance.at_cost())?;
-        if residual.is_empty() {
-            return Ok(None);
-        }
-        let narration = format!(
-            "Conversion for {}",
-            python_inventory_str(&balance_positions(&balance)?)
-        );
-        let mut txn = Transaction::new(date, narration).with_flag('C');
-        for position in residual {
-            txn = txn.with_synthesized_posting(
-                Posting::new(
-                    self.summary_accounts.current_conversions.as_str(),
-                    Amount::new(-position.units.number, position.units.currency),
-                )
-                .with_price(rustledger_core::PriceAnnotation::unit(Amount::new(
-                    Decimal::ZERO,
-                    self.summary_accounts.conversion_currency.as_str(),
-                ))),
-            );
-        }
-        Ok(Some(Arc::new(txn)))
+        let transactions: Vec<_> = stream
+            .iter()
+            .filter_map(|(_, entry)| entry.transaction())
+            .collect();
+        let balance = summary::postings_balance(transactions.iter().map(|txn| &**txn));
+        summary::conversions_transaction(
+            &balance,
+            date,
+            &self.summary_accounts.current_conversions,
+            &self.summary_accounts.conversion_currency,
+        )
+        .map(|txn| txn.map(Arc::new))
+        .map_err(|e| QueryError::Evaluation(format!("the balance of {} overflows", e.currency)))
     }
 
     /// `CLEAR`'s transfers: one transaction per income-statement account

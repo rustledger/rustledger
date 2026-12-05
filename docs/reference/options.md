@@ -162,7 +162,7 @@ option "account_previous_earnings" "Retained-Earnings"  ; -> Equity:Retained-Ear
 | `account_previous_earnings` | Income and expenses before the period (`OPEN ON`) | `Earnings:Previous` |
 | `account_previous_conversions` | Conversion residual before the period (`OPEN ON`) | `Conversions:Previous` |
 | `account_current_earnings` | The period's income and expenses (`CLEAR`) | `Earnings:Current` |
-| `account_current_conversions` | The period's conversion residual (`CLOSE`) | `Conversions:Current` |
+| `account_current_conversions` | The period's conversion residual (`CLOSE`, and a `report` date window) | `Conversions:Current` |
 | `account_unrealized_gains` | Unrealized gains (under `name_income` in beancount) | (none) |
 
 A ledger that renames its equity root gets the defaults under that root:

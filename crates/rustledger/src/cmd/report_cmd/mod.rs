@@ -880,6 +880,8 @@ fn load(
         previous_balances: ledger.options.previous_balances_account(),
         previous_earnings: ledger.options.previous_earnings_account(),
         booking_method: ledger.booking_method,
+        current_conversions: ledger.options.current_conversions_account(),
+        conversion_currency: ledger.options.conversion_currency_or_default(),
     };
     let current_earnings = ledger.options.current_earnings_account();
     let current_conversions = ledger.options.current_conversions_account();

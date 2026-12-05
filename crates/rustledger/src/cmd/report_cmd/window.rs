@@ -160,9 +160,10 @@ impl DateWindow {
 /// Fava's time filter, modeled on beancount's `summarize.clamp_opt` — so
 /// activity before the window becomes opening balances against
 /// `account_previous_balances`, income and expenses before it are rolled into
-/// `account_previous_earnings`, and nothing on or after `to` survives. A
-/// balance sheet over the result still balances, which a date FILTER cannot
-/// promise.
+/// `account_previous_earnings`, nothing on or after `to` survives, and the
+/// window's price-conversion residual is booked to
+/// `account_current_conversions` on its last day. Every report over the
+/// result balances, which a date FILTER cannot promise.
 ///
 /// An open `from` summarizes nothing; an open `to` keeps everything to the
 /// end of the ledger.

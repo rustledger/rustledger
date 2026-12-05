@@ -1089,7 +1089,9 @@ of these and, on a division by zero, replaces the next token with a lexer
 error, so its errors there depend on what follows. This is a beancount bug
 rledger does not copy (Python compatibility policy: fixable locally). An
 expression holding a number beyond 28 digits is reported at that number, as
-P10 below. Overlay `divide-by-zero`.
+P10 below. Overlay `divide-by-zero`. The parity harness compares this error,
+and P10's, only on a line beancount reports (`keep_rledger_errors`, by the
+error's `number_error`).
 
 ### P10. Numbers Beyond 28 Digits
 

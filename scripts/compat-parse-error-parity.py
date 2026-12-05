@@ -598,10 +598,11 @@ def run_beancount(items, jobs):
 
 
 def run_rledger(binary, items):
-    """rledger's `[line, code, message, check]` errors for every `(id,
-    text)`, through `parse_error_lines --jsonl` (ptadiff's JSON-lines
-    protocol). `check` names the builder check an error is (its `check`
-    field, which ptadiff's `Error` does not keep), else None."""
+    """rledger's `[line, code, message, check, number_error]` errors for
+    every `(id, text)`, through `parse_error_lines --jsonl` (ptadiff's
+    JSON-lines protocol). `check` names the builder check an error is, and
+    `number_error` rledger's own verdict on a number (fields ptadiff's
+    `Error` does not keep), else None."""
     if not items:
         return {}
     payload = "".join(json.dumps({"id": i, "text": t}) + "\n" for i, t in items)
@@ -620,9 +621,9 @@ def run_rledger(binary, items):
     for line in stdout.split("\n"):
         if line:
             obj = json.loads(line)
-            checks[obj["id"]] = [e.get("check") for e in obj["errors"]]
+            checks[obj["id"]] = [(e.get("check"), e.get("number_error")) for e in obj["errors"]]
     return {
-        cid: [[e.line, e.code, e.msg, c] for e, c in zip(errors, checks[cid], strict=True)]
+        cid: [[e.line, e.code, e.msg, *c] for e, c in zip(errors, checks[cid], strict=True)]
         for cid, errors in results.items()
     }
 
@@ -673,13 +674,24 @@ def keep_rledger_errors(rl, bc, text):
     checks nothing there; rledger keeps the entry under error recovery
     (#2932), and its checks with it, on purpose (compatibility.md P7, the
     reconciler's `classify` in `cst/oracle/beancount`). A check on an entry
-    beancount builds is compared as any error is."""
-    if not any(len(e) > 3 and e[3] for e in rl):
+    beancount builds is compared as any error is.
+
+    Also minus its number errors (`number_error` set: a number beyond its
+    decimal type's ~28 digits, an expression it cannot evaluate) on a line
+    beancount reports nothing on: beancount's decimals are arbitrary
+    precision, and its parser crashes or garbles its tokens on a division by
+    zero, so there rledger's error is its own, on purpose (compatibility.md
+    P9 and P10, overlays `divide-by-zero` and `decimal-precision`). On a line
+    beancount reports, it is compared."""
+    if not any(len(e) > 3 and any(e[3:]) for e in rl):
         return rl
     lines = text.split("\n")
     broken = {e[0] for e in bc if e[1] in ("ParserSyntaxError", "LexerError")}
+    reported = {e[0] for e in bc}
     out = []
     for e in rl:
+        if len(e) > 4 and e[4] and e[0] not in reported:
+            continue
         if len(e) > 3 and e[3] and 0 < e[0] <= len(lines):
             head, last = _entry_extent(e[0], lines)
             if any(n in broken for n in range(head, last + 1)) or _led_by_invalid_token(
@@ -1305,6 +1317,26 @@ def self_test():
         errs += [LexerError(line, f"Invalid token: '{t}'") for t in toks]
         kept = keep_parse_errors(errs, lambda e: False, src)
         assert [e[1] for e in kept] == want, (src, kept)
+    # rledger's builder checks stand only on entries beancount builds (P7),
+    # and its number errors only on lines beancount reports (P9, P10).
+    many = [2, "P0012", "", "TooManyStrings", None]
+    head = '2024-01-01 open Assets:A\n2024-01-02 * "a" "b" "c"\n'
+    for src, bc, rl, want in [
+        # A broken posting line: beancount drops the entry.
+        (head + "  Assets:A 1 $\n", [[3, lex, ""]], [many, [3, "P0012", "", None, None]], [3]),
+        # The next column-0 line starts with an invalid token.
+        (head + "$x\n", [[3, lex, "Invalid token: '$x'"]], [many, [3, "P0012", ""]], [3]),
+        # A clean entry: beancount builds it and checks it too.
+        (head + "  Assets:A 1 USD\n", [[2, "ParserError", ""]], [many], [2]),
+        # A blank line ends the entry before the broken line.
+        (head + "\n  $\n", [[2, "ParserError", ""], [4, syn, ""]], [many], [2]),
+        # A mid-line invalid token on the next line keeps the entry.
+        (head + "2024-01-03 x\n", [[2, "ParserError", ""], [3, lex, "Invalid token: 'x'"]], [many], [2]),
+        # A number error on a line beancount is silent on, and on one it reports.
+        ("x\n", [[2, syn, ""]], [[1, "P0012", "", None, "BeyondPrecision"], [2, "P0012", "", None, "UnevaluableExpression"]], [2]),
+    ]:
+        got = [e[0] for e in keep_rledger_errors(rl, bc, src)]
+        assert got == want, (src, got)
     assert bucket("more-on-line", [[1, syn, ""]], [[1, "P0012", ""]] * 2) == "count"
     assert bucket("off-by-one", [[3, syn, ""]], [[2, "P0012", ""]]) == "lines"
     assert set(CATEGORIES) == {w for _, _, w in cases} | {"crash"}

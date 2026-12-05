@@ -1,134 +1,142 @@
 [
   [
     "examples_defs__rx_def_INITIAL_COPY.beancount",
-    "posting:Assets:US:Vanguard:Cash 2022-10-07 number"
+    "posting:Assets:US:Vanguard:Cash 2022-10-07 number",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "examples_defs__rx_def_INITIAL_COPY.beancount",
-    "posting:Assets:US:Vanguard:RGAGX 2022-10-07 price_number"
-  ],
-  [
-    "examples_defs__rx_def_INITIAL_COPY.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "examples_defs_rx_def.beancount",
-    "posting:Assets:US:Vanguard:Cash 2022-10-07 number"
+    "posting:Assets:US:Vanguard:Cash 2022-10-07 number",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "examples_defs_rx_def.beancount",
-    "posting:Assets:US:Vanguard:RGAGX 2022-10-07 price_number"
-  ],
-  [
-    "examples_defs_rx_def.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "examples_defs_rx_updated.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "examples_recon_rx_updated.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_data_cool_fund_example.beancount",
-    "posting:Assets:CoolFund:Total 2024-04-15 number"
+    "posting:Assets:CoolFund:Total 2024-04-15 number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_cool_fund_example.beancount",
-    "posting:Assets:CoolFund:Total 2024-04-15 price_number"
+    "posting:Assets:CoolFund:Total 2024-04-15 price_number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_cool_fund_example.beancount",
-    "price:COOL_FUND_USD 2024-04-11 price_number"
+    "price:COOL_FUND_USD 2024-04-11 price_number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_cool_fund_example.beancount",
-    "value:Assets:CoolFund:Total COOL_FUND_USD"
+    "value:Assets:CoolFund:Total COOL_FUND_USD",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "posting:Assets:SomeFund:Total 2024-02-12 number"
+    "posting:Assets:SomeFund:Total 2024-02-12 number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "posting:Assets:SomeFund:Total 2024-03-07 cost_date"
+    "posting:Assets:SomeFund:Total 2024-03-07 cost_date",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "posting:Assets:SomeFund:Total 2024-03-07 cost_number"
+    "posting:Assets:SomeFund:Total 2024-03-07 cost_number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "posting:Assets:SomeFund:Total 2024-03-07 number"
+    "posting:Assets:SomeFund:Total 2024-03-07 number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "posting:Income:SomeFund:PnL 2024-03-07 number"
+    "posting:Income:SomeFund:PnL 2024-03-07 number",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "value:Assets:SomeFund:Total SOME_FUND_USD"
+    "value:Assets:SomeFund:Total SOME_FUND_USD",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_data_some_fund_example.beancount",
-    "value:Income:SomeFund:PnL USD"
+    "value:Income:SomeFund:PnL USD",
+    "compatibility.md G-17 (#2018, #2360): the valuation plugin decrements a lot by the quantity it posted, beancount_lazy_plugins by the unrounded one, so beancount keeps a 1E-7 phantom lot and books later sales from it (#3234)"
   ],
   [
     "tests_resources_defs_defs.beancount",
-    "posting:Assets:US:Vanguard:Cash 2022-10-07 number"
+    "posting:Assets:US:Vanguard:Cash 2022-10-07 number",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_defs.beancount",
-    "posting:Assets:US:Vanguard:RGAGX 2022-10-07 price_number"
-  ],
-  [
-    "tests_resources_defs_defs.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_defs_opts.beancount",
-    "posting:Biens:US:Vanguard:Cash 2022-10-07 number"
+    "posting:Biens:US:Vanguard:Cash 2022-10-07 number",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_defs_opts.beancount",
-    "posting:Biens:US:Vanguard:RGAGX 2022-10-07 price_number"
-  ],
-  [
-    "tests_resources_defs_defs_opts.beancount",
-    "value:Biens:US:Vanguard:Cash USD"
+    "value:Biens:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_defs_repeat_payee.beancount",
-    "posting:Assets:US:Vanguard:Cash 2022-10-07 number"
+    "posting:Assets:US:Vanguard:Cash 2022-10-07 number",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_defs_repeat_payee.beancount",
-    "posting:Assets:US:Vanguard:RGAGX 2022-10-07 price_number"
-  ],
-  [
-    "tests_resources_defs_defs_repeat_payee.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_rx_221231.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_rx_230630.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_defs_rx_opts_221231.beancount",
-    "value:Biens:US:Vanguard:Cash USD"
+    "value:Biens:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_example_rx.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ],
   [
     "tests_resources_recon_rx.beancount",
-    "value:Assets:US:Vanguard:Cash USD"
+    "value:Assets:US:Vanguard:Cash USD",
+    "compatibility.md #18 and AGENTS.md Decimal Precision: a 28-digit price times a quantity needs ~30 significant digits (13.3 RGAGX @@ 720.02 USD, or @ 54.1368... written out), which beancount's 28-digit context and rust_decimal round differently; the values part past the 25th digit (#3234)"
   ]
 ]

@@ -141,21 +141,8 @@ jobs:
           # them — a silent install failure means tests using these
           # plugins get skipped and we get false-green CI. Fail loudly
           # if any of these can't install; re-run on transient PyPI flakes.
-          pip install beanahead tariochbctools
-          pip install beancount_plugin_utils beancount-share
-          # Pinned to immutable commits so compat CI is reproducible —
-          # tracking HEAD turns unrelated upstream commits into
-          # spurious red CI here. Bump deliberately when needed.
-          # Bumped to include the box_accrual plugin (added 2025-10-14
-          # in commit 6d67ce6cbdb5b36e71e76adb5c741ef6734ec407). The
-          # previous pin (41af12d) predated the plugin, so bean-check
-          # failed with ModuleNotFoundError on the
-          # `beancount_reds_plugins/box_accrual/test.beancount` fixture
-          # while rledger (which has a native port) succeeded — the
-          # `rust_only_pass` divergence reported in #990 was
-          # environmental, not semantic.
-          pip install git+https://github.com/redstreet/beancount_reds_plugins@c94911f15ddb8776eac8280e6688ead578aaf344
-          pip install git+https://github.com/Evernight/beancount-lazy-plugins@1a685eddbd5e15e420fdf93604506eed6ca94c45
+          # The list (and its pins) is shared with the semantic-parity job.
+          pip install -r tests/compatibility/plugin-requirements.txt
       # Cache downloaded test files to avoid re-cloning repos every run
       - name: Cache compatibility test files
         id: cache-compat-files
@@ -2015,12 +2002,16 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - name: Install beancount 3.2.3
-        # Pinned: the manifest records 3.2.3's verdicts.
-        run: pip install beancount==3.2.3
-      - name: Assert beancount's loader is importable (no silent skips)
+      - name: Install beancount 3.2.3 and the corpus's plugins
+        # Pinned: the manifest records 3.2.3's verdicts. The third-party
+        # plugins the corpus loads too, or every ledger that loads one has
+        # no beancount verdict and its plugin is never compared (#3234);
+        # beancount is pinned in the same install so none of them moves it.
+        run: pip install beancount==3.2.3 -r tests/compatibility/plugin-requirements.txt
+      - name: Assert beancount's loader and the plugins are importable (no silent skips)
         run: |
           python -I -c "import beancount, beancount.loader; print(beancount.__version__); assert beancount.__version__ == '3.2.3'"
+          python -I -c "import beanahead, tariochbctools, beancount_reds_plugins, beancount_lazy_plugins"
       # Same cache, key and fetch as parser-baselines.yml.
       - name: Cache compatibility test files
         id: cache-compat-files

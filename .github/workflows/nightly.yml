@@ -31,9 +31,6 @@ on:
     # at 00:00, property tests at 02:00), and the ~90-minute build is over
     # long before nightly-health reads the night's results at 08:00.
     - cron: '17 1 * * *'
-  # TEMP (end-to-end test of #3326, reverted before merge)
-  push:
-    branches: [ci/nightly-builds]
   workflow_dispatch:
     inputs:
       publish:
@@ -83,10 +80,10 @@ jobs:
           SHA: ${{ github.sha }}
           EVENT: ${{ github.event_name }}
           PUBLISH_INPUT: ${{ inputs.publish || false }}
-          FORCE: ${{ inputs.force || github.event_name == 'push' }}
+          FORCE: ${{ inputs.force || false }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "push" ]; then publish=true; else publish=$PUBLISH_INPUT; fi
+          if [ "$EVENT" = "schedule" ]; then publish=true; else publish=$PUBLISH_INPUT; fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 

@@ -287,7 +287,7 @@ which `release-build.yml` also runs to make the x86_64 Linux release binary:
 |---|---|
 | Cargo profile | `release`: thin LTO, `codegen-units = 1`, stripped (the PGO targets use `release`, not the fat-LTO `release-linux` of the non-PGO Linux targets) |
 | Features | `--no-default-features --features mimalloc`: the `mimalloc` allocator; no `python-plugin-wasm`, which only adds the WASM plugin runtime that the benchmark's ledgers never load |
-| PGO | yes: an instrumented build, trained on ten `rledger check` runs over a generated 10K-transaction ledger, then rebuilt with the profile ([`cargo-pgo`](https://github.com/Kobzol/cargo-pgo)) |
+| PGO | yes: an instrumented build, trained by [`scripts/pgo-train.sh`](https://github.com/rustledger/rustledger/blob/main/scripts/pgo-train.sh) (`check` cold and warm, `report balances` and `register`, three BQL queries and `format`, on three generated 10K-transaction ledgers: plain, lot-heavy FIFO and a beancount-native mix), then rebuilt with the profile |
 | Packages | the workspace's default members, as the release builds them |
 
 Each run records this as `rustledger_build` in its history entry, and the charts' versions line

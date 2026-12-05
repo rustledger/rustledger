@@ -26,7 +26,11 @@
 //! {"id":"<id>","errors":[{"line":<line>,"code":"P0003","msg":"<message>"},...]}
 //! ```
 //!
-//! with the same lines, codes and messages as the framed form.
+//! with the same lines, codes and messages as the framed form. A
+//! number rledger cannot hold or an expression it cannot evaluate carries
+//! `"number_error":"<name>"` (its [`NumberError`](rustledger_parser::NumberError)):
+//! rledger's own error, documented as P9 and P10, which the harness compares
+//! only on a line beancount reports.
 //!
 //! Run with `cargo run -p rustledger-loader --no-default-features --example
 //! parse_error_lines [-- --jsonl]`; it needs no plugin runtime.
@@ -50,8 +54,12 @@ fn header(rest: &[u8]) -> io::Result<(&str, &[u8])> {
     Ok((line, &rest[end + 1..]))
 }
 
-/// The parse errors of `source`, as `(line, code, message)`.
-fn parse_errors(source: &str) -> Vec<(usize, String, String)> {
+/// One parse error: its line, code, message, and its number error, if it
+/// has one.
+type Row = (usize, String, String, Option<String>);
+
+/// The parse errors of `source`.
+fn parse_errors(source: &str) -> Vec<Row> {
     let result = rustledger_parser::parse(source);
     let index = LineIndex::new(source);
     result
@@ -62,6 +70,7 @@ fn parse_errors(source: &str) -> Vec<(usize, String, String)> {
                 index.line_col(e.span.start()).0,
                 format!("P{:04}", e.kind_code()),
                 e.message(),
+                e.number_error.map(|n| format!("{n:?}")),
             )
         })
         .collect()
@@ -84,7 +93,7 @@ fn run_framed(input: &[u8], out: &mut impl Write) -> io::Result<()> {
         rest = &body[n..];
         let errors: Vec<serde_json::Value> = parse_errors(source)
             .into_iter()
-            .map(|(line, code, msg)| serde_json::json!([line, code, msg]))
+            .map(|(line, code, msg, _)| serde_json::json!([line, code, msg]))
             .collect();
         writeln!(out, "{}", serde_json::json!({ "id": id, "errors": errors }))?;
     }
@@ -109,7 +118,13 @@ fn run_jsonl(input: &[u8], out: &mut impl Write) -> io::Result<()> {
         };
         let errors: Vec<serde_json::Value> = parse_errors(source)
             .into_iter()
-            .map(|(line, code, msg)| serde_json::json!({ "line": line, "code": code, "msg": msg }))
+            .map(|(line, code, msg, number_error)| {
+                let mut e = serde_json::json!({ "line": line, "code": code, "msg": msg });
+                if let Some(number_error) = number_error {
+                    e["number_error"] = serde_json::Value::String(number_error);
+                }
+                e
+            })
             .collect();
         writeln!(out, "{}", serde_json::json!({ "id": id, "errors": errors }))?;
     }

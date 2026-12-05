@@ -996,17 +996,9 @@ fn emit_directive_body<'s, B: TreeSink<'s>, O: BuildObserver>(
 ///   flat at TRANSACTION level. We don't know what to do with it
 ///   structurally; flat-passthrough preserves bytes.
 ///
-/// Indent width is measured as the BYTE LENGTH of the leading
-/// `WHITESPACE` token — sufficient when the source uses uniform
-/// spaces (the standard Beancount convention). **Known divergence
-/// from the legacy AST parser**: the legacy lexer's `Indent(N)` /
-/// `DeepIndent(N)` variants (`logos_lexer.rs:615-616`) count tabs
-/// as 4 spaces, so a tab-indented posting followed by space-
-/// indented metadata is compared by VISUAL columns there but by
-/// BYTE COUNT here. The two paths can disagree on mixed-indent
-/// files. No test corpus file currently triggers the divergence in
-/// posting-attached-metadata position; if one shows up, switching
-/// `indent_width` to a column-aware count is the fix.
+/// Indent width is measured by [`indent_columns`]: a tab counts as two
+/// columns, as the LSP's surface cleanup rewrites it, so formatting a file
+/// never moves a comment or metadata line onto another node.
 ///
 /// Compared with `emit_directive_body` (which only continues on
 /// `WS META_KEY` and gated `WS COMMENT`), transactions have a
@@ -1037,7 +1029,7 @@ fn emit_transaction_body<'s, B: TreeSink<'s>, O: BuildObserver>(
     let mut open_posting_indent: Option<usize> = None;
 
     while is_indented_transaction_body_line(tokens, i) {
-        let sub_line_indent = indent_width(tokens, i);
+        let sub_line_indent = indent_width(source, tokens, i);
 
         if starts_posting_sub_line(tokens, i) {
             if open_posting_indent.is_some() {
@@ -1636,28 +1628,37 @@ fn starts_posting_sub_line(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> b
     }
 }
 
-/// Byte length of the leading `WHITESPACE` token at `tokens[i]`,
+/// Width of the leading `WHITESPACE` token at `tokens[i]` ([`indent_columns`]),
 /// or 0 if there is no leading whitespace. Used by
 /// `emit_transaction_body` to decide whether a metadata or
-/// comment sub-line's indent is strictly deeper than the
-/// surrounding POSTING's indent (the posting-attached-metadata /
+/// comment sub-line's indent is deeper than the surrounding
+/// POSTING's indent (the posting-attached-metadata /
 /// posting-attached-comment rule).
-///
-/// **Known divergence from the legacy AST parser**: the legacy
-/// lexer's `Indent(N)` / `DeepIndent(N)` variants
-/// (`logos_lexer.rs:615-616`) count tabs as 4 spaces, but this
-/// helper returns raw bytes. Mixed tab+space indentation can
-/// therefore produce different attribution between the two paths.
-/// Acceptable for now because (a) Beancount idiom is uniform
-/// spaces, (b) no corpus file currently triggers the divergence in
-/// posting-attached-metadata position, and (c) the CST round-trip
-/// is byte-identical regardless of how `indent_width` classifies.
-/// If a file shows up, switch to a column-aware count.
-fn indent_width(tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> usize {
+fn indent_width(source: &str, tokens: &[(SyntaxKind, Range<usize>)], i: usize) -> usize {
     match tokens.get(i) {
-        Some((SyntaxKind::WHITESPACE, range)) => range.len(),
+        Some((SyntaxKind::WHITESPACE, range)) => source
+            .get(range.clone())
+            .map_or(range.len(), indent_columns),
         _ => 0,
     }
+}
+
+/// The width of an indent, counting a tab as two columns: its length once
+/// each tab is written as two spaces, which is what the LSP's surface cleanup
+/// (`textDocument/formatting` on a file with errors) writes for a leading tab.
+///
+/// The body walk compares a line's indent with its posting's to decide where
+/// a comment or metadata line hangs ([`emit_transaction_body`]; the tree-less
+/// path, `direct::parse_item`, makes the same decision with this function).
+/// Counted in bytes, a tab was one column, so a `  ; note` line after a
+/// tab-indented posting was "deeper" and hung on that posting, while after
+/// formatting (two spaces each) it was not and became the next posting's
+/// leading comment: formatting changed what the file means. With the
+/// rewrite's own count, every indent compares the same before and after it.
+/// Beancount itself attributes by position, not indent, so no width is more
+/// correct than another; this one is the one formatting cannot change.
+pub fn indent_columns(indent: &str) -> usize {
+    indent.len() + indent.bytes().filter(|&b| b == b'\t').count()
 }
 
 /// Returns true iff `kind` is one of the four comment-class trivia
@@ -2217,5 +2218,81 @@ mod tests {
         ));
         // Nothing at all.
         assert!(!last_line_starts_in_a_string("", &[]));
+    }
+
+    #[test]
+    fn test_indent_columns_counts_a_tab_as_two() {
+        assert_eq!(indent_columns(""), 0);
+        assert_eq!(indent_columns("  "), 2);
+        assert_eq!(indent_columns("\t"), 2);
+        assert_eq!(indent_columns("\t "), 3);
+        assert_eq!(indent_columns(" \t\t"), 5);
+    }
+
+    /// `source` with every leading tab written as two spaces, as the LSP's
+    /// surface cleanup writes it (no line here starts inside a string).
+    fn detab(source: &str) -> String {
+        source
+            .split('\n')
+            .map(|line| {
+                let body = line.trim_start_matches([' ', '\t']);
+                let indent = &line[..line.len() - body.len()];
+                format!("{}{body}", indent.replace('\t', "  "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn postings_of(source: &str) -> Vec<rustledger_core::Posting> {
+        let result = crate::parse(source);
+        assert!(result.errors.is_empty(), "{source:?}: {:?}", result.errors);
+        result
+            .directives
+            .into_iter()
+            .flat_map(|d| match d.value {
+                rustledger_core::Directive::Transaction(t) => t.postings,
+                _ => Vec::new(),
+            })
+            .map(|p| p.value)
+            .collect()
+    }
+
+    /// A `  ; note` line after a tab-indented posting hung on that posting
+    /// (one column of tab against two of spaces: deeper), so no posting had
+    /// it as a comment; once the LSP's surface cleanup wrote the tab as two
+    /// spaces it became the next posting's leading comment. A tab now counts
+    /// as two columns, and the attachment is the same before and after.
+    #[test]
+    fn test_parse_comment_after_tab_indented_posting_leads_the_next_posting() {
+        let source = "2024-01-01 *\n\tAssets:A  1 USD\n  ; note\n  Assets:B\n";
+        let ps = postings_of(source);
+        assert_eq!(ps[0].comments.leading(), &[] as &[String]);
+        assert_eq!(ps[1].comments.leading(), &["; note".to_string()]);
+        assert_eq!(ps, postings_of(&detab(source)));
+    }
+
+    /// Comment and metadata attachment, by tree-less and tree paths alike,
+    /// is the same before and after each leading tab is written as two
+    /// spaces, on mixed tab / space indents.
+    #[test]
+    fn test_parse_attachment_survives_tabs_written_as_spaces() {
+        for source in [
+            "2024-01-01 *\n\tAssets:A  1 USD\n  ; note\n  Assets:B\n",
+            "2024-01-01 *\n\tAssets:A  1 USD\n   ; deeper\n  Assets:B\n",
+            "2024-01-01 *\n  Assets:A  1 USD\n\t; note\n\tAssets:B\n",
+            "2024-01-01 *\n\tAssets:A  1 USD ;\n  ; note\n  Assets:B\n",
+            "2024-01-01 *\n  Assets:A  1 USD\n\tkey: 1\n  Assets:B\n",
+            "2024-01-01 *\n  Assets:A  1 USD\n key: 1\n  Assets:B\n",
+            "2024-01-01 *\n\t\tAssets:A  1 USD\n   key: 1\n  Assets:B\n",
+            "2024-01-01 *\n \tAssets:A  1 USD\n\t key: 1\n  Assets:B\n",
+        ] {
+            let before = crate::parse(source);
+            let after = crate::parse(&detab(source));
+            assert!(before.errors.is_empty(), "{source:?}: {:?}", before.errors);
+            let values = |r: &crate::ParseResult| -> Vec<_> {
+                r.directives.iter().map(|d| d.value.clone()).collect()
+            };
+            assert_eq!(values(&before), values(&after), "{source:?}");
+        }
     }
 }

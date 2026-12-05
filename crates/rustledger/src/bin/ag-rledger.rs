@@ -135,7 +135,7 @@ fn build_cli() -> AgentCli {
 /// run that panicked did.
 fn build_cli_with(wrap: &dyn Fn(Command) -> Command) -> AgentCli {
     let mut cli = AgentCli::new("ag-rledger", "Agent-native plain-text accounting CLI")
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(rustledger::VERSION)
         .schema_version(SCHEMA_VERSION)
         .root_field(
             "compatibility",

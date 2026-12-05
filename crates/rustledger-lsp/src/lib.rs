@@ -108,5 +108,16 @@ pub use server::{Server, start_stdio, workspace_roots};
 pub use snapshot::Snapshot;
 pub use vfs::Vfs;
 
-/// LSP server version.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// LSP server version: the crate version, unless the build set
+/// `RLEDGER_BUILD_VERSION` (non-empty), as the nightly builds do.
+///
+/// The same override as `rustledger::VERSION` (the `rledger` binary), copied
+/// because `option_env!` has to be expanded in this crate for cargo to
+/// rebuild it when the variable changes, and this crate does not depend on
+/// `rustledger`. `release-build.yml` (`test-old-glibc`) checks that
+/// `rledger --version` and `rledger-lsp --version` both carry the override,
+/// so the two cannot drift unnoticed.
+pub const VERSION: &str = match option_env!("RLEDGER_BUILD_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};

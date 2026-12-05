@@ -1,0 +1,301 @@
+# Nightly Builds
+# ==============
+# Builds main exactly as a release would and publishes the result to
+# rustledger/rustledger-nightly, so this repository's Releases hold only
+# real releases (RELEASING.md, "Nightly builds").
+#
+#   gate      decide whether tonight is worth a build, and name it
+#   binaries  release-build.yml as a dry run (every target, PGO, glibc 2.28
+#             floor, WASM, FFI component, vsix, SBOM, SHA256SUMS), with the
+#             binaries reporting the nightly version and the assets attested
+#   publish   create the release in rustledger-nightly, prune to the last 14
+#
+# A night is skipped when main's HEAD already has a nightly, or when its
+# required checks (`build`, `Python-gated cargo tests`) are not green. A
+# scheduled run publishes; a dispatch publishes only with `publish: true`, and
+# otherwise stops after rendering the notes (a dry run, safe on any branch).
+#
+# Nightlies go to the nightly repository's GitHub Releases ONLY: never to
+# crates.io, npm, Homebrew, winget, COPR, AUR, Open VSX or Docker. Nothing
+# here triggers release-publish.yml, which listens for releases of THIS
+# repository.
+#
+# SECRETS REQUIRED
+# ----------------
+# - BOT_CLIENT_ID / BOT_PRIVATE_KEY: the GitHub App release-build.yml uses,
+#   installed on rustledger/rustledger-nightly with contents: write.
+name: Nightly
+on:
+  schedule:
+    # 01:17 UTC: no other scheduled workflow starts within the hour (security
+    # at 00:00, property tests at 02:00), and the ~90-minute build is over
+    # long before nightly-health reads the night's results at 08:00.
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to rustledger/rustledger-nightly (a scheduled run always does); otherwise a dry run'
+        required: false
+        type: boolean
+        default: false
+      force:
+        description: 'Build even if this commit already has a nightly or its required checks are not green'
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: read
+# One nightly at a time: two would race for the same dated tag.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+env:
+  NIGHTLY_REPO: rustledger/rustledger-nightly
+  # Nightlies kept; older releases and their tags are deleted.
+  KEEP: '14'
+jobs:
+  gate:
+    name: Decide
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      go: ${{ steps.decide.outputs.go }}
+      publish: ${{ steps.decide.outputs.publish }}
+      sha: ${{ steps.decide.outputs.sha }}
+      tag: ${{ steps.decide.outputs.tag }}
+      build_version: ${{ steps.decide.outputs.build_version }}
+      prev_sha: ${{ steps.decide.outputs.prev_sha }}
+      prev_tag: ${{ steps.decide.outputs.prev_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          PUBLISH_INPUT: ${{ inputs.publish || false }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "schedule" ]; then publish=true; else publish=$PUBLISH_INPUT; fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+          # The newest nightly, and the commit it was built from (recorded in
+          # its notes). No release yet is a 404; any other failure stops here
+          # rather than risk publishing the same commit twice.
+          prev_tag="" prev_sha=""
+          if latest=$(gh api "repos/$NIGHTLY_REPO/releases/latest" --jq '[.tag_name, .body] | @json' 2>err.txt); then
+            prev_tag=$(jq -r '.[0]' <<<"$latest")
+            prev_sha=$(jq -r '.[1]' <<<"$latest" | sed -n 's/^<!-- nightly-sha: \([0-9a-f]\{40\}\) -->$/\1/p' | head -1)
+          elif ! grep -q 'Not Found' err.txt; then
+            cat err.txt; echo "::error::could not read the latest nightly"; exit 1
+          fi
+          echo "prev_tag=$prev_tag" >> "$GITHUB_OUTPUT"
+          echo "prev_sha=$prev_sha" >> "$GITHUB_OUTPUT"
+          echo "newest nightly: ${prev_tag:-none} (${prev_sha:-unknown commit})"
+
+          skip() {
+            if [ "$FORCE" = "true" ]; then
+              echo "::notice::would skip ($1), but force is set"
+            else
+              echo "::notice::No nightly: $1"
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          }
+
+          if [ "$prev_sha" = "$SHA" ]; then
+            skip "$SHA already has a nightly ($prev_tag)"
+          fi
+
+          # main's required checks for this commit (the branch rules require
+          # exactly these two; GITHUB_TOKEN cannot read the rules, so they are
+          # named here). The CI workflow as a whole is not the test: its
+          # non-required jobs may fail without blocking a merge. A check that
+          # ran more than once counts by its newest run.
+          checks=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv')
+          for name in "build" "Python-gated cargo tests"; do
+            newest=$(awk -F'\t' -v n="$name" '$2 == n' <<<"$checks" | sort -n | tail -1)
+            state=$(cut -f3,4 <<<"$newest" | tr '\t' ' ')
+            echo "check '$name': ${state:-missing}"
+            if [ "$state" != "completed success" ]; then
+              skip "required check '$name' on $SHA is ${state:-missing}"
+            fi
+          done
+
+          # The version the binaries report: <crate version>-nightly.<date>+<sha>.
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("crates/rustledger/Cargo.toml", "rb"))["package"]["version"])')
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::unexpected rustledger crate version '$version'"; exit 1 ;;
+          esac
+          build_version="${version}-nightly.$(date -u +%Y%m%d)+${SHA:0:10}"
+          echo "build_version=$build_version" >> "$GITHUB_OUTPUT"
+
+          # nightly-YYYY-MM-DD, or .2, .3, ... for a later build the same day.
+          base="nightly-$(date -u +%Y-%m-%d)"
+          tag=$base n=1
+          while gh api "repos/$NIGHTLY_REPO/git/ref/tags/$tag" --silent 2>/dev/null; do
+            n=$((n + 1)); tag="$base.$n"
+          done
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "go=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::Nightly $tag: $build_version (publish: $publish)"
+  binaries:
+    name: Build
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    # release-build.yml's `release` job attests: it needs these, and a called
+    # workflow can only get what its caller job grants.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-build.yml
+    with:
+      tag: ${{ needs.gate.outputs.sha }}
+      dry_run: true
+      asset_tag: nightly
+      build_version: ${{ needs.gate.outputs.build_version }}
+      # Attest only what is published: a dry run's assets go nowhere.
+      attest: ${{ needs.gate.outputs.publish == 'true' }}
+  publish:
+    name: Publish
+    needs: [gate, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Reads this repository; writes only to the nightly repository, with the
+    # App token.
+    permissions:
+      contents: read
+    env:
+      PUBLISH: ${{ needs.gate.outputs.publish }}
+      SHA: ${{ needs.gate.outputs.sha }}
+      TAG: ${{ needs.gate.outputs.tag }}
+      BUILD_VERSION: ${{ needs.gate.outputs.build_version }}
+      PREV_SHA: ${{ needs.gate.outputs.prev_sha }}
+      PREV_TAG: ${{ needs.gate.outputs.prev_tag }}
+      REF: ${{ github.ref_name }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Generate GitHub App token
+        if: env.PUBLISH == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: rustledger
+          repositories: rustledger-nightly
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          # The commits since the previous nightly, for the notes.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the built assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-preview
+          path: dist
+      - name: Check the assets
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          want="SHA256SUMS rustledger-nightly.cdx.json rustledger-ffi-component-nightly.wasm rustledger-wasm-nightly.tar.gz rustledger-vscode.vsix"
+          for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+                   x86_64-apple-darwin aarch64-apple-darwin; do
+            want="$want rustledger-nightly-$t.tar.gz"
+          done
+          want="$want rustledger-nightly-x86_64-pc-windows-msvc.zip rustledger-nightly-aarch64-pc-windows-msvc.zip"
+          if [ "$PUBLISH" = "true" ]; then want="$want rustledger-nightly.sigstore.json"; fi
+          for f in $want; do
+            [ -s "$f" ] || { echo "::error::missing asset $f"; exit 1; }
+          done
+          sha256sum -c SHA256SUMS
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # Commit titles go into markdown, never into a shell command. PR
+          # numbers become links to this repository (a bare #N would link the
+          # nightly repository's), and `@` is broken with a zero-width space
+          # so that a title naming someone does not notify them.
+          log() {
+            git log --first-parent --format='%h%x09%s' "$@" | while IFS=$'\t' read -r h s; do
+              s=$(sed -E -e 's/@/@\&#8203;/g' \
+                -e "s|\\(#([0-9]+)\\)|([#\\1]($repo_url/pull/\\1))|g" <<<"$s")
+              echo "- $s ([\`$h\`]($repo_url/commit/$h))"
+            done
+          }
+          {
+            echo "Nightly build of [\`${SHA:0:10}\`]($repo_url/commit/$SHA) on \`$REF\`, $(date -u +%Y-%m-%d)."
+            echo
+            echo "\`rledger --version\`: \`rledger $BUILD_VERSION\`"
+            echo
+            echo "> [!WARNING]"
+            echo "> Nightlies are unsupported snapshots of \`main\`. Use a [release]($repo_url/releases) for anything that matters."
+            echo
+            if [ -n "$PREV_SHA" ] && git merge-base --is-ancestor "$PREV_SHA" "$SHA" 2>/dev/null; then
+              echo "### Changes since $PREV_TAG"
+              echo
+              n=$(git rev-list --first-parent --count "$PREV_SHA..$SHA")
+              log -n 200 "$PREV_SHA..$SHA"
+              if [ "$n" -gt 200 ]; then echo "- ... and $((n - 200)) more: $repo_url/compare/$PREV_SHA...$SHA"; fi
+            else
+              echo "### Recent commits"
+              echo
+              log -n 20 "$SHA"
+            fi
+            echo
+            echo "Verify a download: \`sha256sum -c SHA256SUMS --ignore-missing\`, and \`gh attestation verify <file> --repo rustledger/rustledger\`."
+            echo
+            echo "Built by $RUN_URL"
+            echo
+            # Read back by the next run's gate: the commit this nightly is.
+            echo "<!-- nightly-sha: $SHA -->"
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Dry run stops here
+        if: env.PUBLISH != 'true'
+        run: |
+          echo "::notice::Dry run: $TAG ($BUILD_VERSION) was built but not published. Dispatch with publish=true to publish."
+      - name: Publish the nightly
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*.tar.gz dist/*.zip dist/*.wasm dist/*.vsix dist/*.sha256 dist/*.cdx.json dist/*.sigstore.json dist/SHA256SUMS)
+          # With assets, gh creates a draft, uploads every file, then
+          # publishes: `releases/latest` never points at a half-uploaded
+          # release. Not a prerelease, and marked latest, so
+          # `releases/latest/download/<asset>` always serves the newest.
+          gh release create "$TAG" "${files[@]}" --repo "$NIGHTLY_REPO" \
+            --title "$TAG" --notes-file notes.md --latest
+          echo "::notice::Published $GITHUB_SERVER_URL/$NIGHTLY_REPO/releases/tag/$TAG"
+      - name: Prune old nightlies
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Newest first; keep $KEEP, delete the rest with their tags. Only
+          # `nightly-*` releases are touched.
+          gh api --paginate "repos/$NIGHTLY_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | select(.tag_name | startswith("nightly-")) | [.created_at, .tag_name] | @tsv' \
+            | sort -r | tail -n +"$((KEEP + 1))" | cut -f2 | while read -r old; do
+              echo "deleting $old"
+              gh release delete "$old" --repo "$NIGHTLY_REPO" --cleanup-tag --yes
+            done

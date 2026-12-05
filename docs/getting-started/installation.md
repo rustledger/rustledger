@@ -103,6 +103,21 @@ bundle and add `--bundle rustledger-v<VERSION>.sigstore.json`. The release also
 carries a CycloneDX SBOM, `rustledger-v<VERSION>.cdx.json`, listing every crate
 `rledger` links.
 
+### Nightly builds
+
+A build of `main` is published most nights to
+[rustledger/rustledger-nightly](https://github.com/rustledger/rustledger-nightly/releases),
+with the same platforms and assets as a release, named `rustledger-nightly-<target>`:
+
+```bash
+curl -LO https://github.com/rustledger/rustledger-nightly/releases/latest/download/rustledger-nightly-x86_64-unknown-linux-gnu.tar.gz
+gh attestation verify rustledger-nightly-x86_64-unknown-linux-gnu.tar.gz --repo rustledger/rustledger
+```
+
+A nightly reports itself as `rledger <version>-nightly.<YYYYMMDD>+<commit>`.
+Nightlies are unsupported snapshots of `main`, and only the newest 14 are kept: use a release
+for anything that matters.
+
 ## Plugin Runtimes
 
 The install routes above do not all give the same `rledger`. Release binaries are built without the WASM and Python plugin runtimes, on purpose (smaller, and no plugin sandbox to trust). They run every [built-in native plugin](../reference/plugins.md#built-in-plugins), but not:

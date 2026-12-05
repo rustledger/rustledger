@@ -87,7 +87,7 @@ use std::process::ExitCode;
 #[command(name = "rledger")]
 #[command(
     author,
-    version,
+    version = rustledger::VERSION,
     about = "Pure Rust implementation of Beancount, more than 10x faster"
 )]
 #[command(propagate_version = true)]

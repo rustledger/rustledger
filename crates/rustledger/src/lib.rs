@@ -37,6 +37,35 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+/// The version this crate's binaries report (`rledger --version`, and
+/// `ag-rledger`'s `version`).
+///
+/// The crate version, unless the build set `RLEDGER_BUILD_VERSION`: the
+/// nightly builds (`.github/workflows/nightly.yml`) set it to
+/// `<crate version>-nightly.<YYYYMMDD>+<short sha>`, so a nightly binary says
+/// what it is. Releases never set it. An empty value counts as unset.
+///
+/// `rustledger_lsp::VERSION` is the same override for `rledger-lsp`. They are
+/// two constants because `option_env!` has to be expanded in each crate for
+/// cargo to rebuild that crate when the variable changes.
+pub const VERSION: &str = build_version(
+    option_env!("RLEDGER_BUILD_VERSION"),
+    env!("CARGO_PKG_VERSION"),
+);
+
+/// The version a build reports: `build_override` when it is set and
+/// non-empty, else `crate_version`. See [`VERSION`].
+#[must_use]
+pub const fn build_version(
+    build_override: Option<&'static str>,
+    crate_version: &'static str,
+) -> &'static str {
+    match build_override {
+        Some(v) if !v.is_empty() => v,
+        _ => crate_version,
+    }
+}
+
 pub mod cmd;
 pub mod config;
 pub mod pager;

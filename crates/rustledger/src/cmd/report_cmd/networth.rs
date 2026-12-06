@@ -163,7 +163,7 @@ pub(super) fn report_networth<W: Write>(
                 for (currency, amount) in net_worth {
                     // Escaped: `render_commas` puts separators in the number
                     // (review catch).
-                    let amount = csv_escape(&ctx.format_amount_number(*amount, currency));
+                    let amount = csv_escape(&ctx.format_units_number(*amount, currency));
                     writeln!(writer, "{period_label},{currency},{amount}")?;
                 }
             }
@@ -176,7 +176,7 @@ pub(super) fn report_networth<W: Write>(
                 for (currency, amount) in net_worth {
                     entry_idx += 1;
                     let comma = if entry_idx < total_entries { "," } else { "" };
-                    let amount = ctx.format_amount_number(*amount, currency);
+                    let amount = ctx.format_units_number(*amount, currency);
                     writeln!(
                         writer,
                         r#"  {{"period": "{period_label}", "currency": "{currency}", "amount": "{amount}"}}{comma}"#
@@ -193,7 +193,7 @@ pub(super) fn report_networth<W: Write>(
             for (period_label, net_worth) in &period_results {
                 write!(writer, "{period_label:12}")?;
                 for (currency, amount) in net_worth {
-                    let amount = ctx.format_amount_number(*amount, currency);
+                    let amount = ctx.format_units_number(*amount, currency);
                     write!(writer, "  {amount:>12} {currency}")?;
                 }
                 writeln!(writer)?;

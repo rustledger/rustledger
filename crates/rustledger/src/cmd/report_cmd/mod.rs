@@ -44,7 +44,7 @@ use crate::cmd::completions::ShellType;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use rust_decimal::Decimal;
-use rustledger_core::{AmountNumberFormat, DisplayContext, NaiveDate};
+use rustledger_core::{AmountNumberFormat, DisplayContext, NaiveDate, UnitsNumberFormat};
 use rustledger_loader::LoadOptions;
 use std::cell::RefCell;
 use std::io;
@@ -552,6 +552,9 @@ pub(crate) struct NumberFormats<'c, 'k> {
     /// `last` every time.
     prev: Option<(&'k str, AmountNumberFormat)>,
     seen: rustc_hash::FxHashMap<&'k str, AmountNumberFormat>,
+    /// Each currency's [`UnitsNumberFormat`], for the held quantities a
+    /// report shows ([`Self::push_units`]).
+    units: rustc_hash::FxHashMap<&'k str, UnitsNumberFormat>,
 }
 
 impl<'c, 'k> NumberFormats<'c, 'k> {
@@ -562,6 +565,7 @@ impl<'c, 'k> NumberFormats<'c, 'k> {
             last: None,
             prev: None,
             seen: rustc_hash::FxHashMap::default(),
+            units: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -593,16 +597,36 @@ impl<'c, 'k> NumberFormats<'c, 'k> {
         self.get(currency).push_to(number, out);
     }
 
-    /// Append `number` in `currency` right-aligned to `width` chars (see
+    /// How a held quantity of `currency` is shown:
+    /// `ctx.units_number_format(currency)`.
+    fn get_units(&mut self, currency: &'k str) -> UnitsNumberFormat {
+        let ctx = self.ctx;
+        *self
+            .units
+            .entry(currency)
+            .or_insert_with(|| ctx.units_number_format(currency))
+    }
+
+    /// Append a held quantity `number` of `currency`, as
+    /// `ctx.format_units_number` shows it: the places it has are kept, where
+    /// [`Self::push`] rounds them to the display precision (#3359). For the
+    /// units of rledger's own reports, never for BQL's, which stays at
+    /// bean-query's display precision.
+    pub(crate) fn push_units(&mut self, number: Decimal, currency: &'k str, out: &mut String) {
+        self.get_units(currency).push_to(number, out);
+    }
+
+    /// [`Self::push_units`] right-aligned to `width` chars (see
     /// [`push_number_right`]).
-    pub(super) fn push_right(
+    pub(super) fn push_units_right(
         &mut self,
         number: Decimal,
         currency: &'k str,
         width: usize,
         out: &mut String,
     ) {
-        push_number_right(self.get(currency), number, width, out);
+        let format = self.get_units(currency).format_for(number);
+        push_number_right(format, number, width, out);
     }
 }
 
@@ -1415,21 +1439,27 @@ mod tests {
     use std::cell::RefCell;
     use std::io::{self, Write};
 
-    /// [`NumberFormats`] shows a number exactly as
-    /// `format!("{:>width$}", ctx.format_amount_number(number, currency))`,
-    /// the form the reports wrote before: each currency's own format (the
-    /// cached one, whichever order currencies come in), the padding counted
-    /// in `char`s, a number wider than its column never cut.
+    /// [`NumberFormats`] shows a number exactly as the context's own
+    /// formatters do: `push` as `ctx.format_amount_number`, `push_units_right`
+    /// as `format!("{:>width$}", ctx.format_units_number(number, currency))`
+    /// (the form the reports wrote before, now keeping a held quantity's
+    /// places, #3359): each currency's own format (the cached one, whichever
+    /// order currencies come in), the padding counted in `char`s, a number
+    /// wider than its column never cut.
     #[test]
-    fn test_number_formats_push_right_matches_format_amount_number() {
+    fn test_number_formats_push_units_right_matches_format_units_number() {
         use super::NumberFormats;
         use rust_decimal_macros::dec;
         use rustledger_core::DisplayContext;
 
         let mut ctx = DisplayContext::new();
         ctx.update(dec!(1.00), "USD");
+        ctx.update(dec!(2.00), "USD");
+        ctx.update(dec!(1.2345), "USD");
         ctx.update(dec!(1.234), "EUR");
         ctx.update(dec!(1), "JPY");
+        ctx.update(dec!(2), "JPY");
+        ctx.update(dec!(1.5), "JPY");
         ctx.set_render_commas_for("EUR", true);
         let mut formats = NumberFormats::new(&ctx);
         let numbers = [
@@ -1439,15 +1469,19 @@ mod tests {
             dec!(-1234567.891),
             dec!(123456789012345678901234),
             dec!(7.5),
+            dec!(25.50),
         ];
         for currency in ["USD", "EUR", "USD", "GBP", "JPY", "EUR", "GBP"] {
             for number in numbers {
                 for width in [0, 4, 12, 15, 40] {
                     let mut out = String::from("> ");
-                    formats.push_right(number, currency, width, &mut out);
-                    let want = ctx.format_amount_number(number, currency);
+                    formats.push_units_right(number, currency, width, &mut out);
+                    let want = ctx.format_units_number(number, currency);
                     assert_eq!(out, format!("> {want:>width$}"), "{number} {currency}");
                 }
+                let mut out = String::new();
+                formats.push(number, currency, &mut out);
+                assert_eq!(out, ctx.format_amount_number(number, currency));
             }
         }
     }

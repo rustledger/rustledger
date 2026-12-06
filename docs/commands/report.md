@@ -125,7 +125,7 @@ rledger report ledger.beancount balances -a Expenses
 rledger report ledger.beancount balances -a Assets:Bank
 ```
 
-A commodity held at cost is listed by lot, with its per-unit cost and date (`2 X { 200.00 USD, 2024-01-03}`), numbers rendered at the ledger's display precision. An account booked `AVERAGE` is listed as its pool, one undated lot per commodity, cost currency and side at the weighted-average cost, as `BALANCES` shows it; see the [BQL reference](../reference/bql.md).
+A commodity held at cost is listed by lot, with its per-unit cost and date (`2 X { 200.00 USD, 2024-01-03}`), numbers rendered at the ledger's display precision. Units keep the decimal places they have, up to the most the ledger writes for the commodity: a 15.5-unit lot of a commodity otherwise written in whole units shows as `15.5`, not `16` (a `display_precision` option still wins). The same holds for the units in `holdings`, `balsheet`, `income` and `networth`. An account booked `AVERAGE` is listed as its pool, one undated lot per commodity, cost currency and side at the weighted-average cost, as `BALANCES` shows it; see the [BQL reference](../reference/bql.md).
 
 ### Balance Sheet
 
@@ -257,7 +257,7 @@ Assets:Bank                                              687.50    USD       687
 Assets:Brokerage:AAPL                                         2   AAPL       300.00    USD
 ```
 
-The report lists units and cost basis. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
+The report lists units and cost basis. Units keep the decimal places they have (25.5 shares stay `25.5` even when the ledger mostly writes whole shares); the cost basis is shown at the display precision. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
 
 ### Investment Returns
 

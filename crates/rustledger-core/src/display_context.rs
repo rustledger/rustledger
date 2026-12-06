@@ -175,6 +175,67 @@ impl AmountNumberFormat {
     }
 }
 
+/// [`DisplayContext::format_units_number`] for one currency, resolved once
+/// (see [`DisplayContext::units_number_format`]).
+///
+/// A quantity held — `25.5 VTI` — is shown at the currency's display
+/// precision ([`AmountNumberFormat`]), widened, for a number that has more
+/// non-zero decimal places than that, up to as many as it has, but never past
+/// the most places the ledger ever wrote for the currency
+/// ([`Precision::Maximum`]). A commodity mostly written in whole units has a
+/// display precision of 0, so the display precision alone showed a holding
+/// of 25.5 as `26` (#3359); this shows `25.5`, and shows `25` and `100.00 USD`
+/// exactly as the display precision does.
+///
+/// For rledger's own reports (`holdings`, `balances`, ...) only: BQL renders
+/// positions at the display precision, as bean-query does, and must not
+/// change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitsNumberFormat {
+    /// The currency's display format, which a number not needing more places
+    /// is shown in.
+    base: AmountNumberFormat,
+    /// The most places the ledger wrote for the currency: the widening's cap.
+    max: Option<u32>,
+}
+
+impl UnitsNumberFormat {
+    /// The currency's display format: what
+    /// [`DisplayContext::amount_number_format`] returns for it.
+    #[must_use]
+    pub const fn amount_format(&self) -> AmountNumberFormat {
+        self.base
+    }
+
+    /// The format `number` is shown in: the display format, its precision
+    /// widened to the number's own non-zero decimal places (at most the
+    /// currency's maximum precision) when it has more than the display
+    /// precision.
+    #[must_use]
+    pub fn format_for(&self, number: Decimal) -> AmountNumberFormat {
+        let (Some(dp), Some(max)) = (self.base.precision, self.max) else {
+            return self.base;
+        };
+        if max <= dp || number.scale() <= dp {
+            return self.base;
+        }
+        let needed = number.normalize().scale().min(max);
+        if needed <= dp {
+            return self.base;
+        }
+        AmountNumberFormat {
+            precision: Some(needed),
+            commas: self.base.commas,
+        }
+    }
+
+    /// Append `number` to `out` as [`DisplayContext::format_units_number`]
+    /// shows it: [`AmountNumberFormat::push_to`] in [`Self::format_for`].
+    pub fn push_to(&self, number: Decimal, out: &mut String) {
+        self.format_for(number).push_to(number, out);
+    }
+}
+
 /// [`DisplayContext::quantize`] at a resolved precision.
 fn quantize_at(precision: Option<u32>, number: Decimal) -> Decimal {
     if let Some(dp) = precision {
@@ -1131,6 +1192,31 @@ impl DisplayContext {
             precision: self.get_precision(currency),
             commas: self.render_commas_for(currency),
         }
+    }
+
+    /// How [`Self::format_units_number`] shows `currency`'s numbers, resolved
+    /// once. See [`UnitsNumberFormat`].
+    #[must_use]
+    pub fn units_number_format(&self, currency: &str) -> UnitsNumberFormat {
+        UnitsNumberFormat {
+            base: self.amount_number_format(currency),
+            max: self.precision_under(currency, Precision::Maximum),
+        }
+    }
+
+    /// Format a held quantity of `currency` without dropping a decimal place
+    /// it has: at the display precision ([`Self::format_amount_number`]),
+    /// widened to the number's own non-zero places, at most the most places
+    /// the ledger wrote for the currency. `25.5` of a commodity otherwise
+    /// written in whole units is `25.5`, not `26` (#3359).
+    ///
+    /// For rledger's own reports; BQL output stays at bean-query's display
+    /// precision. See [`UnitsNumberFormat`].
+    #[must_use]
+    pub fn format_units_number(&self, number: Decimal, currency: &str) -> String {
+        let mut out = String::new();
+        self.units_number_format(currency).push_to(number, &mut out);
+        out
     }
 
     /// Internal: quantize `number` to `currency`'s tracked dp (rounding
@@ -2487,6 +2573,48 @@ mod tests {
             vec![("EUR".to_string(), 3), ("USD".to_string(), 4)],
             "the wire export reflects the fixed-table precedence"
         );
+    }
+
+    /// #3359: a held quantity keeps the places it has, up to the currency's
+    /// maximum precision, where the display precision alone rounded them
+    /// away; a number needing no more places shows exactly as
+    /// `format_amount_number` shows it.
+    #[test]
+    fn test_format_units_number_keeps_present_digits() {
+        let mut ctx = DisplayContext::new();
+        // VTI: mostly whole units (mode 0), once one place (max 1).
+        ctx.update(dec!(20), "VTI");
+        ctx.update(dec!(10), "VTI");
+        ctx.update(dec!(-4.5), "VTI");
+        // USD: 2 places, once 4 (a price).
+        ctx.update(dec!(200.00), "USD");
+        ctx.update(dec!(210.00), "USD");
+        ctx.update(dec!(1.2345), "USD");
+        ctx.set_render_commas_for("USD", true);
+
+        assert_eq!(ctx.format_amount_number(dec!(25.5), "VTI"), "26");
+        assert_eq!(ctx.format_units_number(dec!(25.5), "VTI"), "25.5");
+        assert_eq!(ctx.format_units_number(dec!(25.50), "VTI"), "25.5");
+        assert_eq!(ctx.format_units_number(dec!(-15.5), "VTI"), "-15.5");
+        // Whole numbers, and trailing zeros, show at the display precision.
+        assert_eq!(ctx.format_units_number(dec!(25), "VTI"), "25");
+        assert_eq!(ctx.format_units_number(dec!(25.0), "VTI"), "25");
+        // Never past the maximum precision written.
+        assert_eq!(ctx.format_units_number(dec!(25.55), "VTI"), "25.6");
+        // A currency: unchanged unless it has digits the display drops.
+        assert_eq!(ctx.format_units_number(dec!(1234.5), "USD"), "1,234.50");
+        assert_eq!(ctx.format_units_number(dec!(1234.505), "USD"), "1,234.505");
+        assert_eq!(
+            ctx.format_units_number(dec!(0.123456), "USD"),
+            "0.1235",
+            "capped at the 4 places USD was written with"
+        );
+        // An unseen currency: normalized, as `format_amount_number` shows it.
+        assert_eq!(ctx.format_units_number(dec!(1.50), "XYZ"), "1.5");
+
+        // A fixed `display_precision` is the user's choice: never widened.
+        ctx.set_fixed_precision("VTI", 0);
+        assert_eq!(ctx.format_units_number(dec!(25.5), "VTI"), "26");
     }
 }
 

@@ -92,7 +92,8 @@ pub use directive::{
     parse_precision_meta, sort_directives,
 };
 pub use display_context::{
-    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision, push_decimal,
+    AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision,
+    UnitsNumberFormat, push_decimal,
 };
 pub use extract::{
     DEFAULT_CURRENCIES, extract_accounts, extract_accounts_iter, extract_currencies,

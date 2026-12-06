@@ -60,7 +60,7 @@ pub(super) fn report_income<W: Write>(
                 rows.push((
                     section.to_string(),
                     account.to_string(),
-                    ctx.format_amount_number(position.units.number, &position.units.currency),
+                    ctx.format_units_number(position.units.number, &position.units.currency),
                     position.units.currency.to_string(),
                 ));
             }
@@ -104,7 +104,7 @@ pub(super) fn report_income<W: Write>(
                 )?;
             }
             for (currency, total) in &net_income {
-                let total = csv_escape(&ctx.format_amount_number(*total, currency));
+                let total = csv_escape(&ctx.format_units_number(*total, currency));
                 writeln!(writer, "Net Income,TOTAL,{total},{currency}")?;
             }
         }
@@ -129,7 +129,7 @@ pub(super) fn report_income<W: Write>(
             let ni_vec: Vec<_> = net_income.iter().collect();
             for (i, (currency, total)) in ni_vec.iter().enumerate() {
                 let comma = if i < ni_vec.len() - 1 { "," } else { "" };
-                let total = ctx.format_amount_number(**total, currency);
+                let total = ctx.format_units_number(**total, currency);
                 writeln!(writer, r#"    "{currency}": "{total}"{comma}"#)?;
             }
             writeln!(writer, "  }}")?;
@@ -158,7 +158,7 @@ pub(super) fn report_income<W: Write>(
                         let currency = position.units.currency.as_str();
                         line.clear();
                         line.push_str("  ");
-                        formats.push_right(position.units.number, currency, 12, &mut line);
+                        formats.push_units_right(position.units.number, currency, 12, &mut line);
                         line.push(' ');
                         line.push_str(currency);
                         line.push_str("  ");
@@ -175,7 +175,7 @@ pub(super) fn report_income<W: Write>(
                 }
                 writeln!(writer)?;
                 for (currency, total) in &totals {
-                    let total = ctx.format_amount_number(*total, currency);
+                    let total = ctx.format_units_number(*total, currency);
                     writeln!(writer, "  {total:>12} {currency:>4}  Total {title}")?;
                 }
                 writeln!(writer)?;
@@ -192,7 +192,7 @@ pub(super) fn report_income<W: Write>(
             writeln!(writer, "Net Income")?;
             writeln!(writer, "{}", "-".repeat(60))?;
             for (currency, total) in &net_income {
-                let total = ctx.format_amount_number(*total, currency);
+                let total = ctx.format_units_number(*total, currency);
                 writeln!(writer, "  {total:>12} {currency:>4}")?;
             }
         }

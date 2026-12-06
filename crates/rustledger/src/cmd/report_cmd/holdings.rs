@@ -65,6 +65,10 @@ pub(super) fn report_holdings<W: Write>(
     // Collect rows: (account, units, currency, cost basis, cost currency).
     // Units and cost basis render through the ledger's DisplayContext so
     // precision follows ledger convention, not booking-arithmetic scale (U4).
+    // Units keep the places they have, up to the most the ledger wrote for
+    // the commodity (`format_units_number`): 25.5 VTI in a ledger of whole
+    // VTI is `25.5`, not `26` (#3359). The cost basis is money, at the
+    // display precision.
     let mut formats = NumberFormats::new(ctx);
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
     for (account, currencies) in &holdings {
@@ -73,7 +77,7 @@ pub(super) fn report_holdings<W: Write>(
                 continue;
             }
             let mut units_shown = String::new();
-            formats.push(*units, currency, &mut units_shown);
+            formats.push_units(*units, currency, &mut units_shown);
             let mut cost_basis_shown = String::new();
             formats.push(*cost_basis, cost_currency, &mut cost_basis_shown);
             rows.push((

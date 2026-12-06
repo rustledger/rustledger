@@ -1,6 +1,16 @@
 # Verifiable Ledger Statements Roadmap
 
-> Part of the [rustledger roadmap](./index.md).
+> Part of the [rustledger roadmap](./index.md), under
+> [the engine for tools and agents](./engine.md).
+
+**Status: Exploring.** This whole area is an uncommitted design. Nothing here is
+in progress; the Next and Exploring tables below give the order the work would
+take if it is pursued.
+
+This is **not** the build-provenance attestations that releases already ship
+(the SLSA attestations on every release asset, checked with
+`gh attestation verify`). Those attest how a binary was built. This layer would
+attest what a ledger computes.
 
 Forward-looking plan for **attestations**: signed, selectively-disclosable,
 machine-verifiable statements of *computed* ledger state (balances as of a
@@ -77,12 +87,6 @@ versioned so a detail extension can come later without breaking verifiers.
   user's key) and **third-party** (e.g. an accountant signs what the engine
   computed) — the latter upgrades credibility with zero format change.
 - Verification requires only an RFC 9901 library: no rustledger, no network.
-
-## Now / In progress
-
-| Item | Notes |
-|------|-------|
-| Harden this draft into a spec page | Claims table with exact JSON shapes, disclosure semantics, verification rules, and test vectors, under `spec/`. The published spec *is* part of the product promise. |
 
 ## Next
 

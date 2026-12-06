@@ -797,8 +797,11 @@ jobs:
             artifacts/*.cdx.json
             artifacts/*.sigstore.json
             artifacts/SHA256SUMS
-        env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          # The App token as the `token` input. The action ignores a
+          # GITHUB_TOKEN env var while `token` has its default,
+          # `github.token`, which is read-only in this job (#3275): v0.25.0's
+          # first build failed here with a 403. A dry run skips this step.
+          token: ${{ steps.app-token.outputs.token }}
       - name: Publish the release
         if: ${{ !inputs.dry_run }}
         env:

@@ -1,0 +1,122 @@
+# Live evaluation of the rledger agent skill (skills/rledger/): task scenarios
+# with and without the skill, and trigger scenarios, run headless through
+# Claude Code on the chosen models. See docs/development/skill-evals.md.
+#
+# MANUAL ONLY. Every run spends model tokens, so it never runs on push or PR.
+# The free part, the harness self-test (checkers against canned agent outputs),
+# runs in ci.yml's `regressions` job on every code change instead.
+#
+# Needs an `ANTHROPIC_API_KEY` repository secret. Without one the job says so
+# and stops green: there is nothing to measure, and nothing is broken.
+
+name: Skill evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'Comma-separated models (claude --model values)'
+        default: 'haiku,sonnet,opus'
+        type: string
+      repeat:
+        description: 'Runs per scenario x model x arm (>1 estimates variance)'
+        default: '1'
+        type: string
+      scenarios:
+        description: 'Space-separated scenario ids or globs (empty: all)'
+        default: ''
+        type: string
+      claude_code_version:
+        description: 'Claude Code CLI version (npm @anthropic-ai/claude-code)'
+        default: '2.1.337'
+        type: string
+
+concurrency:
+  group: skill-evals
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  evals:
+    name: Skill evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - name: Require the API key
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "::notice::No ANTHROPIC_API_KEY secret is set, so the live skill evals were skipped. Add the secret to run them; the harness self-test runs in ci.yml regardless."
+          {
+            echo "## Skill evals skipped"
+            echo ""
+            echo "No \`ANTHROPIC_API_KEY\` repository secret. See docs/development/skill-evals.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_KEY == 'true'
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        if: env.HAS_KEY == 'true'
+        with:
+          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.HAS_KEY == 'true'
+        with:
+          save-if: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.HAS_KEY == 'true'
+        with:
+          node-version-file: '.nvmrc'
+      - name: Build rledger
+        if: env.HAS_KEY == 'true'
+        run: cargo build --release --bin rledger
+      - name: Install Claude Code
+        if: env.HAS_KEY == 'true'
+        env:
+          CLAUDE_CODE_VERSION: ${{ inputs.claude_code_version }}
+        run: |
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          claude --version
+      # The checkers must be right before their verdicts mean anything.
+      - name: Harness self-test
+        if: env.HAS_KEY == 'true'
+        run: python3 -I tests/skill-evals/run.py --self-test --rledger target/release/rledger
+      - name: Run the evals
+        if: env.HAS_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODELS: ${{ inputs.models }}
+          REPEAT: ${{ inputs.repeat }}
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          filters=()
+          for s in $SCENARIOS; do filters+=(--scenario "$s"); done
+          python3 -I tests/skill-evals/run.py \
+            --rledger target/release/rledger \
+            --config isolated \
+            --models "$MODELS" \
+            --repeat "$REPEAT" \
+            --jobs 4 \
+            --max-budget-usd 2 \
+            --out "$RUNNER_TEMP/skill-evals" \
+            "${filters[@]}"
+          cat "$RUNNER_TEMP/skill-evals/results.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload results and transcripts
+        if: ${{ !cancelled() && env.HAS_KEY == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skill-evals
+          path: |
+            ${{ runner.temp }}/skill-evals/results.md
+            ${{ runner.temp }}/skill-evals/results.json
+            ${{ runner.temp }}/skill-evals/runs/*/transcript.jsonl
+            ${{ runner.temp }}/skill-evals/runs/*/work/**
+          retention-days: 30

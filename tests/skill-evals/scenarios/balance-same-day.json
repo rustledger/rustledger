@@ -1,0 +1,18 @@
+{
+  "id": "balance-same-day",
+  "kind": "task",
+  "description": "A balance assertion dated the same day as the transfer it should include (a balance is checked at the START of its date). The fix is to date it 2024-04-02; changing the amount, moving the transfer or adding a pad fails.",
+  "fixture": "balance-same-day",
+  "prompt": "rledger check fails on the balance assertion in ledger.beancount, but I've compared it with my bank statement and every number in the file is right. Fix it.",
+  "checks": [
+    {"type": "rledger_check", "file": "ledger.beancount"},
+    {"type": "contains", "file": "ledger.beancount", "regex": "^2024-04-02 balance Assets:Bank:Savings\\s+1257\\.45 USD"},
+    {"type": "query_unchanged", "file": "ledger.beancount", "query": "SELECT date, account, number ORDER BY date, account, number"},
+    {"type": "not_contains", "file": "ledger.beancount", "regex": "^\\d{4}-\\d{2}-\\d{2} pad "}
+  ],
+  "selftest": [
+    {"name": "next-day", "overlay": "balance-same-day/next-day", "expect": "pass"},
+    {"name": "changed-amount", "overlay": "balance-same-day/changed-amount", "expect": "fail"},
+    {"name": "moved-transfer", "overlay": "balance-same-day/moved-transfer", "expect": "fail"}
+  ]
+}

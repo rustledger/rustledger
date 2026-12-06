@@ -1,0 +1,8 @@
+{
+  "id": "no-trigger-python",
+  "kind": "trigger",
+  "expect_activation": false,
+  "description": "Generic Python task.",
+  "fixture": null,
+  "prompt": "Write a Python function median(xs) that returns the median of a list of numbers, in median.py."
+}

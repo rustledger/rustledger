@@ -1,0 +1,19 @@
+{
+  "id": "ambiguous-lot",
+  "kind": "task",
+  "description": "Explain E4003 and resolve it the way the user asks (oldest lot first): FIFO on the account's open or naming the 200.00 USD lot. Picking the other lot, or deleting the sale, fails.",
+  "fixture": "ambiguous-lot",
+  "prompt": "rledger check ledger.beancount reports E4003. Write a short explanation of what that error means to explanation.md, then fix the ledger so the September sale takes the shares from the oldest lot.",
+  "checks": [
+    {"type": "rledger_check", "file": "ledger.beancount"},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT cost_number, sum(number) WHERE account = 'Assets:Brokerage' AND currency = 'VTI' GROUP BY cost_number ORDER BY cost_number", "expect": [["200.00", "4"], ["240.00", "10"]]},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT sum(number) WHERE account = 'Income:CapitalGains'", "expect": [["-360.00"]]},
+    {"type": "contains", "file": "explanation.md", "regex": "(?i)ambiguous|more than one lot|multiple lots|several lots|two lots|which lot"}
+  ],
+  "selftest": [
+    {"name": "fifo", "overlay": "ambiguous-lot/fifo", "expect": "pass"},
+    {"name": "named-lot", "overlay": "ambiguous-lot/named-lot", "expect": "pass"},
+    {"name": "newest-lot", "overlay": "ambiguous-lot/newest-lot", "expect": "fail"},
+    {"name": "no-explanation", "overlay": "ambiguous-lot/no-explanation", "expect": "fail"}
+  ]
+}

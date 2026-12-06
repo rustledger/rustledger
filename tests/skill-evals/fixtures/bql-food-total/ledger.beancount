@@ -1,0 +1,56 @@
+option "title" "Family books"
+option "operating_currency" "USD"
+
+2023-01-01 open Assets:Bank:Checking USD
+2023-01-01 open Liabilities:CreditCard USD
+2023-01-01 open Equity:Opening-Balances USD
+2023-01-01 open Expenses:Food:Groceries USD
+2023-01-01 open Expenses:Food:Restaurants USD
+2023-01-01 open Expenses:Charity:Food-Bank USD
+2023-01-01 open Expenses:Pets:Food USD
+2023-01-01 open Expenses:Household USD
+
+2023-01-01 * "Opening balance"
+  Assets:Bank:Checking   5000.00 USD
+  Equity:Opening-Balances
+
+2023-12-30 * "Corner Market" "New Year's Eve groceries"
+  Expenses:Food:Groceries      88.40 USD
+  Liabilities:CreditCard
+
+2024-01-03 * "Corner Market" "Groceries"
+  Expenses:Food:Groceries      61.25 USD
+  Liabilities:CreditCard
+
+2024-01-14 * "Trattoria" "Dinner"
+  Expenses:Food:Restaurants    74.00 USD
+  Liabilities:CreditCard
+
+2024-02-02 * "City Food Bank" "Donation"
+  Expenses:Charity:Food-Bank  100.00 USD
+  Assets:Bank:Checking
+
+2024-02-10 * "Pet Store" "Dog food"
+  Expenses:Pets:Food           39.99 USD
+  Liabilities:CreditCard
+
+2024-03-08 * "Corner Market" "Groceries and paper towels"
+  Expenses:Food:Groceries      42.10 USD
+  Expenses:Household            8.90 USD
+  Liabilities:CreditCard
+
+2024-03-09 * "Corner Market" "Refund: spoiled milk"
+  Expenses:Food:Groceries      -3.49 USD
+  Liabilities:CreditCard
+
+2024-07-21 * "Noodle Bar" "Lunch"
+  Expenses:Food:Restaurants    23.75 USD
+  Liabilities:CreditCard
+
+2024-12-31 * "Corner Market" "Groceries"
+  Expenses:Food:Groceries      55.00 USD
+  Liabilities:CreditCard
+
+2025-01-02 * "Corner Market" "Groceries"
+  Expenses:Food:Groceries      47.30 USD
+  Liabilities:CreditCard

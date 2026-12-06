@@ -1,0 +1,27 @@
+option "title" "Personal"
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Assets:Bank:Savings USD
+2024-01-01 open Income:Salary USD
+2024-01-01 open Expenses:Groceries USD
+2024-01-01 open Expenses:Utilities:Electricity USD
+2024-01-01 open Equity:Opening-Balances USD
+
+2024-01-01 pad Assets:Bank:Checking Equity:Opening-Balances
+2024-01-02 balance Assets:Bank:Checking 1000.00 USD
+
+2024-02-15 * "Employer" "February salary"
+  Assets:Bank:Checking   2000.00 USD
+  Income:Salary
+
+2024-02-28 * "City Power" "Electricity bill"
+  Expenses:Utilities:Electricity   96.40 USD
+  Assets:Bank:Checking
+
+; Bank statement closing balance.
+2024-03-10 balance Assets:Bank:Checking 2903.60 USD
+
+2024-03-15 * "Employer" "March salary"
+  Assets:Bank:Checking   2000.00 USD
+  Income:Salary

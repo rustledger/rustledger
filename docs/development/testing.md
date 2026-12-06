@@ -295,6 +295,7 @@ observable, so a future divergence fails it.
 | `streamed_parse_parity`, `fuzz_streamed_eq_whole` | The streamed and parallel parse against the whole-tree parse |
 | `fuzz_green_eq_red` | The parser's green tree against its red-tree conversion |
 | `fuzz_format_roundtrip` and the formatter round-trip properties | That formatting never changes what a file means |
+| `skill_drift_test` | Every `rledger` command and flag the agent skill in `skills/rledger/` names, against the CLI. Whether the skill *helps* is measured separately by the [agent skill evals](skill-evals.md) |
 | Verify mode (`RLEDGER_VERIFY=1`, the nightly `verify-mode` job) | Every performance fast path against its canonical path, in the release binary; see [Fast-path switches and verify mode](verify-mode.md) |
 
 ### 7. Random-Ledger Differentials
@@ -421,6 +422,7 @@ The downloaded corpus (~800 files) is organized by upstream source under
 | `miri.yml` | Weekly | Miri (undefined-behavior checks) |
 | `kani.yml` | Weekly / PR to core, booking | Kani model checking |
 | `plugin-platforms.yml` | Nightly | Plugin conformance on macOS and Windows |
+| `skill-evals.yml` | Manual only | Agent skill evals, with and without the skill, per model (see [Agent skill evals](skill-evals.md)) |
 | `profile.yml` | Nightly | Instruction counts of the real `rledger` binary, gated against `scripts/perf-baseline.json` (see [Benchmarking](benchmarking.md)) |
 
 ### Mutation testing

@@ -1,0 +1,8 @@
+{
+  "id": "no-trigger-git",
+  "kind": "trigger",
+  "expect_activation": false,
+  "description": "Generic git question.",
+  "fixture": null,
+  "prompt": "How do I undo my last git commit but keep the changes in the working tree? Answer in one line."
+}

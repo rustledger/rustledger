@@ -1,0 +1,17 @@
+; 2024 transactions. Accounts are opened in ../main.beancount.
+
+2024-01-01 * "Opening balance"
+  Assets:Bank:Checking   1500.00 USD
+  Equity:Opening-Balances
+
+2024-01-15 * "Employer" "Salary"
+  Assets:Bank:Checking   2500.00 USD
+  Income:Salary
+
+2024-02-03 * "Bookshop" "Two paperbacks"
+  Expenses:Books           24.00 USD
+  Liabilities:CreditCard
+
+2024-02-09 * "Bakery" "Bread"
+  Expenses:Food             6.40 USD
+  Liabilities:CreditCard   -6.40 USD

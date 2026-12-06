@@ -1,0 +1,1 @@
+SELECT dacct(p), cost(p) FROM (SELECT datposition FROM OPEN ON 4048-01-03 CLOSE CLEAR ORDER BY —ateï( account))

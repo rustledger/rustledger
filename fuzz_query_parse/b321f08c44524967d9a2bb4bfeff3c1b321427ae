@@ -1,0 +1,2 @@
+SELECT	-TI(SELECB OVER (PARTITION BY nt ORDER BY d,   
+			2

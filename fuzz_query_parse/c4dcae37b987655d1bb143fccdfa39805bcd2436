@@ -1,0 +1,1 @@
+SELECT da GROUP BY c

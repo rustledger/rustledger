@@ -1,0 +1,2 @@
+SELECT 'xLECT
++N' IN ("z(", 'b')

@@ -1,0 +1,1 @@
+SELECT	-(ESAECB OVER (PARTITION BY account ORDER BY d,ccount, numbS

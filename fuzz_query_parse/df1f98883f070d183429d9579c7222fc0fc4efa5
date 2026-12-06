@@ -1,0 +1,2 @@
+SELECT      er() OVER (PARTITION BY accou,
+    N BX aocucnt)

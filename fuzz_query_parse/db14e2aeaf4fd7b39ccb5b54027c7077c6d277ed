@@ -1,0 +1,3 @@
+SELECT(Q(b,b(Qnt(*) OVER (PARTITION BY account*
+
+	,ÿ*

@@ -1,0 +1,2 @@
+SELECT year AS year, month(date) AS month, sum(cost(position)) AS income
+WHERE ASth

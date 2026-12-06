@@ -1,0 +1,3 @@
+SELECT ber() OVER (PARTITION BY accountber,
+      
+z	t)

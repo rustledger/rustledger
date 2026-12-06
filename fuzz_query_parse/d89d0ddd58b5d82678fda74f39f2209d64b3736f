@@ -1,0 +1,19 @@
+SELECT accouot, MIN(number) OVER (PARTITION BY accou
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<4-nt

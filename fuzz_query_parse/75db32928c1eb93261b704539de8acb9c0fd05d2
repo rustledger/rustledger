@@ -1,0 +1,1 @@
+SELECT SUM(numb) PIVOT BY curre

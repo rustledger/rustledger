@@ -1,0 +1,1 @@
+SELECT date, t, position, price, weight

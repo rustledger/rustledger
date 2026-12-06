@@ -1,0 +1,1 @@
+SELECT date, ht(p), cost(p) FROM (SELECT dINSEunt, position AS p FROM (SELECT date, account, position FROM OPEN ON 2025-01-03 ORDER BY date, account))

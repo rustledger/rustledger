@@ -1,0 +1,1 @@
+SELECT account, cost(sum(posin)) FROM (SELECT an FROM (SELECT sition FROM #postings)) GROUP BY account ORDER BY acco.unt

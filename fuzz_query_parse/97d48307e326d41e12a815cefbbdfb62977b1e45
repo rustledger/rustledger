@@ -1,0 +1,1 @@
+SELECT cost(s(position)) FROM #s  t

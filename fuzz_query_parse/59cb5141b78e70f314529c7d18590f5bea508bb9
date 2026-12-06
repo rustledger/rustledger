@@ -1,0 +1,3 @@
+
+	SELECT((ɹ(*
+Beez OVER (PARTITION BY account ORDER BY date) WHERE account = 'AN

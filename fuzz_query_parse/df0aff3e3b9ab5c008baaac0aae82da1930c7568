@@ -1,0 +1,3 @@
+SELECT date, account, number,
+       row_nuebrm() OVER (PARTITION BY a																																						 ORDER BY date),
+ APBECTRTITE TABLE t (aCcoun

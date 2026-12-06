@@ -1,0 +1,1 @@
+SELECT * FROM (SELECT * WHERE year = 2024) WHERE acÿÿ"

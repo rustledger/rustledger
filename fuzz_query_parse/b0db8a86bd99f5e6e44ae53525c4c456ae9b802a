@@ -1,0 +1,3 @@
+SELECT(L(ENBETWEEN
+	d(																																		N(nu~ber) OVER (PARTITION BY account																																																																			d-)
+

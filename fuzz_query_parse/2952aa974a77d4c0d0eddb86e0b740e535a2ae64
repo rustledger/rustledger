@@ -1,0 +1,1 @@
+SELECT DISTINCT MIN(units(pon)) OVER (), MAX(units(position)) OVER (), MIN(position) OVER (), MAon) Exn) :Food'

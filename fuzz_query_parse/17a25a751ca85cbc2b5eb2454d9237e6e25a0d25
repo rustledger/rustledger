@@ -1,0 +1,1 @@
+SELECT nt, weight(), coy FROM (SELECT daccob									D)

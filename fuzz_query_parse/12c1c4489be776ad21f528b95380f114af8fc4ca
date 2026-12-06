@@ -1,0 +1,1 @@
+SELECT type, id, date, year, month, day, filename, lineno, location, flag, payee, narration, description, tags, links, posr, month, day, filenae, lineno, location, flag, payee, narration, description, tagste, cost_label, position, price, weight, nts, entry FROM POSTINGS

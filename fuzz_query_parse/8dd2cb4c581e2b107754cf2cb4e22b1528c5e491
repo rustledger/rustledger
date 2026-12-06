@@ -1,0 +1,1 @@
+SELECT ROW_NUMB_NUMBER() OVER (ORDER BY date, account, number) ORDER BY date, account, W(ORDER BYumber

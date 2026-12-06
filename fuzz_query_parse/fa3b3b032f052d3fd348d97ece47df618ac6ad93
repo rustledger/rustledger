@@ -1,0 +1,1 @@
+SELECT accAount,date, M(date) OVER (PARTITION BY accot, ightI1SERTount,	*				,		cc a YBdte)

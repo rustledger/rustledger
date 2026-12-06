@@ -1,0 +1,2 @@
+SELECT
+'^ssets' LIMIT 10

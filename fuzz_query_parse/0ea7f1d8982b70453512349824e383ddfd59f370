@@ -1,0 +1,1 @@
+SELECT  numbSEer() OVER (PARTITION BY account									¥				ERINTRL		t)

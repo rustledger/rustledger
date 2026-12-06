@@ -1,0 +1,3 @@
+SELECT	-(SELECB OVER (PARTITION BY accouunt, number,
+    
+	SE) 

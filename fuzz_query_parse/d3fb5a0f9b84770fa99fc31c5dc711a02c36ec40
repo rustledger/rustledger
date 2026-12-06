@@ -1,0 +1,1 @@
+SELECT date, account, weight(p), cost(p) FROM (SELECT dsitio/**//**///**//**//**//-0)

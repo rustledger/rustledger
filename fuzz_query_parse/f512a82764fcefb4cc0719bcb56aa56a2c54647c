@@ -1,0 +1,1 @@
+SELECT date, aeight(p), t(p) fROM (SELECT d067+++**++++k()

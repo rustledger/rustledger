@@ -1,0 +1,2 @@
+INSERT INTO items VALUES ('a', 0), ('Cherry', 5)            		,
+	 	(

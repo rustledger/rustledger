@@ -1,0 +1,2 @@
+SELECT	CT-(SELECB OVER (PARTITION BY account ORDER BY d, accont,ô)))
+&S

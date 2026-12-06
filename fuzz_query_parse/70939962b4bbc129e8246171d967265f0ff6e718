@@ -1,0 +1,8 @@
+
+SELECT
+(((((A-B
+IN(AB
+IN(A2  OVER (PARTITION BY account ORDER BY d, 
+
+
+Iou

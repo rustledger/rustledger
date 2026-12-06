@@ -1,0 +1,1 @@
+SELECT date, account, st(position) FROM (SELECT date, account, position  O

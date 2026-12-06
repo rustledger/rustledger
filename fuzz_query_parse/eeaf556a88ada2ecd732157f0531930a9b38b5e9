@@ -1,0 +1,2 @@
+SELECT a FROM (SELECT nt FROM s
+)

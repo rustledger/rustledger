@@ -1,0 +1,1 @@
+SELECT4< ROW_NUMB_NUMBR() OVER (ORDER BY date, account, number) WHERE account ~ '^Assets' ORDER BY date, accou4-4444-5

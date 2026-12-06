@@ -1,0 +1,1 @@
+SELECT ROW_NUMBER() OVER (PARTITION BY T),UMBER() OVER (ORDER BY date, e, account, num

@@ -1,0 +1,1 @@
+SELECT accAoun OVER (PARTITION BY t,	*						,ccoYacYBdte)

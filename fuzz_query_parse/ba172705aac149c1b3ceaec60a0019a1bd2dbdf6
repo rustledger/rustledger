@@ -1,0 +1,1 @@
+SELECT RO OVER (ORDER BY dt)  

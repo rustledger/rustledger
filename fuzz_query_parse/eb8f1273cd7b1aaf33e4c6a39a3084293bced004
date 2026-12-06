@@ -1,0 +1,2 @@
+SELECT	-(SELECB OVER (PARTITION BY acco ORDER BY d, ac,ô)))
+S&

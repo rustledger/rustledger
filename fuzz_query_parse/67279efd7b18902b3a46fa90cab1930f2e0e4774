@@ -1,0 +1,37 @@
+SELECT N(number) OVER (PARTITION BY accou
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ (count

@@ -1,0 +1,1 @@
+SELECT aK() OVER (

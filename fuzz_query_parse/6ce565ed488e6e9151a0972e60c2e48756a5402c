@@ -1,0 +1,2 @@
+SELECT date, er() OVER (PARTITION BY acco
+			u	

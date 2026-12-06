@@ -1,0 +1,1 @@
+SELECT ther_accounts, account NOT IN other_accounts, 'A', 'Z' NOT IN accounts, paye IN other_counts

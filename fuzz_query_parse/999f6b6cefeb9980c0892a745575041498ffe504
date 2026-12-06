@@ -1,0 +1,10 @@
+
+SELECT ac OVER (PARTITION BY accou
+
+
+
+
+
+
+
+-044-0000004BY account

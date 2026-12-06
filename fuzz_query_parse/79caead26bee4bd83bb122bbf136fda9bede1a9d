@@ -1,0 +1,1 @@
+SELECT DISTINCT MIN(units(position)) OVER (), MAX(units(position)) OVER (), MIN(potion) OVER (), MAX(position) OVER () WHERE account = 'Expenses:Food'

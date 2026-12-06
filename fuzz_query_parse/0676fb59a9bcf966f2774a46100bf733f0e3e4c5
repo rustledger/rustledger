@@ -1,0 +1,1 @@
+SELECT dunt OVER (PARTITION BY account				

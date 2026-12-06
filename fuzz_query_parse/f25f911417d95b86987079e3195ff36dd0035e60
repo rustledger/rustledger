@@ -1,0 +1,1 @@
+SELECT date,ost(p) FROM (SELECT dat,accoun   

@@ -14,6 +14,12 @@ import type {
   DynamicFeature,
   StaticFeature,
 } from "vscode-languageclient/node";
+import {
+  APP_CONTROL_ISSUE_URL,
+  classifyProbeError,
+  probeMessage,
+  type ProbeOutcome,
+} from "./binaryProbe";
 import { detectInstallSource } from "./installSource";
 
 const INSTALL_URL =
@@ -143,12 +149,15 @@ function registerServerCommands(client: LanguageClient): void {
 // requires (v9 accepted a plain OutputChannel).
 let outputChannel: vscode.LogOutputChannel | undefined;
 
-function findBinary(command: string): boolean {
+function probeBinary(command: string): ProbeOutcome {
   try {
-    execFileSync(command, ["--version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+    // stderr is piped so a probe that starts and fails can say why.
+    execFileSync(command, ["--version"], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    return { kind: "ok" };
+  } catch (err) {
+    return classifyProbeError(err, process.platform);
   }
 }
 
@@ -351,22 +360,33 @@ async function ensureBinary(command: string): Promise<boolean> {
   if (cached !== undefined) {
     return cached;
   }
-  // Recorded BEFORE awaiting the popup: `findBinary` is synchronous, so a
+  // Recorded BEFORE awaiting the popup: `probeBinary` is synchronous, so a
   // concurrent caller that arrives while the dialog is open reads the cached
   // answer and does not raise a second one.
-  const present = findBinary(command);
-  binaryChecks.set(command, present);
-  if (!present) {
-    const install = "Install";
-    const result = await vscode.window.showWarningMessage(
-      `Could not find "${command}". Install rustledger to enable language features.`,
-      install,
-    );
-    if (result === install) {
-      vscode.env.openExternal(vscode.Uri.parse(INSTALL_URL));
-    }
+  const outcome = probeBinary(command);
+  binaryChecks.set(command, outcome.kind === "ok");
+  if (outcome.kind === "ok") {
+    return true;
   }
-  return present;
+  const message = probeMessage(command, outcome);
+  outputChannel?.warn(message);
+  // Only a missing binary is fixed by installing; a blocked one is already
+  // installed, so it links the issue with the workarounds instead.
+  const action =
+    outcome.kind === "not-found"
+      ? { label: "Install", url: INSTALL_URL }
+      : outcome.kind === "blocked-by-policy"
+        ? { label: "Learn More", url: APP_CONTROL_ISSUE_URL }
+        : undefined;
+  if (action) {
+    const result = await vscode.window.showWarningMessage(message, action.label);
+    if (result === action.label) {
+      vscode.env.openExternal(vscode.Uri.parse(action.url));
+    }
+  } else {
+    await vscode.window.showWarningMessage(message);
+  }
+  return false;
 }
 
 // Start a client for one ledger root, unless one is already running for it.

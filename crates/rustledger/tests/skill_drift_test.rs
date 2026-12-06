@@ -464,7 +464,10 @@ fn test_skill_frontmatter_and_links() {
     let anchors: BTreeMap<PathBuf, BTreeSet<String>> = files
         .iter()
         .map(|(file, text)| {
-            let path = dir.join(file).canonicalize().expect("canonicalize skill file");
+            let path = dir
+                .join(file)
+                .canonicalize()
+                .expect("canonicalize skill file");
             (path, heading_anchors(text))
         })
         .collect();
@@ -495,8 +498,7 @@ fn test_skill_frontmatter_and_links() {
                 continue;
             }
             let resolved = resolved.canonicalize().expect("canonicalize link target");
-            if !anchors
-                .get(&resolved).is_some_and(|a| a.contains(anchor)) {
+            if !anchors.get(&resolved).is_some_and(|a| a.contains(anchor)) {
                 broken.push(format!("{file}: {target} (no such heading)"));
             }
         }

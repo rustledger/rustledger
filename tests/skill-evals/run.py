@@ -713,6 +713,9 @@ def main(argv: list[str]) -> int:
                          "auto: isolated when ANTHROPIC_API_KEY is set, else user")
     ap.add_argument("--dry-run", action="store_true", help="print the planned runs and one command, run nothing")
     args = ap.parse_args(argv)
+    # Absolute: the checkers run rledger with the scratch workspace as cwd, so a
+    # relative path (`./target/release/rledger`) would not resolve there.
+    args.rledger = str(Path(args.rledger).absolute())
 
     if args.self_test:
         return self_test(args.rledger)

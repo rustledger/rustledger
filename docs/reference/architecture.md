@@ -101,6 +101,7 @@ This document describes rustledger's crate structure and data flow.
 | `rustledger-plugin` | Native + WASM + Python plugins | `NativePlugin`, `NativePluginRegistry`, `PluginManager`, `WasmPluginDirScanReport` (skip-and-collect dir scan via `PluginManager::register_wasm_dir`) |
 | `rustledger-plugin-types` | WASM plugin interface types (directive plugins **and** WASM importers) | `PluginInput`, `PluginOutput`, `DirectiveWrapper`, `ImporterInput`, `ImporterOutput`, `EnrichedImporterOutput`, `wasm_plugin_main!`, `wasm_importer_main!` |
 | `rustledger-ops` | Pure operations on directives | `RulesEngine`, `find_structural_duplicates`, `structural_hash`, `Enrichment` |
+| `rustledger-edit` | Format-preserving edits of one entry ([ADR-0014](adr/0014-format-preserving-edits.md)) | `apply`, `Edit`, `Grammar`, `Address`, `Beancount` |
 | `rustledger-lsp` | Language Server Protocol | LSP handlers for all standard features |
 | `rustledger-importer` | Bank statement import | `Importer` trait, `ImporterRegistry`, `CsvImporter`, `OfxImporter`, `WasmImporter`, `WasmRuntimeConfig`, `WasmDirScanReport`, `auto_extract`, `EnrichedImportResult` |
 

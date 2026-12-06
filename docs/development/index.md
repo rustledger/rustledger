@@ -89,6 +89,7 @@ rustledger/
 │   ├── rustledger-ops/          # Pure directive operations
 │   ├── rustledger-returns/      # Investment returns math (XIRR)
 │   ├── rustledger-budget/       # Fava-compatible budget model
+│   ├── rustledger-edit/         # Format-preserving edits of one entry
 │   ├── rustledger-lsp/          # LSP server
 │   ├── rustledger-wasm/         # WASM target
 │   ├── rustledger-ffi-component/ # Primary embedding surface (wasip2 / Component Model)

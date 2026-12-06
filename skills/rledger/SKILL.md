@@ -141,6 +141,7 @@ Reports: `balances`, `balsheet`, `income`, `journal`, `register`, `holdings`,
 | `rledger lint closed-nonempty FILE` | advisory checks that `check` does not run |
 | `rledger price -f FILE --dry-run` | show which prices would be fetched (`-f` is the file here) |
 | `rledger split` / `rledger merge` | restructure files; `-n` previews and verifies |
+| `rledger edit set-meta FILE --line N KEY VALUE` | change one entry in place, keep every other byte (`-n` previews) |
 | `rledger explain [CODE]` | explain any diagnostic code `check` prints (`E`, `P`, `BOOK`, ...) |
 
 `rledger add` asks before appending. When stdin is not a terminal, only an

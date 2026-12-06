@@ -140,6 +140,12 @@ enum Commands {
         args: rustledger::cmd::restructure::merge::Args,
     },
 
+    /// Edit one entry of a file in place, keeping every other byte
+    Edit {
+        #[command(flatten)]
+        args: rustledger::cmd::edit::Args,
+    },
+
     /// Generate financial reports
     #[command(alias = "r")]
     Report {
@@ -496,6 +502,10 @@ fn main() -> ExitCode {
                 Err(e) => exit_with_error(&e, 2),
             }
         }
+        Commands::Edit { args } => match rustledger::cmd::edit::run(&args) {
+            Ok(code) => code,
+            Err(e) => exit_with_error(&e, 2),
+        },
         Commands::Report { mut args } => {
             // Report requires file and report subcommand
             let file = match require_file(args.file.as_ref(), &config, profile_ref) {

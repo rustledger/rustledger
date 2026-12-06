@@ -1,0 +1,28 @@
+[package]
+name = "rustledger-edit"
+description = "Format-preserving edits of plain-text ledgers: change one entry, keep every other byte"
+version = "0.25.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["beancount", "accounting", "ledger", "editing", "cst"]
+categories = ["finance", "parser-implementations"]
+authors.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+rustledger-core.workspace = true
+rustledger-parser.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rustledger-proptest.workspace = true
+rust_decimal.workspace = true
+
+[lints]
+workspace = true

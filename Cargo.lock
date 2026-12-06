@@ -2988,6 +2988,7 @@ dependencies = [
  "rustledger-booking",
  "rustledger-budget",
  "rustledger-core",
+ "rustledger-edit",
  "rustledger-importer",
  "rustledger-loader",
  "rustledger-ops",
@@ -3063,6 +3064,18 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+]
+
+[[package]]
+name = "rustledger-edit"
+version = "0.25.0"
+dependencies = [
+ "proptest",
+ "rust_decimal",
+ "rustledger-core",
+ "rustledger-parser",
+ "rustledger-proptest",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

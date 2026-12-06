@@ -40,6 +40,9 @@ audit-as-crates-io = false
 [policy.rustledger-core]
 audit-as-crates-io = false
 
+[policy.rustledger-edit]
+audit-as-crates-io = false
+
 [policy.rustledger-ffi-wasi]
 audit-as-crates-io = false
 

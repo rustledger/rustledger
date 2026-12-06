@@ -14,6 +14,7 @@ members = [
   "crates/rustledger-ops",
   "crates/rustledger-returns",
   "crates/rustledger-budget",
+  "crates/rustledger-edit",
   "crates/rustledger",
   "crates/rustledger-wasm",
   "crates/rustledger-ffi-wasi",
@@ -38,6 +39,7 @@ default-members = [
   "crates/rustledger-ops",
   "crates/rustledger-returns",
   "crates/rustledger-budget",
+  "crates/rustledger-edit",
   "crates/rustledger",
   "crates/rustledger-lsp",
 ]
@@ -265,6 +267,7 @@ rustledger-validate = { version = "0.25.0", path = "crates/rustledger-validate" 
 rustledger-query = { version = "0.25.0", path = "crates/rustledger-query" }
 rustledger-returns = { version = "0.25.0", path = "crates/rustledger-returns" }
 rustledger-budget = { version = "0.25.0", path = "crates/rustledger-budget" }
+rustledger-edit = { version = "0.25.0", path = "crates/rustledger-edit" }
 rustledger-completion = { version = "0.25.0", path = "crates/rustledger-completion" }
 rustledger-plugin = { version = "0.25.0", path = "crates/rustledger-plugin", default-features = false }
 rustledger-plugin-types = { version = "0.25.0", path = "crates/rustledger-plugin-types" }

@@ -50,13 +50,17 @@ function entryFolder(entry: ManifestEntry): string | undefined {
   }
   const location = entry.location;
   if (typeof location === "string") {
-    return basename(decodeURIComponent(location).replace(/\/+$/, ""));
+    try {
+      return basename(decodeURIComponent(location));
+    } catch {
+      return undefined;
+    }
   }
   if (typeof location === "object" && location !== null) {
     const { fsPath, path } = location as { fsPath?: unknown; path?: unknown };
     const p = typeof fsPath === "string" ? fsPath : path;
     if (typeof p === "string") {
-      return basename(p.replace(/[\\/]+$/, ""));
+      return basename(p);
     }
   }
   return undefined;
@@ -85,7 +89,7 @@ export function installSourceFromManifest(
     return "unknown";
   }
   const id = extensionId.toLowerCase();
-  const folder = basename(extensionPath.replace(/[\\/]+$/, ""));
+  const folder = basename(extensionPath);
   for (const raw of entries) {
     if (typeof raw !== "object" || raw === null) {
       continue;

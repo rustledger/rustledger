@@ -69,6 +69,10 @@ test("test_installSourceFromManifest_vsix_install_with_gallery_id_stays_vsix", (
   );
 });
 
+test("test_installSourceFromManifest_trailing_separator_on_extension_path", () => {
+  assert.equal(installSourceFromManifest(JSON.stringify(GALLERY), ID, `${galleryPath}/`), "gallery");
+});
+
 test("test_installSourceFromManifest_id_is_case_insensitive", () => {
   assert.equal(
     installSourceFromManifest(JSON.stringify(GALLERY), "Rustledger.Rustledger-VSCode", galleryPath),

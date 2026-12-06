@@ -2,3 +2,4 @@
   - Release assets gain `rledger-skill.tar.gz`, the skill as of the tag (listed in `SHA256SUMS` and attested like the binaries); `releases/latest/download/rledger-skill.tar.gz` always serves the newest.
   - The README's manual install fetches the skill from the tag of the installed `rledger` instead of `main`, whose copy tracks unreleased changes, and names `npx skills add rustledger/rustledger --skill rledger` for other agents.
   - The skill's description is in the third person, it gains a `compatibility` field, and its BQL and syntax references open with a contents list.
+  - The skill folder is a plugin on its own too (`skills/rledger/.claude-plugin/plugin.json`, a README stating what it runs and its network use, and an icon), so it can be listed in the Claude plugin directory; `skill_drift_test` and the release check keep its version in step with the release.

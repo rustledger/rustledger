@@ -166,6 +166,11 @@ jobs:
             echo "::error::.claude-plugin/marketplace.json has version/ref '$got', want '$TAG_VERSION v$TAG_VERSION' (RELEASING.md, step 2)."
             exit 1
           fi
+          own=$(jq -r '.version' skills/rledger/.claude-plugin/plugin.json)
+          if [ "$own" != "$TAG_VERSION" ]; then
+            echo "::error::skills/rledger/.claude-plugin/plugin.json has version '$own', want '$TAG_VERSION' (RELEASING.md, step 2)."
+            exit 1
+          fi
           echo "plugin version: $got"
       - name: Check the release notes exist
         # The release body is `.github/release-notes/<tag>.md`, rendered from

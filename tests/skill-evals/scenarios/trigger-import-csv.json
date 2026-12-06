@@ -1,0 +1,8 @@
+{
+  "id": "trigger-import-csv",
+  "kind": "trigger",
+  "expect_activation": true,
+  "description": "Import a bank CSV into a Beancount ledger.",
+  "fixture": "trigger-import",
+  "prompt": "Import bank.csv into ledger.beancount as transactions on Assets:Bank:Checking."
+}

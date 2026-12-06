@@ -1,0 +1,6 @@
+2024-01-01 open Assets:Cash USD
+2024-01-01 open Expenses:Snacks USD
+
+2024-01-03 * "Kiosk" "Chips"
+  Expenses:Snacks   2.50 USD
+  Assets:Cash

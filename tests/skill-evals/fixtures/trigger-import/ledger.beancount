@@ -1,0 +1,7 @@
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Income:Salary USD
+2024-01-01 open Expenses:Groceries USD
+2024-01-01 open Expenses:Utilities USD
+2024-01-01 open Equity:Opening-Balances USD

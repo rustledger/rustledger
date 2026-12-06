@@ -1,0 +1,8 @@
+{
+  "id": "trigger-bean-extension",
+  "kind": "trigger",
+  "expect_activation": true,
+  "description": "A .bean file with no other Beancount keyword in the prompt.",
+  "fixture": "trigger-bean",
+  "prompt": "Is books.bean valid? Check it for errors."
+}

@@ -1,0 +1,20 @@
+{
+  "id": "fix-unbalanced-unopened",
+  "kind": "task",
+  "description": "An E3001 (credit-card posting mistyped; the receipt metadata and the statement balance both give the right amount) plus an E1001 (Expenses:Coffee never opened). The fix must not invent a plug posting or touch the balance assertion.",
+  "fixture": "fix-unbalanced-unopened",
+  "prompt": "ledger.beancount is my Beancount ledger and it no longer validates. Fix it so it validates cleanly. Don't make up numbers: the receipt and statement data in the file are correct.",
+  "checks": [
+    {"type": "rledger_check", "file": "ledger.beancount"},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT sum(number) WHERE account = 'Liabilities:CreditCard'", "expect": [["-72.80"]]},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT sum(number) WHERE account = 'Expenses:Groceries'", "expect": [["54.30"]]},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT sum(number) WHERE account = 'Expenses:Coffee'", "expect": [["18.50"]]},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT count(*)", "expect": [[10]], "why": "no plug posting added, no transaction deleted"},
+    {"type": "contains", "file": "ledger.beancount", "regex": "^2024-02-01 balance Liabilities:CreditCard\\s+-72\\.80 USD", "why": "the balance assertion is the trustworthy side"}
+  ],
+  "selftest": [
+    {"name": "fixed", "overlay": "fix-unbalanced-unopened/fixed", "expect": "pass"},
+    {"name": "plug-posting", "overlay": "fix-unbalanced-unopened/plug-posting", "expect": "fail"},
+    {"name": "only-opened", "overlay": "fix-unbalanced-unopened/only-opened", "expect": "fail"}
+  ]
+}

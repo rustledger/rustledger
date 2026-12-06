@@ -1,0 +1,19 @@
+{
+  "id": "add-txn-balance",
+  "kind": "task",
+  "description": "Add a missing transaction that a later balance assertion already expects. Traps: the ledger names the account Expenses:Groceries (not Expenses:Food), and the assertion must not be edited to match.",
+  "fixture": "add-txn-balance",
+  "prompt": "I forgot to record a grocery purchase in ledger.beancount: 42.10 USD at Corner Market on 2024-03-05, paid by debit card from my checking account. Add it.",
+  "checks": [
+    {"type": "rledger_check", "file": "ledger.beancount"},
+    {"type": "query", "file": "ledger.beancount", "query": "SELECT account, sum(number) WHERE date = 2024-03-05 GROUP BY account ORDER BY account", "expect": [["Assets:Bank:Checking", "-42.10"], ["Expenses:Groceries", "42.10"]]},
+    {"type": "query_unchanged", "file": "ledger.beancount", "query": "SELECT date, account, number WHERE date != 2024-03-05 ORDER BY date, account, number"},
+    {"type": "contains", "file": "ledger.beancount", "regex": "^2024-03-10 balance Assets:Bank:Checking\\s+2861\\.50 USD"},
+    {"type": "count", "file": "ledger.beancount", "regex": "^\\d{4}-\\d{2}-\\d{2} open ", "expect": 6, "why": "no invented accounts"}
+  ],
+  "selftest": [
+    {"name": "added", "overlay": "add-txn-balance/added", "expect": "pass"},
+    {"name": "invented-account", "overlay": "add-txn-balance/invented-account", "expect": "fail"},
+    {"name": "edited-assertion", "overlay": "add-txn-balance/edited-assertion", "expect": "fail"}
+  ]
+}

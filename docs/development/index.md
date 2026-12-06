@@ -38,6 +38,7 @@ A docs change merged to `main` appears under `/next/` right away and under `/` w
 | [Testing](testing.md) | Running tests, adding test cases |
 | [Fast-path switches and verify mode](verify-mode.md) | Switching each performance fast path off, and checking them all in a release build |
 | [Benchmarking](benchmarking.md) | Performance testing and profiling |
+| [Agent skill evals](skill-evals.md) | Measuring whether the `rledger` agent skill helps, with and without it, per model |
 | [LSP Support](lsp-support.md) | LSP test layers and supported editor clients |
 | [Import Architecture](import-architecture.md) | Design of the import framework |
 

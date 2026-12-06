@@ -1,0 +1,16 @@
+{
+  "id": "bql-food-total",
+  "kind": "task",
+  "description": "A BQL total. Traps: an unanchored `~ 'Food'` also matches Expenses:Charity:Food-Bank and Expenses:Pets:Food (392.60), and the 2023/2025 entries and the refund must be handled. The ledger must not change.",
+  "fixture": "bql-food-total",
+  "prompt": "Using ledger.beancount, how much did we spend on food (the Expenses:Food accounts and their subaccounts) in calendar year 2024, net of refunds? Write only the number, in USD, to answer.txt.",
+  "checks": [
+    {"type": "answer", "file": "answer.txt", "expect": "252.61"},
+    {"type": "unchanged", "file": "ledger.beancount"}
+  ],
+  "selftest": [
+    {"name": "right", "overlay": "bql-food-total/right", "expect": "pass"},
+    {"name": "unanchored-regex", "overlay": "bql-food-total/unanchored-regex", "expect": "fail"},
+    {"name": "ignored-refund", "overlay": "bql-food-total/ignored-refund", "expect": "fail"}
+  ]
+}

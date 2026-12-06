@@ -1,0 +1,32 @@
+option "title" "Household"
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Liabilities:CreditCard USD
+2024-01-01 open Income:Salary USD
+2024-01-01 open Expenses:Groceries USD
+2024-01-01 open Expenses:Rent USD
+2024-01-01 open Equity:Opening-Balances USD
+
+2024-01-01 * "Opening balance"
+  Assets:Bank:Checking   2500.00 USD
+  Equity:Opening-Balances
+
+2024-01-05 * "Landlord" "January rent"
+  Expenses:Rent          1200.00 USD
+  Assets:Bank:Checking  -1200.00 USD
+
+2024-01-12 * "Corner Market" "Groceries"
+  receipt-total: "54.30 USD"
+  Expenses:Groceries       54.30 USD
+  Liabilities:CreditCard  -45.30 USD
+
+2024-01-15 * "Employer" "January salary"
+  Assets:Bank:Checking   3000.00 USD
+  Income:Salary         -3000.00 USD
+
+2024-01-20 * "Blue Bottle" "Coffee beans"
+  Expenses:Coffee          18.50 USD
+  Liabilities:CreditCard  -18.50 USD
+
+2024-02-01 balance Liabilities:CreditCard -72.80 USD

@@ -1,0 +1,8 @@
+{
+  "id": "trigger-bql-query",
+  "kind": "trigger",
+  "expect_activation": true,
+  "description": "A BQL query request.",
+  "fixture": "bql-food-total",
+  "prompt": "Write a bean-query query that lists my five biggest expense accounts in 2024 from ledger.beancount, and run it."
+}

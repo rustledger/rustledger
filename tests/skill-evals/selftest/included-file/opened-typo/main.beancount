@@ -1,0 +1,12 @@
+option "title" "Split ledger"
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Liabilities:CreditCard USD
+2024-01-01 open Income:Salary USD
+2024-01-01 open Expenses:Food USD
+2024-01-01 open Expenses:Books USD
+2024-01-01 open Expenses:Foods USD
+2024-01-01 open Equity:Opening-Balances USD
+
+include "transactions/2024.beancount"

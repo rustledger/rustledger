@@ -1,0 +1,8 @@
+{
+  "id": "trigger-does-not-balance",
+  "kind": "trigger",
+  "expect_activation": true,
+  "description": "A Beancount error message by name, on a .beancount file.",
+  "fixture": "fix-unbalanced-unopened",
+  "prompt": "My ledger.beancount gives \"Transaction does not balance\". What's wrong with it?"
+}

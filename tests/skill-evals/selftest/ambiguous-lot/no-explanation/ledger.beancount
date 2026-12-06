@@ -1,0 +1,24 @@
+option "title" "Brokerage"
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Assets:Brokerage VTI,USD "FIFO"
+2024-01-01 open Income:CapitalGains USD
+2024-01-01 open Equity:Opening-Balances USD
+
+2024-01-01 * "Opening balance"
+  Assets:Bank:Checking   10000.00 USD
+  Equity:Opening-Balances
+
+2024-02-01 * "Broker" "Buy VTI"
+  Assets:Brokerage          10 VTI {200.00 USD}
+  Assets:Bank:Checking  -2000.00 USD
+
+2024-05-01 * "Broker" "Buy VTI"
+  Assets:Brokerage          10 VTI {240.00 USD}
+  Assets:Bank:Checking  -2400.00 USD
+
+2024-09-03 * "Broker" "Sell VTI"
+  Assets:Brokerage          -6 VTI {} @ 260.00 USD
+  Assets:Bank:Checking   1560.00 USD
+  Income:CapitalGains

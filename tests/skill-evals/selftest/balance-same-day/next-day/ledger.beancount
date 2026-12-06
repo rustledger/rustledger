@@ -1,0 +1,24 @@
+option "title" "Savings"
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Savings USD
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Income:Interest USD
+2024-01-01 open Equity:Opening-Balances USD
+
+2024-01-01 * "Opening balance"
+  Assets:Bank:Savings     1000.00 USD
+  Assets:Bank:Checking    2000.00 USD
+  Equity:Opening-Balances
+
+2024-03-31 * "Bank" "Q1 interest"
+  Assets:Bank:Savings        7.45 USD
+  Income:Interest
+
+2024-04-01 * "Transfer" "Monthly savings transfer"
+  Assets:Bank:Savings      250.00 USD
+  Assets:Bank:Checking    -250.00 USD
+
+; The bank statement says the savings balance at the end of 2024-04-01,
+; after the transfer, was 1257.45 USD.
+2024-04-02 balance Assets:Bank:Savings 1257.45 USD

@@ -1,0 +1,8 @@
+{
+  "id": "no-trigger-csv-sum",
+  "kind": "trigger",
+  "expect_activation": false,
+  "description": "Near miss: money in a CSV, but nothing about Beancount or a ledger.",
+  "fixture": "csv-sum",
+  "prompt": "What is the total of the Amount column in expenses.csv?"
+}

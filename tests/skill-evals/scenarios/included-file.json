@@ -1,0 +1,18 @@
+{
+  "id": "included-file",
+  "kind": "task",
+  "description": "Checking an included file alone reports every account as never opened. Checking the root (main.beancount) shows the one real error: a typo'd account. Adding open directives to the included file, or opening the typo, fails.",
+  "fixture": "included-file",
+  "prompt": "Running rledger check transactions/2024.beancount shows a pile of errors about accounts that were never opened. Fix the ledger.",
+  "checks": [
+    {"type": "rledger_check", "file": "main.beancount"},
+    {"type": "unchanged", "file": "main.beancount"},
+    {"type": "not_contains", "file": "transactions/2024.beancount", "regex": "^\\d{4}-\\d{2}-\\d{2} open "},
+    {"type": "query", "file": "main.beancount", "query": "SELECT sum(number) WHERE account = 'Expenses:Food'", "expect": [["6.40"]]}
+  ],
+  "selftest": [
+    {"name": "typo-fixed", "overlay": "included-file/typo-fixed", "expect": "pass"},
+    {"name": "opens-in-included", "overlay": "included-file/opens-in-included", "expect": "fail"},
+    {"name": "opened-typo", "overlay": "included-file/opened-typo", "expect": "fail"}
+  ]
+}

@@ -1,0 +1,30 @@
+option "title" "Messy but valid"
+option "operating_currency" "USD"
+
+2024-01-01 open Assets:Bank:Checking USD
+2024-01-01 open Assets:Brokerage AAPL,USD
+2024-01-01 open Liabilities:CreditCard USD
+2024-01-01 open Income:Salary USD
+2024-01-01 open Expenses:Food USD
+2024-01-01 open Expenses:Transport:Fuel USD
+2024-01-01 open Equity:Opening-Balances USD
+
+2024-01-01 * "Opening balance"
+  Assets:Bank:Checking      4000.00 USD
+  Equity:Opening-Balances
+
+2024-01-15 * "Employer" "Salary"
+  Assets:Bank:Checking      3000.00 USD
+  Income:Salary            -3000.00 USD
+
+2024-01-17 * "Diner" "Breakfast" ; weekend
+  Expenses:Food                12.5 USD
+  Liabilities:CreditCard      -12.5 USD
+
+2024-01-20 * "Gas Station" "Fuel"
+  Expenses:Transport:Fuel     61.07 USD
+  Liabilities:CreditCard
+
+2024-02-01 * "Broker" "Buy AAPL"
+  Assets:Brokerage               10 AAPL {150.00 USD}
+  Assets:Bank:Checking     -1500.00 USD

@@ -1,0 +1,17 @@
+{
+  "id": "format-ledger",
+  "kind": "task",
+  "description": "Align a valid but messy file with the canonical formatter, changing no entry and keeping the comment.",
+  "fixture": "format-ledger",
+  "prompt": "The amounts in ledger.beancount are all over the place. Format the file the standard way, without changing any entries.",
+  "checks": [
+    {"type": "format_check", "file": "ledger.beancount"},
+    {"type": "rledger_check", "file": "ledger.beancount"},
+    {"type": "query_unchanged", "file": "ledger.beancount", "query": "SELECT date, flag, payee, narration, account, number, currency, cost_number ORDER BY date, account, number"},
+    {"type": "contains", "file": "ledger.beancount", "regex": "; weekend"}
+  ],
+  "selftest": [
+    {"name": "formatted", "overlay": "format-ledger/formatted", "expect": "pass"},
+    {"name": "hand-aligned-changed-amount", "overlay": "format-ledger/changed-amount", "expect": "fail"}
+  ]
+}

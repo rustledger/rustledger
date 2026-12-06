@@ -87,6 +87,8 @@ The extension tells the two apart from the install record the editor keeps for i
 
 Check the Output panel (`View > Output`, select "rustledger" from the dropdown) for LSP logs and error messages.
 
+**"Windows blocked rledger-lsp.exe from starting"**: Windows 11's Smart App Control, or another application control policy (App Control for Business, AppLocker), refuses to run `rledger-lsp.exe` because rustledger's Windows binaries are not code-signed yet. The binary is installed; Windows will not start it. Running it from PowerShell shows `An Application Control policy has blocked this file`, and the CodeIntegrity event log records event 3077. Until the binaries are signed, you can run VS Code with [WSL](https://code.visualstudio.com/docs/remote/wsl) and install the Linux `rledger-lsp` there; whether to change the policy itself is your choice. See [#3355](https://github.com/rustledger/rustledger/issues/3355).
+
 ## Multi-File Support
 
 The LSP automatically discovers your root journal file (`main.beancount`, `ledger.beancount`, etc.) and follows `include` directives for cross-file completions and diagnostics. It searches only inside the workspace folder that holds the opened file (with no workspace folder, the nearest `.git`, `.hg` or `.jj` directory below your home directory, else the file's own directory), and never reads ledgers outside it. Set `rustledger.journalFile` if auto-discovery doesn't find yours, or if your root journal is above the workspace folder.

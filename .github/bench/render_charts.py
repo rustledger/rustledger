@@ -19,8 +19,10 @@ Files in <badges> (the `benchmarks` branch's `.github/badges/`):
 - `bench-history.json` (schema 2): one entry per run with every cell, per
   family (`hledger` journals, `native` shape), size, command, tool and mode:
   `{ms, min_ms, runs, rss_mb, status, reason}`; plus `booking` (per booking
-  method and tool, see run_bench.py), `versions`, `runner`, `crosscheck`
-  and `load_errors`. The nightly run records 10K and 100K and the booking
+  method and tool, with `crosscheck_vs`, each tool's verdict against
+  rledger; entries from before hledger joined have no hledger cells and
+  only the summary `crosscheck`; see run_bench.py), `versions`, `runner`,
+  `crosscheck` and `load_errors`. The nightly run records 10K and 100K and the booking
   ledger, the weekly one 1M. Entries from before Beancount 2 was dropped
   still hold `beancount2` cells; nothing reads them any more.
 - `validation-history.json`, `balance-history.json`: the 10K `check` and
@@ -32,7 +34,7 @@ Files in <badges> (the `benchmarks` branch's `.github/badges/`):
   - `commands-chart`: the README's headline, `check`, `balance` and
     `register` at 100K side by side, a dot each for the cold and warm runs;
   - `booking-chart`: `check` on the lot-heavy ledger once per booking
-    method, rustledger against Beancount 3;
+    method, a row per tool (rustledger, hledger, Beancount 3) in each;
   - `throughput-chart`: transactions per second against journal size,
     log-log, cold flat balance (as hledger's page), and `memory-chart`,
     peak RSS. `throughput-chart.svg` and `memory-chart.svg` (no suffix) are
@@ -320,23 +322,37 @@ def commands_title(rows: list[cs.Row], size: str) -> str:
     return title or f"Time per command on {size} transactions"
 
 
-def booking_title(rows: list[cs.MethodRow], other_label: str = "Beancount 3") -> str:
-    """The booking chart's takeaway, over the methods both tools ran.
+def booking_title(rows: list[cs.MethodRow], tools: list[tuple[str, str]]) -> str:
+    """The booking chart's takeaway: rustledger against the fastest other
+    tool and against Beancount 3 (as on the command chart), each over the
+    methods it has a time for. `tools` lists the other tools fastest first
+    (booking_tools).
 
-    >>> rows = [cs.MethodRow(m, cs.Cell(cold=30), cs.Cell(cold=30 * r, ratio=r))
-    ...         for m, r in (("STRICT", 54.2), ("FIFO", 51.0), ("HIFO", 50.0), ("LIFO", 56.1))]
-    >>> booking_title(rows + [cs.MethodRow("AVERAGE", cs.Cell(cold=35), cs.Cell(note="n/a"))])
-    'rustledger is 50–56× faster than Beancount 3 across booking methods'
-    >>> booking_title(rows[-1:])
+    >>> def row(m, **ratios):
+    ...     return cs.MethodRow(m, {"rustledger": cs.Cell(cold=30), **{
+    ...         k: cs.Cell(cold=30 * r, ratio=r) if r else cs.Cell(note="n/a") for k, r in ratios.items()}})
+    >>> rows = [row("STRICT", hledger=40.1, beancount=54.2), row("FIFO", hledger=31.5, beancount=51.0),
+    ...         row("AVERAGE", hledger=48.0, beancount=None)]
+    >>> tools = [("rustledger", "rustledger"), ("hledger", "hledger"), ("beancount", "Beancount 3")]
+    >>> booking_title(rows, tools)
+    'rustledger is 32–48× faster than hledger and 51–54× faster than Beancount 3 across booking methods'
+    >>> booking_title(rows[:1], tools)
+    'rustledger is 40× faster than hledger and 54× faster than Beancount 3 on STRICT booking'
+    >>> old = [cs.MethodRow("LIFO", {"rustledger": cs.Cell(cold=20), "beancount": cs.Cell(cold=1120, ratio=56.1)})]
+    >>> booking_title(old, [("rustledger", "rustledger"), ("beancount", "Beancount 3")])
     'rustledger is 56× faster than Beancount 3 on LIFO booking'
-    >>> booking_title([])
-    'Booking methods: rustledger and Beancount 3'
+    >>> booking_title([], [("rustledger", "rustledger")])
+    'Booking methods: rustledger against the other tools'
     """
-    ratios = [r.bc.ratio for r in rows if r.bc.ratio]
-    tail = "across booking methods" if len(ratios) > 1 else \
-        f"on {next((r.method for r in rows if r.bc.ratio), '')} booking"
-    title = takeaway_title([(other_label, ratios)], tail)
-    return title or f"Booking methods: rustledger and {other_label}"
+    ratios = {k: [r.cells[k].ratio for r in rows if k in r.cells and r.cells[k].ratio]
+              for k, _ in tools if k != "rustledger"}
+    fastest = next((k for k, _ in tools if k != "rustledger" and ratios[k]), None)
+    named = [k for k, _ in tools if k == fastest or k == "beancount"]
+    named.sort(key=lambda k: k == "beancount")
+    timed = [r.method for r in rows if any(k in r.cells and r.cells[k].ratio for k in named)]
+    tail = "across booking methods" if len(timed) > 1 else f"on {next(iter(timed), '')} booking"
+    title = takeaway_title([(dict(tools)[k], ratios[k]) for k in named], tail)
+    return title or "Booking methods: rustledger against the other tools"
 
 
 def throughput_title(series: list[cs.Series]) -> str:
@@ -425,23 +441,50 @@ def commands_chart(history: list[dict], theme: str) -> str | None:
 
 
 def booking_rows(booking: dict) -> list[cs.MethodRow]:
+    """One row per method, a cell per tool, each other tool's with its
+    multiplier over rustledger's time. Entries from before hledger joined
+    hold rustledger and Beancount cells only; they draw without an hledger row."""
     rows = []
     for m in BOOKING_METHODS:
         cells = booking.get("methods", {}).get(m)
         if not cells:
             continue
-        # Cold only (a cache hit would skip booking, the thing measured), so
-        # the cells carry no warm part and no "no cache" note.
-        rl = _cell("rustledger", "check", {"cold": cells.get("rustledger", {})}, cached=True)
-        bcell = cells.get("beancount", {})
-        if bcell.get("status") == "unsupported":
-            bc = cs.Cell(cached=True, note="not implemented in Beancount")
-        else:
-            bc = _cell("beancount", "check", {"cold": bcell}, cached=True)
-        if rl.cold and bc.cold:
-            bc.ratio = bc.cold / rl.cold
-        rows.append(cs.MethodRow(m, rl, bc))
+        out: dict[str, cs.Cell] = {}
+        for tool, _ in TOOLS:
+            cell = cells.get(tool)
+            if not isinstance(cell, dict):
+                continue
+            # Cold only (a cache hit would skip booking, the thing measured), so
+            # the cells carry no warm part and no "no cache" note.
+            if cell.get("status") == "unsupported":
+                out[tool] = cs.Cell(note=f"not implemented in {TOOL_LABEL[tool].split()[0]}")
+            else:
+                out[tool] = _cell(tool, "check", {"cold": cell}, cached=False)
+        rl = out.get("rustledger")
+        for tool, c in out.items():
+            if tool != "rustledger" and rl and rl.cold and c.cold:
+                c.ratio = c.cold / rl.cold
+        rows.append(cs.MethodRow(m, out))
     return rows
+
+
+def booking_tools(rows: list[cs.MethodRow]) -> list[tuple[str, str]]:
+    """The tools with a cell in any row: rustledger first, the others by
+    speed (geometric mean of their multipliers, over the methods they ran).
+
+    >>> rows = [cs.MethodRow("FIFO", {"rustledger": cs.Cell(cold=20), "beancount": cs.Cell(cold=1100, ratio=55),
+    ...                               "hledger": cs.Cell(cold=700, ratio=35)})]
+    >>> booking_tools(rows)
+    [('rustledger', 'rustledger'), ('hledger', 'hledger'), ('beancount', 'Beancount 3')]
+    """
+    present = [t for t, _ in TOOLS if any(t in r.cells for r in rows)]
+
+    def speed(t: str) -> float:
+        vals = [r.cells[t].ratio for r in rows if t in r.cells and r.cells[t].ratio]
+        return math.exp(sum(math.log(v) for v in vals) / len(vals)) if vals else float("inf")
+
+    present.sort(key=lambda t: (t != "rustledger", speed(t)))
+    return [(t, TOOL_LABEL[t]) for t in present]
 
 
 def booking_chart(history: list[dict], theme: str) -> str | None:
@@ -451,12 +494,17 @@ def booking_chart(history: list[dict], theme: str) -> str | None:
     b = run["booking"]
     n = _size_label(int(b.get("size", 0)))
     rows = booking_rows(b)
+    tools = booking_tools(rows)
+    # Runs from before hledger joined the booking comparison say why it was out.
+    absent = ("Not shown: Tackler does no lot booking, and Ledger has no booking method to set"
+              if "hledger" in dict(tools) else
+              "Only these two: Tackler does no lot booking, and Ledger and hledger match lots differently")
     return cs.booking_chart(
-        theme, rows, booking_title(rows),
+        theme, tools, rows, booking_title(rows, tools),
         [f"check, first run, on a {n}-transaction lot-heavy ledger: repeated buys of four "
          "commodities at varying costs, partial sells matched by each method",
-         "Only these two: Tackler does no lot booking, and Ledger and hledger match lots differently"],
-        footer_parts(run, ["beancount"]))
+         absent],
+        footer_parts(run, [k for k, _ in tools if k != "rustledger"]))
 
 
 def _scaling(history: list[dict], theme: str, field: str) -> str | None:
@@ -572,19 +620,34 @@ def _tps(r: dict | None) -> str:
 
 
 def booking_table(run: dict) -> list[str]:
+    """The booking table: a column per tool (Beancount 3 and hledger each
+    with its multiplier over rustledger's time), and whether each tool's
+    balances agreed with rledger's. An entry from before hledger joined has
+    no hledger cells and only the one `crosscheck` verdict (rledger against
+    beancount); its table keeps the old columns."""
     b = run["booking"]
+    methods = b.get("methods", {})
+    has_hledger = any("hledger" in (methods.get(m) or {}) for m in BOOKING_METHODS)
+    others = [("beancount", "Beancount 3", "Beancount")] + ([("hledger", "hledger", "hledger")] if has_hledger else [])
+    head = "| method | rustledger | " + " | ".join(f"{label} | {short} / rustledger" for _, label, short in others)
     out = [f"#### Booking methods ({_size_label(int(b.get('size', 0)))} transactions, `check`, cold)\n",
-           "| method | rustledger | Beancount 3 | Beancount / rustledger | balances agree |",
-           "|---|---:|---:|---:|---|"]
+           head + " | balances agree |",
+           "|---|---:|" + "---:|---:|" * len(others) + "---|"]
     for m in BOOKING_METHODS:
-        cells = b.get("methods", {}).get(m)
+        cells = methods.get(m)
         if not cells:
             continue
-        rl, bc = cells.get("rustledger", {}), cells.get("beancount", {})
-        ratio = (f"{_ms(bc['ms']) / _ms(rl['ms']):.0f}x"
-                 if rl.get("status") == "ok" and bc.get("status") == "ok" and _ms(rl.get("ms")) else "")
-        bc_text = "not supported" if bc.get("status") == "unsupported" else fmt_cell(bc)
-        out.append(f"| {m} | {fmt_cell(rl)} | {bc_text} | {ratio} | {cells.get('crosscheck', '')} |")
+        rl = cells.get("rustledger", {})
+        row = [m, fmt_cell(rl)]
+        for tool, _, _ in others:
+            c = cells.get(tool, {})
+            ratio = (f"{_ms(c['ms']) / _ms(rl['ms']):.0f}x"
+                     if rl.get("status") == "ok" and c.get("status") == "ok" and _ms(rl.get("ms")) else "")
+            row += ["not supported" if c.get("status") == "unsupported" else fmt_cell(c), ratio]
+        vs = cells.get("crosscheck_vs")
+        agree = (", ".join(f"{TOOL_LABEL[t]}: {v}" for t, v in vs.items()) if vs
+                 else cells.get("crosscheck", ""))
+        out.append("| " + " | ".join(row + [agree]) + " |")
     out.append("")
     return out
 

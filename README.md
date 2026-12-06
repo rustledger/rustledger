@@ -489,7 +489,7 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-light.svg">
-  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), first run, a dot plot on a log time axis with one row per method: a rustledger dot and a Beancount 3 dot joined by a line, each labeled with its time and Beancount's as a multiple of rustledger's; the title states the speedup range" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
+  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), first run, a dot plot on a log time axis with a group of rows per method, one row per tool (rustledger, hledger, Beancount 3): rustledger's dot highlighted, each other tool's dot joined to rustledger's time by a line and labeled with its time and its multiple of rustledger's; the title states how much faster rustledger is than the fastest other tool and than Beancount 3" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
 </picture>
 
 <picture>
@@ -498,7 +498,7 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
   <img alt="Transactions per second against journal size (10K, 100K, 1M), log-log, one line per tool, each named with its rate at its last point, flat balance report, first run; the title states rustledger's rate at the largest size against the fastest other tool's and Beancount 3's" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/throughput-chart.png" width="100%">
 </picture>
 
-<sub>Benchmarks run nightly (10K and 100K transactions, the booking ledger) and weekly (1M), built from `main` exactly as the release ships it (release profile, mimalloc, PGO). The command chart uses hledger's synthetic 100K-transaction journal (the one hledger's own [comparison](https://hledger.org/PERFORMANCE.html#other-apps) uses), converted for the beancount-syntax tools. Cold: caches off, every run parses the whole file. Warm: each tool's own load cache on, as in everyday use (Ledger, hledger and Tackler have none). The booking chart compares only rustledger and Beancount 3: Tackler does no lot booking, and Ledger and hledger match lots differently. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
+<sub>Benchmarks run nightly (10K and 100K transactions, the booking ledger) and weekly (1M), built from `main` exactly as the release ships it (release profile, mimalloc, PGO). The command chart uses hledger's synthetic 100K-transaction journal (the one hledger's own [comparison](https://hledger.org/PERFORMANCE.html#other-apps) uses), converted for the beancount-syntax tools. Cold: caches off, every run parses the whole file. Warm: each tool's own load cache on, as in everyday use (Ledger, hledger and Tackler have none). The booking chart compares rustledger, hledger 2 and Beancount 3, each set to the same booking method and required to agree on every balance: Tackler does no lot booking, and Ledger has no booking method to set. Wall-clock on shared CI runners, so expect about ±15% noise. [View workflow →](https://github.com/rustledger/rustledger/actions/workflows/bench.yml)</sub>
 
 <details>
 <summary><strong>Benchmark details</strong></summary>
@@ -508,7 +508,7 @@ See [LSP setup guide](crates/rustledger-lsp/README.md) for VS Code, Neovim, Heli
 - **check**: parse and validate, report nothing (`rledger check`, `bean-check`, `hledger check`, Tackler with no reports; Ledger has no validating command)
 - **balance**: parse and compute each account's flat balance
 - **register**: parse and print every posting with running totals
-- **Booking methods**: `check` on a seeded, lot-heavy ledger (repeated buys at varying costs, partial sells) once per `booking_method`, with both tools required to load it cleanly and agree on every balance (Beancount does not implement AVERAGE, so that row is rustledger only)
+- **Booking methods**: `check` on a seeded, lot-heavy ledger (repeated buys at varying costs, partial sells) once per `booking_method`, against Beancount 3 and hledger 2 (the same transactions as an hledger journal, the method as its `lots:` cost basis method), every tool required to load it cleanly and agree with rustledger on every balance (Beancount does not implement AVERAGE, so that row is rustledger and hledger only)
 
 **Full comparison:** [Performance](docs/reference/performance.md) has the method, the tables at 10K, 100K and 1M transactions (flat balance, print, register and check, first run and cached, with peak memory), and the caveats, modeled on [hledger's comparison](https://hledger.org/PERFORMANCE.html#other-apps).
 

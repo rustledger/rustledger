@@ -10,7 +10,7 @@ rustledger uses multiple benchmarking systems for different purposes:
 |--------|---------|-------------|
 | **Criterion** | Micro-benchmarks for components | Local development, PR validation |
 | **PR Benchmarks** | Quick comparison on pull requests | Automatic on PRs touching Rust code |
-| **CI Comparison** | Compare against ledger, hledger, Tackler and Beancount 3 on hledger's journals; Beancount 3 per booking method | Nightly (10K, 100K), weekly (1M), release validation |
+| **CI Comparison** | Compare against ledger, hledger, Tackler and Beancount 3 on hledger's journals; hledger 2 and Beancount 3 per booking method | Nightly (10K, 100K), weekly (1M), release validation |
 | **Instruction counts** | Deterministic regression signal (cachegrind) | Nightly, on PRs, and locally via `scripts/instr-bench.py` |
 | **Local Script** | Quick full-tool comparison | Before submitting performance PRs |
 
@@ -148,9 +148,13 @@ history records it as `versions.rustledger_build`, and the charts' versions line
   prices), for rledger and beancount only.
 - The booking-method ledger, `.github/bench/gen_booking.py N METHOD --seed S`: seeded buys of four
   commodities at varying costs and partial sells, one variant per `booking_method` (STRICT, FIFO,
-  LIFO, HIFO, AVERAGE; STRICT's sells name their lots). `check` only, cold only, rledger and
-  beancount only. Each method must load without errors in both and both must agree on every
-  balance, or the job fails; Beancount's AVERAGE, which it does not implement, must fail with
+  LIFO, HIFO, AVERAGE; STRICT's sells name their lots), and with `--hledger` the same transactions
+  as an hledger 2 journal, the method as the brokerage account's `lots:` tag (STRICT as `SPECID`,
+  each sell selecting its lots by `{DATE, COST}`). `check` only (`hledger check`, whose default
+  `lots` check books every sale), cold only, rledger, beancount and hledger. Each method must load
+  without errors in every tool, and each tool must agree with rledger on every balance (hledger
+  also on every sale's gain; AVERAGE's to the cent, `BOOKING_ROUNDED_GAINS` in `run_bench.py`
+  says why), or the job fails; Beancount's AVERAGE, which it does not implement, must fail with
   exactly that error (`KNOWN_UNSUPPORTED` in `run_bench.py`).
 
 **Commands** (where the tool has one): flat balance (`rledger report FILE balances`,
@@ -486,7 +490,8 @@ and a `NAME.png` fallback:
 
 - `commands-chart` - the README's headline: `check`, `balance` and `register` at 100K side by
   side, a dot per run (hollow cold, solid warm) on one log time axis
-- `booking-chart` - `check` on the booking ledger per booking method, rustledger and Beancount 3
+- `booking-chart` - `check` on the booking ledger per booking method, rustledger, hledger and
+  Beancount 3, a row per tool within each method
 - `throughput-chart`, `memory-chart` - every size, one line per tool
 - `performance-tables.md` - the result tables (also in each run's job summary)
 

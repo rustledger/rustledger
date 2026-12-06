@@ -99,7 +99,7 @@
         "rustledger.checkForUpdates": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically check for extension updates on startup"
+          "description": "For an extension installed from a .vsix file, check GitHub Releases for a newer version on startup. An extension installed from an extension marketplace (such as Open VSX) is updated by the editor, and this check is skipped."
         },
         "rustledger.amountColors": {
           "type": "boolean",
@@ -133,7 +133,7 @@
     "build": "npm run typecheck && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
     "watch": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --watch",
     "package": "npm run build && vsce package --no-dependencies -o rustledger-vscode.vsix",
-    "test": "esbuild src/extension.ts --bundle --outfile=out/extension.test.cjs --external:vscode --external:vscode-languageclient/node --format=cjs --platform=node && node --test test/*.test.cjs"
+    "test": "esbuild src/extension.ts --bundle --outfile=out/extension.test.cjs --external:vscode --external:vscode-languageclient/node --format=cjs --platform=node && esbuild src/installSource.ts --bundle --outfile=out/installSource.test.cjs --format=cjs --platform=node && node --test test/*.test.cjs"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"

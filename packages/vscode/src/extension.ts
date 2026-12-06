@@ -14,6 +14,7 @@ import type {
   DynamicFeature,
   StaticFeature,
 } from "vscode-languageclient/node";
+import { detectInstallSource } from "./installSource";
 
 const INSTALL_URL =
   "https://rustledger.github.io/getting-started/installation.html";
@@ -211,6 +212,42 @@ async function downloadFile(url: string, dest: string): Promise<void> {
       file.on("error", reject);
     }).on("error", reject);
   });
+}
+
+// Whether the editor itself keeps this install up to date: true for a gallery
+// install (Open VSX, or whatever marketplace the editor uses), false for a
+// `.vsix` install and whenever the editor's record cannot be read. See
+// `installSource.ts` for the signal and why it is not the gallery id.
+function isEditorManaged(context: vscode.ExtensionContext): boolean {
+  const source = detectInstallSource(
+    context.extension.id,
+    context.extensionPath,
+    context.globalStorageUri?.fsPath,
+  );
+  outputChannel?.appendLine(`Extension install source: ${source}`);
+  return source === "gallery";
+}
+
+// The explicit "Check for Updates" command on a gallery install.
+//
+// Installing the GitHub `.vsix` over it would turn it into a `.vsix` install,
+// which the editor then stops updating, so this hands over to the editor's own
+// update check instead.
+async function explainEditorManagedUpdates(): Promise<void> {
+  const check = "Check for Extension Updates";
+  const result = await vscode.window.showInformationMessage(
+    `rustledger was installed from ${vscode.env.appName}'s extension marketplace, so ${vscode.env.appName} keeps it up to date.`,
+    check,
+  );
+  if (result === check) {
+    try {
+      await vscode.commands.executeCommand(
+        "workbench.extensions.action.checkForUpdates",
+      );
+    } catch (error) {
+      outputChannel?.appendLine(`Could not run the editor's update check: ${error}`);
+    }
+  }
 }
 
 async function checkForUpdates(
@@ -565,6 +602,10 @@ export async function activate(
   const updateCommand = vscode.commands.registerCommand(
     "rustledger.checkForUpdates",
     async () => {
+      if (isEditorManaged(context)) {
+        await explainEditorManagedUpdates();
+        return;
+      }
       outputChannel?.appendLine("Checking for updates...");
       await checkForUpdates(context);
     },
@@ -625,10 +666,17 @@ export async function activate(
 
   await startClientsForOpenDocuments();
 
-  // Check for updates in background (don't await) if enabled
+  // Check GitHub for a newer `.vsix` in the background (don't await) if
+  // enabled, and only for an install the editor does not update itself.
   const config = vscode.workspace.getConfiguration("rustledger");
   if (config.get<boolean>("checkForUpdates", true)) {
-    checkForUpdates(context);
+    if (isEditorManaged(context)) {
+      outputChannel?.appendLine(
+        `Installed from ${vscode.env.appName}'s extension marketplace; ${vscode.env.appName} manages updates`,
+      );
+    } else {
+      checkForUpdates(context);
+    }
   }
 }
 

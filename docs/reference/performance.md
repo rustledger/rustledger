@@ -176,23 +176,23 @@ Each app's flat balance against hledger's, row by row (see [Checking the outputs
 ### Booking methods
 
 `check` on the [booking ledger](#a-booking-method-ledger) at 10K transactions, cold, once per
-method. Measured 2026-12-05 ([run](https://github.com/rustledger/rustledger/actions/runs/47579096717))
-on the same runner, rustledger built as shipped. Both tools report the same balance for every
-account in every method they both run.
+method. Measured 2026-12-06 ([run](https://github.com/rustledger/rustledger/actions/runs/47624888937),
+the first to time hledger) on the same runner, rustledger built as shipped. Every tool reports the
+same balance as rustledger for every account in every method it runs, and hledger the same gain
+for every sale (AVERAGE to the cent, see [A booking-method ledger](#a-booking-method-ledger)).
 
-| method | rustledger | Beancount 3 | Beancount / rustledger |
-|---|---:|---:|---:|
-| STRICT | 0.03s, 48 MB | 1.5s, 66 MB | 51x |
-| FIFO | 0.03s, 48 MB | 1.3s, 60 MB | 52x |
-| LIFO | 0.03s, 48 MB | 1.4s, 60 MB | 55x |
-| HIFO | 0.03s, 46 MB | 1.4s, 60 MB | 50x |
-| AVERAGE | 0.03s, 44 MB | not implemented |  |
+| method | rustledger | Beancount 3 | Beancount / rustledger | hledger | hledger / rustledger |
+|---|---:|---:|---:|---:|---:|
+| STRICT | 0.03s, 48 MB | 1.7s, 66 MB | 62x | 1.8s, 134 MB | 66x |
+| FIFO | 0.02s, 46 MB | 1.5s, 60 MB | 62x | 1.0s, 109 MB | 43x |
+| LIFO | 0.02s, 46 MB | 1.6s, 60 MB | 67x | 1.0s, 109 MB | 44x |
+| HIFO | 0.02s, 46 MB | 1.5s, 60 MB | 60x | 1.1s, 109 MB | 44x |
+| AVERAGE | 0.03s, 45 MB | not implemented | | 2.0s, 356 MB | 60x |
 
-Every method takes rustledger about the same time, and Beancount 50-55x as long.
-
-hledger 2 joins this comparison from the first benchmark run after it was added; until a run has
-measured it, this table has no hledger column (the latest run's `performance-tables.md` on the
-`benchmarks` branch has one as soon as it does).
+Every method takes rustledger about the same time, and Beancount 60-67x as long. hledger is
+faster than Beancount on FIFO, LIFO and HIFO (43-44x rustledger's time) and about as fast on
+STRICT, where each sale names its lots (SPECID); its AVERAGE takes twice its FIFO time and three
+times its memory.
 
 ## Method
 
@@ -303,7 +303,7 @@ its automatic lot labels never come into play.
   account as their sum; every other method's gains are whole cents in both tools and are compared
   exactly.
 - **10K transactions.** Beancount takes about 1.7 seconds a method there (about 65 seconds at 100K,
-  where the open lots grow tenfold), and hledger about 1 second, so the five methods with their
+  where the open lots grow tenfold), and hledger 1-2 seconds, so the five methods with their
   repeated runs fit in the nightly in about three minutes; and 10K already gives every sale
   hundreds of lots to choose from.
 

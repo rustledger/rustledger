@@ -242,8 +242,13 @@ def run(root: Path, out: Path, multiplier: int, cargo_args: list[str], plant: bo
             start = time.monotonic()
             log_path = out / "logs" / f"{crate}.log"
             with open(log_path, "w", encoding="utf-8") as log:
+                # cargo and the tests write UTF-8. Decoding with the locale's
+                # encoding (cp1252 on Windows) turned a non-ASCII byte into
+                # U+FFFD, which the cp1252 console then refused to print: the
+                # Windows deep run crashed with UnicodeEncodeError (#3343).
                 proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, text=True, errors="replace")
+                                        stderr=subprocess.STDOUT, encoding="utf-8",
+                                        errors="replace")
                 assert proc.stdout is not None
                 for line in proc.stdout:
                     sys.stdout.write(line)
@@ -564,4 +569,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Echoed test output is UTF-8 whatever the console's code page is (#3343).
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

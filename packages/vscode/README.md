@@ -1,5 +1,7 @@
 # rustledger for VS Code
 
+[![Open VSX](https://img.shields.io/open-vsx/v/rustledger/rustledger-vscode)](https://open-vsx.org/extension/rustledger/rustledger-vscode)
+
 Thin VS Code client for `rledger-lsp` — all language features are provided by the LSP server.
 
 ## Requirements
@@ -19,7 +21,17 @@ cargo install rustledger-lsp
 
 ## Installation
 
-Download `rustledger-vscode.vsix` from the [latest release](https://github.com/rustledger/rustledger/releases/latest), then install:
+### VSCodium, Cursor, Windsurf, Gitpod, Theia, Eclipse Che (Open VSX)
+
+The extension is published on [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode), the extension marketplace these editors use. Search for "rustledger" in the Extensions view, or from a terminal:
+
+```bash
+codium --install-extension rustledger.rustledger-vscode
+```
+
+### Microsoft VS Code (`.vsix`)
+
+Microsoft VS Code installs only from Microsoft's Marketplace, where the extension is not published. Download `rustledger-vscode.vsix` from the [latest release](https://github.com/rustledger/rustledger/releases/latest), then install:
 
 ```bash
 code --install-extension rustledger-vscode.vsix
@@ -53,18 +65,23 @@ All features are provided by `rledger-lsp`:
 | `rustledger.rootSearchMaxFiles` | `512` | Most files read while auto-discovering the root journal (1 to 100,000) |
 | `rustledger.rootSearchMaxBytes` | `67108864` | Most bytes read while auto-discovering the root journal, 64 MiB by default (1 to 1 GiB) |
 | `rustledger.amountColors` | `true` | Show a color swatch beside each amount for its sign (the swatch can disturb `rledger format` alignment) |
-| `rustledger.checkForUpdates` | `true` | Check for extension updates on startup |
+| `rustledger.checkForUpdates` | `true` | For a `.vsix` install, check GitHub Releases for a newer version on startup (an Open VSX install is updated by the editor) |
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
 | `rustledger: Restart Language Server` | Restart the LSP server (useful after updating `rledger-lsp`) |
-| `rustledger: Check for Updates` | Check for a newer version of the extension |
+| `rustledger: Check for Updates` | Check GitHub Releases for a newer version (`.vsix` installs); for an Open VSX install, hands over to the editor's own update check |
 
 ## Auto-Update
 
-The extension automatically checks for updates on startup. When a new version is available, you'll see a notification with an "Update" button that downloads and installs the latest version directly from GitHub Releases.
+How the extension is updated depends on how it was installed:
+
+- **From Open VSX** (or any extension marketplace your editor uses): the editor updates it, like any other extension. The extension's own update check stays quiet, and `rustledger: Check for Updates` points you to the editor's update check instead.
+- **From a `.vsix` file**: nothing else updates it, so on startup the extension checks [GitHub Releases](https://github.com/rustledger/rustledger/releases/latest) for a newer version and offers to download and install it. Run `rustledger: Check for Updates` to check on demand, or set `rustledger.checkForUpdates` to `false` to turn the startup check off.
+
+The extension tells the two apart from the install record the editor keeps for it (`extensions.json`). If it cannot read that record, it behaves as for a `.vsix` install and checks GitHub.
 
 ## Troubleshooting
 

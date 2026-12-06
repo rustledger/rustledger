@@ -47,13 +47,17 @@ rledger-lsp --version
 
 ## Editor Setup
 
-### VS Code
+### VS Code and VS Code-based editors
 
-Download `rustledger-vscode.vsix` from the [latest release](https://github.com/rustledger/rustledger/releases/latest) and install:
+**VSCodium, Cursor, Windsurf, Gitpod, Theia, Eclipse Che:** install `rustledger.rustledger-vscode` from [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode) (search for "rustledger" in the Extensions view, or `codium --install-extension rustledger.rustledger-vscode`). The editor keeps it up to date.
+
+**Microsoft VS Code:** it installs only from Microsoft's Marketplace, where the extension is not published. Download `rustledger-vscode.vsix` from the [latest release](https://github.com/rustledger/rustledger/releases/latest) and install:
 
 ```bash
 code --install-extension rustledger-vscode.vsix
 ```
+
+A `.vsix` install checks GitHub Releases for newer versions itself (`rustledger.checkForUpdates`); see the [extension README](https://github.com/rustledger/rustledger/tree/main/packages/vscode#auto-update).
 
 The extension provides syntax highlighting and automatically connects to `rledger-lsp` for completions, diagnostics, hover, and more. If `rledger-lsp` is not installed, it will prompt you to install it.
 
@@ -100,9 +104,9 @@ If you would rather not put the server on PATH, set `rustledger.server.path`
 to an absolute path instead.
 
 The extension's built-in update check is **disabled by default in the Nix
-build**. Elsewhere it offers to download a newer `.vsix` from GitHub and
-install it, which would place a second copy outside Nix and quietly detach the
-extension from your configuration. Re-enable `rustledger.checkForUpdates` if
+build**. On a `.vsix` install it offers to download a newer `.vsix` from
+GitHub and install it; here that would place a second copy outside Nix and
+quietly detach the extension from your configuration. Re-enable `rustledger.checkForUpdates` if
 you want that behavior anyway.
 
 ### Neovim (nvim-lspconfig)

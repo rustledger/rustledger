@@ -8,6 +8,7 @@ Parse and validate your ledger faster than Python beancount.
 
 [![crates.io](https://img.shields.io/crates/v/rustledger)](https://crates.io/crates/rustledger)
 [![npm](https://img.shields.io/npm/v/@rustledger/wasm)](https://www.npmjs.com/package/@rustledger/wasm)
+[![Open VSX](https://img.shields.io/open-vsx/v/rustledger/rustledger-vscode)](https://open-vsx.org/extension/rustledger/rustledger-vscode)
 [![Packaging status](https://repology.org/badge/tiny-repos/rustledger.svg)](https://repology.org/project/rustledger/versions)
 [![docs.rs](https://img.shields.io/docsrs/rustledger-core)](https://docs.rs/rustledger-core)
 
@@ -29,7 +30,7 @@ ______________________________________________________________________
 | **No dependencies** | No Python runtime, no libraries to install |
 | **Drop-in replacement** | Compatible `bean-*` CLI commands for easy migration |
 | **Full compatibility** | Parses any valid beancount file |
-| **Editor support** | LSP server for VS Code, Neovim, Helix, and more |
+| **Editor support** | LSP server for VS Code, Neovim, Helix, and more, plus an [editor extension](#install) for VS Code, VSCodium, Cursor and other VS Code-based editors |
 | **AI-ready** | MCP server for AI assistants, plus `ag-rledger` — an agent-native CLI with JSON envelopes |
 | **Runs anywhere** | WebAssembly support for browser and Node.js |
 | **Better errors** | Detailed error messages with source locations |
@@ -87,6 +88,7 @@ ______________________________________________________________________
 | **Binaries** | [GitHub Releases](https://github.com/rustledger/rustledger/releases) |
 | **npm (WASM)** | `npm install @rustledger/wasm` |
 | **npm (MCP)** | `npx @rustledger/mcp-server` ([Model Context Protocol](https://modelcontextprotocol.io) server) |
+| **Editor extension** | VSCodium, Cursor, Windsurf and other Open VSX editors: [`rustledger.rustledger-vscode`](https://open-vsx.org/extension/rustledger/rustledger-vscode) from the Extensions view. Microsoft VS Code: `rustledger-vscode.vsix` from [GitHub Releases](https://github.com/rustledger/rustledger/releases/latest) ([setup](packages/vscode/README.md#installation)) |
 
 <sub>Missing your platform? [Open an issue](https://github.com/rustledger/rustledger/issues/new) to request it.</sub>
 

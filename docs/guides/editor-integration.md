@@ -26,7 +26,13 @@ cargo install rustledger-lsp
 
 ### 2. Install the extension
 
-Download `rustledger-vscode.vsix` from the [latest release](https://github.com/rustledger/rustledger/releases/latest) and install:
+**VSCodium, Cursor, Windsurf, Gitpod, Theia, Eclipse Che:** the extension is on [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode), the marketplace these editors use. Search for "rustledger" in the Extensions view, or:
+
+```bash
+codium --install-extension rustledger.rustledger-vscode
+```
+
+**Microsoft VS Code:** it installs only from Microsoft's Marketplace, where the extension is not published, so install the `.vsix` instead. Download `rustledger-vscode.vsix` from the [latest release](https://github.com/rustledger/rustledger/releases/latest) and install:
 
 ```bash
 code --install-extension rustledger-vscode.vsix
@@ -55,13 +61,14 @@ Add to your `.vscode/settings.json`:
 | `rustledger.journalFile` | `""` | Root journal file (auto-discovered inside the workspace folder if empty; the only way to use a root above the workspace) |
 | `rustledger.rootSearchMaxFiles` | `512` | Most files auto-discovery reads (1 to 100,000) |
 | `rustledger.rootSearchMaxBytes` | `67108864` | Most bytes auto-discovery reads, 64 MiB (1 to 1 GiB) |
-| `rustledger.checkForUpdates` | `true` | Check for extension updates on startup |
+| `rustledger.checkForUpdates` | `true` | For a `.vsix` install, check GitHub Releases for a newer version on startup |
 
-### Auto-Update
+### Updates
 
-The extension automatically checks for updates on startup and notifies you when a new version is available. Updates are downloaded directly from GitHub Releases. To disable, set `rustledger.checkForUpdates` to `false`.
+- **Installed from Open VSX:** your editor updates the extension like any other. The extension's own GitHub update check stays quiet, and "rustledger: Check for Updates" hands over to the editor's update check.
+- **Installed from a `.vsix`:** the extension checks GitHub Releases on startup and offers to download and install a newer version. Check on demand with `Ctrl+Shift+P` → "rustledger: Check for Updates"; turn the startup check off with `rustledger.checkForUpdates: false`.
 
-You can also manually check via: `Ctrl+Shift+P` → "rustledger: Check for Updates"
+If the extension cannot tell how it was installed, it checks GitHub, so a `.vsix` install is never left without updates.
 
 ### Features
 

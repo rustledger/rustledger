@@ -336,9 +336,11 @@ what `rledger` links (`scripts/release-sbom.sh`; `rledger-lsp` is not covered ye
 
 `rustledger-vscode.vsix` is built and attached to the release. The extension version is auto-synced from the release tag (e.g., `v0.14.0` → extension version `0.14.0`).
 
-Distributed through the GitHub Release and [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode) (VSCodium, Cursor, Windsurf, Gitpod, Theia), not the VS Code Marketplace. The `openvsx-publish.yml` workflow uploads the release's own vsix, checked against its `.sha256` and its version against the tag, so both channels serve the same bytes. It runs on a published release (or a dispatch naming a tag), so a dry run of `release-build.yml` never reaches it. It authenticates with Open VSX trusted publishing, no token; see [Trusted Publishing](#trusted-publishing) for why it is a workflow of its own. Users of the GitHub vsix rely on the extension's built-in auto-update.
+Distributed through the GitHub Release and [Open VSX](https://open-vsx.org/extension/rustledger/rustledger-vscode) (VSCodium, Cursor, Windsurf, Gitpod, Theia), not the VS Code Marketplace. The `openvsx-publish.yml` workflow uploads the release's own vsix, checked against its `.sha256` and its version against the tag, so both channels serve the same bytes. It runs on a published release (or a dispatch naming a tag), so a dry run of `release-build.yml` never reaches it. It authenticates with Open VSX trusted publishing, no token; see [Trusted Publishing](#trusted-publishing) for why it is a workflow of its own. Open VSX installs are updated by the editor; users of the GitHub vsix rely on the extension's built-in update check, which stays quiet on an Open VSX install.
 
 #### Open VSX setup (one-time, maintainer)
+
+Done on 2026-12-06: the `rustledger` namespace was granted via [EclipseFdn/open-vsx.org#16771](https://github.com/EclipseFdn/open-vsx.org/issues/16771), and the trusted publisher is registered (owner `rustledger`, repository `rustledger`, workflow `openvsx-publish.yml`, no environment). The steps are kept as reference, for re-creating the registration or setting up another namespace.
 
 1. Sign in at <https://open-vsx.org> with the GitHub account that will own the namespace, and sign the Eclipse Foundation Open VSX Publisher Agreement (Settings → Profile; it needs an Eclipse account linked to that GitHub account).
 1. Create an access token: Settings → Access Tokens → Generate New Token.
@@ -352,6 +354,16 @@ Distributed through the GitHub Release and [Open VSX](https://open-vsx.org/exten
    ```
 1. Register the trusted publisher: <https://open-vsx.org/user-settings/trusted-publishers> → namespace `rustledger` → GitHub Actions, with owner `rustledger`, repository `rustledger`, workflow filename `openvsx-publish.yml`, no environment. Names are matched exactly, case included.
 1. Revoke the access token (Settings → Access Tokens). Nothing uses it from here on.
+
+#### Re-publishing a version
+
+If the release-triggered run failed, or a version is missing from Open VSX, dispatch the workflow with the tag:
+
+```bash
+gh workflow run openvsx-publish.yml -f tag=vX.Y.Z
+```
+
+It publishes that release's own vsix, so it is safe to repeat: `--skip-duplicate` keeps the run green when the version is already there.
 
 Keep at least one version of the extension on Open VSX: if every version is deleted, the trusted-publisher registration silently stops working. Registrations cannot be edited; to change one, delete it and register again.
 

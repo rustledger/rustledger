@@ -88,7 +88,7 @@ COMMAND_TITLES = {
     "check": "Check (validate, no report)",
 }
 # Why a tool has no number for a command, where that is by design.
-NO_COMMAND = {("ledger", "check"): "no check command"}
+NO_COMMAND: dict[tuple[str, str], str] = {}  # (tool, command) -> note, for a tool with no such command
 
 
 def _ms(value) -> float:

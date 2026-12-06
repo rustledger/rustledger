@@ -136,9 +136,9 @@ class Tool:
 TOOLS = [
     Tool("rustledger", "rustledger", "beancount", True, ("hledger", "native")),
     Tool("ledger", "Ledger", "journal", False,
-         notes={"check": "no validating command: `ledger accounts`, which the "
-                "old chart used, only lists accounts (ledger does balance each "
-                "transaction while parsing, but nothing more)",
+         notes={"check": "`ledger source`: parses the journal and checks it for "
+                "errors (balancing, balance assertions), printing nothing when "
+                "it is clean",
                 "balance": "`--flat` lists each account's subaccount-inclusive "
                 "total (not its own balance, as the others do), slightly more work"}),
     Tool("hledger", "hledger", "journal", False),
@@ -180,8 +180,12 @@ def tool_argv(tool: str, command: str, files: dict[str, Path], bins: Bins, workd
         return [str(bins.bc3 / "bean-query"), b, query]
     if tool == "ledger":
         # --args-only: no ~/.ledgerrc or LEDGER_* environment.
-        sub = {"balance": ["balance", "--flat"], "print": ["print"], "register": ["register"]}
-        return None if command == "check" else [bins.ledger, "--args-only", "-f", j, *sub[command]]
+        # `source` checks the -f journal and exits non-zero on an error,
+        # printing nothing when it is clean (`ledger source FILE` without -f
+        # refuses: "No journal file was specified").
+        sub = {"balance": ["balance", "--flat"], "print": ["print"], "register": ["register"],
+               "check": ["source"]}
+        return [bins.ledger, "--args-only", "-f", j, *sub[command]]
     if tool == "hledger":
         # -n: no hledger.conf.
         return [bins.hledger, "-n", "-f", j, command]

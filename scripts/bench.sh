@@ -102,7 +102,7 @@ hyperfine \
   --export-json "$TMPDIR/validation.json" \
   --command-name 'rustledger' "./target/release/rledger check $TMPDIR/benchmark.beancount" \
   --command-name 'beancount' "bean-check $TMPDIR/benchmark.beancount" \
-  --command-name 'ledger' "ledger -f $TMPDIR/benchmark.ledger accounts" \
+  --command-name 'ledger' "ledger -f $TMPDIR/benchmark.ledger source" \
   --command-name 'hledger' "hledger check -f $TMPDIR/benchmark.ledger"
 
 echo ""

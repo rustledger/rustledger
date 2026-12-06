@@ -101,9 +101,12 @@ Validate the file and report nothing (Ledger: `ledger source`, see [Commands](#c
 | rustledger (cached) | <0.01s, 28 MB | 0.06s, 112 MB | 0.30s¹, 871 MB |
 | rustledger | 0.01s, 52 MB | 0.11s, 145 MB | 0.71s¹, 859 MB |
 | Tackler | 0.02s, 37 MB | 0.15s, 152 MB | 1.1s¹, 1.1 GB |
+| Ledger | 0.07s, 38 MB | 0.71s, 298 MB | not yet measured² |
 | hledger | 0.18s, 99 MB | 2.0s, 505 MB | 21s¹, 5.2 GB |
 | Beancount 3 (cached) | 0.20s, 71 MB | 2.4s, 511 MB | 34s¹, 4.6 GB |
 | Beancount 3 | 0.64s, 61 MB | 8.1s¹, 360 MB | 92s¹, 3.2 GB |
+
+² Ledger's 10K and 100K check are from the 2026-12-06 run ([47612535476](https://github.com/rustledger/rustledger/actions/runs/47612535476)), the first to time `ledger source`; the weekly 1M run has not measured it yet.
 
 ### Throughput, first run
 
@@ -149,7 +152,9 @@ Check:
   against 2.4s at 100K, 0.78s against 26s at 1M) and 45-132x Beancount (10s and 103s).
 - **Ledger grows superlinearly** on these journals, as hledger's page found: its balance takes 0.35s
   at 10K, 47s at 100K and is killed at 1M; its print and register need 3.8 GB at 10K and are killed
-  over 10 GB at 100K.
+  over 10 GB at 100K. Its parse is not the cause: `ledger source` checks the same journal in 0.07s at
+  10K and 0.71s at 100K, linear and second only to rustledger and Tackler, so the growth is in the
+  reports.
 - **hledger and Beancount scale linearly.** hledger's register is its slowest report (119s at 1M);
   Beancount's register is killed at 1M.
 - **Memory at 1M:** rustledger 844 MB (873 MB cached), Tackler 1.1 GB, Beancount 3.2 GB (4.7 GB

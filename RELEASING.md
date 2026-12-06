@@ -77,6 +77,15 @@ before:
   version — which is what happened between v0.16.5 and v0.21.0. Also check
   `BuildRequires: rust >= X.Y` against `[workspace.package].rust-version`: an
   out-of-date pin makes COPR fail at parse time on edition2024 syntax (#927).
+- **`.claude-plugin/marketplace.json`** — the Claude Code plugin that serves
+  the agent skill (`rledger@rustledger`). Set the `rledger` entry's `version`
+  to the new version and its `source.ref` to the new tag (`"0.22.0"` and
+  `"v0.22.0"`). Claude Code installs the skill from that tag, so plugin users
+  get the skill that matches the released `rledger`, and it offers an update
+  only when `version` changes. `skill_drift_test` fails the release PR if
+  either still names the old version, and `release-build.yml`'s
+  validate-version job refuses the tag. Until the tag is pushed, an install
+  from `main` cannot find the ref, so push the tag promptly after merging.
 - **Nine standalone lockfiles.** Every `Cargo.lock` outside the root belongs
   to a nested project that is not a workspace member — the four `fuzz`
   targets, three test fixtures (the two `sample_stub`s and the plugin

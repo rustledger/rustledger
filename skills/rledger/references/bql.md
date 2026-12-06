@@ -6,6 +6,12 @@ Every query below was run against the complete ledger in
 column and function, is the
 [BQL reference](https://github.com/rustledger/rustledger/blob/main/docs/reference/bql.md).
 
+Contents: [the model](#the-model-one-row-per-posting) ·
+[shape of a query](#shape-of-a-query) · [columns](#columns-you-will-use) ·
+[functions](#functions-you-will-use) · [matching](#matching) ·
+[shortcuts](#shortcuts) · [tested examples](#tested-examples) ·
+[output for programs](#output-for-programs)
+
 ```bash
 rledger query ledger.beancount "QUERY"
 rledger query -f json ledger.beancount "QUERY"

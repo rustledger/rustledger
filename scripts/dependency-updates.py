@@ -391,6 +391,15 @@ def check_pins() -> Section:
 
 # -------------------------------------------------------------------------- npm
 
+# npm packages whose version is a compatibility floor, not a dependency to keep
+# current. `@types/vscode` must stay <= `engines.vscode` (vsce refuses
+# otherwise), and `engines.vscode` is the oldest editor the extension installs
+# on: raising it to 1.146 (#3022) shut out VSCodium, Cursor and Windsurf, which
+# track older VS Code releases and install from Open VSX. Raise it only when the
+# extension needs a newer API and the Open VSX editors have caught up.
+NPM_HELD = {"@types/vscode": "tracks `engines.vscode`, the oldest editor supported"}
+
+
 def npm_outdated(pkg_dir: Path) -> list[list[str]]:
     manifest = json.loads((pkg_dir / "package.json").read_text())
     lock = json.loads((pkg_dir / "package-lock.json").read_text())
@@ -404,7 +413,7 @@ def npm_outdated(pkg_dir: Path) -> list[list[str]]:
             cur = entry["version"]
             enc = name.replace("/", "%2F")
             latest = str(http_json(f"https://registry.npmjs.org/{enc}/latest")["version"])
-            if is_newer(latest, cur):
+            if is_newer(latest, cur) and name not in NPM_HELD:
                 rows.append([f"`{name}`", f"`packages/{pkg_dir.name}`", cur, latest, bump_kind(cur, latest)])
     return rows
 
@@ -421,6 +430,8 @@ def check_npm() -> Section:
             sec.errors.append(f"`packages/{d.name}`: {e}")
     sec.notes.append(f"{len(dirs)} npm packages. `vscode`: a lockfile change must also refresh "
                      "`npmDepsHash` in `flake.nix` (`just nix-refresh-vscode-hash`).")
+    for name, why in NPM_HELD.items():
+        sec.notes.append(f"Held: `{name}` ({why}).")
     return sec
 
 

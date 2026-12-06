@@ -32,13 +32,21 @@ beside it:
 - Data (booking, `--booking-size`). `gen_booking.py N METHOD`: a seeded,
   lot-heavy ledger (repeated buys of four commodities at varying costs,
   partial sells), one variant per booking method (STRICT, FIFO, LIFO, HIFO,
-  AVERAGE) set by `option "booking_method"`. Only `check`, only cold (a cache
-  hit would skip booking), rledger and beancount only: Tackler does no lot
-  booking, and ledger and hledger match lots differently. Every method must
-  load without errors in both tools and both must agree on every account's
-  balance (the realized gains depend on the lots chosen), or the run fails;
-  the one exception is `KNOWN_UNSUPPORTED`, a method a tool does not
-  implement, which must fail with exactly that tool's own error for it.
+  AVERAGE) set by `option "booking_method"`, and `gen_booking.py N METHOD
+  --hledger`, the same transactions as an hledger 2 journal whose
+  brokerage account carries the matching cost basis method (`lots:` tag;
+  STRICT is SPECID, each sell naming its lots). Only `check`, only cold (a
+  cache hit would skip booking; hledger has no cache), rledger, beancount
+  and hledger (`hledger check`, whose default `lots` check runs hledger 2's
+  lot tracking and gain calculation: about half its time here, against
+  `check -I`). Tackler does no lot booking, and ledger's lot matching has
+  no booking method to set. Every method must load without errors in every
+  tool, and each tool must agree with rledger on every account's balance
+  (the realized gains depend on the lots chosen); hledger must also agree
+  on every sale's gain (`BOOKING_ROUNDED_GAINS`: AVERAGE to the cent), or
+  the run fails. The one exception is `KNOWN_UNSUPPORTED`, a method a tool
+  does not implement, which must fail with exactly that tool's own error
+  for it.
 - Commands, per tool where it has one: flat `balance`, `print`, `register`,
   and `check`, a run that validates the file and reports nothing.
 - Modes. COLD: `BEANCOUNT_DISABLE_LOAD_CACHE=1` (beancount's variable, which
@@ -83,7 +91,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -92,6 +100,30 @@ GENERATOR = HERE / "generatejournal.py"
 NATIVE_GENERATOR = REPO / "scripts" / "gen-profile-workload.py"
 BOOKING_GENERATOR = HERE / "gen_booking.py"
 BOOKING_METHODS = ["STRICT", "FIFO", "LIFO", "HIFO", "AVERAGE"]
+# The tools timed on the booking ledger: rledger and beancount read
+# gen_booking.py's beancount variant, hledger its `--hledger` journal (the
+# same transactions, the method set by a `lots:` tag; see gen_booking.py).
+BOOKING_TOOLS = ("rustledger", "beancount", "hledger")
+# The account each sell's realized gain is booked to (gen_booking.py).
+BOOKING_GAIN_ACCOUNT = "Income:Gains"
+# Each sale's gain, in order (one transaction a day, so the date identifies it).
+BOOKING_GAINS_QUERY = f"select date, str(number) as n where account = '{BOOKING_GAIN_ACCOUNT}'"
+# Methods whose gains hledger and rledger book at different precisions, so the
+# cross-check compares each sale's gain to the cent instead of exactly.
+# AVERAGE: the pool's average cost is non-terminating; beancount's
+# interpolation (rledger's too) books the gain posting rounded to the cent,
+# while hledger books the exact gain and only shows it rounded ("Gains" in
+# hledger's manual: "hledger then uses the exact calculated gain"). Every
+# sale agrees to the cent, but the gain account's total differs by the
+# accumulated sub-cent remainders, so that total is compared as the sum of
+# hledger's rounded gains. Every other method's gains are whole cents in
+# both tools and are compared exactly.
+BOOKING_ROUNDED_GAINS = {"AVERAGE"}
+CENT = Decimal("0.01")
+# hledger shows amounts at the commodity's display precision (USD: 2
+# decimals); the cross-check reads them at 18, enough to see every digit of
+# the exact methods' gains and to round AVERAGE's once.
+HLEDGER_EXACT = ["-c", "1.000000000000000000 USD"]
 # (tool, method) -> the error the tool reports for every reduction under a
 # booking method it does not implement. That cell is recorded as
 # `unsupported` only if the tool's output holds this error and no other;
@@ -697,26 +729,110 @@ def _error_messages(text: str) -> list[str]:
     return [m.group(1).strip() for m in re.finditer(r"^\S+:\d+:\s*(.+)$", text, re.MULTILINE)]
 
 
+def _booking_balances(bal: Balances) -> Balances:
+    """Account names compared lowercased (as `normalize` does), zero balances
+    dropped. The beancount ledger and the hledger journal use the same names,
+    so no renaming is needed."""
+    out: Balances = {}
+    for (account, commodity), value in bal.items():
+        key = (account.lower(), commodity)
+        out[key] = out.get(key, Decimal(0)) + value
+    return {k: v for k, v in out.items() if v != 0}
+
+
+def parse_bql_gains(text: str) -> list[tuple[str, Decimal]]:
+    """`BOOKING_GAINS_QUERY` as CSV: (date, gain) per sale."""
+    rows = csv.reader(io.StringIO(text))
+    next(rows, None)
+    return [(r[0].strip(), Decimal(r[1].strip())) for r in rows if len(r) >= 2 and r[1].strip()]
+
+
+def parse_hledger_register(text: str) -> list[tuple[str, Decimal]]:
+    """`hledger register -O csv`: (date, amount) per posting (one commodity)."""
+    rows = csv.reader(io.StringIO(text))
+    next(rows, None)
+    out = []
+    for r in rows:
+        parts = r[5].split() if len(r) >= 7 else []
+        if len(parts) != 2:
+            raise ValueError(f"unexpected register row {r!r}")
+        out.append((r[1], Decimal(parts[0])))
+    return out
+
+
+def booking_xcheck_hledger(method: str, files: dict[str, Path], bins: Bins, workdir: Path,
+                           env: dict[str, str], cap_s: float, cap_kb: int) -> tuple[str, str]:
+    """hledger against rledger on one method's ledger: every sale's realized
+    gain and every account's closing balance. Returns (status, detail)."""
+    journal, bean = str(files["journal"]), str(files["rustledger"])
+    gain_query = f"acct:^{BOOKING_GAIN_ACCOUNT}$"
+    runs = {
+        "rl-bal": [bins.rledger, "query", "-f", "csv", bean, BEANCOUNT_XCHECK_QUERY],
+        "rl-gains": [bins.rledger, "query", "-f", "csv", bean, BOOKING_GAINS_QUERY],
+        "hl-bal": [bins.hledger, "-n", "-f", journal, "balance", "-O", "csv", *HLEDGER_EXACT],
+        "hl-gains": [bins.hledger, "-n", "-f", journal, "register", gain_query, "-O", "csv", *HLEDGER_EXACT],
+    }
+    text = {}
+    for name, argv in runs.items():
+        outf = workdir / f"booking-xcheck-{method}-{name}.out"
+        run = run_capped(argv, env, cap_s, cap_kb, stdout=outf, scratch=workdir)
+        if run.status != "ok":
+            return "fail", f"{name}: {run.status} {run.reason}"
+        text[name] = outf.read_text()
+    try:
+        rl_gains, hl_gains = parse_bql_gains(text["rl-gains"]), parse_hledger_register(text["hl-gains"])
+        rl_bal, hl_bal = parse_bql_csv(text["rl-bal"]), parse_hledger_csv(text["hl-bal"])
+    except (ValueError, IndexError, InvalidOperation) as e:
+        return "fail", f"unparsable output: {e}"
+    rounded = method in BOOKING_ROUNDED_GAINS
+    if rounded:
+        # Each sale's gain as beancount's interpolation books it, to the cent.
+        hl_gains = [(d, g.quantize(CENT, ROUND_HALF_EVEN)) for d, g in hl_gains]
+        hl_bal[(BOOKING_GAIN_ACCOUNT, "USD")] = sum((g for _, g in hl_gains), Decimal(0))
+    # A sale whose gain is zero may have no gain posting: compare the rest.
+    rl_gains = [(d, g) for d, g in rl_gains if g != 0]
+    hl_gains = [(d, g) for d, g in hl_gains if g != 0]
+    if len(rl_gains) != len(hl_gains):
+        return "fail", f"{len(rl_gains)} gain postings in rledger, {len(hl_gains)} in hledger"
+    bad = [(a, b) for a, b in zip(rl_gains, hl_gains) if a != b]
+    if bad:
+        return "fail", f"{len(bad)} sales' gains differ, e.g. " + ", ".join(
+            f"{a[0]} rledger {a[1]} vs hledger {b[0]} {b[1]}" for a, b in bad[:3])
+    a, b = _booking_balances(rl_bal), _booking_balances(hl_bal)
+    diff = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+    if diff:
+        return "fail", f"{len(diff)} balances differ, e.g. " + ", ".join(
+            f"{k[0]} {k[1]}: rledger {a.get(k)} vs hledger {b.get(k)}" for k in diff[:3])
+    return ("pass, gains to the cent" if rounded else "pass"), f"{len(rl_gains)} sales, {len(a)} balances"
+
+
 def measure_booking(n: int, seed: int, methods: list[str], bins: Bins, workdir: Path, runs: int,
-                    cap_s: float, cap_kb: int) -> tuple[dict, list[str]]:
-    """`check` on the booking ledger, once per method and tool, cold."""
+                    cap_s: float, cap_kb: int, tools: tuple[str, ...] = BOOKING_TOOLS) -> tuple[dict, list[str]]:
+    """`check` on the booking ledger, once per method and tool, cold, and
+    each tool's balances cross-checked against rledger's."""
     env = dict(os.environ, BEANCOUNT_DISABLE_LOAD_CACHE="1")
     d = workdir / f"booking-{n}"
     d.mkdir(parents=True, exist_ok=True)
     result: dict = {"size": n, "seed": seed, "command": "check", "mode": "cold", "methods": {}}
     failures: list[str] = []
+    readers = [t for t in BEANCOUNT_READERS if t in tools]
     for method in methods:
         files: dict[str, Path] = {}
         src = d / f"{method}.beancount"
         with open(src, "wb") as f:
             subprocess.run([sys.executable, str(BOOKING_GENERATOR), str(n), method, "--seed", str(seed)],
                            stdout=f, check=True)
-        for tool in BEANCOUNT_READERS:
+        for tool in readers:
             files[tool] = d / f"{method}-{tool}.beancount"
             shutil.copyfile(src, files[tool])
+        if "hledger" in tools:
+            files["journal"] = d / f"{method}.journal"
+            with open(files["journal"], "wb") as f:
+                subprocess.run([sys.executable, str(BOOKING_GENERATOR), str(n), method, "--seed", str(seed),
+                                "--hledger"], stdout=f, check=True)
         clear_caches(files)
         cells: dict = {}
-        for tool in BEANCOUNT_READERS:
+        for tool in tools:
             argv = tool_argv(tool, "check", files, bins, workdir)
             assert argv is not None
             outf = workdir / f"booking-{method}-{tool}.out"
@@ -747,28 +863,53 @@ def measure_booking(n: int, seed: int, methods: list[str], bins: Bins, workdir: 
             cells[tool] = cell
             shown = f"{cell['ms']:.0f} ms" if "ms" in cell else f"{cell['status']} {cell.get('reason', '')}"
             log(f"  booking {n:>8} {method:<8} {tool:<10} cold {shown}")
-        # Same balances in both tools: the realized gains depend on which
-        # lots each sell took, so this checks the booking, not only the load.
-        ok = [t for t in BEANCOUNT_READERS if cells[t]["status"] == "ok"]
-        if len(ok) == len(BEANCOUNT_READERS):
+        # Every tool against rledger: the realized gains depend on which lots
+        # each sell took, so this checks the booking, not only the load. A
+        # tool that does not implement the method (`unsupported`) has nothing
+        # to compare; any other tool that did not run fails the check.
+        vs: dict[str, str] = {}
+        rl_ok = cells.get("rustledger", {}).get("status") == "ok"
+        for tool in (t for t in tools if t != "rustledger"):
+            status = cells[tool]["status"]
+            if status == "unsupported":
+                continue
+            if status != "ok" or not rl_ok:
+                vs[tool] = "not run: " + ", ".join(
+                    f"{t} {cells[t]['status']}" for t in ("rustledger", tool) if cells[t]["status"] != "ok")
+                continue
+            if tool == "hledger":
+                verdict, detail = booking_xcheck_hledger(method, files, bins, workdir, env, cap_s, cap_kb)
+                vs[tool] = verdict
+                if verdict == "fail":
+                    failures.append(f"booking {method}: rledger and hledger disagree: {detail}")
+                log(f"  booking {n:>8} {method:<8} vs hledger: {verdict} ({detail})")
+                continue
             bal = {}
-            for tool in ok:
-                outf = workdir / f"booking-xcheck-{method}-{tool}.out"
-                run = run_capped(xcheck_argv(tool, files, bins, workdir), env, cap_s, cap_kb,
+            for t in ("rustledger", tool):
+                outf = workdir / f"booking-xcheck-{method}-{t}.out"
+                run = run_capped(xcheck_argv(t, files, bins, workdir), env, cap_s, cap_kb,
                                  stdout=outf, scratch=workdir)
-                bal[tool] = parse_bql_csv(outf.read_text()) if run.status == "ok" else None
-            a, b = (bal[t] for t in BEANCOUNT_READERS)
+                bal[t] = parse_bql_csv(outf.read_text()) if run.status == "ok" else None
+            a, b = bal["rustledger"], bal[tool]
             if a is not None and a == b:
-                cells["crosscheck"] = "pass"
+                vs[tool] = "pass"
             else:
                 diff = sorted(k for k in set(a or {}) | set(b or {}) if (a or {}).get(k) != (b or {}).get(k))
-                cells["crosscheck"] = "fail"
-                failures.append(f"booking {method}: rledger and beancount disagree on {len(diff)} balances, "
+                vs[tool] = "fail"
+                failures.append(f"booking {method}: rledger and {tool} disagree on {len(diff)} balances, "
                                 f"e.g. {diff[:3]}")
+        # `crosscheck` (the one verdict history entries before hledger joined
+        # carry, then rledger against beancount) sums up `crosscheck_vs`.
+        # A tool that did not run is already a failure (above).
+        cells["crosscheck_vs"] = vs
+        if any(v == "fail" for v in vs.values()):
+            cells["crosscheck"] = "fail"
+        elif vs and all(v.startswith("pass") for v in vs.values()):
+            cells["crosscheck"] = "pass"
         else:
             cells["crosscheck"] = "not run: " + ", ".join(
-                f"{t} {cells[t]['status']}" for t in BEANCOUNT_READERS if t not in ok)
-        log(f"  booking {n:>8} {method:<8} balances: {cells['crosscheck']}")
+                f"{t} {cells[t]['status']}" for t in tools if cells[t]["status"] != "ok")
+        log(f"  booking {n:>8} {method:<8} balances: {cells['crosscheck']} {vs}")
         result["methods"][method] = cells
         clear_caches(files)
     return result, failures
@@ -894,8 +1035,8 @@ def main() -> int:
                        "(examples/*txns-1kaccts.journal); beancount and Tackler read conversions",
             "native": "scripts/gen-profile-workload.py native N: lots, metadata, balance "
                       "assertions, prices (rledger and beancount only)",
-            "booking": ".github/bench/gen_booking.py N METHOD --seed S: lot-heavy buys and partial "
-                       "sells, one variant per booking method (rledger and beancount only)",
+            "booking": ".github/bench/gen_booking.py N METHOD --seed S [--hledger]: lot-heavy buys and "
+                       "partial sells, one variant per booking method (rledger, beancount and hledger)",
         },
         "families": {},
         "crosscheck": {},
@@ -945,7 +1086,8 @@ def main() -> int:
         t0 = time.monotonic()
         methods = [m for m in args.booking_methods.split(",") if m]
         res, fails = measure_booking(args.booking_size, args.booking_seed, methods, bins, work,
-                                     runs_by_size.get(args.booking_size, 1), args.cap_seconds, cap_kb)
+                                     runs_by_size.get(args.booking_size, 1), args.cap_seconds, cap_kb,
+                                     tuple(t for t in BOOKING_TOOLS if t in tools))
         doc["booking"] = res
         doc["failures"] += fails
         log(f"== booking {args.booking_size}: done in {time.monotonic() - t0:.0f}s")

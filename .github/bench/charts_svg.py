@@ -334,7 +334,7 @@ def legend_item(svg: Svg, x: float, y: float, text: str, color: str = "neutral",
 
 
 # --------------------------------------------------------------------------
-# Dot rows: one tool (or booking method) per row
+# Dot rows: one tool per row
 # --------------------------------------------------------------------------
 
 
@@ -494,64 +494,76 @@ def commands_chart(theme: str, panels: list[str], rows: list[Row], title: str, s
 
 
 # --------------------------------------------------------------------------
-# Chart 2: booking methods, rustledger against Beancount 3
+# Chart 2: booking methods, one group of rows per method, one row per tool
 # --------------------------------------------------------------------------
 
 
 @dataclass
 class MethodRow:
     method: str
-    rl: Cell
-    bc: Cell
+    cells: dict[str, Cell]  # tool key -> its cell (a missing key: not measured)
 
 
-def method_dots(r: MethodRow, other_label: str) -> tuple[list[Label], str]:
-    """A method's dots (rustledger accent, the other tool neutral; both are
-    first runs, so both solid) and the note standing in for a missing one."""
-    dots, notes = [], []
-    for cell, name, color in ((r.rl, "rustledger", "accent"), (r.bc, other_label, "neutral")):
-        if cell.cold is None:
-            notes.append(cell.note)
-            continue
-        ratio = fmt_ratio(cell.ratio) if cell.ratio is not None else ""
-        dots.append(Label(cell.cold, fmt_ms(cell.cold), ratio, color=color,
-                          tip=f"{r.method}, {name}: {fmt_ms(cell.cold)}"
-                          + (f", {ratio} rustledger's" if ratio else "")))
-    return dots, "; ".join(notes)
+def method_dot(r: MethodRow, key: str, label: str) -> Label | None:
+    """A tool's dot for one method (rustledger accent, the others neutral;
+    all are first runs, so all solid), labeled with its time and, for the
+    others, the multiplier."""
+    cell = r.cells.get(key)
+    if cell is None or cell.cold is None:
+        return None
+    ratio = fmt_ratio(cell.ratio) if cell.ratio is not None and key != "rustledger" else ""
+    return Label(cell.cold, fmt_ms(cell.cold), ratio, color="accent" if key == "rustledger" else "neutral",
+                 tip=f"{r.method}, {label}: {fmt_ms(cell.cold)}" + (f", {ratio} rustledger's" if ratio else ""))
 
 
-def booking_chart(theme: str, rows: list[MethodRow], title: str, subtitles: list[str],
-                  foot: list[str], other_label: str = "Beancount 3") -> str:
+def booking_chart(theme: str, tools: list[tuple[str, str]], rows: list[MethodRow], title: str,
+                  subtitles: list[str], foot: list[str]) -> str:
+    """Each method a group of rows, one per tool in `tools` order (key,
+    label; rustledger first), so every dot sits on a row its tool's label
+    names, however close two tools' times are. Each other tool's dot hangs
+    on a thin connector from rustledger's time for the same method."""
     t = THEMES[theme]
-    method_w = max(text_width(r.method, TEXT_PX, bold=True) for r in rows) + 24
-    x0 = PAD + method_w
-    marks = [m for r in rows for m in row_marks(*method_dots(r, other_label))]
+    method_w = max(text_width(r.method, TEXT_PX, bold=True) for r in rows) + 20
+    tool_w = max(text_width(label, TEXT_PX) for _, label in tools) + 16
+    x0 = PAD + method_w + tool_w
+    dots = [d for r in rows for key, label in tools if (d := method_dot(r, key, label))]
+    marks = [m for d in dots for m in row_marks([d])]
     sc = fit_scale(marks, x0, WIDTH - PAD - x0)
-    row_h = 30
+    row_h, group_gap = 21, 11
+    group_h = row_h * len(tools) + group_gap
 
     top = header_height(len(subtitles)) + 46
-    plot_bottom = top + row_h * len(rows)
+    plot_bottom = top + group_h * len(rows) - group_gap
     height = plot_bottom + 22 + 16 + FOOT_PX + PAD
     svg = Svg(WIDTH, height, t, title, " ".join(subtitles))
     y = header(svg, title, subtitles)
 
     ly = y + 20
     x = legend_item(svg, PAD, ly, "rustledger", "accent")
-    x = legend_item(svg, x, ly, other_label)
-    legend_item(svg, x, ly, f"×  {other_label}'s time relative to rustledger's", dot=False)
+    x = legend_item(svg, x, ly, "other tools")
+    legend_item(svg, x, ly, "×  the tool's time relative to rustledger's", dot=False)
 
     time_axis(svg, sc, top - 4, plot_bottom, [m.value for m in marks])
     for j, r in enumerate(rows):
-        cy = top + j * row_h + row_h / 2
-        svg.text(PAD, cy + 4, r.method, TEXT_PX, bold=True)
-        dots, note = method_dots(r, other_label)
-        if not dots:
-            svg.text(x0 + 2, cy + 4, note, SMALL_PX, ink="ink2")
-            continue
-        draw_row(svg, sc, cy, dots, "axis", 2, tail=note)
+        gy = top + j * group_h
+        svg.text(PAD, gy + row_h / 2 + 4, r.method, TEXT_PX, bold=True)
+        base = method_dot(r, "rustledger", "rustledger")
+        for i, (key, label) in enumerate(tools):
+            cy = gy + i * row_h + row_h / 2
+            svg.text(PAD + method_w, cy + 4, label, TEXT_PX)
+            d = method_dot(r, key, label)
+            if d is None:
+                # The note where the tool's connector would start: at rustledger's time.
+                cell = r.cells.get(key)
+                svg.text(sc(base.value) if base else x0 + 2, cy + 4,
+                         cell.note if cell and cell.note else "not measured", SMALL_PX, ink="ink2")
+                continue
+            if base is not None and key != "rustledger" and abs(sc(d.value) - sc(base.value)) > 2 * DOT_R:
+                toward = DOT_R if d.value < base.value else -DOT_R
+                svg.line(sc(base.value), cy, sc(d.value) + toward, cy, "axis", 2)
+            draw_row(svg, sc, cy, [d], "axis")
     footer(svg, foot)
     return svg.render()
-
 
 
 # --------------------------------------------------------------------------

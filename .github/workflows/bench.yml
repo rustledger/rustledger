@@ -1,6 +1,6 @@
 # Cross-tool wall-clock benchmark: rustledger against Ledger, hledger, Tackler
 # and Beancount 3, on hledger's own synthetic journals, plus rustledger against
-# Beancount 3 on a lot-heavy ledger once per booking method.
+# hledger 2 and Beancount 3 on a lot-heavy ledger once per booking method.
 #
 # Modeled on hledger's comparison of plain text accounting apps
 # (https://hledger.org/PERFORMANCE.html#other-apps); the method, data, tools,

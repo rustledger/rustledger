@@ -10,8 +10,8 @@ apps, on the same data. The method follows hledger's
 [comparison of other apps](https://hledger.org/PERFORMANCE.html#other-apps), so the two can be set
 side by side: the same synthetic journals, at 10K, 100K and 1M transactions, the same flat
 balance, print and register reports, and the same 5-minute / 10 GB cap. A second comparison,
-rustledger against Beancount 3 only, times each [booking method](#a-booking-method-ledger) on a
-ledger built to make lot matching do real work.
+rustledger against hledger 2 and Beancount 3, times each [booking method](#a-booking-method-ledger)
+on a ledger built to make lot matching do real work.
 
 The numbers are wall-clock times on GitHub's shared CI runners, measured nightly (10K, 100K) and
 weekly (1M) by the [Benchmarks workflow](https://github.com/rustledger/rustledger/actions/workflows/bench.yml).
@@ -27,7 +27,7 @@ They are a rough sketch of where each app stands, not a regression gate: see
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart-light.svg">
-  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), first run, a dot plot on a log time axis with one row per method: a rustledger dot and a Beancount 3 dot joined by a line, each labeled with its time and Beancount's as a multiple of rustledger's; the title states the speedup range" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
+  <img alt="check on a 10K-transaction lot-heavy ledger once per booking method (STRICT, FIFO, LIFO, HIFO, AVERAGE), first run, a dot plot on a log time axis with a group of rows per method, one row per tool (rustledger, hledger, Beancount 3): rustledger's dot highlighted, each other tool's dot joined to rustledger's time by a line and labeled with its time and its multiple of rustledger's; the title states how much faster rustledger is than the fastest other tool and than Beancount 3" src="https://raw.githubusercontent.com/rustledger/rustledger/benchmarks/.github/badges/booking-chart.png" width="100%">
 </picture>
 
 <picture>
@@ -176,19 +176,23 @@ Each app's flat balance against hledger's, row by row (see [Checking the outputs
 ### Booking methods
 
 `check` on the [booking ledger](#a-booking-method-ledger) at 10K transactions, cold, once per
-method. Measured 2026-12-05 ([run](https://github.com/rustledger/rustledger/actions/runs/47579096717))
-on the same runner, rustledger built as shipped. Both tools report the same balance for every
-account in every method they both run.
+method. Measured 2026-12-06 ([run](https://github.com/rustledger/rustledger/actions/runs/47624888937),
+the first to time hledger) on the same runner, rustledger built as shipped. Every tool reports the
+same balance as rustledger for every account in every method it runs, and hledger the same gain
+for every sale (AVERAGE to the cent, see [A booking-method ledger](#a-booking-method-ledger)).
 
-| method | rustledger | Beancount 3 | Beancount / rustledger |
-|---|---:|---:|---:|
-| STRICT | 0.03s, 48 MB | 1.5s, 66 MB | 51x |
-| FIFO | 0.03s, 48 MB | 1.3s, 60 MB | 52x |
-| LIFO | 0.03s, 48 MB | 1.4s, 60 MB | 55x |
-| HIFO | 0.03s, 46 MB | 1.4s, 60 MB | 50x |
-| AVERAGE | 0.03s, 44 MB | not implemented |  |
+| method | rustledger | Beancount 3 | Beancount / rustledger | hledger | hledger / rustledger |
+|---|---:|---:|---:|---:|---:|
+| STRICT | 0.03s, 48 MB | 1.7s, 66 MB | 62x | 1.8s, 134 MB | 66x |
+| FIFO | 0.02s, 46 MB | 1.5s, 60 MB | 62x | 1.0s, 109 MB | 43x |
+| LIFO | 0.02s, 46 MB | 1.6s, 60 MB | 67x | 1.0s, 109 MB | 44x |
+| HIFO | 0.02s, 46 MB | 1.5s, 60 MB | 60x | 1.1s, 109 MB | 44x |
+| AVERAGE | 0.03s, 45 MB | not implemented | | 2.0s, 356 MB | 60x |
 
-Every method takes rustledger about the same time, and Beancount 50-55x as long.
+Every method takes rustledger about the same time, and Beancount 60-67x as long. hledger is
+faster than Beancount on FIFO, LIFO and HIFO (43-44x rustledger's time) and about as fast on
+STRICT, where each sale names its lots (SPECID); its AVERAGE takes twice its FIFO time and three
+times its memory.
 
 ## Method
 
@@ -252,21 +256,56 @@ books the sales FIFO itself and writes one posting per lot taken); the others wr
 the method choose. The output depends only on the size, the method and the seed (`--seed`,
 default 1).
 
-- **Only rustledger and Beancount 3.** Tackler has no lots or cost basis to book, and Ledger and
-  hledger handle lots differently (neither has a `booking_method`), so the same ledger would not
-  ask them the same question.
-- **Only `check`, only cold.** A load cache hit skips booking, which is what this measures.
-- **Checked, not only timed.** Every method must load without errors in both tools, and both must
-  report the same balance for every account and commodity: the realized gains depend on which lots
-  each sale took (they differ between FIFO, LIFO and HIFO), so a wrong choice cannot pass.
+**hledger's variant.** hledger 2 tracks lots and computes capital gains itself, with a cost basis
+method set by a `lots:` tag on a `commodity` or `account` declaration (hledger manual,
+[Lots and capital gains](https://hledger.org/hledger.html#lots-and-capital-gains)).
+`gen_booking.py N METHOD --hledger` writes the same transactions as an hledger journal: the buys
+are the same `{COST USD}` acquisitions, every sale the same disposal at the day's price with the
+same amountless `Income:Gains` posting, which hledger fills with the calculated gain. The
+brokerage account carries the method (`account Assets:Broker ; type: A, lots: FIFO`), and
+`Income:Gains` is declared a Gain account (`type: G`) rather than left to hledger's name-based
+inference.
+
+| Method | hledger | Sale |
+|---|---|---|
+| FIFO, LIFO, HIFO | the method of the same name | `-Q TICK {} @ PRICE USD` |
+| AVERAGE | `AVERAGE` | `-Q TICK {} @ PRICE USD` |
+| STRICT | `SPECID` (specific identification) | one posting per lot, `{DATE, COST USD}`, date first as hledger's manual advises (a cost alone can match several lots) |
+
+There is one transaction a day, so no two lots share a date: hledger's same-day read order and
+its automatic lot labels never come into play.
+
+- **rustledger, hledger 2 and Beancount 3.** Tackler has no lots or cost basis to book, and
+  Ledger has no booking method to set, so the same ledger would not ask it the same question.
+- **Only `check`, only cold.** A load cache hit skips booking, which is what this measures; hledger
+  has no load cache. hledger's command is `hledger check`: its default checks include `lots`,
+  which runs the lot tracking and gain calculation (on this ledger about half of its time, against
+  `hledger check -I`, which skips them), and print nothing, as `rledger check` and `bean-check` do.
+  A report such as `hledger balance -N` does the same lot work plus a report, about 0.1 s more.
+- **Checked, not only timed.** Every method must load without errors in every tool, and each must
+  report the same balance as rustledger for every account and commodity: the realized gains depend
+  on which lots each sale took (they differ between FIFO, LIFO and HIFO), so a wrong choice cannot
+  pass. hledger is also checked sale by sale: every sale's realized gain must equal rustledger's.
   Anything else fails the job.
-- **AVERAGE is rustledger's alone.** Beancount 3 accepts `booking_method "AVERAGE"` but rejects
+- **AVERAGE, rustledger and hledger.** Beancount 3 accepts `booking_method "AVERAGE"` but rejects
   every reduction under it ("AVERAGE method is not supported"). The run checks that this is the
   only error Beancount reports for that variant and records the cell as unsupported; any other
-  error, or Beancount passing, is handled as for the other methods.
+  error, or Beancount passing, is handled as for the other methods. hledger's AVERAGE keeps one
+  running average cost per account pool, recalculated at each buy; rustledger's (Beancount's
+  design) merges the pool into one lot at its average cost at each sale. A sale at the average
+  leaves the average unchanged, so both charge every sale the pool's total cost over the units
+  held, and every sale's gain agrees to the cent. The two differ in what they record: beancount's
+  interpolation books each gain rounded to the cent, while hledger books the exact gain and only
+  shows it rounded (hledger manual, [Gains](https://hledger.org/hledger.html#gains): "hledger then
+  uses the exact calculated gain"). The average is a non-terminating decimal, so the gain account's
+  total differs by the sum of the sub-cent remainders (0.34 USD over 4,504 sales at 10K). For
+  AVERAGE the check therefore compares each of hledger's gains rounded to the cent, and the gain
+  account as their sum; every other method's gains are whole cents in both tools and are compared
+  exactly.
 - **10K transactions.** Beancount takes about 1.7 seconds a method there (about 65 seconds at 100K,
-  where the open lots grow tenfold), so the five methods with their repeated runs fit in the
-  nightly in about 90 seconds; and 10K already gives every sale hundreds of lots to choose from.
+  where the open lots grow tenfold), and hledger 1-2 seconds, so the five methods with their
+  repeated runs fit in the nightly in about three minutes; and 10K already gives every sale
+  hundreds of lots to choose from.
 
 ### Apps and versions
 
@@ -313,9 +352,14 @@ hledger's page measured hledger 1.52 and 1.99.5, Ledger 3.4.1, Beancount 2.3.6 a
 | print | `rledger report FILE journal` | `bean-query FILE print` | `ledger print` | `hledger print` | `tackler --exports identity` |
 | register | `rledger report FILE register` | `bean-query FILE journal` | `ledger register` | `hledger register` | `tackler --reports register` |
 | check | `rledger check FILE` | `bean-check FILE` | `ledger source` | `hledger check` | `tackler` (no reports or exports) |
+| check, booking ledger | `rledger check FILE` | `bean-check FILE` | | `hledger check` (its default `lots` check books every sale) | |
 
 - Each app reads only its arguments: `ledger --args-only` (no `~/.ledgerrc`), `hledger -n` (no
   `hledger.conf`).
+- On the booking ledger `hledger check` is the closest analogue of `rledger check` and
+  `bean-check`: it books every lot and computes every gain (hledger 2's default `lots` check;
+  `-I` would skip it, and halves the time) and prints nothing. See
+  [A booking-method ledger](#a-booking-method-ledger).
 - Ledger's check is `ledger -f FILE source`, which parses the journal and checks it for errors
   (an unbalanced transaction, a failed balance assertion), exits non-zero on one and prints
   nothing when the file is clean, as hledger's page also times it.
@@ -383,7 +427,7 @@ one), on the `benchmarks` branch:
 | Chart | Shows |
 |---|---|
 | `commands-chart` | `check`, `balance` and `register` at 100K side by side, one row of dots per app |
-| `booking-chart` | `check` on the booking ledger, one row per method, a rustledger dot and a Beancount 3 dot |
+| `booking-chart` | `check` on the booking ledger, a group of rows per method, one row (and dot) per app |
 | `throughput-chart`, `memory-chart` | transactions per second and peak memory against size, log-log |
 
 - **The title states the result**, computed from the data on every render: how much faster
@@ -397,9 +441,11 @@ one), on the `benchmarks` branch:
   1.8 s). Each time is a dot. On the command chart an app with a load cache is a dumbbell: a hollow
   dot for the cold first run joined by a thin line to a solid dot for the warm run; an app without
   one is a single hollow dot. Two dots closer than a dot's radius are nudged apart vertically,
-  never horizontally. The booking chart joins each method's rustledger and Beancount 3 dots with a
-  faint line, to show the gap.
-- **Values next to their dots**: the smaller of a row's two to its left, the larger to its right,
+  never horizontally. The booking chart gives every app its own row within each method, so two
+  apps with close times never share a label, and joins each other app's dot to rustledger's time
+  for that method with a faint line, to show the gap.
+- **Values next to their dots**: the smaller of a row's two to its left, the larger (or a lone
+  dot's) to its right,
   followed by the multiplier (the app's time over rustledger's for the same command or method).
   The time axis is fitted so that every dot and label is inside it.
 - **One log time axis** shared by every panel, rows aligned across panels, no second axis;

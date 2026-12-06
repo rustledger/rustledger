@@ -36,7 +36,7 @@
 | Transaction Fingerprinting | ✅ Done | Structural hashing via blake3 for stable dedup |
 | Payee Rewriting | ✅ Done | `[payees]` / `[importers.payees]` in `importers.toml` map a bank's payee to the one the ledger uses |
 | Enriched Import Results | ✅ Done | `EnrichedImportResult` with confidence scores and categorization method |
-| Institution Profiles | 🔮 Future | YAML-based bank definitions |
+| Institution Profiles | 🔮 Future | A catalog of built-in `importers.toml` profiles (per-user profiles and importer metadata on `open` directives exist today) |
 | Balance Validation | 🟡 Partial | `--balance`/`--balance-date` generate a `balance` directive via `rustledger-ops::reconcile` (amount is **user-supplied**); the OFX importer emits one from the statement's `<LEDGERBAL>`; extraction from a CSV statement is still future |
 | Multi-Source Matching | 🔮 Future | Cross-validate sources |
 | PDF Extraction | 🔮 Future | Document AI / local OCR |
@@ -1535,7 +1535,7 @@ pub struct TransactionFingerprint {
 > payee/narration text.
 >
 > The `source_id` field above is the design the
-> [stable source IDs roadmap item](../roadmap/importing.md#now--in-progress)
+> [merge-on-re-extract roadmap item](../roadmap/importing.md#now-in-progress)
 > would implement (OFX `<FITID>`). The id links above already carry such an
 > id through `extract --existing`. Treat this block as a target, not a
 > description of what ships today.
@@ -1546,7 +1546,7 @@ pub struct TransactionFingerprint {
 - [x] OFX/QFX parser ✅
 - [x] CSV auto-inference (`--auto` flag) ✅
 - [x] Enrichment pipeline (fingerprinting, categorization, confidence) ✅
-- [ ] Institution profile loader (YAML/TOML)
+- [x] Institution profile loader (`importers.toml`) ✅
 - [ ] Built-in profiles for top 20 US banks
 - [ ] Balance extraction and validation
 

@@ -1,5 +1,5 @@
 [default.extend-words]
-# Attestation-standards terms (docs/roadmap/attestations.md):
+# Attestation-standards terms (docs/roadmap/verifiable-statements.md):
 # Federal Rules of Evidence; CBOR Object Signing and Encryption (RFC 9052);
 # ETSI JSON AdES signature profile
 FRE = "FRE"

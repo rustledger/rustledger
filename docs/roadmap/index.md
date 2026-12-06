@@ -1,67 +1,149 @@
 # Rustledger Roadmap
 
+Last reviewed 2026-12-06.
+
 This is a **forward-looking** document: where rustledger is going and why. It
-lists what's planned and what we're weighing, not what's already done — shipped
+lists what's planned and what we're weighing, not what's already done. Shipped
 work lives in the [CHANGELOG](https://github.com/rustledger/rustledger/blob/main/CHANGELOG.md).
 
 ## Where we are
 
-Rustledger is a fast, Rust-native, Beancount-compatible plain-text accounting
-engine: 100% check / BQL / full-AST parity on the compatibility corpus, more than 50×
-faster than Python Beancount, with a property-tested pipeline, formal specs in
-CI, and a stable plugin ABI. The foundation is solid. That changes what the
-roadmap is *for*: the leverage now is less in raw speed and more in **removing
-the reasons someone wouldn't switch** and **making the engine a platform**.
+rustledger is a Rust-native, Beancount-compatible plain-text accounting
+engine.
+
+- **It is the fastest of the PTA tools we benchmark** (Tackler, Ledger, hledger
+  and Beancount 3) on check, balance, print and register, from 10K to 1M
+  transactions. See [Performance](../reference/performance.md).
+- **It has 100% check, BQL and full-AST parity** with Python Beancount on the
+  compatibility corpus.
+- **It has a versioned plugin ABI with a SemVer gate** (`cargo-semver-checks`
+  on `rustledger-plugin-types`, advisory for now), a property-tested pipeline,
+  nightly fuzzing, and TLA+ specs and Kani proofs in CI.
+
+A lot has shipped since the last version of this roadmap, and some of it
+changes the premises:
+
+- **Reports:** `register`, `returns` (money-weighted and time-weighted) and
+  `budget` (Fava-compatible `custom "budget"` directives). See
+  [rledger report](../commands/report.md).
+- **Agents:** the MCP server (`npx @rustledger/mcp-server`), `ag-rledger` (the
+  agent-native CLI with JSON envelopes), the `rledger` agent skill and its
+  Claude Code plugin marketplace, and [skill evals](../development/skill-evals.md)
+  that measure whether the skill helps, per model.
+- **Distribution:** nightly builds of `main`, the VS Code extension on Open
+  VSX, Linux binaries that run on glibc 2.28 and newer, and signed build
+  provenance plus a CycloneDX SBOM on every release.
+- **Embedding:** the `rustledger:ledger` WIT component at 5.0.0, and a
+  [browser playground](https://rustledger.github.io/playground.html) running
+  the WASM engine.
+
+The engine is in good shape. The leverage now is in the parts of a real setup
+that still keep people from switching, and in what others can build on the
+engine.
 
 ## Strategy
 
-Three bets, in priority order. Everything in the per-area files ladders up to
-one of these.
+Four bets, in priority order. Everything in the area files ladders up to one
+of these.
 
-### 1. Finish compatibility — make "drop-in" literally true
-"99% compatible" is not a migration story; the last 1% is where trust is won or
-lost. The remaining gaps are narrow and worth closing completely:
+### 1. Make ingestion painless
 
-- **Tooling parity** — a deliberate audit of `bean-price` / `bean-query` / `bean-report` against rustledger's equivalents at the flag and output level, so scripts and muscle memory port over unchanged.
-- **Plugin commutativity** — the one pipeline-invariant family not yet pinned (does plugin order matter where it shouldn't?). Needs a `COMMUTATIVE` marker on the plugin trait. See [Testing & Quality](./testing-and-quality.md).
+For plain-text accounting the hard part isn't the ledger format. It's getting
+bank data into it, and trusting that nothing was missed. This is where most
+product leverage sits, and where the existing ML and WASM building blocks pay
+off. It stays **local-first**: cloud and LLM paths are strictly opt-in.
 
-### 2. Make ingestion painless — the real adoption barrier
-For plain-text accounting, the hard part isn't the ledger format; it's getting
-bank data *into* it. This is where most product leverage sits, and where the
-existing ML/WASM building blocks pay off — kept **local-first**, with cloud/LLM
-strictly opt-in:
+- **Reconciliation that builds trust:** extract statement balances, compare
+  them against the computed ledger, and surface mismatches instead of
+  importing silently.
+- **Declarative institution profiles**, backed by an anonymized fixture
+  corpus, so common banks work without per-user CSV column mapping.
+- **Categorization that improves** from user corrections.
+- **Bank-API sync**, starting with SimpleFIN.
 
-- **Declarative institution profiles** so common banks work without per-user CSV column-mapping, plus built-in profiles for the most common institutions.
-- **Reconciliation that builds trust** — extract statement balances, compare against the computed ledger, and surface mismatches instead of silently importing.
-- **Categorization that improves** — feed user corrections back into the existing Naive-Bayes model; offer an opt-in LLM suggestion path for what rules + ML leave uncategorized.
+See [Importing & Ingestion](./importing.md).
 
-See [Importing & Ingestion](./importing.md). Statement OCR and bank-API sync
-are further out and gated on real demand.
+### 2. Switchable for real setups
 
-### 3. Be a platform, not just a CLI
-Lower the on-ramp and meet people where they work:
+The corpus is at 100%. What still stops a Beancount user from switching is the
+setup around the ledger: the formatter they run on save, the scripts that call
+`bean-check`, `bean-query` and `bean-price`, and the errors they have learned
+to read.
 
-- A **browser playground** — `rustledger-wasm` already compiles the engine to WASM, so a "try it in the browser" surface is mostly packaging, and it doubles as live, runnable docs.
-- **Incremental, low-latency LSP** so editor responsiveness stays flat as ledgers grow (range-based reparse over the lossless CST), plus the missing refactors (rename, code actions).
-- A **stable, documented plugin surface** (the SemVer gate is the first step) so third-party native and WASM plugins are safe to depend on.
-- **Verifiable ledger statements** — signed, selectively-disclosable attestations of *computed* state (balances as of a date, covenant booleans) that a user hands to an accountant or lender, verifiable with off-the-shelf SD-JWT libraries. Plain text stays the only source of truth; the layer stores nothing user-authored. See [Verifiable Ledger Statements](./attestations.md).
+- **A formatter fidelity guarantee:** formatting never loses content, stated
+  as a promise and property-tested for comments, metadata, separators and
+  includes.
+- **A tooling-parity audit** of `bean-check`, `bean-query` and `bean-price`:
+  flags, output and exit codes.
+- **An error-message helpfulness suite.**
+
+See [Compatibility](./compatibility.md).
+
+### 3. Investments
+
+Make investments a primary strength of rustledger. How investments work in
+plain-text accounting is being redesigned from scratch, and a design document
+will follow. The redesign has to answer three questions: query-based
+assertions, a realized-gains report that matches Python Beancount, and
+per-period lot-selection policy.
+
+See [Investments](./investments.md).
+
+### 4. The engine for tools and agents
+
+rustledger should be the engine other tools build on: exact, fast, embeddable,
+and safe to edit a ledger with.
+
+- **A format-preserving edit API** over the lossless CST, exposed in WASM and
+  WIT: what `rledger add`, `extract` and agents need to change a ledger
+  without disturbing anything else.
+- **Embedding docs and examples** for app builders using the WASM and WIT
+  surfaces.
+- **Agents that write reusable import rules**, with query assertions as
+  guardrails and evals run per release.
+- **A public "How we know it's correct" page.**
+
+See [The Engine for Tools and Agents](./engine.md).
+
+## Out of scope
+
+GUIs are third-party. rustledger is the engine, the CLI, the LSP, and the WASM
+and WIT surfaces. Web, desktop and mobile apps build on those, and this
+roadmap carries no UI items.
+
+## Visibility
+
+- Get rustledger into the feature matrix on
+  [plaintextaccounting.org](https://plaintextaccounting.org/). It is listed on
+  the site but absent from the matrix.
+- Link the [playground](https://rustledger.github.io/playground.html) and the
+  "How we know it's correct" page from the README.
 
 ## The substrate: keep raising the floor
 
-These don't ship features, but they're why the above can move fast without
-regressions — and they're the cheapest insurance the project has:
+These don't ship features, but they're why the bets can move fast without
+regressions.
 
-- **[Performance](./performance.md)** — protect the speed lead; only chase bottlenecks profiling actually shows.
-- **[Testing & Engineering Quality](./testing-and-quality.md)** — extend the property tests, fuzzing, and API-stability gates.
-- **[Formal Verification](./formal-verification.md)** — keep the core's invariants machine-checked, and turn counterexamples into regression tests.
+- **[Performance](./performance.md):** maintenance mode. Protect the lead with
+  the instruction-count gate, and chase only what profiling shows.
+- **[Testing & Engineering Quality](./testing-and-quality.md):** close the
+  remaining gaps in API-stability gates, panic-free library code and
+  cross-platform coverage.
+- **[Formal Verification](./formal-verification.md):** prove the real
+  inventory and decimal code, and turn every counterexample into a regression
+  test.
+
+[Verifiable Ledger Statements](./verifiable-statements.md) (signed statements
+of computed balances) is an Exploring design, not a committed bet.
 
 ## How this is organized
 
 Each area file is **forward-only** and groups work into **Now** (in progress /
 next up), **Next** (committed, well-scoped), and **Exploring / Later**
-(genuinely uncertain — may be reshaped or dropped). When something ships it
+(genuinely uncertain: may be reshaped or dropped). When something ships it
 moves to the [CHANGELOG](https://github.com/rustledger/rustledger/blob/main/CHANGELOG.md),
-so these files never accumulate stale "done" entries.
+so these files never accumulate stale "done" entries. A Next item without an
+issue link has no tracking issue yet.
 
 > Lifecycle: **idea** (Exploring) → **tracked issue** (Next) → **in progress**
 > (Now) → **shipped** (CHANGELOG). The roadmap captures intent and rationale;

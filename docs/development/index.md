@@ -44,11 +44,18 @@ A docs change merged to `main` appears under `/next/` right away and under `/` w
 
 ## Roadmaps
 
+The [roadmap index](../roadmap/index.md) sets out the strategy and its bets. The area files:
+
 | Roadmap | Description |
 |---------|-------------|
-| [Testing & Quality Roadmap](../roadmap/testing-and-quality.md) | Test depth, fuzzing, API stability |
-| [Importing Roadmap](../roadmap/importing.md) | Imports, categorization (design: [import-architecture.md](import-architecture.md)) |
-| [Performance Roadmap](../roadmap/performance.md) | Speed, memory, caching |
+| [Importing & Ingestion](../roadmap/importing.md) | Imports, reconciliation, categorization (design: [import-architecture.md](import-architecture.md)) |
+| [Compatibility](../roadmap/compatibility.md) | Formatter fidelity, `bean-*` tooling parity, error-message helpfulness |
+| [Investments](../roadmap/investments.md) | Query assertions, realized gains, lot-selection policy |
+| [The Engine for Tools and Agents](../roadmap/engine.md) | Edit API, embedding, agents, correctness evidence |
+| [Performance](../roadmap/performance.md) | Speed, memory, caching |
+| [Testing & Quality](../roadmap/testing-and-quality.md) | Test depth, fuzzing, API stability |
+| [Formal Verification](../roadmap/formal-verification.md) | TLA+ specs and Kani proofs |
+| [Verifiable Ledger Statements](../roadmap/verifiable-statements.md) | Signed statements of computed balances (Exploring) |
 
 ## Quick Commands
 

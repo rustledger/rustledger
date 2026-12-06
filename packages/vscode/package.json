@@ -15,7 +15,7 @@
   },
   "icon": "icon.png",
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.91.0"
   },
   "categories": [
     "Programming Languages",
@@ -140,7 +140,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "@types/vscode": "1.146.0",
+    "@types/vscode": "1.91.0",
     "@vscode/vsce": "^4.1.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"

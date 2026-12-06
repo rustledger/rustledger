@@ -158,7 +158,7 @@ history records it as `versions.rustledger_build`, and the charts' versions line
 `hledger balance`, `tackler --reports balance` with `type = "flat"`), print (`rledger report FILE journal`, `bean-query FILE print`, `ledger print`, `hledger print`, Tackler's `identity` export),
 register (`rledger report FILE register`, `bean-query FILE journal`, `ledger register`,
 `hledger register`, `tackler --reports register`) and check (`rledger check`, `bean-check`,
-`hledger check`, Tackler with no reports). ledger has no validating command, so it has no check row.
+`ledger source`, `hledger check`, Tackler with no reports).
 
 **Cold and warm:** every command is timed in both modes.
 

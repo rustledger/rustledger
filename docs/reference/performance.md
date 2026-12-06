@@ -94,7 +94,7 @@ The latest numbers are in each run's job summary.
 
 ### Check
 
-Validate the file and report nothing. Ledger has none (see [Commands](#commands)).
+Validate the file and report nothing (Ledger: `ledger source`, see [Commands](#commands)).
 
 | tool | 10K txns | 100K txns | 1M txns |
 |---|---:|---:|---:|
@@ -307,13 +307,13 @@ hledger's page measured hledger 1.52 and 1.99.5, Ledger 3.4.1, Beancount 2.3.6 a
 | flat balance | `rledger report FILE balances` | `bean-query FILE 'select account, sum(position) group by account'` | `ledger balance --flat` | `hledger balance` | `tackler --reports balance` (`type = "flat"`) |
 | print | `rledger report FILE journal` | `bean-query FILE print` | `ledger print` | `hledger print` | `tackler --exports identity` |
 | register | `rledger report FILE register` | `bean-query FILE journal` | `ledger register` | `hledger register` | `tackler --reports register` |
-| check | `rledger check FILE` | `bean-check FILE` | none | `hledger check` | `tackler` (no reports or exports) |
+| check | `rledger check FILE` | `bean-check FILE` | `ledger source` | `hledger check` | `tackler` (no reports or exports) |
 
 - Each app reads only its arguments: `ledger --args-only` (no `~/.ledgerrc`), `hledger -n` (no
   `hledger.conf`).
-- Ledger has no command that validates a journal and reports nothing. The old chart timed
-  `ledger accounts` there, which only lists accounts, so Ledger has no check row. (hledger's page
-  times `ledger source`.)
+- Ledger's check is `ledger -f FILE source`, which parses the journal and checks it for errors
+  (an unbalanced transaction, a failed balance assertion), exits non-zero on one and prints
+  nothing when the file is clean, as hledger's page also times it.
 - rustledger has a register (`rledger report FILE register`, a journal with running balances),
   which hledger's page, written against rustledger 0.24.0, says it lacks.
 - Ledger's `balance --flat` lists each account's subaccount-inclusive total; the others list each

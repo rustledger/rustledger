@@ -217,7 +217,7 @@ jobs:
           mv preview/artifacts dist
           cd dist
           ls -la
-          want="SHA256SUMS rustledger-nightly.cdx.json rustledger-ffi-component-nightly.wasm rustledger-wasm-nightly.tar.gz rustledger-vscode.vsix"
+          want="SHA256SUMS rustledger-nightly.cdx.json rustledger-ffi-component-nightly.wasm rustledger-wasm-nightly.tar.gz rustledger-vscode.vsix rledger-skill.tar.gz"
           for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
                    x86_64-apple-darwin aarch64-apple-darwin; do
             want="$want rustledger-nightly-$t.tar.gz"

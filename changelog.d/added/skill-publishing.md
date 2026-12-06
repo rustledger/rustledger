@@ -1,0 +1,4 @@
+- **The `rledger` agent skill installs as a Claude Code plugin, and each release ships the matching copy**: `/plugin marketplace add rustledger/rustledger` then `/plugin install rledger@rustledger` installs the skill from the latest release's tag, so it never names a flag the released `rledger` lacks.
+  - Release assets gain `rledger-skill.tar.gz`, the skill as of the tag (listed in `SHA256SUMS` and attested like the binaries); `releases/latest/download/rledger-skill.tar.gz` always serves the newest.
+  - The README's manual install fetches the skill from the tag of the installed `rledger` instead of `main`, whose copy tracks unreleased changes, and names `npx skills add rustledger/rustledger --skill rledger` for other agents.
+  - The skill's description is in the third person, it gains a `compatibility` field, and its BQL and syntax references open with a contents list.

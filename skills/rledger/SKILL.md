@@ -1,7 +1,8 @@
 ---
 name: rledger
-description: Validate, query, format, report on, and import into Beancount plain-text accounting ledgers with the rledger CLI (rustledger, a fast Rust implementation of Beancount). Use when working with .beancount or .bean files, double-entry bookkeeping, BQL queries, balance assertions, Beancount errors such as "Transaction does not balance" or "Account was never opened", importing bank CSV/OFX statements, or when a user mentions beancount, bean-check, bean-query, bean-format, Fava, or rustledger.
+description: Validates, queries, formats, reports on, and imports into Beancount plain-text accounting ledgers with the rledger CLI (rustledger, a fast Rust implementation of Beancount). Use when working with .beancount or .bean files, double-entry bookkeeping, BQL queries, balance assertions, Beancount errors such as "Transaction does not balance" or "Account was never opened", importing bank CSV/OFX statements, or when a user mentions beancount, bean-check, bean-query, bean-format, Fava, or rustledger.
 license: GPL-3.0-only
+compatibility: Requires the rledger CLI from rustledger (https://github.com/rustledger/rustledger). Each rustledger release ships the copy of this skill that matches it, as the rledger-skill.tar.gz release asset; the copy on the main branch tracks unreleased changes and can name flags a released rledger lacks.
 ---
 
 # rledger

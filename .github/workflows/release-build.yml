@@ -8,7 +8,8 @@
 # 1. Build native binaries for all platforms (with PGO where possible)
 # 2. Build WASM package
 # 3. Build FFI-WASI package
-# 4. Create the GitHub Release: SHA256SUMS, a CycloneDX SBOM and signed build
+# 4. Create the GitHub Release: the agent skill (skills/rledger/) as
+#    rledger-skill.tar.gz, SHA256SUMS, a CycloneDX SBOM and signed build
 #    provenance for every asset; a DRAFT with every asset and the notes from
 #    .github/release-notes/<tag>.md; then publish it, which fires the
 #    `published` event release-publish.yml and bench.yml run on. Nothing
@@ -152,6 +153,20 @@ jobs:
           fi
 
           echo "Version validated successfully!"
+      - name: Validate the Claude Code plugin's version
+        # `.claude-plugin/marketplace.json` serves the agent skill from this
+        # release's tag; `cargo set-version` does not bump it (RELEASING.md).
+        # skill_drift_test pins the same thing on every PR, so this only
+        # fires if that test was skipped.
+        if: ${{ !inputs.dry_run }}
+        run: |
+          TAG_VERSION="${RELEASE_TAG#v}"
+          got=$(jq -r '.plugins[] | select(.name == "rledger") | "\(.version) \(.source.ref)"' .claude-plugin/marketplace.json)
+          if [ "$got" != "$TAG_VERSION v$TAG_VERSION" ]; then
+            echo "::error::.claude-plugin/marketplace.json has version/ref '$got', want '$TAG_VERSION v$TAG_VERSION' (RELEASING.md, step 2)."
+            exit 1
+          fi
+          echo "plugin version: $got"
       - name: Check the release notes exist
         # The release body is `.github/release-notes/<tag>.md`, rendered from
         # the changelog fragments in the release PR (RELEASING.md). Checked
@@ -653,6 +668,22 @@ jobs:
           tar -czvf "../artifacts/rustledger-wasm-${VERSION}.tar.gz" .
           cd ..
           shasum -a 256 "artifacts/rustledger-wasm-${VERSION}.tar.gz" > "artifacts/rustledger-wasm-${VERSION}.tar.gz.sha256"
+      - name: Package the agent skill
+        run: |
+          # skills/rledger/ as it is at this tag, so an agent loads the skill
+          # that matches the rledger it drives (the copy on main can name
+          # flags a release lacks). One `rledger/` directory to extract into
+          # a skills directory. The name carries no version so that
+          # `releases/latest/download/rledger-skill.tar.gz` always works.
+          # Deterministic: sorted, fixed owner, the commit's time, no gzip
+          # timestamp.
+          set -euo pipefail
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime="@$(git log -1 --format=%ct)" \
+            -C skills -cf - rledger | gzip -n > artifacts/rledger-skill.tar.gz
+          tar -tzvf artifacts/rledger-skill.tar.gz
+          tar -tzf artifacts/rledger-skill.tar.gz | grep -qx 'rledger/SKILL.md'
+          (cd artifacts && sha256sum rledger-skill.tar.gz > rledger-skill.tar.gz.sha256)
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:

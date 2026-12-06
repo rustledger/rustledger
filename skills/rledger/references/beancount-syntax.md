@@ -4,6 +4,12 @@ Enough Beancount to write entries `rledger check` accepts. The full grammar is
 in the [syntax reference](https://github.com/rustledger/rustledger/blob/main/docs/reference/syntax.md)
 and the [Beancount language docs](https://beancount.github.io/docs/beancount_language_syntax.html).
 
+Contents: [a complete ledger](#a-complete-ledger) ·
+[rules that matter](#rules-that-matter) · [costs and prices](#costs-and-prices) ·
+[other directives](#directives-besides-transactions) ·
+[where rledger is stricter](#where-rledger-is-stricter-than-python-beancount) ·
+[mistakes agents make](#mistakes-agents-make)
+
 ## A complete ledger
 
 This file passes `rledger check` and is already `rledger format`ted (a test in

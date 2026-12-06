@@ -14,7 +14,9 @@
 //! - every top-level command is mentioned, so a new command gets documented;
 //! - the ledger marked `skill-test: check-clean` passes `check` and is
 //!   formatted;
-//! - the frontmatter is valid and every relative link resolves.
+//! - the frontmatter is valid and every relative link and `#anchor` resolves;
+//! - the Claude Code plugin marketplace (`.claude-plugin/marketplace.json`)
+//!   serves this skill at the tag of the current version.
 //!
 //! The binary is `CARGO_BIN_EXE_rledger`, always built for this package's
 //! integration tests, so nothing here can skip silently.
@@ -423,12 +425,13 @@ fn test_skill_frontmatter_and_links() {
         .and_then(|s| s.split_once("\n---\n"))
         .map(|(f, _)| f)
         .expect("SKILL.md starts with a --- frontmatter block");
-    let field = |key: &str| {
+    let optional_field = |key: &str| {
         front
             .lines()
             .find_map(|l| Some(l.strip_prefix(key)?.strip_prefix(':')?.trim()))
-            .unwrap_or_else(|| panic!("frontmatter has no `{key}`"))
     };
+    let field =
+        |key: &str| optional_field(key).unwrap_or_else(|| panic!("frontmatter has no `{key}`"));
     let name = field("name");
     assert_eq!(name, "rledger", "frontmatter name");
     assert_eq!(
@@ -442,31 +445,181 @@ fn test_skill_frontmatter_and_links() {
         "description must be 1-1024 characters, is {}",
         description.len()
     );
+    if let Some(compatibility) = optional_field("compatibility") {
+        assert!(
+            !compatibility.is_empty() && compatibility.len() <= 500,
+            "compatibility must be 1-500 characters, is {}",
+            compatibility.len()
+        );
+    }
     assert!(
         skill.lines().count() < 300,
         "keep SKILL.md short; move detail into references/"
     );
 
     // Relative Markdown links must resolve inside the skill, since the skill
-    // is copied out of the repository on its own.
+    // is copied out of the repository on its own, and so must their
+    // `#anchors` (a contents list is only useful if its links land).
+    let files = skill_files();
+    let anchors: BTreeMap<PathBuf, BTreeSet<String>> = files
+        .iter()
+        .map(|(file, text)| {
+            let path = dir
+                .join(file)
+                .canonicalize()
+                .expect("canonicalize skill file");
+            (path, heading_anchors(text))
+        })
+        .collect();
     let mut broken = Vec::new();
-    for (file, text) in skill_files() {
-        let base = dir.join(&file);
-        let base = base.parent().expect("file has a parent");
+    for (file, text) in &files {
+        let here = dir.join(file);
+        let base = here.parent().expect("file has a parent");
         for (i, _) in text.match_indices("](") {
             let target = &text[i + 2..];
             let Some(end) = target.find(')') else {
                 continue;
             };
             let target = &target[..end];
-            if target.starts_with("http") || target.starts_with('#') {
+            if target.starts_with("http") {
                 continue;
             }
-            let path = target.split('#').next().unwrap_or(target);
-            if !base.join(path).exists() {
+            let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
+            let resolved = if path.is_empty() {
+                here.clone()
+            } else {
+                base.join(path)
+            };
+            if !resolved.exists() {
                 broken.push(format!("{file}: {target}"));
+                continue;
+            }
+            if anchor.is_empty() {
+                continue;
+            }
+            let resolved = resolved.canonicalize().expect("canonicalize link target");
+            if !anchors.get(&resolved).is_some_and(|a| a.contains(anchor)) {
+                broken.push(format!("{file}: {target} (no such heading)"));
             }
         }
     }
     assert!(broken.is_empty(), "broken relative links: {broken:?}");
+}
+
+/// The anchors GitHub gives the headings of a Markdown file: lower-cased,
+/// punctuation other than `-` and `_` dropped, spaces turned into `-`, and a
+/// repeated slug numbered `-1`, `-2`, …. Headings inside fenced code blocks
+/// (shell comments) are not headings.
+fn heading_anchors(text: &str) -> BTreeSet<String> {
+    let mut anchors = BTreeSet::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let Some(heading) = line.strip_prefix('#') else {
+            continue;
+        };
+        let heading = heading.trim_start_matches('#');
+        if !heading.starts_with(' ') {
+            continue;
+        }
+        let slug: String = heading
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter_map(|c| match c {
+                ' ' => Some('-'),
+                c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+                _ => None,
+            })
+            .collect();
+        let mut unique = slug.clone();
+        let mut n = 0;
+        while anchors.contains(&unique) {
+            n += 1;
+            unique = format!("{slug}-{n}");
+        }
+        anchors.insert(unique);
+    }
+    anchors
+}
+
+#[test]
+fn test_heading_anchors_match_github() {
+    let anchors = heading_anchors(
+        "# Top\n## Validate: `rledger check`\n```bash\n# not a heading\n```\n\
+         ## split and merge\n## Parse errors (`P` codes, `phase: \"parse\"`)\n## Top\n",
+    );
+    let want: BTreeSet<String> = [
+        "top",
+        "validate-rledger-check",
+        "split-and-merge",
+        "parse-errors-p-codes-phase-parse",
+        "top-1",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(anchors, want);
+}
+
+/// The Claude Code plugin marketplace in `.claude-plugin/marketplace.json`
+/// serves this skill as the `rledger` plugin, fetched from the release tag so
+/// that a plugin install matches a released `rledger`. A release bump that
+/// forgets it (RELEASING.md) fails here: its `version` must be this crate's
+/// version and its source the matching `v<version>` tag, and its `path` must be
+/// this skill.
+#[test]
+fn test_skill_plugin_marketplace_serves_this_skill_at_the_release_tag() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".claude-plugin/marketplace.json"))
+        .expect("read .claude-plugin/marketplace.json");
+    let market: serde_json::Value =
+        serde_json::from_str(&text).expect(".claude-plugin/marketplace.json is JSON");
+    assert_eq!(market["name"], "rustledger", "marketplace name");
+    let plugins = market["plugins"].as_array().expect("`plugins` is an array");
+    assert_eq!(plugins.len(), 1, "the marketplace lists the skill only");
+    let entry = &plugins[0];
+    assert_eq!(
+        entry["name"], "rledger",
+        "plugin name is the skill's name (`rledger@rustledger`)"
+    );
+
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        entry["version"].as_str(),
+        Some(version),
+        "the plugin's version must be the workspace version: `cargo set-version` \
+         does not touch .claude-plugin/marketplace.json (RELEASING.md, step 2)"
+    );
+    let source = &entry["source"];
+    assert_eq!(source["source"], "git-subdir", "plugin source type");
+    assert_eq!(
+        source["url"], "https://github.com/rustledger/rustledger.git",
+        "plugin source repository"
+    );
+    assert_eq!(
+        source["ref"].as_str(),
+        Some(format!("v{version}").as_str()),
+        "the plugin must be fetched from the release tag of this version"
+    );
+    let path = source["path"].as_str().expect("source.path is a string");
+    let skill = root
+        .join(path)
+        .join("SKILL.md")
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("source.path {path}/SKILL.md: {e}"));
+    assert_eq!(
+        skill,
+        skill_dir()
+            .join("SKILL.md")
+            .canonicalize()
+            .expect("skills/rledger/SKILL.md"),
+        "the plugin's path must be this skill's directory"
+    );
 }

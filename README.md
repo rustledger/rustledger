@@ -122,13 +122,32 @@ Three complementary ways to drive rustledger from AI tools:
 
   Same subcommands as `rledger` (`check`, `query`, `format`, `report`, `extract`, …) — only the I/O is JSON.
 
-- **Agent skill** — [`skills/rledger/`](skills/rledger/SKILL.md) is an official [agent skill](https://agentskills.io) that teaches a coding agent to use `rledger`: validating with `check` and its JSON output, BQL queries, formatting, reports, importing, error codes and their fixes, and the Beancount mistakes agents make. It is plain Markdown (a `SKILL.md` plus `references/`) for any harness that loads skills, and a test checks every command and flag it names against the CLI. Install it by copying the directory into your harness's skills directory, for example `~/.claude/skills/` for Claude Code:
+- **Agent skill** — [`skills/rledger/`](skills/rledger/SKILL.md) is an official [agent skill](https://agentskills.io) that teaches a coding agent to use `rledger`: validating with `check` and its JSON output, BQL queries, formatting, reports, importing, error codes and their fixes, and the Beancount mistakes agents make. It is plain Markdown (a `SKILL.md` plus `references/`) for any harness that loads skills, and a test checks every command and flag it names against the CLI. Install the copy that matches your `rledger`: the skill on `main` tracks unreleased changes and can name flags your installed release does not have.
 
-  ```bash
-  mkdir -p ~/.claude/skills
-  curl -L https://github.com/rustledger/rustledger/archive/refs/heads/main.tar.gz \
-    | tar -xz --strip-components=2 -C ~/.claude/skills rustledger-main/skills/rledger
-  ```
+  - **Claude Code plugin**: this repository is a plugin marketplace. The plugin installs the skill as of the latest release's tag; run `/plugin marketplace update rustledger` after upgrading `rledger` to pick up the next one.
+
+    ```text
+    /plugin marketplace add rustledger/rustledger
+    /plugin install rledger@rustledger
+    ```
+
+  - **[skills.sh](https://skills.sh)**, for any agent it supports: `npx skills add rustledger/rustledger --skill rledger`. This installs the copy on `main`.
+
+  - **By hand**: copy `skills/rledger/` from the tag of your installed version into your harness's skills directory, for example `~/.claude/skills/` for Claude Code:
+
+    ```bash
+    v=$(rledger --version | cut -d' ' -f2)   # e.g. 0.25.0
+    mkdir -p ~/.claude/skills
+    curl -fsSL "https://github.com/rustledger/rustledger/archive/refs/tags/v$v.tar.gz" \
+      | tar -xz --strip-components=2 -C ~/.claude/skills "rustledger-$v/skills/rledger"
+    ```
+
+    Releases after v0.25.0 also attach the skill as `rledger-skill.tar.gz` (in `SHA256SUMS` and attested like the binaries), so for the latest release:
+
+    ```bash
+    curl -fsSL https://github.com/rustledger/rustledger/releases/latest/download/rledger-skill.tar.gz \
+      | tar -xz -C ~/.claude/skills
+    ```
 
 ## Quick Start
 

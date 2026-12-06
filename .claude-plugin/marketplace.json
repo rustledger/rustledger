@@ -1,0 +1,31 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "rustledger",
+  "description": "The rledger agent skill: validate, query, format, report on and import into Beancount ledgers with the rustledger CLI.",
+  "owner": {
+    "name": "rustledger",
+    "url": "https://github.com/rustledger"
+  },
+  "plugins": [
+    {
+      "name": "rledger",
+      "description": "Agent skill that teaches Claude to drive the rledger CLI (rustledger, a fast Rust implementation of Beancount): check, BQL queries, format, reports, imports, and fixes for Beancount errors.",
+      "version": "0.25.0",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/rustledger/rustledger.git",
+        "path": "skills/rledger",
+        "ref": "v0.25.0"
+      },
+      "author": {
+        "name": "rustledger",
+        "url": "https://github.com/rustledger"
+      },
+      "homepage": "https://rustledger.github.io",
+      "repository": "https://github.com/rustledger/rustledger",
+      "license": "GPL-3.0-only",
+      "keywords": ["beancount", "accounting", "plain-text-accounting", "ledger", "bql", "rustledger"],
+      "category": "productivity"
+    }
+  ]
+}

@@ -3066,6 +3066,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustledger-edit"
+version = "0.25.0"
+dependencies = [
+ "proptest",
+ "rust_decimal",
+ "rustledger-core",
+ "rustledger-parser",
+ "rustledger-proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rustledger-ffi-component"
 version = "0.25.0"
 dependencies = [

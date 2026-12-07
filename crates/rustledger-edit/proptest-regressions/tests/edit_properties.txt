@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cb36ef258981572f37ba874a39c2d89b3061f262fd7bdf3e102f8c38b4b03e85 # shrinks to ("\u{feff}2000-01-01 * \"\"\n", Choice { op: 0, target: 0, pick: 0, side: false, address: 0 })

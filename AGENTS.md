@@ -89,7 +89,7 @@ rustledger is a pure Rust implementation of Beancount, the double-entry bookkeep
 
 ## Architecture
 
-The project is a Cargo workspace with 21 crates plus editor extensions:
+The project is a Cargo workspace with 22 crates plus editor extensions:
 
 | Crate | Purpose |
 |-------|---------|
@@ -106,6 +106,7 @@ The project is a Cargo workspace with 21 crates plus editor extensions:
 | `rustledger-ops` | Pure operations on directives — dedup, categorize, reconcile |
 | `rustledger-returns` | Investment returns math — XIRR (money-weighted), time-weighted later |
 | `rustledger-budget` | Budget model — Fava-compatible `custom "budget"` directives, calendar intervals, per-day accrual |
+| `rustledger-edit` | Internal (`publish = false`, no CLI): format-preserving edits, change one entry and keep every other byte (per-grammar `Grammar` trait, pluggable `Address`; ADR-0014) |
 | `rustledger` | CLI tool (`rledger check`, `rledger query`, etc.) |
 | `rustledger-wasm` | WebAssembly library target |
 | `rustledger-lsp` | Language Server Protocol implementation |

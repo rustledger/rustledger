@@ -24,6 +24,7 @@ ADRs document significant architectural decisions made during rustledger develop
 | [ADR-0011](0011-streamed-loader-parse.md) | The loader parses a file a chunk of items at a time | Accepted |
 | [ADR-0012](0012-treeless-loader-parse.md) | The loader converts clean items without building their tree | Accepted |
 | [ADR-0013](0013-direct-transaction-parse.md) | The loader converts plain items straight from their tokens | Accepted |
+| [ADR-0014](0014-format-preserving-edits.md) | Format-preserving edits change one entry and certify the result | Accepted |
 
 ## About ADRs
 

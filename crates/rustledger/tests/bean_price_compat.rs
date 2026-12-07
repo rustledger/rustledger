@@ -11,8 +11,9 @@
 //!    and fallback chains (#963/#970) that the discovery-only layer can't see.
 //!
 //! `bean-price` ships in the nix dev shell (#976). On non-nix workflows the test
-//! skips with a notice rather than failing; CI doesn't currently use the dev
-//! shell, so the harness is enforced via the pre-push hook.
+//! skips with a `skipping bean-price compat` notice rather than failing; the
+//! `python-gated-cargo-tests` CI job (compat.yml) pip-installs beanprice, sets
+//! `RLEDGER_REQUIRE_BEAN_PRICE`, and fails if that notice appears.
 
 #![cfg(unix)]
 
@@ -452,37 +453,50 @@ fn rledger_and_bean_price_resolve_same_attempts_source_specs() {
     assert_same_attempts(FIXTURE_SOURCE_SPECS, "source_specs");
 }
 
-// Sanity check: when we're inside `nix develop`, `bean-price` must be on PATH —
-// otherwise removing beanprice from the flake would silently turn every harness
-// test into a no-op and we wouldn't notice. CI doesn't currently use the dev
-// shell so this guard only fires for local devs; making CI run inside nix is a
-// separate workflow change.
+// Sanity check: wherever `bean-price` is supposed to exist, it must be on PATH
+// and runnable — otherwise removing beanprice from the flake (or from the CI
+// job's pip install) would silently turn every harness test into a no-op.
+//
+// It is required inside `nix develop` (the dev shell ships it) and wherever
+// `RLEDGER_REQUIRE_BEAN_PRICE` is set (the `python-gated-cargo-tests` CI job,
+// which pip-installs beanprice). Anywhere else the test skips with the
+// `skipping bean-price compat` marker that job greps for, so a skip there
+// fails CI instead of passing quietly.
 #[cfg(target_os = "linux")]
 #[test]
 fn bean_price_must_be_on_path_in_dev_shell() {
-    if std::env::var_os("IN_NIX_SHELL").is_none() {
-        eprintln!("skipping: not running inside `nix develop`");
+    let in_dev_shell = std::env::var_os("IN_NIX_SHELL").is_some();
+    let required = std::env::var_os("RLEDGER_REQUIRE_BEAN_PRICE").is_some();
+    if !in_dev_shell && !required {
+        eprintln!(
+            "skipping bean-price compat (PATH guard): neither inside `nix develop` \
+             nor RLEDGER_REQUIRE_BEAN_PRICE set"
+        );
         return;
     }
-    // The dev shell ships `bean-price` as a Podman wrapper under
-    // `scripts/bin/`. The wrapper itself must resolve on PATH (a
-    // flake regression would break that), but `--help` only works
-    // after `./scripts/compat-container-build.sh` has been run.
-    // Skip the functional check if the image isn't built so a fresh
-    // checkout doesn't fail this test before the user has a chance
-    // to bootstrap.
     let on_path = Command::new("which")
         .arg("bean-price")
         .output()
         .is_ok_and(|o| o.status.success());
     assert!(
         on_path,
-        "bean-price not on PATH inside nix dev shell — flake regression?"
+        "bean-price not on PATH (in_dev_shell={in_dev_shell}, \
+         RLEDGER_REQUIRE_BEAN_PRICE set={required}) — flake or CI regression?"
     );
-    if !bean_price_available() {
-        eprintln!(
-            "skipping functional check: compat container not built. \
-             Run `./scripts/compat-container-build.sh` to enable."
-        );
+    if bean_price_available() {
+        return;
     }
+    // The dev shell ships `bean-price` as a Podman wrapper under
+    // `scripts/bin/`, and `--help` only works after
+    // `./scripts/compat-container-build.sh` has been run. A fresh dev-shell
+    // checkout must not fail before the user has had a chance to bootstrap,
+    // so only there is a non-functional bean-price a skip, not a failure.
+    assert!(
+        !required,
+        "RLEDGER_REQUIRE_BEAN_PRICE is set but `bean-price --help` fails"
+    );
+    eprintln!(
+        "skipping bean-price compat (PATH guard functional check): compat container \
+         not built. Run `./scripts/compat-container-build.sh` to enable."
+    );
 }

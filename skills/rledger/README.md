@@ -4,6 +4,15 @@ An agent skill that teaches Claude to work with [Beancount](https://beancount.gi
 
 With it, Claude can validate a ledger and fix its errors, answer questions with BQL queries, format files, run reports (balance sheet, income statement, holdings, capital gains, returns, budgets) and import bank statements.
 
+## Install
+
+In Claude Code:
+
+```
+/plugin marketplace add rustledger/rustledger
+/plugin install rledger@rustledger
+```
+
 ## What it runs
 
 The plugin is instructions only: a `SKILL.md` and reference pages. It has no hooks, MCP servers, scripts or binaries, and sends no data anywhere.

@@ -1,6 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "rledger",
+  "displayName": "rledger",
   "version": "0.25.0",
   "description": "Agent skill that teaches Claude to drive the rledger CLI (rustledger, a fast Rust implementation of Beancount): check, BQL queries, format, reports, imports, and fixes for Beancount errors.",
   "author": {
@@ -9,6 +10,7 @@
   },
   "homepage": "https://rustledger.github.io",
   "repository": "https://github.com/rustledger/rustledger",
+  "supportUrl": "https://github.com/rustledger/rustledger/issues",
   "license": "GPL-3.0-only",
   "keywords": ["beancount", "accounting", "plain-text-accounting", "ledger", "bql", "rustledger"],
   "skills": "./",

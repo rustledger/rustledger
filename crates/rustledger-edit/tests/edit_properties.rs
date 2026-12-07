@@ -191,14 +191,40 @@ fn under_push(source: &str) -> bool {
     source.contains("pushtag") || source.contains("pushmeta")
 }
 
-/// How many cases ran, and how many of them applied an edit (the rest drew
-/// an edit that does not apply, or one refused under a push block), so the
-/// property cannot pass by refusing everything.
+/// How many cases drew an edit that should apply, and how many of them
+/// applied (the rest were refused under a push block), so the property cannot
+/// pass by refusing everything. A replace of an entry with comments inside it
+/// is an expected refusal and is counted on its own, as are the replaces of
+/// comment-free entries, so replace cannot pass by always refusing either.
 static CASES: AtomicUsize = AtomicUsize::new(0);
 static APPLIED: AtomicUsize = AtomicUsize::new(0);
+static REPLACE_REFUSED: AtomicUsize = AtomicUsize::new(0);
+static REPLACE_TRIED: AtomicUsize = AtomicUsize::new(0);
+static REPLACE_APPLIED: AtomicUsize = AtomicUsize::new(0);
+
+/// The lines (1-based, ascending, each once) of the comments in `span`, read
+/// off the syntax tree's tokens: the comments inside an entry.
+fn comment_lines_in(src: &str, span: &std::ops::Range<usize>) -> Vec<usize> {
+    let tree = rustledger_parser::parse_structured(src);
+    let mut lines: Vec<usize> = tree
+        .descendants_with_tokens()
+        .filter_map(rustledger_parser::NodeOrToken::into_token)
+        .filter(|t| {
+            matches!(
+                t.kind(),
+                rustledger_parser::SyntaxKind::COMMENT
+                    | rustledger_parser::SyntaxKind::PERCENT_COMMENT
+            )
+        })
+        .map(|t| u32::from(t.text_range().start()) as usize)
+        .filter(|at| span.contains(at))
+        .map(|at| src[..at].matches('\n').count() + 1)
+        .collect();
+    lines.dedup();
+    lines
+}
 
 fn check(src: &str, c: &Choice) -> Result<(), TestCaseError> {
-    CASES.fetch_add(1, Ordering::Relaxed);
     let grammar = Beancount::default();
     let doc = grammar
         .parse(src)
@@ -208,6 +234,17 @@ fn check(src: &str, c: &Choice) -> Result<(), TestCaseError> {
     let Some((edit, expected)) = plan(c, doc.directives(), t) else {
         return Ok(());
     };
+    let is_replace = matches!(edit, Edit::Replace { .. });
+    let inner = match t {
+        Some(t) if is_replace => comment_lines_in(src, &entries[t].span),
+        _ => Vec::new(),
+    };
+    if inner.is_empty() {
+        CASES.fetch_add(1, Ordering::Relaxed);
+        if is_replace {
+            REPLACE_TRIED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     let result = match t {
         None => apply::<_, ByteOffset>(&grammar, src, At::End, &edit),
         Some(t) => {
@@ -229,6 +266,19 @@ fn check(src: &str, c: &Choice) -> Result<(), TestCaseError> {
             }
         }
     };
+    // A replace refuses exactly the entries with comments inside them, and
+    // names exactly their lines.
+    if !inner.is_empty() {
+        prop_assert_eq!(
+            result.as_ref().err(),
+            Some(&EditError::InnerComments { lines: inner }),
+            "{:?} on\n{}",
+            edit,
+            src
+        );
+        REPLACE_REFUSED.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
     let edited = match result {
         Ok(e) => e,
         Err(EditError::NotCertified(why)) if under_push(src) => {
@@ -241,6 +291,9 @@ fn check(src: &str, c: &Choice) -> Result<(), TestCaseError> {
     };
 
     APPLIED.fetch_add(1, Ordering::Relaxed);
+    if is_replace {
+        REPLACE_APPLIED.fetch_add(1, Ordering::Relaxed);
+    }
 
     // 1. Every byte outside the reported range is the source's.
     let (old, new) = (&edited.old_range, &edited.new_range);
@@ -298,12 +351,24 @@ fn test_apply_keeps_untouched_bytes_on_generated_ledgers() {
         || (ledger_gen::ledger(), choice()),
         |(src, c)| check(&src, &c),
     );
-    let (cases, applied) = (
-        CASES.load(Ordering::Relaxed),
-        APPLIED.load(Ordering::Relaxed),
+    let load = |n: &AtomicUsize| n.load(Ordering::Relaxed);
+    let (cases, applied) = (load(&CASES), load(&APPLIED));
+    let (refused, tried, replaced) = (
+        load(&REPLACE_REFUSED),
+        load(&REPLACE_TRIED),
+        load(&REPLACE_APPLIED),
     );
-    assert!(
-        applied * 3 >= cases * 2,
-        "only {applied} of {cases} cases applied an edit"
-    );
+    // The floors need enough cases to be more than noise (a run with
+    // `PROPTEST_CASES=5` still checks every case it draws).
+    if cases >= 100 {
+        assert!(
+            applied * 3 >= cases * 2,
+            "only {applied} of {cases} cases applied an edit"
+        );
+        assert!(
+            refused > 0 && tried > 0 && replaced * 2 >= tried,
+            "replace: {replaced} of {tried} comment-free entries replaced, \
+             {refused} entries with inner comments refused"
+        );
+    }
 }

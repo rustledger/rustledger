@@ -35,7 +35,7 @@ ADR-0009) says when two directives mean the same thing.
 | Operation | Text written | Text touched |
 |-----------|--------------|--------------|
 | `Insert { entry, side }` | the entry, canonical, with a blank line between it and its neighbours | nothing: a pure insertion at a line start between entries |
-| `Replace { entry }` | the entry, canonical | the target entry's own text |
+| `Replace { entry }` | the entry, canonical; refused if the entry has comments inside it | the target entry's own text |
 | `Delete` | nothing | the target entry's own text |
 | `SetMeta { key, value }` | the value (existing key), or one `key: value` line | the value's tokens, or nothing (insertion inside the entry) |
 | `RemoveMeta { key }` | nothing | that metadata line |
@@ -43,9 +43,15 @@ ADR-0009) says when two directives mean the same thing.
 
 `Insert` before an entry goes above the comment lines directly over it (no
 blank line between): they describe that entry and stay with it. `Delete`
-and `Replace` leave those comments where they are. Comments INSIDE a
-replaced entry go with it; a caller that wants to keep them uses the
-finer operations.
+and `Replace` leave those comments where they are.
+
+`Replace` refuses an entry with comments INSIDE it (a same-line comment on
+its header, a posting or a metadata line, or a comment line among its
+postings and metadata), with `EditError::InnerComments` naming their lines.
+The replacement is rendered from a value, which holds no comments, so they
+would be lost; a format-preserving edit never drops what the user wrote
+without being asked. A caller that wants to change such an entry uses the
+finer operations, which keep the comments, or removes the comments first.
 
 Rendering reuses the canonical functions, never a copy: whole entries through
 `rustledger_parser::format::canonicalize_directives`, metadata values through
@@ -151,6 +157,7 @@ is `rledger add`'s job; they stay library operations for now.
 - An edit the parser would read back differently from what was asked is
   refused rather than written.
 - A file with parse errors anywhere cannot be edited yet.
+- `Replace` cannot change an entry that has comments inside it.
 
 ## Deferred
 
@@ -159,6 +166,9 @@ is `rledger add`'s job; they stay library operations for now.
   the file, so N edits cost N parses).
 - Editing a file that has parse errors elsewhere (certify only the edited
   entry's neighbourhood against the same errors).
+- `Replace` that carries an entry's inner comments over to the
+  replacement (by matching postings and metadata lines), instead of
+  refusing.
 - Posting-level metadata, adding and removing postings, cost and price
   edits, tags and links, payee and narration.
 - `Insert` by date (after the last entry on or before the new entry's date)

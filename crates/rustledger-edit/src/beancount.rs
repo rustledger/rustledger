@@ -185,6 +185,12 @@ impl Grammar for Beancount {
                 })
             }
             Edit::Replace { entry } => {
+                // A replacement is rendered from a value, which holds no
+                // comments: refuse rather than drop the entry's own.
+                let lines = comment_lines(source, node, span.start);
+                if !lines.is_empty() {
+                    return Err(EditError::InnerComments { lines });
+                }
                 let mut text = self.render(entry, eol)?;
                 if !source[..span.end].ends_with('\n') {
                     // The entry ended the file without a line break; so
@@ -350,6 +356,22 @@ impl Beancount {
         }
         Ok(text)
     }
+}
+
+/// The lines (1-based, ascending, each once) of the comments inside an
+/// entry: after its content starts at `content_start`, so a same-line comment
+/// or a comment line in its body, not the comments above it.
+fn comment_lines(source: &str, node: &SyntaxNode, content_start: usize) -> Vec<usize> {
+    let mut lines: Vec<usize> = node
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .filter(|t| matches!(t.kind(), SyntaxKind::COMMENT | SyntaxKind::PERCENT_COMMENT))
+        .map(|t| offset(t.text_range().start()))
+        .filter(|&at| at >= content_start)
+        .map(|at| source[..at].matches('\n').count() + 1)
+        .collect();
+    lines.dedup();
+    lines
 }
 
 /// An insertion of `text` (an entry, ended by `eol`) at `at`, the end of an

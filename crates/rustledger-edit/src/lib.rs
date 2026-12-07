@@ -71,8 +71,10 @@ pub enum Edit<E, V, N> {
         /// Which side of the target entry it goes on (ignored at [`At::End`]).
         side: Side,
     },
-    /// Replace the target entry with `entry`, rendered canonically. Comments
-    /// inside the old entry go with it; the comments above it stay.
+    /// Replace the target entry with `entry`, rendered canonically. The
+    /// comments above the entry stay; an entry with comments inside it (a
+    /// same-line comment, a comment line among its postings or metadata) is
+    /// refused with [`EditError::InnerComments`] rather than lose them.
     Replace {
         /// The new entry.
         entry: E,
@@ -163,6 +165,19 @@ pub enum EditError {
         planned: Range<usize>,
         /// The entry's span (empty when the edit was an insertion).
         entry: Range<usize>,
+    },
+    /// [`Edit::Replace`] of an entry with comments inside it (a same-line
+    /// comment, or a comment line among its postings or metadata). The
+    /// replacement is rendered from a value that holds no comments, so they
+    /// would be lost; edit the entry with the finer operations, or remove
+    /// the comments first.
+    #[error(
+        "the entry has comments inside it (line(s) {}); replacing it would drop them",
+        lines.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    InnerComments {
+        /// The comments' lines, 1-based.
+        lines: Vec<usize>,
     },
     /// The edited text does not parse to what the edit asked for.
     #[error("the edit was not applied: {0}")]

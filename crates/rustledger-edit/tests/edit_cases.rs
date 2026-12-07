@@ -179,6 +179,52 @@ fn test_replace_rewrites_the_entry_canonically() {
 }
 
 #[test]
+fn test_replace_keeps_the_comments_above_a_comment_free_entry() {
+    let source =
+        "; groceries\n2024-01-02 * \"A\"\n\tAssets:Bank   -1 USD\n\tExpenses:Food\n\n; end\n";
+    let edited = edit_at(
+        source,
+        3,
+        &Edit::Replace {
+            entry: directive("2024-01-02 * \"B\"\n  Assets:Bank  -2 USD\n  Expenses:Food\n"),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        edited.text,
+        "; groceries\n2024-01-02 * \"B\"\n  Assets:Bank  -2 USD\n  Expenses:Food\n\n; end\n"
+    );
+}
+
+#[test]
+fn test_replace_refuses_an_entry_with_comments_inside_it() {
+    let new = directive("2024-01-02 * \"B\"\n  Assets:Bank  -2 USD\n  Expenses:Food\n");
+    // The header's same-line comment (8), a posting's (10) and a comment
+    // line between postings (11); the comment above it (7) is not inside.
+    let err = edit_at(LEDGER, 9, &Edit::Replace { entry: new }).unwrap_err();
+    assert_eq!(
+        err,
+        EditError::InnerComments {
+            lines: vec![8, 10, 11]
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "the entry has comments inside it (line(s) 8, 10, 11); replacing it would drop them"
+    );
+    // A same-line comment alone is enough.
+    let err = edit_at(
+        LEDGER,
+        4,
+        &Edit::Replace {
+            entry: directive("2024-01-01 open Assets:Bank USD\n"),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, EditError::InnerComments { lines: vec![4] });
+}
+
+#[test]
 fn test_insert_before_goes_above_the_attached_comment() {
     let new = directive("2024-01-02 price USD 0.9 EUR\n");
     let edited = edit_at(

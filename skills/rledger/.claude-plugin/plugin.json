@@ -11,6 +11,7 @@
   "homepage": "https://rustledger.github.io",
   "repository": "https://github.com/rustledger/rustledger",
   "supportUrl": "https://github.com/rustledger/rustledger/issues",
+  "privacyPolicyUrl": "https://github.com/rustledger/rustledger/blob/main/skills/rledger/README.md#privacy",
   "license": "GPL-3.0-only",
   "keywords": ["beancount", "accounting", "plain-text-accounting", "ledger", "bql", "rustledger"],
   "skills": "./",

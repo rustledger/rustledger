@@ -43,7 +43,7 @@ use super::returns::{fmt_rate, fmt_rate_pct, json_rate};
 use super::{OutputFormat, csv_escape, json_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
-use rustledger_booking::CapitalGain;
+use rustledger_booking::{CapitalGain, UnclassifiedDisposal};
 use rustledger_core::{DisplayContext, NaiveDate};
 use rustledger_returns::{CashFlow, xirr};
 use std::collections::BTreeMap;
@@ -355,15 +355,21 @@ pub(super) struct CapgainsFilter<'a> {
 
 /// Generate the capital-gains report.
 ///
-/// `gains` are the loader's canonical realized gains (`Ledger::capital_gains`).
+/// `gains` are the loader's canonical realized gains (`Ledger::capital_gains`),
+/// sales without a sale price included (#3358). `unclassified` are the
+/// loader's `Ledger::unclassified_disposals`: sales without a sale price whose
+/// gain booking could not attribute, counted on stderr like the cross-currency
+/// ones so the report's total never silently differs from the gain accounts.
 /// `long_term_days` is the holding-period threshold: `None` uses the calendar
 /// "> 1 year" rule (leap-year correct), `Some(n)` a fixed day count. `with_irr`
 /// adds the annualized realized-return columns (see the module docs).
 ///
 /// # Errors
 /// Propagates writer I/O errors.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn report_capgains<W: Write>(
     gains: &[CapitalGain],
+    unclassified: &[UnclassifiedDisposal],
     filter: &CapgainsFilter,
     long_term_days: Option<i64>,
     with_irr: bool,
@@ -380,6 +386,16 @@ pub(super) fn report_capgains<W: Write>(
         warnings.emit(super::Diagnostic::message(format!(
             "{cross_currency} cross-currency disposal(s) omitted (sale price \
              in a different currency than the cost basis; no FX conversion applied)"
+        )));
+    }
+    // Likewise a sale without a sale price whose gain booking could not
+    // attribute (see `UnclassifiedDisposal`): counted, never silently left out.
+    if !unclassified.is_empty() {
+        warnings.emit(super::Diagnostic::message(format!(
+            "{} sale(s) without a sale price omitted (their realized gain could not \
+             be attributed: no Income posting in the cost currency, or several sales \
+             sharing one)",
+            unclassified.len()
         )));
     }
     let mut rows: Vec<Disposal> = disposals
@@ -970,6 +986,7 @@ mod tests {
             let mut buf = Vec::new();
             report_capgains(
                 &gains,
+                &[],
                 &filter,
                 None,
                 true,
@@ -1325,6 +1342,7 @@ mod tests {
         let mut buf = Vec::new();
         report_capgains(
             gains,
+            &[],
             filter,
             None,
             false,
@@ -1405,6 +1423,7 @@ mod tests {
         let mut buf = Vec::new();
         report_capgains(
             &gains,
+            &[],
             &filter,
             None,
             false,
@@ -1470,6 +1489,7 @@ mod tests {
         let mut buf = Vec::new();
         report_capgains(
             &gains,
+            &[],
             &filter,
             None,
             false,

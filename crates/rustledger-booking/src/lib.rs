@@ -23,6 +23,7 @@
 #![warn(missing_docs)]
 
 mod book;
+mod disposal;
 mod interpolate;
 mod pad;
 mod record;
@@ -34,6 +35,7 @@ pub use book::{
     TransactionReplay, account_balances, book, book_transactions, clear_interpolated_marks,
     posting_lot_total, present_inventory,
 };
+pub use disposal::UnclassifiedDisposal;
 pub use interpolate::{
     AmbiguousElision, InterpolationError, InterpolationResult, Rollback, UnknownGroup,
     ambiguous_elision, elided_unknown_groups, interpolate, interpolate_in_place,

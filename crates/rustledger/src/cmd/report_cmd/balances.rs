@@ -18,7 +18,10 @@ pub(super) fn report_balances<W: Write>(
     // DisplayContext (per-currency inferred precision, `display_precision`
     // overrides, `render_commas`) — the same context BQL output uses — so
     // `100 USD` in a 2dp ledger prints as `100.00 USD` regardless of
-    // booking-arithmetic scale (U4). Each row's number is written straight
+    // booking-arithmetic scale (U4). A row's units keep the places they have,
+    // up to the most the ledger wrote for the currency
+    // (`format_units_number`): a 15.5-unit lot of a commodity otherwise
+    // written in whole units is `15.5`, not `16` (#3359). Each row's number is written straight
     // into the line it is shown on, its currency's format resolved once
     // ([`NumberFormats`]).
     let mut rows: Vec<(&str, &Position)> = Vec::new();
@@ -55,7 +58,7 @@ pub(super) fn report_balances<W: Write>(
             for (account, position) in &rows {
                 let currency = position.units.currency.as_str();
                 amount.clear();
-                formats.push(position.units.number, currency, &mut amount);
+                formats.push_units(position.units.number, currency, &mut amount);
                 // `csv_escape(amount)`: with `render_commas` the formatted
                 // number contains thousands separators (review catch).
                 writeln!(
@@ -73,7 +76,7 @@ pub(super) fn report_balances<W: Write>(
             for (i, (account, position)) in rows.iter().enumerate() {
                 let currency = position.units.currency.as_str();
                 amount.clear();
-                formats.push(position.units.number, currency, &mut amount);
+                formats.push_units(position.units.number, currency, &mut amount);
                 let comma = if i < rows.len() - 1 { "," } else { "" };
                 writeln!(
                     writer,
@@ -104,7 +107,7 @@ pub(super) fn report_balances<W: Write>(
                 // its own.
                 let currency = position.units.currency.as_str();
                 line.push_str("  ");
-                formats.push_right(position.units.number, currency, 15, &mut line);
+                formats.push_units_right(position.units.number, currency, 15, &mut line);
                 line.push(' ');
                 line.push_str(currency);
                 if position.cost.is_some() {

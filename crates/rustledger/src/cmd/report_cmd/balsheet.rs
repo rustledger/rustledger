@@ -129,7 +129,7 @@ pub(super) fn report_balsheet<W: Write>(
                 rows.push((
                     section.to_string(),
                     account.to_string(),
-                    ctx.format_amount_number(position.units.number, &position.units.currency),
+                    ctx.format_units_number(position.units.number, &position.units.currency),
                     position.units.currency.to_string(),
                     cost,
                 ));
@@ -174,7 +174,7 @@ pub(super) fn report_balsheet<W: Write>(
             }
             // Add net worth rows
             for (currency, total) in &net_worth {
-                let total = csv_escape(&ctx.format_amount_number(*total, currency));
+                let total = csv_escape(&ctx.format_units_number(*total, currency));
                 // Trailing comma: empty `cost` field keeps the row at the
                 // header's five columns (review catch — was four wide).
                 writeln!(writer, "Net Worth,TOTAL,{total},{currency},")?;
@@ -202,7 +202,7 @@ pub(super) fn report_balsheet<W: Write>(
             let nw_vec: Vec<_> = net_worth.iter().collect();
             for (i, (currency, total)) in nw_vec.iter().enumerate() {
                 let comma = if i < nw_vec.len() - 1 { "," } else { "" };
-                let total = ctx.format_amount_number(**total, currency);
+                let total = ctx.format_units_number(**total, currency);
                 writeln!(writer, r#"    "{currency}": "{total}"{comma}"#)?;
             }
             writeln!(writer, "  }}")?;
@@ -231,7 +231,7 @@ pub(super) fn report_balsheet<W: Write>(
                         let currency = position.units.currency.as_str();
                         line.clear();
                         line.push_str("  ");
-                        formats.push_right(position.units.number, currency, 12, &mut line);
+                        formats.push_units_right(position.units.number, currency, 12, &mut line);
                         line.push(' ');
                         line.push_str(currency);
                         if let Some(cost) = &position.cost {
@@ -253,7 +253,7 @@ pub(super) fn report_balsheet<W: Write>(
                 }
                 writeln!(writer)?;
                 for (currency, total) in &totals {
-                    let total = ctx.format_amount_number(*total, currency);
+                    let total = ctx.format_units_number(*total, currency);
                     writeln!(writer, "  {total:>12} {currency:>4}  Total {title}")?;
                 }
                 writeln!(writer)?;
@@ -271,7 +271,7 @@ pub(super) fn report_balsheet<W: Write>(
             writeln!(writer, "Net Worth")?;
             writeln!(writer, "{}", "-".repeat(60))?;
             for (currency, total) in &net_worth {
-                let total = ctx.format_amount_number(*total, currency);
+                let total = ctx.format_units_number(*total, currency);
                 writeln!(writer, "  {total:>12} {currency:>4}")?;
             }
         }

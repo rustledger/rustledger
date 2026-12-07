@@ -735,6 +735,9 @@ struct LoadedReport {
     /// Realized capital gains captured by the loader's canonical booking pass,
     /// consumed by the capgains report. Empty for every other report.
     capital_gains: Vec<rustledger_booking::CapitalGain>,
+    /// Sales without a sale price whose gain booking could not attribute,
+    /// counted by the capgains report (#3358). Empty for every other report.
+    unclassified_disposals: Vec<rustledger_booking::UnclassifiedDisposal>,
     /// Config-aware account-type classifier (honors `name_*` renames).
     /// Reports must route/sign accounts through this, never by hardcoded
     /// root-prefix matching — renamed ledgers otherwise misroute (L5:
@@ -912,6 +915,7 @@ fn load(
     let display_context = ledger.display_context.clone();
     let operating_currency = ledger.options.operating_currency.clone();
     let capital_gains = ledger.capital_gains;
+    let unclassified_disposals = ledger.unclassified_disposals;
     let booking_method = ledger.booking_method;
     // Booking's inventories describe the booked stream, not the pad-expanded
     // view: with pads the report replays the view.
@@ -925,6 +929,7 @@ fn load(
     Ok(LoadedReport {
         directives,
         capital_gains,
+        unclassified_disposals,
         account_types,
         balance_view,
         booked_balances,
@@ -1183,6 +1188,7 @@ fn render<W: io::Write>(
             };
             capgains::report_capgains(
                 &loaded.capital_gains,
+                &loaded.unclassified_disposals,
                 &filter,
                 *long_term_days,
                 *irr,

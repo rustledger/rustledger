@@ -280,7 +280,17 @@ pub struct Ledger {
     /// ledger's own method, before `@@` normalization). Consumers — e.g. the
     /// capgains report — read these directly rather than re-booking the stream
     /// and re-deriving them, so they cannot drift from `rledger check`.
+    ///
+    /// Sales with a sale price and sales without one alike (#3358; see
+    /// `rustledger_booking::CapitalGain`). Empty unless
+    /// [`LoadOptions::collect_capital_gains`].
     pub capital_gains: Vec<rustledger_booking::CapitalGain>,
+    /// Reductions without a sale price that are not transfers but whose
+    /// realized gain booking could not attribute (#3358), so they are in no
+    /// [`Self::capital_gains`] entry. A capital-gains report must count these
+    /// rather than leave them out silently. Empty unless
+    /// [`LoadOptions::collect_capital_gains`].
+    pub unclassified_disposals: Vec<rustledger_booking::UnclassifiedDisposal>,
     /// Failing balance assertions and the difference the checker computed,
     /// one per failure. Empty when the loader ran without validation.
     ///
@@ -1004,6 +1014,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     // only when the caller asked for them (the capgains report) — no consumer pays
     // to retain them otherwise.
     let mut capital_gains: Vec<rustledger_booking::CapitalGain> = Vec::new();
+    let mut unclassified_disposals: Vec<rustledger_booking::UnclassifiedDisposal> = Vec::new();
     // Interpolation quantizes solved amounts against the transaction's balance
     // tolerance, so the booking pass needs the ledger's own tolerance knobs —
     // the same three the balance validator reads. Left on defaults, a ledger
@@ -1039,7 +1050,11 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         mark_interpolated,
         elision_validated,
         &mut errors,
-        options.collect_capital_gains.then_some(&mut capital_gains),
+        options.collect_capital_gains.then(|| GainsSink {
+            gains: &mut capital_gains,
+            unclassified: &mut unclassified_disposals,
+            account_types: raw.options.to_account_types(),
+        }),
         options.retain_balances.then_some(&mut booked_balances),
         &raw.source_map,
     );
@@ -1096,6 +1111,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         display_context: raw.display_context,
         booking_method: effective_booking_method,
         capital_gains,
+        unclassified_disposals,
         balance_discrepancies,
         booking_refused,
         pre_booking_directives,
@@ -1320,7 +1336,7 @@ impl crate::Directives<crate::EarlyValidated> {
         mark_interpolated: bool,
         elision_validated: bool,
         errors: &mut Vec<LedgerError>,
-        gains: Option<&mut Vec<rustledger_booking::CapitalGain>>,
+        gains: Option<GainsSink<'_>>,
         balances: Option<&mut Option<rustledger_booking::Balances>>,
         source_map: &SourceMap,
     ) -> (
@@ -1725,6 +1741,18 @@ fn enter_directive_context(
     )
 }
 
+/// Where the booking pass collects realized gains, when the caller keeps them
+/// (`LoadOptions::collect_capital_gains`).
+pub struct GainsSink<'a> {
+    /// One per disposed lot ([`Ledger::capital_gains`]).
+    pub gains: &'a mut Vec<rustledger_booking::CapitalGain>,
+    /// The sales without a sale price whose gain booking could not attribute
+    /// ([`Ledger::unclassified_disposals`]).
+    pub unclassified: &'a mut Vec<rustledger_booking::UnclassifiedDisposal>,
+    /// The ledger's account roots, where such a sale's gain is looked for.
+    pub account_types: rustledger_core::AccountTypes,
+}
+
 /// Run booking and interpolation on transactions, returning the
 /// directives partitioned into `(booked, failed)`.
 ///
@@ -1753,7 +1781,7 @@ fn run_booking(
     mark_interpolated: bool,
     elision_validated: bool,
     errors: &mut Vec<LedgerError>,
-    mut gains: Option<&mut Vec<rustledger_booking::CapitalGain>>,
+    mut gains: Option<GainsSink<'_>>,
     balances: Option<&mut Option<rustledger_booking::Balances>>,
     source_map: &SourceMap,
 ) -> (
@@ -1769,6 +1797,14 @@ fn run_booking(
         // off unless the ledger sets it.
         .with_total_cost_lot_matching(total_cost_lot_matching)
         .with_interpolated_marks(mark_interpolated)
+        // Where a sale without a sale price booked its gain (#3358): only
+        // read for the gains the caller collects.
+        .with_account_types(
+            gains
+                .as_ref()
+                .map(|sink| sink.account_types.clone())
+                .unwrap_or_default(),
+        )
         // No inventory for an account booking never reads
         // (`rustledger_booking::UnreadInventories`): nothing else reads this
         // engine's, which is dropped at the end of this function, before the
@@ -1832,8 +1868,9 @@ fn run_booking(
                     if applied.residual_zero {
                         record.note_residual_zero(i);
                     }
-                    if let Some(g) = gains.as_deref_mut() {
-                        g.extend(applied.gains);
+                    if let Some(sink) = gains.as_mut() {
+                        sink.gains.extend(applied.gains);
+                        sink.unclassified.extend(applied.unclassified);
                     }
                 }
                 Err(e) => {

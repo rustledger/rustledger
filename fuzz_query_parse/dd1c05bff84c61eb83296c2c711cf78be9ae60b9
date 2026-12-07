@@ -1,0 +1,3 @@
+SELECT dqteumber() OVER (PARTITION BY acuntber,
+       or
+	(	ON

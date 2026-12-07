@@ -1,0 +1,1 @@
+SELECT accont OVER (PARTITION BY cc(T(h(S BY acn

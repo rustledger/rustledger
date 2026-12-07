@@ -1,4 +1,0 @@
-
-	SELECT	(ECDS!=ccorow_number() OVER (PARTITION BY accou,
-       rowUnumbeount, number,
-       TION BY 	S!=:LECTLI(S!

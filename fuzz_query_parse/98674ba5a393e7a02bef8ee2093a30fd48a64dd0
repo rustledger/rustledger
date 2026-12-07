@@ -1,0 +1,1 @@
+SELECT ROWEW_N OVER (ORDER BY e,ow, nr

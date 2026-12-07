@@ -1,0 +1,1 @@
+SELECT((bnt(*) OVER (PARTITION BY account, *,Q,b,*

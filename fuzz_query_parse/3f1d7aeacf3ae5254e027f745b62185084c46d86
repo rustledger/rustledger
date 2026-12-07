@@ -1,0 +1,1 @@
+SELECT  tags IS NULL,s IS NULL, links IS NULL,gs IS Nr FROM

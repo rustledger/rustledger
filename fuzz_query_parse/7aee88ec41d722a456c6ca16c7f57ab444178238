@@ -1,0 +1,1 @@
+SELECT ac,ANK() OVER (ORDER BY accou)

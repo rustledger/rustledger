@@ -1,2 +1,0 @@
-SELECT account, ROW_NUMBER() OVER (PARTITION BY account ORDER BY dat
-	SE4S

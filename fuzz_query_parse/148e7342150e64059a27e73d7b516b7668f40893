@@ -1,1 +1,0 @@
-SELECT e, tags IS NULL, type, tags IS NULL, links IS NULL, lenge, NULL, type, ta%s IS NULL, l) FROM #entROM ôentries

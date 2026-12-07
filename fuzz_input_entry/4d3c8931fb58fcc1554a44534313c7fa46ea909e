@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"ets:Broker","units":{"number":"2","currency":"V"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"00.00","total":"8888888888888130"},"currency":"USD"}}]}

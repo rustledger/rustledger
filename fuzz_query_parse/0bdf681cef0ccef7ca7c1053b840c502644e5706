@@ -1,5 +1,0 @@
-SELECT date, number,
-       row_numbccount GROUP BY acct  OVER (PARTITION BY account ORDER BY d, account, number,
-  
-	(	J
-IN)*) >

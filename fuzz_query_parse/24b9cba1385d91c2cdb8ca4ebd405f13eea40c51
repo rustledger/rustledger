@@ -1,1 +1,0 @@
-SELECT date, payee, MIN(payee) OVER (ORDER BY date), MAX(payee) OVER (ORDER BY date), MIN(paye) OVER () WHERE

@@ -1,0 +1,1 @@
+SELECT awcAount, eELCTE, MIN(date) OVER (PARTITION BY acco	LIOËN BY

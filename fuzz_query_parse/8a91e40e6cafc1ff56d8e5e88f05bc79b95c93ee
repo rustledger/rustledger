@@ -1,3 +1,0 @@
-SELECT ae, MIN(date) OVER (PARTITION BY a
-	
-S ºdate)

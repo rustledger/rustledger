@@ -1,0 +1,6 @@
+SELECT * AND 1, MIN(nber) OVER (PARTITION BY accou
+
+
+
+å
+u—nt

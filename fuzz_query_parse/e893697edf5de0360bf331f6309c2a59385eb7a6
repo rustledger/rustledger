@@ -1,0 +1,1 @@
+SELECT da FROM (SELECT ate, acmo		unt)

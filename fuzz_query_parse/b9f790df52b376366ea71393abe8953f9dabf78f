@@ -1,2 +1,0 @@
-SELECT ROW_NUBER() OVER (PARTITION BY count ORDER BY date), ROW_NUMBER() OVER (ORDER BY e, acocun(B
-INbownt, nr

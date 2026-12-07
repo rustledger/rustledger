@@ -1,0 +1,1 @@
+SELECT  N(numbev) OVER (PARTITION BY 3St

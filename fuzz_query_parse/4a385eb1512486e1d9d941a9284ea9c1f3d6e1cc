@@ -1,1 +1,0 @@
-SELECT  tags IS NULL,s IS NULL, links IS NULL,gs IS N length(tags), str(tags) FROM #es

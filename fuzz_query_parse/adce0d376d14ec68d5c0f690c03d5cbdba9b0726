@@ -1,0 +1,2 @@
+SELECT 'CT
++N' IN ("z(", 'N' IN ("z(", 'b')

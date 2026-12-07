@@ -1,0 +1,1 @@
+SELECT  nuSEer() OVER (PARTITION BY ct								t)

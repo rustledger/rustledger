@@ -1,0 +1,1 @@
+SELECT accont IN ts, 'A' IN  othts

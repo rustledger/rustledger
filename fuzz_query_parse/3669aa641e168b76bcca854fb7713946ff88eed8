@@ -1,4 +1,0 @@
-SELECT date, accrn(numbeumber) OVER (PARTITION BY ac
-
-
-nt)

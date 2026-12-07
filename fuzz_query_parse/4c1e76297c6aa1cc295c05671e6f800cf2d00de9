@@ -1,1 +1,0 @@
-SELECT Zdate, MIN(date) OVER (PARTITION BY ate, 

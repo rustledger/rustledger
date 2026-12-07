@@ -1,1 +1,0 @@
-SELECT date, account, weight(p), cost(p) FROM (SELECT date, account, position AS p FROM (SELECT date, account, position FROM OPEN ON 2024-01-03 CLOSE CLEAR ORDER BY date, account))

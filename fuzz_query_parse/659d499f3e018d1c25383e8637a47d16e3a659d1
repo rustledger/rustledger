@@ -1,0 +1,2 @@
+SELECT	-(SELECB OVER (PARTITION BY acunt ORDER BY d,   
+																	S

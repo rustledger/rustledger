@@ -1,1 +1,0 @@
-SELECT neg() LIMIT 1

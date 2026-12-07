@@ -1,0 +1,1 @@
+{"type":"transaction","date":"202","postings":[{"account":"Assets:Broker","units":{"number":"42576","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"19.00","total":"00.0007039476567337710"},"currency":"USD","date":"2024-02-01"}},{"accounoop-3opent":"ts:Cash","price":{"number":"-020.00","currency":"SD"}}]}

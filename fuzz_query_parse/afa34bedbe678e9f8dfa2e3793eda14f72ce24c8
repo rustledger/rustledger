@@ -1,1 +1,0 @@
-SELECT datep(payee) OVER (ORDER Y Btdber

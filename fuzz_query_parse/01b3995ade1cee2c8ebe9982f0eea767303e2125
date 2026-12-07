@@ -1,2 +1,0 @@
-SELECT dae, account, number,
-  ber() OVER (PARTITION BY account ORDER BY da     RTITION BY account)

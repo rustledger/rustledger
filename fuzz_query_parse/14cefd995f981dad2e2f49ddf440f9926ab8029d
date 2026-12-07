@@ -1,0 +1,2 @@
+SELECT  number,
+  ber() OVER (PARTITION BY account ORDER BY da     RTIYCount)

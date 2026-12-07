@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"Assets:Broker","units":{"number":"21288","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"20.00","total":".9222222222222222222210999"},"currency":"USD","date":"2024-02-01"}},{"account":"ts:Cash","units":{"number":"-020.00","currency":"USD"}}]}

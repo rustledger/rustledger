@@ -1,0 +1,1 @@
+SELECT RNUMBEBER ORDER BY date, account,umb+rW_NUMBER() OVER (PARTITION BY T), Rcount, number

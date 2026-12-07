@@ -1,0 +1,2 @@
+SELECT	(SELB OVER (PARTITION BY ccunt ORDER BY d,   
+			S,

@@ -1,0 +1,1 @@
+SELECT MIN(cost_nu OVER (PARTITION BY account), MAX(payee) OVER (PARTITION BY account /*~~RORDER BY =date) WHERE account = 'Assets:Bank' ORDe) WHERE account = 'A2sets d(PARTITION Bee) OVER (PARTI/*~~RRR«RRRRPRRR-/*/CTR

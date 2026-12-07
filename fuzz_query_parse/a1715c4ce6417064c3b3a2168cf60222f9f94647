@@ -1,0 +1,1 @@
+SELECT accou OVER (PARTITION BY acou        TIe)

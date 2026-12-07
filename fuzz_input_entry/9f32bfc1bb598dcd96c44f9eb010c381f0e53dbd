@@ -1,1 +1,0 @@
-{"type":"transaction","date":"20241","postings":[{"account":"Assets:Broker","units":{"number":"5","currency":"bbbbbbbbbbbbbbbbbb-01"}},{"account":"Assets:CAsh","units":{"number":"-120.00","currencnumber":{"kind":"pe"},"currency":"U24-02-01"}},{"account":"Assets:CAsh","units":{"number":"-120.00","cy":"USD"}}]}

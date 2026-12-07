@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-01-15","flagation":"buy","postings":[{"unt":"Assets:roker","u,nits":{"number":"09","currency":"AAPL"},"cost":{"number":{"kind":"per%unit","value":"15"},"currency":"AAPL"},"cost":{"number":{"kind":"p2e0"},"currency":"USD"}}]}

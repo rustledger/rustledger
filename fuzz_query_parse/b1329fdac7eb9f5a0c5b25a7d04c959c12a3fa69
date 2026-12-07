@@ -1,1 +1,0 @@
-SELECT date, unis(pos() OVER (ORDER BY datRNUuumber

@@ -1,0 +1,4 @@
+
+	SELECT	(ECDS!=ccorow_number() OVER (PARTITION BY accou,
+       r,
+       T·°±

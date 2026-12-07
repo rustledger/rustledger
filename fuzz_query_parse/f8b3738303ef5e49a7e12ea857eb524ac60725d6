@@ -1,3 +1,0 @@
-
-SELECT(ber() OVER (PARTITION BY
-	n

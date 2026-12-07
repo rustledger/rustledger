@@ -1,1 +1,0 @@
-SELECT account, date, MI (date) OVER (PARTITION BY acou        TIe)

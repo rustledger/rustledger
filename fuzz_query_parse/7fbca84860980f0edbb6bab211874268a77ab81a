@@ -1,0 +1,1 @@
+SELECT dnits(position), RANK() OVER (ORDER BY date), MIN(number) OVER (ORDER BY date), MAX(number) OVER (ORDER BY daS) Ober

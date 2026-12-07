@@ -1,4 +1,0 @@
-SELECT dqte, number,
-   umber() OVER (PARTITION BY accountber,
-       or
-	(	ON

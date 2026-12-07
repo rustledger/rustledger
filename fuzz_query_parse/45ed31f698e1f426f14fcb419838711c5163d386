@@ -1,1 +1,0 @@
-SELECT account IN theother_accounts, 'A' IN er_s, payee IN other_accounts

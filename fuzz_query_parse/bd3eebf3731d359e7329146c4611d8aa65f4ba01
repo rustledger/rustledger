@@ -1,1 +1,0 @@
-SELECT daEMIN(number) OVER (ORDER BY datY 																																																																																																																																							date,ber

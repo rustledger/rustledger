@@ -1,0 +1,1 @@
+SELECT dp FROM (SELECT da))

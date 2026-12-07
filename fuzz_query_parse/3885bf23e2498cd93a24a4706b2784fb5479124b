@@ -1,1 +1,0 @@
-SELECT ac1year PIVOT BY aOT BYear

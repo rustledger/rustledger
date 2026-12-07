@@ -1,1 +1,0 @@
-SELECT M(num) PIVOT BY :e

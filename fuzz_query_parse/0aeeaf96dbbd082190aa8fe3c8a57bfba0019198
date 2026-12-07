@@ -1,1 +1,0 @@
-SELECT account, number, curry, position, weight, balance,count_balance, cost_number, cost_currency

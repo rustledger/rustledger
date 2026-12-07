@@ -1,1 +1,0 @@
-SELECT account, row_number() OVER (PARTITION BY accounts ORDER BY account) AS rn ORDER BY narration, account, rn

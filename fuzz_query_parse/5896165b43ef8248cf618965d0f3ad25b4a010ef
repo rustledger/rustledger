@@ -1,2 +1,0 @@
-SELECT	-(SELECB OVER (PARTITION BY account ORDER BY d, ac ,   NNNNBY d, a, num)))
-

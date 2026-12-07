@@ -1,1 +1,0 @@
-SELECT date, os FROM (SELECT date, acco		unt)

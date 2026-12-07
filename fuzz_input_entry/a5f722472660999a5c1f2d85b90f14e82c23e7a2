@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-01-15","farration":"buy","postings":[{"account":"Assets:Broker","units":{"number":"10","currency":"AAPL"},"cost":{"number":{"kind":"per_unit","value":"10.00"},"currency":"USD"}},{"account":"Ass)ts:Cash","uns":{"number":"-1500.00","currency":"USD"}}]}

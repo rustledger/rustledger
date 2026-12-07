@@ -1,1 +1,0 @@
-SELECT date, uni(RstINTRLposition), RANK() OVER (ORDER BY date), MIN(nu,mber) OVER (ORDER BY date), MAX(number) OVER (ORDER BY date) WHERE account = 'Expenses:Food' ORDER BY date, nuˆˆˆˆˆˆber

@@ -1,1 +1,0 @@
-SELECT ROW_NUMBEBER() OVER (ORDER BY date, account, number) WHERE account ~ '^Assets' ORDER BY date, account, numberW_NUMBER() OVER (PARTITION BY T), ROW_NJOURNccount, number

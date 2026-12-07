@@ -1,1 +1,0 @@
-SELECT acMBER() OVER (PARTITION BY account ORDER BY date)

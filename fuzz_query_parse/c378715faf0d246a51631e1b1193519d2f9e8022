@@ -1,1 +1,0 @@
-SELECT * FROM (SELECT * WHERE ye) WHERE account ~ "Enses:"

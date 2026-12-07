@@ -1,3 +1,0 @@
-SELECT date, acco_number() OVER (PARTITION BY account ORDER BY date),
-       min(number) OVER (PARTITION BY account ORDER BY d, account, number,
-   

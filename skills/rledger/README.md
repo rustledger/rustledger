@@ -24,6 +24,13 @@ Claude runs the `rledger` binary already installed on your machine, on the ledge
 
 Neither sends your ledger anywhere. If `rledger` is not installed, the skill lists the install commands (Homebrew, Scoop, Cargo, release binaries) for you to choose from.
 
+## Privacy
+
+The plugin and the rustledger project collect nothing: no analytics, no accounts, no data sent to the project.
+
+- What Claude reads from your ledger (balances, payees, transactions) becomes part of your conversation with Claude and is handled under your Claude account's data settings and [Anthropic's privacy policy](https://www.anthropic.com/legal/privacy).
+- `rledger` itself runs on your machine and reads only the files it is given. Its two network uses are listed above: `rledger price` sends commodity symbols (such as `AAPL`), never ledger contents, to the price sources you configured, and the one-time CPython-WASI download is a plain file download from GitHub.
+
 ## Requirements
 
 `rledger` from rustledger, ideally the release matching this plugin's version. See the [installation guide](https://github.com/rustledger/rustledger/blob/main/docs/getting-started/installation.md).

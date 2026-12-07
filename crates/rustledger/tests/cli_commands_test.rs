@@ -151,31 +151,27 @@ fn test_check_json_output() {
         return;
     }
 
+    // `check` has no `--json` flag; JSON is `--format json`.
     let output = Command::new(common::rledger_binary())
-        .arg("check")
-        .arg("--json")
+        .args(["check", "--format", "json", "--no-cache"])
         .arg(&path)
         .output()
-        .expect("Failed to run rledger check --json");
+        .expect("Failed to run rledger check --format json");
 
-    // Skip if --json is not supported
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("error:") && stderr.contains("--json") {
-            eprintln!("Skipping: --json flag not supported");
-            return;
-        }
-    }
-
+    assert!(
+        output.status.success(),
+        "check --format json on a valid ledger should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // JSON output should be valid JSON (starts with { or [)
-    let trimmed = stdout.trim();
-    if !trimmed.is_empty() {
-        assert!(
-            trimmed.starts_with('{') || trimmed.starts_with('['),
-            "JSON output should be valid JSON, got: {trimmed}"
-        );
-    }
+    let json: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("check --format json is not valid JSON ({e}): {stdout}"));
+    assert_eq!(
+        json["diagnostics"].as_array().map(Vec::len),
+        Some(0),
+        "a valid ledger has no diagnostics: {json}"
+    );
+    assert_eq!(json["error_count"], 0, "{json}");
 }
 
 /// Regression for issue #736 case 1: an account whose root type is not one
@@ -198,15 +194,6 @@ fn test_check_invalid_account_root_is_parse_phase() {
         .arg(tmp.path())
         .output()
         .expect("Failed to run rledger check");
-
-    // Skip if this rledger build doesn't support --no-cache or --format json.
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--no-cache") || stderr.contains("--format") {
-            eprintln!("Skipping: required flags not supported");
-            return;
-        }
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value =
@@ -276,14 +263,6 @@ fn test_check_ambiguous_lot_match_reports_once() {
         .arg(tmp.path())
         .output()
         .expect("failed to run rledger check");
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--no-cache") || stderr.contains("--format") {
-            eprintln!("Skipping: required flags not supported");
-            return;
-        }
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value =
@@ -788,31 +767,30 @@ fn test_query_json_output() {
         return;
     }
 
+    // `query` has no `--json` flag; JSON is `--format json` (`-f json`).
     let output = Command::new(common::rledger_binary())
         .arg("query")
-        .arg("--json")
+        .args(["--format", "json"])
         .arg(&path)
         .arg("SELECT account LIMIT 3")
         .output()
-        .expect("Failed to run rledger query --json");
+        .expect("Failed to run rledger query --format json");
 
-    // Skip if --json is not supported
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("error:") && stderr.contains("--json") {
-            eprintln!("Skipping: --json flag not supported");
-            return;
-        }
-    }
-
+    assert!(
+        output.status.success(),
+        "query --format json should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let trimmed = stdout.trim();
-    if !trimmed.is_empty() {
-        assert!(
-            trimmed.starts_with('{') || trimmed.starts_with('['),
-            "JSON output should be valid JSON"
-        );
-    }
+    let json: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("query --format json is not valid JSON ({e}): {stdout}"));
+    assert_eq!(json["columns"], serde_json::json!(["account"]), "{json}");
+    assert_eq!(json["row_count"], 3, "{json}");
+    assert_eq!(
+        json["rows"].as_array().map(Vec::len),
+        Some(3),
+        "LIMIT 3 gives three rows: {json}"
+    );
 }
 
 // =============================================================================
@@ -988,47 +966,23 @@ fn test_report_balances() {
         .output()
         .expect("Failed to run rledger report balances");
 
-    // Skip if subcommand not supported
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("error:") || stderr.contains("Usage") {
-            eprintln!("Skipping: 'balances' subcommand not supported");
-            return;
-        }
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Assets")
-            || stdout.contains("USD")
-            || stdout.contains("balance")
-            || stdout.is_empty(),
-        "Balances report should show accounts or amounts"
+        output.status.success(),
+        "report balances should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-}
-
-#[test]
-fn test_report_trial_balance() {
-    let path = test_fixtures_dir().join("valid-ledger.beancount");
-    if !path.exists() {
-        eprintln!("Skipping: valid-ledger.beancount not found");
-        return;
-    }
-
-    let output = Command::new(common::rledger_binary())
-        .arg("report")
-        .arg(&path)
-        .arg("trial-balance")
-        .output()
-        .expect("Failed to run rledger report trial-balance");
-
-    // Skip if subcommand not supported
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("error:") || stderr.contains("Usage") {
-            eprintln!("Skipping: 'trial-balance' subcommand not supported");
-        }
-    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Each account line is followed by its balance line.
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    let checking = lines
+        .windows(2)
+        .find(|w| w[0] == "Assets:Bank:Checking")
+        .map(|w| w[1]);
+    assert_eq!(
+        checking,
+        Some("6604.50 USD"),
+        "Assets:Bank:Checking balance in:\n{stdout}"
+    );
 }
 
 #[test]
@@ -1046,13 +1000,18 @@ fn test_report_journal() {
         .output()
         .expect("Failed to run rledger report journal");
 
-    // Skip if subcommand not supported
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("error:") || stderr.contains("Usage") {
-            eprintln!("Skipping: 'journal' subcommand not supported");
-        }
-    }
+    assert!(
+        output.status.success(),
+        "report journal should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.trim() == "2020-01-15 * Acme Corp | Salary deposit"),
+        "journal lists the salary transaction:\n{stdout}"
+    );
 }
 
 // =============================================================================
@@ -1182,67 +1141,13 @@ fn test_check_with_unknown_plugin() {
     );
 }
 
-// =============================================================================
-// Stdin input tests
-// =============================================================================
-
-#[test]
-fn test_query_stdin_input() {
-    let content = r#"
-2024-01-01 open Assets:Bank USD
-2024-01-01 open Expenses:Food USD
-
-2024-01-15 * "Coffee"
-  Expenses:Food  5.00 USD
-  Assets:Bank   -5.00 USD
-"#;
-
-    let mut child = Command::new(common::rledger_binary())
-        .arg("query")
-        .arg("-") // Read from stdin
-        .arg("SELECT account")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("Failed to spawn rledger query");
-
-    {
-        use std::io::Write;
-        let stdin = child.stdin.as_mut().expect("Failed to get stdin");
-        // Handle broken pipe gracefully - stdin may not be supported
-        if stdin.write_all(content.as_bytes()).is_err() {
-            let _ = child.wait();
-            eprintln!("Skipping: stdin write failed (not supported)");
-            return;
-        }
-    }
-
-    let output = child.wait_with_output().expect("Failed to wait on child");
-
-    // Skip if stdin not supported
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("error:") || stderr.contains('-') || stderr.contains("stdin") {
-            eprintln!("Skipping: stdin input not supported");
-            return;
-        }
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("Assets") || stdout.contains("Expenses") || stdout.is_empty(),
-        "Query should return accounts or be empty"
-    );
-}
-
 // ============================================================================
 // JSON Output Validity Tests (Issue #780)
 // ============================================================================
 
 /// Helper: run `rledger check --format json --no-cache` on inline content,
-/// return parsed JSON. Skips the test if the binary doesn't support the flags.
-fn check_json(rledger: &std::path::Path, content: &str) -> Option<serde_json::Value> {
+/// return parsed JSON.
+fn check_json(rledger: &std::path::Path, content: &str) -> serde_json::Value {
     // In its own directory, so the cache `rledger` writes next to the
     // ledger goes when the directory does.
     let tmp_dir = tempfile::tempdir().expect("tempdir");
@@ -1254,17 +1159,6 @@ fn check_json(rledger: &std::path::Path, content: &str) -> Option<serde_json::Va
         .arg(tmp.path())
         .output()
         .expect("failed to run rledger check");
-
-    // Only skip when the command fails AND stderr indicates the flags
-    // are unsupported (clap usage error). Don't skip on success — stderr
-    // may legitimately contain other output like verbose logging.
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--no-cache") || stderr.contains("--format") {
-            eprintln!("Skipping: required flags not supported");
-            return None;
-        }
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
 
@@ -1294,7 +1188,7 @@ fn check_json(rledger: &std::path::Path, content: &str) -> Option<serde_json::Va
         "missing validate_error_count"
     );
 
-    Some(json)
+    json
 }
 
 /// Regression for #774: plugin errors must appear inside the JSON diagnostics
@@ -1316,9 +1210,7 @@ plugin "another_fake_plugin" "some_config"
   Assets:Cash    -10 USD
 "#;
 
-    let Some(json) = check_json(&rledger, content) else {
-        return;
-    };
+    let json = check_json(&rledger, content);
 
     let diagnostics = json["diagnostics"].as_array().unwrap();
 
@@ -1359,9 +1251,7 @@ fn test_json_output_clean_file() {
   Assets:Cash    -10 USD
 "#;
 
-    let Some(json) = check_json(&rledger, content) else {
-        return;
-    };
+    let json = check_json(&rledger, content);
 
     let diagnostics = json["diagnostics"].as_array().unwrap();
     assert!(
@@ -1382,9 +1272,7 @@ fn test_json_output_parse_errors_only() {
     // Malformed beancount syntax
     let content = "2024-01-01 open Assets:Cash\n\nthis is not valid beancount syntax {{{ }}\n";
 
-    let Some(json) = check_json(&rledger, content) else {
-        return;
-    };
+    let json = check_json(&rledger, content);
 
     let error_count = json["error_count"].as_u64().unwrap_or(0);
     assert!(error_count > 0, "should have parse errors");
@@ -1416,9 +1304,7 @@ fn test_json_output_validation_errors() {
   Assets:Cash    -10 USD
 "#;
 
-    let Some(json) = check_json(&rledger, content) else {
-        return;
-    };
+    let json = check_json(&rledger, content);
 
     let diagnostics = json["diagnostics"].as_array().unwrap();
     assert!(
@@ -1483,14 +1369,6 @@ plugin \"auto_accounts\"
         .arg(tmp.path())
         .output()
         .expect("failed to run rledger check");
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--no-cache") || stderr.contains("--format") {
-            eprintln!("Skipping: required flags not supported");
-            return;
-        }
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("should produce valid JSON");
@@ -1631,14 +1509,6 @@ plugin \"some.unknown.python.module\"
         .arg(tmp.path())
         .output()
         .expect("failed to run rledger check");
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--format") {
-            eprintln!("Skipping: --format json not supported");
-            return;
-        }
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("should produce valid JSON");
@@ -1955,15 +1825,11 @@ fn test_price_no_self_quote_directive() {
         .output()
         .expect("Failed to run rledger price");
 
-    // Skip only when the build genuinely lacks the flag (don't mask real
-    // failures behind an empty-stdout heuristic).
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success()
-        && (stderr.contains("--source-cmd") || stderr.contains("unexpected argument"))
-    {
-        eprintln!("Skipping: --source-cmd not supported in this build");
-        return;
-    }
+    assert!(
+        output.status.success(),
+        "rledger price --source-cmd failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     // Parse the emitted `<date> price <SYMBOL> <num> <CURRENCY>` directives and
     // assert on the (symbol, currency) tokens — precise, not substring matching

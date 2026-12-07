@@ -109,14 +109,6 @@ fn test_snapshot_check_clean_file_json() {
         .output()
         .expect("failed to run rledger check");
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--format") {
-            eprintln!("Skipping: --format json not supported");
-            return;
-        }
-    }
-
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     // Parse and re-serialize to normalize field ordering, then snapshot
@@ -140,14 +132,6 @@ fn test_snapshot_check_validation_errors_json() {
         .arg(&fixture)
         .output()
         .expect("failed to run rledger check");
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("--format") {
-            eprintln!("Skipping: --format json not supported");
-            return;
-        }
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("should produce valid JSON");

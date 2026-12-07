@@ -10,7 +10,9 @@
 //! (Rust serializes as `{"PerUnit": "100"}`, Python tries to read
 //! `number_per` and gets `None`) returns the first time the wire
 //! shape drifts again. The test is skipped when host `python3` isn't
-//! available so it doesn't break developers on minimal systems. Gated
+//! available so it doesn't break developers on minimal systems; the
+//! `python-gated-cargo-tests` CI job (compat.yml) provides `python3`, runs
+//! this suite, and fails if [`SKIP_MARKER`] appears in its output. Gated
 //! behind the `python-plugins` feature so it only runs when the
 //! relevant code is compiled in.
 
@@ -20,6 +22,11 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use rustledger_plugin::python::BEANCOUNT_COMPAT_PY;
+
+/// Printed when host `python3` is missing. The `python-gated-cargo-tests`
+/// job greps for `Skipping: python3 not available` and fails on it, so keep
+/// this prefix in sync with that grep.
+const SKIP_MARKER: &str = "Skipping: python3 not available (python_compat_cost_round_trip)";
 
 fn host_python_available() -> bool {
     Command::new("python3")
@@ -60,7 +67,7 @@ fn run_python(test_body: &str) -> String {
 #[test]
 fn per_unit_round_trip_through_python() {
     if !host_python_available() {
-        eprintln!("skipping: python3 not available");
+        eprintln!("{SKIP_MARKER}");
         return;
     }
 
@@ -101,7 +108,7 @@ print(json.dumps(out_dict, sort_keys=True))
 #[test]
 fn total_round_trip_through_python() {
     if !host_python_available() {
-        eprintln!("skipping: python3 not available");
+        eprintln!("{SKIP_MARKER}");
         return;
     }
 
@@ -131,7 +138,7 @@ print(json.dumps(_serialize_cost_spec(spec), sort_keys=True))
 #[test]
 fn per_unit_from_total_round_trip_through_python() {
     if !host_python_available() {
-        eprintln!("skipping: python3 not available");
+        eprintln!("{SKIP_MARKER}");
         return;
     }
 
@@ -177,7 +184,7 @@ print(json.dumps(_serialize_cost_spec(spec), sort_keys=True))
 #[test]
 fn bare_brace_round_trip_through_python() {
     if !host_python_available() {
-        eprintln!("skipping: python3 not available");
+        eprintln!("{SKIP_MARKER}");
         return;
     }
 
@@ -212,7 +219,7 @@ fn python_emits_kind_tagged_shape_matching_ffi_wasi_and_wasm() {
     // ever drift on the Rust side, this test catches the cross-
     // boundary mismatch from the Python side directly.
     if !host_python_available() {
-        eprintln!("skipping: python3 not available");
+        eprintln!("{SKIP_MARKER}");
         return;
     }
     let out = run_python(
@@ -239,7 +246,7 @@ print(json.dumps(_serialize_cost_spec(spec)['number'], sort_keys=True))
 #[test]
 fn legacy_flat_shape_no_longer_silently_works() {
     if !host_python_available() {
-        eprintln!("skipping: python3 not available");
+        eprintln!("{SKIP_MARKER}");
         return;
     }
 

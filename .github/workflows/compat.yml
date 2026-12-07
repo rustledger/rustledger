@@ -1697,6 +1697,8 @@ jobs:
           # --help is the probe bean_price_compat.rs itself uses.
           bean-price --help > /dev/null
           python -c "import beancount_options.check_option_expiry, beancount_options.check_option_assignment"
+          # suggest_module_path and python_compat_cost_round_trip run host python3.
+          python3 --version
       # The lexer drift test (rustledger-parser, `cst::bc_lexer_drift`)
       # compares the error oracle's reference lexer (written from
       # pta-standards' clean-room LEXICAL.md) with beancount 3.2.3's own
@@ -1762,6 +1764,9 @@ jobs:
           CARGO_TERM_COLOR: always
           RLEDGER_REQUIRE_PYTHON_WASI: '1'
           RLEDGER_REQUIRE_WASM32: '1'
+          # bean_price_must_be_on_path_in_dev_shell: bean-price must be on
+          # PATH and runnable here, not only inside `nix develop`.
+          RLEDGER_REQUIRE_BEAN_PRICE: '1'
           XDG_CACHE_HOME: ${{ runner.temp }}/xdg-cache
           BEANCOUNT_OPTIONS_DIR: ${{ runner.temp }}/beancount-options
         run: |
@@ -1783,6 +1788,8 @@ jobs:
           # The module-path hint runs host python3 on a name from the ledger;
           # its no-import regression test needs python3 to mean anything.
           cargo test -p rustledger-plugin --features python-plugins --lib suggest_module_path -- --nocapture 2>&1 | tee -a /tmp/gated-tests.log
+          # The Python compat shim's CostSpec round-trip runs host python3.
+          cargo test -p rustledger-plugin --features python-plugins --test python_compat_cost_round_trip -- --nocapture 2>&1 | tee -a /tmp/gated-tests.log
           # REQUIRE turns the test's skips (no beancount 3.2.3, no ptadiff,
           # no fuzz corpus) into failures.
           RLEDGER_BEANCOUNT_PYTHON="$RUNNER_TEMP/bc-drift/bin/python" \

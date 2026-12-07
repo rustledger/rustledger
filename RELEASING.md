@@ -86,6 +86,11 @@ before:
   either still names the old version, and `release-build.yml`'s
   validate-version job refuses the tag. Until the tag is pushed, an install
   from `main` cannot find the ref, so push the tag promptly after merging.
+- **`skills/rledger/.claude-plugin/plugin.json`** — the same plugin's own
+  manifest, which the Claude plugin directory reads. Set its `version` to the
+  new version too. `skill_drift_test` fails if it differs from the workspace
+  version or from the marketplace entry, and the validate-version job refuses
+  the tag.
 - **Nine standalone lockfiles.** Every `Cargo.lock` outside the root belongs
   to a nested project that is not a workspace member — the four `fuzz`
   targets, three test fixtures (the two `sample_stub`s and the plugin

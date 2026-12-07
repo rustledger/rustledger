@@ -623,3 +623,52 @@ fn test_skill_plugin_marketplace_serves_this_skill_at_the_release_tag() {
         "the plugin's path must be this skill's directory"
     );
 }
+
+/// The skill folder is also a plugin on its own (`.claude-plugin/plugin.json`
+/// in `skills/rledger/`), which is what the Claude plugin directory reads. Its
+/// version must follow the release like the marketplace entry's, and the
+/// fields both files carry must agree, so neither drifts from the other.
+#[test]
+fn test_skill_plugin_manifest_matches_marketplace_and_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |p: &str| -> serde_json::Value {
+        let text =
+            std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("read {p}: {e}"));
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{p} is JSON: {e}"))
+    };
+    let plugin = read("skills/rledger/.claude-plugin/plugin.json");
+    let market = read(".claude-plugin/marketplace.json");
+    let entry = &market["plugins"][0];
+
+    assert_eq!(
+        plugin["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION")),
+        "skills/rledger/.claude-plugin/plugin.json `version` must be the workspace \
+         version: `cargo set-version` does not touch it (RELEASING.md, step 2)"
+    );
+    for key in [
+        "name",
+        "version",
+        "description",
+        "author",
+        "homepage",
+        "repository",
+        "license",
+        "keywords",
+    ] {
+        assert_eq!(
+            plugin[key], entry[key],
+            "`{key}` differs between skills/rledger/.claude-plugin/plugin.json and \
+             .claude-plugin/marketplace.json"
+        );
+    }
+    assert_eq!(
+        plugin["skills"], "./",
+        "the plugin root is the skill itself"
+    );
+    let icon = plugin["icon"].as_str().expect("`icon` is set");
+    assert!(
+        skill_dir().join(icon).is_file(),
+        "plugin icon {icon} must exist in skills/rledger/"
+    );
+}

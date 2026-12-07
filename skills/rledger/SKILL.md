@@ -172,9 +172,6 @@ Beancount syntax essentials and the mistakes agents make most:
   (`ok`, `exit_code`, `result`, `next_actions`); with `-f json` the command's
   own JSON is parsed into `result.data`. `ok` is true whenever the command
   ran: read `exit_code` for the verdict.
-- **MCP server**: `npx @rustledger/mcp-server` exposes validate, query,
-  format, reports and editor tools over the Model Context Protocol. See
-  [its README](https://github.com/rustledger/rustledger/tree/main/packages/mcp-server).
 
 ## Install
 

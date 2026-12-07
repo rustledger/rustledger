@@ -9,7 +9,7 @@ go deeper.
 Contents: [global flags](#global-flags) · [check](#check) · [query](#query) ·
 [format](#format) · [report](#report) · [doctor](#doctor) · [lint](#lint) ·
 [add](#add) · [extract](#extract) · [price](#price) ·
-[split and merge](#split-and-merge) · [edit](#edit) · [explain](#explain) ·
+[split and merge](#split-and-merge) · [explain](#explain) ·
 [config, compat, completions](#config-compat-completions)
 
 ## Global flags
@@ -277,22 +277,6 @@ rledger merge --dry-run ledger.beancount
 leaves `include`s in the root; `merge` inlines a file's includes. Both verify
 that the ledger loads to the same directives and refuse to write if not.
 Always run with `-n` first.
-
-## edit
-
-```bash
-rledger edit set-meta ledger.beancount --line 42 receipt '"jan.pdf"' -n
-rledger edit set-amount ledger.beancount --line 44 '-13.99 USD'
-rledger edit remove-meta ledger.beancount --line 42 receipt
-rledger edit delete ledger.beancount --line 42
-```
-
-Changes one entry, named by any of its lines (`--line`), and keeps every other
-byte of the file. `set-meta` takes a value written as in a ledger (`"text"`
-with quotes, `12.5`, `TRUE`, `10 USD`), or plain text with `--string`.
-`set-amount` edits the posting on `--line`, or `--posting N` (1-based). The
-edit is refused, and nothing written, unless the file parses cleanly and the
-result reads back as exactly the requested change. `-n` prints the edited file.
 
 ## explain
 

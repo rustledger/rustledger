@@ -22,7 +22,6 @@ rustledger provides several commands for working with beancount ledgers.
 | [add](add.md) | Add transactions to beancount files |
 | [split](split.md) | Split a file into one file per year or month |
 | [merge](merge.md) | Inline a ledger's includes back into one file |
-| [edit](edit.md) | Change one entry of a file and keep every other byte |
 | compat | Install or uninstall bean-* compatibility wrapper scripts |
 | explain | Explain a validation error code (e.g. `E2001`), or list all codes |
 | [lint](lint.md) | Non-fatal advisory passes (transfer pairs, linked transit transfers, transactions across account groups, closed accounts with a balance, control characters) |

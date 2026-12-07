@@ -1,15 +1,16 @@
 [package]
 name = "rustledger-edit"
 description = "Format-preserving edits of plain-text ledgers: change one entry, keep every other byte"
-version = "0.25.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-keywords = ["beancount", "accounting", "ledger", "editing", "cst"]
-categories = ["finance", "parser-implementations"]
 authors.workspace = true
+# Internal (ADR-0014): no user-facing surface until stable identity (S3)
+# lands, and nothing published depends on it, so it is not on crates.io.
+publish = false
 
 [lib]
 bench = false

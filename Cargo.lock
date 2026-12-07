@@ -2988,7 +2988,6 @@ dependencies = [
  "rustledger-booking",
  "rustledger-budget",
  "rustledger-core",
- "rustledger-edit",
  "rustledger-importer",
  "rustledger-loader",
  "rustledger-ops",

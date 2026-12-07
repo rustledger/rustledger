@@ -2,9 +2,11 @@
 
 ## Status
 
-Accepted; the core is implemented (`rustledger-edit`, `rledger edit`).
-Roadmap decision P7: a staged core, Rust and CLI first, exposed over WIT
-once an outside consumer needs it.
+Accepted; the core is implemented as an internal library,
+`rustledger-edit` (`publish = false`), with no CLI or other user-facing
+surface. Roadmap decision P7 (a staged core, exposed over WIT once an
+outside consumer needs it), narrowed: library first, internal; see
+[No user-facing surface yet](#no-user-facing-surface-yet).
 
 ## Context
 
@@ -120,7 +122,8 @@ An edit applies to one file, the one holding the entry. A loaded
 directive's span is in its own file's byte frame, so a caller passes that
 file's text with `SpanStart`; an insertion goes to whichever file the caller
 names (beancount gives a new entry no home by itself). Nothing here reads
-or writes files: the engine is text in, text out, and the CLI does the I/O.
+or writes files: the engine is text in, text out, and whoever calls it
+does the I/O.
 
 ### A crate of its own
 
@@ -135,20 +138,40 @@ or writes files: the engine is text in, text out, and the CLI does the I/O.
   IDs and rule identities, which come from the importer and the loader), so
   the crate will depend on more than the parser, and the parser must not;
 - one direction of dependency: `rustledger-edit` → `rustledger-parser` →
-  `rustledger-core`, and the CLI (later the LSP, WASM and the WIT component)
-  → `rustledger-edit`.
+  `rustledger-core`, and its consumers (the LSP first) → `rustledger-edit`.
 
-The cost: a new crate must be published to crates.io by hand once before the
-first release that ships it (trusted publishing cannot create a crate; see
-RELEASING.md).
+It is `publish = false`: nothing published depends on it yet, so it needs no
+crates.io release (and no hand-published first version). It becomes
+publishable when a published crate depends on it.
 
-### CLI
+### No user-facing surface yet
 
-`rledger edit <FILE> <OPERATION>` addresses an entry by `--line N` (any line
-of the entry) and supports `set-meta`, `remove-meta`, `set-amount` and
-`delete`. It writes the file in place, or prints the edited file with
-`--dry-run`. Insert and replace take a whole entry, which on the command line
-is `rledger add`'s job; they stay library operations for now.
+The library has no CLI, no LSP command, no WASM or WIT export of its own.
+Two reasons:
+
+- **The tool does not write the journal** (decision S3). A command that
+  rewrites the user's file is a different product decision from a library
+  that computes an edit; it waits until that decision is taken for it.
+- **Line or offset addressing is too weak for a user-facing surface.** A
+  line names whatever is on that line now: run the same command after an
+  unrelated edit above it and it changes a different entry. A surface for
+  users waits for S3 stable identity (written ID, source IDs, rule identity,
+  content hash with fingerprint), which will be an `Address`.
+
+**Edits as data** is the intended shape of any future user-facing surface:
+it returns the planned `TextEdit` (or a diff) for the caller to review and
+apply, rather than writing the file itself. `Edited` already reports the
+exact byte ranges, so this needs no change to the engine.
+
+First consumers, in order:
+
+1. **LSP code actions.** Where a handler builds its `TextEdit`s by hand for
+   an operation this crate provides (adding or changing metadata, a posting
+   amount, inserting an entry), it calls `apply` and returns the edit
+   instead. A follow-up, not part of the PR that adds the crate.
+2. **Ingestion merge-on-re-extract** (step 2 of the agreed order): updating
+   an imported transaction in place, addressed by its source ID once S3
+   lands.
 
 ## Consequences
 
@@ -158,6 +181,8 @@ is `rledger add`'s job; they stay library operations for now.
   refused rather than written.
 - A file with parse errors anywhere cannot be edited yet.
 - `Replace` cannot change an entry that has comments inside it.
+- Nothing user-facing changes: the crate is internal until its consumers
+  land.
 
 ## Deferred
 
@@ -175,7 +200,9 @@ is `rledger add`'s job; they stay library operations for now.
   and into the right file of a multi-file ledger.
 - `Insert`/`Replace` inside a `pushtag`/`pushmeta` block (refused today by
   certification).
-- WIT / component, LSP code actions, WASM exposure (after the first outside
-  consumer, per P7).
+- LSP code actions calling `apply` where they now build `TextEdit`s by hand
+  (the first consumer; a follow-up).
+- Any user-facing surface (CLI, WIT / component, WASM), after S3 identity,
+  in the edits-as-data shape.
 - Re-aligning the amount column of the other postings after
   `SetPostingAmount` (deliberately not done: it would touch other lines).

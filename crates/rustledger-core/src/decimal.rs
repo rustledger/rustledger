@@ -1210,7 +1210,10 @@ mod tests {
             )
         };
         let mut answered = 0;
-        let cases = 60_000;
+        // Shrunk under Miri (#3151), whose per-step cost made the native
+        // count a share of the weekly job's 40-minute budget on its own; the
+        // full count runs in the normal test suite.
+        let cases = if cfg!(miri) { 60 } else { 60_000 };
         for i in 0..cases {
             if check(draw(false), draw(i % 2 == 0)) {
                 answered += 1;
@@ -1269,12 +1272,17 @@ mod tests {
             state ^= state << 17;
             state
         };
+        // Under Miri (#3151) every fourth exponent and scale (0, 4, ..., 28)
+        // and one dividend each: 128 checks, not the 67,280 that would take
+        // a large share of the weekly job's 40-minute budget on their own.
+        // The full grid runs in the normal test suite.
+        let (step, dividends) = if cfg!(miri) { (4, 1) } else { (1, 40) };
         let (mut answered, mut cases) = (0, 0);
-        for m in 0..=28u32 {
-            for b_scale in 0..=28u32 {
+        for m in (0..=28u32).step_by(step) {
+            for b_scale in (0..=28u32).step_by(step) {
                 for b_sign in [1i128, -1] {
                     let b = Decimal::from_i128_with_scale(b_sign * 10i128.pow(m), b_scale);
-                    for _ in 0..40 {
+                    for _ in 0..dividends {
                         let digits = u32::try_from(1 + next() % 29).expect("small");
                         let mantissa = (u128::from(next()) << 64 | u128::from(next()))
                             % 10u128.pow(digits)
@@ -1420,7 +1428,16 @@ mod tests {
                 i128::try_from(mantissa).expect("96 bits") * if negative { -1 } else { 1 };
             BigDecimal::new(BigInt::from(mantissa), i64::try_from(scale).expect("small"))
         };
-        for i in 0..40_000u32 {
+        // 40 draws under Miri, 40,000 natively. Each draw is three 100-digit
+        // `BigDecimal` divisions, and Miri's cost is per executed step: the
+        // full sweep alone ran past the weekly job's 40-minute budget
+        // (#3151; about 3 s natively). The table above plus 40 draws still
+        // takes `quotient_to_decimal`'s paths through the transitive `unsafe`
+        // (bigdecimal, num-bigint) Miri is there to check, and the full sweep
+        // keeps its strength in the normal test suite. Shrunk rather than
+        // skipped, as miri.yml asks of a slow lib test.
+        let draws = if cfg!(miri) { 40 } else { 40_000u32 };
+        for i in 0..draws {
             let lots = 1 + next() % 4;
             let mut num = BigDecimal::from(0);
             let mut den = BigDecimal::from(0);

@@ -4862,8 +4862,12 @@ mod average_numerator_tests {
             state ^= state << 17;
             state
         };
+        // Shrunk under Miri (#3151), whose per-step cost made the native
+        // count a share of the weekly job's 40-minute budget on its own; the
+        // full count runs in the normal test suite.
+        let cases = if cfg!(miri) { 50 } else { 50_000 };
         let mut answered = 0;
-        for _ in 0..50_000 {
+        for _ in 0..cases {
             let lots = 1 + next() % 5;
             let terms: Vec<(Decimal, Decimal)> = (0..lots)
                 .map(|_| {
@@ -4887,7 +4891,10 @@ mod average_numerator_tests {
                 assert_eq!(fast.into_bigint_and_scale(), reference(&terms), "{terms:?}");
             }
         }
-        assert!(answered > 40_000, "the i128 path answered only {answered}");
+        assert!(
+            answered > cases * 4 / 5,
+            "the i128 path answered only {answered} of {cases}"
+        );
     }
 
     /// Skipping the `Decimal` tier (`provably_escalates`) changes nothing:
@@ -4903,8 +4910,10 @@ mod average_numerator_tests {
             state ^= state << 17;
             state
         };
+        // Shrunk under Miri (#3151), as above.
+        let cases = if cfg!(miri) { 60 } else { 60_000u32 };
         let mut skipped = 0;
-        for i in 0..60_000u32 {
+        for i in 0..cases {
             let lots = 1 + next() % 5;
             let positions: Vec<Position> = (0..lots)
                 .map(|_| {
@@ -4952,6 +4961,9 @@ mod average_numerator_tests {
                 "{positions:?}"
             );
         }
-        assert!(skipped > 10_000, "the skip was taken only {skipped} times");
+        assert!(
+            skipped > cases / 6,
+            "the skip was taken only {skipped} of {cases} times"
+        );
     }
 }

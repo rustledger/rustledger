@@ -1,1 +1,0 @@
-SELECT ROW_NUM OVER (ORDER BY date, e, account, num

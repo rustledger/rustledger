@@ -1,1 +1,0 @@
-SELECT e, tags IS NULL, type, tags IS NULL, lirks IS NULL, lenge, NULL, type,s IS NULL, l) FROM #enttries

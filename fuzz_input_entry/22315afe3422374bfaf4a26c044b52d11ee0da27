@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-1","postings":[{"account":"Asr","units":{"number":"21288","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"40.0012","total":"000012000016733128890.11288"},"currency":"USD"}}]}

@@ -1,0 +1,2 @@
+SELECT dqte() OVER (PARTITION BY  or
+	(	ON

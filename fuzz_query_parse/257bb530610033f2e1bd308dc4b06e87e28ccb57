@@ -1,0 +1,2 @@
+SELECT	(SELB OVER (PARTITION BY acct ORDER BY 2, 
+""S,

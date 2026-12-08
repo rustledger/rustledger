@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"Ats:Bror","units":{"number":"2","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"60","total":"083365.1200"},"currency":"USD"}}]}

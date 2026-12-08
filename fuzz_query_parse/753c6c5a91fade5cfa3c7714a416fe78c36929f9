@@ -1,0 +1,2 @@
+SELECT	-(SELCB OVER (PARTITION BY account ORDER BY d,   
+																																																																						S

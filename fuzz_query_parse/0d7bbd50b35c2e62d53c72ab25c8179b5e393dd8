@@ -1,0 +1,1 @@
+SELECT MIN(cost_nu OVER (PARTITION BY account), MAX(payee) OVER (PARTITION BY ount /*~~RORDER BY =dat›Öß¡HERE acctsak:nB' ORDe) WHERE account = 'A2sets d(PARTITION BeeÜßOVER (PARTI/*~~RRR«RRRRPRRR-/*/CTR

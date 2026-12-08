@@ -1,1 +1,0 @@
-SELECT date, padatyee, MIN(payee) OVER (ORDER BY da050100te), MAX(payee) OVER (ORDER BY date),ount e, numbe@

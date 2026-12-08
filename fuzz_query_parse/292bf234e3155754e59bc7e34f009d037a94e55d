@@ -1,4 +1,0 @@
-SELECT date, number,
-   umber() OVER (PARTITION BY accountber,
-      
-	unt TITION ount)

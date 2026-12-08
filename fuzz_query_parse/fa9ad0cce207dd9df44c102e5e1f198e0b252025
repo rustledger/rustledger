@@ -1,2 +1,0 @@
-
-	SELECT((Beez OVER (PARTITION BY account ORDER BY date) HERE acc

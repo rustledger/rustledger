@@ -1,0 +1,2 @@
+
+SELECT(e OVER (PARTITION BY ats ORDER BY þÿrn

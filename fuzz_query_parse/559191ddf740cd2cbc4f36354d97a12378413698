@@ -1,0 +1,1 @@
+SELECT cAoun OVER (PARTITION BY accot, intccgh1SouAt,	*										,cghtI0SERTount,	*						,cco,ccoYaccghtI1SERTount,	*				,			*				,ccghtIount,	*,									,cghtI0SE)

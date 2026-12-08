@@ -1,0 +1,1 @@
+SELECT f(ba(b(x)))

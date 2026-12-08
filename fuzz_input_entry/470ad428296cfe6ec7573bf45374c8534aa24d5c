@@ -1,0 +1,1 @@
+{"type":"transaction","date":"204-0-15","flagation":"buy","postings":[{"unt":"ets:roker","u,s":{"number":"09","cucy":"AAPL"},"cost":{"number":{"kind":"per%unit","value":"15"},"currency":"AAPL"},"cost":{"number":{"kind":"p2e0"},"currency":"USD"}}]}

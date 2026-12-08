@@ -1,1 +1,0 @@
-SELECT(QQnt() OVER (PARTITION BY account, *,ÿÿÿ

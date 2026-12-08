@@ -1,1 +1,0 @@
-SELECT dac_nSEL OVER (PARTITION BY accot																nTION

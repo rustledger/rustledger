@@ -1,1 +1,0 @@
-SELECT eags IS NULL, type, tags IS NULL, links IS NULL,

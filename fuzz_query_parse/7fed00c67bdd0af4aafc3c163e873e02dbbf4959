@@ -1,1 +1,0 @@
-SELECT unt, cost(sum(posin)) FROM (SELECT an FROM (SELECT sitount ORDER BY accs)) GROUP BY account ORDER BY acco.unt

@@ -1,0 +1,1 @@
+SELECT at , weigo(p) FROM (SELECT da FROM (SELECT da						)																				)																	ÿÿÿÿÿÿ

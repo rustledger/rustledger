@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"Ar","units":{"number":"42576","currency":"VGA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"00.00","total":"0000.00000000000865056440"},"currency":"SD"}}]}

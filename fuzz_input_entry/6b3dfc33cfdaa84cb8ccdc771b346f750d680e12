@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-01-1","postings":[{"account":"Ass:Br","units":{"number":"10","currency":"AAPLUSD"}},{"account":"Assets:Cash","units":{"number":"-1500.00","currency":"USD"}}]}

@@ -1,0 +1,1 @@
+SELECT ther_o NOT IN s, 'A', 'Z' NOT IN s

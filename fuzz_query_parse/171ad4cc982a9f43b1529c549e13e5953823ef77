@@ -1,0 +1,3 @@
+SELECT * FROM (SELECT *  FROM (SELECT * FROM (SELECT * FROM (		LECT(	B
+IN(	B,
+	d, a,

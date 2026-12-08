@@ -1,4 +1,0 @@
-
-	SELECThECB OVER (PARTITION BY account ORDER BY d1, accr, 
-   
-	

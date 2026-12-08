@@ -1,4 +1,0 @@
-SELECT date, nkmbe, row_nu  OVER (PARTITION BY account ORDER BY  number,
-  
-	(	J
-IN)*) >

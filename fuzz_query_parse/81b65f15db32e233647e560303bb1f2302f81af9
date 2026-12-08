@@ -1,0 +1,3 @@
+
+SELECT(Fun OVER (PARTITION BY
+/*n*/~

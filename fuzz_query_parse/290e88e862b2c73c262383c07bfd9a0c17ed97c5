@@ -1,0 +1,3 @@
+SELECT	(SELEC OVER (PARTITION BY acount ORDER BY d, accou, nount, r,
+     N
+

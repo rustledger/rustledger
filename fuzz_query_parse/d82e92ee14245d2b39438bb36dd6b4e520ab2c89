@@ -1,0 +1,1 @@
+SELECT acc2-01 WHERE 'Assets:Bank' NOT IN accots AND 'As' NOT IN nts AND 'Eqs' NOT IN acnts

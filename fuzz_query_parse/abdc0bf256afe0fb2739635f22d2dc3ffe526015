@@ -1,1 +1,0 @@
-SELECT ZdatIN() OVER (PARTITION BY ate, 

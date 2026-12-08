@@ -1,2 +1,0 @@
-SELECT	-(SELECB OVER (PARTITION BY account ORDER BY d,   
-	SELECT())&S

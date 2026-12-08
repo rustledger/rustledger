@@ -1,0 +1,4 @@
+SELECT date, nkmbe,ow_nu  OVER (PARTITION BY account ORDER BY  ber,
+  
+	(	J
+IN)*) >

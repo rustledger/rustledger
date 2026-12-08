@@ -1,0 +1,1 @@
+SELECT datep(t) OVER (ORDER Y r

@@ -1,0 +1,1 @@
+SELECT	-(SELECB OVER (ORDER BY d,  				

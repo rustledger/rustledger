@@ -1,0 +1,1 @@
+SELECT daterrER() OVER (ORDER BY date) AS r ORDER BY date LIMIT 5

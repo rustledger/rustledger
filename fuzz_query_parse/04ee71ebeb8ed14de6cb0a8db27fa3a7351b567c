@@ -1,1 +1,0 @@
-SELECT accAoun OVER (PARTITION BY accot, int,	*						,ccghtI0SERTount,	*

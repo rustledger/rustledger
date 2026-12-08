@@ -1,1 +1,0 @@
-SELECT account FROM (SELECT ac FROM (SELECT account FROM (SELECT ccunt FROM (SELECT aco)));)

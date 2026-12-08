@@ -1,0 +1,1 @@
+SELECT ct(p) FROM (SELECT dt				L

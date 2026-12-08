@@ -1,0 +1,1 @@
+SELECT ot IN ts,'A' IN  ts

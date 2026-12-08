@@ -1,1 +1,0 @@
-	SELECT np(*) OVER (ORDER BY *							  *	CT

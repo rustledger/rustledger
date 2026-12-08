@@ -1,1 +1,0 @@
-SELECT cMBER() OVER (PARTITION BY account ORDER BY date)

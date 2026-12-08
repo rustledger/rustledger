@@ -1,0 +1,2 @@
+SELECT r() OVER (PARTITION BY aou,
+  KIJnt

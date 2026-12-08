@@ -1,0 +1,1 @@
+SELECT daumbr() OVER (PARTITION BY anr,	unt

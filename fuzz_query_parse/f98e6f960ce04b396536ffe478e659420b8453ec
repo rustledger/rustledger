@@ -1,0 +1,5 @@
+
+SELECT
+(((((A-BIN OVER (ORDER BY d, 
+
+ou

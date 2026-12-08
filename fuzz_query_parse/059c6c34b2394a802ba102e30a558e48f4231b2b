@@ -1,0 +1,1 @@
+SELECT ac_nSEL OVER (PARTITION BY accot																nTION

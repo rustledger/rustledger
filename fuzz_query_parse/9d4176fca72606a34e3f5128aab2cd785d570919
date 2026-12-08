@@ -1,0 +1,2 @@
+
+	SELECT((Bez OVER (PARTITION BY acco ORDER BY date) HERE ac

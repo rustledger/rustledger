@@ -1,2 +1,0 @@
-SELECT	(SLECB OVER (PARTITION BY d,   
-			S

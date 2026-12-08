@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-01-15","farrat":"buy","postings":[{"account":"Essets:Broker","unit":{"number":"10","currency":"AAPL"},"cost":{"number":{"kind":"per_unit","value":"10.00"},"currency":"USD"}},{"account":":Cash","uns":{"number":"-1USD"}}]}

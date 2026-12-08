@@ -1,0 +1,9 @@
+SELECT RWER() OVER (ORDER BY de,
+
+
+
+
+
+
+
+co

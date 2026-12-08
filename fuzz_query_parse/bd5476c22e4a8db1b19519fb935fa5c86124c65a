@@ -1,2 +1,0 @@
-SELECT date,umber,
-       row_nuebrm() OVER (PARTITION BY a																																			oun

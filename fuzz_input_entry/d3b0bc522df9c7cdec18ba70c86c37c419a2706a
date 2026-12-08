@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"ABroker","units":{"number":"11111111111112","currency":"uVEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"62.4444444444446400","total":"00000004983108671026019133"},"currency":"","date":""}}]}

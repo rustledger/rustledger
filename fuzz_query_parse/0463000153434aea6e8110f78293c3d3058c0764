@@ -1,0 +1,2 @@
+SELECT	((LECB OVER (PARTITION BY acut ORDER BY d,  				 
+												S

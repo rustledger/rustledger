@@ -1,1 +1,0 @@
-SELECT foo(ba(b(x)))

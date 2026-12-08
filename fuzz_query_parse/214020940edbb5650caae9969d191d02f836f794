@@ -1,0 +1,2 @@
+SELECT	(SLE OVER (PARTITION BY d,   
+			S

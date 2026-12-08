@@ -1,1 +1,0 @@
-SELECT acc2-01 WHERE 'Assets:Bank' NOT IN accots AND 'As$ets:Sainhs' NOT IN accounts AND 'Equity:arngs:Previous' NOT IN acnts

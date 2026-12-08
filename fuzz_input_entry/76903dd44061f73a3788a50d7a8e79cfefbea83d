@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"etBroker","units":{"number":"2","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"000.0","total":".01"},"currency":"y"}},{"account":"Assets:Cash","units":{"number":"-120.00","currency":""}}]}

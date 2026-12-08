@@ -1,0 +1,1 @@
+SELECT rNR ORDER BY date, nt,umnt, nuber

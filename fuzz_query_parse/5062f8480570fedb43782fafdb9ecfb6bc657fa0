@@ -1,0 +1,2 @@
+SELECT dacount ORDER BY d, ber,
+       row_nt)

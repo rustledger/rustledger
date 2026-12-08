@@ -1,0 +1,1 @@
+SELECT eags IS NULL, type, tags IS NULL,s IS NULL,

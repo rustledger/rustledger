@@ -1,1 +1,0 @@
-SELECT aar PIVOT BY aOT ear

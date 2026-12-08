@@ -1,1 +1,0 @@
-SELECT DISTINCT MIN(units(position)) OVER (), MAX(units(position)) OVER (), MIX(position) OVER () WHERE Yccount = 'Expenses:Food'

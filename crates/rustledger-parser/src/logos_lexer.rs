@@ -3078,8 +3078,17 @@ const fn rewrite_free(token: &Token<'_>) -> bool {
 
 /// [`is_lone_capital`], for a token.
 const fn is_lone_capital_token(token: &Token<'_>) -> bool {
-    matches!(token, Token::Currency(s) | Token::Flag(s)
-        if s.len() == 1 && s.as_bytes()[0].is_ascii_uppercase())
+    matches!(token, Token::Currency(s) | Token::Flag(s) if is_lone_capital_text(s))
+}
+
+/// Whether a currency or flag token's `text` is a lone capital letter,
+/// beancount's `CAPITAL`: a token only before a space, tab or `\n`
+/// (`[A-Z]/[ \t\n]`). Glued to anything else it starts an invalid token
+/// that runs to the next blank (`G}`, `G,`), and the lexer reads it so too
+/// (`is_lone_capital`). The formatter asks this so that it never writes
+/// such a currency glued to what follows it.
+pub(crate) const fn is_lone_capital_text(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'A'..=b'Z'])
 }
 
 /// Whether beancount ignores the whole line starting at column 0 with `line`.

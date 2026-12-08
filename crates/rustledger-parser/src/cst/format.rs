@@ -2421,13 +2421,19 @@ fn emit_open(d: &ast::OpenDirective, group: GroupingStyle<'_>, out: &mut Out) {
         .skip(1)
         .find(|t| t.kind() != crate::SyntaxKind::WHITESPACE)
         .is_some_and(|t| t.kind() == crate::SyntaxKind::COMMA);
+    // A one-letter currency glued to the comma after it is beancount's
+    // invalid token (`G,H` holds `G,`), so the comma after one is written
+    // ` ,` (`crate::logos_lexer::is_lone_capital_text`).
+    let mut after_lone_capital = false;
     for (i, currency) in d.currencies().enumerate() {
         out.push_str(match (i, leading_comma) {
             (0, false) => " ",
             (0, true) => " ,",
+            _ if after_lone_capital => " ,",
             _ => ",",
         });
         out.push_str(currency.text());
+        after_lone_capital = crate::logos_lexer::is_lone_capital_text(currency.text());
     }
     if let Some(booking) = d.booking_method() {
         // `booking.text()` includes the surrounding quotes.
@@ -3189,6 +3195,11 @@ fn format_cost_spec(cs: &ast::CostSpec, group: GroupingStyle<'_>) -> String {
         .collect();
     let mut inner = String::new();
     write_canonical_token_sequence(&inner_tokens, group, &mut inner);
+    // A one-letter currency glued to the closer is an invalid token
+    // (`{1 G}` holds `G}`), so it keeps a blank before it.
+    if inner_tokens.last().is_some_and(lone_capital_currency) {
+        inner.push(' ');
+    }
     // The `{#` opener is a two-character marker; canonical form
     // separates it from the first inner token with a single space
     // (matching the rendering in this function's rustdoc). `{` and
@@ -3365,6 +3376,10 @@ fn emit_amount_subnode_expression<'a>(
 ///   or follows `(` or another operator)
 /// - no space before `,` (commas in cost-spec component lists
 ///   stay tight against the preceding token)
+/// - except after a one-letter currency, which is always followed by a
+///   space: beancount lexes a lone capital only before a blank, and
+///   `{1 G}` or `{1 G, 2024-01-01}` hold the invalid tokens `G}` and
+///   `G,` (`lone_capital_currency`)
 ///
 /// **Adding a new `SyntaxKind` to the formatter implies thinking
 /// about its effect on every call site of this function.** A new
@@ -3408,6 +3423,7 @@ fn write_canonical_token_sequence(
     };
     let mut prev_kind: Option<crate::SyntaxKind> = None;
     let mut prev_was_unary = false;
+    let mut prev_was_lone_capital = false;
     for t in tokens {
         let kind = t.kind();
         let is_unary = is_op(kind)
@@ -3418,10 +3434,11 @@ fn write_canonical_token_sequence(
         let need_space = match prev_kind {
             None => false,
             Some(prev) => {
-                prev != crate::SyntaxKind::L_PAREN
-                    && kind != crate::SyntaxKind::R_PAREN
-                    && kind != crate::SyntaxKind::COMMA
-                    && !prev_was_unary
+                prev_was_lone_capital
+                    || (prev != crate::SyntaxKind::L_PAREN
+                        && kind != crate::SyntaxKind::R_PAREN
+                        && kind != crate::SyntaxKind::COMMA
+                        && !prev_was_unary)
             }
         };
         if need_space {
@@ -3434,7 +3451,17 @@ fn write_canonical_token_sequence(
         }
         prev_kind = Some(kind);
         prev_was_unary = is_unary;
+        prev_was_lone_capital = lone_capital_currency(t);
     }
+}
+
+/// Whether `token` is a one-letter currency, which must be followed by a
+/// blank or a line end: glued to anything else it is beancount's invalid
+/// token (`crate::logos_lexer::is_lone_capital_text`). `{1 G}` reads as
+/// `{1` and the invalid token `G}`, so the formatter writes `{1 G }`.
+fn lone_capital_currency(token: &ast::GreenToken<'_>) -> bool {
+    token.kind() == crate::SyntaxKind::CURRENCY
+        && crate::logos_lexer::is_lone_capital_text(token.text())
 }
 
 /// Extract a balance directive's optional tolerance — the
@@ -4435,6 +4462,58 @@ mod tests {
             !out.contains("USD ,"),
             "no space allowed before comma; got:\n{out}"
         );
+    }
+
+    #[test]
+    fn test_format_one_letter_currency_never_glued() {
+        // `fuzz_format_roundtrip` (`regressions/fuzz_format_roundtrip/
+        // one-letter-cost-currency`): beancount lexes a lone capital only
+        // before a blank, so a one-letter currency glued to `}` or `,` is
+        // an invalid token (`G}`, `G,`). The emitter wrote `{1G\t}` as
+        // `{1 G}`, which no longer parsed, and the certifier had to keep
+        // the item as written. Each case: input, then its canonical form,
+        // which must certify without demotion and reparse clean.
+        let cases = [
+            (
+                "2024-01-01 *\n  A:B  1 X {1G\t}\n  A:C\n",
+                "2024-01-01 *\n  A:B  1 X {1 G }\n  A:C\n",
+            ),
+            (
+                "2024-01-01 *\n  A:B  1 X {{1 G }}\n  A:C\n",
+                "2024-01-01 *\n  A:B  1 X {{1 G }}\n  A:C\n",
+            ),
+            (
+                "2024-01-01 *\n  A:B  1 X {# 1 G }\n  A:C\n",
+                "2024-01-01 *\n  A:B  1 X {# 1 G }\n  A:C\n",
+            ),
+            (
+                "2024-01-01 *\n  A:B  1 X {1 G , 2024-01-01}\n  A:C\n",
+                "2024-01-01 *\n  A:B  1 X {1 G , 2024-01-01}\n  A:C\n",
+            ),
+            (
+                "2024-01-01 *\n  A:B  1 X {2024-01-01, 1 G }\n  A:C\n",
+                "2024-01-01 *\n  A:B  1 X {2024-01-01, 1 G }\n  A:C\n",
+            ),
+            // A multi-letter currency keeps the tight forms.
+            (
+                "2024-01-01 *\n  A:B  1 X {1 GG , 2024-01-01 }\n  A:C\n",
+                "2024-01-01 *\n  A:B  1 X {1 GG, 2024-01-01}\n  A:C\n",
+            ),
+            (
+                "2024-01-01 open A:B G , H , USD , I \"FIFO\"\n",
+                "2024-01-01 open A:B G ,H ,USD,I \"FIFO\"\n",
+            ),
+        ];
+        for (src, want) in cases {
+            assert!(
+                crate::parse(src).errors.is_empty(),
+                "fixture must be clean: {src:?}"
+            );
+            let (out, report) = __format_source_report(src, GroupingStyle::default());
+            assert_eq!(out, want, "canonical form of {src:?}");
+            assert!(report.is_clean(), "demoted on {src:?}: {report:?}");
+            assert!(crate::parse(&out).errors.is_empty(), "{out:?} must parse");
+        }
     }
 
     #[test]

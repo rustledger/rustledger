@@ -342,6 +342,26 @@ fn test_format_source_adds_no_newline_after_a_broken_last_line() {
 }
 
 /// `fuzz_format_roundtrip` crash (`fuzz/regressions/fuzz_format_roundtrip/
+/// one-letter-cost-currency`, `1114-2-3#\n\tG:Ψ{1G\t}\n\0et`): beancount
+/// lexes a lone capital only before a blank, so the emitter's `{1 G}` (from
+/// `{1G\t}`) read as `{1` and the invalid token `G}`, and the certifier kept
+/// the posting as written. A one-letter currency is now always followed by a
+/// blank: `{1 G }`, `{1 G , 2024-01-01}`, and `G ,H` in an open.
+#[test]
+fn test_format_source_keeps_a_blank_after_a_one_letter_currency() {
+    let src = "2024-01-01 *\n\tA:B 1 X {1G\t}\n\tA:C\n";
+    assert!(parse(src).errors.is_empty());
+    assert_eq!(
+        format_source(src),
+        "2024-01-01 *\n  A:B  1 X {1 G }\n  A:C\n"
+    );
+    assert_roundtrip(src);
+    assert_roundtrip("2024-01-01 *\n  A:B  1 X {{1 G }}\n  A:C\n");
+    assert_roundtrip("2024-01-01 *\n  A:B  1 X {1 G , 2024-01-01}\n  A:C\n");
+    assert_roundtrip("2024-01-01 open A:B G , H\n");
+}
+
+/// `fuzz_format_roundtrip` crash (`fuzz/regressions/fuzz_format_roundtrip/
 /// leading-indented-comment`): a file-leading indented comment was moved to
 /// column 0. rledger reads such a comment as a comment on purpose (beancount
 /// reports `unexpected INDENT` there), and the indented line after it is an

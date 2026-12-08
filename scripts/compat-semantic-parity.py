@@ -42,6 +42,14 @@ in which kind of directive, `booking` is the booking method of the account
 it is about (when a cost is involved), and `features` the constructs the
 directive holds (`cost-empty`, `cost-total`, `price-total`, `elided`...).
 
+The 20 digits are ptadiff's (`SIGNIFICANT_DIGITS`) and stay, by decision
+(#3340): this gate cannot see digits 21 to 28, which is where beancount's
+28-digit quotients and rledger's exact values part (compatibility.md #18).
+Those digits are guarded instead by
+`crates/rustledger/tests/exact_quotient_digits_test.rs`, which pins every
+digit rledger books and prints at each of #18's division points, beside
+beancount's value.
+
 rledger's DELIBERATE differences, each documented in
 `docs/reference/compatibility.md`, are declared as data in
 `scripts/semantic_parity_hooks.py`: representation differences are

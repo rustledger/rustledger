@@ -379,7 +379,12 @@ def run_capped(argv: list[str], env: dict[str, str], cap_s: float, cap_kb: int,
 
 def hyperfine_mean_ms(bins: Bins, argv: list[str], env: dict[str, str], runs: int, scratch: Path,
                       remove: list[Path]) -> tuple[float, float]:
-    """Mean and min wall clock (ms) of `runs` hyperfine runs, no shell."""
+    """Mean and min wall clock (ms) of `runs` hyperfine runs, no shell.
+
+    The timed command runs without a shell (`--shell=none`, hyperfine 2's
+    default, kept explicit); `--prepare` always runs in `sh` (hyperfine 2), so
+    it is quoted for one.
+    """
     export = scratch / "hyperfine.json"
     prepare = ["--prepare", shlex.join(["rm", "-f", *map(str, remove)])] if remove else []
     subprocess.run(
@@ -387,8 +392,32 @@ def hyperfine_mean_ms(bins: Bins, argv: list[str], env: dict[str, str], runs: in
          *prepare, "--export-json", str(export), shlex.join(argv)],
         env=env, check=True, stdout=subprocess.DEVNULL,
     )
-    result = json.loads(export.read_text())["results"][0]
-    return result["mean"] * 1000, result["min"] * 1000
+    return hyperfine_wall_clock_ms(json.loads(export.read_text()))
+
+
+def hyperfine_wall_clock_ms(export: dict) -> tuple[float, float]:
+    """Mean and min wall clock (ms) of the first result of a hyperfine --export-json.
+
+    Schema version 2 (hyperfine 2.x): a result's statistics are under
+    `summary.<metric>`, the wall clock's `summary.time_wall_clock`, in
+    seconds. Any other schema fails loudly instead of reading a wrong field.
+
+    >>> hyperfine_wall_clock_ms({"schema_version": 2, "results": [{"summary": {
+    ...     "time_wall_clock": {"unit": "second", "mean": 0.25, "min": 0.125}}}]})
+    (250.0, 125.0)
+    >>> hyperfine_wall_clock_ms({"results": [{"mean": 0.25, "min": 0.125}]})
+    Traceback (most recent call last):
+    ...
+    SystemExit: unexpected hyperfine --export-json schema None (run_bench.py reads version 2: hyperfine 2.x, pinned in install-tools.sh)
+    """
+    schema = export.get("schema_version")
+    if schema != 2:
+        raise SystemExit(f"unexpected hyperfine --export-json schema {schema!r} "
+                         "(run_bench.py reads version 2: hyperfine 2.x, pinned in install-tools.sh)")
+    wall = export["results"][0]["summary"]["time_wall_clock"]
+    if wall.get("unit") != "second":
+        raise SystemExit(f"unexpected hyperfine wall-clock unit {wall.get('unit')!r}")
+    return wall["mean"] * 1000, wall["min"] * 1000
 
 
 # --------------------------------------------------------------------------

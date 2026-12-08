@@ -460,15 +460,15 @@ version = "0.4.35"
 criteria = "safe-to-deploy"
 
 [[exemptions.logos]]
-version = "0.16.1"
+version = "0.16.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.logos-codegen]]
-version = "0.16.1"
+version = "0.16.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.logos-derive]]
-version = "0.16.1"
+version = "0.16.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.lsp-types]]

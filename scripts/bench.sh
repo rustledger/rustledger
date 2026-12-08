@@ -109,14 +109,16 @@ echo ""
 echo "=== Balance Report Benchmark (parse + compute) ==="
 echo "All tools computing account balances on equivalent data"
 echo ""
+# No `> /dev/null`: hyperfine discards the output itself, and 2.x runs
+# commands without a shell by default, where it rejects a redirect outright.
 hyperfine \
   --warmup 3 \
   --runs 10 \
   --export-json "$TMPDIR/balance.json" \
-  --command-name 'rustledger' "./target/release/rledger report $TMPDIR/benchmark.beancount balances > /dev/null" \
-  --command-name 'beancount' "bean-query -q $TMPDIR/benchmark.beancount BALANCES > /dev/null" \
-  --command-name 'ledger' "ledger -f $TMPDIR/benchmark.ledger balance > /dev/null" \
-  --command-name 'hledger' "hledger -f $TMPDIR/benchmark.ledger balance > /dev/null"
+  --command-name 'rustledger' "./target/release/rledger report $TMPDIR/benchmark.beancount balances" \
+  --command-name 'beancount' "bean-query -q $TMPDIR/benchmark.beancount BALANCES" \
+  --command-name 'ledger' "ledger -f $TMPDIR/benchmark.ledger balance" \
+  --command-name 'hledger' "hledger -f $TMPDIR/benchmark.ledger balance"
 
 echo ""
 echo "=== Summary ==="
@@ -140,6 +142,10 @@ def wall_clock(r):
         raise SystemExit("unexpected hyperfine time unit %r for %r" % (t["unit"], r["command"]))
     return t["mean"], t["stddev"]
 
+def label(r):
+    """The --command-name: 2.x keeps it in 'name' ('command' is the command line)."""
+    return r.get("name") or r["command"]
+
 with open("$TMPDIR/validation.json") as f:
     val = json.load(f)
 
@@ -149,11 +155,11 @@ with open("$TMPDIR/balance.json") as f:
 print("Validation (parse + check):")
 for r in sorted(val['results'], key=lambda x: wall_clock(x)[0]):
     mean, stddev = wall_clock(r)
-    print(f"  {r['command']:12s} {mean*1000:7.1f}ms ± {stddev*1000:.1f}ms")
+    print(f"  {label(r):12s} {mean*1000:7.1f}ms ± {stddev*1000:.1f}ms")
 
 print("")
 print("Balance report (parse + compute):")
 for r in sorted(bal['results'], key=lambda x: wall_clock(x)[0]):
     mean, stddev = wall_clock(r)
-    print(f"  {r['command']:12s} {mean*1000:7.1f}ms ± {stddev*1000:.1f}ms")
+    print(f"  {label(r):12s} {mean*1000:7.1f}ms ± {stddev*1000:.1f}ms")
 EOF

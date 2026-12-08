@@ -261,7 +261,7 @@ jobs:
           fetch-depth: ${{ matrix.in_diff && 2 || 1 }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
-          toolchain: 1.100.0 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+          toolchain: 1.100.1 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
           # `rustledger-plugin`'s build.rs compiles the sample_stub fixture to
           # wasm32 for `wasm_plugin_e2e`, which PANICS under `CI=true` when the
           # fixture is missing (it skips only locally). Without the target the

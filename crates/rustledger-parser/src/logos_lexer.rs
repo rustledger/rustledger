@@ -3087,8 +3087,12 @@ const fn is_lone_capital_token(token: &Token<'_>) -> bool {
 /// that runs to the next blank (`G}`, `G,`), and the lexer reads it so too
 /// (`is_lone_capital`). The formatter asks this so that it never writes
 /// such a currency glued to what follows it.
+///
+/// Defined once, as `rustledger_core::format::is_lone_capital`, so core's
+/// typed-directive printer (BQL `PRINT`, `canonicalize_directives`) and this
+/// lexer cannot disagree on which text is a lone capital.
 pub(crate) const fn is_lone_capital_text(text: &str) -> bool {
-    matches!(text.as_bytes(), [b'A'..=b'Z'])
+    rustledger_core::format::is_lone_capital(text)
 }
 
 /// Whether beancount ignores the whole line starting at column 0 with `line`.

@@ -22,6 +22,24 @@ pub fn format_meta_value(value: &MetaValue, config: &super::FormatConfig) -> Str
     }
 }
 
+/// Whether a currency (or flag) `text` is a lone capital letter, beancount's
+/// `CAPITAL`.
+///
+/// Beancount's lexer reads a lone capital as a token only before a space, a
+/// tab or a `\n` (`[A-Z]/[ \t\n]`). Glued to anything else it starts an
+/// invalid token that runs to the next blank: `{1 G}` holds `G}`, `G,H`
+/// holds `G,H`, and `G\r\n` holds `G\r`. So every printer that writes ledger
+/// text follows such a currency with a blank before `,`, `}` or a CRLF:
+/// `{1 G }`, `{1 G , 2024-01-01}`, `open A G ,H`.
+///
+/// The one definition: rustledger-parser's lexer (its
+/// `is_lone_capital_text`) reads lone capitals through it, so the printers
+/// and the lexer cannot disagree on which text is one.
+#[must_use]
+pub const fn is_lone_capital(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'A'..=b'Z'])
+}
+
 /// Escape a string for CSV output (RFC-4180 style).
 ///
 /// Values containing a comma, double quote, or line feed (`\n` — carriage

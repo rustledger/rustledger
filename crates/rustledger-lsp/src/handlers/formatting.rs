@@ -210,7 +210,7 @@ pub fn surface_cleanup_edits(source: &str, encoding: PositionEncoding) -> Option
         if inside(start) || inside(end) {
             continue;
         }
-        let cleaned = clean_line(line);
+        let cleaned = clean_line(line, end < source.len());
         if cleaned == line {
             continue;
         }
@@ -231,8 +231,9 @@ pub fn surface_cleanup_edits(source: &str, encoding: PositionEncoding) -> Option
 
 /// Surface-cleanup transformation for one line. Used by
 /// [`surface_cleanup_edits`]; isolated so the policy is testable on its
-/// own.
-fn clean_line(line: &str) -> String {
+/// own. `before_newline`: a `\n` follows the line (it is not the end of
+/// the file).
+fn clean_line(line: &str, before_newline: bool) -> String {
     // CRLF-encoded files split on '\n' yield segments terminated with
     // '\r'. Detect a single trailing '\r' and re-attach it after
     // trimming. We deliberately strip EXACTLY one CR (via
@@ -270,7 +271,17 @@ fn clean_line(line: &str) -> String {
     // `trim_end_matches` + `truncate` is O(n); the previous
     // `chars().next_back()` loop was O(n²) on long whitespace runs.
     let trimmed_len = out.trim_end_matches([' ', '\t']).len();
+    let trimmed = trimmed_len < out.len();
     out.truncate(trimmed_len);
+    // A lone capital (a one-letter currency, `0 G`) is a token only before
+    // a space, a tab or a `\n` (`rustledger_parser::logos_lexer::
+    // is_lone_capital_text`): before a CRLF's `\r` or the end of the file
+    // it is an invalid token. Keep one blank after a line-final capital
+    // there; a capital that ends a longer word keeps it too, which is
+    // harmless (cleanup only ever keeps bytes it would have dropped).
+    if trimmed && (cr || !before_newline) && out.ends_with(|c: char| c.is_ascii_uppercase()) {
+        out.push(' ');
+    }
     // A lone column-0 marker with whitespace after it (`# `, `*\t`) is a
     // line beancount ignores, and the lone marker left by the trim is a
     // bare-marker error there. Keep one space so the line stays ignored
@@ -629,7 +640,7 @@ mod tests {
                 }
             }
             let source = format!("2024-01-01 open Assets:A\n{marker}\n@@@ junk\n");
-            assert_eq!(clean_line(&marker.to_string()), marker.to_string());
+            assert_eq!(clean_line(&marker.to_string(), true), marker.to_string());
             // bean-check 3.2.3: the marker line and the invalid token; the
             // `@@@` before it is discarded by its error recovery (#2993).
             assert_eq!(parse(&source).errors.len(), 2, "{source:?}");
@@ -909,6 +920,36 @@ mod tests {
         assert!(after.contains("third\r\n"), "third CRLF gone: {after:?}");
         assert!(!after.contains("  \r\n"));
         assert!(!after.contains("\t\r\n"));
+    }
+
+    /// A one-letter currency is a token only before a space, a tab or a
+    /// `\n`: trimming the blank between it and a CRLF's `\r` (or the end of
+    /// the file) made it an invalid token. One blank is kept there; before a
+    /// plain `\n` the trim is unchanged.
+    #[test]
+    fn test_surface_cleanup_keeps_a_blank_after_a_line_final_lone_capital() {
+        let cases = [
+            (
+                "@@@ junk\n  Assets:A  0 G  \r\n",
+                "@@@ junk\n  Assets:A  0 G \r\n",
+            ),
+            ("@@@ junk\n  Assets:A  0 G\t", "@@@ junk\n  Assets:A  0 G "),
+            (
+                "@@@ junk\n  Assets:A  0 G  \n",
+                "@@@ junk\n  Assets:A  0 G\n",
+            ),
+        ];
+        for (source, want) in cases {
+            let edits = surface_cleanup_edits(source, PositionEncoding::Utf16)
+                .expect("trailing blanks require an edit");
+            let after = apply(source, &edits);
+            assert_eq!(after, want, "{source:?}");
+            assert_eq!(
+                parse(&after).errors.len(),
+                parse(source).errors.len(),
+                "{after:?}"
+            );
+        }
     }
 
     /// Tabs inside string literals (i.e., NOT in the leading indent) must

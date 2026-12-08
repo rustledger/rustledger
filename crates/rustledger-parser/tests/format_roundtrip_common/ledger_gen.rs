@@ -38,6 +38,9 @@ fn currency() -> impl Strategy<Value = &'static str> {
         Just("VACHR"),
         Just("BTC.X"),
         Just("A_B-C"),
+        // A one-letter currency is beancount's lone capital, a token only
+        // before a blank: the emitter wrote `{1 G}` (the invalid token `G}`).
+        Just("G"),
     ]
 }
 
@@ -205,8 +208,8 @@ fn posting() -> impl Strategy<Value = String> {
                 let mut line = format!("{ind}{flag}{acct}");
                 if let Some(a) = amount {
                     line.push_str(&a);
-                    line.push_str(&cost.replace("CCY", cost_ccy));
-                    line.push_str(&price.replace("CCY", cost_ccy));
+                    line.push_str(&glue_safe(&cost, cost_ccy));
+                    line.push_str(&glue_safe(&price, cost_ccy));
                 }
                 line.push_str(&c);
                 for m in meta {
@@ -312,7 +315,7 @@ fn simple_directive() -> impl Strategy<Value = String> {
             prop::collection::vec(currency(), 0..3),
             trailing()
         )
-            .prop_map(|(d, a, cs, c)| format!("{d} open {a} {}{c}", cs.join(","))),
+            .prop_map(|(d, a, cs, c)| format!("{d} open {a} {}{c}", currency_list(&cs))),
         (date(), account(), currency(), string()).prop_map(|(d, a, cur, b)| format!(
             "{d} open {a} {cur} {}",
             if b.len() % 2 == 0 {
@@ -419,7 +422,9 @@ pub fn ledger() -> impl Strategy<Value = String> {
     )
         .prop_map(|(items, bom, eol, final_nl)| {
             let mut body = items.join("\n");
-            if final_nl {
+            // A lone capital is a token only before a blank or a `\n`, not
+            // at the end of the file.
+            if final_nl || ends_with_lone_capital(&body) {
                 body.push('\n');
             }
             if eol == "\r\n" {
@@ -448,6 +453,12 @@ fn crlf_outside_strings(s: &str) -> String {
         line_start = false;
         match ch {
             '\n' if !in_string => {
+                // A lone capital (a one-letter currency) is a token only
+                // before a space, a tab or a `\n`, and a CRLF's `\r` is none
+                // of them: keep a blank between the two.
+                if !in_comment && ends_with_lone_capital(&out) {
+                    out.push(' ');
+                }
                 out.push_str("\r\n");
                 in_comment = false;
                 line_start = true;
@@ -492,5 +503,50 @@ where
         .expect("spawn the property thread");
     if let Err(panic) = handle.join() {
         std::panic::resume_unwind(panic);
+    }
+}
+
+/// Whether `currency` is a lone capital, which beancount lexes as a token only
+/// before a blank (`G}` and `G,` are invalid tokens).
+const fn lone_capital(currency: &str) -> bool {
+    matches!(currency.as_bytes(), [b'A'..=b'Z'])
+}
+
+/// `template` with `CCY` replaced by `currency`, a blank kept after a lone
+/// capital where the template glues it to `}` or `,`.
+fn glue_safe(template: &str, currency: &str) -> String {
+    let template = if lone_capital(currency) {
+        template.replace("CCY}", "CCY }").replace("CCY,", "CCY ,")
+    } else {
+        template.to_string()
+    };
+    template.replace("CCY", currency)
+}
+
+/// An open's comma-separated currency list, a blank kept before the comma
+/// after a lone capital.
+fn currency_list(currencies: &[&str]) -> String {
+    let mut out = String::new();
+    for (i, c) in currencies.iter().enumerate() {
+        if i > 0 {
+            if lone_capital(currencies[i - 1]) {
+                out.push(' ');
+            }
+            out.push(',');
+        }
+        out.push_str(c);
+    }
+    out
+}
+
+/// Whether `text` ends in a lone capital: a capital letter no currency or
+/// account segment continues backwards (`USD,G`, ` G`, `Assets:Z`).
+const fn ends_with_lone_capital(text: &str) -> bool {
+    match text.as_bytes() {
+        [b'A'..=b'Z'] => true,
+        [.., before, b'A'..=b'Z'] => {
+            !(before.is_ascii_alphanumeric() || matches!(before, b'\'' | b'.' | b'_' | b'-'))
+        }
+        _ => false,
     }
 }

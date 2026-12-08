@@ -30,10 +30,13 @@ TACKLER_VERSION=26.10.1
 # from the comparison; history entries that hold it still load.)
 BEANCOUNT_VERSION=3.2.3
 BEANQUERY_VERSION=0.2.0
-# hyperfine v2.0.0 moved `mean` under `summary.time_wall_clock` in
-# --export-json, which run_bench.py reads as `results[0].mean`. Bump with it.
-HYPERFINE_VERSION=v1.21.0
-HYPERFINE_SHA256=60b70eb01e1a4dce1bf56a38393e1e2c2e79ed95a4ba711feb5c993f382604ab
+# hyperfine: the release binary (x86_64-unknown-linux-gnu tarball; the SHA-256
+# matches the digest GitHub publishes for that asset). 2.0 changed the
+# --export-json schema (version 2: the wall clock is under
+# `summary.time_wall_clock`), which run_bench.py reads; a major bump must be
+# checked against that reader, and against bench-pr.yml, which pins its own.
+HYPERFINE_VERSION=v2.0.0
+HYPERFINE_SHA256=ae2beda2ac99c098427e4f755244552daf20e514422889cca6d44421e2d93c87
 
 mkdir -p "$PREFIX/bin" "$PREFIX/venvs"
 scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bench-tools.XXXXXX")

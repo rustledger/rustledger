@@ -320,7 +320,7 @@ and recorded in each run's history entry and on the charts:
 | Ledger | 3.4.1 | built from the release tag, CMake `Release` |
 | hledger | 2.0 | the release binary |
 | Beancount 3 | 3.2.3, with beanquery 0.2.0 | `pip install` into a virtualenv, Python 3.11 |
-| hyperfine | 1.21.0 | the release binary |
+| hyperfine | 2.0.0 | the release binary |
 
 **rustledger's build.** The benchmark times the binary users download, not a plainer local build:
 the workflow's `build` job runs the release's own recipe,

@@ -298,14 +298,25 @@ pub fn format_source_with_options(source: &str, options: FormatOptions<'_>) -> S
 #[doc(hidden)]
 #[must_use]
 pub fn __format_source_report(source: &str, style: GroupingStyle<'_>) -> (String, FormatReport) {
-    format_certified(
+    __format_source_report_with_options(
         source,
-        None,
         FormatOptions {
             grouping: style,
             ..FormatOptions::default()
         },
     )
+}
+
+/// [`format_source_with_options`], with the certifier's [`FormatReport`]:
+/// what the LSP gets on a CRLF document ([`LineEnding::Crlf`]).
+/// **Internal**: for tests and fuzzing.
+#[doc(hidden)]
+#[must_use]
+pub fn __format_source_report_with_options(
+    source: &str,
+    options: FormatOptions<'_>,
+) -> (String, FormatReport) {
+    format_certified(source, None, options)
 }
 
 /// Format `source` (parsed as `cached`, if given) through the certified
@@ -1240,6 +1251,10 @@ pub(super) struct Out {
     /// Written just before the next line ending the formatter writes.
     line_suffix: Option<String>,
     ending: LineEnding,
+    /// Where the last comment written ([`push_comment_text`]) ends: a
+    /// comment's text is its own, so [`Out::push`] never adds a blank after
+    /// one.
+    comment_end: Option<usize>,
 }
 
 impl Out {
@@ -1248,15 +1263,29 @@ impl Out {
             text: String::new(),
             line_suffix: None,
             ending,
+            comment_end: None,
         }
     }
 
     /// Write a character. `'\n'` writes the formatter's own line ending,
     /// preceded by the pending line suffix ([`Out::end_line_with`]), if any.
+    ///
+    /// Under [`LineEnding::Crlf`], a line that ends in a lone capital (a
+    /// one-letter currency: `open A G`, `1 G`, `USD,G`) keeps a blank before
+    /// the `\r\n`: beancount reads a lone capital as a token only before a
+    /// space, a tab or a `\n`, so `G\r` is an invalid token, the certifier
+    /// found the output broken where the input was clean, and kept the whole
+    /// file as written. `\n` needs no blank (`G\n` reads as the currency),
+    /// and LF output keeps none, as bean-format writes it.
     fn push(&mut self, c: char) {
         if c == '\n' {
             if let Some(suffix) = self.line_suffix.take() {
                 self.text.push_str(&suffix);
+            } else if self.writes_crlf()
+                && self.comment_end != Some(self.text.len())
+                && ends_with_lone_capital(&self.text)
+            {
+                self.text.push(' ');
             }
             self.text.push_str(match self.ending {
                 LineEnding::Lf => "\n",
@@ -1302,6 +1331,11 @@ impl Out {
     /// wrote no line ending of its own), so it cannot land on a later line.
     fn clear_line_suffix(&mut self) {
         self.line_suffix = None;
+    }
+
+    /// Note that a comment ends here (see [`Out::push`]).
+    const fn mark_comment_end(&mut self) {
+        self.comment_end = Some(self.text.len());
     }
 
     /// Whether the formatter writes CRLF line endings.
@@ -2242,6 +2276,23 @@ fn push_comment_text(out: &mut Out, text: &str) {
     if is_lone_marker(text) {
         out.push(' ');
     }
+    out.mark_comment_end();
+}
+
+/// Whether `text` ends in a lone capital the formatter wrote as a token of
+/// its own: an ASCII capital after a blank or a comma (an open's currency
+/// list, `USD,G`), or alone. Such a capital is beancount's `CAPITAL`
+/// (`crate::logos_lexer::is_lone_capital_text`), and must be followed by a
+/// space, a tab or a `\n` (see [`Out::push`]). A capital that ends a longer
+/// token (`USD`, `Assets:Z`, `#G`) is not one.
+fn ends_with_lone_capital(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let Some((&last, before)) = bytes.split_last() else {
+        return false;
+    };
+    last.is_ascii_uppercase()
+        && crate::logos_lexer::is_lone_capital_text(&text[text.len() - 1..])
+        && matches!(before.last(), None | Some(b' ' | b'\t' | b','))
 }
 
 /// Number of blank lines the author left immediately before this
@@ -5128,6 +5179,43 @@ mod tests {
         );
     }
 
+    /// A one-letter currency is a token only before a blank, so both
+    /// emitters write it with a blank before `,` and `}`. The typed one
+    /// (`rustledger_core::format`, `canonicalize_directives`' first pass,
+    /// BQL `PRINT`) wrote `{1 G, 2024-01-01}` and `G,H`: its reparse failed
+    /// with "invalid token 'G,'". On every shape it now writes text that
+    /// reads back to the same directives, and in the form `format_source`
+    /// writes.
+    #[test]
+    fn test_canonicalize_one_letter_currency_reads_back() {
+        let src = "2024-01-01 open A:B G ,H ,USD,I \"FIFO\"\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {1 G }\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {1 G , 2024-01-01}\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {1 G , \"label\"}\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {1 G , *}\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {{1 G }}\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {1 # 2 G }\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X {1 GG, 2024-01-01}\n  A:C\n\
+                   2024-01-02 * \"t\"\n  A:B  1 X @ 1 G\n  A:C\n";
+        let parsed = crate::parse(src);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let ds: Vec<_> = parsed.directives.iter().map(|d| d.value.clone()).collect();
+        let cfg = rustledger_core::format::FormatConfig::default();
+        let out = canonicalize_directives(ds.iter(), &cfg).expect("reparses");
+        assert_eq!(out, format_source(src));
+        let after = crate::parse(&out);
+        assert!(after.errors.is_empty(), "{:?}", after.errors);
+        let a: Vec<_> = after.directives.iter().map(|d| &d.value).collect();
+        assert_eq!(ds.iter().collect::<Vec<_>>(), a, "{out}");
+        // Core's own text, before the canonical pass, reads back too.
+        let raw = rustledger_core::format::format_directives(ds.iter(), &cfg);
+        assert!(crate::parse(&raw).errors.is_empty(), "{raw}");
+        assert!(raw.contains("{1 G , 2024-01-01}"), "{raw}");
+        assert!(raw.contains("{{1 G }}"), "{raw}");
+        assert!(raw.contains("{1 # 2 G }"), "{raw}");
+        assert!(raw.contains("open A:B G ,H ,USD,I"), "{raw}");
+    }
+
     /// The typed-directive emitter must not delete tags either.
     ///
     /// There are TWO live formatters. `format_source` is what `rledger
@@ -5598,6 +5686,89 @@ mod tests {
                 format!("2024-05-12 {flag} ; c\r\n  Assets:A  1 USD\r\n  Assets:B\r\n")
             );
             assert_eq!(report.demoted, 0, "{flag}: {report:?}");
+        }
+    }
+
+    /// A line that ends in a one-letter currency, written with CRLF, keeps a
+    /// blank before the `\r\n`: beancount reads a lone capital as a token
+    /// only before a space, a tab or a `\n`, so `G\r` is an invalid token
+    /// (bean-check 3.2.3 too). The emitter trimmed the blank of a valid
+    /// `G \r\n`, the certifier found the output broken where the input was
+    /// clean, and kept the WHOLE file as written: an LSP format request on
+    /// such a CRLF document changed nothing. Every case is certified (no
+    /// demotion, file not kept whole), a fixed point, and LF output keeps
+    /// no trailing blank.
+    #[test]
+    fn test_format_crlf_keeps_a_blank_after_a_line_final_one_letter_currency() {
+        let crlf = |src: &str| {
+            super::format_certified(
+                src,
+                None,
+                super::FormatOptions {
+                    line_ending: super::LineEnding::Crlf,
+                    ..super::FormatOptions::default()
+                },
+            )
+        };
+        let cases = [
+            (
+                "2024-01-01 open  Assets:Cash  G \r\n",
+                "2024-01-01 open Assets:Cash G \r\n",
+            ),
+            (
+                "2024-01-01 open Assets:Cash USD , G \r\n",
+                "2024-01-01 open Assets:Cash USD,G \r\n",
+            ),
+            (
+                "2024-01-01 open Assets:Cash G , H \r\n",
+                "2024-01-01 open Assets:Cash G ,H \r\n",
+            ),
+            (
+                "2024-01-01  commodity G \r\n",
+                "2024-01-01 commodity G \r\n",
+            ),
+            (
+                "2024-01-01 balance Assets:Cash  1 G \r\n",
+                "2024-01-01 balance Assets:Cash 1 G \r\n",
+            ),
+            (
+                "2024-01-01 price  G 1 G \r\n",
+                "2024-01-01 price G 1 G \r\n",
+            ),
+            (
+                "2024-01-01 * \"x\"\r\n  Assets:Cash 1 G \r\n  Assets:Cash  -1 G \r\n",
+                "2024-01-01 * \"x\"\r\n  Assets:Cash   1 G \r\n  Assets:Cash  -1 G \r\n",
+            ),
+            (
+                "2024-01-01 * \"x\"\r\n  Assets:Cash   G \r\n  Assets:Cash  -1 G \r\n",
+                "2024-01-01 * \"x\"\r\n  Assets:Cash  G \r\n  Assets:Cash  -1 G \r\n",
+            ),
+            // A trailing comment already separates the currency from the `\r`,
+            // and a comment's own text gains no blank.
+            (
+                "2024-01-01 open Assets:Cash G  ; c\r\n; see G\r\n",
+                "2024-01-01 open Assets:Cash G ; c\r\n; see G\r\n",
+            ),
+            // A capital ending a longer token is no lone capital.
+            (
+                "2024-01-01 open  Assets:Z USD\r\n",
+                "2024-01-01 open Assets:Z USD\r\n",
+            ),
+        ];
+        for (src, want) in cases {
+            assert!(
+                crate::parse(src).errors.is_empty(),
+                "fixture must be clean: {src:?}"
+            );
+            let (out, report) = crlf(src);
+            assert_eq!(out, want, "canonical CRLF form of {src:?}");
+            assert!(report.is_clean(), "{src:?}: {report:?}");
+            assert!(crate::parse(&out).errors.is_empty(), "{out:?} must parse");
+            assert_eq!(crlf(&out).0, out, "fixed point: {src:?}");
+            // LF output: no trailing blank after the currency.
+            let (lf, report) = super::__format_source_report(src, GroupingStyle::default());
+            assert_eq!(lf, want.replace(" \r\n", "\r\n").replace("\r\n", "\n"));
+            assert!(report.is_clean(), "LF {src:?}: {report:?}");
         }
     }
 

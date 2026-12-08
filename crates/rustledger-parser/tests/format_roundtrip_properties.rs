@@ -17,7 +17,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
-use rustledger_parser::format::{format_source, try_format_source};
+use rustledger_parser::format::{
+    __format_source_report_with_options, FormatOptions, LineEnding, canonicalize_directives,
+    format_source, try_format_source,
+};
 use rustledger_parser::parse;
 
 #[path = "../fuzz/fuzz_targets/common/format_roundtrip.rs"]
@@ -168,9 +171,90 @@ fn test_format_roundtrip_on_generated_ledgers() {
             if let Err(e) = format_roundtrip::check(&src) {
                 prop_assert!(false, "{}", e);
             }
+            // What the LSP asks for on a CRLF document: the canonical form
+            // written with CRLF, certified whole. A line-final one-letter
+            // currency written `G\r\n` is an invalid token, and the certifier
+            // kept the whole file as written.
+            if src.contains("\r\n") {
+                let (crlf, report) = __format_source_report_with_options(
+                    &src,
+                    FormatOptions {
+                        line_ending: LineEnding::Crlf,
+                        ..FormatOptions::default()
+                    },
+                );
+                prop_assert!(
+                    report.is_clean(),
+                    "CRLF output not certified whole: {report:?}\n{src:?}\n{crlf:?}"
+                );
+            }
             Ok(())
         },
     );
+}
+
+/// `canonicalize_directives` (BQL `PRINT`, `rledger add` / `extract`, the
+/// FFI `format.entry`) renders the generated ledgers' directives into text
+/// that parses back clean to the same directives. Its first pass is core's
+/// typed-directive printer (`rustledger_core::format`), a different emitter
+/// from `format_source`'s, which wrote a one-letter currency glued to the
+/// `,` or `}` after it (`{1 G, 2024-01-01}`, `open A G,H`): beancount's
+/// invalid token, so the reparse failed and `PRINT` errored on a valid
+/// ledger.
+#[test]
+fn test_canonicalize_directives_on_generated_ledgers() {
+    ledger_gen::run_property(
+        rustledger_proptest::config!(cases()),
+        ledger_gen::ledger,
+        |src| {
+            let parsed = parse(&src);
+            prop_assert!(
+                parsed.errors.is_empty(),
+                "generator produced a broken ledger: {:?}\n{src:?}",
+                parsed.errors
+            );
+            let directives: Vec<_> = parsed.directives.iter().map(|d| d.value.clone()).collect();
+            let out = match canonicalize_directives(
+                directives.iter(),
+                &rustledger_core::format::FormatConfig::default(),
+            ) {
+                Ok(out) => out,
+                Err(e) => {
+                    prop_assert!(false, "{e:?}\n{src:?}");
+                    unreachable!()
+                }
+            };
+            let reparsed = parse(&out);
+            prop_assert!(
+                reparsed.errors.is_empty(),
+                "{:?}\n{src:?}\n{out:?}",
+                reparsed.errors
+            );
+            prop_assert_eq!(reparsed.directives.len(), directives.len(), "{:?}", out);
+            for (before, after) in directives.iter().zip(&reparsed.directives) {
+                // A `custom` directive's string values are read without
+                // decoding their escapes (beancount decodes them, as the
+                // parser does every other string), so one that the printer
+                // had to escape reads back with the backslashes in it. A
+                // separate parser bug, not this property's: such a directive
+                // is only required to read back clean, above.
+                if custom_string_needs_escape(before) {
+                    continue;
+                }
+                prop_assert_eq!(before, &after.value, "{:?}\n{:?}", src, out);
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Whether `d` is a `custom` directive with a string value that the printer
+/// writes with an escape (see `test_canonicalize_directives_on_generated_ledgers`).
+fn custom_string_needs_escape(d: &rustledger_core::Directive) -> bool {
+    matches!(d, rustledger_core::Directive::Custom(c) if c.values.iter().any(|v| matches!(
+        v,
+        rustledger_core::MetaValue::String(s) if s.contains(['"', '\\', '\n', '\t', '\r'])
+    )))
 }
 
 // ---- Minimized regressions, one per root cause -------------------------

@@ -430,3 +430,66 @@ fn test_print_from_close_on_a_residual_past_28_places() {
     let opened = run("PRINT FROM OPEN ON 2018-01-02");
     assert!(opened.contains("Equity:Opening-Balances"), "{opened}");
 }
+
+/// The PRINT rows of `ledger`, concatenated.
+fn print_ledger(ledger: &rustledger_loader::Ledger) -> String {
+    let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+    let result = executor
+        .execute(&parse("PRINT").expect("parses"))
+        .expect("runs");
+    result
+        .rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [Value::String(text)] => text.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A one-letter currency is beancount's lone capital, a token only before a
+/// space, a tab or a `\n`: glued to the `,` or `}` after it, it is an invalid
+/// token (`G,`, `G}`). The typed-directive printer wrote `{1 G, 2024-01-01}`
+/// and `open A G,H`, the canonical formatter's reparse failed, and `PRINT`
+/// errored on a valid ledger ("invalid token 'G,'"). Every cost shape, a
+/// price and an open's currency list now print with a blank after the
+/// currency, and the printed text loads back to a ledger that prints the
+/// same.
+///
+/// Stricter than bean-query 0.2.0 (beancount 3.2.3), which prints
+/// `{1 G, 2024-01-02}` and `G,H`, text its own bean-check rejects.
+#[test]
+fn test_print_one_letter_currency_reads_back() {
+    let ledger = load(
+        "2024-01-01 open Assets:Broker\n\
+         2024-01-01 open Assets:Cash G , H\n\
+         2024-01-01 commodity G\n\
+         2024-01-02 * \"buy\"\n  \
+         Assets:Broker  1 X {1 G }\n  \
+         Assets:Broker  1 X {1 G , 2024-01-01}\n  \
+         Assets:Broker  1 X {1 G , \"label\"}\n  \
+         Assets:Broker  1 X {{1 G }}\n  \
+         Assets:Broker  1 X {1 # 2 G }\n  \
+         Assets:Broker  1 Y @ 1 G\n  \
+         Assets:Cash   -8 G\n",
+    );
+    assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+    let printed = print_ledger(&ledger);
+    assert_eq!(
+        printed,
+        "2024-01-01 open Assets:Broker\n\
+         2024-01-01 open Assets:Cash G ,H\n\
+         \n2024-01-01 commodity G\n\
+         \n2024-01-02 * \"buy\"\n  \
+         Assets:Broker   1 X {1 G , 2024-01-02}\n  \
+         Assets:Broker   1 X {1 G , 2024-01-01}\n  \
+         Assets:Broker   1 X {1 G , 2024-01-02, \"label\"}\n  \
+         Assets:Broker   1 X {1 G , 2024-01-02}\n  \
+         Assets:Broker   1 X {3 G , 2024-01-02}\n  \
+         Assets:Broker   1 Y @ 1 G\n  \
+         Assets:Cash    -8 G\n"
+    );
+    let reloaded = load(&printed);
+    assert!(reloaded.errors.is_empty(), "{:?}", reloaded.errors);
+    assert_eq!(print_ledger(&reloaded), printed);
+}

@@ -90,8 +90,20 @@ pub fn format_price_lines(price: &Price, config: &FormatConfig) -> Vec<FormatLin
 /// Render an open directive into format lines.
 pub fn format_open_lines(open: &Open, config: &FormatConfig) -> Vec<FormatLine> {
     let mut header = format!("{} open {}", open.date, open.account);
-    if !open.currencies.is_empty() {
-        write!(header, " {}", open.currencies.join(",")).expect("write to String is infallible");
+    for (i, currency) in open.currencies.iter().enumerate() {
+        // A one-letter currency glued to the comma after it is beancount's
+        // invalid token (`G,H` holds `G,H`), so the comma after one is
+        // written ` ,`: `G ,H ,USD,I`, as the parser crate's canonical
+        // emitter writes it (`super::is_lone_capital`). Stricter than
+        // Python: beancount 3.2.3's printer writes `G,H`, which its own
+        // bean-check rejects.
+        let sep = match i {
+            0 => " ",
+            _ if super::is_lone_capital(open.currencies[i - 1].as_str()) => " ,",
+            _ => ",",
+        };
+        header.push_str(sep);
+        header.push_str(currency.as_str());
     }
     if let Some(booking) = &open.booking {
         write!(header, " \"{booking}\"").expect("write to String is infallible");

@@ -17,7 +17,9 @@ use directives::{
     format_pad_lines, format_price_lines, format_query_lines,
 };
 pub(crate) use helpers::format_meta_value;
-pub use helpers::{escape_csv, escape_json, escape_string, is_display_unsafe, push_escaped_csv};
+pub use helpers::{
+    escape_csv, escape_json, escape_string, is_display_unsafe, is_lone_capital, push_escaped_csv,
+};
 pub(crate) use transaction::{format_incomplete_amount, format_transaction_lines};
 pub use transaction::{format_posting_line, posting_format_line};
 
@@ -812,6 +814,34 @@ mod tests {
         let config = FormatConfig::default();
         let formatted = format_open(&open, &config);
         assert_eq!(formatted, "2024-01-01 open Assets:Brokerage USD \"FIFO\"\n");
+    }
+
+    /// A one-letter currency glued to the comma after it is beancount's
+    /// invalid token (`G,H`), so the comma after one is written ` ,`; a
+    /// longer currency keeps the tight comma.
+    #[test]
+    fn test_format_open_one_letter_currency_keeps_a_blank_before_the_comma() {
+        let open = Open {
+            date: date(2024, 1, 1),
+            account: "Assets:A".into(),
+            currencies: vec!["G".into(), "H".into(), "USD".into(), "I".into()],
+            booking: Some("FIFO".into()),
+            meta: Default::default(),
+        };
+        assert_eq!(
+            format_open(&open, &FormatConfig::default()),
+            "2024-01-01 open Assets:A G ,H ,USD,I \"FIFO\"\n"
+        );
+    }
+
+    #[test]
+    fn test_is_lone_capital() {
+        for c in 'A'..='Z' {
+            assert!(is_lone_capital(&c.to_string()), "{c}");
+        }
+        for text in ["", "a", "1", "GG", "G1", "É", "_", "G ", " G"] {
+            assert!(!is_lone_capital(text), "{text:?}");
+        }
     }
 
     #[test]

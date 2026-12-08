@@ -39,18 +39,37 @@ pub fn format_cost_spec(spec: &CostSpec, config: &super::FormatConfig) -> String
     let uses_double_braces = matches!(spec.number, Some(crate::CostNumber::Total { .. }));
     if let Some(curr) = &spec.currency {
         let render = |n| super::render_number(n, curr.as_str(), config);
+        // A one-letter currency glued to the `,` or `}` after it is
+        // beancount's invalid token (`{1 G}` holds `G}`, `{1 G, D}` holds
+        // `G,`), so it keeps a blank after it: `{1 G }`, `{1 G , D}`, the
+        // form the parser crate's canonical emitter writes too
+        // (`super::is_lone_capital`).
+        //
+        // Stricter than Python: beancount's printer (bean-query 0.2.0
+        // `PRINT`, beancount 3.2.3) writes `{1 G, 2024-01-02}`, which its own
+        // bean-check rejects (`Invalid token: 'G,'`); we print text that
+        // reads back.
+        let blank = if super::is_lone_capital(curr.as_str()) {
+            " "
+        } else {
+            ""
+        };
         match spec.number {
             Some(crate::CostNumber::PerUnit { value: num }) => {
-                parts.push(format!("{} {curr}", render(num)));
+                parts.push(format!("{} {curr}{blank}", render(num)));
             }
             Some(crate::CostNumber::PerUnitFromTotal(b)) => {
-                parts.push(format!("{} {curr}", render(b.per_unit)));
+                parts.push(format!("{} {curr}{blank}", render(b.per_unit)));
             }
             Some(crate::CostNumber::Total { value: num }) => {
-                parts.push(format!("{} {curr}", render(num)));
+                parts.push(format!("{} {curr}{blank}", render(num)));
             }
             Some(crate::CostNumber::Compound { per_unit, total }) => {
-                parts.push(format!("{} # {} {curr}", render(per_unit), render(total)));
+                parts.push(format!(
+                    "{} # {} {curr}{blank}",
+                    render(per_unit),
+                    render(total)
+                ));
             }
             None => {}
         }
@@ -176,6 +195,57 @@ mod tests {
             format_cost_spec(&spec, &crate::format::FormatConfig::default()),
             "{{1500 USD, 2024-01-15, \"lot1\", *}}"
         );
+    }
+
+    /// A one-letter currency glued to `,` or `}` is beancount's invalid token
+    /// (`G,`, `G}`), so it keeps a blank after it in every cost shape; a
+    /// longer currency keeps the tight form.
+    #[test]
+    fn test_format_cost_spec_one_letter_currency_keeps_a_blank() {
+        let cfg = crate::format::FormatConfig::default();
+        let date = crate::naive_date(2024, 1, 1).unwrap();
+        let per_unit = |c: &str| {
+            CostSpec::empty()
+                .with_number(CostNumber::PerUnit { value: dec!(1) })
+                .with_currency(c)
+        };
+        let cases = [
+            (per_unit("G"), "{1 G }"),
+            (per_unit("G").with_date(date), "{1 G , 2024-01-01}"),
+            (per_unit("G").with_label("l"), "{1 G , \"l\"}"),
+            (per_unit("G").with_merge(), "{1 G , *}"),
+            (
+                CostSpec::empty()
+                    .with_number(CostNumber::Total { value: dec!(1) })
+                    .with_currency("G"),
+                "{{1 G }}",
+            ),
+            (
+                CostSpec::empty()
+                    .with_number(CostNumber::Compound {
+                        per_unit: dec!(1),
+                        total: dec!(2),
+                    })
+                    .with_currency("G"),
+                "{1 # 2 G }",
+            ),
+            (
+                CostSpec::empty()
+                    .with_number(CostNumber::PerUnitFromTotal(BookedCost::new(
+                        dec!(1),
+                        dec!(2),
+                        dec!(2),
+                    )))
+                    .with_currency("G")
+                    .with_date(date),
+                "{1 G , 2024-01-01}",
+            ),
+            (per_unit("GG").with_date(date), "{1 GG, 2024-01-01}"),
+            (per_unit("GG"), "{1 GG}"),
+        ];
+        for (spec, want) in cases {
+            assert_eq!(format_cost_spec(&spec, &cfg), want, "{spec:?}");
+        }
     }
 
     #[test]

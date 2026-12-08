@@ -952,6 +952,58 @@ mod tests {
         }
     }
 
+    /// A valid CRLF document whose lines end in a one-letter currency
+    /// (`G \r\n`; `G\r\n` is an invalid token, here as in bean-check 3.2.3)
+    /// formats to its canonical form, CRLF and the blank before each `\r`
+    /// kept. The formatter, asked for CRLF, wrote `G\r\n`, its certifier
+    /// found the output broken, and kept the whole document as written: a
+    /// format request on it returned no edits at all.
+    #[test]
+    fn test_handle_formatting_crlf_keeps_a_blank_after_a_one_letter_currency() {
+        let source = "2024-01-01 open  Assets:Cash  G \r\n\
+                      2024-01-01 open Assets:Broker\r\n\
+                      2024-01-01 commodity G \r\n\
+                      \r\n\
+                      2024-01-02 * \"buy\"\r\n\
+                      \x20 Assets:Broker 1 X {1 G , 2024-01-01}\r\n\
+                      \x20 Assets:Cash   -1 G \r\n";
+        let result = parse(source);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let edits = handle_formatting(
+            &params(),
+            source,
+            &result,
+            PositionEncoding::Utf16,
+            GroupingStyle::default(),
+        )
+        .expect("the misaligned document must be formatted");
+        assert_well_formed(&edits);
+        let after = apply(source, &edits);
+        assert_eq!(
+            after,
+            "2024-01-01 open Assets:Cash G \r\n\
+             2024-01-01 open Assets:Broker\r\n\
+             2024-01-01 commodity G \r\n\
+             \r\n\
+             2024-01-02 * \"buy\"\r\n\
+             \x20 Assets:Broker   1 X {1 G , 2024-01-01}\r\n\
+             \x20 Assets:Cash    -1 G \r\n"
+        );
+        let reparsed = parse(&after);
+        assert!(reparsed.errors.is_empty(), "{:?}", reparsed.errors);
+        // A fixed point: formatting the result changes nothing.
+        assert!(
+            handle_formatting(
+                &params(),
+                &after,
+                &reparsed,
+                PositionEncoding::Utf16,
+                GroupingStyle::default(),
+            )
+            .is_none()
+        );
+    }
+
     /// Tabs inside string literals (i.e., NOT in the leading indent) must
     /// not be touched.
     #[test]

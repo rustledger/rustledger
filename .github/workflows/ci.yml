@@ -98,6 +98,9 @@ jobs:
             # every Rust PR pay for a Node install.
             vscode:
               - 'packages/vscode/**'
+              # The Node version every setup-node step reads: a bump must run
+              # the extension's build and tests on the new Node.
+              - '.nvmrc'
             # Separate from `vscode` on purpose. `flake.nix` pins the
             # extension's `npmDepsHash`, so a flake edit has to re-run the NIX
             # build even when the extension is untouched — but folding the
@@ -109,6 +112,8 @@ jobs:
               - 'packages/vscode/**'
               - 'flake.nix'
               - 'flake.lock'
+              # flake.nix builds the extension with the Node `.nvmrc` names.
+              - '.nvmrc'
       - name: Decide if build needed
         id: decide
         env:

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for the Windows release binaries (#3355).
+
+  This file is the source of truth; SignPath does not read it from the repo.
+  Paste it into the SignPath project (Artifact Configurations, the project's
+  default) whenever it changes. RELEASING.md, "Windows code signing".
+
+  The artifact is what release-build.yml's "Upload the unsigned Windows
+  binaries" step uploads with actions/upload-artifact: a ZIP holding the
+  three executables at its root, the same three for both Windows targets
+  (x86_64 and aarch64). Each must be present exactly once (min/max-matches
+  default to 1), so a renamed or missing binary fails the signing request
+  instead of shipping unsigned. A new .exe in the release zip needs an entry
+  here AND in the workflow's $binaries list.
+
+  Schema: https://app.signpath.io/Web/artifact-configuration/v1.xsd
+  Syntax: https://docs.signpath.io/artifact-configuration/syntax
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="rledger.exe">
+      <authenticode-sign/>
+    </pe-file>
+    <pe-file path="rledger-lsp.exe">
+      <authenticode-sign/>
+    </pe-file>
+    <pe-file path="ag-rledger.exe">
+      <authenticode-sign/>
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

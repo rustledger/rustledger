@@ -38,6 +38,10 @@ scoop bucket add rustledger https://github.com/rustledger/scoop-rustledger
 scoop install rustledger
 ```
 
+The Windows executables are Authenticode-signed through SignPath Foundation
+(starting with the first release after
+[#3355](https://github.com/rustledger/rustledger/issues/3355)); see the [code signing policy](../reference/code-signing.md).
+
 ### Cargo (Rust)
 
 ```bash
@@ -102,6 +106,10 @@ To verify offline, download the release's `rustledger-v<VERSION>.sigstore.json`
 bundle and add `--bundle rustledger-v<VERSION>.sigstore.json`. The release also
 carries a CycloneDX SBOM, `rustledger-v<VERSION>.cdx.json`, listing every crate
 `rledger` links.
+
+The Windows executables inside the zips are also Authenticode-signed, once
+signing is live (Windows shows the publisher in their properties); see the
+[code signing policy](../reference/code-signing.md).
 
 ### Nightly builds
 

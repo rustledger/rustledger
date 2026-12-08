@@ -17,6 +17,7 @@ Technical reference documentation for rustledger.
 | [Error Codes](errors.md) | Validation errors and fixes |
 | [Options](options.md) | Beancount options reference |
 | [Performance](performance.md) | Speed and memory next to Ledger, hledger, Tackler and Beancount, and how it is measured |
+| [Code signing policy](code-signing.md) | How the Windows release binaries are built and signed, team roles, privacy |
 
 ## Internal Reference
 

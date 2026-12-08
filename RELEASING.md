@@ -241,7 +241,7 @@ immutable releases on (below) the build could not add any.
 
 The tag push starts a chain of **three** workflows:
 
-- `release-build.yml` — builds binaries for all 8 platforms, the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; then, in its `Create Release` job, writes `SHA256SUMS` and the CycloneDX SBOM, signs build provenance for every asset and every binary in the archives, creates the release as a **draft** with the notes from `.github/release-notes/<tag>.md` and every asset, checks the draft has them all, and publishes it.
+- `release-build.yml` — builds binaries for all 8 platforms (the Windows ones Authenticode-signed through SignPath once configured; see [Windows code signing](#windows-code-signing)), the WASM package, the FFI-Component (wasip2) wasm, and the VS Code extension; then, in its `Create Release` job, writes `SHA256SUMS` and the CycloneDX SBOM, signs build provenance for every asset and every binary in the archives, creates the release as a **draft** with the notes from `.github/release-notes/<tag>.md` and every asset, checks the draft has them all, and publishes it.
 - `release-publish.yml` — distributes to crates.io, npm, Docker, Scoop, COPR, AUR and winget (Homebrew autobumps separately). `openvsx-publish.yml` publishes the VS Code extension to Open VSX on the same release event.
 - `release-test.yml` — fires on `workflow_run` once Release Publish *completes*, success **or** failure, and checks the published channels actually serve the new version. It used to run only on success, so one expired packaging credential could suppress the verification entirely: at v0.22.0 a stale COPR token failed the run and nothing checked crates.io or npm at all. This is the one that catches a publish that "succeeded" without shipping: v0.17.0 passed build and publish while `@rustledger/mcp-server@0.17.0` was never published, because `package.json` was still 0.16.5.
 
@@ -392,6 +392,71 @@ The first version has to be submitted by hand: [`packaging/winget/README.md`](pa
 1. On the GitHub account that will open the PRs, fork <https://github.com/microsoft/winget-pkgs> (wingetcreate also forks on first use).
 1. Create a **classic** personal access token on that account with only the `public_repo` scope. Fine-grained tokens cannot open PRs on a repository the account does not own.
 1. Store it: `gh secret set WINGET_TOKEN`.
+
+### Windows code signing
+
+The Windows `build` jobs in `release-build.yml` Authenticode-sign
+`rledger.exe`, `rledger-lsp.exe` and `ag-rledger.exe` through the
+[SignPath Foundation](https://signpath.org/) (#3355), between building them and
+zipping them, so the zip, its `.sha256`, `SHA256SUMS`, the attestations and the
+winget and Scoop hashes all cover the signed files. Each Windows target makes
+its own signing request: two per release. The public policy page the
+Foundation requires is [docs/reference/code-signing.md](docs/reference/code-signing.md).
+What SignPath may sign is [`.github/signpath/artifact-configuration.xml`](.github/signpath/artifact-configuration.xml),
+a copy of the project's artifact configuration in SignPath: change both together.
+
+It is **off until configured**, and the repository settings are the switch:
+
+| Name | Kind | Purpose |
+|------|------|---------|
+| `SIGNPATH_API_TOKEN` | secret | API token of the SignPath CI user (submitter on both policies) |
+| `SIGNPATH_ORGANIZATION_ID` | variable | SignPath organization ID |
+| `SIGNPATH_PROJECT_SLUG` | variable | SignPath project slug |
+| `SIGNPATH_SIGNING_POLICY_SLUG` | variable | The release policy (production certificate). **Setting it turns signing on for releases.** |
+| `SIGNPATH_TEST_SIGNING_POLICY_SLUG` | variable | The test policy (self-signed test certificate), used only by a `sign_test` dry run |
+| `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` | variable, optional | Unset: the project's default artifact configuration |
+| `SIGNPATH_EXPECTED_SIGNER` | variable, optional | Substring the release signature's subject must contain (default `CN=SignPath Foundation`) |
+| `SIGNPATH_TEST_EXPECTED_SIGNER` | variable, optional | The same for the test certificate (unset: not checked) |
+| `SIGNPATH_REQUIRE_TRUSTED_CHAIN` | variable, optional | `false` lets a release ship a signature Windows does not trust; an escape hatch, never the normal state |
+
+What each run does:
+
+- **Release, `SIGNPATH_SIGNING_POLICY_SLUG` unset**: unsigned, exactly as
+  before, with a "Windows binaries not signed" notice in the job log.
+- **Release, set**: signs with the release policy. The request waits for an
+  approver to approve it in SignPath (up to an hour; the Windows jobs' timeout
+  is 150 minutes). The job then checks that exactly the three binaries came
+  back changed, all signed by one certificate, `Get-AuthenticodeSignature`
+  status `Valid` (a chain Windows trusts), timestamped, and a signer subject
+  containing `SIGNPATH_EXPECTED_SIGNER`; it also runs the x86_64 ones. If the
+  secret or another variable is missing, or SignPath fails, times out or is
+  down, **the build fails; it never ships unsigned once configured.**
+- **Dry run or nightly**: never signs (a nightly would otherwise ask for an
+  approval every night, and gets no secret from `nightly.yml` anyway).
+- **Dry run with `sign_test`**: signs with the test policy, to exercise the
+  whole integration before a release. The test certificate is self-signed, so
+  only presence, integrity and one certificate are checked, not the chain:
+  `gh workflow run release-build.yml -f tag=main -f dry_run=true -f sign_test=true`.
+
+Turning it on: configure SignPath and set everything **except**
+`SIGNPATH_SIGNING_POLICY_SLUG`, prove it with a `sign_test` dry run, and set
+`SIGNPATH_SIGNING_POLICY_SLUG` only once the release policy has the
+production certificate.
+
+During a release, approve both signing requests in SignPath (the job log links
+each one) while the Windows jobs wait.
+
+If SignPath is down, or a request was rejected or not approved in time, the
+release stays unpublished (the `release` job never ran). Re-run the failed jobs
+once it is back; if the SignPath policy refuses re-runs (`disallow_reruns`),
+start a fresh run instead: `gh workflow run release-build.yml -f tag=vX.Y.Z`.
+To release unsigned on purpose, `gh variable delete SIGNPATH_SIGNING_POLICY_SLUG`,
+re-run, and set it again afterwards.
+
+If the action fails reading the GitHub artifact (403), give the `build` job
+`actions: read`, and `nightly.yml`'s `binaries` job the same (a called
+workflow cannot get more than its caller grants). SignPath's docs require it
+only for private repositories, so it is not set.
 
 ### Package managers
 

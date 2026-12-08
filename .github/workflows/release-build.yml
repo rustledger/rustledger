@@ -34,9 +34,30 @@
 # then publishes the `release-preview` artifact to rustledger/rustledger-nightly.
 # A tagged release sets none of them, so it builds exactly as before.
 #
+# WINDOWS CODE SIGNING (SignPath Foundation, #3355)
+# --------------------------------------------------
+# The Windows `build` jobs can Authenticode-sign rledger.exe, rledger-lsp.exe
+# and ag-rledger.exe through SignPath before they are zipped, so the zip, its
+# .sha256, SHA256SUMS, the attestations and the SBOM all describe the signed
+# files. Dormant until configured (RELEASING.md, "Windows code signing"):
+#
+#   release (not a dry run)  signs with vars.SIGNPATH_SIGNING_POLICY_SLUG.
+#                            Unset: the binaries ship unsigned, as before,
+#                            with a notice in the job log. Set: signing must
+#                            succeed, or the build fails; it never falls back
+#                            to unsigned.
+#   dry run / nightly        never signs, unless dispatched with
+#                            `sign_test: true`, which signs with
+#                            vars.SIGNPATH_TEST_SIGNING_POLICY_SLUG (the
+#                            self-signed test certificate) to exercise the
+#                            integration before a release.
+#
 # SECRETS REQUIRED
 # ----------------
 # - BOT_CLIENT_ID / BOT_PRIVATE_KEY: GitHub App for creating release (triggers release-publish.yml)
+# - SIGNPATH_API_TOKEN (optional): the SignPath CI user's API token. With the
+#   repository variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG and
+#   SIGNPATH_SIGNING_POLICY_SLUG, it turns on Windows signing (above).
 #
 name: Release Build
 on:
@@ -51,6 +72,11 @@ on:
         type: string
       dry_run:
         description: 'Build every artifact, but skip the version check and create no release'
+        required: false
+        type: boolean
+        default: false
+      sign_test:
+        description: 'With dry_run: sign the Windows binaries with the SignPath TEST policy (see WINDOWS CODE SIGNING)'
         required: false
         type: boolean
         default: false
@@ -190,7 +216,9 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: validate-version
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # 90 minutes; the Windows jobs get an hour more, since a signing request
+    # on the release policy waits for a person to approve it in SignPath.
+    timeout-minutes: ${{ matrix.timeout || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -229,8 +257,10 @@ jobs:
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             pgo: true
+            timeout: 150
           - target: aarch64-pc-windows-msvc
             os: windows-latest
+            timeout: 150
             # No PGO - can't run ARM binary on x86 runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -351,6 +381,158 @@ jobs:
         run: |
           d="target/${{ matrix.target }}/$PROFILE_DIR"
           scripts/check-glibc-floor.sh --max "$GLIBC_FLOOR" "$d/rledger" "$d/rledger-lsp" "$d/ag-rledger" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Decide Windows signing
+        # WINDOWS CODE SIGNING (header). Writes `mode`: `off` (ship unsigned,
+        # as before), `release` (the release policy) or `test` (the test
+        # policy, a `sign_test` dry run). Errors only where it would sign: a
+        # nightly gets the variables but not the secret (a called workflow
+        # sees only the secrets its caller passes), and it never signs.
+        if: runner.os == 'Windows'
+        id: sign
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          SIGN_TEST: ${{ inputs.sign_test || false }}
+          SP_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SP_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SP_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SP_TEST_POLICY: ${{ vars.SIGNPATH_TEST_SIGNING_POLICY_SLUG }}
+          SP_REQUIRE_TRUSTED: ${{ vars.SIGNPATH_REQUIRE_TRUSTED_CHAIN }}
+          HAS_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          off() {
+            echo "::notice title=Windows binaries not signed::$1"
+            { echo "mode=off"; echo "policy="; echo "trusted=false"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          need_core() {
+            missing=""
+            [ -n "$SP_ORG" ] || missing="$missing vars.SIGNPATH_ORGANIZATION_ID"
+            [ -n "$SP_PROJECT" ] || missing="$missing vars.SIGNPATH_PROJECT_SLUG"
+            [ "$HAS_TOKEN" = "true" ] || missing="$missing secrets.SIGNPATH_API_TOKEN"
+            if [ -n "$missing" ]; then
+              echo "::error::$1, but SignPath is not fully configured; missing:$missing (RELEASING.md, \"Windows code signing\")."
+              exit 1
+            fi
+          }
+          if [ "$DRY_RUN" = "true" ]; then
+            if [ "$SIGN_TEST" != "true" ]; then
+              off "Dry run: SignPath signing is skipped (a dry run never uses the release policy; dispatch with sign_test=true to sign with the test policy)."
+            fi
+            [ -n "$SP_TEST_POLICY" ] || { echo "::error::sign_test=true, but vars.SIGNPATH_TEST_SIGNING_POLICY_SLUG is not set."; exit 1; }
+            need_core "sign_test=true"
+            mode="test"; policy=$SP_TEST_POLICY; trusted=false
+          else
+            if [ -z "$SP_POLICY" ]; then
+              off "SignPath signing is not configured (vars.SIGNPATH_SIGNING_POLICY_SLUG is unset): the Windows binaries ship unsigned, as before. RELEASING.md, \"Windows code signing\"."
+            fi
+            need_core "vars.SIGNPATH_SIGNING_POLICY_SLUG is set"
+            mode=release; policy=$SP_POLICY
+            # Escape hatch only: `false` accepts a signature whose chain does
+            # not verify on the runner (it still must be present and intact).
+            if [ "$SP_REQUIRE_TRUSTED" = "false" ]; then trusted=false; else trusted=true; fi
+          fi
+          echo "Signing the Windows binaries: mode=$mode policy=$policy require-trusted-chain=$trusted"
+          { echo "mode=$mode"; echo "policy=$policy"; echo "trusted=$trusted"; } >> "$GITHUB_OUTPUT"
+      - name: Upload the unsigned Windows binaries
+        # SignPath signs a GitHub workflow artifact, never a file the job
+        # hands it directly: its origin verification reads the artifact from
+        # this run. A ZIP with the three .exe files at its root, the shape
+        # .github/signpath/artifact-configuration.xml describes. The release
+        # job does not download it (its pattern excludes windows-unsigned-*).
+        if: runner.os == 'Windows' && steps.sign.outputs.mode != 'off'
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/rledger.exe
+            target/${{ matrix.target }}/release/rledger-lsp.exe
+            target/${{ matrix.target }}/release/ag-rledger.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign with SignPath
+        # Waits for the signing request to finish. On the release policy that
+        # includes a person approving it in SignPath (the Foundation requires
+        # a manual approval per release), hence the hour and the job's longer
+        # timeout. Any failure fails the job: no unsigned fallback.
+        if: runner.os == 'Windows' && steps.sign.outputs.mode != 'off'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.sign.outputs.policy }}
+          # Empty: the project's default artifact configuration.
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed
+      - name: Replace with the signed binaries, and verify them
+        # Exactly the three binaries must come back, each changed and each
+        # carrying an intact Authenticode signature, all from one
+        # certificate. `trusted` (the release policy) also requires Windows to
+        # trust the chain (Status Valid), a timestamp, and a signer subject of
+        # vars.SIGNPATH_EXPECTED_SIGNER (default `CN=SignPath Foundation`).
+        # The test policy's certificate is self-signed, so `test` checks
+        # presence and integrity only (and the subject when
+        # vars.SIGNPATH_TEST_EXPECTED_SIGNER is set).
+        if: runner.os == 'Windows' && steps.sign.outputs.mode != 'off'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          MODE: ${{ steps.sign.outputs.mode }}
+          TRUSTED: ${{ steps.sign.outputs.trusted }}
+          SIGNED_DIR: ${{ runner.temp }}/signpath-signed
+          EXPECTED_SIGNER: ${{ steps.sign.outputs.mode == 'release' && (vars.SIGNPATH_EXPECTED_SIGNER || 'CN=SignPath Foundation') || vars.SIGNPATH_TEST_EXPECTED_SIGNER }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binaries = @("rledger.exe", "rledger-lsp.exe", "ag-rledger.exe")
+          $dir = "target/$env:TARGET/release"
+          $got = @(Get-ChildItem -Recurse -File $env:SIGNED_DIR | ForEach-Object { $_.Name } | Sort-Object)
+          $want = @($binaries | Sort-Object)
+          if (($got -join ',') -ne ($want -join ',')) {
+            Write-Error "SignPath returned [$($got -join ', ')], expected [$($want -join ', ')]"
+          }
+          $summary = @("### Authenticode ($env:TARGET, $env:MODE policy)", "", "| File | Status | Signer | Timestamp |", "|---|---|---|---|")
+          $thumbprints = @{}
+          foreach ($b in $binaries) {
+            $signed = Join-Path $env:SIGNED_DIR $b
+            $before = (Get-FileHash -Algorithm SHA256 "$dir/$b").Hash
+            if ((Get-FileHash -Algorithm SHA256 $signed).Hash -eq $before) {
+              Write-Error "${b}: SignPath returned it unchanged"
+            }
+            Copy-Item -Force $signed "$dir/$b"
+            $sig = Get-AuthenticodeSignature "$dir/$b"
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }
+            $ts = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { "none" }
+            Write-Host "${b}: $($sig.Status) ($($sig.StatusMessage)); signer '$subject'; thumbprint $($sig.SignerCertificate.Thumbprint); timestamp '$ts'"
+            $summary += "| $b | $($sig.Status) | $subject | $ts |"
+            if (-not $sig.SignerCertificate) { Write-Error "${b}: no Authenticode signature" }
+            # Present and intact, whatever the chain: anything else (NotSigned,
+            # HashMismatch, NotSupportedFileFormat, Incompatible) fails.
+            if (@('Valid', 'NotTrusted', 'UnknownError') -notcontains "$($sig.Status)") {
+              Write-Error "${b}: signature status $($sig.Status)"
+            }
+            if ($env:TRUSTED -eq 'true') {
+              if ("$($sig.Status)" -ne 'Valid') { Write-Error "${b}: the chain is not trusted ($($sig.Status)); set vars.SIGNPATH_REQUIRE_TRUSTED_CHAIN=false only for a test certificate" }
+              if (-not $sig.TimeStamperCertificate) { Write-Error "${b}: the signature has no timestamp" }
+            }
+            if ($env:EXPECTED_SIGNER -and -not $subject.Contains($env:EXPECTED_SIGNER)) {
+              Write-Error "${b}: signer '$subject' does not contain '$env:EXPECTED_SIGNER'"
+            }
+            $thumbprints[$sig.SignerCertificate.Thumbprint] = $true
+          }
+          if ($thumbprints.Count -ne 1) { Write-Error "the binaries are signed by $($thumbprints.Count) different certificates" }
+          $summary -join "`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          # The signed binaries still start (the runner is x64, so only the
+          # x86_64 ones can run here).
+          if ($env:TARGET -eq 'x86_64-pc-windows-msvc') {
+            & "$dir/rledger.exe" --version; if ($LASTEXITCODE -ne 0) { Write-Error "signed rledger.exe did not run" }
+            & "$dir/rledger-lsp.exe" --version; if ($LASTEXITCODE -ne 0) { Write-Error "signed rledger-lsp.exe did not run" }
+          }
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -649,6 +831,10 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # Every artifact but the unsigned Windows binaries a signing build
+          # uploads for SignPath (a leading `!` negates the minimatch
+          # pattern): the signed ones are inside the zips.
+          pattern: '!windows-unsigned-*'
           path: artifacts
           merge-multiple: true
       - name: Package WASM for release

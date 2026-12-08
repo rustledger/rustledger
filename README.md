@@ -92,6 +92,8 @@ ______________________________________________________________________
 
 <sub>Missing your platform? [Open an issue](https://github.com/rustledger/rustledger/issues/new) to request it.</sub>
 
+**Code signing policy**: the Windows binaries are Authenticode-signed (starting with the first release after [#3355](https://github.com/rustledger/rustledger/issues/3355)). Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Team roles, how releases are built, and privacy: [code signing policy](docs/reference/code-signing.md).
+
 ### Nightly builds
 
 > [!WARNING]

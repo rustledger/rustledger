@@ -1,0 +1,1 @@
+- **`serde_json` updated to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650**: deserializing a `RawValue` from a map skipped JSON validation, and parsing a `Value` from untrusted input could overflow the stack.

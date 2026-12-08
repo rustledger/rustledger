@@ -60,7 +60,11 @@ fn test_roundtrip_fuzz_regressions() {
         }
         replayed += 1;
     }
-    assert!(replayed >= 2, "only {replayed} regressions in {}", dir.display());
+    assert!(
+        replayed >= 2,
+        "only {replayed} regressions in {}",
+        dir.display()
+    );
 }
 
 /// #3151: the crash input's query, whose FROM filter is the literal `TRUE`.
@@ -155,9 +159,26 @@ fn test_parse_from_parenthesized_word_is_filter() {
 fn from_query() -> impl Strategy<Value = String> {
     let sign = prop::sample::select(vec!["", "+", "++", "+ ", "-", "NOT "]);
     let operand = prop::sample::select(vec![
-        "TRUE", "true", "False", "NULL", "null", "account", "x", "_y", "café", "Total", "year",
-        "1", "2024-01-01", "'a'", "(TRUE)", "(account)", "year = 2024", "account ~ 'Assets'",
-        "#postings", "mytable",
+        "TRUE",
+        "true",
+        "False",
+        "NULL",
+        "null",
+        "account",
+        "x",
+        "_y",
+        "café",
+        "Total",
+        "year",
+        "1",
+        "2024-01-01",
+        "'a'",
+        "(TRUE)",
+        "(account)",
+        "year = 2024",
+        "account ~ 'Assets'",
+        "#postings",
+        "mytable",
     ]);
     let before = prop::sample::select(vec!["", "OPEN ON 2024-01-01 ", "CLOSE ", "CLEAR "]);
     let after = prop::sample::select(vec![

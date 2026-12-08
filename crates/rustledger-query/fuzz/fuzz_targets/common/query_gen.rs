@@ -50,7 +50,13 @@ fn case(c: &mut Choices<'_>, keyword: &str) -> String {
         2 => keyword
             .chars()
             .enumerate()
-            .map(|(i, ch)| if i % 2 == 0 { ch.to_ascii_lowercase() } else { ch })
+            .map(|(i, ch)| {
+                if i % 2 == 0 {
+                    ch.to_ascii_lowercase()
+                } else {
+                    ch
+                }
+            })
             .collect(),
         _ => keyword.to_string(),
     }
@@ -95,19 +101,75 @@ fn literal(c: &mut Choices<'_>) -> String {
 
 fn ident(c: &mut Choices<'_>) -> String {
     c.pick(&[
-        "account", "position", "date", "year", "number", "currency", "payee", "narration",
-        "units", "cost", "meta", "entry", "tags", "flag", "ACCOUNT", "Total", "x", "_y", "café",
-        "a1", "open", "close", "clear", "where", "order", "select", "by", "in", "not", "and",
-        "or", "is", "between", "as", "over", "distinct", "from", "limit", "group", "pivot",
-        "having", "asc", "desc", "on", "values",
+        "account",
+        "position",
+        "date",
+        "year",
+        "number",
+        "currency",
+        "payee",
+        "narration",
+        "units",
+        "cost",
+        "meta",
+        "entry",
+        "tags",
+        "flag",
+        "ACCOUNT",
+        "Total",
+        "x",
+        "_y",
+        "café",
+        "a1",
+        "open",
+        "close",
+        "clear",
+        "where",
+        "order",
+        "select",
+        "by",
+        "in",
+        "not",
+        "and",
+        "or",
+        "is",
+        "between",
+        "as",
+        "over",
+        "distinct",
+        "from",
+        "limit",
+        "group",
+        "pivot",
+        "having",
+        "asc",
+        "desc",
+        "on",
+        "values",
     ])
     .to_string()
 }
 
 fn func(c: &mut Choices<'_>) -> String {
     c.pick(&[
-        "sum", "count", "COUNT", "units", "cost", "min", "max", "first", "last", "abs", "meta",
-        "root", "str", "convert", "coalesce", "DISTINCT", "NOT", "row_number",
+        "sum",
+        "count",
+        "COUNT",
+        "units",
+        "cost",
+        "min",
+        "max",
+        "first",
+        "last",
+        "abs",
+        "meta",
+        "root",
+        "str",
+        "convert",
+        "coalesce",
+        "DISTINCT",
+        "NOT",
+        "row_number",
     ])
     .to_string()
 }
@@ -219,7 +281,12 @@ fn from_clause(c: &mut Choices<'_>, depth: usize) -> String {
                 parts.push(format!("{} ON {date}", case(c, "OPEN")));
             }
             if c.chance(40) {
-                let close = c.pick(&["CLOSE", "CLOSE ON 2024-12-31", "CLOSE 2024-03-01", "close on"]);
+                let close = c.pick(&[
+                    "CLOSE",
+                    "CLOSE ON 2024-12-31",
+                    "CLOSE 2024-03-01",
+                    "close on",
+                ]);
                 parts.push(close.to_string());
             }
             if c.chance(30) {

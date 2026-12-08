@@ -154,6 +154,11 @@ dhat.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.191"
 
+# Windows version information for rledger.exe and ag-rledger.exe (build.rs).
+# Host-targeted: compiled only when building on Windows.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [[bench]]
 name = "pipeline_bench"
 harness = false

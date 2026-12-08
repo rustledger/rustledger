@@ -967,6 +967,10 @@ criteria = "safe-to-deploy"
 version = "0.4.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.winresource]]
+version = "0.1.34"
+criteria = "safe-to-deploy"
+
 [[exemptions.yoke]]
 version = "0.8.4"
 criteria = "safe-to-deploy"

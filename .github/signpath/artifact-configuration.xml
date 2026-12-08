@@ -12,20 +12,31 @@
   (x86_64 and aarch64). Each must be present exactly once (min/max-matches
   default to 1), so a renamed or missing binary fails the signing request
   instead of shipping unsigned. A new .exe in the release zip needs an entry
-  here AND in the workflow's $binaries list.
+  here AND in the workflow's $binaries lists (the signing and the
+  version-information checks).
+
+  Each file must also carry the version information its crate's build.rs
+  embeds (#3355; the Foundation signs only files with a product name and
+  version): product-name "rustledger", its own original-filename, and
+  product-version equal to the `version` parameter, which release-build.yml
+  passes (`parameters:` of the signing step) as the version the binaries
+  report, after checking that each file carries it.
 
   Schema: https://app.signpath.io/Web/artifact-configuration/v1.xsd
   Syntax: https://docs.signpath.io/artifact-configuration/syntax
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" description="The version the binaries report: the tag without its v for a release; release-build.yml passes it" />
+  </parameters>
   <zip-file>
-    <pe-file path="rledger.exe">
+    <pe-file path="rledger.exe" product-name="rustledger" product-version="${version}" original-filename="rledger.exe">
       <authenticode-sign/>
     </pe-file>
-    <pe-file path="rledger-lsp.exe">
+    <pe-file path="rledger-lsp.exe" product-name="rustledger" product-version="${version}" original-filename="rledger-lsp.exe">
       <authenticode-sign/>
     </pe-file>
-    <pe-file path="ag-rledger.exe">
+    <pe-file path="ag-rledger.exe" product-name="rustledger" product-version="${version}" original-filename="ag-rledger.exe">
       <authenticode-sign/>
     </pe-file>
   </zip-file>

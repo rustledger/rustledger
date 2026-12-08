@@ -519,6 +519,7 @@ fn create_private_dirs(dir: &Path) -> Result<()> {
 
 /// Create one directory, owner-only; fails if it exists.
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // only Unix sets a mode
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -598,6 +599,7 @@ fn unique_suffix() -> String {
 /// set it, and where not, group access is dropped rather than handed to a
 /// different group.
 fn copy_access(path: &Path, template: &fs::Metadata, mask: Option<u32>) -> Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // only Unix narrows the mode
     let mut perms = template.permissions();
     #[cfg(unix)]
     {

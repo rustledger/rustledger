@@ -405,6 +405,21 @@ Foundation requires is [docs/reference/code-signing.md](docs/reference/code-sign
 What SignPath may sign is [`.github/signpath/artifact-configuration.xml`](.github/signpath/artifact-configuration.xml),
 a copy of the project's artifact configuration in SignPath: change both together.
 
+The Foundation signs only files with a product name and version. Each `.exe`
+carries a Windows version resource, embedded by `crates/rustledger/build.rs`
+and `crates/rustledger-lsp/build.rs`: ProductName `rustledger`, a
+FileDescription and OriginalFilename of its own, and ProductVersion and
+FileVersion equal to what `--version` prints (a nightly's
+`RLEDGER_BUILD_VERSION`; the numeric FILEVERSION is `major.minor.patch.0`).
+The build job's "Check the Windows version information" step asserts all of
+it before signing, as does `ci.yml`'s `lsp-platform` job on every PR, and
+passes the version to SignPath as the artifact configuration's `version`
+parameter. The configuration restricts each file to `product-name`
+`rustledger`, its own `original-filename` and `product-version` `${version}`.
+**The XML in SignPath must match the repository's copy**: an older
+configuration without the `version` parameter may reject the request's
+parameter, and one without the restrictions does not enforce them.
+
 It is **off until configured**, and the repository settings are the switch:
 
 | Name | Kind | Purpose |

@@ -381,6 +381,62 @@ jobs:
         run: |
           d="target/${{ matrix.target }}/$PROFILE_DIR"
           scripts/check-glibc-floor.sh --max "$GLIBC_FLOOR" "$d/rledger" "$d/rledger-lsp" "$d/ag-rledger" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check the Windows version information
+        # Each .exe carries a VERSIONINFO resource (crates/rustledger/build.rs,
+        # crates/rustledger-lsp/build.rs): the SignPath Foundation signs only
+        # files with a product name and version, and the artifact
+        # configuration requires ProductName `rustledger`, each file's
+        # OriginalFilename and ProductVersion `${version}` (the `version`
+        # output below, passed to SignPath). The version is what the binaries
+        # report: a nightly's RLEDGER_BUILD_VERSION, a release's tag version,
+        # or for a plain dry run the crate version. The numeric FILEVERSION is
+        # the crate's major.minor.patch.0. The x86_64 binaries also run, so
+        # their `--version` must say the same.
+        if: runner.os == 'Windows'
+        id: versioninfo
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $crate = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'rustledger').version
+          if ($env:RLEDGER_BUILD_VERSION) { $want = $env:RLEDGER_BUILD_VERSION }
+          elseif ($env:DRY_RUN -ne 'true') { $want = $env:RELEASE_TAG -replace '^v', '' }
+          else { $want = $crate }
+          $numeric = ($crate -replace '[-+].*$', '') + '.0'
+          Write-Host "expected ProductVersion and FileVersion '$want', FILEVERSION $numeric"
+          $binaries = [ordered]@{
+            'rledger.exe'     = 'rustledger command-line tool'
+            'rledger-lsp.exe' = 'rustledger language server'
+            'ag-rledger.exe'  = 'rustledger agent-native CLI'
+          }
+          $summary = @("### Version information ($env:TARGET)", "", "| File | ProductName | ProductVersion | FileVersion | FILEVERSION | FileDescription | OriginalFilename |", "|---|---|---|---|---|---|---|")
+          $bad = @()
+          foreach ($b in $binaries.Keys) {
+            $v = (Get-Item "target/$env:TARGET/release/$b").VersionInfo
+            $fv = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
+            Write-Host "${b}: FILEVERSION $fv"
+            $v | Format-List ProductName, ProductVersion, FileVersion, FileDescription, InternalName, OriginalFilename, CompanyName, LegalCopyright | Out-String | Write-Host
+            $summary += "| $b | $($v.ProductName) | $($v.ProductVersion) | $($v.FileVersion) | $fv | $($v.FileDescription) | $($v.OriginalFilename) |"
+            if ($v.ProductName -cne 'rustledger') { $bad += "${b}: ProductName '$($v.ProductName)', expected 'rustledger'" }
+            if ($v.ProductVersion -cne $want) { $bad += "${b}: ProductVersion '$($v.ProductVersion)', expected '$want'" }
+            if ($v.FileVersion -cne $want) { $bad += "${b}: FileVersion '$($v.FileVersion)', expected '$want'" }
+            if ($fv -ne $numeric) { $bad += "${b}: FILEVERSION $fv, expected $numeric" }
+            if ($v.OriginalFilename -cne $b) { $bad += "${b}: OriginalFilename '$($v.OriginalFilename)', expected '$b'" }
+            if ($v.FileDescription -cne $binaries[$b]) { $bad += "${b}: FileDescription '$($v.FileDescription)', expected '$($binaries[$b])'" }
+          }
+          # The runner is x64, so only the x86_64 binaries run here.
+          if ($env:TARGET -eq 'x86_64-pc-windows-msvc') {
+            foreach ($b in @('rledger', 'rledger-lsp')) {
+              $got = (& "target/$env:TARGET/release/$b.exe" --version) -join "`n"
+              Write-Host "$b --version: $got"
+              if ($got -cne "$b $want") { $bad += "$b --version printed '$got', expected '$b $want'" }
+            }
+          }
+          $summary -join "`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+          "version=$want" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - name: Decide Windows signing
         # WINDOWS CODE SIGNING (header). Writes `mode`: `off` (ship unsigned,
         # as before), `release` (the release policy) or `test` (the test
@@ -467,6 +523,12 @@ jobs:
           # Empty: the project's default artifact configuration.
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          # The artifact configuration's `${version}`: every file's
+          # ProductVersion must equal it (checked above, so a mismatch here
+          # means the configuration changed). A JSON string: a version holds
+          # no quote or backslash.
+          parameters: |
+            version: "${{ steps.versioninfo.outputs.version }}"
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: ${{ runner.temp }}/signpath-signed

@@ -342,6 +342,40 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test rustledger-lsp on Windows
         run: cargo test -p rustledger-lsp
+      # The Windows version information the build scripts embed (#3355,
+      # crates/rustledger/build.rs, crates/rustledger-lsp/build.rs), so a
+      # regression shows on the PR and not first at a release, whose
+      # release-build.yml makes the same check (and SignPath refuses to sign
+      # without it). rledger and ag-rledger come from one crate, each with
+      # its own resource, so both are built. `cargo test` above built
+      # rledger-lsp.exe.
+      - name: Check the Windows version information
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p rustledger --no-default-features --features ag-rledger --bin rledger --bin ag-rledger
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $want = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'rustledger').version
+          $binaries = [ordered]@{
+            'rledger.exe'     = 'rustledger command-line tool'
+            'rledger-lsp.exe' = 'rustledger language server'
+            'ag-rledger.exe'  = 'rustledger agent-native CLI'
+          }
+          $bad = @()
+          foreach ($b in $binaries.Keys) {
+            $v = (Get-Item "target/debug/$b").VersionInfo
+            $v | Format-List ProductName, ProductVersion, FileVersion, FileDescription, OriginalFilename | Out-String | Write-Host
+            if ($v.ProductName -cne 'rustledger') { $bad += "${b}: ProductName '$($v.ProductName)', expected 'rustledger'" }
+            if ($v.ProductVersion -cne $want) { $bad += "${b}: ProductVersion '$($v.ProductVersion)', expected '$want'" }
+            if ($v.OriginalFilename -cne $b) { $bad += "${b}: OriginalFilename '$($v.OriginalFilename)', expected '$b'" }
+            if ($v.FileDescription -cne $binaries[$b]) { $bad += "${b}: FileDescription '$($v.FileDescription)', expected '$($binaries[$b])'" }
+          }
+          foreach ($b in @('rledger', 'rledger-lsp')) {
+            $got = (& "target/debug/$b.exe" --version) -join "`n"
+            if ($got -cne "$b $want") { $bad += "$b --version printed '$got', expected '$b $want'" }
+          }
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
 
   # Build the extension the way Nix consumers get it.
   #

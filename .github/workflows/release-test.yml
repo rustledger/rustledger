@@ -381,6 +381,18 @@ jobs:
             ls -la node_modules/@rustledger/mcp-server/
             exit 1
           fi
+      - name: Check the MCP server runs this release's wasm
+        run: |
+          # The published server must depend on the engine of its own release,
+          # not the previous one, which the checked-in manifest names until
+          # the release publishes (#3295; release-publish.yml rewrites it).
+          set -eu
+          range=$(node -p "require('@rustledger/mcp-server/package.json').dependencies['@rustledger/wasm']")
+          echo "declared @rustledger/wasm: $range (release: $VERSION)"
+          if [ "$range" != "^$VERSION" ]; then
+            echo "::error::@rustledger/mcp-server@$VERSION declares @rustledger/wasm $range; expected ^$VERSION"
+            exit 1
+          fi
   test-docker:
     name: Test Docker (ghcr.io)
     needs: prepare

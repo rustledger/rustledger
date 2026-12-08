@@ -296,6 +296,20 @@ jobs:
         run: |
           cd packages/mcp-server
           npm install
+      - name: Check the resolved wasm is this release
+        run: |
+          # The step above rewrote the range; this checks what npm actually
+          # resolved, so a server built against another engine (the checked-in
+          # manifest names the previous release) cannot be published. #3295.
+          set -euo pipefail
+          cd packages/mcp-server
+          want="${RELEASE_TAG#v}"
+          got=$(node -p "require('@rustledger/wasm/package.json').version")
+          echo "resolved @rustledger/wasm: $got (release: $want)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::@rustledger/mcp-server would build against @rustledger/wasm $got, not $want"
+            exit 1
+          fi
       - name: Build
         run: |
           cd packages/mcp-server

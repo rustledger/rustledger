@@ -167,6 +167,10 @@
             pname = "rustledger-vscode-vsix";
             version = vscodeVersion;
             src = ./packages/vscode;
+            # The Node CI and the releases build with: `.nvmrc` holds the major
+            # and `actions/setup-node` reads the same file, so a Node bump stays
+            # the one-line `.nvmrc` edit instead of a second pin to keep in step.
+            nodejs = pkgs."nodejs_${lib.strings.trim (builtins.readFile ./.nvmrc)}";
             npmDepsHash = "sha256-12Pi+fq/nVvedVZfKt+0ms5IOWt4VPYvF6kLho+lgIU=";
 
             # esbuild's npm postinstall downloads a prebuilt binary for the host

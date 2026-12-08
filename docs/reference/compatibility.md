@@ -852,7 +852,9 @@ tolerance (`1000.00 USD`) both accept it.
 This is deliberate: the residual comes only from rounding the division, and
 refusing a transaction balanced to the cent would be wrong. A total that is
 really off (`-999.99 USD` here) is still refused. The BQL `weight` column
-uses the same written total (#2031). Pinned by
+is not the written total: it is the units times the booked per-unit price,
+`999.9999999999999999999999999 USD` here, as in beancount (#2031, closed as
+won't-fix). Pinned by
 `crates/rustledger-loader/tests/total_price_face_value_test.rs` (issue #2831).
 
 The same holds for a lot bought at a total or compound cost
@@ -876,6 +878,14 @@ Two consequences:
   semantic differential counts such a ledger as this deviation.
 
 Pinned by `crates/rustledger-loader/tests/exact_lot_total_test.rs`.
+
+The semantic differential compares numbers to 20 significant digits, so
+the digits where the two part (21 to 28) are guarded by
+`crates/rustledger/tests/exact_quotient_digits_test.rs` instead (#3340). It
+pins every digit rledger books and prints at each division point: an
+interpolated `@` price and `{}` cost (`3 X @ USD` against `-10 USD`), an `@@`
+price, a <span v-pre>`{{T}}`</span> and a compound cost with an elided leg, a total-cost lot
+sold whole, and an `AVERAGE` sale, with beancount's value beside each.
 
 ### 19. Amount Alignment With Wide Characters
 

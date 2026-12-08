@@ -544,7 +544,7 @@ jobs:
           echo "Waiting for rustledger $VERSION binaries..."
           for i in $(seq 1 15); do
             # Try to fetch the binary
-            if cargo binstall "rustledger@$VERSION" --no-confirm --dry-run 2>&1 | grep -q "would install"; then
+            if cargo binstall "rustledger@$VERSION" --no-confirm --dry-run 2>&1 | grep "would install" >/dev/null; then
               echo "Binary available for binstall"
               exit 0
             fi

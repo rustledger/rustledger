@@ -269,12 +269,12 @@ jobs:
             # drop) thousands of inputs that add nothing.
             sources="${{ matrix.target }} ${{ matrix.seed_from }}"
             if [ -n "${{ matrix.bootstrap_from }}" ] \
-              && ! git ls-tree --name-only FETCH_HEAD -- "${{ matrix.target }}" | grep -q .; then
+              && ! git ls-tree --name-only FETCH_HEAD -- "${{ matrix.target }}" | grep . >/dev/null; then
               echo "corpus: bootstrapping ${{ matrix.target }} from ${{ matrix.bootstrap_from }}"
               sources="$sources ${{ matrix.bootstrap_from }}"
             fi
             for source in $sources; do
-              if git ls-tree --name-only FETCH_HEAD -- "$source" | grep -q .; then
+              if git ls-tree --name-only FETCH_HEAD -- "$source" | grep . >/dev/null; then
                 git archive FETCH_HEAD "$source" \
                   | tar -x -C "$CORPUS" --strip-components=1
                 echo "corpus: $(find "$CORPUS" -type f 2>/dev/null | wc -l) inputs after $source from the fuzz-corpus branch"

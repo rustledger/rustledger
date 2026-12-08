@@ -687,7 +687,7 @@ jobs:
             --mtime="@$(git log -1 --format=%ct)" \
             -C skills -cf - rledger | gzip -n > artifacts/rledger-skill.tar.gz
           tar -tzvf artifacts/rledger-skill.tar.gz
-          tar -tzf artifacts/rledger-skill.tar.gz | grep -qx 'rledger/SKILL.md'
+          tar -tzf artifacts/rledger-skill.tar.gz | grep -x 'rledger/SKILL.md' >/dev/null
           (cd artifacts && sha256sum rledger-skill.tar.gz > rledger-skill.tar.gz.sha256)
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable

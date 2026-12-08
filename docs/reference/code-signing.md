@@ -35,7 +35,9 @@ signed.
   repository, and returns them signed. They are zipped, checksummed and
   attested only after signing, so the published checksums and attestations
   describe the signed files. What SignPath may sign is pinned in
-  [`.github/signpath/artifact-configuration.xml`](https://github.com/rustledger/rustledger/blob/main/.github/signpath/artifact-configuration.xml).
+  [`.github/signpath/artifact-configuration.xml`](https://github.com/rustledger/rustledger/blob/main/.github/signpath/artifact-configuration.xml):
+  each executable must carry the product name `rustledger` and its version in
+  its Windows version information (Properties, Details).
 - Every release asset, and every binary inside the archives, has a signed
   [build provenance attestation](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds)
   linking it to the workflow run and commit that built it. Check one with

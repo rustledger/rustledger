@@ -71,6 +71,11 @@ serde.workspace = true
 proptest.workspace = true
 rustledger-proptest.workspace = true
 
+# Windows version information for rledger-lsp.exe (build.rs).
+# Host-targeted: compiled only when building on Windows.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [[bin]]
 name = "rledger-lsp"
 path = "src/main.rs"

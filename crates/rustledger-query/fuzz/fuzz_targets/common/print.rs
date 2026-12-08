@@ -19,10 +19,40 @@ use rustledger_query::ast::{
 
 /// Words whose reading as a column or function name depends on context.
 const KEYWORDS: &[&str] = &[
-    "and", "as", "asc", "at", "between", "by", "clear", "close", "create", "desc", "distinct",
-    "false", "from", "group", "having", "in", "insert", "into", "is", "limit", "not", "null",
-    "on", "open", "or", "order", "over", "partition", "pivot", "select", "table", "true",
-    "values", "where",
+    "and",
+    "as",
+    "asc",
+    "at",
+    "between",
+    "by",
+    "clear",
+    "close",
+    "create",
+    "desc",
+    "distinct",
+    "false",
+    "from",
+    "group",
+    "having",
+    "in",
+    "insert",
+    "into",
+    "is",
+    "limit",
+    "not",
+    "null",
+    "on",
+    "open",
+    "or",
+    "order",
+    "over",
+    "partition",
+    "pivot",
+    "select",
+    "table",
+    "true",
+    "values",
+    "where",
 ];
 
 fn is_keyword(name: &str) -> bool {
@@ -169,11 +199,6 @@ fn print_from(from: &FromClause, out: &mut String) -> Option<()> {
     let mut parts = Vec::new();
     if let Some(filter) = &from.filter {
         let mut text = String::new();
-        // A bare column would read as a table name (`FROM account WHERE`);
-        // a unary `+`, which the tree does not keep, makes it an expression.
-        if matches!(filter, Expr::Column(_)) {
-            text.push('+');
-        }
         print_expr(filter, &mut text)?;
         let first = text
             .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -184,6 +209,16 @@ fn print_from(from: &FromClause, out: &mut String) -> Option<()> {
             .any(|w| first.eq_ignore_ascii_case(w))
         {
             return None;
+        }
+        // A filter printed as one bare word reads back as a table name when
+        // a clause keyword, `)`, `;` or the end follows it (the parser's
+        // `table_from`): a column (`FROM account WHERE`), and the literals
+        // `TRUE`, `FALSE` and `NULL` (`FROM TRUE ORDER BY`, #3151). A unary
+        // `+`, which the tree does not keep, makes it an expression; a
+        // `(...)` would too, but reads back with a `Paren` node the tree
+        // did not have.
+        if is_bare_word(&text) {
+            text.insert(0, '+');
         }
         parts.push(text);
     }
@@ -201,6 +236,14 @@ fn print_from(from: &FromClause, out: &mut String) -> Option<()> {
     }
     out.push_str(&parts.join(" "));
     Some(())
+}
+
+/// `text` is one identifier-shaped word (`account`, `TRUE`, `café`), the
+/// shape the parser's table name takes.
+fn is_bare_word(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
 fn print_order(specs: &[OrderSpec], out: &mut String) -> Option<()> {

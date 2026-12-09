@@ -1,1 +1,0 @@
-SELECT ROW_NUMBER() OVER (PARTITION BY account ORDER BY date), ROR() OVER (ORDER BY date, aumber) WHERE accou ~r

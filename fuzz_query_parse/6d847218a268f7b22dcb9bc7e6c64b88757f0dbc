@@ -1,1 +1,0 @@
-SELECT(Qn OVER (PARTITION BY account,¿*

@@ -1,0 +1,2 @@
+SELECT	-(SELB OVER (ORDER BY d,   
+				

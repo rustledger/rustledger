@@ -1,0 +1,1 @@
+SELECT  numbm OVER (PARTITION BY accou ORDER BY da    )

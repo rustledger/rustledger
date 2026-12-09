@@ -1,0 +1,1 @@
+SELECT tnuebrm() OVER (PARTITION BY a																																			oun

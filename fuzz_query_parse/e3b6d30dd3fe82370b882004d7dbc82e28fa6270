@@ -1,2 +1,0 @@
-
-SELECT(Ar() OVER (PARTITION u

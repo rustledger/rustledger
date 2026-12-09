@@ -1,1 +1,0 @@
-SELECT type, id, date, year, mth, day, lename, lineno, lfilename, lineno, location, flag, payee, nation, gs, links, posr, month, ype, id, date, year, mth, day, filenqme, lineno, location, flag, esc, positance, meta, accounts, entry FROM POSTINGS

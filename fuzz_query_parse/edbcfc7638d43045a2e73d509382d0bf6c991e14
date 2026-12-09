@@ -1,0 +1,1 @@
+SELECT ROWUM OVER (ORDER BY date, e, t, num

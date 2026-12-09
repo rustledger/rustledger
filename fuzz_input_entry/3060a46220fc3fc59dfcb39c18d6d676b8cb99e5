@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"okropen","units":{"number":"2","currency":"A"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"38.444444444444444404","total":"-15.000"},"currency":"U"}}]}

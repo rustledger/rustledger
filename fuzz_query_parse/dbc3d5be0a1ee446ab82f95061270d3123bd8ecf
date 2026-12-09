@@ -1,1 +1,0 @@
-SELECT acnt FROM (SELECT accun)

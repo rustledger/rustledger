@@ -1,0 +1,2 @@
+SELECT
+T	OVER (PARTITION BY d, -.02

@@ -1,0 +1,1 @@
+SELECT year AS year, month(date) AS month, m(cost9(po)) AS incASth

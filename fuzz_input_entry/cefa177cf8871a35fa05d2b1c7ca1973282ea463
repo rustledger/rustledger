@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-01-1","postings":[{"account":"Assets:Bs:Br","units":{"number":"10","currency":"AAPL"},"cost":{"number":{"kind":"per_unit","value":"300.00"},"currency":"USD"}},{"account":"Assr","us":{"number":"20","currency":"CAPL"},"cost":{"number":{"kind":"per_unit","value":"300.00"},"currency":"USUSD"}}]}

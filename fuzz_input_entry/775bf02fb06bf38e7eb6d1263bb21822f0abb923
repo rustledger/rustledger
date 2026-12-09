@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"Ar","units":{"number":"2","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"00.14","total":".00"},"currency":""}}]}

@@ -1,4 +1,0 @@
-SELECT R OVER (ORDER BY d,
-
-
-(te/

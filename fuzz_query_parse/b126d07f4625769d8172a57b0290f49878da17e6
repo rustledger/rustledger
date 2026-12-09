@@ -1,0 +1,1 @@
+SELECT aount, sum(wght(position)), cost(sum(position)) FROM (SELECT accountcost(sum(position)) > 11 GROUP BY accoposition) WHERE number(weight(position)) > 11 GROUP BY accoun2SECTt ORDER BY accoun‡

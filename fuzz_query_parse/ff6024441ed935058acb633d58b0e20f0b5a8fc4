@@ -1,0 +1,1 @@
+SELECT c OVER (PARTITION BY aun, *)

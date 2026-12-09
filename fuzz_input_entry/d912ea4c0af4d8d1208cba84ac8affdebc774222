@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"Assets:B","units":{"number":"00201200010.132","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"412","total":"002012000010.13920"},"currency":"SD"}}]}

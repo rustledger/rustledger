@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"AssetBr","units":{"number":"42576","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"19.00","total":"0000.37009476560217337710"},"currency":"USD","date":"21"}},{"account":"ts:Cash","prie":{"number":"-020.00","currency":"SD"}}]}

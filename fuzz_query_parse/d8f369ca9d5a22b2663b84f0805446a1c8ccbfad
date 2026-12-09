@@ -1,0 +1,1 @@
+SELECT date, NK() OVER (ORDER BY position), MAX(date) OVER (ORDER BY position) WHERE accoun = 'Assets:Broker' ORDER BY date

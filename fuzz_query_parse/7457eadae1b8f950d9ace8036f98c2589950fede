@@ -1,0 +1,9 @@
+SELECT RW OVER (ORDER BY de,
+
+
+
+
+
+
+
+co

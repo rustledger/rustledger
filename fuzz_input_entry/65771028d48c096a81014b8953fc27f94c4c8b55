@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"ABrokr","units":{"number":"12","currency":"uVEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"62.44444444400","total":"4983108671026019133"},"currency":"","date":""}}]}

@@ -1,1 +1,0 @@
-SELECT R OVER (ORDER BY int,-

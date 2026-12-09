@@ -1,0 +1,2 @@
+SELECT	((CB OVER (PARTITION BY acut ORDER BY d,  				 
+												S

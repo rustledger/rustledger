@@ -1,3 +1,0 @@
-SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * +++
-SELECT((Fun OVER (PARTITION BY
-/+*n*ÿÿÿ+++T /~)

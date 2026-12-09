@@ -1,1 +1,0 @@
-SELECT acAo5n OVER (PARTITION BY t, int,	*				,ccunt,	*

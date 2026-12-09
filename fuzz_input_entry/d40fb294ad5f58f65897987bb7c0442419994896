@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"ABroker","units":{"number":"0","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"60.00","total":"00000000046088300"},"currency":"USD"}}]}

@@ -1,0 +1,1 @@
+{"type":"transaction","date":"5","flag":"*","narration":"buy","postings":[{"account":"Asoker","u,nits":{"eency":"AAPL"},"cost":{"number":{"kind":"per_unit","value":"15&0.00"},"currency":"USD"}},{"account":"Assets:","uniWts":{"number":"-1500.APL"},"cost":{"number":{"kind":"per_unit","value":"15&0.00"},"currency":"USD"}}]}

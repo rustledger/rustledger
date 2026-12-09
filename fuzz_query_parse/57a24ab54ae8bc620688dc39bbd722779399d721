@@ -1,0 +1,1 @@
+SELECT	-(SELCB OVER (PARTITION BY accou ORDER BY d, accô))(

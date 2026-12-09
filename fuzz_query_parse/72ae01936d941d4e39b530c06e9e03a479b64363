@@ -1,1 +1,0 @@
-SELECT(QQ OVER (PARTITION BY account, *,ÿÿÿ

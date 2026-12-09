@@ -1,0 +1,2 @@
+SELECT d( min) OVER (PARTITION BY accut ORDER BY d,w_
+		Iunt)

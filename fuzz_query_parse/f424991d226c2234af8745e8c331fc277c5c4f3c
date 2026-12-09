@@ -1,2 +1,0 @@
-SELECT mber() OVER (PARTITION BY accou ORDER BY dat_
-	   ma)

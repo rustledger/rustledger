@@ -1,1 +1,0 @@
-SELECT id, typu, filename, lineno, date, ear, month, day, flag, payee, narration, d, ags, links, meta, accounts FROM entries

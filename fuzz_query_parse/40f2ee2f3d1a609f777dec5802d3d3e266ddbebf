@@ -1,1 +1,0 @@
-SELECT date, RANK() OVER (ORDER BY position), MAX(date) OVER (ORDER BY position) WHERE account = 'Assets:Broker' ORDER BY date

@@ -1,0 +1,1 @@
+SELECT r PIVOT BY T e

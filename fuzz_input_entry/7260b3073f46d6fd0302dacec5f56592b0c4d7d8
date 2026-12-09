@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2025-02-01","postings":[{"account":"ABroker","units":{"number":"2","currency":"VUA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"20.00","total":".911000"},"currency":"USDUSD"}}]}

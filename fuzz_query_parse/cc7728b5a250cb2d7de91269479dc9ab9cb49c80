@@ -1,0 +1,1 @@
+SELECT ac OVER (PARTITION BY cY a

@@ -1,1 +1,0 @@
-SELECT datnuebrm() OVER (PARTITION BY a																																			oun

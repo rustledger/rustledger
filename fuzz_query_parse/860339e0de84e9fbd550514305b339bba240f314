@@ -1,1 +1,0 @@
-SELECT  numbm OVER (PARTITION BY accoun ORDER BY da    )

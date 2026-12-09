@@ -1,0 +1,3 @@
+SELECT	(SELE OVER (PARTITION BY ner,
+    
+

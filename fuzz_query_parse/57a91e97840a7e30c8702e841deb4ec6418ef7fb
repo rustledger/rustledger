@@ -1,1 +1,0 @@
-SELECT year AS year, month(date) AS month, sum(cost9(po)) AS incASth

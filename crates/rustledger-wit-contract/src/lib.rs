@@ -339,24 +339,24 @@ fn diff_interface(
         Dir::Import => (Severity::Compatible, Severity::Breaking),
         Dir::Export => (Severity::Breaking, Severity::Compatible),
     };
-    for (name, &ot) in &oi.types {
+    for (name, &old_ty) in &oi.types {
         match ni.types.get(name) {
-            Some(&nt) => diff_type(resolve, &format!("{iname}.{name}"), ot, nt, out),
+            Some(&new_ty) => diff_type(resolve, &format!("{iname}.{name}"), old_ty, new_ty, out),
             None => out.push(Change {
                 severity: removed,
                 item: format!("{iname}.{name}"),
-                what: format!("{} removed", kind_word(resolve, ot)),
+                what: format!("{} removed", kind_word(resolve, old_ty)),
             }),
         }
     }
-    for (name, &nt) in &ni.types {
+    for (name, &new_ty) in &ni.types {
         if !oi.types.contains_key(name) {
             out.push(Change {
                 // A new type alone requires nothing of either side; a function
                 // that uses it is reported on its own.
                 severity: Severity::Compatible,
                 item: format!("{iname}.{name}"),
-                what: format!("{} added", kind_word(resolve, nt)),
+                what: format!("{} added", kind_word(resolve, new_ty)),
             });
         }
     }

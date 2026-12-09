@@ -7,8 +7,9 @@
 #   * instruction counts (cachegrind) over the full workload suite in
 #     scripts/instr-bench.py — deterministic to ~0.02%, so a 1% step is
 #     visible. This is the regression signal.
-#   * wall clock (hyperfine) on three shapes, with beancount alongside for
-#     context. Noisy on shared runners; a verdict needs >= 5%.
+#   * wall clock and peak RSS (hyperfine, the same runs for both) on three
+#     shapes, with beancount alongside for context. Noisy on shared runners;
+#     a verdict needs >= 5%.
 #
 name: PR Benchmarks
 on:
@@ -290,8 +291,25 @@ jobs:
             echo "=== $shape: PR vs base ==="
             # No shell around the timed commands (hyperfine 2.0's default,
             # explicit here): plain argv, nothing for a shell to interpret.
+            #
+            # Peak RSS comes from these same runs: hyperfine 2 records each
+            # run's `memory_peak_resident` (bytes) and exports its mean and
+            # stddev under `summary`, so memory gets a spread over the same
+            # 20 runs as time and the same verdict. It replaces a separate
+            # step that took ONE `/usr/bin/time -v` sample per binary, which
+            # had no spread to test a difference against. Both report the
+            # child's peak RSS as the kernel gives it (agreeing to ~0.2% on
+            # the same command), so nothing that step measured is lost. Like
+            # GNU time's, the figure cannot fall below the launcher's own RSS
+            # (~3.5 MB for hyperfine: the spawned child starts from it), far
+            # under rledger's tens of MB.
+            #
+            # `--metrics` names the two this comment reads (it is also
+            # hyperfine 2's default preset). The JSON export carries every
+            # metric hyperfine collected regardless.
             hyperfine \
               --shell=none \
+              --metrics time_wall_clock,memory_peak_resident \
               --warmup "$BENCH_WARMUP" \
               --runs "$BENCH_RUNS" \
               --export-json "bench-$shape.json" \
@@ -306,6 +324,7 @@ jobs:
             if bean-check "$ledger" >/dev/null 2>&1; then
               hyperfine \
                 --shell=none \
+                --metrics time_wall_clock,memory_peak_resident \
                 --warmup "$BEANCOUNT_WARMUP" \
                 --runs "$BEANCOUNT_RUNS" \
                 --export-json "beancount-$shape.json" \
@@ -313,61 +332,6 @@ jobs:
             else
               echo "::notice::bean-check reports errors on $shape; skipping its timing"
             fi
-          done
-      - name: Measure memory usage
-        id: memory
-        env:
-          # Same reason as the timing step: a warm cache changes peak RSS as
-          # well as wall clock, and the two numbers must describe the same
-          # run.
-          BEANCOUNT_DISABLE_LOAD_CACHE: 1
-        run: |
-          set -euo pipefail
-          # Peak RSS, per shape. Explicitly the binaries at /tmp:
-          # `target/release/rledger` is whichever side was built LAST, which is
-          # the base — measuring it here would report the base's memory under
-          # the PR's name.
-          #
-          # Each is a SINGLE sample, which is why the comment reports the
-          # memory delta without a significance verdict: there is no spread to
-          # test it against. Peak RSS for a fixed binary on a fixed input is
-          # close to deterministic, so it is worth reporting — it is just not
-          # worth calling a regression on its own.
-          peak_rss_kb() {
-            # `time -v` prints a perfectly plausible report for ITSELF when the
-            # command does not exist (~0.9 MB), so a missing binary would be
-            # reported as the PR's memory rather than failing. Resolve it
-            # first.
-            if ! command -v "$1" >/dev/null 2>&1 && [ ! -x "$1" ]; then
-              echo "::error::Not executable, cannot measure: $1" >&2
-              exit 1
-            fi
-            local out
-            # `|| true` twice on purpose: the peak RSS is a valid measurement
-            # even if the child exits non-zero (a ledger with errors still
-            # ran), and a failed grep under `pipefail` would abort before the
-            # explicit check below could say what actually went wrong.
-            out=$({ /usr/bin/time -v "$@" 2>&1 >/dev/null || true; } \
-                  | grep "Maximum resident set size" | awk '{print $6}') || true
-            if [ -z "$out" ]; then
-              echo "::error::Could not read peak RSS for: $*" >&2
-              exit 1
-            fi
-            echo "$out"
-          }
-
-          for shape in $BENCH_SHAPES; do
-            ledger="bench-$shape.beancount"
-            pr_kb=$(peak_rss_kb /tmp/rledger-pr check "$ledger")
-            base_kb=$(peak_rss_kb /tmp/rledger-base check "$ledger")
-            if [ -f "beancount-$shape.json" ]; then
-              bean_kb=$(peak_rss_kb bean-check "$ledger")
-            else
-              bean_kb=""
-            fi
-            printf '{"pr_kb":%s,"base_kb":%s,"beancount_kb":%s}\n' \
-              "$pr_kb" "$base_kb" "${bean_kb:-null}" > "mem-$shape.json"
-            echo "$shape: pr=${pr_kb}KB base=${base_kb}KB beancount=${bean_kb:-n/a}KB"
           done
       - name: Build the comment
         id: report
@@ -402,22 +366,26 @@ jobs:
                                    f"{data.get('schema_version')!r}; this reads version 2 (hyperfine 2.x)")
               return data['results']
 
+          def metric(entry, key, unit, scale):
+              # Every figure the comment shows is a hyperfine summary over the same
+              # runs: wall clock (`time_wall_clock`, seconds) and peak RSS
+              # (`memory_peak_resident`, bytes). A missing metric or a different
+              # unit fails the step rather than rendering a wrong number.
+              m = entry['summary'].get(key)
+              if m is None:
+                  raise SystemExit(f"hyperfine result {entry.get('name')!r} has no summary.{key}")
+              if m.get('unit') != unit:
+                  raise SystemExit(f"unexpected hyperfine {key} unit {m.get('unit')!r}; expected {unit!r}")
+              return {'mean': m['mean'] * scale, 'stddev': m['stddev'] * scale, 'runs': m['count']}
+
           def ms(entry):
-              wall = entry['summary']['time_wall_clock']
-              if wall.get('unit') != 'second':
-                  raise SystemExit(f"unexpected hyperfine wall-clock unit {wall.get('unit')!r}")
-              return {'mean': wall['mean'] * 1000, 'stddev': wall['stddev'] * 1000,
-                      'runs': wall['count']}
+              return metric(entry, 'time_wall_clock', 'second', 1000)
 
-          rows, runs_seen = [], set()
-          for shape in shapes:
-              data = read(f'bench-{shape}.json')
-              if data is None:
-                  continue
-              by_name = {r['name']: ms(r) for r in results(data, f'bench-{shape}.json')}
-              pr, base = by_name['rustledger-pr'], by_name['rustledger-base']
-              runs_seen.add(pr['runs'])
+          def mb(entry):
+              # MiB: the scale the comment always showed (GNU time's KiB / 1024).
+              return metric(entry, 'memory_peak_resident', 'byte', 1 / 2 ** 20)
 
+          def compare(pr, base):
               change = (pr['mean'] - base['mean']) / base['mean'] * 100 if base['mean'] else 0.0
               # Significant only if the gap clears the uncertainty in the two
               # MEANS — the standard error, not the spread of individual runs.
@@ -442,20 +410,41 @@ jobs:
               # 5% covers that; the regressions this exists to catch are the
               # #2083 class, which is +1788%.
               #
+              # Peak RSS goes through the same test. It is not deterministic
+              # either: the same binary on the same ledger measured a stddev of
+              # 0.1 to 2.4 MiB over 20 runs (single runs 38 to 48 MiB on a ~45 MiB
+              # mean), so one sample cannot carry a verdict, and the same floor
+              # keeps a layout-level difference from reading as a regression.
+              #
               # Applied PER SHAPE: a regression in one shape must not be
               # diluted by the others holding steady. Note that testing N
               # shapes is also N chances to trip, which is a further reason
               # for the floor to sit above the observed noise rather than at
               # its edge.
               significant = gap > 2 * sem and abs(change) >= 5.0
+              return {'change': change, 'significant': significant, 'noise': 2 * sem}
+
+          rows, runs_seen = [], set()
+          for shape in shapes:
+              data = read(f'bench-{shape}.json')
+              if data is None:
+                  continue
+              by_name = {r['name']: r for r in results(data, f'bench-{shape}.json')}
+              pr_r, base_r = by_name['rustledger-pr'], by_name['rustledger-base']
+              pr, base = ms(pr_r), ms(base_r)
+              pr_mem, base_mem = mb(pr_r), mb(base_r)
+              runs_seen.add(pr['runs'])
 
               bean = read(f'beancount-{shape}.json')
-              bean = ms(results(bean, f'beancount-{shape}.json')[0]) if bean else None
-              mem = read(f'mem-{shape}.json') or {}
+              bean = results(bean, f'beancount-{shape}.json')[0] if bean else None
 
-              rows.append({'shape': shape, 'pr': pr, 'base': base, 'bean': bean,
-                           'change': change, 'significant': significant,
-                           'noise': 2 * sem, 'mem': mem})
+              rows.append({'shape': shape, 'pr': pr, 'base': base,
+                           'bean': ms(bean) if bean else None,
+                           'time': compare(pr, base),
+                           'pr_mem': pr_mem, 'base_mem': base_mem,
+                           'bean_mem': mb(bean) if bean else None,
+                           'mem': compare(pr_mem, base_mem)})
+
 
           if not rows:
               # An empty table renders as a perfectly well-formed comment that
@@ -465,19 +454,22 @@ jobs:
                   f'no benchmark results found for shapes {shapes!r} in '
                   f'{pathlib.Path.cwd()}; expected bench-<shape>.json')
 
-          def verdict(row):
-              sign = '+' if row['change'] >= 0 else ''
-              txt = f"{sign}{row['change']:.1f}%"
-              if not row['significant']:
+          def verdict(cmp, worse, better):
+              sign = '+' if cmp['change'] >= 0 else ''
+              txt = f"{sign}{cmp['change']:.1f}%"
+              if not cmp['significant']:
                   return f'{txt} ✅ within noise'
-              if row['change'] > 10:
+              if cmp['change'] > 10:
                   return f'{txt} 🔴 regression'
-              if row['change'] > 0:
-                  return f'{txt} 🟡 slower'
-              return f'{txt} 🟢 faster'
+              if cmp['change'] > 0:
+                  return f'{txt} 🟡 {worse}'
+              return f'{txt} 🟢 {better}'
 
-          def mb(kb):
-              return f'{kb / 1024:.1f} MB' if kb else 'n/a'
+          def t(m):
+              return f"{m['mean']:.1f}ms ± {m['stddev']:.1f}ms"
+
+          def rss(m):
+              return f"{m['mean']:.1f} ± {m['stddev']:.1f} MiB" if m else 'n/a'
 
           out = ['## 📊 Benchmark Results', '']
 
@@ -486,42 +478,41 @@ jobs:
           if instr.exists():
               out += ['### Instruction counts and wasm fuel vs base (deterministic)', '',
                       instr.read_text().rstrip(), '',
-                      '### Wall clock (hyperfine)', '']
+                      '### Wall clock and peak RSS (hyperfine)', '']
 
-          regressed = [r['shape'] for r in rows if r['significant'] and r['change'] > 0]
+          regressed = [r['shape'] for r in rows if r['time']['significant'] and r['time']['change'] > 0]
           if regressed:
               out += [f"> 🔴 **Slower than base on: {', '.join(regressed)}**", '']
+          grown = [r['shape'] for r in rows if r['mem']['significant'] and r['mem']['change'] > 0]
+          if grown:
+              out += [f"> 🔴 **More memory than base on: {', '.join(grown)}**", '']
 
           out += ['| Shape | rustledger | beancount | Speedup | RSS (rledger / beancount) |',
                   '|-------|-----------|-----------|---------|---------------------------|']
           for r in rows:
               b = r['bean']
-              bean_txt = f"{b['mean']:.1f}ms ± {b['stddev']:.1f}ms" if b else '—'
               speed = f"{b['mean'] / r['pr']['mean']:.1f}x" if b and r['pr']['mean'] else '—'
               out.append(
-                  f"| `{r['shape']}` | {r['pr']['mean']:.1f}ms ± {r['pr']['stddev']:.1f}ms | "
-                  f"{bean_txt} | {speed} | "
-                  f"{mb(r['mem'].get('pr_kb'))} / {mb(r['mem'].get('beancount_kb'))} |")
+                  f"| `{r['shape']}` | {t(r['pr'])} | {t(b) if b else '—'} | {speed} | "
+                  f"{rss(r['pr_mem'])} / {rss(r['bean_mem'])} |")
 
           out += ['', '### vs base, measured in this run', '',
-                  '| Shape | base | this PR | Change | RSS base → PR |',
-                  '|-------|------|---------|--------|---------------|']
+                  '| Shape | base | this PR | Change | RSS base → PR | RSS change |',
+                  '|-------|------|---------|--------|---------------|------------|']
           for r in rows:
-              pr_kb, base_kb = r['mem'].get('pr_kb'), r['mem'].get('base_kb')
-              if pr_kb and base_kb:
-                  d = (pr_kb - base_kb) / base_kb * 100
-                  mem_txt = f"{mb(base_kb)} → {mb(pr_kb)} ({'+' if d >= 0 else ''}{d:.1f}%)"
-              else:
-                  mem_txt = '—'
               out.append(
-                  f"| `{r['shape']}` | {r['base']['mean']:.1f}ms ± {r['base']['stddev']:.1f}ms | "
-                  f"{r['pr']['mean']:.1f}ms ± {r['pr']['stddev']:.1f}ms | {verdict(r)} | {mem_txt} |")
+                  f"| `{r['shape']}` | {t(r['base'])} | {t(r['pr'])} | "
+                  f"{verdict(r['time'], 'slower', 'faster')} | "
+                  f"{rss(r['base_mem'])} → {rss(r['pr_mem'])} | "
+                  f"{verdict(r['mem'], 'more', 'less')} |")
 
-          noise_txt = ', '.join(f"`{r['shape']}` {r['noise']:.1f}ms" for r in rows)
+          noise_txt = ', '.join(f"`{r['shape']}` {r['time']['noise']:.1f}ms / "
+                                f"{r['mem']['noise']:.1f} MiB" for r in rows)
           runs = runs_seen.pop() if len(runs_seen) == 1 else min(runs_seen, default=0)
           out += ['',
-                  f'<sub>A difference counts only when it clears the combined spread of the two '
-                  f'measurements, per shape (2σ: {noise_txt}), and is at least 5%.</sub>',
+                  f'<sub>A difference, in time or in RSS, counts only when it clears the combined '
+                  f'spread of the two measurements, per shape (2σ, time / RSS: {noise_txt}), '
+                  f'and is at least 5%.</sub>',
                   f'<sub>{gen.DEFAULT_TXNS:,} transactions per shape · {runs} runs, '
                   f"{os.environ['BENCH_WARMUP']} warmup · "
                   f'<a href="https://github.com/sharkdp/hyperfine">hyperfine</a></sub>', '',
@@ -530,11 +521,12 @@ jobs:
               out.append(f"- **`{r['shape']}`** — {gen.SHAPES[r['shape']]}")
           out += ['- **vs base**: the PR and the base-branch commit it is built on, '
                   'built and measured in the same job',
-                  '- **RSS**: peak resident set size, a single sample — reported without a '
-                  'verdict because there is no spread to test it against',
+                  '- **RSS**: peak resident set size, mean ± stddev over the '
+                  'same hyperfine runs as the time, and judged by the same test',
                   '- A shape with no beancount column is one bean-check reports errors on; '
                   'it is timed for rledger only',
                   '', '</details>']
+
 
           pathlib.Path('comment.md').write_text('\n'.join(out) + '\n')
           print('\n'.join(out))

@@ -1593,6 +1593,38 @@ impl Transaction {
         }
     }
 
+    /// The payee and narration joined by `" | "`, over only the non-empty
+    /// ones: `"Payee | Narration"`, `"Payee"` when the narration is empty,
+    /// `"Narration"` when there is no payee (or it is empty), `""` when
+    /// both are empty.
+    ///
+    /// Beancount's `' | '.join(filter(None, [payee, narration]))`, which
+    /// bean-query's `description` column uses. The ONE implementation:
+    /// BQL's `description` on every table and `rledger report journal`'s
+    /// header line call it rather than re-deriving the join (the copies
+    /// they had each printed `"Payee | "` for an empty narration).
+    ///
+    /// Borrows when at most one part is non-empty.
+    ///
+    /// ```
+    /// # use rustledger_core::{NaiveDate, Transaction};
+    /// let date = NaiveDate::constant(2024, 1, 2);
+    /// let txn = Transaction::new(date, "").with_payee("Market");
+    /// assert_eq!(txn.description(), "Market");
+    /// let txn = Transaction::new(date, "Bread").with_payee("Market");
+    /// assert_eq!(txn.description(), "Market | Bread");
+    /// ```
+    #[must_use]
+    pub fn description(&self) -> std::borrow::Cow<'_, str> {
+        let payee = self.payee.as_ref().map_or("", InternedStr::as_str);
+        let narration = self.narration.as_str();
+        match (payee.is_empty(), narration.is_empty()) {
+            (false, false) => std::borrow::Cow::Owned(format!("{payee} | {narration}")),
+            (false, true) => std::borrow::Cow::Borrowed(payee),
+            (true, _) => std::borrow::Cow::Borrowed(narration),
+        }
+    }
+
     /// The tags (empty when there are none).
     #[must_use]
     pub fn tags(&self) -> &crate::TagSet {
@@ -2570,6 +2602,37 @@ mod bool_vocabulary_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `description` is beancount's
+    /// `' | '.join(filter(None, [payee, narration]))`: an empty part is
+    /// dropped along with its separator, so a payee with an empty narration
+    /// is `"Market"`, not `"Market | "` (what BQL printed before).
+    #[test]
+    fn test_transaction_description_joins_only_non_empty_parts() {
+        let date = NaiveDate::constant(2024, 1, 2);
+        let txn = |payee: Option<&str>, narration: &str| {
+            let txn = Transaction::new(date, narration);
+            match payee {
+                Some(payee) => txn.with_payee(payee),
+                None => txn,
+            }
+        };
+        let cases = [
+            (Some("Payee"), "Narration", "Payee | Narration"),
+            (Some("Market"), "", "Market"),
+            (None, "Only narration", "Only narration"),
+            (Some(""), "Narration", "Narration"),
+            (None, "", ""),
+            (Some(""), "", ""),
+        ];
+        for (payee, narration, expected) in cases {
+            assert_eq!(
+                txn(payee, narration).description(),
+                expected,
+                "payee {payee:?}, narration {narration:?}",
+            );
+        }
+    }
 
     // The format round-trip property tests compare `{:?}` of directives. A
     // derived `Debug` printed whether the box was allocated, so an empty box

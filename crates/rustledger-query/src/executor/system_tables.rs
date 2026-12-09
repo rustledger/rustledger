@@ -139,7 +139,11 @@ pub(super) const ENTRIES_COLUMNS: &[ColumnInfo] = &[
     col("flag", "str", "Transaction flag, else NULL"),
     col("payee", "str", "Transaction payee, else NULL"),
     col("narration", "str", "Transaction narration, else NULL"),
-    col("description", "str", "`payee | narration`, else NULL"),
+    col(
+        "description",
+        "str",
+        "`payee | narration` over the non-empty parts, else NULL",
+    ),
     col("tags", "set", "Tags"),
     col("links", "set", "Links"),
     col("meta", "dict", "Metadata, with `filename` and `lineno`"),
@@ -169,7 +173,11 @@ pub(super) const POSTINGS_TABLE_COLUMNS: &[ColumnInfo] = &[
     col("flag", "str", "Transaction flag"),
     col("payee", "str", "Payee, else NULL"),
     col("narration", "str", "Narration"),
-    col("description", "str", "`payee | narration`"),
+    col(
+        "description",
+        "str",
+        "`payee | narration` over the non-empty parts",
+    ),
     col("tags", "set", "Transaction tags"),
     col("links", "set", "Transaction links"),
     col("posting_flag", "str", "Posting flag, else NULL"),
@@ -819,19 +827,6 @@ impl Executor<'_> {
         table
     }
 
-    /// `"payee | narration"`, or the narration alone when there is no payee.
-    ///
-    /// ONE implementation for the `description` column, which both `#entries`
-    /// and `#postings` expose. It was written out twice, and a divergence in
-    /// the separator or the no-payee case would have shown up as two tables
-    /// describing the same transaction differently.
-    fn transaction_description(txn: &rustledger_core::Transaction) -> String {
-        match &txn.payee {
-            Some(payee) => format!("{payee} | {}", txn.narration),
-            None => txn.narration.to_string(),
-        }
-    }
-
     /// Build the #entries table from all directives.
     ///
     /// Column order matches bean-query's `SELECT * FROM #entries` exactly, so
@@ -906,7 +901,7 @@ impl Executor<'_> {
                 let tags: Vec<String> = txn.tags().iter().map(ToString::to_string).collect();
                 let links: Vec<String> = txn.links().iter().map(ToString::to_string).collect();
                 let accounts = TxnAccounts::of(txn).accounts();
-                let description = Self::transaction_description(txn);
+                let description = txn.description().into_owned();
                 (
                     Value::String(txn.flag.to_string()),
                     txn.payee
@@ -1180,7 +1175,7 @@ impl Executor<'_> {
             };
             let all_accounts = txn_accounts.accounts();
 
-            let description = Self::transaction_description(txn);
+            let description = txn.description().into_owned();
 
             let year = Value::Integer(i64::from(txn.date.year()));
             let month = Value::Integer(i64::from(txn.date.month()));

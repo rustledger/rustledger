@@ -243,21 +243,14 @@ impl Executor<'_> {
     /// - currency: The base currency being priced
     /// - amount: The price as an Amount (number + quote currency)
     ///
-    /// Only **explicit** Price directives surface here — those that
-    /// came from a `price` directive in the source or were emitted by
-    /// a declared plugin (e.g. `implicit_prices`). Transaction-derived
-    /// implicit prices that the executor's pass-2 walk added for
-    /// internal `VALUE()` lookups are intentionally excluded so the
-    /// `#prices` table matches `bean-query`'s output (issue #1048).
+    /// Every row is a Price directive — one from a `price` directive in
+    /// the source or one inserted by a declared plugin (e.g.
+    /// `implicit_prices`), matching `bean-query` (issues #1048, #3393).
     pub(super) fn build_prices_table(&self) -> Table {
         let columns = column_names(PRICES_COLUMNS);
         let mut table = Table::new(columns);
 
-        // Collect explicit price entries only — transaction-derived
-        // implicit prices are kept in the database for internal
-        // lookups but hidden from the `#prices` table for bean-query
-        // compat.
-        let mut entries: Vec<_> = self.price_db().iter_explicit_entries().collect();
+        let mut entries: Vec<_> = self.price_db().iter_entries().collect();
         // Sort by (date, base_currency). NOT source order, unlike the other
         // system tables: these rows come from `price_db`, whose outer map is
         // an `FxHashMap` keyed by base currency, so iteration is grouped by

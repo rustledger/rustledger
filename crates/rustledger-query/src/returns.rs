@@ -24,8 +24,9 @@ use crate::PriceDatabase;
 /// Compute one scope's investment returns from an interpolated, pad-expanded
 /// stream (booking is not required — net units are valued at market).
 ///
-/// Builds the price index from the same stream — so implicit transaction prices
-/// and explicit `price` directives both feed the valuation — adapts it to the
+/// Builds the price index from the same stream's `price` directives (user-written
+/// or plugin-inserted — a posting's `@` price counts only through the
+/// `implicit_prices` plugin, as in beancount's price map), adapts it to the
 /// engine's oracle, and calls [`compute_returns`]. This is the composition the
 /// CLI's `report returns` and the component's `session.returns` share; keeping
 /// it here is what stops those two surfaces from drifting.

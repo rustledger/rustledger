@@ -231,6 +231,7 @@ fn test_cache_hit_keeps_the_options_merged_across_files() {
         (
             "main.beancount",
             "option \"display_precision\" \"USD:0.01\"\n\
+             plugin \"beancount.plugins.implicit_prices\"\n\
              include \"x.beancount\"\ninclude \"y.beancount\"\n\
              2020-01-01 open Assets:Inv\n2020-01-01 open Assets:Cash\n2020-01-01 open Equity:O\n\
              2020-01-02 * \"buy\"\n  Assets:Inv  10 STK {10 YYY}\n  Assets:Cash  -100 YYY\n\

@@ -94,6 +94,24 @@ fn make_test_directives() -> Vec<Directive> {
     ]
 }
 
+/// The `Price` directive `plugin "beancount.plugins.implicit_prices"`
+/// inserts for a priced posting. The executor reads prices from `Price`
+/// directives only (#3393), so a test of conversion at a posting's `@`
+/// price or cost lists the plugin's output, as the loader would after
+/// running the plugin.
+fn implicit_price(
+    date: NaiveDate,
+    base: &str,
+    number: rust_decimal::Decimal,
+    quote: &str,
+) -> Directive {
+    Directive::Price(rustledger_core::Price::new(
+        date,
+        base,
+        Amount::new(number, quote),
+    ))
+}
+
 fn execute_query(query_str: &str, directives: &[Directive]) -> QueryResult {
     let query = parse(query_str).expect("query should parse");
     let mut executor = Executor::new(directives);
@@ -6051,14 +6069,12 @@ fn test_prices_table_excludes_transaction_derived_implicit_prices() {
     );
 }
 
-/// Companion to the test above: even though `#prices` is empty without
-/// a declared Price directive, internal `VALUE()` lookups still get
-/// the implicit prices from the executor's pass-2 walk. This is the
-/// rustledger UX extension from #567/#593 — `VALUE()` on cost-priced
-/// positions works without requiring the user to wire up the
-/// `implicit_prices` plugin. The fix for #1048 must NOT regress that.
+/// Companion to the test above: with no Price directive, `VALUE()` finds
+/// no price either, so the position stays in its units, as bean-query's
+/// does. A cost is not a price until `implicit_prices` makes it one
+/// (#3393 removed the transaction-derived fallback added for #567/#593).
 #[test]
-fn test_value_works_without_explicit_price_directive() {
+fn test_value_without_price_directive_keeps_units() {
     let directives = vec![
         Directive::Open(Open::new(date(2024, 1, 1), "Assets:Stock")),
         Directive::Open(Open::new(date(2024, 1, 1), "Assets:Cash")),
@@ -6083,15 +6099,13 @@ fn test_value_works_without_explicit_price_directive() {
         &directives,
     );
     assert_eq!(result.len(), 1);
-    // 10 HOOL @ 520 USD (from the implicit price the pass-2 walk
-    // derives from the cost annotation) = 5200 USD.
+    // No price for HOOL: the value is the units, not 5200 USD.
     if let Value::Amount(a) = &result.rows[0][1] {
-        assert_eq!(a.number, dec!(5200));
-        assert_eq!(a.currency, "USD");
+        assert_eq!(a.number, dec!(10));
+        assert_eq!(a.currency, "HOOL");
     } else {
         panic!(
-            "VALUE() should resolve via implicit prices even without an \
-             explicit Price directive; got {:?}",
+            "VALUE() without a price should keep the units; got {:?}",
             result.rows[0][1]
         );
     }
@@ -9442,8 +9456,9 @@ fn test_convert_unconvertible_currency_kept_original() {
 /// Regression test for issue #567: `VALUE()` returns cost instead of market value.
 /// <https://github.com/rustledger/rustledger/issues/567>
 ///
-/// When a transaction has a @ price annotation, `VALUE()` should use that price
-/// for market value calculation, not the cost price from the cost specification.
+/// With `implicit_prices` declared, a transaction's @ price annotation becomes a
+/// price, and `VALUE()` should use it for market value, not the cost price from
+/// the cost specification.
 #[test]
 fn test_issue_567_value_uses_implicit_price_from_annotation() {
     let directives = vec![
@@ -9486,6 +9501,9 @@ fn test_issue_567_value_uses_implicit_price_from_annotation() {
                     Amount::new(dec!(7.00), "EUR"),
                 )),
         ),
+        // What `implicit_prices` inserts: the buy's cost, the sale's `@`.
+        implicit_price(date(2024, 1, 10), "ABC", dec!(1.25), "EUR"),
+        implicit_price(date(2024, 1, 15), "ABC", dec!(1.40), "EUR"),
     ];
 
     // Query the buy transaction's position (the one with positive amount)
@@ -9525,7 +9543,8 @@ fn test_issue_567_value_uses_implicit_price_from_annotation() {
     }
 }
 
-/// Test that `value(sum(position))` works with implicit prices from annotations.
+/// Test that `value(sum(position))` works with the prices `implicit_prices`
+/// derives from annotations.
 #[test]
 fn test_issue_567_value_sum_position_with_implicit_price() {
     let directives = vec![
@@ -9565,6 +9584,9 @@ fn test_issue_567_value_sum_position_with_implicit_price() {
                     Amount::new(dec!(300), "USD"),
                 )),
         ),
+        // What `implicit_prices` inserts: the buy's cost, the sale's `@`.
+        implicit_price(date(2024, 1, 10), "XYZ", dec!(50), "USD"),
+        implicit_price(date(2024, 2, 15), "XYZ", dec!(60), "USD"),
     ];
 
     // Sum all positions and get value
@@ -10094,7 +10116,8 @@ fn test_issue_593_cost_preserves_sign_for_sells() {
     );
 }
 
-/// Test that `value()` uses the latest implicit price from @ annotations.
+/// Test that `value()` uses the latest of the prices `implicit_prices` derives
+/// from @ annotations.
 /// This is related to issue #593 where `value()` wasn't finding the latest price.
 #[test]
 fn test_issue_593_value_uses_latest_implicit_price() {
@@ -10171,6 +10194,11 @@ fn test_issue_593_value_uses_latest_implicit_price() {
                     Amount::new(dec!(4.20), "EUR"),
                 )),
         ),
+        // What `implicit_prices` inserts: each buy's cost, each sale's `@`.
+        implicit_price(date(2025, 4, 1), "ABC", dec!(1.25), "EUR"),
+        implicit_price(date(2025, 4, 2), "ABC", dec!(1.30), "EUR"),
+        implicit_price(date(2025, 9, 9), "ABC", dec!(1.35), "EUR"),
+        implicit_price(date(2025, 9, 10), "ABC", dec!(1.40), "EUR"),
     ];
 
     // Value of the sell positions should use the latest price (1.40)

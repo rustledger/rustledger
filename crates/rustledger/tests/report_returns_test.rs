@@ -57,7 +57,11 @@ const LEDGER_PAD: &str = r#"option "operating_currency" "USD"
 /// A flat first half then a big contribution right before a +20% second half:
 /// the money-weighted and time-weighted returns diverge (good contribution
 /// timing lifts MWR above the investments' own TWR).
+/// `implicit_prices` makes the first buy's cost the 2021-01-01 price, which the
+/// time-weighted return values the holding at; BQL and the returns report read
+/// `price` directives only (#3393).
 const LEDGER_TIMING: &str = r#"option "operating_currency" "USD"
+plugin "beancount.plugins.implicit_prices"
 
 2021-01-01 open Assets:Bank
 2021-01-01 open Assets:Broker:Stock

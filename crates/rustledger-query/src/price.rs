@@ -5,7 +5,7 @@
 
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
-use rustledger_core::{Amount, Directive, NaiveDate, Price as PriceDirective, Transaction};
+use rustledger_core::{Amount, Directive, NaiveDate, Price as PriceDirective};
 
 /// A price entry.
 ///
@@ -21,16 +21,6 @@ pub struct PriceEntry {
     pub price: Decimal,
     /// Quote currency.
     pub currency: rustledger_core::Currency,
-    /// `true` if sourced from an explicit `Price` directive (or a
-    /// plugin-emitted one — same shape after plugin runs); `false` if
-    /// derived from a transaction posting in the executor's pass-2
-    /// fallback. The `#prices` BQL table filters to `explicit: true`
-    /// to match `bean-query`, which only surfaces explicit Price
-    /// directives. Internal price lookups (`get_price`, `getprice()`
-    /// BQL function) still see all entries — that preserves the
-    /// rustledger UX extension where `VALUE()` works without the
-    /// `implicit_prices` plugin being declared (issues #567, #593).
-    pub explicit: bool,
 }
 
 /// Database of currency prices.
@@ -39,10 +29,9 @@ pub struct PriceEntry {
 /// split between Price *directives* and the *price map* built from
 /// them:
 ///
-/// - `prices` — the raw provenance store: every entry as declared (or
-///   extracted from a transaction), with its `explicit` flag. Feeds
-///   the `#prices` BQL table, `len()`, and the two-pass dedup gating
-///   (#1006). Never mirrored or deduplicated.
+/// - `prices` — the raw store: every `Price` directive as declared
+///   (user-written or plugin-inserted). Feeds the `#prices` BQL table
+///   and `len()`. Never mirrored or deduplicated.
 /// - `lookup` — the conversion index every price lookup reads, built
 ///   from the raw entries by a faithful port of beancount's
 ///   `build_price_map` merge (see `rebuild_lookup`). Both
@@ -106,70 +95,29 @@ impl PriceDatabase {
 
     /// Build a price database from directives.
     ///
-    /// Two passes:
-    /// 1. **Explicit `Price` directives** — added unconditionally.
-    /// 2. **Implicit prices from transaction postings** — added only
-    ///    for `(base, quote, date)` tuples that don't already have an
-    ///    explicit Price entry from pass 1.
-    ///
-    /// The two-pass design fixes issue #1006: when the user enables
-    /// the `implicit_prices` plugin, it emits `Price` directives for
-    /// each priced posting; pass 1 picks those up. Pre-fix, pass 2
-    /// would then ALSO walk the same transactions and re-emit the
-    /// same implicit prices, doubling every entry. Now pass 2 sees
-    /// the explicit entry already exists and skips, so the plugin's
-    /// output is the single source of truth.
-    ///
-    /// When the plugin is NOT enabled (the rustledger-extension case
-    /// from #567 / #593 — `VALUE()` should work on implicit-priced
-    /// transactions automatically), pass 1 adds nothing for those
-    /// dates and pass 2 fills them in. Net effect: implicit prices
-    /// are reachable from BQL without requiring the user to wire up
-    /// a plugin, but never doubled when the plugin IS wired up.
-    ///
-    /// **Behavior note**: an explicit `Price` directive *suppresses*
-    /// any divergent transaction-derived implicit price on the same
-    /// `(base, quote, date)`. This is intentional — explicit Price is
-    /// authoritative — but a behavior change vs pre-#1015, where a
-    /// user-written `2024-01-15 price ABC 1.40 EUR` plus a transaction
-    /// emitting ABC@EUR with a different value on the same date would
-    /// have stored both. Now only the explicit value survives. In
-    /// practice this only surfaces with hand-authored conflicts.
-    ///
-    /// **Provenance tagging** (issue #1048): each entry stores
-    /// `explicit: bool`. Pass-1 entries are `true`, pass-2
-    /// transaction-derived entries are `false`. The `#prices` BQL
-    /// table filters to `explicit: true` via `iter_explicit_entries`
-    /// to match `bean-query`, which only surfaces real `Price`
-    /// directives. Internal `get_price` / `convert` lookups see
-    /// both kinds — that's how `VALUE()` keeps working without the
-    /// `implicit_prices` plugin being declared.
+    /// Reads `Price` directives only — the user-written ones and any a
+    /// plugin inserted (the `implicit_prices` plugin turns each priced
+    /// posting into a `Price` directive). Like beancount's
+    /// `build_price_map`, transaction postings are never read: a
+    /// posting's `@` / `@@` price or cost feeds `convert()` / `value()`
+    /// only when the ledger declares
+    /// `plugin "beancount.plugins.implicit_prices"` (issue #3393, which
+    /// removed the transaction-derived fallback added for #567 / #593).
     pub fn from_directives(directives: &[Directive]) -> Self {
-        let mut db = Self::new();
+        Self::from_prices(directives.iter())
+    }
 
-        // Pass 1: explicit Price directives.
+    /// Build a price database from the `Price` directives among
+    /// `directives`, ignoring every other kind (see
+    /// [`Self::from_directives`]).
+    pub fn from_prices<'a>(directives: impl IntoIterator<Item = &'a Directive>) -> Self {
+        let mut db = Self::new();
         for directive in directives {
             if let Directive::Price(price) = directive {
                 db.add_price(price);
             }
         }
-
-        // Snapshot the explicit `(base, quote, date)` tuples — pass 2
-        // skips any transaction-derived price that would land on one
-        // of these (the plugin already filled it in via pass 1).
-        let explicit = db.snapshot_keys();
-
-        // Pass 2: implicit prices from transactions, gated on the
-        // explicit set.
-        for directive in directives {
-            if let Directive::Transaction(txn) = directive {
-                db.add_implicit_prices_from_transaction(txn, &explicit);
-            }
-        }
-
-        // Sort all price lists by date
         db.sort_prices();
-
         db
     }
 
@@ -287,15 +235,11 @@ impl PriceDatabase {
     }
 
     /// Add a price directive to the database.
-    ///
-    /// Marks the entry as `explicit: true` — these entries surface in
-    /// the `#prices` BQL table.
     pub fn add_price(&mut self, price: &PriceDirective) {
         let entry = PriceEntry {
             date: price.date,
             price: price.amount.number,
             currency: price.amount.currency.clone(),
-            explicit: true,
         };
 
         self.raw_seq.push(RawPrice {
@@ -306,126 +250,6 @@ impl PriceDatabase {
         });
         self.prices
             .entry(price.currency.clone())
-            .or_default()
-            .push(entry);
-    }
-
-    /// Snapshot every `(base, quote, date)` tuple currently in the
-    /// database. **Internal helper for the two-pass build only** —
-    /// the result reflects whatever is in the DB at the moment of the
-    /// call; it is "explicit" only because callers invoke it after
-    /// pass 1 (which adds explicit `Price` directives) and before
-    /// pass 2 (which adds transaction-derived implicit prices). See
-    /// [`Self::from_directives`] for the protocol.
-    pub(crate) fn snapshot_keys(
-        &self,
-    ) -> std::collections::HashSet<(
-        rustledger_core::Currency,
-        rustledger_core::Currency,
-        NaiveDate,
-    )> {
-        self.prices
-            .iter()
-            .flat_map(|(base, entries)| {
-                let base = base.clone();
-                entries
-                    .iter()
-                    .map(move |e| (base.clone(), e.currency.clone(), e.date))
-            })
-            .collect()
-    }
-
-    /// Add implicit prices from a transaction's postings, skipping
-    /// any `(base, quote, date)` tuple already present in `explicit`.
-    ///
-    /// Delegates per-posting price math to
-    /// [`rustledger_core::extract_per_unit_price`] — the same helper
-    /// used by the native `implicit_prices` plugin
-    /// (`rustledger_plugin::native::plugins::implicit_prices`), so the
-    /// numeric output of both paths stays in sync (issue #992 was the
-    /// pre-shared-helper version where they drifted on `@@` handling).
-    ///
-    /// The `explicit` parameter is the set of `(base, quote, date)`
-    /// tuples already supplied by explicit `Price` directives. When
-    /// the `implicit_prices` plugin runs, it emits Price directives
-    /// for each priced posting, populating this set; pass 2 then
-    /// skips those tuples to avoid the duplication described in
-    /// issue #1006.
-    pub(crate) fn add_implicit_prices_from_transaction(
-        &mut self,
-        txn: &Transaction,
-        explicit: &std::collections::HashSet<(
-            rustledger_core::Currency,
-            rustledger_core::Currency,
-            NaiveDate,
-        )>,
-    ) {
-        for posting in &txn.postings {
-            let Some(units) = posting.amount() else {
-                continue;
-            };
-
-            // Build the helper's annotation descriptor only when both
-            // an amount and currency are available; the helper pairs
-            // the returned per-unit value with the matching currency
-            // by construction.
-            let annotation = posting.price.as_deref().and_then(|annotation| {
-                let amount = annotation.amount()?;
-                Some((
-                    !annotation.is_unit(),
-                    amount.number,
-                    amount.currency.clone(),
-                ))
-            });
-            let cost = posting.cost.as_deref().and_then(|c| {
-                let currency = c.currency.clone()?;
-                Some((c.number, currency))
-            });
-
-            let Some((per_unit, quote)) =
-                rustledger_core::extract_per_unit_price(units.number, annotation, cost)
-            else {
-                continue;
-            };
-
-            // Skip if an explicit Price directive already covers this
-            // (base, quote, date) tuple — the plugin's emission is
-            // authoritative and pass 2 must not duplicate.
-            if explicit.contains(&(units.currency.clone(), quote.clone(), txn.date)) {
-                continue;
-            }
-
-            self.add_implicit_price(txn.date, &units.currency, per_unit, &quote);
-        }
-    }
-
-    /// Add an implicit price entry.
-    ///
-    /// Marks the entry as `explicit: false` — internal lookups still
-    /// see it, but the `#prices` BQL table hides it (matches
-    /// bean-query, which only shows explicit Price directives).
-    fn add_implicit_price(
-        &mut self,
-        date: NaiveDate,
-        base_currency: &rustledger_core::Currency,
-        price: Decimal,
-        quote_currency: &rustledger_core::Currency,
-    ) {
-        let entry = PriceEntry {
-            date,
-            price,
-            currency: quote_currency.clone(),
-            explicit: false,
-        };
-
-        self.raw_seq.push(RawPrice {
-            base: base_currency.clone(),
-            quote: quote_currency.clone(),
-            date,
-            rate: price,
-        });
-        self.prices
-            .entry(base_currency.clone())
             .or_default()
             .push(entry);
     }
@@ -653,22 +477,14 @@ impl PriceDatabase {
         self.prices.is_empty()
     }
 
-    /// Iterate over explicit price entries only — those sourced from
-    /// `Price` directives (either user-written or plugin-emitted).
-    /// Excludes transaction-derived entries added by the executor's
-    /// pass-2 fallback. Used by the `#prices` BQL table to match
-    /// `bean-query`'s behavior.
-    ///
-    /// For internal price *lookups* (e.g. `VALUE()`, `getprice()`),
-    /// use `get_price` / `convert` / `convert_latest` — those walk
-    /// the underlying entries without filtering, which preserves the
-    /// rustledger UX extension where implicit prices are usable for
-    /// conversion without declaring the `implicit_prices` plugin.
-    pub fn iter_explicit_entries(&self) -> impl Iterator<Item = (&str, NaiveDate, Decimal, &str)> {
+    /// Iterate over every price entry as `(base, date, price, quote)`,
+    /// grouped by base currency in no particular order. Each entry is
+    /// one `Price` directive (user-written or plugin-inserted); the
+    /// `#prices` BQL table is built from these.
+    pub fn iter_entries(&self) -> impl Iterator<Item = (&str, NaiveDate, Decimal, &str)> {
         self.prices.iter().flat_map(|(base, entries)| {
             entries
                 .iter()
-                .filter(|e| e.explicit)
                 .map(move |e| (base.as_str(), e.date, e.price, e.currency.as_str()))
         })
     }
@@ -971,206 +787,69 @@ mod tests {
     }
 
     // ============================================================================
-    // Implicit-price extraction tests
+    // Transaction postings never feed the database (issue #3393)
     // ============================================================================
     //
-    // `from_directives` does TWO passes:
-    //   1. Add explicit `Price` directives.
-    //   2. Walk Transaction postings; extract implicit prices ONLY for
-    //      `(base, quote, date)` tuples not already covered by pass 1.
-    //
-    // This preserves the rustledger extension from #567 / #593 (BQL
-    // `VALUE()` works on implicit-priced transactions automatically,
-    // without requiring the `implicit_prices` plugin) AND fixes the
-    // duplication from #1006 (when the plugin IS enabled, its emitted
-    // Price directives suppress the same-tuple BQL extraction).
+    // Beancount's `build_price_map` reads `Price` entries only. A
+    // posting's `@` / `@@` price or cost reaches it only once the
+    // `implicit_prices` plugin has inserted a `Price` directive for it,
+    // so `from_directives` ignores transactions entirely.
 
-    /// Transaction with `@` annotation, no plugin → BQL extracts the
-    /// implicit price (no explicit Price directive to suppress it).
-    /// Preserves the #567/#593 rustledger-extension behavior.
+    /// The posting shapes the `implicit_prices` plugin turns into a
+    /// price — `@`, `@@`, cost only, cost plus `@` — add nothing to the
+    /// database without that plugin.
     #[test]
-    fn test_implicit_price_from_annotation() {
+    fn test_from_directives_ignores_transaction_prices() {
         use rustledger_core::{CostSpec, Posting, PriceAnnotation, Transaction};
 
-        let txn = Transaction::new(date(2024, 1, 15), "Sell stock")
-            .with_synthesized_posting(
-                Posting::new("Assets:Stocks", Amount::new(dec!(-5), "ABC"))
-                    .with_cost(
-                        CostSpec::default()
-                            .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(1.25) })
-                            .with_currency("EUR"),
-                    )
-                    .with_price(PriceAnnotation::unit(Amount::new(dec!(1.40), "EUR"))),
-            )
-            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(dec!(7.00), "EUR")));
-
-        let db = PriceDatabase::from_directives(&[Directive::Transaction(txn)]);
-        assert_eq!(
-            db.get_price("ABC", "EUR", date(2024, 1, 15)),
-            Some(dec!(1.40))
-        );
-    }
-
-    /// Cost spec only, no annotation → cost-derived implicit price.
-    #[test]
-    fn test_implicit_price_from_cost_only() {
-        use rustledger_core::{CostSpec, Posting, Transaction};
-
-        let txn = Transaction::new(date(2024, 1, 10), "Buy stock")
-            .with_synthesized_posting(
-                Posting::new("Assets:Stocks", Amount::new(dec!(10), "XYZ")).with_cost(
-                    CostSpec::default()
-                        .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(50.00) })
-                        .with_currency("USD"),
-                ),
-            )
-            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(dec!(-500), "USD")));
-
-        let db = PriceDatabase::from_directives(&[Directive::Transaction(txn)]);
-        assert_eq!(
-            db.get_price("XYZ", "USD", date(2024, 1, 10)),
-            Some(dec!(50.00))
-        );
-    }
-
-    /// `@@` total annotation — divided by units. Pins the #992 fix
-    /// is preserved end-to-end through the BQL extraction path.
-    #[test]
-    fn test_implicit_price_from_total_annotation() {
-        use rustledger_core::{Posting, PriceAnnotation, Transaction};
-
-        let txn = Transaction::new(date(2024, 1, 15), "Sell")
-            .with_synthesized_posting(
-                Posting::new("Assets:Stocks", Amount::new(dec!(-10), "ABC"))
-                    .with_price(PriceAnnotation::total(Amount::new(dec!(1500), "USD"))),
-            )
-            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(dec!(1500), "USD")));
-
-        let db = PriceDatabase::from_directives(&[Directive::Transaction(txn)]);
-        // 1500 USD / 10 = 150 USD per unit
-        assert_eq!(
-            db.get_price("ABC", "USD", date(2024, 1, 15)),
-            Some(dec!(150))
-        );
-    }
-
-    /// Both annotation and cost present — annotation wins.
-    #[test]
-    fn test_implicit_price_annotation_takes_priority_over_cost() {
-        use rustledger_core::{CostSpec, Posting, PriceAnnotation, Transaction};
-
-        let txn = Transaction::new(date(2024, 1, 15), "Sell")
-            .with_synthesized_posting(
-                Posting::new("Assets:Stocks", Amount::new(dec!(-5), "ABC"))
-                    .with_cost(
-                        CostSpec::default()
-                            .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(1.25) })
-                            .with_currency("EUR"),
-                    )
-                    .with_price(PriceAnnotation::unit(Amount::new(dec!(1.40), "EUR"))),
-            )
-            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(dec!(7.00), "EUR")));
-
-        let db = PriceDatabase::from_directives(&[Directive::Transaction(txn)]);
-        assert_eq!(
-            db.get_price("ABC", "EUR", date(2024, 1, 15)),
-            Some(dec!(1.40))
-        );
-    }
-
-    /// Zero-units `@@` falls through to cost — regression for the
-    /// currency-pairing fix in #997 on the BQL path.
-    #[test]
-    fn test_implicit_price_zero_units_total_annotation_uses_cost_currency() {
-        use rustledger_core::{CostSpec, Posting, PriceAnnotation, Transaction};
-
-        let txn = Transaction::new(date(2024, 1, 15), "Close position").with_synthesized_posting(
-            Posting::new("Assets:Stocks", Amount::new(dec!(0), "ABC"))
-                .with_cost(
-                    CostSpec::default()
-                        .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(50) })
-                        .with_currency("USD"),
-                )
-                .with_price(PriceAnnotation::total(Amount::new(dec!(100), "EUR"))),
-        );
-
-        let db = PriceDatabase::from_directives(&[Directive::Transaction(txn)]);
-        assert_eq!(
-            db.get_price("ABC", "USD", date(2024, 1, 15)),
-            Some(dec!(50))
-        );
-        // ABC→EUR has no path; the (50, EUR) bug from #997 stays fixed.
-        assert_eq!(db.get_price("ABC", "EUR", date(2024, 1, 15)), None);
-    }
-
-    /// Combined explicit + implicit on different dates: explicit
-    /// price for an earlier date, implicit price (from transaction)
-    /// for the later date. Both reachable.
-    #[test]
-    fn test_implicit_price_combined_with_explicit() {
-        use rustledger_core::{CostSpec, Posting, PriceAnnotation, Transaction};
-
-        let explicit = PriceDirective {
-            date: date(2024, 1, 10),
-            currency: "ABC".into(),
-            amount: Amount::new(dec!(1.30), "EUR"),
-            meta: Default::default(),
+        let per_unit_cost = |value| {
+            CostSpec::default()
+                .with_number(rustledger_core::CostNumber::PerUnit { value })
+                .with_currency("EUR")
         };
-        let txn = Transaction::new(date(2024, 1, 15), "Sell")
-            .with_synthesized_posting(
-                Posting::new("Assets:Stocks", Amount::new(dec!(-5), "ABC"))
-                    .with_cost(
-                        CostSpec::default()
-                            .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(1.25) })
-                            .with_currency("EUR"),
-                    )
-                    .with_price(PriceAnnotation::unit(Amount::new(dec!(1.40), "EUR"))),
-            )
-            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(dec!(7.00), "EUR")));
-
-        let directives = vec![Directive::Price(explicit), Directive::Transaction(txn)];
-        let db = PriceDatabase::from_directives(&directives);
-        assert_eq!(
-            db.get_price("ABC", "EUR", date(2024, 1, 10)),
-            Some(dec!(1.30))
-        );
-        assert_eq!(db.get_latest_price("ABC", "EUR"), Some(dec!(1.40)));
-    }
-
-    // ============================================================================
-    // Issue #1006 regression — duplication when plugin runs
-    // ============================================================================
-
-    /// Plugin-emitted Price directive on the same `(base, quote, date)`
-    /// as a transaction's implicit price → exactly ONE entry in the DB.
-    /// Pre-fix this would have doubled (the BQL pass would re-extract
-    /// the same price the plugin already emitted).
-    #[test]
-    fn test_plugin_emitted_price_suppresses_bql_extraction_for_same_tuple() {
-        use rustledger_core::{CostSpec, Posting, PriceAnnotation, Transaction};
-
         let directives = vec![
-            // Simulates `implicit_prices` plugin output.
-            Directive::Price(PriceDirective {
-                date: date(2024, 1, 15),
-                currency: "ABC".into(),
-                amount: Amount::new(dec!(1.40), "EUR"),
-                meta: Default::default(),
-            }),
-            // The original transaction the plugin derived from — still
-            // in the directive list, since plugins append rather than
-            // replace.
+            // `@` per-unit annotation.
             Directive::Transaction(
-                Transaction::new(date(2024, 1, 15), "Sell stock")
+                Transaction::new(date(2024, 1, 15), "At")
                     .with_synthesized_posting(
-                        Posting::new("Assets:Stocks", Amount::new(dec!(-5), "ABC"))
-                            .with_cost(
-                                CostSpec::default()
-                                    .with_number(rustledger_core::CostNumber::PerUnit {
-                                        value: dec!(1.25),
-                                    })
-                                    .with_currency("EUR"),
-                            )
+                        Posting::new("Assets:Euro", Amount::new(dec!(100), "EUR"))
+                            .with_price(PriceAnnotation::unit(Amount::new(dec!(1.10), "USD"))),
+                    )
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Cash",
+                        Amount::new(dec!(-110.00), "USD"),
+                    )),
+            ),
+            // `@@` total annotation.
+            Directive::Transaction(
+                Transaction::new(date(2024, 1, 15), "AtAt")
+                    .with_synthesized_posting(
+                        Posting::new("Assets:Stocks", Amount::new(dec!(-10), "ABC"))
+                            .with_price(PriceAnnotation::total(Amount::new(dec!(1500), "USD"))),
+                    )
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Cash",
+                        Amount::new(dec!(1500), "USD"),
+                    )),
+            ),
+            // Cost only.
+            Directive::Transaction(
+                Transaction::new(date(2024, 1, 10), "Cost")
+                    .with_synthesized_posting(
+                        Posting::new("Assets:Stocks", Amount::new(dec!(10), "XYZ"))
+                            .with_cost(per_unit_cost(dec!(50.00))),
+                    )
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Cash",
+                        Amount::new(dec!(-500.00), "EUR"),
+                    )),
+            ),
+            // Cost plus `@`.
+            Directive::Transaction(
+                Transaction::new(date(2024, 1, 15), "Cost and price")
+                    .with_synthesized_posting(
+                        Posting::new("Assets:Stocks", Amount::new(dec!(-5), "DEF"))
+                            .with_cost(per_unit_cost(dec!(1.25)))
                             .with_price(PriceAnnotation::unit(Amount::new(dec!(1.40), "EUR"))),
                     )
                     .with_synthesized_posting(Posting::new(
@@ -1179,32 +858,73 @@ mod tests {
                     )),
             ),
         ];
+
         let db = PriceDatabase::from_directives(&directives);
 
+        assert!(db.is_empty());
+        assert_eq!(db.len(), 0);
+        assert_eq!(db.get_price("EUR", "USD", date(2024, 1, 15)), None);
+        assert_eq!(db.get_price("ABC", "USD", date(2024, 1, 15)), None);
+        assert_eq!(db.get_price("XYZ", "EUR", date(2024, 1, 10)), None);
+        assert_eq!(db.get_price("DEF", "EUR", date(2024, 1, 15)), None);
         assert_eq!(
-            db.len(),
-            1,
-            "exactly one ABC→EUR entry; pre-fix this would be 2 (plugin + BQL)"
+            db.convert_latest(&Amount::new(dec!(100), "EUR"), "USD"),
+            None
         );
+    }
+
+    /// A transaction's `@` price does not override or add to a `price`
+    /// directive: the latest rate is the directive's, even though the
+    /// transaction is later and priced differently.
+    #[test]
+    fn test_from_directives_transaction_price_does_not_shadow_directive() {
+        use rustledger_core::{Posting, PriceAnnotation, Transaction};
+
+        let directives = vec![
+            Directive::Price(PriceDirective {
+                date: date(2024, 1, 10),
+                currency: "ABC".into(),
+                amount: Amount::new(dec!(1.30), "EUR"),
+                meta: Default::default(),
+            }),
+            Directive::Transaction(
+                Transaction::new(date(2024, 1, 15), "Sell")
+                    .with_synthesized_posting(
+                        Posting::new("Assets:Stocks", Amount::new(dec!(-5), "ABC"))
+                            .with_price(PriceAnnotation::unit(Amount::new(dec!(1.40), "EUR"))),
+                    )
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Cash",
+                        Amount::new(dec!(7.00), "EUR"),
+                    )),
+            ),
+        ];
+
+        let db = PriceDatabase::from_directives(&directives);
+
+        assert_eq!(db.len(), 1);
+        assert_eq!(db.get_latest_price("ABC", "EUR"), Some(dec!(1.30)));
         assert_eq!(
             db.get_price("ABC", "EUR", date(2024, 1, 15)),
-            Some(dec!(1.40))
+            Some(dec!(1.30))
         );
     }
 
-    /// Two separate transactions on the same date emitting the same
-    /// implicit price — both legitimate, both should remain. Pre-fix
-    /// these were already kept (no dedup at insert) — verify the
-    /// new two-pass design preserves that.
+    /// With the `implicit_prices` plugin, its output — one Price
+    /// directive per priced posting, appended next to the transactions
+    /// it came from — is exactly what the database holds: two
+    /// transactions on the same date at the same price give two
+    /// entries (as bean-query's `#prices` shows, #1006), and the
+    /// transactions themselves add none.
     #[test]
-    fn test_two_transactions_same_date_same_price_both_kept() {
+    fn test_from_directives_counts_plugin_prices_once() {
         use rustledger_core::{CostSpec, Posting, Transaction};
 
-        let directives = vec![
+        let sale = |narration, units, cash| {
             Directive::Transaction(
-                Transaction::new(date(2017, 12, 15), "Sale 1")
+                Transaction::new(date(2017, 12, 15), narration)
                     .with_synthesized_posting(
-                        Posting::new("Assets:Stock", Amount::new(dec!(-10), "BAM")).with_cost(
+                        Posting::new("Assets:Stock", Amount::new(units, "BAM")).with_cost(
                             CostSpec::default()
                                 .with_number(rustledger_core::CostNumber::PerUnit {
                                     value: dec!(0.5113),
@@ -1214,114 +934,28 @@ mod tests {
                     )
                     .with_synthesized_posting(Posting::new(
                         "Assets:Cash",
-                        Amount::new(dec!(5.113), "EUR"),
+                        Amount::new(cash, "EUR"),
                     )),
-            ),
-            Directive::Transaction(
-                Transaction::new(date(2017, 12, 15), "Sale 2")
-                    .with_synthesized_posting(
-                        Posting::new("Assets:Stock", Amount::new(dec!(-20), "BAM")).with_cost(
-                            CostSpec::default()
-                                .with_number(rustledger_core::CostNumber::PerUnit {
-                                    value: dec!(0.5113),
-                                })
-                                .with_currency("EUR"),
-                        ),
-                    )
-                    .with_synthesized_posting(Posting::new(
-                        "Assets:Cash",
-                        Amount::new(dec!(10.226), "EUR"),
-                    )),
-            ),
-        ];
-        let db = PriceDatabase::from_directives(&directives);
-
-        // Both transactions emit BAM→EUR at 0.5113 on the same date.
-        // No explicit Price suppresses pass 2 → both kept (BQL extracts
-        // both since neither is in `explicit`).
-        assert_eq!(
-            db.len(),
-            2,
-            "two distinct transactions both emit implicit prices on the same date"
-        );
-    }
-
-    /// The actual 2017-12-15 case from issue #1006: the
-    /// `implicit_prices` plugin runs and emits one Price directive per
-    /// priced posting (NOT one per unique tuple). When two distinct
-    /// transactions on the same date emit the same `(base, quote)`
-    /// pair, the plugin produces two Price directives — pass 1 keeps
-    /// both, pass 2 skips both transactions (the tuple is in
-    /// `explicit`). Net: two entries, matching what `bean-query`
-    /// shows for that date. Pins the plugin+multi-txn interaction
-    /// that the original PR's tests left implicit.
-    #[test]
-    fn test_plugin_emits_per_posting_two_txns_same_tuple_both_kept() {
-        use rustledger_core::{CostSpec, Posting, Transaction};
-
-        let directives = vec![
-            // Plugin output: one Price per priced posting. Two
-            // postings on the same date with the same (base, quote)
-            // → two Price directives at the same tuple.
+            )
+        };
+        let plugin_price = || {
             Directive::Price(PriceDirective {
                 date: date(2017, 12, 15),
                 currency: "BAM".into(),
                 amount: Amount::new(dec!(0.5113), "EUR"),
                 meta: Default::default(),
-            }),
-            Directive::Price(PriceDirective {
-                date: date(2017, 12, 15),
-                currency: "BAM".into(),
-                amount: Amount::new(dec!(0.5113), "EUR"),
-                meta: Default::default(),
-            }),
-            // The original transactions the plugin derived from.
-            // Pass 2 must skip both (the (BAM, EUR, 2017-12-15) tuple
-            // is already in `explicit` from pass 1's first add).
-            Directive::Transaction(
-                Transaction::new(date(2017, 12, 15), "Sale 1")
-                    .with_synthesized_posting(
-                        Posting::new("Assets:Stock", Amount::new(dec!(-10), "BAM")).with_cost(
-                            CostSpec::default()
-                                .with_number(rustledger_core::CostNumber::PerUnit {
-                                    value: dec!(0.5113),
-                                })
-                                .with_currency("EUR"),
-                        ),
-                    )
-                    .with_synthesized_posting(Posting::new(
-                        "Assets:Cash",
-                        Amount::new(dec!(5.113), "EUR"),
-                    )),
-            ),
-            Directive::Transaction(
-                Transaction::new(date(2017, 12, 15), "Sale 2")
-                    .with_synthesized_posting(
-                        Posting::new("Assets:Stock", Amount::new(dec!(-20), "BAM")).with_cost(
-                            CostSpec::default()
-                                .with_number(rustledger_core::CostNumber::PerUnit {
-                                    value: dec!(0.5113),
-                                })
-                                .with_currency("EUR"),
-                        ),
-                    )
-                    .with_synthesized_posting(Posting::new(
-                        "Assets:Cash",
-                        Amount::new(dec!(10.226), "EUR"),
-                    )),
-            ),
+            })
+        };
+        let directives = vec![
+            plugin_price(),
+            plugin_price(),
+            sale("Sale 1", dec!(-10), dec!(5.113)),
+            sale("Sale 2", dec!(-20), dec!(10.226)),
         ];
+
         let db = PriceDatabase::from_directives(&directives);
 
-        // Two entries — both from pass 1 (the plugin), zero from
-        // pass 2 (gated). Pre-#1015 fix this would have been four
-        // (2 plugin + 2 BQL re-extraction). Mirrors the bean-query
-        // behavior reported in the issue.
-        assert_eq!(
-            db.len(),
-            2,
-            "plugin emits one Price per priced posting; pass 2 must skip both transactions"
-        );
+        assert_eq!(db.len(), 2);
         assert_eq!(
             db.get_price("BAM", "EUR", date(2017, 12, 15)),
             Some(dec!(0.5113))
@@ -1452,39 +1086,21 @@ mod tests {
         assert_eq!(db.get_price("USD", "OPT", date(2026, 7, 12)), None);
     }
 
-    /// End-to-end #1759 shape via `from_directives`: implicit prices
-    /// from transaction postings in BOTH directions, newest declared
-    /// as the inverse (`-18.68 GBP @ 1.2655 USD`), exactly like the
-    /// issue's Format C / Format D pair.
+    /// End-to-end #1759 shape via `from_directives`: the Price
+    /// directives the `implicit_prices` plugin emits for the issue's
+    /// Format C (`12.70 USD @@ 9.49 GBP`, USD→GBP on the 12th) and
+    /// Format D (`-18.68 GBP @ 1.2655 USD`, GBP→USD on the 13th). The
+    /// newer one, declared as the inverse, wins.
     #[test]
-    fn test_implicit_inverse_price_wins_by_date() {
-        use rustledger_core::{Posting, PriceAnnotation, Transaction};
-
+    fn test_plugin_inverse_price_wins_by_date() {
         let directives = vec![
-            // Format C: 12.70 USD @@ 9.49 GBP → USD→GBP on the 12th.
-            Directive::Transaction(
-                Transaction::new(date(2026, 7, 12), "Format C")
-                    .with_synthesized_posting(Posting::new(
-                        "Assets:Checking",
-                        Amount::new(dec!(-9.49), "GBP"),
-                    ))
-                    .with_synthesized_posting(
-                        Posting::new("Expenses:Test", Amount::new(dec!(12.70), "USD"))
-                            .with_price(PriceAnnotation::total(Amount::new(dec!(9.49), "GBP"))),
-                    ),
-            ),
-            // Format D: -18.68 GBP @ 1.2655 USD → GBP→USD on the 13th.
-            Directive::Transaction(
-                Transaction::new(date(2026, 7, 13), "Format D")
-                    .with_synthesized_posting(
-                        Posting::new("Assets:Checking", Amount::new(dec!(-18.68), "GBP"))
-                            .with_price(PriceAnnotation::unit(Amount::new(dec!(1.2655), "USD"))),
-                    )
-                    .with_synthesized_posting(Posting::new(
-                        "Expenses:Test",
-                        Amount::new(dec!(23.64), "USD"),
-                    )),
-            ),
+            Directive::Price(price(
+                date(2026, 7, 12),
+                "USD",
+                dec!(9.49) / dec!(12.70),
+                "GBP",
+            )),
+            Directive::Price(price(date(2026, 7, 13), "GBP", dec!(1.2655), "USD")),
         ];
         let db = PriceDatabase::from_directives(&directives);
 
@@ -1496,7 +1112,7 @@ mod tests {
         assert_eq!(converted.number.round_dp(2), dec!(79.02));
 
         // The raw provenance store is untouched by the index build:
-        // both extracted entries remain, in their declared directions.
+        // both entries remain, in their declared directions.
         assert_eq!(db.len(), 2);
     }
 

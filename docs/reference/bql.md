@@ -457,6 +457,12 @@ skips the `NULL` ones; and, deliberately unlike bean-query, `convert` refuses a
 date (it usually means an aggregate found no rows), and a `NULL` date in
 `convert` or `getprice` means the latest price.
 
+`convert`, `value` and `getprice` read the ledger's `price` directives, as
+bean-query does: a posting's `@` or `@@` price, or its cost, is not a price
+until `plugin "beancount.plugins.implicit_prices"` turns it into one. Without
+the plugin, `100 EUR @ 1.10 USD` alone leaves `convert(position, 'USD')` at
+`100 EUR`; with it, the result is `110.00 USD`.
+
 `str(x)` renders any value as text. A position or inventory reads as Python
 prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,
 `(10 USD, 3 EUR)`, and `()` for an empty one. A set, metadata or an `entry`

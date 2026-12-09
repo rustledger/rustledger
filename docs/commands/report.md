@@ -333,7 +333,9 @@ Time-weighted return    6.24%
 > boundary cash flow to the reporting currency. (A missing price at an
 > *intermediate* cash-flow date is less fatal: it degrades the time-weighted
 > return to `n/a` while the rest of the summary is still reported.) Provide
-> `price` directives to cover your holdings at the report date.
+> `price` directives to cover your holdings at the report date, or declare
+> `plugin "beancount.plugins.implicit_prices"` to make each priced posting's
+> `@` price (or cost) a price.
 
 #### What the report computes over
 

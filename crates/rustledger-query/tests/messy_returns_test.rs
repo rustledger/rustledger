@@ -31,7 +31,9 @@ fn amt(n: Decimal, ccy: &str) -> Amount {
     Amount::new(n, ccy)
 }
 
-/// A `{per_unit USD}` cost spec (also seeds an implicit price at the txn date).
+/// A `{per_unit USD}` cost spec. It is not a price: the returns engine reads
+/// `price` directives only (#3393), so a test that needs the buy-date price
+/// lists the one `implicit_prices` would insert.
 fn cost(per_unit: Decimal) -> CostSpec {
     CostSpec::empty()
         .with_number(CostNumber::PerUnit { value: per_unit })
@@ -148,6 +150,9 @@ fn falling_prices_give_a_real_negative_return_not_a_crash() {
                 Posting::new("Assets:Bank", amt(dec!(-1000), "USD")),
             ],
         ),
+        // The buy-date price `implicit_prices` inserts from the cost; the
+        // time-weighted return values the holding at each flow.
+        Directive::Price(Price::new(d(2020, 1, 1), "AAPL", amt(dec!(100), "USD"))),
         Directive::Price(Price::new(d(2021, 1, 1), "AAPL", amt(dec!(50), "USD"))),
     ];
     let r = scope_returns(&dirs, &broker_scope(), "USD", d(2021, 1, 1))

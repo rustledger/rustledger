@@ -89,7 +89,7 @@ rustledger is a pure Rust implementation of Beancount, the double-entry bookkeep
 
 ## Architecture
 
-The project is a Cargo workspace with 21 crates plus editor extensions:
+The project is a Cargo workspace with 22 crates plus editor extensions:
 
 | Crate | Purpose |
 |-------|---------|
@@ -110,10 +110,11 @@ The project is a Cargo workspace with 21 crates plus editor extensions:
 | `rustledger-wasm` | WebAssembly library target |
 | `rustledger-lsp` | Language Server Protocol implementation |
 | `rustledger-ffi-wasi` | Slimmed FFI-support helpers crate reused by `rustledger-ffi-component` (loader orchestration + WIT-input construction + `compute_directive_hash`). Phase 5 (#1419) is complete: the wasip1 JSON-RPC surface AND the Directive→JSON DTO are removed; the crate is deliberately retained (its survivors are FFI glue kept out of core `rustledger-loader`). |
-| `rustledger-ffi-component` | FFI via WASI Preview 2 / Component Model (typed WIT contract, `rustledger:ledger@5.x`; the exact version is the `package` line of `wit/world.wit`): primary embedding surface, default in the rustfava embedder (#1384 Phase 4) |
+| `rustledger-ffi-component` | FFI via WASI Preview 2 / Component Model (typed WIT contract, `rustledger:ledger@5.x`; the exact version is the `package` line of `wit/world.wit`): primary embedding surface, default in the rustfava embedder (#1384 Phase 4). rustledger owns this contract, not its embedders: a change that breaks an embedder built against the previous version needs a MAJOR bump of that `package` version, which `rustledger-wit-contract` enforces on PRs and at release, and the release notes list every breaking item (RELEASING.md, "WIT contract") |
 | `rustledger-ffi-component-tests` | Parity tests for the WIT component surface (#1384) |
 | `rustledger-proptest` | Dev-only: the `config!` every property test takes its `ProptestConfig` from (committed failure seeds, env-scaled case counts; see Property tests below) |
 | `rustledger-surface-parity-tests` | Cross-surface drift guard: every ledger of the corpus through `rledger check`, WASM, the FFI component and the LSP, diagnostics compared exactly (allowlist with reasons in the test) |
+| `rustledger-wit-contract` | Dev-only: `wit-contract-check` classifies WIT changes (the Component Model validator decides, an item diff explains), fails a breaking one without a major `package` bump, and writes the release-notes list |
 
 | Package | Purpose |
 |---------|---------|

@@ -36,6 +36,59 @@ cargo install cargo-semver-checks
 cargo semver-checks check-release --feature-group all-features
 ```
 
+(That is the Rust API. The component's WIT contract *is* checked
+automatically; see below.)
+
+#### WIT contract
+
+The component's WIT contract (`crates/rustledger-ffi-component/wit/`, package
+`rustledger:ledger@X.Y.Z`) has its own version, separate from the crates', and
+rustledger owns it, not its embedders. That version is checked automatically:
+
+- **Rule.** A change that breaks an embedder built against the baseline
+  contract needs a breaking bump of the `package` version: the next MAJOR
+  (the next minor while the major is 0), with `API_VERSION` in
+  `crates/rustledger-ffi-component/src/lib.rs` to match. Breaking means what
+  the Component Model says: a removed or renamed export, function or type; any
+  changed function signature (parameter names included); any added, removed,
+  reordered or retyped record field, variant case, enum case or flag (the
+  Component Model has no record- or variant-width subtyping, so even a new
+  `option<…>` field breaks); a function added to the `host` import (the
+  embedder must now provide it). New exported functions, types and
+  interfaces, and a host function the component no longer needs, are
+  compatible. The separate `WIT version gate` ratchet still requires *some*
+  bump for any interface change; a compatible one takes a minor bump.
+- **How.** `wit-contract-check` (crate `rustledger-wit-contract`) asks
+  `wit_component::semver_check`, the Component Model validator run over two
+  synthesized components, whether the new contract can stand in for the old
+  one, and lists every changed item with the same classification. If the
+  validator rejects something the list calls compatible, its error is listed
+  as a breaking item, so the verdict is always the validator's. Doc comments
+  are ignored; a rename shows as a removal plus an addition.
+- **On every PR** touching the contract, its checker, `Cargo.lock` or
+  `ci.yml`, the `WIT contract` job compares with the merge base, and
+  `build` fails if it did not run and pass. Each breaking PR bumps the major
+  itself, as #2946 (4.0.0) and #3176 (5.0.0) did within one release.
+- **At release**, `release-build.yml`'s validate-version job compares the tag
+  with the previous release tag, refuses a breaking change without the bump
+  (dry runs included), and hands its list to the `Create Release` job, which
+  puts it into the release notes under **Breaking WIT contract changes
+  (`rustledger:ledger@<old>` -> `@<new>`)**, with the compatible additions
+  folded underneath. Nothing to write by hand; to preview it in the release
+  PR, run:
+
+  ```bash
+  cargo run -q -p rustledger-wit-contract --bin wit-contract-check -- \
+    --base "$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')"
+  ```
+
+Why: rustfava pinned v0.24.0's contract (3.11.0) and failed to start against
+v0.25.0's component (5.0.0), and nothing in this repository's process had
+said what changed. The check lists v0.24.0 -> v0.25.0 as fourteen breaking
+items (seven `builder`/`format` signatures, seven record fields), and it fails
+#2588's shape: `note-dir` gained `tags` and `links` under a minor bump
+(3.13.0 -> 3.14.0).
+
 ### 2. Bump versions
 
 Bump the Cargo surface with `cargo set-version` (in the dev shell). Do not

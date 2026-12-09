@@ -22,6 +22,7 @@ members = [
   "crates/rustledger-surface-parity-tests",
   "crates/rustledger-lsp",
   "crates/rustledger-proptest",
+  "crates/rustledger-wit-contract",
 ]
 # Exclude wasm from default builds (requires wasm32 target)
 default-members = [

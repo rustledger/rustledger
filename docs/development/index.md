@@ -103,6 +103,7 @@ rustledger/
 │   ├── rustledger-ffi-component-tests/ # Parity tests for the WIT component
 │   ├── rustledger-ffi-wasi/     # FFI helpers reused by the component
 │   ├── rustledger-surface-parity-tests/ # Every diagnostic surface against `rledger check`
+│   ├── rustledger-wit-contract/ # CI: breaking WIT changes need a major package bump
 │   └── rustledger/              # CLI binary
 ├── spec/                     # Specifications
 └── tests/                    # Integration tests

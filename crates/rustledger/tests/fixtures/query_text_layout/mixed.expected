@@ -1,0 +1,542 @@
+### QUERY: SELECT account, position ORDER BY date, account, currency, number
+          account                          position             
+----------------------------  ----------------------------------
+Assets:Bank:Checking           1234.56       USD                
+Equity:Opening-Balances       -1234.56       USD                
+Expenses:Food:Restaurants        45.50       USD                
+Liabilities:CreditCard          -45.50       USD                
+Expenses:Food:Groceries          12.345      EUR                
+Liabilities:CreditCard          -13.58       USD                
+Assets:Bank:Checking           5000.00       USD                
+Income:Salary                 -5000.00       USD                
+Assets:Bank:Checking          -7815.00       USD                
+Assets:Investments:Brokerage      2          AAPL {  155.00 USD}
+Assets:Investments:Brokerage     10          AAPL {  150.25 USD}
+Assets:Investments:Brokerage      5          GOOG { 1200.50 USD}
+Expenses:Travel                  20.00       CHF                
+Expenses:Travel                1000          JPY                
+Liabilities:CreditCard          -30.10       USD                
+Assets:Bank:Checking           -301.11       USD                
+Assets:Crypto                     0.00012345 BTC                
+Assets:Crypto                     1.5        ETH                
+Assets:Bank:Checking            480.00       USD                
+Assets:Investments:Brokerage     -3          AAPL {  150.25 USD}
+Income:Salary                   -29.25       USD                
+### QUERY: SELECT account, position, cost(position), units(position) ORDER BY date, account, currency, number
+          account                          position                 cost(position)      units(position)  
+----------------------------  ----------------------------------  ------------------  -------------------
+Assets:Bank:Checking           1234.56       USD                   1234.56       USD   1234.56       USD 
+Equity:Opening-Balances       -1234.56       USD                  -1234.56       USD  -1234.56       USD 
+Expenses:Food:Restaurants        45.50       USD                     45.50       USD     45.50       USD 
+Liabilities:CreditCard          -45.50       USD                    -45.50       USD    -45.50       USD 
+Expenses:Food:Groceries          12.345      EUR                     12.345      EUR     12.345      EUR 
+Liabilities:CreditCard          -13.58       USD                    -13.58       USD    -13.58       USD 
+Assets:Bank:Checking           5000.00       USD                   5000.00       USD   5000.00       USD 
+Income:Salary                 -5000.00       USD                  -5000.00       USD  -5000.00       USD 
+Assets:Bank:Checking          -7815.00       USD                  -7815.00       USD  -7815.00       USD 
+Assets:Investments:Brokerage      2          AAPL {  155.00 USD}    310.00       USD      2          AAPL
+Assets:Investments:Brokerage     10          AAPL {  150.25 USD}   1502.50       USD     10          AAPL
+Assets:Investments:Brokerage      5          GOOG { 1200.50 USD}   6002.50       USD      5          GOOG
+Expenses:Travel                  20.00       CHF                     20.00       CHF     20.00       CHF 
+Expenses:Travel                1000          JPY                   1000          JPY   1000          JPY 
+Liabilities:CreditCard          -30.10       USD                    -30.10       USD    -30.10       USD 
+Assets:Bank:Checking           -301.11       USD                   -301.11       USD   -301.11       USD 
+Assets:Crypto                     0.00012345 BTC                      0.00012345 BTC      0.00012345 BTC 
+Assets:Crypto                     1.5        ETH                      1.5        ETH      1.5        ETH 
+Assets:Bank:Checking            480.00       USD                    480.00       USD    480.00       USD 
+Assets:Investments:Brokerage     -3          AAPL {  150.25 USD}   -450.75       USD     -3          AAPL
+Income:Salary                   -29.25       USD                    -29.25       USD    -29.25       USD 
+### QUERY: SELECT date, flag, payee, narration, account, position ORDER BY date, account, currency, number
+   date     f     payee                                narration                                      account                          position             
+----------  -  ------------  -------------------------------------------------------------  ----------------------------  ----------------------------------
+2020-01-01  *                Opening                                                        Assets:Bank:Checking           1234.56       USD                
+2020-01-01  *                Opening                                                        Equity:Opening-Balances       -1234.56       USD                
+2020-01-05  *  Café Ünïcödé  Dinner with a quite long narration that goes on and on and on  Expenses:Food:Restaurants        45.50       USD                
+2020-01-05  *  Café Ünïcödé  Dinner with a quite long narration that goes on and on and on  Liabilities:CreditCard          -45.50       USD                
+2020-01-06  *  Market                                                                       Expenses:Food:Groceries          12.345      EUR                
+2020-01-06  *  Market                                                                       Liabilities:CreditCard          -13.58       USD                
+2020-01-10  *  Employer      Salary                                                         Assets:Bank:Checking           5000.00       USD                
+2020-01-10  *  Employer      Salary                                                         Income:Salary                 -5000.00       USD                
+2020-02-01  *                Buy stocks                                                     Assets:Bank:Checking          -7815.00       USD                
+2020-02-01  *                Buy stocks                                                     Assets:Investments:Brokerage      2          AAPL {  155.00 USD}
+2020-02-01  *                Buy stocks                                                     Assets:Investments:Brokerage     10          AAPL {  150.25 USD}
+2020-02-01  *                Buy stocks                                                     Assets:Investments:Brokerage      5          GOOG { 1200.50 USD}
+2020-02-15  *                Trip                                                           Expenses:Travel                  20.00       CHF                
+2020-02-15  *                Trip                                                           Expenses:Travel                1000          JPY                
+2020-02-15  *                Trip                                                           Liabilities:CreditCard          -30.10       USD                
+2020-03-01  *                Crypto                                                         Assets:Bank:Checking           -301.11       USD                
+2020-03-01  *                Crypto                                                         Assets:Crypto                     0.00012345 BTC                
+2020-03-01  *                Crypto                                                         Assets:Crypto                     1.5        ETH                
+2020-03-10  *                Sell                                                           Assets:Bank:Checking            480.00       USD                
+2020-03-10  *                Sell                                                           Assets:Investments:Brokerage     -3          AAPL {  150.25 USD}
+2020-03-10  *                Sell                                                           Income:Salary                   -29.25       USD                
+### QUERY: SELECT date, account, number, currency ORDER BY date, account, currency, number
+   date               account                 number      curr
+----------  ----------------------------  --------------  ----
+2020-01-01  Assets:Bank:Checking           1234.56        USD 
+2020-01-01  Equity:Opening-Balances       -1234.56        USD 
+2020-01-05  Expenses:Food:Restaurants        45.5         USD 
+2020-01-05  Liabilities:CreditCard          -45.50        USD 
+2020-01-06  Expenses:Food:Groceries          12.345       EUR 
+2020-01-06  Liabilities:CreditCard          -13.58        USD 
+2020-01-10  Assets:Bank:Checking           5000.00        USD 
+2020-01-10  Income:Salary                 -5000.00        USD 
+2020-02-01  Assets:Bank:Checking          -7815.00        USD 
+2020-02-01  Assets:Investments:Brokerage      2           AAPL
+2020-02-01  Assets:Investments:Brokerage     10           AAPL
+2020-02-01  Assets:Investments:Brokerage      5           GOOG
+2020-02-15  Expenses:Travel                  20.00        CHF 
+2020-02-15  Expenses:Travel                1000           JPY 
+2020-02-15  Liabilities:CreditCard          -30.10        USD 
+2020-03-01  Assets:Bank:Checking           -301.11105000  USD 
+2020-03-01  Assets:Crypto                     0.00012345  BTC 
+2020-03-01  Assets:Crypto                     1.5         ETH 
+2020-03-10  Assets:Bank:Checking            480.00        USD 
+2020-03-10  Assets:Investments:Brokerage     -3           AAPL
+2020-03-10  Income:Salary                   -29.25        USD 
+### QUERY: SELECT account, sum(position) GROUP BY account ORDER BY account
+          account                                                                               sum(position)                                                                  
+----------------------------  -------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                                                                                                     
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                                                                                        
+Assets:Investments:Brokerage   7 AAPL { 150.25 USD}   2 AAPL { 155.00 USD}   5 GOOG { 1200.50 USD}                                                                             
+Equity:Opening-Balances       -1234.56 USD                                                                                                                                     
+Expenses:Food:Groceries        12.345 EUR                                                                                                                                      
+Expenses:Food:Restaurants        45.50 USD                                                                                                                                     
+Expenses:Travel                20.00 CHF   1000 JPY                                                                                                                            
+Income:Salary                 -5029.25 USD                                                                                                                                     
+Liabilities:CreditCard          -89.18 USD                                                                                                                                     
+### QUERY: SELECT account, sum(position) AS total GROUP BY account ORDER BY account
+          account                                                                                   total                                                                      
+----------------------------  -------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                                                                                                     
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                                                                                        
+Assets:Investments:Brokerage   7 AAPL { 150.25 USD}   2 AAPL { 155.00 USD}   5 GOOG { 1200.50 USD}                                                                             
+Equity:Opening-Balances       -1234.56 USD                                                                                                                                     
+Expenses:Food:Groceries        12.345 EUR                                                                                                                                      
+Expenses:Food:Restaurants        45.50 USD                                                                                                                                     
+Expenses:Travel                20.00 CHF   1000 JPY                                                                                                                            
+Income:Salary                 -5029.25 USD                                                                                                                                     
+Liabilities:CreditCard          -89.18 USD                                                                                                                                     
+### QUERY: SELECT sum(position)
+                                                                  sum(position)                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------
+ 7 AAPL { 150.25 USD}   2 AAPL { 155.00 USD}   0.00012345 BTC   20.00 CHF   1.5 ETH   12.345 EUR   5 GOOG { 1200.50 USD}   1000 JPY  -7709.04 USD
+### QUERY: SELECT currency, sum(number) GROUP BY currency ORDER BY currency
+curr   sum(number)  
+----  --------------
+AAPL      9         
+BTC       0.00012345
+CHF      20.00      
+ETH       1.5       
+EUR      12.345     
+GOOG      5         
+JPY    1000         
+USD   -7709.04105000
+### QUERY: SELECT account, count(*) GROUP BY account ORDER BY account
+          account             c
+----------------------------  -
+Assets:Bank:Checking          5
+Assets:Crypto                 2
+Assets:Investments:Brokerage  4
+Equity:Opening-Balances       1
+Expenses:Food:Groceries       1
+Expenses:Food:Restaurants     1
+Expenses:Travel               2
+Income:Salary                 2
+Liabilities:CreditCard        3
+### QUERY: SELECT tags, links, narration ORDER BY date, account, currency, number
+   tags     links                             narration                          
+----------  ------  -------------------------------------------------------------
+start               Opening                                                      
+start               Opening                                                      
+food  trip  link-1  Dinner with a quite long narration that goes on and on and on
+food  trip  link-1  Dinner with a quite long narration that goes on and on and on
+                                                                                 
+                                                                                 
+                    Salary                                                       
+                    Salary                                                       
+                    Buy stocks                                                   
+                    Buy stocks                                                   
+                    Buy stocks                                                   
+                    Buy stocks                                                   
+trip                Trip                                                         
+trip                Trip                                                         
+trip                Trip                                                         
+                    Crypto                                                       
+                    Crypto                                                       
+                    Crypto                                                       
+                    Sell                                                         
+                    Sell                                                         
+                    Sell                                                         
+### QUERY: SELECT date, year, month, day ORDER BY date
+   date     year  m  da
+----------  ----  -  --
+2020-01-01  2020  1   1
+2020-01-01  2020  1   1
+2020-01-05  2020  1   5
+2020-01-05  2020  1   5
+2020-01-06  2020  1   6
+2020-01-06  2020  1   6
+2020-01-10  2020  1  10
+2020-01-10  2020  1  10
+2020-02-01  2020  2   1
+2020-02-01  2020  2   1
+2020-02-01  2020  2   1
+2020-02-01  2020  2   1
+2020-02-15  2020  2  15
+2020-02-15  2020  2  15
+2020-02-15  2020  2  15
+2020-03-01  2020  3   1
+2020-03-01  2020  3   1
+2020-03-01  2020  3   1
+2020-03-10  2020  3  10
+2020-03-10  2020  3  10
+2020-03-10  2020  3  10
+### QUERY: SELECT payee, narration WHERE payee = '' ORDER BY date, account, currency, number
+### QUERY: SELECT account, account ~ 'Expenses' AS is_expense, account ~ 'Assets' AS a ORDER BY account
+          account             is_ex    a  
+----------------------------  -----  -----
+Assets:Bank:Checking          FALSE  TRUE 
+Assets:Bank:Checking          FALSE  TRUE 
+Assets:Bank:Checking          FALSE  TRUE 
+Assets:Bank:Checking          FALSE  TRUE 
+Assets:Bank:Checking          FALSE  TRUE 
+Assets:Crypto                 FALSE  TRUE 
+Assets:Crypto                 FALSE  TRUE 
+Assets:Investments:Brokerage  FALSE  TRUE 
+Assets:Investments:Brokerage  FALSE  TRUE 
+Assets:Investments:Brokerage  FALSE  TRUE 
+Assets:Investments:Brokerage  FALSE  TRUE 
+Equity:Opening-Balances       FALSE  FALSE
+Expenses:Food:Groceries       TRUE   FALSE
+Expenses:Food:Restaurants     TRUE   FALSE
+Expenses:Travel               TRUE   FALSE
+Expenses:Travel               TRUE   FALSE
+Income:Salary                 FALSE  FALSE
+Income:Salary                 FALSE  FALSE
+Liabilities:CreditCard        FALSE  FALSE
+Liabilities:CreditCard        FALSE  FALSE
+Liabilities:CreditCard        FALSE  FALSE
+### QUERY: SELECT number, number * 2, -number ORDER BY date, account, currency, number
+    number         number * 2       -number    
+--------------  ---------------  --------------
+ 1234.56          2469.12        -1234.56      
+-1234.56         -2469.12         1234.56      
+   45.5             91.0           -45.5       
+  -45.50           -91.00           45.50      
+   12.345           24.690         -12.345     
+  -13.58           -27.16           13.58      
+ 5000.00         10000.00        -5000.00      
+-5000.00        -10000.00         5000.00      
+-7815.00        -15630.00         7815.00      
+    2                4              -2         
+   10               20             -10         
+    5               10              -5         
+   20.00            40.00          -20.00      
+ 1000             2000           -1000         
+  -30.10           -60.20           30.10      
+ -301.11105000    -602.22210000    301.11105000
+    0.00012345       0.00024690     -0.00012345
+    1.5              3.0            -1.5       
+  480.00           960.00         -480.00      
+   -3               -6               3         
+  -29.25           -58.50           29.25      
+### QUERY: SELECT account, cost_number, cost_currency, cost_date, cost_label ORDER BY date, account, currency, number
+          account             cost_nu  cos  cost_date   c
+----------------------------  -------  ---  ----------  -
+Assets:Bank:Checking                                     
+Equity:Opening-Balances                                  
+Expenses:Food:Restaurants                                
+Liabilities:CreditCard                                   
+Expenses:Food:Groceries                                  
+Liabilities:CreditCard                                   
+Assets:Bank:Checking                                     
+Income:Salary                                            
+Assets:Bank:Checking                                     
+Assets:Investments:Brokerage   155.00  USD  2020-02-01   
+Assets:Investments:Brokerage   150.25  USD  2020-02-01   
+Assets:Investments:Brokerage  1200.5   USD  2020-02-01   
+Expenses:Travel                                          
+Expenses:Travel                                          
+Liabilities:CreditCard                                   
+Assets:Bank:Checking                                     
+Assets:Crypto                                            
+Assets:Crypto                                            
+Assets:Bank:Checking                                     
+Assets:Investments:Brokerage   150.25  USD  2020-02-01   
+Income:Salary                                            
+### QUERY: SELECT meta('meta1'), entry_meta('meta1') ORDER BY date, account, currency, number
+m  entry
+-  -----
+        
+        
+   hello
+   hello
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+### QUERY: SELECT account, units(sum(position)), cost(sum(position)) GROUP BY account ORDER BY account
+          account                                                  units(sum(position))                                                                  cost(sum(position))                            
+----------------------------  ---------------------------------------------------------------------------------------------  ---------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                                                   -1401.55 USD                                                               
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                                       0.00012345 BTC   1.5 ETH                                                  
+Assets:Investments:Brokerage   9 AAPL   5 GOOG                                                                                7364.25 USD                                                               
+Equity:Opening-Balances       -1234.56 USD                                                                                   -1234.56 USD                                                               
+Expenses:Food:Groceries        12.345 EUR                                                                                     12.345 EUR                                                                
+Expenses:Food:Restaurants        45.50 USD                                                                                      45.50 USD                                                               
+Expenses:Travel                20.00 CHF   1000 JPY                                                                           20.00 CHF   1000 JPY                                                      
+Income:Salary                 -5029.25 USD                                                                                   -5029.25 USD                                                               
+Liabilities:CreditCard          -89.18 USD                                                                                     -89.18 USD                                                               
+### QUERY: SELECT date, narration WHERE FALSE
+### QUERY: SELECT length(narration), narration ORDER BY date, account, currency, number
+le                            narration                          
+--  -------------------------------------------------------------
+ 7  Opening                                                      
+ 7  Opening                                                      
+61  Dinner with a quite long narration that goes on and on and on
+61  Dinner with a quite long narration that goes on and on and on
+ 0                                                               
+ 0                                                               
+ 6  Salary                                                       
+ 6  Salary                                                       
+10  Buy stocks                                                   
+10  Buy stocks                                                   
+10  Buy stocks                                                   
+10  Buy stocks                                                   
+ 4  Trip                                                         
+ 4  Trip                                                         
+ 4  Trip                                                         
+ 6  Crypto                                                       
+ 6  Crypto                                                       
+ 6  Crypto                                                       
+ 4  Sell                                                         
+ 4  Sell                                                         
+ 4  Sell                                                         
+### QUERY: SELECT 1.5, 10, -3.25, 0.001 LIMIT 1
+1.5  10  -3.25  0.001
+---  --  -----  -----
+1.5  10  -3.25  0.001
+### QUERY: SELECT first(date), last(date), min(number), max(number)
+first(date  last(date)  min(numb  max(num
+----------  ----------  --------  -------
+2020-01-01  2020-03-10  -7815.00  5000.00
+### QUERY: SELECT account, first(position), last(position) GROUP BY account ORDER BY account
+          account                      first(position)                  last(position)       
+----------------------------  ---------------------------------  ----------------------------
+Assets:Bank:Checking           1234.56       USD                   480.00  USD               
+Assets:Crypto                     0.00012345 BTC                     1.5   ETH               
+Assets:Investments:Brokerage     10          AAPL { 150.25 USD}     -3     AAPL { 150.25 USD}
+Equity:Opening-Balances       -1234.56       USD                 -1234.56  USD               
+Expenses:Food:Groceries          12.345      EUR                    12.345 EUR               
+Expenses:Food:Restaurants        45.50       USD                    45.50  USD               
+Expenses:Travel                1000          JPY                    20.00  CHF               
+Income:Salary                 -5000.00       USD                   -29.25  USD               
+Liabilities:CreditCard          -45.50       USD                   -30.10  USD               
+### QUERY: SELECT account, number ORDER BY number, account
+          account                 number    
+----------------------------  --------------
+Assets:Bank:Checking          -7815.00      
+Income:Salary                 -5000.00      
+Equity:Opening-Balances       -1234.56      
+Assets:Bank:Checking           -301.11105000
+Liabilities:CreditCard          -45.50      
+Liabilities:CreditCard          -30.10      
+Income:Salary                   -29.25      
+Liabilities:CreditCard          -13.58      
+Assets:Investments:Brokerage     -3         
+Assets:Crypto                     0.00012345
+Assets:Crypto                     1.5       
+Assets:Investments:Brokerage      2         
+Assets:Investments:Brokerage      5         
+Assets:Investments:Brokerage     10         
+Expenses:Food:Groceries          12.345     
+Expenses:Travel                  20.00      
+Expenses:Food:Restaurants        45.5       
+Assets:Bank:Checking            480.00      
+Expenses:Travel                1000         
+Assets:Bank:Checking           1234.56      
+Assets:Bank:Checking           5000.00      
+### QUERY: SELECT parent(account), root(account, 1), leaf(account) ORDER BY date, account, currency, number
+ parent(account)    root(accoun   leaf(account)  
+------------------  -----------  ----------------
+Assets:Bank         Assets       Checking        
+Equity              Equity       Opening-Balances
+Expenses:Food       Expenses     Restaurants     
+Liabilities         Liabilities  CreditCard      
+Expenses:Food       Expenses     Groceries       
+Liabilities         Liabilities  CreditCard      
+Assets:Bank         Assets       Checking        
+Income              Income       Salary          
+Assets:Bank         Assets       Checking        
+Assets:Investments  Assets       Brokerage       
+Assets:Investments  Assets       Brokerage       
+Assets:Investments  Assets       Brokerage       
+Expenses            Expenses     Travel          
+Expenses            Expenses     Travel          
+Liabilities         Liabilities  CreditCard      
+Assets:Bank         Assets       Checking        
+Assets              Assets       Crypto          
+Assets              Assets       Crypto          
+Assets:Bank         Assets       Checking        
+Assets:Investments  Assets       Brokerage       
+Income              Income       Salary          
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses|Assets:Crypto' GROUP BY account ORDER BY account
+         account                                         sum(position)                              
+-------------------------  -------------------------------------------------------------------------
+Assets:Crypto               0.00012345 BTC   1.5 ETH                                                
+Expenses:Food:Groceries     12.345 EUR                                                              
+Expenses:Food:Restaurants   45.50 USD                                                               
+Expenses:Travel             20.00 CHF   1000 JPY                                                    
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses' GROUP BY account ORDER BY account
+         account                           sum(position)                 
+-------------------------  ----------------------------------------------
+Expenses:Food:Groceries                 12.345 EUR                       
+Expenses:Food:Restaurants                                       45.50 USD
+Expenses:Travel             20.00 CHF                1000 JPY            
+### QUERY: SELECT date, account, units(position), cost(position) WHERE cost_number IS NOT NULL ORDER BY date, account, currency, number
+   date               account             units(po  cost(positio
+----------  ----------------------------  --------  ------------
+2020-02-01  Assets:Investments:Brokerage    2 AAPL    310.00 USD
+2020-02-01  Assets:Investments:Brokerage   10 AAPL   1502.50 USD
+2020-02-01  Assets:Investments:Brokerage    5 GOOG   6002.50 USD
+2020-03-10  Assets:Investments:Brokerage   -3 AAPL   -450.75 USD
+### QUERY: SELECT account, sum(units(position)) GROUP BY account ORDER BY account
+          account                                                  sum(units(position))                                    
+----------------------------  ---------------------------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                                                 
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                                    
+Assets:Investments:Brokerage   9 AAPL   5 GOOG                                                                             
+Equity:Opening-Balances       -1234.56 USD                                                                                 
+Expenses:Food:Groceries        12.345 EUR                                                                                  
+Expenses:Food:Restaurants        45.50 USD                                                                                 
+Expenses:Travel                20.00 CHF   1000 JPY                                                                        
+Income:Salary                 -5029.25 USD                                                                                 
+Liabilities:CreditCard          -89.18 USD                                                                                 
+### QUERY: SELECT narration, number WHERE number < 0 ORDER BY number, narration
+                          narration                                number    
+-------------------------------------------------------------  --------------
+Buy stocks                                                     -7815.00      
+Salary                                                         -5000.00      
+Opening                                                        -1234.56      
+Crypto                                                          -301.11105000
+Dinner with a quite long narration that goes on and on and on    -45.50      
+Trip                                                             -30.10      
+Sell                                                             -29.25      
+                                                                 -13.58      
+Sell                                                              -3         
+### QUERY: SELECT date, cost_date, cost_label ORDER BY date, account, currency, number
+   date     cost_date   c
+----------  ----------  -
+2020-01-01               
+2020-01-01               
+2020-01-05               
+2020-01-05               
+2020-01-06               
+2020-01-06               
+2020-01-10               
+2020-01-10               
+2020-02-01               
+2020-02-01  2020-02-01   
+2020-02-01  2020-02-01   
+2020-02-01  2020-02-01   
+2020-02-15               
+2020-02-15               
+2020-02-15               
+2020-03-01               
+2020-03-01               
+2020-03-01               
+2020-03-10               
+2020-03-10  2020-02-01   
+2020-03-10               
+### QUERY: SELECT str(number), currency ORDER BY currency, number
+ str(number)   curr
+-------------  ----
+-3             AAPL
+2              AAPL
+10             AAPL
+0.00012345     BTC 
+20.00          CHF 
+1.5            ETH 
+12.345         EUR 
+5              GOOG
+1000           JPY 
+-7815.00       USD 
+-5000.00       USD 
+-1234.56       USD 
+-301.11105000  USD 
+-45.50         USD 
+-30.10         USD 
+-29.25         USD 
+-13.58         USD 
+45.5           USD 
+480.00         USD 
+1234.56        USD 
+5000.00        USD 
+### QUERY: SELECT DISTINCT currency ORDER BY currency
+curr
+----
+AAPL
+BTC 
+CHF 
+ETH 
+EUR 
+GOOG
+JPY 
+USD 
+### QUERY: SELECT * FROM #prices
+   date     curr     amount  
+----------  ----  -----------
+2020-03-20  AAPL   160.00 USD
+### QUERY: BALANCES
+          account                                                                              SUM((position))                                                                 
+----------------------------  -------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                                                                                                     
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                                                                                        
+Assets:Investments:Brokerage   7 AAPL { 150.25 USD}   2 AAPL { 155.00 USD}   5 GOOG { 1200.50 USD}                                                                             
+Liabilities:CreditCard          -89.18 USD                                                                                                                                     
+Equity:Opening-Balances       -1234.56 USD                                                                                                                                     
+Income:Salary                 -5029.25 USD                                                                                                                                     
+Expenses:Food:Groceries        12.345 EUR                                                                                                                                      
+Expenses:Food:Restaurants        45.50 USD                                                                                                                                     
+Expenses:Travel                20.00 CHF   1000 JPY                                                                                                                            
+### QUERY: BALANCES AT cost
+          account                                         SUM(cost(position))                            
+----------------------------  ---------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                               
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                  
+Assets:Investments:Brokerage   7364.25 USD                                                               
+Liabilities:CreditCard          -89.18 USD                                                               
+Equity:Opening-Balances       -1234.56 USD                                                               
+Income:Salary                 -5029.25 USD                                                               
+Expenses:Food:Groceries        12.345 EUR                                                                
+Expenses:Food:Restaurants        45.50 USD                                                               
+Expenses:Travel                20.00 CHF   1000 JPY                                                      
+### QUERY: JOURNAL 'Assets'
+   date     f  MAXWIDTH  MAXWIDTH(n            account                          position                                                                   balance                                                    
+----------  -  --------  ----------  ----------------------------  ----------------------------------  ---------------------------------------------------------------------------------------------------------------
+2020-01-01  *            Opening     Assets:Bank:Checking           1234.56       USD                   1234.56 USD                                                                                                   
+2020-01-10  *  Employer  Salary      Assets:Bank:Checking           5000.00       USD                   6234.56 USD                                                                                                   
+2020-02-01  *            Buy stocks  Assets:Investments:Brokerage     10          AAPL {  150.25 USD}   10 AAPL { 150.25 USD}   6234.56 USD                                                                           
+2020-02-01  *            Buy stocks  Assets:Investments:Brokerage      5          GOOG { 1200.50 USD}   10 AAPL { 150.25 USD}   5 GOOG { 1200.50 USD}   6234.56 USD                                                   
+2020-02-01  *            Buy stocks  Assets:Investments:Brokerage      2          AAPL {  155.00 USD}   10 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   5 GOOG { 1200.50 USD}   6234.56 USD                           
+2020-02-01  *            Buy stocks  Assets:Bank:Checking          -7815.00       USD                   10 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   5 GOOG { 1200.50 USD}  -1580.44 USD                           
+2020-03-01  *            Crypto      Assets:Crypto                     0.00012345 BTC                   10 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   0.00012345 BTC   5 GOOG { 1200.50 USD}  -1580.44 USD          
+2020-03-01  *            Crypto      Assets:Crypto                     1.5        ETH                   10 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   0.00012345 BTC   1.5 ETH   5 GOOG { 1200.50 USD}  -1580.44 USD
+2020-03-01  *            Crypto      Assets:Bank:Checking           -301.11       USD                   10 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   0.00012345 BTC   1.5 ETH   5 GOOG { 1200.50 USD}  -1881.55 USD
+2020-03-10  *            Sell        Assets:Investments:Brokerage     -3          AAPL {  150.25 USD}    7 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   0.00012345 BTC   1.5 ETH   5 GOOG { 1200.50 USD}  -1881.55 USD
+2020-03-10  *            Sell        Assets:Bank:Checking            480.00       USD                    7 AAPL { 150.25 USD}    2 AAPL { 155.00 USD}   0.00012345 BTC   1.5 ETH   5 GOOG { 1200.50 USD}  -1401.55 USD

@@ -14,6 +14,7 @@
 
 mod interactive;
 mod output;
+mod text;
 
 use crate::cmd::completions::ShellType;
 use anyhow::{Context, Result};

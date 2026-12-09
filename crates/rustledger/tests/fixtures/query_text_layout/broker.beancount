@@ -1,0 +1,13 @@
+; Layout fixture for query_text_layout_parity: the ledger from the
+; bean-query comparison that motivated it (positions at cost, a label).
+2020-01-01 open Assets:Broker
+2020-01-01 open Assets:Cash
+2020-01-02 * "Buy"
+  Assets:Broker  10 VTSAX {100.00 USD}
+  Assets:Cash
+2020-01-03 * "Buy BTC"
+  Assets:Broker  0.5 BTC {30000.00 USD}
+  Assets:Cash
+2020-01-04 * "Buy X"
+  Assets:Broker  3 X {1.5 USD, "lot-a"}
+  Assets:Cash

@@ -150,13 +150,11 @@ run_assertion() {
     if ! run_query "$file" "$bql"; then
       return 1
     fi
-    # Parse the trailing "N row(s)" summary line for the actual count
+    # Every line after the header and its rule is one row (the table has
+    # no footer, and a row of NULLs is a line of spaces, not an empty line);
+    # an empty result prints nothing at all.
     local actual
-    actual=$(echo "$query_out" | grep -oE '^[0-9]+ row' | grep -oE '^[0-9]+' | tail -1 || echo "")
-    if [ -z "$actual" ]; then
-      # Fallback: count non-empty lines after header+separator (skip first 2)
-      actual=$(echo "$query_out" | tail -n +3 | grep -cE '.+' || echo "0")
-    fi
+    actual=$(printf '%s' "$query_out" | tail -n +3 | grep -c '' || true)
     if [ "$actual" != "$expected" ]; then
       echo "    FAIL: query row_count == $expected, got $actual"
       echo "    query: $bql"

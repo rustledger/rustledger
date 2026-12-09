@@ -1,0 +1,227 @@
+### QUERY: SELECT account, position ORDER BY date, account, currency, number
+   account                 position           
+-------------  -------------------------------
+Assets:Broker      10    VTSAX {   100.00 USD}
+Assets:Cash     -1000.00 USD                  
+Assets:Broker       0.5  BTC   { 30000.00 USD}
+Assets:Cash    -15000.00 USD                  
+Assets:Broker       3    X     {     1.50 USD}
+Assets:Cash        -4.50 USD                  
+### QUERY: SELECT account, position, cost(position), units(position) ORDER BY date, account, currency, number
+   account                 position             cost(position  units(position)
+-------------  -------------------------------  -------------  ---------------
+Assets:Broker      10    VTSAX {   100.00 USD}    1000.00 USD      10    VTSAX
+Assets:Cash     -1000.00 USD                     -1000.00 USD   -1000.00 USD  
+Assets:Broker       0.5  BTC   { 30000.00 USD}   15000.00 USD       0.5  BTC  
+Assets:Cash    -15000.00 USD                    -15000.00 USD  -15000.00 USD  
+Assets:Broker       3    X     {     1.50 USD}       4.50 USD       3    X    
+Assets:Cash        -4.50 USD                        -4.50 USD      -4.50 USD  
+### QUERY: SELECT date, flag, payee, narration, account, position ORDER BY date, account, currency, number
+   date     f  p  narrati     account                 position           
+----------  -  -  -------  -------------  -------------------------------
+2020-01-02  *     Buy      Assets:Broker      10    VTSAX {   100.00 USD}
+2020-01-02  *     Buy      Assets:Cash     -1000.00 USD                  
+2020-01-03  *     Buy BTC  Assets:Broker       0.5  BTC   { 30000.00 USD}
+2020-01-03  *     Buy BTC  Assets:Cash    -15000.00 USD                  
+2020-01-04  *     Buy X    Assets:Broker       3    X     {     1.50 USD}
+2020-01-04  *     Buy X    Assets:Cash        -4.50 USD                  
+### QUERY: SELECT date, account, number, currency ORDER BY date, account, currency, number
+   date        account       number    curre
+----------  -------------  ----------  -----
+2020-01-02  Assets:Broker      10      VTSAX
+2020-01-02  Assets:Cash     -1000.00   USD  
+2020-01-03  Assets:Broker       0.5    BTC  
+2020-01-03  Assets:Cash    -15000.000  USD  
+2020-01-04  Assets:Broker       3      X    
+2020-01-04  Assets:Cash        -4.5    USD  
+### QUERY: SELECT account, sum(position) GROUP BY account ORDER BY account
+   account                                       sum(position)                                   
+-------------  ----------------------------------------------------------------------------------
+Assets:Broker   0.5 BTC { 30000.00 USD}                  10 VTSAX { 100.00 USD}   3 X { 1.50 USD}
+Assets:Cash                              -16004.50 USD                                           
+### QUERY: SELECT account, sum(position) AS total GROUP BY account ORDER BY account
+   account                                           total                                       
+-------------  ----------------------------------------------------------------------------------
+Assets:Broker   0.5 BTC { 30000.00 USD}                  10 VTSAX { 100.00 USD}   3 X { 1.50 USD}
+Assets:Cash                              -16004.50 USD                                           
+### QUERY: SELECT sum(position)
+                                  sum(position)                                   
+----------------------------------------------------------------------------------
+ 0.5 BTC { 30000.00 USD}  -16004.50 USD   10 VTSAX { 100.00 USD}   3 X { 1.50 USD}
+### QUERY: SELECT currency, sum(number) GROUP BY currency ORDER BY currency
+curre  sum(number
+-----  ----------
+BTC         0.5  
+USD    -16004.500
+VTSAX      10    
+X           3    
+### QUERY: SELECT account, count(*) GROUP BY account ORDER BY account
+   account     c
+-------------  -
+Assets:Broker  3
+Assets:Cash    3
+### QUERY: SELECT tags, links, narration ORDER BY date, account, currency, number
+t  l  narrati
+-  -  -------
+      Buy    
+      Buy    
+      Buy BTC
+      Buy BTC
+      Buy X  
+      Buy X  
+### QUERY: SELECT date, year, month, day ORDER BY date
+   date     year  m  d
+----------  ----  -  -
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-03  2020  1  3
+2020-01-03  2020  1  3
+2020-01-04  2020  1  4
+2020-01-04  2020  1  4
+### QUERY: SELECT payee, narration WHERE payee = '' ORDER BY date, account, currency, number
+### QUERY: SELECT account, account ~ 'Expenses' AS is_expense, account ~ 'Assets' AS a ORDER BY account
+   account     is_ex   a  
+-------------  -----  ----
+Assets:Broker  FALSE  TRUE
+Assets:Broker  FALSE  TRUE
+Assets:Broker  FALSE  TRUE
+Assets:Cash    FALSE  TRUE
+Assets:Cash    FALSE  TRUE
+Assets:Cash    FALSE  TRUE
+### QUERY: SELECT number, number * 2, -number ORDER BY date, account, currency, number
+  number    number * 2   -number 
+----------  ----------  ---------
+    10          20        -10    
+ -1000.00    -2000.00    1000.00 
+     0.5         1.0       -0.5  
+-15000.000  -30000.000  15000.000
+     3           6         -3    
+    -4.5        -9.0        4.5  
+### QUERY: SELECT account, cost_number, cost_currency, cost_date, cost_label ORDER BY date, account, currency, number
+   account     cost_num  cos  cost_date   cost_
+-------------  --------  ---  ----------  -----
+Assets:Broker    100.00  USD  2020-01-02       
+Assets:Cash                                    
+Assets:Broker  30000.00  USD  2020-01-03       
+Assets:Cash                                    
+Assets:Broker      1.5   USD  2020-01-04  lot-a
+Assets:Cash                                    
+### QUERY: SELECT meta('meta1'), entry_meta('meta1') ORDER BY date, account, currency, number
+m  e
+-  -
+    
+    
+    
+    
+    
+    
+### QUERY: SELECT account, units(sum(position)), cost(sum(position)) GROUP BY account ORDER BY account
+   account               units(sum(position))            cost(sum(posi
+-------------  ----------------------------------------  -------------
+Assets:Broker   0.5 BTC                  10 VTSAX   3 X   16004.50 USD
+Assets:Cash              -16004.50 USD                   -16004.50 USD
+### QUERY: SELECT date, narration WHERE FALSE
+### QUERY: SELECT length(narration), narration ORDER BY date, account, currency, number
+l  narrati
+-  -------
+3  Buy    
+3  Buy    
+7  Buy BTC
+7  Buy BTC
+5  Buy X  
+5  Buy X  
+### QUERY: SELECT 1.5, 10, -3.25, 0.001 LIMIT 1
+1.5  10  -3.25  0.001
+---  --  -----  -----
+1.5  10  -3.25  0.001
+### QUERY: SELECT first(date), last(date), min(number), max(number)
+first(date  last(date)  min(number  ma
+----------  ----------  ----------  --
+2020-01-02  2020-01-04  -15000.000  10
+### QUERY: SELECT account, first(position), last(position) GROUP BY account ORDER BY account
+   account           first(position)             last(position)   
+-------------  ----------------------------  ---------------------
+Assets:Broker     10    VTSAX { 100.00 USD}   3    X   { 1.50 USD}
+Assets:Cash    -1000.00 USD                  -4.50 USD            
+### QUERY: SELECT account, number ORDER BY number, account
+   account       number  
+-------------  ----------
+Assets:Cash    -15000.000
+Assets:Cash     -1000.00 
+Assets:Cash        -4.5  
+Assets:Broker       0.5  
+Assets:Broker       3    
+Assets:Broker      10    
+### QUERY: SELECT parent(account), root(account, 1), leaf(account) ORDER BY date, account, currency, number
+parent  root(a  leaf(a
+------  ------  ------
+Assets  Assets  Broker
+Assets  Assets  Cash  
+Assets  Assets  Broker
+Assets  Assets  Cash  
+Assets  Assets  Broker
+Assets  Assets  Cash  
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses|Assets:Crypto' GROUP BY account ORDER BY account
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses' GROUP BY account ORDER BY account
+### QUERY: SELECT date, account, units(position), cost(position) WHERE cost_number IS NOT NULL ORDER BY date, account, currency, number
+   date        account     units(posit  cost(position
+----------  -------------  -----------  -------------
+2020-01-02  Assets:Broker   10   VTSAX    1000.00 USD
+2020-01-03  Assets:Broker    0.5 BTC     15000.00 USD
+2020-01-04  Assets:Broker    3   X           4.50 USD
+### QUERY: SELECT account, sum(units(position)) GROUP BY account ORDER BY account
+   account               sum(units(position))          
+-------------  ----------------------------------------
+Assets:Broker   0.5 BTC                  10 VTSAX   3 X
+Assets:Cash              -16004.50 USD                 
+### QUERY: SELECT narration, number WHERE number < 0 ORDER BY number, narration
+narrati    number  
+-------  ----------
+Buy BTC  -15000.000
+Buy       -1000.00 
+Buy X        -4.5  
+### QUERY: SELECT date, cost_date, cost_label ORDER BY date, account, currency, number
+   date     cost_date   cost_
+----------  ----------  -----
+2020-01-02  2020-01-02       
+2020-01-02                   
+2020-01-03  2020-01-03       
+2020-01-03                   
+2020-01-04  2020-01-04  lot-a
+2020-01-04                   
+### QUERY: SELECT str(number), currency ORDER BY currency, number
+str(number  curre
+----------  -----
+0.5         BTC  
+-15000.000  USD  
+-1000.00    USD  
+-4.5        USD  
+10          VTSAX
+3           X    
+### QUERY: SELECT DISTINCT currency ORDER BY currency
+curre
+-----
+BTC  
+USD  
+VTSAX
+X    
+### QUERY: SELECT * FROM #prices
+### QUERY: BALANCES
+   account                                      SUM((position))                                  
+-------------  ----------------------------------------------------------------------------------
+Assets:Broker   0.5 BTC { 30000.00 USD}                  10 VTSAX { 100.00 USD}   3 X { 1.50 USD}
+Assets:Cash                              -16004.50 USD                                           
+### QUERY: BALANCES AT cost
+   account     SUM(cost(posi
+-------------  -------------
+Assets:Broker   16004.50 USD
+Assets:Cash    -16004.50 USD
+### QUERY: JOURNAL 'Assets'
+   date     f  M  MAXWIDT     account                 position                                                  balance                                      
+----------  -  -  -------  -------------  -------------------------------  ----------------------------------------------------------------------------------
+2020-01-02  *     Buy      Assets:Broker      10    VTSAX {   100.00 USD}                                            10 VTSAX { 100.00 USD}                  
+2020-01-02  *     Buy      Assets:Cash     -1000.00 USD                                               -1000.00 USD   10 VTSAX { 100.00 USD}                  
+2020-01-03  *     Buy BTC  Assets:Broker       0.5  BTC   { 30000.00 USD}   0.5 BTC { 30000.00 USD}   -1000.00 USD   10 VTSAX { 100.00 USD}                  
+2020-01-03  *     Buy BTC  Assets:Cash    -15000.00 USD                     0.5 BTC { 30000.00 USD}  -16000.00 USD   10 VTSAX { 100.00 USD}                  
+2020-01-04  *     Buy X    Assets:Broker       3    X     {     1.50 USD}   0.5 BTC { 30000.00 USD}  -16000.00 USD   10 VTSAX { 100.00 USD}   3 X { 1.50 USD}
+2020-01-04  *     Buy X    Assets:Cash        -4.50 USD                     0.5 BTC { 30000.00 USD}  -16004.50 USD   10 VTSAX { 100.00 USD}   3 X { 1.50 USD}

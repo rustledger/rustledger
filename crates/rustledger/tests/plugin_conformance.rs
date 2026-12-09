@@ -1028,11 +1028,11 @@ fn native_plugins_without_a_python_twin_match_beancount() {
             .output()
             .expect("run rledger");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        // Drop the header, the rule under it, blank lines and the count.
+        // Drop the header, the rule under it and blank lines.
         let mut rows: Vec<String> = stdout
             .lines()
             .skip(2)
-            .filter(|l| !l.trim().is_empty() && !l.ends_with("row(s)"))
+            .filter(|l| !l.trim().is_empty())
             .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
         rows.sort();

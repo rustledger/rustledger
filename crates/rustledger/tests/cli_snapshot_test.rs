@@ -166,7 +166,7 @@ fn test_snapshot_query_table_output() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    insta::assert_snapshot!("query_table_output", stdout.trim());
+    insta::assert_snapshot!("query_table_output", stdout.trim_end());
 }
 
 /// Snapshot: `rledger query` aggregate output.
@@ -190,7 +190,7 @@ fn test_snapshot_query_aggregate_output() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    insta::assert_snapshot!("query_aggregate_output", stdout.trim());
+    insta::assert_snapshot!("query_aggregate_output", stdout.trim_end());
 }
 
 // ============================================================================

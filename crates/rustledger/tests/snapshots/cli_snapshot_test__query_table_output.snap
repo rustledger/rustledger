@@ -1,10 +1,8 @@
 ---
 source: crates/rustledger/tests/cli_snapshot_test.rs
-expression: stdout.trim()
+expression: stdout.trim_end()
 ---
-date        narration         account        position
-----------  ----------------  -------------  --------
-2024-01-20  Weekly groceries  Expenses:Food  50 USD  
-2024-01-25  Dinner            Expenses:Food  30 USD  
-
-2 row(s)
+   date        narration         account     positio
+----------  ----------------  -------------  -------
+2024-01-20  Weekly groceries  Expenses:Food   50 USD
+2024-01-25  Dinner            Expenses:Food   30 USD

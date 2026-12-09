@@ -6,20 +6,9 @@ use anyhow::{Context, Result};
 use rustledger_core::format::{escape_csv, push_escaped_csv};
 use rustledger_core::{Directive, DisplayContext, Spanned};
 use rustledger_loader::SourceMap;
-use rustledger_plugin::escape_untrusted_line;
 use rustledger_query::executor::{BalanceDiscrepancies, LedgerContext};
 use rustledger_query::{Executor, Value, parse as parse_query};
 use std::io::Write;
-
-/// Cap on a text column's width. Cells wider than this cap are still written
-/// verbatim — capping only suppresses padding, which is the correct fallback
-/// at this scale (no terminal can usefully align 65k-character columns).
-/// Surfaces on JOURNAL queries with thousands of lots in the `balance` column
-/// (#1086). It began as the bound `write!("{:width$}", ..)` accepts
-/// (`std::fmt::rt::Argument::from_usize` panics past `u16::MAX`); the cells
-/// are now padded by [`write_padded`], which has no such limit, and the cap
-/// stays so a wide column pads as it always has.
-const MAX_COLUMN_WIDTH: usize = u16::MAX as usize;
 
 /// The executor a query runs on, set up from the loaded ledger.
 ///
@@ -91,217 +80,14 @@ pub(super) fn execute_query<W: Write>(
 
     let ctx = &settings.display_context.for_surface(settings.format.into());
     match settings.format {
-        super::OutputFormat::Text => write_text(&result, writer, settings.numberify, ctx)?,
+        super::OutputFormat::Text => {
+            super::text::write_text(&result, writer, settings.numberify, ctx)?;
+        }
         super::OutputFormat::Csv => write_csv(&result, writer, settings.numberify, ctx)?,
         super::OutputFormat::Json => write_json(&result, writer)?,
         super::OutputFormat::Beancount => write_beancount(&result, writer, ctx)?,
     }
 
-    Ok(())
-}
-
-fn write_text<W: Write>(
-    result: &rustledger_query::QueryResult,
-    writer: &mut W,
-    numberify: bool,
-    ctx: &DisplayContext,
-) -> Result<()> {
-    if result.columns.is_empty() {
-        return Ok(());
-    }
-
-    // Build per-column display contexts by scanning all values. Naked-Decimal
-    // columns also inherit the ledger context as a fallback for the issue #954
-    // path (a column of `Value::Number(0)` from an aggregate that collapsed
-    // to literal zero needs *some* precision source). Inherit ONCE per column
-    // — `update_from` now merges histograms by summing counts (PR #986), so
-    // calling it per row would inflate the ledger's sample frequencies by N
-    // and could shift the column's effective mode. Caught by Copilot review.
-    let mut col_contexts: Vec<DisplayContext> = vec![DisplayContext::new(); result.columns.len()];
-    // `render_commas` is presentation policy for the whole table, not a
-    // per-column precision fact, so every column carries it regardless of what
-    // it holds. It used to arrive only as a side effect of the Number-column
-    // `update_from` below, which meant `SUM(number)` printed `1,234,567.89`
-    // while `SUM(position)` in the same query printed `1234567.89 USD`
-    // (issue #1892). Adopt the policy WHOLE — the ledger-wide flag plus every
-    // per-commodity override — rather than copying the global bit, which left
-    // a commodity's own `render_commas:` declaration unreadable here (#1896).
-    for col in &mut col_contexts {
-        col.adopt_grouping_from(ctx);
-    }
-    let mut col_inherited: Vec<bool> = vec![false; result.columns.len()];
-    let mut ledger_formats = NumberFormats::new(ctx);
-    for row in &result.rows {
-        for (i, value) in row.iter().enumerate() {
-            if i >= col_contexts.len() {
-                continue;
-            }
-            // First Number value in the column triggers a single inheritance
-            // pass, so the column ctx has a precision fallback for the
-            // issue #954 zero-pad path.
-            if matches!(value, Value::Number(_)) && !col_inherited[i] {
-                col_contexts[i].update_from(ctx);
-                col_inherited[i] = true;
-            }
-            update_column_context(&mut col_contexts[i], value, &mut ledger_formats);
-        }
-    }
-
-    // No per-cell currency hint. bean-query's `DecimalRenderer` renders a
-    // naked Decimal at its INTRINSIC scale and never quantizes — it pads only
-    // for decimal-point alignment — so any per-currency rounding here is a
-    // divergence, in either direction.
-    //
-    // #988 and #1023 both added one, to compensate for SUM losing scale
-    // during accumulation. #2046 fixed that at the source (`add_python_scale`
-    // — `rust_decimal` dropped a zero operand's scale), which left the hints
-    // padding output that was already correct. Measured against bean-query
-    // 3.2.3:
-    //
-    //     SELECT currency, SUM(number) ...   py `-900`   rs `-900.00`
-    //     PIVOT BY ... (a scale-0 cell)      py `3`      rs `3.00`
-    //
-    // The second is the #1023 shape specifically: bean-query renders `-5.00`
-    // and `5.000` in the SAME pivoted column, per cell, which is the clearest
-    // statement that the column has no shared precision to impose.
-
-    // Every cell and header as shown: a table is read on a terminal, so a
-    // control character in a ledger string (a narration, a metadata value)
-    // is escaped, `\u{1b}` rather than the escape sequence itself, and so are
-    // a newline and a tab, which would break the row (#2538). CSV and JSON
-    // keep the value as it is.
-    let headers: Vec<String> = result
-        .columns
-        .iter()
-        .map(|c| escape_untrusted_line(c).into_owned())
-        .collect();
-    let mut renderers: Vec<CellRenderer<'_, '_>> = col_contexts
-        .iter()
-        .map(|col_ctx| CellRenderer::new(col_ctx, numberify))
-        .collect();
-    let mut fallback = CellRenderer::new(ctx, numberify);
-    let cells: Vec<Vec<String>> = result
-        .rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .enumerate()
-                .map(|(i, value)| {
-                    let renderer = renderers.get_mut(i).unwrap_or(&mut fallback);
-                    let mut cell = String::new();
-                    renderer.push(value, &mut cell);
-                    // Keep the cell itself when there is nothing to escape,
-                    // rather than copying it.
-                    let escaped = match escape_untrusted_line(&cell) {
-                        std::borrow::Cow::Owned(escaped) => Some(escaped),
-                        std::borrow::Cow::Borrowed(_) => None,
-                    };
-                    escaped.unwrap_or(cell)
-                })
-                .collect()
-        })
-        .collect();
-
-    // Calculate column widths using per-column contexts. Each column is
-    // clamped to `MAX_COLUMN_WIDTH` — see the constant.
-    let mut widths: Vec<usize> = headers
-        .iter()
-        .map(|c| c.len().min(MAX_COLUMN_WIDTH))
-        .collect();
-
-    for row in &cells {
-        for (i, cell) in row.iter().enumerate() {
-            let len = cell.len();
-            if i < widths.len() && len > widths[i] {
-                widths[i] = len.min(MAX_COLUMN_WIDTH);
-            }
-        }
-    }
-
-    // Determine which columns are numeric (for right-alignment)
-    let is_numeric_col: Vec<bool> = (0..result.columns.len())
-        .map(|i| {
-            result.rows.first().is_some_and(|row| {
-                row.get(i)
-                    .is_some_and(|v| matches!(v, Value::Integer(_) | Value::Number(_)))
-            })
-        })
-        .collect();
-
-    // Print header (right-align numeric column headers to match Python)
-    for (i, col) in headers.iter().enumerate() {
-        if i > 0 {
-            writer.write_all(b"  ")?;
-        }
-        let right = i < is_numeric_col.len() && is_numeric_col[i];
-        write_padded(writer, col, widths[i], right)?;
-    }
-    writer.write_all(b"\n")?;
-
-    // Print separator
-    for (i, width) in widths.iter().enumerate() {
-        if i > 0 {
-            writer.write_all(b"  ")?;
-        }
-        write_fill(writer, b'-', *width)?;
-    }
-    writer.write_all(b"\n")?;
-
-    // Print rows using per-column display contexts
-    for row in &cells {
-        for (i, formatted) in row.iter().enumerate() {
-            if i > 0 {
-                writer.write_all(b"  ")?;
-            }
-            if i < widths.len() {
-                // Right-align numeric columns to match Python beancount
-                let right = i < is_numeric_col.len() && is_numeric_col[i];
-                write_padded(writer, formatted, widths[i], right)?;
-            } else {
-                writer.write_all(formatted.as_bytes())?;
-            }
-        }
-        writer.write_all(b"\n")?;
-    }
-
-    // Print row count
-    writeln!(writer)?;
-    writeln!(writer, "{} row(s)", result.rows.len())?;
-    Ok(())
-}
-
-/// Write `cell` padded with spaces to `width`, after it or (`right`) before
-/// it: what `{:width$}` and `{:>width$}` print, in one write per run of
-/// spaces rather than the formatter's one per space.
-///
-/// The width counts `char`s, as the formatter's does, so a cell of
-/// multi-byte text pads exactly as it did; a cell at or past `width` gets
-/// no padding.
-fn write_padded<W: Write>(
-    writer: &mut W,
-    cell: &str,
-    width: usize,
-    right: bool,
-) -> std::io::Result<()> {
-    let fill = width.saturating_sub(cell.chars().count());
-    if right {
-        write_fill(writer, b' ', fill)?;
-        writer.write_all(cell.as_bytes())
-    } else {
-        writer.write_all(cell.as_bytes())?;
-        write_fill(writer, b' ', fill)
-    }
-}
-
-/// Write `count` copies of the ASCII byte `byte`.
-fn write_fill<W: Write>(writer: &mut W, byte: u8, count: usize) -> std::io::Result<()> {
-    let chunk = [byte; 64];
-    let mut left = count;
-    while left > 0 {
-        let n = left.min(chunk.len());
-        writer.write_all(&chunk[..n])?;
-        left -= n;
-    }
     Ok(())
 }
 
@@ -545,53 +331,6 @@ fn write_beancount<W: Write>(
         }
     }
     Ok(())
-}
-
-/// Update a per-column display context with the amounts in a value.
-///
-/// Each number is quantized as the ledger context quantizes it
-/// (`ledger.get(currency).quantize`, which is `DisplayContext::quantize`
-/// with the currency's precision looked up once per query, not per number).
-fn update_column_context<'k>(
-    col_ctx: &mut DisplayContext,
-    value: &'k Value,
-    ledger: &mut NumberFormats<'_, 'k>,
-) {
-    let mut observe = |number, currency: &'k str| {
-        let quantized = ledger.get(currency).quantize(number);
-        col_ctx.update(quantized, currency);
-    };
-    match value {
-        Value::Amount(a) => observe(a.number, a.currency.as_str()),
-        Value::Position(p) => {
-            observe(p.units.number, p.units.currency.as_str());
-            if let Some(ref cost) = p.cost {
-                observe(cost.number, cost.currency.as_str());
-            }
-        }
-        // Observe the NETTED positions, i.e. exactly what `CellRenderer`
-        // will print — see `rustledger_query::output_positions`. Walking the raw
-        // lots here made the histogram describe numbers that never appear
-        // in the output.
-        // The order they are observed in cannot reach a histogram, so this
-        // skips the display sort `output_positions` adds.
-        Value::Inventory(inv) => {
-            for pos in rustledger_query::netted_positions(inv) {
-                observe(pos.number, pos.lot.units.currency.as_str());
-                if let Some(ref cost) = pos.lot.cost {
-                    observe(cost.number, cost.currency.as_str());
-                }
-            }
-        }
-        // A naked Decimal contributes NOTHING to the per-column histogram.
-        // It used to feed the `__default__` bucket so the column could carry
-        // its own dp, but nothing reads that: `CellRenderer` renders a
-        // `Value::Number` through `DisplayContext::format_default`, which
-        // consults only the commas flag and never a precision. The bucket was
-        // written on every cell and read by no one once the #988/#1023 hints
-        // were removed.
-        _ => {}
-    }
 }
 
 /// A value rendered for a top-level result column, as its own `String`
@@ -841,30 +580,10 @@ fn value_to_json(value: &Value) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    use super::super::text::write_text;
     use super::*;
     use rust_decimal_macros::dec;
     use rustledger_core::{Amount, Cost, Inventory, Position};
-
-    /// `write_padded` prints what the `{:width$}` / `{:>width$}` it replaced
-    /// printed: the width counts chars, not bytes, and a cell at or past the
-    /// width is not padded (or cut).
-    #[test]
-    fn test_write_padded_matches_the_formatter() {
-        let long = "x".repeat(150);
-        for cell in ["", "a", "USD", "Ünïcödé", "日本語", "€100.00 EUR", &long] {
-            for width in [0, 1, 3, 7, 10, 64, 65, 200] {
-                let mut left = Vec::new();
-                write_padded(&mut left, cell, width, false).unwrap();
-                assert_eq!(String::from_utf8(left).unwrap(), format!("{cell:width$}"));
-                let mut right = Vec::new();
-                write_padded(&mut right, cell, width, true).unwrap();
-                assert_eq!(String::from_utf8(right).unwrap(), format!("{cell:>width$}"));
-            }
-        }
-        let mut dashes = Vec::new();
-        write_fill(&mut dashes, b'-', 130).unwrap();
-        assert_eq!(dashes, "-".repeat(130).into_bytes());
-    }
 
     /// The precision histogram must describe the numbers that are PRINTED.
     ///
@@ -908,30 +627,33 @@ mod tests {
             vec![dec!(1000), dec!(-454.5454545)],
         ];
 
-        let ledger_ctx = DisplayContext::new();
-        let mut col_ctx = DisplayContext::new();
+        let mut result = rustledger_query::QueryResult::new(vec!["balance".into()]);
         for lots in &rows {
-            let value = Value::Inventory(std::sync::Arc::new(inv_of(lots)));
-            update_column_context(&mut col_ctx, &value, &mut NumberFormats::new(&ledger_ctx));
+            result.add_row(vec![Value::Inventory(std::sync::Arc::new(inv_of(lots)))]);
         }
+        let mut buf = Vec::new();
+        write_text(&result, &mut buf, false, &DisplayContext::new()).expect("write");
+        let text = String::from_utf8(buf).expect("utf8");
 
         // Netted, the column sees mostly 7dp values. Walking raw lots instead
         // counts `1000` once per row and drives the mode to 0, which printed
         // `545.4545455 COOL_FUND_USD` as `545` where bean-query printed it in
         // full.
+        let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            col_ctx.get_precision("COOL_FUND_USD"),
-            Some(7),
-            "precision must be inferred from the netted values that are printed"
+            lines[4], "  545.4545455 COOL_FUND_USD { 1.00 USD}",
+            "precision must be inferred from the netted values that are printed:\n{text}"
+        );
+        assert_eq!(
+            lines[2], " 1000.0000000 COOL_FUND_USD { 1.00 USD}",
+            "{text}"
         );
 
-        // The netting itself, and the end-to-end cell.
+        // The netting itself.
         let inv = inv_of(&rows[2]);
         let rendered = rustledger_query::output_positions(&inv);
         assert_eq!(rendered.len(), 1, "lots at one cost net together");
         assert_eq!(rendered[0].number, dec!(545.4545455));
-        let out = format_value(&Value::Inventory(std::sync::Arc::new(inv)), false, &col_ctx);
-        assert!(out.starts_with("545.4545455 COOL_FUND_USD"), "got: {out}");
     }
 
     /// Cost-spec braces in BQL output match Beancount's
@@ -990,14 +712,11 @@ mod tests {
     }
 
     /// `write_text` must not panic when a single cell renders to more
-    /// than `u16::MAX` characters. `std::fmt::rt::Argument::from_usize`
-    /// panics with "Formatting argument out of range" if a dynamic
-    /// `{:width$}` width parameter exceeds `u16::MAX`, which happens on
-    /// JOURNAL queries whose `balance` column holds inventories with
-    /// thousands of lots (see #1086 stress workloads). The fix in
-    /// `write_text` caps width at `u16::MAX`; cells wider than the cap
-    /// are still written verbatim because `write!` does not truncate
-    /// when content exceeds the requested width.
+    /// than `u16::MAX` characters, which happens on JOURNAL queries whose
+    /// `balance` column holds inventories with thousands of lots (#1086
+    /// stress workloads). `std::fmt`'s dynamic `{:width$}` panics past
+    /// `u16::MAX`, so the table pads without it; the column is as wide as
+    /// its widest cell, as bean-query's is, with no cap.
     #[test]
     fn test_write_text_does_not_panic_on_cells_wider_than_u16_max() {
         use rustledger_query::QueryResult;
@@ -1176,8 +895,7 @@ mod tests {
         let mut buf_text: Vec<u8> = Vec::new();
         write_text(&top, &mut buf_text, false, &ctx).expect("text ok");
         let text = String::from_utf8(buf_text).expect("utf8");
-        // Skip the header and separator, take exactly the data rows: the
-        // output also carries a blank line and a `N row(s)` footer.
+        // Skip the header and separator, take exactly the data rows.
         let cells: Vec<String> = text
             .lines()
             .skip(2)
@@ -1787,9 +1505,7 @@ mod tests {
             // Past the `-----` separator...
             .skip_while(|l| !l.trim_start().starts_with('-'))
             .skip(1)
-            // ...and stop at the blank line before the `N row(s)` footer,
-            // which is otherwise picked up as a data row yielding `row(s)`.
-            .take_while(|l| !l.trim().is_empty())
+            // ...to the end: there is no footer.
             .filter_map(|l| l.split_whitespace().last().map(str::to_string))
             .collect()
     }

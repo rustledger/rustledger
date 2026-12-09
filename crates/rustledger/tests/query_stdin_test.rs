@@ -78,7 +78,7 @@ fn a_multi_line_query_on_stdin_runs_as_one_like_the_query_file() {
     assert_eq!(piped_out, text(&from_file.stdout), "stdin and -F agree");
     // And it is the one result, not the shell's banner or a piece of it.
     let lines: Vec<&str> = piped_out.lines().collect();
-    assert!(lines[0].starts_with("account"), "{piped_out}");
+    assert!(lines[0].trim_start().starts_with("account"), "{piped_out}");
     let rows: Vec<String> = lines
         .iter()
         .filter(|l| l.starts_with("Expenses:"))

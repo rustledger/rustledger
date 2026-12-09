@@ -143,34 +143,6 @@ KNOWN_PYTHON_DIVERGENCES: set[tuple[str, str]] = {
         "tests/compatibility/files/beancount-portfolio-alloc/tests_test_inputs_missing_prices.beancount",
         "order-by-expression",
     ),
-    # bean-query pads the amount INSIDE a cost brace, producing ragged output
-    # that its own `Position.__str__` never emits:
-    #
-    #     py:  2.00 ETH { 6500.00      EUR   }   21030.00 EUR { 0.90 GBP}
-    #     rs:  2.00 ETH { 6500.00 EUR}          21030.00 EUR { 0.90 GBP}
-    #
-    # Note it pads only the ETH lot; `{ 0.90 GBP}` in the same cell is
-    # compact. The width appears to come from a per-currency amount renderer
-    # sized by the widest EUR amount in the column (`21030.00 EUR` units)
-    # leaking into the EUR *cost*, so the padding tracks something the cost
-    # has nothing to do with. beancount's own renderer emits
-    # `-5 AAPL {50.00 USD, 2012-04-10}` — no interior padding at all.
-    #
-    # Our compact form is the one bean-query itself produces for every other
-    # lot, and matches the `{ 128.99 USD}` shape pinned since #987 / #1047.
-    # Values are identical; this is interior whitespace only.
-    ("tests/compatibility/files/ledger2beancount/tests_lots.beancount", "sum-position-by-account"),
-    ("tests/compatibility/files/ledger2beancount/tests_lots.beancount", "last-balance-by-month"),
-    ("tests/compatibility/files/ledger2beancount/tests_lots.beancount", "first-balance-by-month"),
-    ("tests/compatibility/files/ledger2beancount/tests_lots.beancount", "balances-by-account"),
-    # `journal-assets-at-cost` used to sit here too. It no longer diverges:
-    # the row it differed on carries a `-0.0000000 MADEUP` position, which
-    # bean-query renders with the sign and rledger used to flatten to
-    # `0.0000000`. Once rounding stopped dropping the sign of a small
-    # negative, the interior-padding difference above turned out not to reach
-    # this query at all, and the pair matches byte-for-byte. The five entries
-    # that remain are the genuine padding cases.
-    ("tests/compatibility/files/ledger2beancount/tests_lots.beancount", "journal-assets"),
     # `option "render_commas" "TRUE"` is honored by beancount and ignored by
     # bean-query. These three fixtures set it; we emit `1,234,567.89 USD` and
     # bean-query emits `1234567.89 USD`. Values are byte-identical once the
@@ -1360,8 +1332,6 @@ def extract_data(output: str, preserve_order: bool) -> list[str]:
             continue
         if not stripped:
             continue
-        if "row(s)" in stripped:
-            break
         rows.append(" ".join(stripped.split()))
 
     return rows if preserve_order else sorted(rows)

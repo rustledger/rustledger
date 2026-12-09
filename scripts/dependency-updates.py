@@ -21,7 +21,7 @@ Sources:
             whose newest release is outside their requirement.
   nix       `nix flake update` into a scratch lock file, diffed per input.
   actions   every `uses: owner/repo@<sha> # <tag>` pin, against the repo's
-            latest release (and that release's commit).
+            highest version tag, released or not (and that tag's commit).
   pins      single version pins in files: the Rust toolchain, Node (.nvmrc),
             the benchmark tools, CI tools (gitleaks, wasm-pack, beancount).
   npm       direct dependencies of packages/*/package.json, lockfile version
@@ -285,18 +285,54 @@ def parse_action_pins(texts: dict[str, str]) -> dict[str, dict[str, set]]:
 SEMVER_TAG = re.compile(r"^v?\d+(\.\d+)*$")
 
 
+def pick_latest_tag(releases: list[dict], tags: list[str]) -> str | None:
+    """Highest version-shaped tag that is not a draft or prerelease release.
+
+    Candidates are every version-shaped tag of the repo AND every published
+    release, not releases alone: a repo can stop cutting GitHub Releases and
+    keep tagging (signpath/github-action-submit-signing-request's newest
+    release is `v2`, while `v3`, `v3.0` … `v3.2` exist only as tags), and
+    taking the highest *release* then reported our `v3.2` pin as behind `v2`.
+    A tag published as a draft or prerelease release is not a candidate.
+
+    Ordered by `vkey`, so a floating major tag sorts below the full tags it
+    floats over (`v3` < `v3.0` < `v3.2` < `v3.2.0`): the most specific tag
+    for the newest version is the one reported.
+    """
+    held = {r["tag_name"] for r in releases if r.get("draft") or r.get("prerelease")}
+    cands = {r["tag_name"] for r in releases if r["tag_name"] not in held}
+    cands |= {t for t in tags if t not in held}
+    cands = [t for t in cands if SEMVER_TAG.match(t)]
+    return max(cands, key=vkey) if cands else None
+
+
+def remote_tags(repo: str) -> list[str]:
+    """Every tag name of a GitHub repo, unpaginated (`git ls-remote`, no API quota)."""
+    p = run(["git", "ls-remote", "--tags", "--refs", f"https://github.com/{repo}.git"], timeout=120)
+    if p.returncode != 0:
+        raise CheckError(f"git ls-remote {repo}: {p.stderr.strip() or p.stdout.strip()}")
+    return [line.split("refs/tags/", 1)[1] for line in p.stdout.splitlines() if "refs/tags/" in line]
+
+
 def latest_action_tag(repo: str) -> str | None:
-    """Highest version-shaped, non-prerelease release tag; tags as a fallback.
+    """Highest version-shaped, non-prerelease tag (see `pick_latest_tag`).
 
     Not `releases/latest`: some repos publish other artifacts as releases
     (github/codeql-action's "latest" is a `codeql-bundle-v…` release).
     """
-    rels = gh_api(f"repos/{repo}/releases?per_page=50")
-    cands = [r["tag_name"] for r in rels
-             if not r.get("draft") and not r.get("prerelease") and SEMVER_TAG.match(r["tag_name"])]
-    if not cands:
-        cands = [t["name"] for t in gh_api(f"repos/{repo}/tags?per_page=100") if SEMVER_TAG.match(t["name"])]
-    return max(cands, key=vkey) if cands else None
+    return pick_latest_tag(gh_api(f"repos/{repo}/releases?per_page=100"), remote_tags(repo))
+
+
+def is_behind(pinned: list[str], latest: str) -> bool:
+    """Whether `latest` is a newer version than every version-shaped pinned tag.
+
+    Never true for a downgrade: a pin ahead of (or equal to) `latest` is not
+    behind it, whatever its SHA. A pin with no version-shaped tag (a branch
+    such as `stable`) is behind any tag whose commit differs, so it is
+    compared by SHA alone (the caller has already done that).
+    """
+    versions = [t for t in pinned if SEMVER_TAG.match(t)]
+    return not versions or is_newer(latest, max(versions, key=vkey))
 
 
 def check_actions() -> Section:
@@ -325,6 +361,11 @@ def check_actions() -> Section:
             current += 1
             continue
         shown = ", ".join(tags)
+        if not is_behind(tags, latest):
+            sec.notes.append(f"`{repo}`: pinned {shown}, not older than its newest tag {latest}, "
+                             "but at a different commit (a moved tag?); not reported as behind.")
+            current += 1
+            continue
         kind = "major" if not any(t.split(".")[0] == latest.split(".")[0] for t in tags) else "minor/patch"
         if not any(re.match(r"v?\d", t) for t in tags):
             kind = f"branch pin ({shown})"
@@ -544,6 +585,33 @@ def self_test() -> int:
           "actions: SHA pins found, sub-path actions folded into their repo, local/docker/tag refs ignored")
     check(pins["github/codeql-action"] == {"915412ff23e8b7659517e607487dbeae018f2934": {"v4.39.5"}},
           "actions: the comment's first token is the tag")
+
+    # signpath/github-action-submit-signing-request, as of 2026-12: releases
+    # stop at the floating `v2`, the v3 line exists only as tags.
+    sp_rels = [{"tag_name": "v2"}, {"tag_name": "v1"}]
+    sp_tags = ["v3.2", "v3.1", "v3.0", "v3", "v3-pre", "v2.3", "v2", "v1.3", "v1", "v0.4"]
+    check(pick_latest_tag(sp_rels, sp_tags) == "v3.2",
+          "actions: a tag-only newer version beats an older release (no `v2` for a `v3.2` pin)")
+    check(not is_behind(["v3.2"], "v2") and not is_behind(["v3.2"], "v3.2"),
+          "actions: a pin at or ahead of the newest tag is never behind (no downgrade)")
+    check(not is_behind(["v3.2.0"], "v3.2") and is_behind(["v3"], "v3.2"),
+          "actions: full vs floating tag: v3.2.0 is not behind v3.2; a floating v3 pin is behind v3.2")
+    check(is_behind(["v2.90.16"], "v2.90.17") and is_behind(["v4.9.0", "v4.10.0"], "v4.10.1"),
+          "actions: a real update is reported, the highest of several pinned tags compared")
+    check(is_behind(["stable"], "v1.0.0") and is_behind(["?"], "v1"),
+          "actions: a branch or untagged pin is compared by SHA alone")
+    check(pick_latest_tag([], ["v3", "v3.2", "v3.2.0", "v10", "v9.9.9"]) == "v10",
+          "actions: numeric order; a floating major newer than every full tag still wins")
+    check(pick_latest_tag([], ["v4", "v4.1", "v4.1.2"]) == "v4.1.2",
+          "actions: the most specific tag of the newest version is reported, not its floating major")
+    check(pick_latest_tag([{"tag_name": "v5.0.0", "prerelease": True}, {"tag_name": "v4.2.0"},
+                           {"tag_name": "v6.0.0", "draft": True}],
+                          ["v5.0.0", "v6.0.0", "v4.2.0", "v4"]) == "v4.2.0",
+          "actions: a tag published as a prerelease or draft release is skipped")
+    check(pick_latest_tag([{"tag_name": "codeql-bundle-v2.20.0"}, {"tag_name": "v4.39.5"}],
+                          ["codeql-bundle-v2.20.0", "v4.39.5", "v4.39.6-rc1"]) == "v4.39.5",
+          "actions: non-version tags and suffixed prerelease tags are ignored")
+    check(pick_latest_tag([], ["main", "latest"]) is None, "actions: no version-shaped tag at all")
 
     old = {"root": "root", "nodes": {
         "root": {"inputs": {"nixpkgs": "nixpkgs", "fenix": "fenix", "gone": "gone"}},

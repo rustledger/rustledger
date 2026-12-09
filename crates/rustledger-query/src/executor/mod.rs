@@ -335,9 +335,8 @@ pub struct Executor<'a> {
     spanned_directives: Option<&'a [Spanned<Directive>]>,
     /// Price database for `VALUE()` conversions, built from the directives
     /// the first time a query reads a price ([`Self::price_db`]). Most
-    /// queries never do, and building it walks every transaction for its
-    /// implicit prices and sorts them: about 2% of a query on a 10k
-    /// investment ledger.
+    /// queries never do, so they skip collecting and sorting the Price
+    /// directives.
     price_db: std::sync::OnceLock<crate::price::PriceDatabase>,
     /// Target currency for `VALUE()` conversions.
     target_currency: Option<String>,
@@ -1033,31 +1032,15 @@ impl<'a> Executor<'a> {
     /// The price database, built on first use (see the field).
     pub(super) fn price_db(&self) -> &crate::price::PriceDatabase {
         self.price_db.get_or_init(|| {
-            let Some(spanned_directives) = self.spanned_directives else {
-                return crate::price::PriceDatabase::from_directives(self.directives);
-            };
-            // Two passes over the spanned directives (mirrors
-            // `PriceDatabase::from_directives`).
-            // Pass 1: explicit Price directives.
-            // Pass 2: implicit prices from transactions, gated on the
-            // `(base, quote, date)` tuples already added by pass 1 so the
-            // plugin's output (which lands as explicit Price directives in
-            // pass 1) isn't duplicated by pass 2's transaction walk
-            // (issue #1006).
-            let mut price_db = crate::price::PriceDatabase::new();
-            for spanned in spanned_directives {
-                if let Directive::Price(p) = &spanned.value {
-                    price_db.add_price(p);
-                }
+            // Price directives only, as beancount's price map: a
+            // posting's `@` price counts only once the `implicit_prices`
+            // plugin has turned it into a Price directive (#3393).
+            match self.spanned_directives {
+                Some(spanned) => crate::price::PriceDatabase::from_prices(
+                    spanned.iter().map(|spanned| &spanned.value),
+                ),
+                None => crate::price::PriceDatabase::from_directives(self.directives),
             }
-            let explicit = price_db.snapshot_keys();
-            for spanned in spanned_directives {
-                if let Directive::Transaction(txn) = &spanned.value {
-                    price_db.add_implicit_prices_from_transaction(txn, &explicit);
-                }
-            }
-            price_db.sort_prices();
-            price_db
         })
     }
 

@@ -1,0 +1,53 @@
+; Layout fixture for query_text_layout_parity: tags, links, metadata, an
+; empty payee, non-ASCII and long strings, several currencies and precisions.
+option "operating_currency" "USD"
+2019-12-31 commodity USD
+2020-01-01 open Assets:Bank:Checking USD
+2020-01-01 open Assets:Investments:Brokerage
+2020-01-01 open Expenses:Food:Restaurants
+2020-01-01 open Expenses:Food:Groceries
+2020-01-01 open Expenses:Travel
+2020-01-01 open Income:Salary
+2020-01-01 open Equity:Opening-Balances
+2020-01-01 open Liabilities:CreditCard
+2020-01-01 open Assets:Crypto
+
+2020-01-01 * "Opening" #start
+  Assets:Bank:Checking  1234.56 USD
+  Equity:Opening-Balances
+
+2020-01-05 * "Café Ünïcödé" "Dinner with a quite long narration that goes on and on and on" #food #trip ^link-1
+  meta1: "hello"
+  Expenses:Food:Restaurants  45.5 USD
+  Liabilities:CreditCard  -45.50 USD
+
+2020-01-06 * "Market" ""
+  Expenses:Food:Groceries  12.345 EUR @ 1.1 USD
+  Liabilities:CreditCard  -13.58 USD
+
+2020-01-10 * "Employer" "Salary"
+  Income:Salary  -5000.00 USD
+  Assets:Bank:Checking
+
+2020-02-01 * "Buy stocks"
+  Assets:Investments:Brokerage  10 AAPL {150.25 USD}
+  Assets:Investments:Brokerage  5 GOOG {1200.5 USD, 2020-02-01}
+  Assets:Investments:Brokerage  2 AAPL {155.00 USD}
+  Assets:Bank:Checking
+
+2020-02-15 * "Trip" #trip
+  Expenses:Travel  1000 JPY @ 0.0091 USD
+  Expenses:Travel  20.00 CHF @ 1.05 USD
+  Liabilities:CreditCard  -30.10 USD
+
+2020-03-01 * "Crypto"
+  Assets:Crypto  0.00012345 BTC @ 9000 USD
+  Assets:Crypto  1.5 ETH @ 200 USD
+  Assets:Bank:Checking
+
+2020-03-10 * "Sell"
+  Assets:Investments:Brokerage  -3 AAPL {150.25 USD}
+  Assets:Bank:Checking  480.00 USD
+  Income:Salary
+
+2020-03-20 price AAPL 160.00 USD

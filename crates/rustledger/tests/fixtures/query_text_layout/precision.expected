@@ -1,0 +1,467 @@
+### QUERY: SELECT account, position ORDER BY date, account, currency, number
+account                     position                 
+--------  -------------------------------------------
+Assets:A          -0.004    USD                      
+Assets:A           1.500    USD                      
+Income:X          -1.500    USD                      
+Assets:B           1        AA                       
+Assets:B           0.000001 BTC                      
+Assets:B           1        HOOL         { 1.000 USD}
+Assets:B           1        HOOL         { 2.000 USD}
+Assets:B           1        HOOL         { 3.500 USD}
+Assets:B           2        HOOL         { 4.00  EUR}
+Assets:B          -7        LONGCURRENCY { 2.25  EUR}
+Assets:B           7        LONGCURRENCY { 2.25  EUR}
+Assets:B   123456789.120    USD                      
+Assets:B          -1        ZZ                       
+Income:X          -1        AA                       
+Income:X          -0.000001 BTC                      
+Income:X          -8.00     EUR                      
+Income:X  -123456795.620    USD                      
+Income:X           1        ZZ                       
+Assets:A          -0.000    USD                      
+Income:X           0.000    USD                      
+### QUERY: SELECT account, position, cost(position), units(position) ORDER BY date, account, currency, number
+account                     position                       cost(position)            units(position)        
+--------  -------------------------------------------  ---------------------  ------------------------------
+Assets:A          -0.004    USD                                -0.004    USD          -0.004    USD         
+Assets:A           1.500    USD                                 1.500    USD           1.500    USD         
+Income:X          -1.500    USD                                -1.500    USD          -1.500    USD         
+Assets:B           1        AA                                  1        AA            1        AA          
+Assets:B           0.000001 BTC                                 0.000001 BTC           0.000001 BTC         
+Assets:B           1        HOOL         { 1.000 USD}           1.000    USD           1        HOOL        
+Assets:B           1        HOOL         { 2.000 USD}           2.000    USD           1        HOOL        
+Assets:B           1        HOOL         { 3.500 USD}           3.500    USD           1        HOOL        
+Assets:B           2        HOOL         { 4.00  EUR}           8.00     EUR           2        HOOL        
+Assets:B          -7        LONGCURRENCY { 2.25  EUR}         -15.75     EUR          -7        LONGCURRENCY
+Assets:B           7        LONGCURRENCY { 2.25  EUR}          15.75     EUR           7        LONGCURRENCY
+Assets:B   123456789.120    USD                         123456789.120    USD   123456789.120    USD         
+Assets:B          -1        ZZ                                 -1        ZZ           -1        ZZ          
+Income:X          -1        AA                                 -1        AA           -1        AA          
+Income:X          -0.000001 BTC                                -0.000001 BTC          -0.000001 BTC         
+Income:X          -8.00     EUR                                -8.00     EUR          -8.00     EUR         
+Income:X  -123456795.620    USD                        -123456795.620    USD  -123456795.620    USD         
+Income:X           1        ZZ                                  1        ZZ            1        ZZ          
+Assets:A          -0.000    USD                                -0.000    USD          -0.000    USD         
+Income:X           0.000    USD                                 0.000    USD           0.000    USD         
+### QUERY: SELECT date, flag, payee, narration, account, position ORDER BY date, account, currency, number
+   date     f  p          narration           account                     position                 
+----------  -  -  --------------------------  --------  -------------------------------------------
+2020-01-01  *  p  Ünïcödé payee with àccents  Assets:A          -0.004    USD                      
+2020-01-01  *  p  Ünïcödé payee with àccents  Assets:A           1.500    USD                      
+2020-01-01  *  p  Ünïcödé payee with àccents  Income:X          -1.500    USD                      
+2020-01-02  *  q  big                         Assets:B           1        AA                       
+2020-01-02  *  q  big                         Assets:B           0.000001 BTC                      
+2020-01-02  *  q  big                         Assets:B           1        HOOL         { 1.000 USD}
+2020-01-02  *  q  big                         Assets:B           1        HOOL         { 2.000 USD}
+2020-01-02  *  q  big                         Assets:B           1        HOOL         { 3.500 USD}
+2020-01-02  *  q  big                         Assets:B           2        HOOL         { 4.00  EUR}
+2020-01-02  *  q  big                         Assets:B          -7        LONGCURRENCY { 2.25  EUR}
+2020-01-02  *  q  big                         Assets:B           7        LONGCURRENCY { 2.25  EUR}
+2020-01-02  *  q  big                         Assets:B   123456789.120    USD                      
+2020-01-02  *  q  big                         Assets:B          -1        ZZ                       
+2020-01-02  *  q  big                         Income:X          -1        AA                       
+2020-01-02  *  q  big                         Income:X          -0.000001 BTC                      
+2020-01-02  *  q  big                         Income:X          -8.00     EUR                      
+2020-01-02  *  q  big                         Income:X  -123456795.620    USD                      
+2020-01-02  *  q  big                         Income:X           1        ZZ                       
+2020-01-03  *  r  neg zero                    Assets:A          -0.000    USD                      
+2020-01-03  *  r  neg zero                    Income:X           0.000    USD                      
+### QUERY: SELECT date, account, number, currency ORDER BY date, account, currency, number
+   date     account         number         currency  
+----------  --------  -----------------  ------------
+2020-01-01  Assets:A          -0.004     USD         
+2020-01-01  Assets:A           1.5       USD         
+2020-01-01  Income:X          -1.5       USD         
+2020-01-02  Assets:B           1         AA          
+2020-01-02  Assets:B           0.000001  BTC         
+2020-01-02  Assets:B           1         HOOL        
+2020-01-02  Assets:B           1         HOOL        
+2020-01-02  Assets:B           1         HOOL        
+2020-01-02  Assets:B           2         HOOL        
+2020-01-02  Assets:B          -7         LONGCURRENCY
+2020-01-02  Assets:B           7         LONGCURRENCY
+2020-01-02  Assets:B   123456789.12      USD         
+2020-01-02  Assets:B          -1         ZZ          
+2020-01-02  Income:X          -1         AA          
+2020-01-02  Income:X          -0.000001  BTC         
+2020-01-02  Income:X          -8         EUR         
+2020-01-02  Income:X  -123456795.62      USD         
+2020-01-02  Income:X           1         ZZ          
+2020-01-03  Assets:A          -0.0001    USD         
+2020-01-03  Income:X           0.0001    USD         
+### QUERY: SELECT account, sum(position) GROUP BY account ORDER BY account
+account                                                                                                  sum(position)                                                                                                
+--------  ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:A           1.496 USD                                                                                                                                                                                          
+Assets:B   1 AA   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456789.120 USD  -1 ZZ           
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ                                                                                                                                                  
+### QUERY: SELECT account, sum(position) AS total GROUP BY account ORDER BY account
+account                                                                                                      total                                                                                                    
+--------  ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:A           1.496 USD                                                                                                                                                                                          
+Assets:B   1 AA   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456789.120 USD  -1 ZZ           
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ                                                                                                                                                  
+### QUERY: SELECT sum(position)
+                                                                             sum(position)                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+-8.00 EUR   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}  -6.504 USD
+### QUERY: SELECT currency, sum(number) GROUP BY currency ORDER BY currency
+  currency    sum(numbe
+------------  ---------
+AA             0       
+BTC            0.000000
+EUR           -8       
+HOOL           5       
+LONGCURRENCY   0       
+USD           -6.5040  
+ZZ             0       
+### QUERY: SELECT account, count(*) GROUP BY account ORDER BY account
+account   co
+--------  --
+Assets:A   3
+Assets:B  10
+Income:X   7
+### QUERY: SELECT tags, links, narration ORDER BY date, account, currency, number
+  tags    lin          narration         
+--------  ---  --------------------------
+a-2  t-1  l-9  Ünïcödé payee with àccents
+a-2  t-1  l-9  Ünïcödé payee with àccents
+a-2  t-1  l-9  Ünïcödé payee with àccents
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               big                       
+               neg zero                  
+               neg zero                  
+### QUERY: SELECT date, year, month, day ORDER BY date
+   date     year  m  d
+----------  ----  -  -
+2020-01-01  2020  1  1
+2020-01-01  2020  1  1
+2020-01-01  2020  1  1
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-02  2020  1  2
+2020-01-03  2020  1  3
+2020-01-03  2020  1  3
+### QUERY: SELECT payee, narration WHERE payee = '' ORDER BY date, account, currency, number
+### QUERY: SELECT account, account ~ 'Expenses' AS is_expense, account ~ 'Assets' AS a ORDER BY account
+account   is_ex    a  
+--------  -----  -----
+Assets:A  FALSE  TRUE 
+Assets:A  FALSE  TRUE 
+Assets:A  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Assets:B  FALSE  TRUE 
+Income:X  FALSE  FALSE
+Income:X  FALSE  FALSE
+Income:X  FALSE  FALSE
+Income:X  FALSE  FALSE
+Income:X  FALSE  FALSE
+Income:X  FALSE  FALSE
+Income:X  FALSE  FALSE
+### QUERY: SELECT number, number * 2, -number ORDER BY date, account, currency, number
+      number           number * 2          -number     
+-----------------  -----------------  -----------------
+        -0.004             -0.008              0.004   
+         1.5                3.0               -1.5     
+        -1.5               -3.0                1.5     
+         1                  2                 -1       
+         0.000001           0.000002          -0.000001
+         1                  2                 -1       
+         1                  2                 -1       
+         1                  2                 -1       
+         2                  4                 -2       
+        -7                -14                  7       
+         7                 14                 -7       
+ 123456789.12       246913578.24      -123456789.12    
+        -1                 -2                  1       
+        -1                 -2                  1       
+        -0.000001          -0.000002           0.000001
+        -8                -16                  8       
+-123456795.62      -246913591.24       123456795.62    
+         1                  2                 -1       
+        -0.0001            -0.0002             0.0001  
+         0.0001             0.0002            -0.0001  
+### QUERY: SELECT account, cost_number, cost_currency, cost_date, cost_label ORDER BY date, account, currency, number
+account   cost_n  cos  cost_date   cos
+--------  ------  ---  ----------  ---
+Assets:A                              
+Assets:A                              
+Income:X                              
+Assets:B                              
+Assets:B                              
+Assets:B  1       USD  2020-01-02     
+Assets:B  2.0000  USD  2020-01-02     
+Assets:B  3.5     USD  2020-01-02     
+Assets:B  4       EUR  2020-01-02     
+Assets:B  2.25    EUR  2020-01-02     
+Assets:B  2.25    EUR  2020-01-02  lbl
+Assets:B                              
+Assets:B                              
+Income:X                              
+Income:X                              
+Income:X                              
+Income:X                              
+Income:X                              
+Assets:A                              
+Income:X                              
+### QUERY: SELECT meta('meta1'), entry_meta('meta1') ORDER BY date, account, currency, number
+m  e
+-  -
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+### QUERY: SELECT account, units(sum(position)), cost(sum(position)) GROUP BY account ORDER BY account
+account                           units(sum(position))                                            cost(sum(position))                    
+--------  -------------------------------------------------------------------  ----------------------------------------------------------
+Assets:A           1.496 USD                                                                                             1.496 USD       
+Assets:B   1 AA   0.000001 BTC   5 HOOL   123456789.120 USD  -1 ZZ              1 AA   0.000001 BTC   8.00 EUR   123456795.620 USD  -1 ZZ
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ           -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ
+### QUERY: SELECT date, narration WHERE FALSE
+### QUERY: SELECT length(narration), narration ORDER BY date, account, currency, number
+le          narration         
+--  --------------------------
+26  Ünïcödé payee with àccents
+26  Ünïcödé payee with àccents
+26  Ünïcödé payee with àccents
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 3  big                       
+ 8  neg zero                  
+ 8  neg zero                  
+### QUERY: SELECT 1.5, 10, -3.25, 0.001 LIMIT 1
+1.5  10  -3.25  0.001
+---  --  -----  -----
+1.5  10  -3.25  0.001
+### QUERY: SELECT first(date), last(date), min(number), max(number)
+first(date  last(date)   min(number)   max(number) 
+----------  ----------  -------------  ------------
+2020-01-01  2020-01-03  -123456795.62  123456789.12
+### QUERY: SELECT account, first(position), last(position) GROUP BY account ORDER BY account
+account    first(position)    last(posit
+--------  ------------------  ----------
+Assets:A           1.500 USD  -0.000 USD
+Assets:B   123456789.120 USD   1     AA 
+Income:X          -1.500 USD   0.000 USD
+### QUERY: SELECT account, number ORDER BY number, account
+account         number     
+--------  -----------------
+Income:X  -123456795.62    
+Income:X          -8       
+Assets:B          -7       
+Income:X          -1.5     
+Assets:B          -1       
+Income:X          -1       
+Assets:A          -0.004   
+Assets:A          -0.0001  
+Income:X          -0.000001
+Assets:B           0.000001
+Income:X           0.0001  
+Assets:B           1       
+Assets:B           1       
+Assets:B           1       
+Assets:B           1       
+Income:X           1       
+Assets:A           1.5     
+Assets:B           2       
+Assets:B           7       
+Assets:B   123456789.12    
+### QUERY: SELECT parent(account), root(account, 1), leaf(account) ORDER BY date, account, currency, number
+parent  root(a  l
+------  ------  -
+Assets  Assets  A
+Assets  Assets  A
+Income  Income  X
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Assets  Assets  B
+Income  Income  X
+Income  Income  X
+Income  Income  X
+Income  Income  X
+Income  Income  X
+Assets  Assets  A
+Income  Income  X
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses|Assets:Crypto' GROUP BY account ORDER BY account
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses' GROUP BY account ORDER BY account
+### QUERY: SELECT date, account, units(position), cost(position) WHERE cost_number IS NOT NULL ORDER BY date, account, currency, number
+   date     account   units(position)  cost(positi
+----------  --------  ---------------  -----------
+2020-01-02  Assets:B   1 HOOL            1.000 USD
+2020-01-02  Assets:B   1 HOOL            2.000 USD
+2020-01-02  Assets:B   1 HOOL            3.500 USD
+2020-01-02  Assets:B   2 HOOL            8.00  EUR
+2020-01-02  Assets:B  -7 LONGCURRENCY  -15.75  EUR
+2020-01-02  Assets:B   7 LONGCURRENCY   15.75  EUR
+### QUERY: SELECT account, sum(units(position)) GROUP BY account ORDER BY account
+account                           sum(units(position))                       
+--------  -------------------------------------------------------------------
+Assets:A           1.496 USD                                                 
+Assets:B   1 AA   0.000001 BTC   5 HOOL   123456789.120 USD  -1 ZZ           
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ         
+### QUERY: SELECT narration, number WHERE number < 0 ORDER BY number, narration
+        narration                 number     
+--------------------------  -----------------
+big                         -123456795.62    
+big                                 -8       
+big                                 -7       
+Ünïcödé payee with àccents          -1.5     
+big                                 -1       
+big                                 -1       
+Ünïcödé payee with àccents          -0.004   
+neg zero                            -0.0001  
+big                                 -0.000001
+### QUERY: SELECT date, cost_date, cost_label ORDER BY date, account, currency, number
+   date     cost_date   cos
+----------  ----------  ---
+2020-01-01                 
+2020-01-01                 
+2020-01-01                 
+2020-01-02                 
+2020-01-02                 
+2020-01-02  2020-01-02     
+2020-01-02  2020-01-02     
+2020-01-02  2020-01-02     
+2020-01-02  2020-01-02     
+2020-01-02  2020-01-02     
+2020-01-02  2020-01-02  lbl
+2020-01-02                 
+2020-01-02                 
+2020-01-02                 
+2020-01-02                 
+2020-01-02                 
+2020-01-02                 
+2020-01-02                 
+2020-01-03                 
+2020-01-03                 
+### QUERY: SELECT str(number), currency ORDER BY currency, number
+ str(number)     currency  
+-------------  ------------
+-1             AA          
+1              AA          
+-0.000001      BTC         
+0.000001       BTC         
+-8             EUR         
+1              HOOL        
+1              HOOL        
+1              HOOL        
+2              HOOL        
+-7             LONGCURRENCY
+7              LONGCURRENCY
+-123456795.62  USD         
+-1.5           USD         
+-0.004         USD         
+-0.0001        USD         
+0.0001         USD         
+1.5            USD         
+123456789.12   USD         
+-1             ZZ          
+1              ZZ          
+### QUERY: SELECT DISTINCT currency ORDER BY currency
+  currency  
+------------
+AA          
+BTC         
+EUR         
+HOOL        
+LONGCURRENCY
+USD         
+ZZ          
+### QUERY: SELECT * FROM #prices
+### QUERY: BALANCES
+account                                                                                                 SUM((position))                                                                                               
+--------  ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:A           1.496 USD                                                                                                                                                                                          
+Assets:B   1 AA   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456789.120 USD  -1 ZZ           
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ                                                                                                                                                  
+### QUERY: BALANCES AT cost
+account                      SUM(cost(position))                    
+--------  ----------------------------------------------------------
+Assets:A                                            1.496 USD       
+Assets:B   1 AA   0.000001 BTC   8.00 EUR   123456795.620 USD  -1 ZZ
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ
+### QUERY: JOURNAL 'Assets'
+   date     f  M   MAXWIDTH(narration, 80)    account                     position                                                                                                                balance                                                                                             
+----------  -  -  --------------------------  --------  -------------------------------------------  -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+2020-01-01  *  p  Ünïcödé payee with àccents  Assets:A           1.500    USD                                 1.500 USD                                                                                                                                                                               
+2020-01-01  *  p  Ünïcödé payee with àccents  Assets:A          -0.004    USD                                 1.496 USD                                                                                                                                                                               
+2020-01-02  *  q  big                         Assets:B   123456789.120    USD                         123456790.616 USD                                                                                                                                                                               
+2020-01-02  *  q  big                         Assets:B           1        HOOL         { 1.000 USD}   1 HOOL { 1.000 USD}   123456790.616 USD                                                                                                                                                         
+2020-01-02  *  q  big                         Assets:B           1        HOOL         { 2.000 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   123456790.616 USD                                                                                                                                   
+2020-01-02  *  q  big                         Assets:B           1        HOOL         { 3.500 USD}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   123456790.616 USD                                                                                                             
+2020-01-02  *  q  big                         Assets:B           0.000001 BTC                         0.000001 BTC   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   123456790.616 USD                                                                                              
+2020-01-02  *  q  big                         Assets:B          -7        LONGCURRENCY { 2.25  EUR}   0.000001 BTC   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}  -7 LONGCURRENCY { 2.25 EUR}   123456790.616 USD                                                                 
+2020-01-02  *  q  big                         Assets:B           7        LONGCURRENCY { 2.25  EUR}   0.000001 BTC   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456790.616 USD                                    
+2020-01-02  *  q  big                         Assets:B           2        HOOL         { 4.00  EUR}   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456790.616 USD              
+2020-01-02  *  q  big                         Assets:B          -1        ZZ                          0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456790.616 USD  -1 ZZ       
+2020-01-02  *  q  big                         Assets:B           1        AA                          1 AA   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456790.616 USD  -1 ZZ
+2020-01-03  *  r  neg zero                    Assets:A          -0.000    USD                         1 AA   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456790.616 USD  -1 ZZ

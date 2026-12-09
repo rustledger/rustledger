@@ -1645,7 +1645,8 @@ jobs:
   #    job closes);
   # 2. run the python-gated suites — keep the list in sync with
   #    `grep -rl 'Command::new("bean-' crates/*/tests` (currently:
-  #    rustledger integration_test + bean_price_compat,
+  #    rustledger integration_test + bean_price_compat +
+  #    query_text_layout_parity,
   #    rustledger-core synthetic_generation), plus rustledger
   #    python_plugin_wasi, which runs Python plugins through the
   #    CPython-on-WASI runtime and skips where the runtime cannot be
@@ -1718,9 +1719,13 @@ jobs:
             exit 1
           fi
           python -m venv "$RUNNER_TEMP/bc-drift"
-          "$RUNNER_TEMP/bc-drift/bin/pip" install beancount==3.2.3 \
+          # beanquery 0.2.0 as well: query_text_layout_parity compares
+          # `rledger query`'s text table with the bean-query of exactly
+          # these versions (its recordings name them).
+          "$RUNNER_TEMP/bc-drift/bin/pip" install beancount==3.2.3 beanquery==0.2.0 \
             "ptadiff @ git+https://github.com/rustledger/pta-standards@${rev}#subdirectory=tooling/differential"
           "$RUNNER_TEMP/bc-drift/bin/python" -I -c "import beancount, ptadiff; assert beancount.__version__ == '3.2.3'"
+          "$RUNNER_TEMP/bc-drift/bin/bean-query" --version
           git fetch --depth=1 origin "$commit"
           mkdir -p "$RUNNER_TEMP/fuzz"
           git archive "$commit" fuzz_parse fuzz_green_eq_red | tar -x -C "$RUNNER_TEMP/fuzz"
@@ -1767,6 +1772,10 @@ jobs:
           # bean_price_must_be_on_path_in_dev_shell: bean-price must be on
           # PATH and runnable here, not only inside `nix develop`.
           RLEDGER_REQUIRE_BEAN_PRICE: '1'
+          # query_text_layout_parity: bean-query 0.2.0 on beancount 3.2.3,
+          # from the lexer drift venv; REQUIRE makes its skip a failure.
+          RLEDGER_BEAN_QUERY: ${{ runner.temp }}/bc-drift/bin/bean-query
+          RLEDGER_REQUIRE_BEAN_QUERY: '1'
           XDG_CACHE_HOME: ${{ runner.temp }}/xdg-cache
           BEANCOUNT_OPTIONS_DIR: ${{ runner.temp }}/beancount-options
         run: |
@@ -1780,7 +1789,9 @@ jobs:
           # report is in tests/fixtures/upstream-checks/checks.toml, and each
           # row's case ledger gives bean-check the lines the row says (its
           # rledger side runs in every cargo test, not only here).
-          cargo test -p rustledger --features ag-rledger --test integration_test --test bean_price_compat --test python_plugin_wasi --test plugin_conformance --test options_plugins_parity --test upstream_checks_test -- --nocapture 2>&1 | tee /tmp/gated-tests.log
+          # query_text_layout_parity: bean-query prints the recorded text
+          # tables `rledger query` is held to (that side runs everywhere).
+          cargo test -p rustledger --features ag-rledger --test integration_test --test bean_price_compat --test python_plugin_wasi --test plugin_conformance --test options_plugins_parity --test upstream_checks_test --test query_text_layout_parity -- --nocapture 2>&1 | tee /tmp/gated-tests.log
           cargo test -p rustledger-core --test synthetic_generation -- --nocapture 2>&1 | tee -a /tmp/gated-tests.log
           # check_option_expiry's config rules against beancount-options'
           # shared expiry_config.json (BEANCOUNT_OPTIONS_DIR).
@@ -1816,7 +1827,7 @@ jobs:
           # Every gated suite prints a recognizable marker when it skips;
           # any of them appearing means an availability probe drifted
           # despite the assert step above.
-          if grep -Eq "Skipping: Python beancount not available|bean-check not found, skipping|skipping bean-price compat|Skipping: CPython WASI runtime unavailable|Skipping: conformance WASM guests unavailable|Skipping: beancount-options not installed|Skipping: BEANCOUNT_OPTIONS_DIR not set|Skipping: python3 not available|Skipping: ptadiff not available" /tmp/gated-tests.log; then
+          if grep -Eq "Skipping: Python beancount not available|bean-check not found, skipping|skipping bean-price compat|Skipping: CPython WASI runtime unavailable|Skipping: conformance WASM guests unavailable|Skipping: beancount-options not installed|Skipping: BEANCOUNT_OPTIONS_DIR not set|Skipping: python3 not available|Skipping: ptadiff not available|Skipping: bean-query not available" /tmp/gated-tests.log; then
             echo "::error::python-gated tests skipped despite the tools being installed — availability probe drifted"
             exit 1
           fi

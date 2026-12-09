@@ -1,0 +1,29 @@
+; Layout fixture for query_text_layout_parity: display_precision, a long
+; currency, a cost label and date, mixed cost precisions, a negative zero,
+; more than five positions in one inventory. Postings are in the order
+; beancount's booking leaves them (grouped by the currency they weigh in), so
+; JOURNAL lists them in the same order on both sides.
+option "display_precision" "USD:0.001"
+option "operating_currency" "USD"
+2020-01-01 open Assets:A
+2020-01-01 open Assets:B
+2020-01-01 open Income:X
+2020-01-01 * "p" "Ünïcödé payee with àccents" #t-1 #a-2 ^l-9
+  Assets:A   1.5 USD
+  Assets:A   -0.004 USD
+  Income:X
+2020-01-02 * "q" "big"
+  Assets:B   123456789.12 USD
+  Assets:B   1 HOOL {1 USD}
+  Assets:B   1 HOOL {2.0000 USD}
+  Assets:B   1 HOOL {3.5 USD}
+  Assets:B   0.000001 BTC
+  Assets:B   -7 LONGCURRENCY {2.25 EUR}
+  Assets:B   7 LONGCURRENCY {2.25 EUR, 2020-01-02, "lbl"}
+  Assets:B   2 HOOL {4 EUR}
+  Assets:B   -1 ZZ
+  Assets:B   1 AA
+  Income:X
+2020-01-03 * "r" "neg zero"
+  Assets:A   -0.0001 USD
+  Income:X    0.0001 USD

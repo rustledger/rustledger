@@ -76,6 +76,40 @@ rledger query ledger.beancount "BALANCES" -f csv > balances.csv
 rledger query ledger.beancount "BALANCES" -f json | jq '.rows[]'
 ```
 
+The text table is laid out exactly as `bean-query` lays it out (trailing
+spaces not shown):
+
+```text
+   account                 position
+-------------  -------------------------------
+Assets:Broker      10    VTSAX {   100.00 USD}
+Assets:Cash     -1000.00 USD
+Assets:Broker       0.5  BTC   { 30000.00 USD}
+Assets:Cash    -15000.00 USD
+Assets:Broker       3    X     {     1.50 USD}
+Assets:Cash        -4.50 USD
+```
+
+- Numbers line up on the decimal point within a column, with a space kept
+  for a sign. In an amount, position or inventory column, each currency is
+  shown at the precision most common among its values in that column (each
+  value first rounded to the currency's precision in the ledger, see
+  [Output precision](#output-precision)), and the currencies are padded to
+  the widest. A cost lines up inside its braces.
+- An inventory column holding at most five positions per row gives each
+  currency its own slot, so the same currency lines up from row to row;
+  past five, a row lists its positions.
+- Integers are right-aligned; tags and links are sorted and joined by two
+  spaces; a `NULL` is an empty cell.
+- A column is as wide as its widest value. Its header never widens it: the
+  name is cut to the column's width and centred in it.
+- Every line is padded to the full width of the table. There is no row-count
+  line, and a query that returns no rows prints nothing. To count rows in a
+  script, use `-f json`'s `row_count` or `-f csv`.
+
+Unlike `bean-query`, `option "render_commas"` groups thousands in the table,
+and a control character in a string is shown escaped.
+
 ### Common Queries
 
 ```bash

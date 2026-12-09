@@ -211,9 +211,11 @@ reasons: `KNOWN_GAPS` in `run_bench.py`).
 - Instruction counts (cachegrind) of the PR and its base over the whole workload suite
   (see [Instruction counts](#7-instruction-counts-deterministic)), with cumulative drift
   from the pinned baseline. Deterministic, so a 1% change is real; this is the signal to read.
-- Quick validation benchmark (10K transactions, 5 runs / 2 warmup for speed)
-- Memory usage (Peak RSS)
-- Comparison against baseline from main branch
+- Wall clock and peak RSS of the PR's `rledger check` and its base's, built and measured in
+  the same job (hyperfine, 10K transactions per shape, 20 runs / 3 warmup). Both come from
+  the same runs (hyperfine 2's `memory_peak_resident`), so each is a mean ± stddev, and a
+  difference in either gets a verdict only if it clears twice the standard error of the two
+  means and is at least 5%
 
 **Tools compared:**
 
@@ -222,8 +224,9 @@ reasons: `KNOWN_GAPS` in `run_bench.py`).
 **Output:**
 
 - Posts/updates a PR comment with results
-- Shows speedup factor and memory comparison
-- Indicates change vs main branch baseline (with emoji: 🟢 faster, ✅ unchanged, 🟡 slower, 🔴 regression)
+- Shows speedup factor and peak RSS against beancount
+- Marks each time and RSS change vs base: ✅ within noise, 🟢 faster / less, 🟡 slower / more,
+  🔴 regression (over 10%)
 
 (Criterion benchmarks are not run here; they are tracked separately on main branch pushes.)
 

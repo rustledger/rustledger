@@ -493,3 +493,42 @@ fn test_print_one_letter_currency_reads_back() {
     assert!(reloaded.errors.is_empty(), "{:?}", reloaded.errors);
     assert_eq!(print_ledger(&reloaded), printed);
 }
+
+/// A `custom` directive's string values are escape-decoded on read (as
+/// beancount 3.2.3 does), so `PRINT` re-escapes them and the printed text
+/// reads back to the same values. They were read with the backslashes kept,
+/// and `PRINT` doubled them: `"a\tb"` printed as `"a\\tb"`.
+///
+/// Stricter than bean-query 0.2.0, which prints the decoded values raw
+/// (`"q"q"`, a real tab and newline inside the quotes), text that does not
+/// read back to the same directive.
+#[test]
+fn test_print_custom_string_escapes_read_back() {
+    let ledger = load(r#"2024-01-01 custom "x" "a\tb\nc" "q\"q" "b\\s" "end\\" "plain""#);
+    assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+    let custom_values = |ledger: &rustledger_loader::Ledger| {
+        ledger
+            .directives
+            .iter()
+            .find_map(|d| match &d.value {
+                rustledger_core::Directive::Custom(c) => Some(c.values.clone()),
+                _ => None,
+            })
+            .expect("a custom directive")
+    };
+    let values = custom_values(&ledger);
+    assert_eq!(
+        values,
+        ["a\tb\nc", "q\"q", "b\\s", "end\\", "plain"]
+            .map(|s| rustledger_core::MetaValue::String(s.to_string()))
+    );
+    let printed = print_ledger(&ledger);
+    assert_eq!(
+        printed,
+        "2024-01-01 custom \"x\" \"a\\tb\\nc\" \"q\\\"q\" \"b\\\\s\" \"end\\\\\" \"plain\"\n"
+    );
+    let reloaded = load(&printed);
+    assert!(reloaded.errors.is_empty(), "{:?}", reloaded.errors);
+    assert_eq!(custom_values(&reloaded), values);
+    assert_eq!(print_ledger(&reloaded), printed);
+}

@@ -2446,14 +2446,6 @@ fn extract_custom_values(node: &crate::SyntaxNode) -> Vec<MetaValue> {
         .collect()
 }
 
-fn strip_string_quotes(raw: &str) -> Option<&str> {
-    let bytes = raw.as_bytes();
-    if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
-        return None;
-    }
-    Some(&raw[1..raw.len() - 1])
-}
-
 fn convert_option(node: &OptionDirective, bom_offset: u32) -> Option<(String, String, Span)> {
     let key = node.key()?.text_decoded()?;
     let value = node.value()?.text_decoded()?;
@@ -3997,7 +3989,7 @@ impl ValueGroup {
 /// instead ([`pushmeta_value`], #2812).
 ///
 /// Discrimination mirrors the typed [`meta_value_from_entry`] (the `META_ENTRY`
-/// sibling, which additionally escape-decodes strings via the typed AST). A
+/// sibling); both decode a `STRING` with [`decode_string_token`]. A
 /// leading `MINUS` negates the following `NUMBER`; an adjacent `CURRENCY` makes
 /// it an `Amount`. An arithmetic expression (`10/4 USD`, `(1+2)`) is evaluated
 /// and consumed whole, as beancount does. Returns `None` for a non-value token
@@ -4014,10 +4006,10 @@ fn value_tokens_to_meta<T: TokenView>(tokens: &[T], start: usize) -> Option<Valu
     }
     let t = tokens.get(i)?;
     let value = match t.kind() {
-        crate::SyntaxKind::STRING => {
-            let s = strip_string_quotes(t.text())?;
-            MetaValue::String(s.to_string())
-        }
+        // The canonical decoder every other string token goes through, so
+        // `custom "x" "a\tb"` holds a real tab, as in beancount 3.2.3. This
+        // arm once only stripped the quotes and kept the escapes verbatim.
+        crate::SyntaxKind::STRING => MetaValue::String(decode_string_token(t.text())?),
         crate::SyntaxKind::NUMBER => {
             let mut decimal = parse_decimal_token(t.text())?;
             if negate {

@@ -1,0 +1,6 @@
+2024-01-01 custom "budget" "a\tb\nc" "q\"q" "b\\s" "\u00e9" "plain" Assets:A 10 USD
+2024-01-02 * "n\tx"
+  k: "v\nw"
+  Assets:A  1 USD
+  Assets:B
+2024-01-03 custom "e" "end\\"

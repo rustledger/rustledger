@@ -503,14 +503,10 @@ impl Executor<'_> {
             "posting_flag" => Ok(posting
                 .flag
                 .map_or(Value::Null, |f| Value::String(f.to_string()))),
-            // Description: "payee | narration" or just narration (matches beancount)
-            "description" => {
-                let desc = match &ctx.transaction.payee {
-                    Some(payee) => format!("{} | {}", payee, ctx.transaction.narration),
-                    None => ctx.transaction.narration.to_string(),
-                };
-                Ok(Value::String(desc))
-            }
+            // `payee | narration` over the non-empty parts, as beancount
+            // joins them; the canonical in core, shared with `#entries`,
+            // `#postings` and `report journal`.
+            "description" => Ok(Value::String(ctx.transaction.description().into_owned())),
             // Cost number (per-unit cost). After booking, both
             // `PerUnit` and `PerUnitFromTotal` expose a per-unit
             // value via `per_unit()`. Pre-booking `Total` returns

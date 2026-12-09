@@ -62,7 +62,7 @@ Each row in a default `SELECT` is one posting from one transaction. The columns 
 | `flag` | String | Transaction flag (`*`, `!`, etc.) |
 | `payee` | String? | Transaction payee, or `NULL` |
 | `narration` | String | Transaction narration |
-| `description` | String | `"payee \| narration"` if payee set, else `narration` |
+| `description` | String | `"payee \| narration"` over the non-empty parts: `payee` alone when the narration is empty, `narration` alone when there is no payee |
 | `tags` | StringSet | All `#tag` values on the transaction |
 | `links` | StringSet | All `^link` values on the transaction |
 | `accounts` | StringSet | The accounts of every posting in the transaction, sorted, each once |

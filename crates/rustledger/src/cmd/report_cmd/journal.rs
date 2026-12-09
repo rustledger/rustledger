@@ -526,13 +526,9 @@ pub(super) fn report_journal<W: Write>(
             let mut number = String::new();
             let mut line = String::new();
             for txn in entries_to_show {
-                let payee = txn.payee.as_ref().map_or("", |p| p.as_str());
-                let narration = txn.narration.as_str();
-                let desc = if payee.is_empty() {
-                    narration.to_string()
-                } else {
-                    format!("{payee} | {narration}")
-                };
+                // `payee | narration` over the non-empty parts: the same
+                // canonical as BQL's `description` column.
+                let desc = txn.description();
                 // The ledger's text, shown on a terminal (#2538).
                 let desc = super::sanitize_display(&desc);
                 writeln!(writer, "{} {} {}", txn.date, txn.flag, desc)?;

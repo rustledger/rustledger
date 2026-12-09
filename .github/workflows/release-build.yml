@@ -139,11 +139,13 @@ jobs:
   validate-version:
     name: Validate Version
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
+          # Every tag, for the WIT contract check's previous release.
+          fetch-depth: 0
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
@@ -212,6 +214,38 @@ jobs:
             exit 1
           fi
           echo "release notes: $notes ($(wc -l < "$notes") lines)"
+      - name: Check the WIT contract against the previous release
+        # Roadmap decision N5: rustledger owns its WIT contract, so a release
+        # whose component breaks embedders built against the previous
+        # release's (`rustledger:ledger@X.Y.Z`) must carry a major bump of
+        # that package version. Runs on dry runs too, so a nightly catches it
+        # before a tag does. The breaking (and compatible) changes go to the
+        # `release` job, which adds them to the release notes.
+        run: |
+          set -euo pipefail
+          # The nearest release tag behind this commit: the previous release
+          # for a tag, the latest one for a dry run of main.
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)"
+          echo "previous release: $prev"
+          status=0
+          cargo run --locked -q -p rustledger-wit-contract --bin wit-contract-check -- \
+            --base "$prev" --markdown wit-contract-notes.md || status=$?
+          if [ -s wit-contract-notes.md ]; then
+            cat wit-contract-notes.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$status" -eq 1 ]; then
+            echo "::error::The WIT contract changed incompatibly since $prev without a major bump of 'package rustledger:ledger@X.Y.Z;' (the list is above; RELEASING.md, WIT contract)."
+          fi
+          exit "$status"
+      - name: Upload the WIT contract notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wit-contract-notes
+          path: wit-contract-notes.md
+          # Empty when the contract did not change; the release job then adds
+          # nothing.
+          if-no-files-found: error
+          retention-days: 7
   build:
     name: Build ${{ matrix.target }}
     needs: validate-version
@@ -980,8 +1014,16 @@ jobs:
             if ! python3 -I scripts/changelog.py notes -o body.md; then
               echo "(no changelog fragments pending at this ref)" > body.md
             fi
+            if [ -s artifacts/wit-contract-notes.md ]; then
+              { echo; cat artifacts/wit-contract-notes.md; } >> body.md
+            fi
           else
             cp "$notes" body.md
+            # validate-version's list of WIT contract changes since the
+            # previous release (empty when there were none), ahead of the PRs.
+            if [ -s artifacts/wit-contract-notes.md ]; then
+              { echo; cat artifacts/wit-contract-notes.md; } >> body.md
+            fi
             prs=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
               -f tag_name="$RELEASE_TAG" --jq .body)
             {

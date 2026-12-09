@@ -79,6 +79,9 @@ audit-as-crates-io = false
 [policy.rustledger-wasm]
 audit-as-crates-io = false
 
+[policy.rustledger-wit-contract]
+criteria = "safe-to-run"
+
 [[exemptions.agcli]]
 version = "0.19.0"
 criteria = "safe-to-deploy"

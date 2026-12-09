@@ -39,6 +39,7 @@ jobs:
       vscode: ${{ steps.filter.outputs.vscode }}
       slim: ${{ steps.filter.outputs.slim }}
       vscode_nix: ${{ steps.filter.outputs.vscode_nix }}
+      wit: ${{ steps.filter.outputs.wit }}
       should_build: ${{ steps.decide.outputs.should_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,6 +115,14 @@ jobs:
               - 'flake.lock'
               # flake.nix builds the extension with the Node `.nvmrc` names.
               - '.nvmrc'
+            # The component's WIT contract and the tool that checks it; see
+            # the `wit-contract` job. Its own filter, NOT `should_build`: a
+            # PR touching only `world.wit` must still run it.
+            wit:
+              - 'crates/rustledger-ffi-component/wit/**'
+              - 'crates/rustledger-wit-contract/**'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
       - name: Decide if build needed
         id: decide
         env:
@@ -1020,13 +1029,64 @@ jobs:
             exit 1
           fi
 
+  # The component's WIT contract (roadmap decision N5): rustledger owns it, so
+  # a change that breaks embedders built against the base must bump the
+  # `rustledger:ledger` package's MAJOR version. `wit-contract-check`
+  # classifies every change with the Component Model's own subtype check
+  # (wit-component's `semver_check`) and lists each breaking item; the step
+  # summary shows the list. The `WIT version gate` ratchet still requires
+  # *a* bump for any interface change; this job decides which kind.
+  #
+  # Path-gated on its own `wit` filter, not `should_build`, so a PR touching
+  # only world.wit runs it; `build` requires it whenever that filter matched.
+  # The release runs the same check against the previous tag
+  # (release-build.yml, validate-version) and puts the list in the notes.
+  wit-contract:
+    name: WIT contract
+    needs: [changes]
+    if: needs.changes.outputs.wit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the check reads the contract at the merge base
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: 1.100.1 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Compare the WIT contract with the merge base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # A push or a manual run without a usable `before` compares with the
+          # first parent, which on main (squash merges) is the previous merge.
+          base="${BASE_SHA:-}"
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="HEAD^"
+          fi
+          base="$(git merge-base "$base" HEAD)"
+          echo "baseline: $base"
+          status=0
+          cargo run --locked -q -p rustledger-wit-contract --bin wit-contract-check -- \
+            --base "$base" --markdown wit-contract.md || status=$?
+          if [ -s wit-contract.md ]; then
+            cat wit-contract.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$status" -eq 1 ]; then
+            echo "::error::The WIT contract changed incompatibly without a breaking version bump (see the list above). Bump 'package rustledger:ledger@X.Y.Z;' to the next major and API_VERSION in crates/rustledger-ffi-component/src/lib.rs (RELEASING.md, WIT contract)."
+          fi
+          exit "$status"
+
   # Gate job - all core checks must pass (or be skipped on non-code PRs)
   build:
     name: build
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [changes, ratchets, lsp-platform, mcp-server, vscode-extension, vscode-nix, example-plugins, ci, doctest, regressions, bench-build, bindings-fresh, component-parity, slim-build-no-wasmtime, format-ratchet]
+    needs: [changes, ratchets, lsp-platform, mcp-server, vscode-extension, vscode-nix, example-plugins, ci, doctest, regressions, bench-build, bindings-fresh, component-parity, slim-build-no-wasmtime, format-ratchet, wit-contract]
     steps:
       - name: Check results
         run: |
@@ -1091,6 +1151,22 @@ jobs:
           echo "vscode-nix result: $vscode_nix"
           if [[ "$vscode_nix" != "success" && "$vscode_nix" != "skipped" ]]; then
             echo "vscode-nix must pass when packages/vscode or the flake changed"
+            exit 1
+          fi
+
+          # wit-contract is gated on its own `wit` filter (the contract, its
+          # checker, the lockfile, this workflow), not on `should_build`, and is
+          # checked ahead of the early exit so the rule cannot hinge on every
+          # `wit` path also being in `code`. When the filter matched, the job
+          # must have RUN and passed; skipped counts as a failure then.
+          wit="${{ needs.wit-contract.result }}"
+          echo "wit-contract result: $wit"
+          if [[ "${{ needs.changes.outputs.wit }}" == "true" && "$wit" != "success" ]]; then
+            echo "wit-contract must run and pass when the WIT contract or its checker changed"
+            exit 1
+          fi
+          if [[ "$wit" != "success" && "$wit" != "skipped" ]]; then
+            echo "wit-contract must pass"
             exit 1
           fi
 

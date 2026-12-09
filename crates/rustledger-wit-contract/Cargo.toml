@@ -1,0 +1,29 @@
+[package]
+name = "rustledger-wit-contract"
+description = "Dev-only: classifies changes to the component's WIT contract as compatible or breaking, and requires a package-version bump for a breaking one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# CI and release tooling (ci.yml `wit-contract`, release-build.yml
+# validate-version); nothing depends on it and it is never published.
+publish = false
+
+[[bin]]
+name = "wit-contract-check"
+path = "src/bin/wit-contract-check.rs"
+test = false
+
+[dependencies]
+anyhow.workspace = true
+semver = "1"
+# The same wit-parser / wit-component line wasmtime's component macros and
+# wit-bindgen already resolve, so this adds no second copy to the lockfile.
+wit-parser = "0.264"
+# `semver_check`: the Component Model's own subtype check, run by wasmparser's
+# validator over two synthesized components. It is the authority on whether a
+# change is compatible; the item listing in this crate explains it.
+wit-component = { version = "0.264", default-features = false, features = ["semver-check"] }
+
+[lints]
+workspace = true

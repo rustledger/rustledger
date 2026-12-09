@@ -3421,6 +3421,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustledger-wit-contract"
+version = "0.25.0"
+dependencies = [
+ "anyhow",
+ "semver",
+ "wit-component 0.264.0",
+ "wit-parser 0.264.0",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5173,6 +5183,7 @@ dependencies = [
  "wasm-encoder 0.264.0",
  "wasm-metadata 0.264.0",
  "wasmparser 0.264.0",
+ "wat",
  "wit-parser 0.264.0",
 ]
 

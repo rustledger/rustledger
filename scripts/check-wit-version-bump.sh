@@ -63,6 +63,7 @@ The Component-Model wire contract is versioned (#1395). A shape change must bump
 crates/rustledger-ffi-component/src/lib.rs):
   - additive / backwards-compatible change -> bump MINOR  (X.Y+1.0)
   - breaking change                        -> bump MAJOR  (X+1.0.0)
+    (the `WIT contract` CI job, wit-contract-check, enforces this one)
 
 If you believe this is a no-op interface change, it should not appear in the
 semantic diff (only comments/whitespace differ); re-check the edit.

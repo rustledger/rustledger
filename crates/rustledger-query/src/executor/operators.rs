@@ -616,7 +616,11 @@ impl Executor<'_> {
                     _ => self.arithmetic_op(left, right, rustledger_core::checked_sub_python_scale),
                 }
             }
-            BinaryOperator::Mul => self.arithmetic_op(left, right, Decimal::checked_mul),
+            // Python's scale on a zero product, as `+` and `-` above: `0.00 * 2`
+            // is `0.00` in bean-query, where `checked_mul` gives `0`.
+            BinaryOperator::Mul => {
+                self.arithmetic_op(left, right, rustledger_core::checked_mul_python_scale)
+            }
             // Python's ideal-exponent rule, same as AVG — see
             // `rustledger_core::checked_div_python_scale`. Unlike `avg`, this
             // operator DOES exist in bean-query, so the divergence was

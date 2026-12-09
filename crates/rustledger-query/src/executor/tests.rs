@@ -2178,6 +2178,34 @@ fn the_division_operator_matches_bean_query_scale() {
     }
 }
 
+/// BQL's `*` keeps a zero product's summed scale, as Python does:
+/// bean-query 0.2.0 renders `SELECT 0.00 * 2, 2 * 0.000, 1.10 * 0.000` as
+/// `0.00`, `0.000`, `0.00000`, where `checked_mul` gave a bare `0`.
+#[test]
+fn the_multiplication_operator_matches_bean_query_scale() {
+    let directives = vec![Directive::Transaction(
+        Transaction::new(date(2024, 1, 2), "t")
+            .with_flag('*')
+            .with_synthesized_posting(Posting::new("Assets:A", Amount::new(dec!(-1), "USD")))
+            .with_synthesized_posting(Posting::new("Assets:B", Amount::new(dec!(1), "USD"))),
+    )];
+
+    for (expr, want) in [
+        ("0.00 * 2", "0.00"),
+        ("2 * 0.000", "0.000"),
+        ("1.10 * 0.000", "0.00000"),
+        ("1.10 * 1.10", "1.2100"),
+    ] {
+        let mut executor = Executor::new(&directives);
+        let query = parse(&format!("SELECT {expr}")).unwrap();
+        let result = executor.execute(&query).unwrap();
+        let Value::Number(n) = &result.rows[0][0] else {
+            panic!("expected a Number for {expr}, got {:?}", result.rows[0][0]);
+        };
+        assert_eq!(n.to_string(), want, "{expr}");
+    }
+}
+
 /// The six beanquery functions added in #2153, each pinned against the answer
 /// `bean-query` gives for the same ledger.
 ///

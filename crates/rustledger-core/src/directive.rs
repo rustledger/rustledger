@@ -2495,10 +2495,9 @@ impl fmt::Display for Custom {
             self.date,
             crate::format::escape_string(&self.custom_type)
         )?;
-        for value in &self.values {
-            write!(f, " {value}")?;
-        }
-        Ok(())
+        let mut values = String::new();
+        crate::format::push_custom_values(&mut values, &self.values, ToString::to_string);
+        f.write_str(&values)
     }
 }
 

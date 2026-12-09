@@ -2732,18 +2732,43 @@ fn emit_custom(d: &ast::CustomDirective, group: GroupingStyle<'_>, out: &mut Out
     // shape has a DATE in value position. The previous version
     // skipped every DATE after seen_type, silently dropping such
     // user-provided date arguments.
+    //
+    // Spacing inside a number expression follows
+    // `write_canonical_token_sequence`: parens stay tight and a unary sign
+    // binds to its operand, so a value the typed printer parenthesizes to
+    // keep it apart from the number before it (`0 (-1) USD`, see
+    // `rustledger_core::format`'s `push_custom_values`) reads `(-1)`, not
+    // `( - 1 )`. A sign is unary unless a NUMBER or `)` precedes it; after
+    // any other value (`"x" -1`, `1 USD -1`) it starts a value of its own.
+    // Only blanks move, never a token, so no value can merge or split.
     let mut seen_type = false;
+    let mut prev: Option<crate::SyntaxKind> = None;
+    let mut prev_was_unary = false;
+    let mut prev_was_lone_capital = false;
     let mut i = 0;
     while i < tokens.len() {
+        use crate::SyntaxKind as K;
         let t = &tokens[i];
         if !seen_type {
-            if t.kind() == crate::SyntaxKind::STRING {
+            if t.kind() == K::STRING {
                 seen_type = true;
             }
             i += 1;
             continue;
         }
-        out.push(' ');
+        let kind = t.kind();
+        let tight = !prev_was_lone_capital
+            && (prev == Some(K::L_PAREN)
+                || prev_was_unary
+                || (kind == K::R_PAREN && prev.is_some()));
+        if !tight {
+            out.push(' ');
+        }
+        prev_was_unary =
+            matches!(kind, K::MINUS | K::PLUS) && !matches!(prev, Some(K::NUMBER | K::R_PAREN));
+        prev = Some(kind);
+        prev_was_lone_capital =
+            kind == K::CURRENCY && crate::logos_lexer::is_lone_capital_text(t.text());
         if t.kind() == crate::SyntaxKind::NUMBER {
             out.push_str(&canonical_number(t.text(), run_group));
             if matches!(
@@ -2752,6 +2777,9 @@ fn emit_custom(d: &ast::CustomDirective, group: GroupingStyle<'_>, out: &mut Out
             ) {
                 out.push(' ');
                 out.push_str(tokens[i + 1].text());
+                prev = Some(K::CURRENCY);
+                prev_was_lone_capital =
+                    crate::logos_lexer::is_lone_capital_text(tokens[i + 1].text());
                 i += 2;
                 continue;
             }
@@ -4088,6 +4116,32 @@ mod tests {
             format_source(src),
             "2024-01-01 custom \"budget\" Expenses:Food 500.00 USD\n"
         );
+    }
+
+    /// Parens stay tight and a unary sign binds to its number in a custom
+    /// value, as in an amount; a `-` after a number stays the binary
+    /// operator beancount reads it as (`0 -1` is the one value `-1`).
+    #[test]
+    fn custom_expression_spacing() {
+        for (src, want) in [
+            (
+                "2024-01-01 custom \"x\" 0 ( - 1 )  USD \"y\"  - 1 1 USD -2\n",
+                "2024-01-01 custom \"x\" 0 (-1) USD \"y\" -1 1 USD -2\n",
+            ),
+            (
+                "2024-01-01 custom \"x\" 0 -1 2*(3 + -4)\n",
+                "2024-01-01 custom \"x\" 0 - 1 2 * (3 + -4)\n",
+            ),
+        ] {
+            assert_eq!(format_source(src), want, "{src:?}");
+            let before = crate::parse(src);
+            let after = crate::parse(want);
+            assert!(before.errors.is_empty() && after.errors.is_empty());
+            assert_eq!(
+                before.directives[0].value, after.directives[0].value,
+                "{src:?}"
+            );
+        }
     }
 
     #[test]

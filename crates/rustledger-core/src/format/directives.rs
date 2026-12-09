@@ -220,10 +220,9 @@ pub fn format_custom_lines(custom: &Custom, config: &FormatConfig) -> Vec<Format
         custom.date,
         escape_string(&custom.custom_type)
     );
-    for value in &custom.values {
-        write!(header, " {}", format_meta_value(value, config))
-            .expect("write to String is infallible");
-    }
+    super::helpers::push_custom_values(&mut header, &custom.values, |value| {
+        format_meta_value(value, config)
+    });
     let mut lines = vec![FormatLine::Plain(header)];
     metadata_lines(&custom.meta, &config.indent, config, &mut lines);
     lines

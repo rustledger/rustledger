@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+# test_canonicalize_directives_on_generated_ledgers: the typed printer wrote [0, -1.000…] as
+# `0 -1.000…`, which reads back as the one value 0 - 1 (fixed: printed `0 (-1.000…)`).
+cc 5ce13b27b87987e329850be899aaebf961a47842a4fbb5b452bc272b72f493e8 # shrinks to "2000-01-01 custom \"\" 0 0.00000000000000000000 -1\n"

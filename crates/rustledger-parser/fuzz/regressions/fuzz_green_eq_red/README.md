@@ -30,3 +30,11 @@ against red. Minimized by hand from the corpus inputs that killed them.
 | `price-annotation-amount` | A price annotation's amount (`@ 4 USD`) is read from its `AMOUNT` node, once (the `== K::AMOUNT && !amount_present` test in `convert_price_annotation`): with the test inverted green dropped the price's amount where red kept it. |
 | `arithmetic-price-annotation` | A price annotation whose amount is arithmetic (`@ 4 *`) makes green bail to red rather than keep a price without an amount (same test). |
 | `orphan-sign-in-price-annotation` | `green_has_orphaned_amount_prefix` looks past a node that is not the amount (`@@ +`, no units): with `== K::AMOUNT` inverted it stopped at the price annotation and disagreed with red's `orphaned_amount_prefix`. |
+
+Not a crash either: a seed so the corpus always holds escaped strings in every
+value position, `custom` values included (the custom value walk once kept the
+escapes verbatim where every other string was decoded):
+
+| file | what it pins |
+|---|---|
+| `custom-string-escapes` | `\t`, `\n`, `\"`, `\\` and an unknown escape (`\u`) in `custom` values, a narration and a metadata value: green and red decode them alike. |

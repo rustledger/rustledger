@@ -232,29 +232,11 @@ fn test_canonicalize_directives_on_generated_ledgers() {
             );
             prop_assert_eq!(reparsed.directives.len(), directives.len(), "{:?}", out);
             for (before, after) in directives.iter().zip(&reparsed.directives) {
-                // A `custom` directive's string values are read without
-                // decoding their escapes (beancount decodes them, as the
-                // parser does every other string), so one that the printer
-                // had to escape reads back with the backslashes in it. A
-                // separate parser bug, not this property's: such a directive
-                // is only required to read back clean, above.
-                if custom_string_needs_escape(before) {
-                    continue;
-                }
                 prop_assert_eq!(before, &after.value, "{:?}\n{:?}", src, out);
             }
             Ok(())
         },
     );
-}
-
-/// Whether `d` is a `custom` directive with a string value that the printer
-/// writes with an escape (see `test_canonicalize_directives_on_generated_ledgers`).
-fn custom_string_needs_escape(d: &rustledger_core::Directive) -> bool {
-    matches!(d, rustledger_core::Directive::Custom(c) if c.values.iter().any(|v| matches!(
-        v,
-        rustledger_core::MetaValue::String(s) if s.contains(['"', '\\', '\n', '\t', '\r'])
-    )))
 }
 
 // ---- Minimized regressions, one per root cause -------------------------

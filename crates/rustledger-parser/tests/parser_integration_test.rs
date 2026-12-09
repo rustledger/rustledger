@@ -679,6 +679,47 @@ fn test_custom_directive_preserves_sign_and_tag_link() {
     );
 }
 
+/// `custom` string values are escape-decoded like every other string token,
+/// through the canonical `decode_string_token`. The custom value walk only
+/// stripped the quotes, so `"a\tb"` kept its backslash and every consumer
+/// (BQL, JSON, FFI / WASM, plugins) saw a different value than beancount.
+///
+/// Each expected value is what beancount 3.2.3 reads (`loader.load_file`,
+/// then `repr(v.value)` for each `Custom` value): `'a\tb\nc'`, `'q"q'`,
+/// `'b\\s'`, `'r\rx'`, `'bs\x08f\x0cz'`, `'xay'`, `'u00e9'`, `'end\\'`,
+/// `'plain'`. An unknown escape (`\a`, `\u`) drops the backslash: beancount's
+/// lexer has no unicode escape.
+#[test]
+fn test_parse_custom_string_values_decode_escapes() {
+    use rustledger_core::MetaValue;
+
+    let source = r#"2024-01-01 custom "x" "a\tb\nc" "q\"q" "b\\s" "r\rx" "bs\bf\fz" "x\ay" "\u00e9" "end\\" "plain""#;
+    let result = parse_ok(source);
+    let Some(Directive::Custom(custom)) = result.directives.first().map(|d| &d.value) else {
+        panic!("expected a custom directive: {:?}", result.directives);
+    };
+    let expected: Vec<MetaValue> = [
+        "a\tb\nc",
+        "q\"q",
+        "b\\s",
+        "r\rx",
+        "bs\u{8}f\u{c}z",
+        "xay",
+        "u00e9",
+        "end\\",
+        "plain",
+    ]
+    .into_iter()
+    .map(|s| MetaValue::String(s.to_string()))
+    .collect();
+    assert_eq!(custom.values, expected);
+
+    // The formatter emits the source text of each string, so the escapes are
+    // written back as they were, not decoded or doubled.
+    let formatted = rustledger_parser::format::format_source(source);
+    assert_eq!(formatted.trim_end(), source);
+}
+
 /// Regression: a `pushmeta` value of `NUMBER CURRENCY` must parse as an
 /// `Amount`. Before the three value-token walks were unified through
 /// `value_tokens_to_meta`, `pushmeta_value` returned on the `NUMBER` token and

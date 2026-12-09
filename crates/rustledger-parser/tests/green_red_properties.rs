@@ -228,6 +228,10 @@ fn other_directive() -> impl Strategy<Value = String> {
                 Just(format!("2024-02-{d:02} commodity {cur}\n")),
                 Just(format!("2024-02-{d:02} pad {acct} Equity:Opening\n")),
                 Just(format!("2024-02-{d:02} custom \"budget\" \"x\" {n}\n")),
+                // Escapes in custom string values, decoded like every other string.
+                Just(format!(
+                    "2024-02-{d:02} custom \"budget\" \"a\\tb\\nc\" \"q\\\"q\" \"b\\\\s\\u\" {n}\n"
+                )),
                 Just(format!("2024-02-{d:02} query \"q\" \"SELECT 1\"\n")),
                 Just("option \"title\" \"t\"\n".to_owned()),
                 Just("plugin \"beancount.plugins.auto\"\n".to_owned()),

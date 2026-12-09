@@ -280,6 +280,7 @@ fn item() -> impl Strategy<Value = String> {
             Just(format!("2024-01-{d:02} close {acct} #t\n")),
             Just(format!("2024-01-{d:02} balance {acct} {n} USD\n")),
             Just(format!("2024-01-{d:02} custom \"budget\" {acct} USD #t\n")),
+            Just(format!("2024-01-{d:02} custom \"budget\" \"a\\tb\\nc\" \"q\\\"q\" \"b\\\\s\\u\" {acct}\n")),
             Just(format!("2024-02-30 open {acct}\n")),
             Just(format!("2024-01-{d:02} open {acct} $bad\n")),
             Just(format!("2024-01-{d:02} * \"n\"\n  {acct} 1 USD\n  junk line here\n")),

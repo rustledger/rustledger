@@ -1,6 +1,6 @@
 //! Income statement report - Income and Expenses.
 
-use super::{NumberFormats, OutputFormat, csv_escape, json_escape};
+use super::{NumberFormats, OutputFormat, csv_escape, currency_width, json_escape, push_padded};
 use anyhow::Result;
 use rust_decimal::Decimal;
 use rustledger_core::{DisplayContext, Inventory};
@@ -141,13 +141,15 @@ pub(super) fn report_income<W: Write>(
                 title: &str,
                 balances: &BTreeMap<rustledger_core::Account, Inventory>,
                 ctx: &DisplayContext,
+                currency_width: usize,
             ) -> Result<BTreeMap<rustledger_core::Currency, Decimal>> {
                 writeln!(writer, "{title}")?;
                 writeln!(writer, "{}", "-".repeat(60))?;
                 // Each row laid out by hand into one reused line, its number
                 // written in place ([`NumberFormats`]): `fmt` pads one `char`
-                // at a time. The currency is NOT padded: it was written as
-                // `{:>4}` of a `Currency`, whose `Display` ignores the width.
+                // at a time. The currency is left-aligned to the report's widest
+                // (`currency_width`, one width for every section), so the
+                // account column lines up on every row.
                 let mut formats = NumberFormats::new(ctx);
                 let mut line = String::new();
                 for (account, inventory) in balances {
@@ -160,7 +162,7 @@ pub(super) fn report_income<W: Write>(
                         line.push_str("  ");
                         formats.push_units_right(position.units.number, currency, 12, &mut line);
                         line.push(' ');
-                        line.push_str(currency);
+                        push_padded(&mut line, currency, currency_width, false);
                         line.push_str("  ");
                         line.push_str(account.as_str());
                         line.push('\n');
@@ -176,24 +178,31 @@ pub(super) fn report_income<W: Write>(
                 writeln!(writer)?;
                 for (currency, total) in &totals {
                     let total = ctx.format_units_number(*total, currency);
-                    writeln!(writer, "  {total:>12} {currency:>4}  Total {title}")?;
+                    let currency = currency.as_str();
+                    writeln!(
+                        writer,
+                        "  {total:>12} {currency:<currency_width$}  Total {title}"
+                    )?;
                 }
                 writeln!(writer)?;
                 Ok(totals)
             }
 
+            let currency_width = currency_width([&income, &expenses]);
             writeln!(writer, "Income Statement")?;
             writeln!(writer, "{}", "=".repeat(60))?;
             writeln!(writer)?;
 
-            write_section(writer, "Income", &income, ctx)?;
-            write_section(writer, "Expenses", &expenses, ctx)?;
+            write_section(writer, "Income", &income, ctx, currency_width)?;
+            write_section(writer, "Expenses", &expenses, ctx, currency_width)?;
 
             writeln!(writer, "Net Income")?;
             writeln!(writer, "{}", "-".repeat(60))?;
             for (currency, total) in &net_income {
                 let total = ctx.format_units_number(*total, currency);
-                writeln!(writer, "  {total:>12} {currency:>4}")?;
+                // Nothing follows the currency here, so it is not padded:
+                // that would only leave trailing blanks.
+                writeln!(writer, "  {total:>12} {currency}")?;
             }
         }
     }

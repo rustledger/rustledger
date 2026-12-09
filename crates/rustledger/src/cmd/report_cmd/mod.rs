@@ -651,6 +651,25 @@ pub(super) fn push_number_right(
     }
 }
 
+/// The widest currency held in any of a report's sections, in `char`s: the
+/// width the `balsheet` and `income` text reports pad every currency to, so
+/// the column after it lines up across all their sections.
+///
+/// `Currency`'s `Display` ignores a format width (`{currency:>4}` pads
+/// nothing), so the width is applied by hand to its `&str`.
+pub(super) fn currency_width<const N: usize>(
+    sections: [&std::collections::BTreeMap<rustledger_core::Account, rustledger_core::Inventory>;
+        N],
+) -> usize {
+    sections
+        .iter()
+        .flat_map(|section| section.values())
+        .flat_map(rustledger_core::Inventory::positions)
+        .map(|position| position.units.currency.as_str().chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
 /// Append `s` padded with spaces to `width` chars, as `{:width$}` (or, with
 /// `right`, `{:>width$}`) would: the width counts `char`s, and a longer `s`
 /// is never cut.

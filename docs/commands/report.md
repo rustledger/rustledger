@@ -138,20 +138,44 @@ rledger report ledger.beancount bal
 Output:
 
 ```
+Balance Sheet
+============================================================
+
 Assets
-  Bank:Checking         5,234.00 USD
-  Bank:Savings         12,000.00 USD
-  Investments           8,500.00 USD
-───────────────────────────────────────
-Total Assets           25,734.00 USD
+------------------------------------------------------------
+       5234.00 USD    Assets:Bank:Checking
+           0.5 BTC    Assets:Crypto
+            40 VTSAX  Assets:Investments
+
+           0.5 BTC    Total Assets
+       5234.00 USD    Total Assets
+            40 VTSAX  Total Assets
 
 Liabilities
-  CreditCard              -450.00 USD
-───────────────────────────────────────
-Total Liabilities         -450.00 USD
+------------------------------------------------------------
+       -450.00 USD    Liabilities:CreditCard
 
-Net Worth              25,284.00 USD
+       -450.00 USD    Total Liabilities
+
+Equity
+------------------------------------------------------------
+      -1784.00 USD    Equity:Earnings:Current
+      -3000.00 USD    Equity:Opening-Balances
+          -0.5 BTC    Equity:Opening-Balances
+           -40 VTSAX  Equity:Opening-Balances
+
+          -0.5 BTC    Total Equity
+      -4784.00 USD    Total Equity
+           -40 VTSAX  Total Equity
+
+Net Worth
+------------------------------------------------------------
+           0.5 BTC
+       4784.00 USD
+            40 VTSAX
 ```
+
+Every currency is padded to the widest one in the report, so the account column lines up across all sections (`income` lays out its rows the same way). A lot held at cost shows its cost after the currency, and its account follows the cost.
 
 ### Income Statement
 

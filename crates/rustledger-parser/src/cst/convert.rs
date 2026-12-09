@@ -3298,10 +3298,16 @@ struct ArithGroup {
 }
 
 /// Negates `value` when `negate` is set. One negation per `-` sign, applied
-/// in turn, is the same as negating once per odd count: `Decimal`'s negation
-/// flips its sign bit and nothing else.
+/// in turn, is the same as negating once per odd count: negation flips a
+/// nonzero value's sign and nothing else, and leaves a zero unsigned either
+/// way. `negate_python`, not a bare `-v`: Python negates a zero to a POSITIVE
+/// zero (`-(0.00)` is `0.00`), as the parser's plain `-0.00` path does.
 fn negated_if(value: Option<Decimal>, negate: bool) -> Option<Decimal> {
-    if negate { value.map(|v| -v) } else { value }
+    if negate {
+        value.map(rustledger_core::negate_python)
+    } else {
+        value
+    }
 }
 
 /// Reads the grammar
@@ -3353,7 +3359,13 @@ fn read_arith_steps<T: TokenView>(
         loop {
             let term = match level.term.take() {
                 None => primary,
-                Some((lhs, K::STAR)) => lhs.zip(primary).and_then(|(a, b)| a.checked_mul(b)),
+                // Python's scale on `*`, `+` and `-` (`0.000 * 1.10` is
+                // `0.00000`, `1.10 + 0.000` is `1.100`), where `rust_decimal`'s
+                // own operators drop a zero operand's scale. The scale is what
+                // display precision and the inferred tolerance read.
+                Some((lhs, K::STAR)) => lhs
+                    .zip(primary)
+                    .and_then(|(a, b)| rustledger_core::checked_mul_python_scale(a, b)),
                 // Python's division, as beancount's grammar computes it:
                 // the ideal exponent on an exact quotient (`10/4` is `2.5`,
                 // where `checked_div` gave `2.50`), 28 significant digits on
@@ -3370,8 +3382,12 @@ fn read_arith_steps<T: TokenView>(
             }
             let sum = match level.sum.take() {
                 None => term,
-                Some((lhs, K::PLUS)) => lhs.zip(term).and_then(|(a, b)| a.checked_add(b)),
-                Some((lhs, _)) => lhs.zip(term).and_then(|(a, b)| a.checked_sub(b)),
+                Some((lhs, K::PLUS)) => lhs
+                    .zip(term)
+                    .and_then(|(a, b)| rustledger_core::checked_add_python_scale(a, b)),
+                Some((lhs, _)) => lhs
+                    .zip(term)
+                    .and_then(|(a, b)| rustledger_core::checked_sub_python_scale(a, b)),
             };
             if let Some(op @ (K::PLUS | K::MINUS)) = next {
                 *cursor += 1;
@@ -4005,7 +4021,8 @@ fn value_tokens_to_meta<T: TokenView>(tokens: &[T], start: usize) -> Option<Valu
         crate::SyntaxKind::NUMBER => {
             let mut decimal = parse_decimal_token(t.text())?;
             if negate {
-                decimal = -decimal;
+                // `negate_python`: `-0.00` is `0.00`, as in beancount.
+                decimal = rustledger_core::negate_python(decimal);
             }
             // Adjacent `CURRENCY` → `Amount` (negate applies to the amount too).
             if let Some(next) = tokens.get(i + 1)
@@ -11003,12 +11020,16 @@ mod tests {
                     crate::SyntaxKind::PLUS => {
                         *cursor += 1;
                         let rhs = term(tokens, cursor)?;
-                        result = result.zip(rhs).and_then(|(a, b)| a.checked_add(b));
+                        result = result
+                            .zip(rhs)
+                            .and_then(|(a, b)| rustledger_core::checked_add_python_scale(a, b));
                     }
                     crate::SyntaxKind::MINUS => {
                         *cursor += 1;
                         let rhs = term(tokens, cursor)?;
-                        result = result.zip(rhs).and_then(|(a, b)| a.checked_sub(b));
+                        result = result
+                            .zip(rhs)
+                            .and_then(|(a, b)| rustledger_core::checked_sub_python_scale(a, b));
                     }
                     _ => break,
                 }
@@ -11022,7 +11043,9 @@ mod tests {
                     crate::SyntaxKind::STAR => {
                         *cursor += 1;
                         let rhs = primary(tokens, cursor)?;
-                        result = result.zip(rhs).and_then(|(a, b)| a.checked_mul(b));
+                        result = result
+                            .zip(rhs)
+                            .and_then(|(a, b)| rustledger_core::checked_mul_python_scale(a, b));
                     }
                     crate::SyntaxKind::SLASH => {
                         *cursor += 1;
@@ -11051,7 +11074,7 @@ mod tests {
                 }
                 crate::SyntaxKind::MINUS => {
                     *cursor += 1;
-                    Ok(primary(tokens, cursor)?.map(|inner| -inner))
+                    Ok(primary(tokens, cursor)?.map(rustledger_core::negate_python))
                 }
                 crate::SyntaxKind::PLUS => {
                     *cursor += 1;

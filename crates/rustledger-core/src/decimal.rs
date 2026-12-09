@@ -225,6 +225,30 @@ pub fn checked_sub_python_scale(a: Decimal, b: Decimal) -> Option<Decimal> {
     Some(diff)
 }
 
+/// Multiply with Python `decimal`'s scale rule, overflow-checked.
+///
+/// Python's product carries `scale(a) + scale(b)`: `0.000 * 1.10` is
+/// `0.00000`. `rust_decimal` agrees for a nonzero product but shortcuts a zero
+/// operand to a bare `0`, the multiplication twin of [`add_python_scale`]'s
+/// zero case. So a ZERO product is padded to the summed scale (capped at
+/// `Decimal::MAX_SCALE`; Python's `0E-30` has no `Decimal`), and comes back
+/// unsigned, the crate's rule for zero (see [`negate_python`]; Python writes
+/// `0 * -1` as `-0`). A nonzero product is `checked_mul`'s, unchanged: where
+/// it is narrower than the summed scale it was ROUNDED, and padding a rounded
+/// value would claim digits it does not have.
+///
+/// `None` on value-range overflow, as `Decimal::checked_mul`.
+#[must_use]
+pub fn checked_mul_python_scale(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let product = a.checked_mul(b)?;
+    if !product.is_zero() {
+        return Some(product);
+    }
+    let mut zero = product.abs();
+    zero.rescale((a.scale() + b.scale()).min(Decimal::MAX_SCALE));
+    Some(zero)
+}
+
 /// Divide with Python `decimal`'s scale rule.
 ///
 /// Python defines an *ideal exponent* for division: `exp(a) - exp(b)`, i.e.
@@ -1797,6 +1821,30 @@ mod tests {
             checked_exact_sum_python_scale(std::iter::empty()),
             Some(Decimal::ZERO)
         );
+    }
+
+    /// A zero product carries Python's summed scale (`checked_mul` gives a
+    /// bare `0`), unsigned; a nonzero one is `checked_mul`'s. Python 3 /
+    /// beancount 3.2.3: `0.000 * 1.10` is `0.00000`, `0 * 1.00` is `0.00`,
+    /// `1.10 * 1.10` is `1.2100`.
+    #[test]
+    fn test_checked_mul_python_scale() {
+        let mul = |a: Decimal, b: Decimal| checked_mul_python_scale(a, b).map(|d| d.to_string());
+        assert_eq!(mul(dec!(0.000), dec!(1.10)).as_deref(), Some("0.00000"));
+        assert_eq!(mul(dec!(1.10), dec!(0.000)).as_deref(), Some("0.00000"));
+        assert_eq!(mul(dec!(0), dec!(1.00)).as_deref(), Some("0.00"));
+        assert_eq!(mul(dec!(1.10), dec!(1.10)).as_deref(), Some("1.2100"));
+        assert_eq!(mul(dec!(-1.5), dec!(2)).as_deref(), Some("-3.0"));
+        // Unsigned, the crate's rule for zero (Python writes `-0.00`).
+        assert_eq!(mul(dec!(-0.00), dec!(1)).as_deref(), Some("0.00"));
+        assert_eq!(mul(dec!(0), dec!(-1)).as_deref(), Some("0"));
+        // Python's `0E-30` has no `Decimal`: capped at 28 places.
+        let tiny = Decimal::new(0, 15);
+        assert_eq!(
+            checked_mul_python_scale(tiny, tiny).map(|d| d.scale()),
+            Some(Decimal::MAX_SCALE)
+        );
+        assert_eq!(checked_mul_python_scale(Decimal::MAX, dec!(2)), None);
     }
 
     /// Padded up to the scale asked for, as far as the mantissa allows, and

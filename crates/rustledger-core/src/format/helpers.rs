@@ -22,6 +22,62 @@ pub fn format_meta_value(value: &MetaValue, config: &super::FormatConfig) -> Str
     }
 }
 
+/// Append a `custom` directive's values to `out`, each after one space, with
+/// `render` writing each value's text.
+///
+/// beancount's grammar reads a custom value list with `number_expr`, so a
+/// negative number written straight after a number is a SUBTRACTION, not a
+/// second value. Under beancount 3.2.3:
+///
+/// ```text
+///   custom "" 0 -1        ->  [-1]                 one value, 0 - 1
+///   custom "" 0 -1 USD    ->  [-1 USD]             one value
+///   custom "" 0 (-1)      ->  [0, -1]
+///   custom "" 0 (-1) USD  ->  [0, -1 USD]
+///   custom "" 1 USD -1    ->  [1 USD, -1]          a currency ends the expression
+/// ```
+///
+/// rustledger's parser reads all five the same way. So a negative number or
+/// amount that follows a bare number (`Number`/`Int`) has its number
+/// parenthesized, `(-1)` / `(-1) USD`, the one form both parsers read back as
+/// the same two values. Nothing else ends in a bare number: an amount ends in
+/// its currency, and a date is not a `number_expr`. A `None` value renders
+/// nothing in the ledger formatter, so it does not separate the two either.
+///
+/// The one implementation behind every custom-value printer (the ledger
+/// formatter's `format_custom_lines` and `Custom`'s `Display`).
+pub fn push_custom_values(
+    out: &mut String,
+    values: &[MetaValue],
+    mut render: impl FnMut(&MetaValue) -> String,
+) {
+    let mut after_number = false;
+    for value in values {
+        let text = render(value);
+        // The text, not the sign: a signed zero renders `-0.00` and merges
+        // just the same.
+        let negative = matches!(
+            value,
+            MetaValue::Number(_) | MetaValue::Int(_) | MetaValue::Amount(_)
+        ) && text.starts_with('-');
+        out.push(' ');
+        if after_number && negative {
+            // The number is the text up to the first blank: the whole of a
+            // bare number, the part before the currency of an amount.
+            let end = text.find(' ').unwrap_or(text.len());
+            out.push('(');
+            out.push_str(&text[..end]);
+            out.push(')');
+            out.push_str(&text[end..]);
+        } else {
+            out.push_str(&text);
+        }
+        if !matches!(value, MetaValue::None) {
+            after_number = matches!(value, MetaValue::Number(_) | MetaValue::Int(_));
+        }
+    }
+}
+
 /// Whether a currency (or flag) `text` is a lone capital letter, beancount's
 /// `CAPITAL`.
 ///

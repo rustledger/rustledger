@@ -16,10 +16,10 @@ use directives::{
     format_document_lines, format_event_lines, format_note_lines, format_open_lines,
     format_pad_lines, format_price_lines, format_query_lines,
 };
-pub(crate) use helpers::format_meta_value;
 pub use helpers::{
     escape_csv, escape_json, escape_string, is_display_unsafe, is_lone_capital, push_escaped_csv,
 };
+pub(crate) use helpers::{format_meta_value, push_custom_values};
 pub(crate) use transaction::{format_incomplete_amount, format_transaction_lines};
 pub use transaction::{format_posting_line, posting_format_line};
 
@@ -799,6 +799,76 @@ mod tests {
         assert_eq!(
             formatted,
             "2024-03-15 custom \"budget\" Expenses:Food 500 USD \"monthly\"\n"
+        );
+    }
+
+    /// A negative number or amount after a bare number is parenthesized, so
+    /// it does not read back as a subtraction merging the two values.
+    /// beancount 3.2.3 parses `custom "" 0 -1` as the one value `-1` and
+    /// `custom "" 0 -1 USD` as the one value `-1 USD`, but `0 (-1)` and
+    /// `0 (-1) USD` as two values each; after an amount (`1 USD -1`) or any
+    /// non-number value a bare `-1` is already a value of its own.
+    /// (Re-parse equality: `rustledger-parser`'s `custom_negative_value_print`.)
+    #[test]
+    fn test_format_custom_negative_value_after_number() {
+        let custom = |values: Vec<MetaValue>| Custom {
+            date: date(2000, 1, 1),
+            custom_type: String::new(),
+            values,
+            meta: Default::default(),
+        };
+        let usd = |n| MetaValue::Amount(Amount::new(n, "USD"));
+        let config = FormatConfig::default();
+        for (values, want) in [
+            // number, then negative number
+            (
+                vec![MetaValue::Int(0), MetaValue::Int(-1)],
+                "2000-01-01 custom \"\" 0 (-1)\n",
+            ),
+            (
+                vec![MetaValue::Number(dec!(1.5)), MetaValue::Number(dec!(-2.25))],
+                "2000-01-01 custom \"\" 1.5 (-2.25)\n",
+            ),
+            // number, then negative amount (the property's minimal input)
+            (
+                vec![MetaValue::Int(0), usd(dec!(-12345678.00000000000000000000))],
+                "2000-01-01 custom \"\" 0 (-12345678.00000000000000000000) USD\n",
+            ),
+            // amount, then negative number / amount: no parentheses needed
+            (
+                vec![usd(dec!(1)), MetaValue::Int(-1)],
+                "2000-01-01 custom \"\" 1 USD -1\n",
+            ),
+            (
+                vec![usd(dec!(1)), usd(dec!(-1))],
+                "2000-01-01 custom \"\" 1 USD -1 USD\n",
+            ),
+            // a non-number value, then a negative number
+            (
+                vec![MetaValue::Date(date(2000, 1, 1)), MetaValue::Int(-1)],
+                "2000-01-01 custom \"\" 2000-01-01 -1\n",
+            ),
+            (
+                vec![MetaValue::String("x".into()), MetaValue::Int(-1)],
+                "2000-01-01 custom \"\" \"x\" -1\n",
+            ),
+            // a leading negative number has nothing to merge with
+            (
+                vec![MetaValue::Int(-1), MetaValue::Int(-2)],
+                "2000-01-01 custom \"\" -1 (-2)\n",
+            ),
+        ] {
+            let c = custom(values);
+            assert_eq!(format_custom(&c, &config), want);
+            // `Display` writes the values through the same guard.
+            assert_eq!(format!("{c}\n"), want, "Display");
+        }
+        // `None` renders nothing in the formatter, so it does not separate
+        // the two numbers either.
+        let c = custom(vec![MetaValue::Int(0), MetaValue::None, MetaValue::Int(-1)]);
+        assert_eq!(
+            format_custom(&c, &config),
+            "2000-01-01 custom \"\" 0  (-1)\n"
         );
     }
 

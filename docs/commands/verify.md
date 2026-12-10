@@ -82,12 +82,68 @@ CSV statement is reported as an unsupported statement file type.
 Amounts are decimal strings, positive for money into the account. Leave
 `lines` out, or empty, for a statement that gives only balances.
 
+A statement can cover several commodities, currencies and securities alike.
+`opening_balance` and `closing_balance` then hold one balance per commodity,
+as arrays, and each line names its commodity in `currency`. A security's
+amount is its units: lots and cost basis are not part of the record.
+
+```json
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": { "source": "pdf", "account": "BRK-0042" },
+  "period": { "start": "2026-11-01", "end": "2026-11-30" },
+  "opening_balance": [
+    { "amount": "5000.00", "currency": "USD" },
+    { "amount": "10", "currency": "AAPL" }
+  ],
+  "closing_balance": [
+    { "amount": "4000.00", "currency": "USD" },
+    { "amount": "15", "currency": "AAPL" }
+  ],
+  "lines": [
+    { "date": "2026-11-03", "amount": "-1000.00", "currency": "USD", "description": "BUY 5 AAPL" },
+    { "date": "2026-11-03", "amount": "5", "currency": "AAPL", "description": "BUY 5 AAPL" }
+  ]
+}
+```
+
+Each closing balance has its own `balance` assertion in the ledger, every
+one with the statement's `statement:` metadata:
+
+```beancount
+2026-12-01 balance Assets:Broker  4000.00 USD
+  statement: "stmt-broker-2026-11"
+2026-12-01 balance Assets:Broker  15 AAPL
+  statement: "stmt-broker-2026-11"
+```
+
+`account` names the source's id for the account. It is compared with the
+account's `simplefin-id:` for a `simplefin` statement, and with its
+`statement-id:` for any other source:
+
+```beancount
+2026-01-01 open Assets:Broker
+  statement-id: "BRK-0042"
+```
+
+A hand-written statement may leave `account` out.
+
 ## What is checked
 
 For each statement, on its own account:
 
+- **Account id.** When the statement and the account's `open` both name
+  an id, they must agree; a mismatch is an error naming both ids and the
+  account, and nothing else about the statement is checked. When either
+  side has none, the check is skipped and the report says so.
+- **Each commodity on its own.** Matching and the balance check below run
+  separately for every commodity the statement covers. A security is
+  matched and balanced by units, never by cost.
 - **Candidates** are the entries on the account dated in the period that no
-  other statement of the account settles.
+  other statement of the account settles, with a posting in the commodity.
+- **Nothing is ignored.** A posting on the account in the period in a
+  commodity the statement does not cover is reported as **not covered**.
 - **Matching.** Each line matches exactly one candidate with an equal amount
   and a date at most `--date-tolerance` days away. When lines and candidates
   could pair up in more than one way, what matters is which entries would be
@@ -110,16 +166,17 @@ For each statement, on its own account:
   no lines must instead have its candidates move the opening balance to the
   closing one, within the same tolerance.
 - **The file itself**: its period is the document's, its lines lie in the
-  period and add up from the opening to the closing balance, and the closing
-  `balance` assertion exists and agrees.
+  period and, per commodity, add up from the opening to the closing balance,
+  and each commodity's closing `balance` assertion exists and agrees.
 
-A statement **would settle** only when all of that holds: every line
-matched, nothing extra or ambiguous, and the balance holds.
+A statement **would settle** only when all of that holds for every
+commodity: every line matched, nothing extra, ambiguous or not covered, and
+every closing balance holds.
 
 For each account, `verify` also counts settled, provisional and unaccounted
 entries (entries before the first statement are not judged), and checks the
 chain of statements: each starts the day after the previous one ends, and
-opens at the previous closing balance.
+opens, in each commodity, at the previous closing balance.
 
 ## Exit codes
 

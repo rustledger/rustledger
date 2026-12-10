@@ -32,14 +32,16 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "line": 1,
                 "date": "2026-10-18",
                 "amount": "412.38",
+                "commodity": "USD",
                 "description": "MOCK LENDING CO",
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:121",
+                "location": "ledger.beancount:141",
                 "date": "2026-10-18",
                 "transacted": "2026-10-18",
                 "amount": "412.38",
+                "commodity": "USD",
                 "description": "Mock Lending Co | Loan payment",
                 "links": [
                   "simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96",
@@ -53,14 +55,16 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "line": 2,
                 "date": "2026-10-31",
                 "amount": "-37.50",
+                "commodity": "USD",
                 "description": "MOCK LENDING CO",
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:157",
+                "location": "ledger.beancount:189",
                 "date": "2026-10-31",
                 "transacted": "2026-10-31",
                 "amount": "-37.50",
+                "commodity": "USD",
                 "description": "Mock Lending Co | Interest",
                 "links": [
                   "simplefin-loan/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6",
@@ -73,15 +77,23 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "-9000.00",
-            "ledger_opening": "-9000.00",
-            "expected": "-8625.12",
-            "actual": "-8625.12",
-            "difference": "0.00",
-            "tolerance": "0.010",
-            "holds": true
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-9000.00",
+              "ledger_opening": "-9000.00",
+              "expected": "-8625.12",
+              "actual": "-8625.12",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060"
           },
           "issues": [],
           "would_settle": true
@@ -100,14 +112,16 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "line": 1,
                 "date": "2026-11-18",
                 "amount": "412.38",
+                "commodity": "USD",
                 "description": "MOCK LENDING CO",
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:294",
+                "location": "ledger.beancount:368",
                 "date": "2026-11-18",
                 "transacted": "2026-11-18",
                 "amount": "412.38",
+                "commodity": "USD",
                 "description": "Mock Lending Co | Loan payment",
                 "links": [
                   "simplefin-loan/TRN-568bb21d-a14a-460a-b297-2dac20b2998d"
@@ -120,14 +134,16 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "line": 2,
                 "date": "2026-11-30",
                 "amount": "-36.90",
+                "commodity": "USD",
                 "description": "MOCK LENDING CO",
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:340",
+                "location": "ledger.beancount:422",
                 "date": "2026-11-30",
                 "transacted": "2026-11-30",
                 "amount": "-36.90",
+                "commodity": "USD",
                 "description": "Mock Lending Co | Interest",
                 "links": [
                   "simplefin-loan/TRN-70e604fa-8c95-4b9e-a6f3-01d38e74145f"
@@ -139,15 +155,23 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "-8600.12",
-            "ledger_opening": "-8625.12",
-            "expected": "-8224.64",
-            "actual": "-8249.64",
-            "difference": "-25.00",
-            "tolerance": "0.010",
-            "holds": false
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-8600.12",
+              "ledger_opening": "-8625.12",
+              "expected": "-8224.64",
+              "actual": "-8249.64",
+              "difference": "-25.00",
+              "tolerance": "0.010",
+              "holds": false
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060"
           },
           "issues": [],
           "would_settle": false
@@ -157,6 +181,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
         {
           "kind": "opening-mismatch",
           "statement": "stmt-loan-2026-11",
+          "commodity": "USD",
           "previous": "stmt-loan-2026-10",
           "expected": "-8625.12",
           "actual": "-8600.12",

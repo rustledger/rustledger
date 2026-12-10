@@ -30,15 +30,23 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "0.00",
-            "ledger_opening": "0",
-            "expected": "25.00",
-            "actual": "25.00",
-            "difference": "0.00",
-            "tolerance": "0.010",
-            "holds": true
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "0.00",
+              "ledger_opening": "0",
+              "expected": "25.00",
+              "actual": "25.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-aa6ae605-8709-420a-ad67-732025c7136f"
           },
           "issues": [],
           "would_settle": true
@@ -55,15 +63,23 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "25.00",
-            "ledger_opening": "25.00",
-            "expected": "50.00",
-            "actual": "50.00",
-            "difference": "0.00",
-            "tolerance": "0.010",
-            "holds": true
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "25.00",
+              "ledger_opening": "25.00",
+              "expected": "50.00",
+              "actual": "50.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-aa6ae605-8709-420a-ad67-732025c7136f"
           },
           "issues": [],
           "would_settle": true

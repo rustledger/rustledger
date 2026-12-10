@@ -32,6 +32,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
               "line": 1,
               "date": "2026-11-03",
               "amount": "-75.20",
+              "commodity": "USD",
               "description": "ACME HARDWARE #4",
               "id": "L01"
             },
@@ -39,26 +40,29 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
               "line": 2,
               "date": "2026-11-09",
               "amount": "200.00",
+              "commodity": "USD",
               "description": "PAYMENT THANK YOU",
               "id": "L02"
             }
           ],
           "extra": [
             {
-              "location": "ledger.beancount:197",
+              "location": "ledger.beancount:239",
               "date": "2026-11-03",
               "transacted": "2026-11-03",
               "amount": "75.20",
+              "commodity": "USD",
               "description": "ACME HARDWARE #4",
               "links": [
                 "simplefin-inverted/TRN-c1"
               ]
             },
             {
-              "location": "ledger.beancount:202",
+              "location": "ledger.beancount:258",
               "date": "2026-11-09",
               "transacted": "2026-11-09",
               "amount": "-200.00",
+              "commodity": "USD",
               "description": "PAYMENT THANK YOU",
               "links": [
                 "simplefin-inverted/TRN-c2"
@@ -66,15 +70,23 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
             }
           ],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "-249.60",
-            "ledger_opening": "-249.60",
-            "expected": "-124.80",
-            "actual": "-374.40",
-            "difference": "-249.60",
-            "tolerance": "0.010",
-            "holds": false
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-249.60",
+              "ledger_opening": "-249.60",
+              "expected": "-124.80",
+              "actual": "-374.40",
+              "difference": "-249.60",
+              "tolerance": "0.010",
+              "holds": false
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-CC"
           },
           "issues": [],
           "would_settle": false

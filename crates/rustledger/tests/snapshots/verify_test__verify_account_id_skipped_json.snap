@@ -1,0 +1,58 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Assets:Bank:Paper\", &[], 0)"
+---
+{
+  "ok": true,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "accounts": [
+    {
+      "account": "Assets:Bank:Paper",
+      "ok": true,
+      "status": {
+        "settled": 0,
+        "provisional": 0,
+        "unaccounted": 1,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-paper-2026-11",
+          "document": "statements/paper-2026-11.json",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 0,
+          "already_linked": 0,
+          "matched": [],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "50.00",
+              "ledger_opening": "50.00",
+              "expected": "60.00",
+              "actual": "60.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "skipped",
+            "reason": "the statement names no account id"
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

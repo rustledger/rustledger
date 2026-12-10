@@ -30,15 +30,23 @@ expression: "account_json(\"Assets:Bank:Savings\", &[], 0)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "5000.00",
-            "ledger_opening": "5000.00",
-            "expected": "5508.68",
-            "actual": "5508.68",
-            "difference": "0.00",
-            "tolerance": "0.010",
-            "holds": true
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "5000.00",
+              "ledger_opening": "5000.00",
+              "expected": "5508.68",
+              "actual": "5508.68",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-921fac7f-8715-4130-8fa1-27c14b1da136"
           },
           "issues": [],
           "would_settle": true

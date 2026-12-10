@@ -28,8 +28,8 @@ use rustledger_importer::statement_record::{
 };
 use rustledger_loader::Ledger;
 use rustledger_ops::settlement::{
-    self, AccountReport, ChainIssue, EntryRef, FeedCheck, FeedCoverage, LineRef, StatementDoc,
-    StatementEvidence, StatementLine, StatementReport, VerifyOptions, VerifyReport,
+    self, AccountIdCheck, AccountReport, ChainIssue, EntryRef, FeedCheck, FeedCoverage, LineRef,
+    StatementDoc, StatementEvidence, StatementReport, VerifyOptions, VerifyReport,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -138,7 +138,7 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         .iter()
         .map(|stmt| match resolve(stmt) {
             Some(path) => read_statement_record(&path)
-                .map(|r| to_evidence(&r))
+                .map(|r| r.to_evidence())
                 .map_err(|e| describe_record_error(&e)),
             None => Err("the statement document's path cannot be resolved".into()),
         })
@@ -154,7 +154,7 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
             args.account.as_deref(),
             resolve,
         )?;
-        evidence[i] = Ok(to_evidence(&record));
+        evidence[i] = Ok(record.to_evidence());
         options.account = Some(index.statements[i].account.clone());
     }
 
@@ -243,27 +243,6 @@ fn statement_for_file(
     }
 }
 
-/// A statement record as verification evidence.
-fn to_evidence(record: &StatementRecord) -> StatementEvidence {
-    StatementEvidence {
-        start: record.period.start,
-        end: record.period.end,
-        currency: record.currency().to_string(),
-        opening: record.opening_balance.amount,
-        closing: record.closing_balance.amount,
-        lines: record
-            .lines
-            .iter()
-            .map(|l| StatementLine {
-                date: l.date,
-                amount: l.amount,
-                description: l.description.clone(),
-                id: l.id.clone(),
-            })
-            .collect(),
-    }
-}
-
 /// Why a statement document's file could not be used, without its
 /// resolved path (the report already names the document's own path).
 fn describe_record_error(e: &StatementRecordError) -> String {
@@ -305,6 +284,7 @@ fn fill_locations(report: &mut VerifyReport, ledger: &Ledger, file: &Path) {
         for s in &mut account.statements {
             s.matched.iter_mut().for_each(|m| fill(&mut m.entry));
             s.extra.iter_mut().for_each(fill);
+            s.not_covered.iter_mut().for_each(fill);
             for g in &mut s.ambiguous {
                 g.entries.iter_mut().for_each(fill);
             }
@@ -394,6 +374,7 @@ fn write_account<W: Write>(out: &mut W, a: &AccountReport) -> std::io::Result<()
             }
             ChainIssue::OpeningMismatch {
                 statement,
+                commodity,
                 previous,
                 expected,
                 actual,
@@ -401,7 +382,7 @@ fn write_account<W: Write>(out: &mut W, a: &AccountReport) -> std::io::Result<()
             } => {
                 writeln!(
                     out,
-                    "  chain: ^{statement} opens at {actual}, ^{previous} closed at {expected} (difference {difference})"
+                    "  chain: ^{statement} opens at {actual} {commodity}, ^{previous} closed at {expected} {commodity} (difference {difference})"
                 )?;
             }
         }
@@ -456,15 +437,16 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
     }
     let line_text = |l: &LineRef| {
         format!(
-            "{}  {:>10}  {} (statement line {})",
-            l.date, l.amount, l.description, l.line
+            "{}  {:>10} {}  {} (statement line {})",
+            l.date, l.amount, l.commodity, l.description, l.line
         )
     };
     let entry_text = |e: &EntryRef| {
         format!(
-            "{}  {:>10}  {}  {}",
+            "{}  {:>10} {}  {}  {}",
             e.date,
             e.amount,
+            e.commodity,
             e.description,
             e.location.as_deref().unwrap_or("?")
         )
@@ -474,6 +456,9 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
     }
     for e in &s.extra {
         writeln!(out, "    extra:     {}", entry_text(e))?;
+    }
+    for e in &s.not_covered {
+        writeln!(out, "    not covered: {}", entry_text(e))?;
     }
     for g in &s.ambiguous {
         writeln!(
@@ -489,7 +474,7 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
             writeln!(out, "      entry  {}", entry_text(e))?;
         }
     }
-    if let Some(b) = &s.balance {
+    for b in &s.balances {
         if b.holds {
             writeln!(out, "    balance: {} {} holds", b.expected, b.currency)?;
         } else {
@@ -503,6 +488,16 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
                 c = b.currency
             )?;
         }
+    }
+    match &s.account_id {
+        AccountIdCheck::Agrees { key, id } => {
+            writeln!(out, "    account id: {id} agrees with `{key}:`")?;
+        }
+        AccountIdCheck::Skipped { reason } if s.error.is_none() => {
+            writeln!(out, "    account id: not checked, {reason}")?;
+        }
+        // A mismatch is the error printed above.
+        AccountIdCheck::Skipped { .. } | AccountIdCheck::Mismatch { .. } => {}
     }
     for issue in &s.issues {
         writeln!(out, "    issue: {issue}")?;

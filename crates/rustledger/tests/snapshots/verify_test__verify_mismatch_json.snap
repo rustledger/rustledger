@@ -32,14 +32,16 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "line": 1,
                 "date": "2026-11-13",
                 "amount": "-65.41",
+                "commodity": "USD",
                 "description": "NORTHWIND FUEL",
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:222",
+                "location": "ledger.beancount:287",
                 "date": "2026-11-13",
                 "transacted": "2026-11-12",
                 "amount": "-65.41",
+                "commodity": "USD",
                 "description": "Northwind Fuel",
                 "links": [
                   "simplefin-travel/TRN-66a2d82f-0f5d-4c74-8985-8c9f472d492c"
@@ -52,14 +54,16 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "line": 2,
                 "date": "2026-11-14",
                 "amount": "-52.93",
+                "commodity": "USD",
                 "description": "ONLINE MARKETPLACE",
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:232",
+                "location": "ledger.beancount:297",
                 "date": "2026-11-14",
                 "transacted": "2026-11-13",
                 "amount": "-52.93",
+                "commodity": "USD",
                 "description": "Online Marketplace",
                 "links": [
                   "simplefin-travel/TRN-242e2cd2-f202-4593-9752-d1fdd991eca7"
@@ -72,14 +76,16 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "line": 3,
                 "date": "2026-11-18",
                 "amount": "-132.78",
+                "commodity": "USD",
                 "description": "CORNER GROCER",
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:278",
+                "location": "ledger.beancount:352",
                 "date": "2026-11-18",
                 "transacted": "2026-11-18",
                 "amount": "-132.78",
+                "commodity": "USD",
                 "description": "Corner Grocer",
                 "links": [
                   "simplefin-travel/TRN-981b8b5a-71a9-41f4-8a59-27d5ffd047b0"
@@ -92,14 +98,16 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "line": 4,
                 "date": "2026-11-22",
                 "amount": "-81.15",
+                "commodity": "USD",
                 "description": "HARBOR PHARMACY",
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:304",
+                "location": "ledger.beancount:382",
                 "date": "2026-11-22",
                 "transacted": "2026-11-19",
                 "amount": "-81.15",
+                "commodity": "USD",
                 "description": "Harbor Pharmacy",
                 "links": [
                   "simplefin-travel/TRN-b34beacc-e126-4f57-bbca-17bfe6c22ed4"
@@ -113,16 +121,18 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
               "line": 5,
               "date": "2026-11-24",
               "amount": "-312.40",
+              "commodity": "USD",
               "description": "SKYWAY AIRLINES",
               "id": "L05"
             }
           ],
           "extra": [
             {
-              "location": "ledger.beancount:238",
+              "location": "ledger.beancount:303",
               "date": "2026-11-14",
               "transacted": "2026-11-12",
               "amount": "-200.00",
+              "commodity": "USD",
               "description": "Grand Hotel",
               "links": [
                 "simplefin-travel/TRN-e8b33b1e-cc7a-43e4-8600-c0bb8b177a9e"
@@ -130,15 +140,23 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
             }
           ],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "-410.00",
-            "ledger_opening": "-410.00",
-            "expected": "-1054.67",
-            "actual": "-942.27",
-            "difference": "112.40",
-            "tolerance": "0.010",
-            "holds": false
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-410.00",
+              "ledger_opening": "-410.00",
+              "expected": "-1054.67",
+              "actual": "-942.27",
+              "difference": "112.40",
+              "tolerance": "0.010",
+              "holds": false
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3"
           },
           "issues": [],
           "would_settle": false

@@ -32,14 +32,16 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "line": 1,
                 "date": "2026-10-15",
                 "amount": "1800.00",
+                "commodity": "USD",
                 "description": "EXAMPLE CORP",
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:116",
+                "location": "ledger.beancount:136",
                 "date": "2026-10-15",
                 "transacted": "2026-10-14",
                 "amount": "1800.00",
+                "commodity": "USD",
                 "description": "Example Corp | Payroll",
                 "links": [
                   "simplefin-checking/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a",
@@ -53,14 +55,16 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "line": 2,
                 "date": "2026-10-20",
                 "amount": "-300.00",
+                "commodity": "USD",
                 "description": "PLACEHOLDER CARD SERVICES",
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:127",
+                "location": "ledger.beancount:147",
                 "date": "2026-10-20",
                 "transacted": "2026-10-20",
                 "amount": "-300.00",
+                "commodity": "USD",
                 "description": "Placeholder Card Services | Card payment",
                 "links": [
                   "simplefin-cashback/TRN-3b850798-3e34-42c7-ab64-2ab23f565417",
@@ -75,15 +79,23 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "2500.00",
-            "ledger_opening": "2500.00",
-            "expected": "4000.00",
-            "actual": "4000.00",
-            "difference": "0.00",
-            "tolerance": "0.010",
-            "holds": true
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "2500.00",
+              "ledger_opening": "2500.00",
+              "expected": "4000.00",
+              "actual": "4000.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"
           },
           "issues": [],
           "would_settle": true
@@ -102,14 +114,16 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "line": 1,
                 "date": "2026-11-17",
                 "amount": "3778.86",
+                "commodity": "USD",
                 "description": "EXAMPLE CORP",
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:268",
+                "location": "ledger.beancount:338",
                 "date": "2026-11-17",
                 "transacted": "2026-11-16",
                 "amount": "3778.86",
+                "commodity": "USD",
                 "description": "Example Corp | Payroll",
                 "links": [
                   "simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350"
@@ -122,14 +136,16 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "line": 2,
                 "date": "2026-11-20",
                 "amount": "-250.00",
+                "commodity": "USD",
                 "description": "PLACEHOLDER CARD SERVICES",
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:299",
+                "location": "ledger.beancount:373",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "-250.00",
+                "commodity": "USD",
                 "description": "Placeholder Card Services | Card payment",
                 "links": [
                   "simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566",
@@ -143,14 +159,16 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "line": 3,
                 "date": "2026-11-25",
                 "amount": "-500.00",
+                "commodity": "USD",
                 "description": "TRANSFER TO SAVINGS",
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:319",
+                "location": "ledger.beancount:397",
                 "date": "2026-11-25",
                 "transacted": "2026-11-25",
                 "amount": "-500.00",
+                "commodity": "USD",
                 "description": "Transfer to savings",
                 "links": [
                   "simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5",
@@ -163,15 +181,23 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
           "missing": [],
           "extra": [],
           "ambiguous": [],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "4000.00",
-            "ledger_opening": "4000.00",
-            "expected": "7028.86",
-            "actual": "7028.86",
-            "difference": "0.00",
-            "tolerance": "0.010",
-            "holds": true
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "4000.00",
+              "ledger_opening": "4000.00",
+              "expected": "7028.86",
+              "actual": "7028.86",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"
           },
           "issues": [],
           "would_settle": true

@@ -49,6 +49,10 @@ pub const TRANSACTED_KEY: &str = "transacted";
 /// account id (#3397).
 pub const SIMPLEFIN_ID_KEY: &str = "simplefin-id";
 
+/// The `open` metadata key naming the account's id on its statements, for
+/// sources other than `SimpleFIN` (decision 22).
+pub const STATEMENT_ID_KEY: &str = "statement-id";
+
 /// Link prefixes that mark a feed link. A link with one of these prefixes
 /// makes an entry provisional unless a statement link settles it.
 pub const FEED_LINK_PREFIXES: &[&str] = &["simplefin-"];
@@ -202,29 +206,55 @@ pub fn find_statements(entries: &[&Directive]) -> StatementIndex {
 pub struct StatementLine {
     /// The line's (posting) date.
     pub date: NaiveDate,
-    /// Signed amount: positive is money into the account.
+    /// Signed amount: positive is money (or units) into the account.
     pub amount: Decimal,
+    /// The line's commodity: a currency, or a security counted in units.
+    pub commodity: String,
     /// The bank's description.
     pub description: String,
     /// The bank's id for the line, when it gives one.
     pub id: Option<String>,
 }
 
-/// What a statement's evidence file says, in the statement's one currency.
+/// A statement's opening and closing balance in one commodity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommodityBalance {
+    /// The commodity: a currency, or a security counted in units.
+    pub commodity: String,
+    /// Balance at the start of the period.
+    pub opening: Decimal,
+    /// Balance at the end of the period.
+    pub closing: Decimal,
+}
+
+/// Where a statement says it comes from: its source and its id for the
+/// account, checked against the ledger account's id (decision 22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementSource {
+    /// The source, e.g. `simplefin`.
+    pub source: String,
+    /// The source's id for the account.
+    pub account_id: String,
+}
+
+/// What a statement's evidence file says.
+///
+/// A statement covers one or more commodities (decision 21): matching and
+/// the balance check run for each, and the statement settles only if every
+/// one passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementEvidence {
     /// First day of the period, as the file states it.
     pub start: NaiveDate,
     /// Last day of the period, as the file states it.
     pub end: NaiveDate,
-    /// The statement's currency.
-    pub currency: String,
-    /// Balance at the start of the period.
-    pub opening: Decimal,
-    /// Balance at the end of the period.
-    pub closing: Decimal,
-    /// The statement's lines; empty for a balance-only statement.
+    /// One opening and closing balance per commodity the statement covers.
+    pub balances: Vec<CommodityBalance>,
+    /// The statement's lines, in any of its commodities; empty for a
+    /// balance-only statement.
     pub lines: Vec<StatementLine>,
+    /// The account id the statement names, if any.
+    pub source: Option<StatementSource>,
 }
 
 /// The feed's coverage, for the feed-gap check.
@@ -268,6 +298,8 @@ pub struct LineRef {
     pub date: NaiveDate,
     /// The line's amount.
     pub amount: Decimal,
+    /// The line's commodity.
+    pub commodity: String,
     /// The line's description.
     pub description: String,
     /// The bank's id for the line.
@@ -289,9 +321,11 @@ pub struct EntryRef {
     /// Its `transacted:` date, when it has one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub transacted: Option<NaiveDate>,
-    /// Net amount it posts to the statement's account, in the statement's
-    /// currency.
+    /// Net amount (units, for a security) it posts to the statement's
+    /// account in `commodity`.
     pub amount: Decimal,
+    /// The commodity of `amount`.
+    pub commodity: String,
     /// Payee and narration, as one description.
     pub description: String,
     /// The transaction's links, sorted.
@@ -325,11 +359,11 @@ pub struct AmbiguousGroup {
     pub entries: Vec<EntryRef>,
 }
 
-/// The balance check of one statement.
+/// The balance check of one statement in one commodity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct BalanceResult {
-    /// The statement's currency.
+    /// The commodity checked (a currency, or a security in units).
     pub currency: String,
     /// The statement's opening balance.
     pub statement_opening: Decimal,
@@ -375,14 +409,57 @@ pub struct StatementReport {
     pub extra: Vec<EntryRef>,
     /// Lines and entries that could not be paired without guessing.
     pub ambiguous: Vec<AmbiguousGroup>,
-    /// The balance check (`None` without evidence).
-    pub balance: Option<BalanceResult>,
+    /// Entries posting to the account in the period in a commodity the
+    /// statement does not cover. Never ignored: each one stops settlement.
+    pub not_covered: Vec<EntryRef>,
+    /// The balance check, one per commodity of the statement (empty without
+    /// evidence).
+    pub balances: Vec<BalanceResult>,
+    /// Whether the statement's account id agrees with the ledger's.
+    pub account_id: AccountIdCheck,
     /// Anything else that stops the statement from settling.
     pub issues: Vec<String>,
     /// Whether settling would link the statement now: every line matched
-    /// exactly one entry, no entry is left over, the balance holds, and
-    /// nothing in `issues`.
+    /// exactly one entry, no entry is left over or not covered, the balance
+    /// holds in every commodity, and nothing in `issues`.
     pub would_settle: bool,
+}
+
+/// The statement's account id against the ledger account's (decision 22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(
+        tag = "status",
+        rename_all = "kebab-case",
+        rename_all_fields = "snake_case"
+    )
+)]
+pub enum AccountIdCheck {
+    /// Both sides name the account, and they agree.
+    Agrees {
+        /// The `open` metadata key compared (`simplefin-id` or
+        /// `statement-id`).
+        key: String,
+        /// The id.
+        id: String,
+    },
+    /// Both sides name the account, and they disagree: a hard error, and
+    /// the statement is not checked further.
+    Mismatch {
+        /// The `open` metadata key compared.
+        key: String,
+        /// The statement's id.
+        statement_id: String,
+        /// The ledger's id.
+        ledger_id: String,
+    },
+    /// One side has no id, so nothing was compared.
+    Skipped {
+        /// Which side had none.
+        reason: String,
+    },
 }
 
 /// Settlement status counts for one account.
@@ -434,6 +511,8 @@ pub enum ChainIssue {
     OpeningMismatch {
         /// The statement whose opening is checked.
         statement: String,
+        /// The commodity whose balances disagree.
+        commodity: String,
         /// The statement before it.
         previous: String,
         /// The previous statement's closing balance.
@@ -727,7 +806,7 @@ fn describe(txn: &Transaction) -> String {
     }
 }
 
-fn entry_ref(index: usize, txn: &Transaction, amount: Decimal) -> EntryRef {
+fn entry_ref(index: usize, txn: &Transaction, amount: Decimal, commodity: &str) -> EntryRef {
     let mut links: Vec<String> = txn.links().iter().map(|l| l.as_str().to_string()).collect();
     links.sort();
     EntryRef {
@@ -739,6 +818,7 @@ fn entry_ref(index: usize, txn: &Transaction, amount: Decimal) -> EntryRef {
             _ => None,
         },
         amount,
+        commodity: commodity.to_string(),
         description: describe(txn),
         links,
     }
@@ -749,6 +829,7 @@ fn line_ref(i: usize, line: &StatementLine) -> LineRef {
         line: i + 1,
         date: line.date,
         amount: line.amount,
+        commodity: line.commodity.clone(),
         description: line.description.clone(),
         id: line.id.clone(),
     }
@@ -820,6 +901,74 @@ fn closing_assertion(
     (None, Some(issue))
 }
 
+/// Every closing `balance` assertion naming the statement, in any
+/// commodity, as `(amount, commodity)`: the statement's closing balances
+/// when its file cannot be read.
+fn closing_assertions(entries: &[&Directive], stmt: &StatementDoc) -> Vec<(Decimal, String)> {
+    let Ok(day_after) = stmt.end.tomorrow() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|d| match d {
+            Directive::Balance(b)
+                if b.date == day_after
+                    && b.account.as_str() == stmt.account
+                    && names_statement(b.meta.get(STATEMENT_BALANCE_KEY), &stmt.link) =>
+            {
+                Some((b.amount.number, b.amount.currency.as_str().to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `open` directive of `account`, if any.
+fn open_of<'a>(entries: &[&'a Directive], account: &str) -> Option<&'a rustledger_core::Open> {
+    entries.iter().find_map(|d| match d {
+        Directive::Open(o) if o.account.as_str() == account => Some(o),
+        _ => None,
+    })
+}
+
+/// Decision 22: compare the statement's account id with the ledger
+/// account's. A `SimpleFIN` statement is compared with `simplefin-id:`, any
+/// other with `statement-id:`.
+fn check_account_id(
+    entries: &[&Directive],
+    account: &str,
+    source: Option<&StatementSource>,
+) -> AccountIdCheck {
+    let Some(source) = source else {
+        return AccountIdCheck::Skipped {
+            reason: "the statement names no account id".into(),
+        };
+    };
+    let key = if source.source == "simplefin" {
+        SIMPLEFIN_ID_KEY
+    } else {
+        STATEMENT_ID_KEY
+    };
+    let ledger_id = open_of(entries, account).and_then(|o| match o.meta.get(key) {
+        Some(MetaValue::String(id)) if !id.is_empty() => Some(id.clone()),
+        _ => None,
+    });
+    match ledger_id {
+        None => AccountIdCheck::Skipped {
+            reason: format!("the account's `open` has no `{key}:`"),
+        },
+        Some(id) if id == source.account_id => AccountIdCheck::Agrees {
+            key: key.into(),
+            id,
+        },
+        Some(ledger_id) => AccountIdCheck::Mismatch {
+            key: key.into(),
+            statement_id: source.account_id.clone(),
+            ledger_id,
+        },
+    }
+}
+
 /// Verify one statement against the ledger.
 ///
 /// `entries` are the ledger's directives (statement documents, `balance`
@@ -828,11 +977,19 @@ fn closing_assertion(
 /// `Ledger::balance_view`). `evidence` is what the statement's file says,
 /// or why it could not be read.
 ///
-/// The closing balance holds as `rledger check` would hold the statement's
-/// closing `balance` assertion: the account's balance, sub-accounts
-/// included, within [`rustledger_booking::balance_tolerance`] of the
-/// assertion's amount (its explicit `~ tolerance` when it has one; the
-/// statement's closing balance when there is no assertion).
+/// Each commodity of the statement is checked on its own (decision 21):
+/// its lines are matched against the period's entries in that commodity,
+/// and its closing balance holds as `rledger check` would hold its closing
+/// `balance` assertion: the account's balance, sub-accounts included,
+/// within [`rustledger_booking::balance_tolerance`] of the assertion's
+/// amount (its explicit `~ tolerance` when it has one; the statement's
+/// closing balance when there is no assertion). A security is checked by
+/// units, never by cost. A posting in a commodity the statement does not
+/// cover is reported in [`StatementReport::not_covered`].
+///
+/// When the statement's account id disagrees with the ledger's
+/// ([`AccountIdCheck::Mismatch`]), it is an error and nothing else is
+/// checked.
 #[must_use]
 pub fn verify_statement(
     entries: &[&Directive],
@@ -854,7 +1011,11 @@ pub fn verify_statement(
         missing: Vec::new(),
         extra: Vec::new(),
         ambiguous: Vec::new(),
-        balance: None,
+        not_covered: Vec::new(),
+        balances: Vec::new(),
+        account_id: AccountIdCheck::Skipped {
+            reason: "the statement could not be read".into(),
+        },
         issues: Vec::new(),
         would_settle: false,
     };
@@ -867,12 +1028,24 @@ pub fn verify_statement(
             return report;
         }
     };
-    let currency = evidence.currency.as_str();
     let account = stmt.account.as_str();
+    report.account_id = check_account_id(entries, account, evidence.source.as_ref());
+    if let AccountIdCheck::Mismatch {
+        key,
+        statement_id,
+        ledger_id,
+    } = &report.account_id
+    {
+        report.error = Some(format!(
+            "the statement is for account id {statement_id}, but {account} has `{key}: \"{ledger_id}\"`"
+        ));
+        return report;
+    }
     report.lines = Some(evidence.lines.len());
 
     // The file must describe the document's period, and its lines must lie
-    // in it and add up from the opening to the closing balance.
+    // in it and add up, per commodity, from the opening to the closing
+    // balance.
     if (evidence.start, evidence.end) != (stmt.start, stmt.end) {
         report.issues.push(format!(
             "the statement file covers {} to {}, the document {} to {}",
@@ -889,52 +1062,40 @@ pub fn verify_statement(
             "{outside} statement line(s) dated outside the period"
         ));
     }
-    let movement = evidence.closing - evidence.opening;
-    if !evidence.lines.is_empty() {
-        let lines_sum: Decimal = evidence.lines.iter().map(|l| l.amount).sum();
-        if lines_sum != movement {
+    let covered: BTreeSet<&str> = evidence
+        .balances
+        .iter()
+        .map(|b| b.commodity.as_str())
+        .collect();
+    if let Some(l) = evidence
+        .lines
+        .iter()
+        .find(|l| !covered.contains(l.commodity.as_str()))
+    {
+        report.issues.push(format!(
+            "a statement line is in {}, which has no balance on the statement",
+            l.commodity
+        ));
+    }
+
+    // A closing assertion naming this statement in a commodity it does not
+    // cover contradicts it.
+    for (_, commodity) in closing_assertions(entries, stmt) {
+        if !covered.contains(commodity.as_str()) {
             report.issues.push(format!(
-                "the statement's lines sum to {lines_sum} {currency}, but its balances move by {movement} {currency}"
+                "a closing `balance` assertion names this statement in {commodity}, which the statement does not cover"
             ));
         }
     }
-    let (assertion, issue) = closing_assertion(entries, stmt, Some(currency));
-    report.issues.extend(issue);
-    if let Some((amount, _, _)) = &assertion
-        && *amount != evidence.closing
-    {
-        report.issues.push(format!(
-            "the closing `balance` assertion says {amount} {currency}, the statement {} {currency}",
-            evidence.closing
-        ));
-    }
-    // The tolerance `rledger check` gives the closing assertion, from the
-    // one function its balance check calls, so the two cannot disagree.
-    let tolerance = match &assertion {
-        Some((amount, _, explicit)) => {
-            rustledger_booking::balance_tolerance(*amount, *explicit, options.tolerance_multiplier)
-        }
-        None => rustledger_booking::balance_tolerance(
-            evidence.closing,
-            None,
-            options.tolerance_multiplier,
-        ),
-    };
 
-    // The pool: the period's entries on this account in this currency that
-    // no other statement of this account settles.
-    let mut pool: Vec<EntryRef> = Vec::new();
+    // The period's transactions on this account that no other statement of
+    // the account settles, each with its net amount per commodity.
+    let mut period: Vec<(usize, &Transaction)> = Vec::new();
     for (i, d) in entries.iter().enumerate() {
         let Some(txn) = real_transaction(d) else {
             continue;
         };
         if txn.date < stmt.start || txn.date > stmt.end || !posts_to(txn, account) {
-            continue;
-        }
-        if !txn.postings.iter().any(|p| {
-            p.account.as_str() == account
-                && p.amount().is_some_and(|a| a.currency.as_str() == currency)
-        }) {
             continue;
         }
         match index.settling(
@@ -951,65 +1112,158 @@ pub fn verify_statement(
             Some(_) => report.already_linked += 1,
             None => {}
         }
-        pool.push(entry_ref(i, txn, transaction_total(txn, account, currency)));
-    }
-
-    // Sub-accounts included, as a `balance` assertion counts them.
-    let ledger_opening = account_tree_total(balance_view, account, currency, |d| d < stmt.start);
-    let actual = account_tree_total(balance_view, account, currency, |d| d <= stmt.end);
-    let difference = actual - evidence.closing;
-    report.balance = Some(BalanceResult {
-        currency: currency.to_string(),
-        statement_opening: evidence.opening,
-        ledger_opening,
-        expected: evidence.closing,
-        actual,
-        difference,
-        tolerance,
-        holds: difference.abs() <= tolerance,
-    });
-
-    if evidence.lines.is_empty() {
-        // Balance-only: the period's entries must move the opening balance
-        // to the closing one.
-        let pool_sum: Decimal = pool.iter().map(|e| e.amount).sum();
-        if (pool_sum - movement).abs() > tolerance {
-            report.issues.push(format!(
-                "the period's entries move the balance by {pool_sum} {currency}, the statement by {movement} {currency}"
+        period.push((i, txn));
+        // Decision 21: nothing on the account is ignored. A posting in a
+        // commodity the statement does not cover is reported.
+        let mut uncovered: Vec<&str> = txn
+            .postings
+            .iter()
+            .filter(|p| p.account.as_str() == account)
+            .filter_map(|p| p.amount())
+            .map(|a| a.currency.as_str())
+            .filter(|c| !covered.contains(c))
+            .collect();
+        uncovered.sort_unstable();
+        uncovered.dedup();
+        for commodity in uncovered {
+            report.not_covered.push(entry_ref(
+                i,
+                txn,
+                transaction_total(txn, account, commodity),
+                commodity,
             ));
         }
-    } else {
-        let line_keys: Vec<_> = evidence.lines.iter().map(|l| (l.date, l.amount)).collect();
+    }
+
+    let balance_only = evidence.lines.is_empty();
+    for balance in &evidence.balances {
+        let commodity = balance.commodity.as_str();
+        let movement = balance.closing - balance.opening;
+        let lines: Vec<(usize, &StatementLine)> = evidence
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.commodity == commodity)
+            .collect();
+        if !balance_only {
+            let lines_sum: Decimal = lines.iter().map(|(_, l)| l.amount).sum();
+            if lines_sum != movement {
+                report.issues.push(format!(
+                    "the statement's lines sum to {lines_sum} {commodity}, but its balances move by {movement} {commodity}"
+                ));
+            }
+        }
+
+        let (assertion, issue) = closing_assertion(entries, stmt, Some(commodity));
+        report.issues.extend(issue);
+        if let Some((amount, _, _)) = &assertion
+            && *amount != balance.closing
+        {
+            report.issues.push(format!(
+                "the closing `balance` assertion says {amount} {commodity}, the statement {} {commodity}",
+                balance.closing
+            ));
+        }
+        // The tolerance `rledger check` gives the closing assertion, from
+        // the one function its balance check calls, so the two cannot
+        // disagree.
+        let tolerance = match &assertion {
+            Some((amount, _, explicit)) => rustledger_booking::balance_tolerance(
+                *amount,
+                *explicit,
+                options.tolerance_multiplier,
+            ),
+            None => rustledger_booking::balance_tolerance(
+                balance.closing,
+                None,
+                options.tolerance_multiplier,
+            ),
+        };
+
+        // The pool: the period's entries with a posting on this account in
+        // this commodity (units for a security, never its cost).
+        let pool: Vec<EntryRef> = period
+            .iter()
+            .filter(|(_, txn)| {
+                txn.postings.iter().any(|p| {
+                    p.account.as_str() == account
+                        && p.amount().is_some_and(|a| a.currency.as_str() == commodity)
+                })
+            })
+            .map(|&(i, txn)| {
+                entry_ref(
+                    i,
+                    txn,
+                    transaction_total(txn, account, commodity),
+                    commodity,
+                )
+            })
+            .collect();
+
+        // Sub-accounts included, as a `balance` assertion counts them.
+        let ledger_opening =
+            account_tree_total(balance_view, account, commodity, |d| d < stmt.start);
+        let actual = account_tree_total(balance_view, account, commodity, |d| d <= stmt.end);
+        let difference = actual - balance.closing;
+        report.balances.push(BalanceResult {
+            currency: commodity.to_string(),
+            statement_opening: balance.opening,
+            ledger_opening,
+            expected: balance.closing,
+            actual,
+            difference,
+            tolerance,
+            holds: difference.abs() <= tolerance,
+        });
+
+        if balance_only {
+            // Balance-only: the period's entries must move the opening
+            // balance to the closing one.
+            let pool_sum: Decimal = pool.iter().map(|e| e.amount).sum();
+            if (pool_sum - movement).abs() > tolerance {
+                report.issues.push(format!(
+                    "the period's entries move the balance by {pool_sum} {commodity}, the statement by {movement} {commodity}"
+                ));
+            }
+            continue;
+        }
+        let line_keys: Vec<_> = lines.iter().map(|(_, l)| (l.date, l.amount)).collect();
         let entry_keys: Vec<_> = pool.iter().map(|e| (e.date, e.amount)).collect();
         let m = match_lines(&line_keys, &entry_keys, options.date_tolerance_days);
-        let line = |i: usize| line_ref(i, &evidence.lines[i]);
-        report.matched = m
+        let line = |k: usize| line_ref(lines[k].0, lines[k].1);
+        report
             .matched
-            .iter()
-            .map(|&(l, e)| MatchedPair {
+            .extend(m.matched.iter().map(|&(l, e)| MatchedPair {
                 line: line(l),
                 entry: pool[e].clone(),
-                days_apart: days_between(evidence.lines[l].date, pool[e].date),
+                days_apart: days_between(lines[l].1.date, pool[e].date),
                 interchangeable: m.interchangeable.contains(&(l, e)),
-            })
-            .collect();
-        report.missing = m.missing.iter().map(|&l| line(l)).collect();
-        report.extra = m.extra.iter().map(|&e| pool[e].clone()).collect();
-        report.ambiguous = m
+            }));
+        report.missing.extend(m.missing.iter().map(|&l| line(l)));
+        report
+            .extra
+            .extend(m.extra.iter().map(|&e| pool[e].clone()));
+        report
             .ambiguous
-            .iter()
-            .map(|(ls, es)| AmbiguousGroup {
+            .extend(m.ambiguous.iter().map(|(ls, es)| AmbiguousGroup {
                 lines: ls.iter().map(|&l| line(l)).collect(),
                 entries: es.iter().map(|&e| pool[e].clone()).collect(),
-            })
-            .collect();
+            }));
     }
+    // In statement-line order, then entry order, whatever the commodity.
+    report.matched.sort_by_key(|m| (m.line.line, m.entry.index));
+    report.missing.sort_by_key(|l| l.line);
+    report
+        .extra
+        .sort_by(|a, b| (a.index, &a.commodity).cmp(&(b.index, &b.commodity)));
 
     report.would_settle = report.missing.is_empty()
         && report.extra.is_empty()
         && report.ambiguous.is_empty()
+        && report.not_covered.is_empty()
         && report.issues.is_empty()
-        && report.balance.as_ref().is_some_and(|b| b.holds);
+        && !report.balances.is_empty()
+        && report.balances.iter().all(|b| b.holds);
     report
 }
 
@@ -1048,15 +1302,17 @@ pub fn status_counts(
 }
 
 /// The chain checks over one account's statements, in period order:
-/// contiguity, and each opening balance against the previous closing.
+/// contiguity, and each opening balance against the previous closing, per
+/// commodity.
 ///
 /// `closings[i]` and `openings[i]` are statement `i`'s closing and opening
-/// balances with their currency, where known.
+/// balances as `(amount, commodity)`, where known. A commodity only one of
+/// two adjacent statements lists is not compared.
 #[must_use]
 pub fn chain_issues(
     statements: &[&StatementDoc],
-    openings: &[Option<(Decimal, String)>],
-    closings: &[Option<(Decimal, String)>],
+    openings: &[Vec<(Decimal, String)>],
+    closings: &[Vec<(Decimal, String)>],
 ) -> Vec<ChainIssue> {
     let mut issues = Vec::new();
     for (k, pair) in statements.windows(2).enumerate() {
@@ -1077,17 +1333,19 @@ pub fn chain_issues(
                 });
             }
         }
-        if let (Some((expected, ec)), Some((actual, ac))) = (&closings[k], &openings[k + 1])
-            && ec == ac
-            && expected != actual
-        {
-            issues.push(ChainIssue::OpeningMismatch {
-                statement: next.link.clone(),
-                previous: prev.link.clone(),
-                expected: *expected,
-                actual: *actual,
-                difference: *actual - *expected,
-            });
+        for (actual, commodity) in &openings[k + 1] {
+            if let Some((expected, _)) = closings[k].iter().find(|(_, c)| c == commodity)
+                && expected != actual
+            {
+                issues.push(ChainIssue::OpeningMismatch {
+                    statement: next.link.clone(),
+                    commodity: commodity.clone(),
+                    previous: prev.link.clone(),
+                    expected: *expected,
+                    actual: *actual,
+                    difference: *actual - *expected,
+                });
+            }
         }
     }
     issues
@@ -1133,22 +1391,32 @@ pub fn verify(
                 )
             })
             .collect();
-        let openings: Vec<_> = stmt_ids
-            .iter()
-            .map(|&i| {
-                evidence[i]
-                    .as_ref()
-                    .ok()
-                    .map(|e| (e.opening, e.currency.clone()))
+        // A statement whose file is unreadable, or names another account,
+        // gives the chain only its closing assertions.
+        let usable = |k: usize| {
+            evidence[stmt_ids[k]]
+                .as_ref()
+                .ok()
+                .filter(|_| !matches!(statements[k].account_id, AccountIdCheck::Mismatch { .. }))
+        };
+        let openings: Vec<Vec<(Decimal, String)>> = (0..stmt_ids.len())
+            .map(|k| {
+                usable(k).map_or_else(Vec::new, |e| {
+                    e.balances
+                        .iter()
+                        .map(|b| (b.opening, b.commodity.clone()))
+                        .collect()
+                })
             })
             .collect();
-        let closings: Vec<_> = stmt_ids
-            .iter()
-            .map(|&i| match &evidence[i] {
-                Ok(e) => Some((e.closing, e.currency.clone())),
-                Err(_) => closing_assertion(entries, &index.statements[i], None)
-                    .0
-                    .map(|(amount, currency, _)| (amount, currency)),
+        let closings: Vec<Vec<(Decimal, String)>> = (0..stmt_ids.len())
+            .map(|k| match usable(k) {
+                Some(e) => e
+                    .balances
+                    .iter()
+                    .map(|b| (b.closing, b.commodity.clone()))
+                    .collect(),
+                None => closing_assertions(entries, &index.statements[stmt_ids[k]]),
             })
             .collect();
         let chain = chain_issues(&stmts, &openings, &closings);
@@ -1359,18 +1627,22 @@ mod tests {
         StatementEvidence {
             start: date("2026-11-01"),
             end: date("2026-11-30"),
-            currency: "USD".into(),
-            opening: dec(opening),
-            closing: dec(closing),
+            balances: vec![CommodityBalance {
+                commodity: "USD".into(),
+                opening: dec(opening),
+                closing: dec(closing),
+            }],
             lines: lines
                 .iter()
                 .map(|(d, a)| StatementLine {
                     date: date(d),
                     amount: dec(a),
+                    commodity: "USD".into(),
                     description: String::new(),
                     id: None,
                 })
                 .collect(),
+            source: None,
         }
     }
 
@@ -1436,7 +1708,7 @@ mod tests {
             &evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"),
         );
         assert_eq!(r.extra.len(), 1);
-        assert_eq!(r.balance.as_ref().unwrap().difference, dec("-200.00"));
+        assert_eq!(r.balances[0].difference, dec("-200.00"));
         assert!(!r.would_settle);
     }
 
@@ -1568,7 +1840,7 @@ mod tests {
             doc("b", "2026-11-01", "2026-11-30"),
             doc("c", "2026-11-20", "2026-12-31"),
         );
-        let usd = |s: &str| Some((dec(s), "USD".to_string()));
+        let usd = |s: &str| vec![(dec(s), "USD".to_string())];
         let issues = chain_issues(
             &[&a, &b, &c],
             &[usd("0"), usd("10"), usd("20")],
@@ -1589,6 +1861,7 @@ mod tests {
                 },
                 ChainIssue::OpeningMismatch {
                     statement: "c".into(),
+                    commodity: "USD".into(),
                     previous: "b".into(),
                     expected: dec("25"),
                     actual: dec("20"),
@@ -1608,7 +1881,7 @@ mod tests {
             closing("2026-12-01", "100.00", "stmt-11"),
         ];
         let r = run(&ledger, &evidence(&[], "0", "100.00"));
-        let b = r.balance.as_ref().unwrap();
+        let b = &r.balances[0];
         assert_eq!(b.tolerance, dec("0.010"));
         assert!(b.holds && r.would_settle, "{r:?}");
     }
@@ -1622,7 +1895,7 @@ mod tests {
             closing("2026-12-01", "100.00", "stmt-11"),
         ];
         let r = run(&ledger, &evidence(&[], "0", "100.00"));
-        assert!(!r.balance.as_ref().unwrap().holds);
+        assert!(!r.balances[0].holds);
         assert!(!r.would_settle);
     }
 
@@ -1635,6 +1908,208 @@ mod tests {
             closing("2026-12-01", "-11.00", "stmt-11"),
         ];
         let r = run(&ledger, &evidence(&[], "0", "-11.00"));
-        assert_eq!(r.balance.as_ref().unwrap().actual, dec("-11.00"));
+        assert_eq!(r.balances[0].actual, dec("-11.00"));
+    }
+
+    /// A transaction posting `legs` (account, amount, commodity) and
+    /// balancing nothing: verification reads only the account's legs.
+    fn legs(d: &str, legs: &[(&str, &str, &str)]) -> Directive {
+        let mut t = Transaction::new(date(d), "x");
+        for (account, amount, commodity) in legs {
+            t = t.with_synthesized_posting(Posting::new(
+                *account,
+                Amount::new(dec(amount), *commodity),
+            ));
+        }
+        Directive::Transaction(t)
+    }
+
+    fn closing_in(d: &str, amount: &str, commodity: &str, link: &str) -> Directive {
+        let mut b = Balance::new(
+            date(d),
+            "Liabilities:Card",
+            Amount::new(dec(amount), commodity),
+        );
+        b.meta.insert(
+            STATEMENT_BALANCE_KEY.to_string(),
+            MetaValue::String(link.into()),
+        );
+        Directive::Balance(b)
+    }
+
+    fn multi_evidence(
+        balances: &[(&str, &str, &str)],
+        lines: &[(&str, &str, &str)],
+    ) -> StatementEvidence {
+        StatementEvidence {
+            balances: balances
+                .iter()
+                .map(|(c, o, cl)| CommodityBalance {
+                    commodity: (*c).into(),
+                    opening: dec(o),
+                    closing: dec(cl),
+                })
+                .collect(),
+            lines: lines
+                .iter()
+                .map(|(d, a, c)| StatementLine {
+                    date: date(d),
+                    amount: dec(a),
+                    commodity: (*c).into(),
+                    description: String::new(),
+                    id: None,
+                })
+                .collect(),
+            ..evidence(&[], "0", "0")
+        }
+    }
+
+    #[test]
+    fn test_verify_statement_checks_each_commodity() {
+        // A buy: the cash leg and the security leg are both statement lines,
+        // matched by units in each commodity.
+        let a = "Liabilities:Card";
+        let ledger = vec![
+            legs("2026-11-03", &[(a, "-1000.00", "USD"), (a, "5", "AAPL")]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing_in("2026-12-01", "-1000.00", "USD", "stmt-11"),
+            closing_in("2026-12-01", "5", "AAPL", "stmt-11"),
+        ];
+        let ev = multi_evidence(
+            &[("USD", "0", "-1000.00"), ("AAPL", "0", "5")],
+            &[
+                ("2026-11-03", "-1000.00", "USD"),
+                ("2026-11-03", "5", "AAPL"),
+            ],
+        );
+        let r = run(&ledger, &ev);
+        assert_eq!(r.matched.len(), 2);
+        assert_eq!(r.balances.len(), 2);
+        assert_eq!(
+            r.balances[1].tolerance,
+            Decimal::ZERO,
+            "integer units match exactly"
+        );
+        assert!(r.would_settle, "{r:?}");
+
+        // One commodity failing fails the whole statement.
+        let ev = multi_evidence(
+            &[("USD", "0", "-1000.00"), ("AAPL", "0", "6")],
+            &[
+                ("2026-11-03", "-1000.00", "USD"),
+                ("2026-11-03", "6", "AAPL"),
+            ],
+        );
+        let r = run(&ledger, &ev);
+        assert!(r.balances[0].holds && !r.balances[1].holds);
+        assert!(!r.would_settle);
+    }
+
+    #[test]
+    fn test_verify_statement_reports_postings_not_covered() {
+        let a = "Liabilities:Card";
+        let ledger = vec![
+            txn("2026-11-03", a, "-10.00", &[]),
+            legs(
+                "2026-11-05",
+                &[(a, "-20.00", "EUR"), ("Expenses:X", "20.00", "EUR")],
+            ),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-10.00", "stmt-11"),
+        ];
+        let r = run(
+            &ledger,
+            &evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"),
+        );
+        assert_eq!(r.matched.len(), 1);
+        assert_eq!(r.not_covered.len(), 1);
+        assert_eq!(r.not_covered[0].commodity, "EUR");
+        assert_eq!(r.not_covered[0].amount, dec("-20.00"));
+        assert!(r.balances[0].holds);
+        assert!(!r.would_settle);
+    }
+
+    #[test]
+    fn test_verify_statement_account_id_check() {
+        let mut open = rustledger_core::Open::new(date("2026-01-01"), "Liabilities:Card");
+        open.meta.insert(
+            SIMPLEFIN_ID_KEY.to_string(),
+            MetaValue::String("ACT-1".into()),
+        );
+        let ledger = vec![
+            Directive::Open(open),
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-10.00", "stmt-11"),
+        ];
+        let with = |source: &str, id: &str| StatementEvidence {
+            source: Some(StatementSource {
+                source: source.into(),
+                account_id: id.into(),
+            }),
+            ..evidence(&[("2026-11-03", "-10.00")], "0", "-10.00")
+        };
+        let r = run(&ledger, &with("simplefin", "ACT-1"));
+        assert!(
+            matches!(r.account_id, AccountIdCheck::Agrees { .. }),
+            "{r:?}"
+        );
+        assert!(r.would_settle);
+
+        let r = run(&ledger, &with("simplefin", "ACT-2"));
+        assert!(
+            matches!(r.account_id, AccountIdCheck::Mismatch { .. }),
+            "{r:?}"
+        );
+        let error = r.error.as_deref().unwrap();
+        assert!(
+            error.contains("ACT-2")
+                && error.contains("ACT-1")
+                && error.contains("Liabilities:Card")
+        );
+        assert!(r.matched.is_empty() && !r.would_settle);
+
+        // A non-SimpleFIN statement is compared with `statement-id:`, which
+        // this account lacks: skipped, and the statement still verifies.
+        let r = run(&ledger, &with("pdf", "4421"));
+        assert!(matches!(r.account_id, AccountIdCheck::Skipped { .. }));
+        assert!(r.would_settle);
+
+        // No id on the statement: skipped.
+        let r = run(
+            &ledger,
+            &evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"),
+        );
+        assert!(matches!(r.account_id, AccountIdCheck::Skipped { .. }));
+    }
+
+    #[test]
+    fn test_chain_issues_compare_each_commodity() {
+        let doc = |link: &str, start: &str, end: &str| StatementDoc {
+            index: 0,
+            account: "A".into(),
+            link: link.into(),
+            start: date(start),
+            end: date(end),
+            path: String::new(),
+        };
+        let (a, b) = (
+            doc("a", "2026-10-01", "2026-10-31"),
+            doc("b", "2026-11-01", "2026-11-30"),
+        );
+        let bal = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(n, c)| (dec(n), (*c).to_string()))
+                .collect::<Vec<_>>()
+        };
+        let issues = chain_issues(
+            &[&a, &b],
+            &[bal(&[]), bal(&[("10", "USD"), ("3", "AAPL"), ("1", "VTI")])],
+            &[bal(&[("10", "USD"), ("5", "AAPL")]), bal(&[])],
+        );
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(
+            matches!(&issues[0], ChainIssue::OpeningMismatch { commodity, .. } if commodity == "AAPL")
+        );
     }
 }

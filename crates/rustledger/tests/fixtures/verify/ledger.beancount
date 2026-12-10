@@ -23,6 +23,7 @@ option "operating_currency" "USD"
 2026-01-01 open Income:Salary
 2026-01-01 open Income:Interest
 2026-01-01 open Income:Clients
+2026-01-01 open Income:Dividends
 
 ; clean: October settled, November settles (boundary purchase, transfer)
 2026-01-01 open Liabilities:Card:Cashback USD
@@ -67,6 +68,25 @@ option "operating_currency" "USD"
 ; wrong sign: imported without inverting (scenario 06)
 2026-01-01 open Liabilities:Card:Inverted USD
   simplefin-id: "ACT-CC"
+
+; multi-currency: one statement in USD and EUR
+2026-01-01 open Assets:Bank:Multi USD,EUR
+  statement-id: "MC-77"
+
+; brokerage: USD cash and two securities, checked by units
+2026-01-01 open Assets:Broker
+  statement-id: "BRK-0042"
+
+; not covered: a EUR posting against a USD-only statement
+2026-01-01 open Liabilities:Card:Foreign
+  simplefin-id: "ACT-5f1e2d3c-0b9a-4c8d-9e7f-6a5b4c3d2e1f"
+
+; account id mismatch: the statement names another account
+2026-01-01 open Assets:Bank:Wrongid USD
+  simplefin-id: "ACT-0000-LEDGER"
+
+; account id check skipped: neither side names an id
+2026-01-01 open Assets:Bank:Paper USD
 
 
 2026-09-15 * "Holiday club deposit"
@@ -154,6 +174,18 @@ option "operating_currency" "USD"
   Liabilities:Card:Inverted  -249.60 USD
   Equity:Opening-Balances
 
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Foreign  -100.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Bank:Wrongid  100.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Bank:Paper  50.00 USD
+  Equity:Opening-Balances
+
 2026-10-31 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6 ^stmt-loan-2026-10
   transacted: 2026-10-31
   Liabilities:Loan:Auto  -37.50 USD
@@ -162,6 +194,16 @@ option "operating_currency" "USD"
 2026-10-31 * "Sample Credit Union" "Dividend"
   Assets:Bank:ShareSavings  0.60 USD
   Income:Interest
+
+2026-10-31 * "Opening balance"
+  Assets:Bank:Multi  1000.00 USD
+  Assets:Bank:Multi  500.00 EUR @@ 540.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Broker  5000.00 USD
+  Assets:Broker  10 AAPL {180.00 USD}
+  Equity:Opening-Balances
 
 2026-10-31 document Liabilities:Card:Cashback "statements/cashback-2026-10.json" ^stmt-cashback-2026-10
   statement-start: 2026-10-01
@@ -199,10 +241,28 @@ option "operating_currency" "USD"
   Liabilities:Card:Inverted  75.20 USD
   Expenses:Shopping
 
+; A buy: the cash leg and the security leg are both on the statement
+2026-11-03 * "Buy 5 AAPL"
+  Assets:Broker  5 AAPL {200.00 USD}
+  Assets:Broker  -1000.00 USD
+
+2026-11-04 * "Cafe Lumiere" ""
+  Assets:Bank:Multi  -45.00 EUR
+  Expenses:Food
+
+2026-11-06 * "Taco Truck" "" ^simplefin-foreign/TRN-298ca233-020f-44e1-81fe-056cb4146347
+  transacted: 2026-11-06
+  Liabilities:Card:Foreign  -30.00 USD
+  Expenses:Food
+
 2026-11-09 * "PAYMENT THANK YOU" ^simplefin-inverted/TRN-c2
   transacted: 2026-11-09
   Liabilities:Card:Inverted  -200.00 USD
   Assets:Business:Checking
+
+2026-11-10 * "Example Corp" "Payroll"
+  Assets:Bank:Multi  2000.00 USD
+  Income:Salary
 
 2026-11-12 * "City Utilities" "" ^simplefin-cashback/TRN-0586ee7e-ad68-40d6-842e-394227afee00
   transacted: 2026-11-10
@@ -218,6 +278,11 @@ option "operating_currency" "USD"
   transacted: 2026-11-12
   Liabilities:Card:Rewards  -30.83 USD
   Expenses:Food
+
+; Not covered: a EUR posting on an account whose statement is USD only
+2026-11-12 * "Paris Metro" ""
+  Liabilities:Card:Foreign  -25.00 EUR
+  Expenses:Transport
 
 2026-11-13 * "Northwind Fuel" "" ^simplefin-travel/TRN-66a2d82f-0f5d-4c74-8985-8c9f472d492c
   transacted: 2026-11-12
@@ -265,10 +330,19 @@ option "operating_currency" "USD"
   Assets:Bank:HolidayClub  25.00 USD
   Assets:Cash
 
+; Both legs of the conversion are statement lines, one per currency
+2026-11-15 * "Convert USD to EUR"
+  Assets:Bank:Multi  -200.00 USD
+  Assets:Bank:Multi  185.00 EUR @@ 200.00 USD
+
 2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
   transacted: 2026-11-16
   Assets:Bank:Checking  3778.86 USD
   Income:Salary
+
+2026-11-17 * "Buy 3 VTI"
+  Assets:Broker  3 VTI {250.00 USD}
+  Assets:Broker  -750.00 USD
 
 2026-11-18 * "Cloudnet" "" ^simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0
   transacted: 2026-11-17
@@ -301,6 +375,10 @@ option "operating_currency" "USD"
   Liabilities:Card:Cashback  250.00 USD
   Assets:Bank:Checking  -250.00 USD
 
+2026-11-20 * "Deposit"
+  Assets:Bank:Paper  10.00 USD
+  Assets:Cash
+
 2026-11-22 * "Harbor Pharmacy" "" ^simplefin-travel/TRN-b34beacc-e126-4f57-bbca-17bfe6c22ed4
   transacted: 2026-11-19
   Liabilities:Card:Travel  -81.15 USD
@@ -331,6 +409,10 @@ option "operating_currency" "USD"
   transacted: 2026-11-26
   Liabilities:Card:Cashback  -4.50 USD
   Expenses:Food
+
+2026-11-28 * "Demo Brokerage" "Dividend AAPL"
+  Assets:Broker  12.34 USD
+  Income:Dividends
 
 2026-11-30 * "Taco Truck" "" ^simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c
   transacted: 2026-11-28
@@ -368,6 +450,21 @@ option "operating_currency" "USD"
 2026-11-30 document Liabilities:Loan:Auto "statements/loan-2026-11.json" ^stmt-loan-2026-11
   statement-start: 2026-11-01
 
+2026-11-30 document Assets:Bank:Multi "statements/multi-2026-11.json" ^stmt-multi-2026-11
+  statement-start: 2026-11-01
+
+2026-11-30 document Assets:Broker "statements/broker-2026-11.json" ^stmt-broker-2026-11
+  statement-start: 2026-11-01
+
+2026-11-30 document Liabilities:Card:Foreign "statements/foreign-2026-11.json" ^stmt-foreign-2026-11
+  statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Wrongid "statements/wrongid-2026-11.json" ^stmt-wrongid-2026-11
+  statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Paper "statements/paper-2026-11.json" ^stmt-paper-2026-11
+  statement-start: 2026-11-01
+
 2026-11-30 document Assets:Business:Savings "statements/bizsavings-2026-11.json" ^stmt-bizsavings-2026-11
   statement-start: 2026-11-01
 
@@ -394,6 +491,30 @@ option "operating_currency" "USD"
 
 2026-12-01 balance Liabilities:Loan:Auto  -8224.64 USD
   statement: "stmt-loan-2026-11"
+
+2026-12-01 balance Assets:Bank:Multi  2800.00 USD
+  statement: "stmt-multi-2026-11"
+
+2026-12-01 balance Assets:Bank:Multi  640.00 EUR
+  statement: "stmt-multi-2026-11"
+
+2026-12-01 balance Assets:Broker  3262.34 USD
+  statement: "stmt-broker-2026-11"
+
+2026-12-01 balance Assets:Broker  15 AAPL
+  statement: "stmt-broker-2026-11"
+
+2026-12-01 balance Assets:Broker  3 VTI
+  statement: "stmt-broker-2026-11"
+
+2026-12-01 balance Liabilities:Card:Foreign  -130.00 USD
+  statement: "stmt-foreign-2026-11"
+
+2026-12-01 balance Assets:Bank:Wrongid  100.00 USD
+  statement: "stmt-wrongid-2026-11"
+
+2026-12-01 balance Assets:Bank:Paper  60.00 USD
+  statement: "stmt-paper-2026-11"
 
 2026-12-01 balance Assets:Business:Savings  1200.00 USD
   statement: "stmt-bizsavings-2026-11"

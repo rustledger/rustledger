@@ -110,6 +110,56 @@ fn test_verify_wrong_sign_fails_balance() {
 }
 
 #[test]
+fn test_verify_multi_currency_statement() {
+    // Decision 21: one statement in USD and EUR, matched and balanced per
+    // currency; a conversion's two legs are both statement lines.
+    insta::assert_snapshot!(
+        "verify_multi_currency_json",
+        account_json("Assets:Bank:Multi", &[], 0)
+    );
+}
+
+#[test]
+fn test_verify_brokerage_statement_by_units() {
+    // Decisions 13 and 21: USD cash and two securities, each checked by
+    // units, never cost; a buy's cash and security legs are both lines.
+    insta::assert_snapshot!(
+        "verify_brokerage_json",
+        account_json("Assets:Broker", &[], 0)
+    );
+}
+
+#[test]
+fn test_verify_posting_not_covered_fails() {
+    // Decision 21: a EUR posting against a USD-only statement is reported
+    // and fails, never ignored.
+    insta::assert_snapshot!(
+        "verify_not_covered_json",
+        account_json("Liabilities:Card:Foreign", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_account_id_mismatch_is_an_error() {
+    // Decision 22: the statement names another account id than the
+    // account's `simplefin-id:`.
+    insta::assert_snapshot!(
+        "verify_account_id_mismatch_json",
+        account_json("Assets:Bank:Wrongid", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_account_id_check_skipped_without_ids() {
+    // Decision 22: a hand-written statement with no id, on an account with
+    // none: the check is skipped and the report says so.
+    insta::assert_snapshot!(
+        "verify_account_id_skipped_json",
+        account_json("Assets:Bank:Paper", &[], 0)
+    );
+}
+
+#[test]
 fn test_verify_balance_only_statement() {
     insta::assert_snapshot!(
         "verify_balance_only_json",
@@ -197,12 +247,12 @@ fn test_verify_statement_flag_by_period() {
     let path = dir.path().join("travel.json");
     std::fs::write(&path, src).expect("write record");
     let path = path.to_str().expect("utf-8");
-    // Nine statements cover November: the period alone does not say which.
+    // Fourteen statements cover November: the period alone does not say which.
     let output = verify(&["--statement", path]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
-            "9 statement documents cover 2026-11-01 to 2026-11-30; choose one with --account"
+            "14 statement documents cover 2026-11-01 to 2026-11-30; choose one with --account"
         ),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -386,7 +436,7 @@ fn check_and_verify_accept(posted: &str) -> (bool, bool) {
         .expect("run rledger check");
     let verify = verify_in(dir.path(), &["-f", "json"]);
     let report: serde_json::Value = serde_json::from_slice(&verify.stdout).expect("verify json");
-    let holds = report["accounts"][0]["statements"][0]["balance"]["holds"]
+    let holds = report["accounts"][0]["statements"][0]["balances"][0]["holds"]
         .as_bool()
         .expect("holds");
     assert_eq!(

@@ -1,0 +1,175 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Assets:Broker\", &[], 0)"
+---
+{
+  "ok": true,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "accounts": [
+    {
+      "account": "Assets:Broker",
+      "ok": true,
+      "status": {
+        "settled": 0,
+        "provisional": 0,
+        "unaccounted": 3,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-broker-2026-11",
+          "document": "statements/broker-2026-11.json",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 5,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-03",
+                "amount": "-1000.00",
+                "commodity": "USD",
+                "description": "BUY 5 AAPL",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:245",
+                "date": "2026-11-03",
+                "amount": "-1000.00",
+                "commodity": "USD",
+                "description": "Buy 5 AAPL",
+                "links": []
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-03",
+                "amount": "5",
+                "commodity": "AAPL",
+                "description": "BUY 5 AAPL",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:245",
+                "date": "2026-11-03",
+                "amount": "5",
+                "commodity": "AAPL",
+                "description": "Buy 5 AAPL",
+                "links": []
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 3,
+                "date": "2026-11-17",
+                "amount": "-750.00",
+                "commodity": "USD",
+                "description": "BUY 3 VTI",
+                "id": "L03"
+              },
+              "entry": {
+                "location": "ledger.beancount:343",
+                "date": "2026-11-17",
+                "amount": "-750.00",
+                "commodity": "USD",
+                "description": "Buy 3 VTI",
+                "links": []
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 4,
+                "date": "2026-11-17",
+                "amount": "3",
+                "commodity": "VTI",
+                "description": "BUY 3 VTI",
+                "id": "L04"
+              },
+              "entry": {
+                "location": "ledger.beancount:343",
+                "date": "2026-11-17",
+                "amount": "3",
+                "commodity": "VTI",
+                "description": "Buy 3 VTI",
+                "links": []
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 5,
+                "date": "2026-11-28",
+                "amount": "12.34",
+                "commodity": "USD",
+                "description": "DIVIDEND AAPL",
+                "id": "L05"
+              },
+              "entry": {
+                "location": "ledger.beancount:413",
+                "date": "2026-11-28",
+                "amount": "12.34",
+                "commodity": "USD",
+                "description": "Demo Brokerage | Dividend AAPL",
+                "links": []
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "5000.00",
+              "ledger_opening": "5000.00",
+              "expected": "3262.34",
+              "actual": "3262.34",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            },
+            {
+              "currency": "AAPL",
+              "statement_opening": "10",
+              "ledger_opening": "10",
+              "expected": "15",
+              "actual": "15",
+              "difference": "0",
+              "tolerance": "0",
+              "holds": true
+            },
+            {
+              "currency": "VTI",
+              "statement_opening": "0",
+              "ledger_opening": "0",
+              "expected": "3",
+              "actual": "3",
+              "difference": "0",
+              "tolerance": "0",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "statement-id",
+            "id": "BRK-0042"
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

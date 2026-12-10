@@ -1,0 +1,49 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Assets:Bank:Wrongid\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "accounts": [
+    {
+      "account": "Assets:Bank:Wrongid",
+      "ok": false,
+      "status": {
+        "settled": 0,
+        "provisional": 0,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-wrongid-2026-11",
+          "document": "statements/wrongid-2026-11.json",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": "the statement is for account id ACT-9999-STATEMENT, but Assets:Bank:Wrongid has `simplefin-id: \"ACT-0000-LEDGER\"`",
+          "lines": null,
+          "already_linked": 0,
+          "matched": [],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "balances": [],
+          "account_id": {
+            "status": "mismatch",
+            "key": "simplefin-id",
+            "statement_id": "ACT-9999-STATEMENT",
+            "ledger_id": "ACT-0000-LEDGER"
+          },
+          "issues": [],
+          "would_settle": false
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

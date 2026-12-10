@@ -5,7 +5,8 @@
 //! `rledger verify` (#3399). Field names, the version string and the
 //! accepted shapes may all change without notice before #3398 settles them.
 //!
-//! A statement record describes one closed period of one account:
+//! A statement record describes one closed period of one account, in one
+//! or more commodities (currencies and securities):
 //!
 //! ```json
 //! {
@@ -13,20 +14,37 @@
 //!   "kind": "statement",
 //!   "account": { "source": "simplefin", "account": "ACT-…" },
 //!   "period": { "start": "2026-11-01", "end": "2026-11-30" },
-//!   "opening_balance": { "amount": "-120.00", "currency": "USD" },
-//!   "closing_balance": { "amount": "-131.50", "currency": "USD" },
+//!   "opening_balance": [
+//!     { "amount": "5000.00", "currency": "USD" },
+//!     { "amount": "10", "currency": "AAPL" }
+//!   ],
+//!   "closing_balance": [
+//!     { "amount": "4000.00", "currency": "USD" },
+//!     { "amount": "15", "currency": "AAPL" }
+//!   ],
 //!   "lines": [
-//!     { "date": "2026-11-03", "amount": "-11.50", "currency": "USD",
-//!       "description": "BEAN THERE COFFEE", "id": "L1" }
+//!     { "date": "2026-11-03", "amount": "-1000.00", "currency": "USD",
+//!       "description": "BUY AAPL", "id": "L1" },
+//!     { "date": "2026-11-03", "amount": "5", "currency": "AAPL",
+//!       "description": "BUY AAPL", "id": "L2" }
 //!   ]
 //! }
 //! ```
 //!
 //! - Both period ends are inclusive.
 //! - Amounts are exact decimal strings (a JSON number is refused), and a
-//!   positive amount is money into the account.
-//! - Every amount carries its currency, and a statement has one currency.
+//!   positive amount is money (or units) into the account. A security's
+//!   amount is its units; lots and cost basis are not part of a statement
+//!   record.
+//! - Every amount carries its commodity (the `currency` field, for
+//!   securities too). `opening_balance` and `closing_balance` hold one
+//!   balance per commodity, as an array, or as one object for a
+//!   single-commodity statement. Every commodity has exactly one opening and
+//!   one closing balance, and every line's commodity is one of them.
 //! - `lines` may be empty or left out: a balance-only statement.
+//! - `account` names the source's id for the account, checked against the
+//!   ledger's `simplefin-id:` or `statement-id:` when both sides have one. A
+//!   hand-written statement may leave it out, or leave its `account` empty.
 //! - Unknown fields are refused, so a misspelt field is not silently
 //!   ignored.
 
@@ -36,19 +54,24 @@ use rust_decimal::Decimal;
 use rustledger_core::NaiveDate;
 use serde::{Deserialize, Deserializer};
 
-/// The only version string this draft accepts.
+/// The only version string this draft accepts. Multi-commodity balances
+/// (arrays) were added to this draft without changing it: the single-object
+/// form still reads the same.
 pub const STATEMENT_RECORD_VERSION: &str = "rustledger-record/0.1-draft";
 
 /// Where an account's records come from (#3398's account source key).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSourceKey {
     /// The source, e.g. `simplefin`, or `manual` for a hand-written record.
+    #[serde(default)]
     pub source: String,
     /// The connection id, when the source has one.
     #[serde(default)]
     pub connection: Option<String>,
-    /// The source's id for the account.
+    /// The source's id for the account; empty when the record names none
+    /// (see [`StatementRecord::account_id`]).
+    #[serde(default)]
     pub account: String,
 }
 
@@ -103,24 +126,89 @@ pub struct StatementRecord {
     pub version: String,
     /// The record kind; must be `statement`.
     pub kind: String,
-    /// The account the statement is for.
+    /// The account the statement is for (all empty when the record leaves
+    /// it out).
+    #[serde(default)]
     pub account: AccountSourceKey,
     /// The statement's period.
     pub period: Period,
-    /// The balance at the start of the period.
-    pub opening_balance: RecordAmount,
-    /// The balance at the end of the period.
-    pub closing_balance: RecordAmount,
+    /// The balance at the start of the period, one per commodity.
+    #[serde(deserialize_with = "one_or_many")]
+    pub opening_balance: Vec<RecordAmount>,
+    /// The balance at the end of the period, one per commodity.
+    #[serde(deserialize_with = "one_or_many")]
+    pub closing_balance: Vec<RecordAmount>,
     /// The statement's lines; empty for a balance-only statement.
     #[serde(default)]
     pub lines: Vec<RecordLine>,
 }
 
 impl StatementRecord {
-    /// The statement's one currency (its closing balance's).
+    /// The statement's first commodity (its first closing balance's): its
+    /// one currency for a single-commodity statement. See
+    /// [`Self::commodities`] for all of them.
     #[must_use]
     pub fn currency(&self) -> &str {
-        &self.closing_balance.currency
+        self.closing_balance
+            .first()
+            .map_or("", |b| b.currency.as_str())
+    }
+
+    /// The statement's commodities, in the order of its closing balances.
+    #[must_use]
+    pub fn commodities(&self) -> Vec<&str> {
+        self.closing_balance
+            .iter()
+            .map(|b| b.currency.as_str())
+            .collect()
+    }
+
+    /// The source's id for the account, if the record names one.
+    #[must_use]
+    pub fn account_id(&self) -> Option<&str> {
+        Some(self.account.account.as_str()).filter(|id| !id.is_empty())
+    }
+
+    /// The record as verification evidence for
+    /// [`rustledger_ops::settlement`]: the one conversion every consumer
+    /// (`rledger verify`, `rledger settle`) uses.
+    #[must_use]
+    pub fn to_evidence(&self) -> rustledger_ops::settlement::StatementEvidence {
+        use rustledger_ops::settlement::{
+            CommodityBalance, StatementEvidence, StatementLine, StatementSource,
+        };
+        StatementEvidence {
+            start: self.period.start,
+            end: self.period.end,
+            balances: self
+                .closing_balance
+                .iter()
+                .map(|closing| CommodityBalance {
+                    commodity: closing.currency.clone(),
+                    opening: self
+                        .opening_balance
+                        .iter()
+                        .find(|o| o.currency == closing.currency)
+                        .map_or(Decimal::ZERO, |o| o.amount),
+                    closing: closing.amount,
+                })
+                .collect(),
+            lines: self
+                .lines
+                .iter()
+                .map(|l| StatementLine {
+                    date: l.date,
+                    amount: l.amount,
+                    commodity: l.currency.clone(),
+                    description: l.description.clone(),
+                    id: l.id.clone(),
+                })
+                .collect(),
+            source: self.account_id().map(|id| StatementSource {
+                source: self.account.source.clone(),
+                account_id: id.to_string(),
+            }),
+        }
     }
 }
 
@@ -200,7 +288,9 @@ pub fn read_statement_record(path: &Path) -> Result<StatementRecord, StatementRe
 /// Parse and check a statement record.
 ///
 /// Beyond the JSON shape, the record must have the draft version, be of
-/// kind `statement`, have `start <= end`, and use one currency throughout.
+/// kind `statement`, have `start <= end`, give every commodity exactly one
+/// opening and one closing balance, and use only those commodities in its
+/// lines.
 ///
 /// # Errors
 ///
@@ -225,29 +315,61 @@ pub fn parse_statement_record(text: &str) -> Result<StatementRecord, String> {
             record.period.start, record.period.end
         ));
     }
-    let currency = record.currency();
-    if currency.is_empty() {
-        return Err("the closing balance has an empty currency".into());
+    if record.closing_balance.is_empty() {
+        return Err("the statement has no closing balance".into());
     }
-    if record.opening_balance.currency != currency {
+    let mut closing = std::collections::BTreeSet::new();
+    for b in &record.closing_balance {
+        if b.currency.is_empty() {
+            return Err("a closing balance has an empty currency".into());
+        }
+        if !closing.insert(b.currency.as_str()) {
+            return Err(format!("two closing balances in {}", b.currency));
+        }
+    }
+    let mut opening = std::collections::BTreeSet::new();
+    for b in &record.opening_balance {
+        if !opening.insert(b.currency.as_str()) {
+            return Err(format!("two opening balances in {}", b.currency));
+        }
+    }
+    if opening != closing {
+        let list = |set: &std::collections::BTreeSet<&str>| {
+            set.iter().copied().collect::<Vec<_>>().join(", ")
+        };
         return Err(format!(
-            "the opening balance is in {}, the closing balance in {currency}",
-            record.opening_balance.currency
+            "the opening balances are in {}, the closing balances in {}",
+            list(&opening),
+            list(&closing)
         ));
     }
     if let Some((i, line)) = record
         .lines
         .iter()
         .enumerate()
-        .find(|(_, l)| l.currency != currency)
+        .find(|(_, l)| !closing.contains(l.currency.as_str()))
     {
         return Err(format!(
-            "line {} is in {}, the statement in {currency}",
+            "line {} is in {}, which has no balance on the statement",
             i + 1,
             line.currency
         ));
     }
     Ok(record)
+}
+
+/// One balance object, or an array of them.
+fn one_or_many<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<RecordAmount>, D::Error> {
+    // Parsed as a value first so a bad amount inside is still reported
+    // precisely (an untagged enum would hide it).
+    let value = serde_json::Value::deserialize(d)?;
+    if value.is_array() {
+        serde_json::from_value(value).map_err(serde::de::Error::custom)
+    } else {
+        serde_json::from_value(value)
+            .map(|one| vec![one])
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 fn date_string<'de, D: Deserializer<'de>>(d: D) -> Result<NaiveDate, D::Error> {
@@ -325,6 +447,59 @@ mod tests {
             let err = parse_statement_record(&VALID.replace(from, to)).unwrap_err();
             assert!(err.contains(expect), "{from} -> {to}: {err}");
         }
+    }
+
+    const MULTI: &str = r#"{
+        "version": "rustledger-record/0.1-draft",
+        "kind": "statement",
+        "period": {"start": "2026-11-01", "end": "2026-11-30"},
+        "opening_balance": [{"amount": "5000.00", "currency": "USD"}, {"amount": "10", "currency": "AAPL"}],
+        "closing_balance": [{"amount": "4000.00", "currency": "USD"}, {"amount": "15", "currency": "AAPL"}],
+        "lines": [
+            {"date": "2026-11-03", "amount": "-1000.00", "currency": "USD", "description": "BUY AAPL"},
+            {"date": "2026-11-03", "amount": "5", "currency": "AAPL", "description": "BUY AAPL"}
+        ]
+    }"#;
+
+    #[test]
+    fn test_parse_statement_record_multi_commodity() {
+        let r = parse_statement_record(MULTI).unwrap();
+        assert_eq!(r.commodities(), vec!["USD", "AAPL"]);
+        assert_eq!(r.account_id(), None);
+        let e = r.to_evidence();
+        assert_eq!(e.balances.len(), 2);
+        assert_eq!(e.balances[1].commodity, "AAPL");
+        assert_eq!(e.balances[1].opening, Decimal::from(10));
+        assert_eq!(e.lines[1].commodity, "AAPL");
+        assert_eq!(e.source, None);
+    }
+
+    #[test]
+    fn test_parse_statement_record_balances_must_pair_up() {
+        let text = MULTI.replace(
+            r#"{"amount": "10", "currency": "AAPL"}"#,
+            r#"{"amount": "10", "currency": "VTI"}"#,
+        );
+        let err = parse_statement_record(&text).unwrap_err();
+        assert!(err.contains("opening balances are in"), "{err}");
+        let text = MULTI.replace(
+            r#""amount": "5", "currency": "AAPL""#,
+            r#""amount": "5", "currency": "VTI""#,
+        );
+        let err = parse_statement_record(&text).unwrap_err();
+        assert!(err.contains("line 2 is in VTI"), "{err}");
+    }
+
+    #[test]
+    fn test_statement_record_account_id() {
+        let r = parse_statement_record(VALID).unwrap();
+        assert_eq!(r.account_id(), Some("card"));
+        let e = r.to_evidence();
+        let source = e.source.unwrap();
+        assert_eq!(
+            (source.source.as_str(), source.account_id.as_str()),
+            ("manual", "card")
+        );
     }
 
     #[test]

@@ -32,14 +32,16 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "line": 1,
                 "date": "2026-11-12",
                 "amount": "-30.83",
+                "commodity": "USD",
                 "description": "TACO TRUCK",
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:217",
+                "location": "ledger.beancount:277",
                 "date": "2026-11-12",
                 "transacted": "2026-11-12",
                 "amount": "-30.83",
+                "commodity": "USD",
                 "description": "Taco Truck",
                 "links": [
                   "simplefin-rewards/TRN-4beeb030-ad9b-46ad-9a64-7474a21ad27f"
@@ -52,14 +54,16 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "line": 2,
                 "date": "2026-11-14",
                 "amount": "-61.73",
+                "commodity": "USD",
                 "description": "CLOUDNET",
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:243",
+                "location": "ledger.beancount:308",
                 "date": "2026-11-14",
                 "transacted": "2026-11-13",
                 "amount": "-61.73",
+                "commodity": "USD",
                 "description": "Cloudnet",
                 "links": [
                   "simplefin-rewards/TRN-3a8f15bc-c019-4be1-b502-9e6a228a7dfc"
@@ -72,14 +76,16 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "line": 4,
                 "date": "2026-11-22",
                 "amount": "-32.86",
+                "commodity": "USD",
                 "description": "NORTHWIND FUEL",
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:309",
+                "location": "ledger.beancount:387",
                 "date": "2026-11-22",
                 "transacted": "2026-11-22",
                 "amount": "-32.86",
+                "commodity": "USD",
                 "description": "Northwind Fuel",
                 "links": [
                   "simplefin-rewards/TRN-099ec1a0-953a-49cb-806c-4e505618982f"
@@ -97,26 +103,29 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                   "line": 3,
                   "date": "2026-11-18",
                   "amount": "-2.90",
+                  "commodity": "USD",
                   "description": "METRO TRANSIT",
                   "id": "L03"
                 }
               ],
               "entries": [
                 {
-                  "location": "ledger.beancount:284",
+                  "location": "ledger.beancount:358",
                   "date": "2026-11-18",
                   "transacted": "2026-11-18",
                   "amount": "-2.90",
+                  "commodity": "USD",
                   "description": "Metro Transit",
                   "links": [
                     "simplefin-rewards/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852"
                   ]
                 },
                 {
-                  "location": "ledger.beancount:289",
+                  "location": "ledger.beancount:363",
                   "date": "2026-11-18",
                   "transacted": "2026-11-18",
                   "amount": "-2.90",
+                  "commodity": "USD",
                   "description": "Metro Transit",
                   "links": [
                     "simplefin-rewards/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9"
@@ -125,15 +134,23 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
               ]
             }
           ],
-          "balance": {
-            "currency": "USD",
-            "statement_opening": "-95.00",
-            "ledger_opening": "-95.00",
-            "expected": "-223.32",
-            "actual": "-226.22",
-            "difference": "-2.90",
-            "tolerance": "0.010",
-            "holds": false
+          "not_covered": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-95.00",
+              "ledger_opening": "-95.00",
+              "expected": "-223.32",
+              "actual": "-226.22",
+              "difference": "-2.90",
+              "tolerance": "0.010",
+              "holds": false
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"
           },
           "issues": [],
           "would_settle": false

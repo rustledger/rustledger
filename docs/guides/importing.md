@@ -301,7 +301,8 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
   `[payees]` work as for any import.
 - **Order**: by posting date, then id, whatever order the file lists them in.
 - **Pending** transactions are skipped. `--include-pending` keeps them,
-  flagged `!` and dated by the purchase, since they have not posted.
+  flagged `!` and dated by the purchase, since they have not posted; when
+  they post, the next import updates them in place (see below).
 - **Zero-amount** transactions are skipped with a note.
 - **Future dates** are imported with a warning.
 - **Errors** in `errlist` / `errors`, and the undocumented `x-api-message`,
@@ -316,21 +317,50 @@ mismatch. A balance dated before the account's newest posted transaction, or
 more than 7 days before the newest date in the file, is stale: noted, not
 checked. Only a bank statement asserts a balance (see `rledger verify`).
 
-### Re-importing
+### Re-importing and in-place updates
 
 SimpleFIN returns a rolling window, so consecutive downloads overlap. With
 `--existing`, each transaction is matched first by its link, then by date,
-amount and text, per ledger account:
+amount and text, per ledger account. Every skip is reported; nothing is
+dropped silently.
 
-- the same id on another account is a different transaction;
-- an institution that reissues ids (the same charge under a new id) is
-  matched by date, amount and text, skipped, and flagged with both ids;
-- a transaction that posts after it was imported as pending (`!`, with
-  `--include-pending`) is matched to the pending entry by account, amount and
-  `transacted:` date, skipped, and flagged so you can update the pending
-  entry's date and flag.
+- **The same id on another account** is a different transaction.
+- **A reissued id** (the same charge under a new id, as some institutions
+  do): matched by date, amount and text, and skipped. The existing entry gains
+  the new feed link next to the old one, and nothing else changes.
+- **A pending charge that posts.** With `--include-pending` a pending charge
+  is imported flagged `!` and dated by its purchase. When it posts, SimpleFIN
+  sends it again under a new id with its posting date. It is matched to the
+  pending entry by account, amount and `transacted:` date, and the pending
+  entry is updated in place:
+  - its date becomes the posting date;
+  - its flag goes from `!` to `*`, but only while it is still the importer's
+    `!`: a flag you set is kept;
+  - the new feed link is added next to the old one.
 
-Every skip is reported; nothing is dropped silently.
+  A hold that never posts stays pending, and `rledger verify` reports it as
+  extra once a statement covers its dates. If the amount changed when it
+  posted (a tip), it does not match: the posted charge is imported as a new
+  entry and the pending one is left for you to remove.
+
+An in-place update changes only those facts, which the bank owns. Your
+categorization and every posting (splits, accounts, amounts), the payee and
+narration, tags, other links, metadata (`transacted:` included), comments and
+formatting are kept byte for byte.
+
+Updates are a **dry run by default**: `extract` prints them as a diff on
+stderr, next to its usual output of new entries, and changes nothing.
+`--update-existing` writes them, all or nothing across every file of the
+ledger: the originals are backed up under `.rledger-backup/`, each file is
+re-checked against the bytes it was read from, and the ledger is loaded again
+afterwards; any failure restores every original. Running it again changes
+nothing.
+
+```diff
+-2026-12-07 ! "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ; my note
++2026-12-09 * "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77 ; my note
+   transacted: 2026-12-07
+```
 
 ### `importers.toml`
 

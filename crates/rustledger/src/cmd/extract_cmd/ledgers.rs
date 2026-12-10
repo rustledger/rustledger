@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// The options every consumer loads with. Plugins and validation change
 /// neither which accounts are opened nor which transactions exist, and both
 /// cost time on every import.
-fn load_options() -> LoadOptions {
+pub(super) fn load_options() -> LoadOptions {
     LoadOptions {
         run_plugins: false,
         validate: false,

@@ -675,7 +675,7 @@ fn extract_command(name: &'static str, description: &'static str) -> Command {
             name,
             "ag-rledger extract [<file>] [--file <file>] [--list-importers] [--importer <name>] [-i <name>] \
              [--config <file>] [--account <account>] [-a <account>] [--currency <currency>] [-c <currency>] [--auto] \
-             [--invert-sign] [--include-zero-amounts] [--include-pending] [--timezone <tz>] [--today <date>] [--no-header] \
+             [--invert-sign] [--include-zero-amounts] [--include-pending] [--timezone <tz>] [--today <date>] [--update-existing] [--no-header] \
              [--output <file>] [-o <file>] [--existing <file>] [--suggest-categories] [--balance <amount>] \
              [--wasm-importer <path>] [--wasm-importer-dir <dir>] [--delimiter <char>] \
              [--importers-config <file>] [--date-column <col>] [--date-format <fmt>] \
@@ -1969,6 +1969,7 @@ fn build_extract_args(req: &Req<'_>) -> Result<rustledger::cmd::extract_cmd::Arg
         include_zero_amounts: bool_flag(req, "include-zero-amounts", None),
         include_pending: bool_flag(req, "include-pending", None),
         timezone: string_flag(req, "timezone", None),
+        update_existing: bool_flag(req, "update-existing", None),
         today: optional_parse_flag(req, "today", None)?,
         auto: bool_flag(req, "auto", None),
         no_header: bool_flag(req, "no-header", None),

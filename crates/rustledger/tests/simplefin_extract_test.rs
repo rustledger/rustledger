@@ -299,6 +299,47 @@ fn test_scenario_04_rotated_id_is_flagged_not_duplicated() {
     second.stderr_has(
         "-- check: the feed id changed from ^simplefin-acct/TRN-aaaa-1 to ^simplefin-acct/TRN-bbbb-9",
     );
+    // Decision 18: the existing entry gains the new link, and nothing else
+    // changes. Shown as a diff; written with --update-existing.
+    let before = std::fs::read_to_string(dir.ledger_path()).unwrap();
+    second.stderr_has("+2026-11-10 * \"Pixel Streaming Svc\" \"PIXEL STREAMING SVC\" ^simplefin-acct/TRN-aaaa-1 ^simplefin-acct/TRN-bbbb-9");
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        before,
+        "dry run"
+    );
+    dir.extract(
+        &scenario("04-id-rotation").join("snapshot-2.json"),
+        &["--update-existing"],
+    )
+    .ok()
+    .stderr_has("Updated 1 existing entry in place");
+    let expected = before.replacen(
+        "^simplefin-acct/TRN-aaaa-1\n",
+        "^simplefin-acct/TRN-aaaa-1 ^simplefin-acct/TRN-bbbb-9\n",
+        1,
+    );
+    assert_ne!(expected, before);
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        expected
+    );
+    // Idempotent: the next run finds the new link and changes nothing.
+    let third = dir
+        .extract(
+            &scenario("04-id-rotation").join("snapshot-2.json"),
+            &["--update-existing"],
+        )
+        .ok();
+    assert!(
+        !third.stderr.contains("In-place updates"),
+        "{}",
+        third.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -458,9 +499,10 @@ fn test_scenario_09_pending_lifecycle() {
     assert_eq!(posted.stdout, "");
     posted.stderr_has("1 as the posted form of a pending entry");
     posted.stderr_has(
-        "-- check: the existing entry is still pending (`!`) and dated by its purchase; \
-         it posted on 2026-12-09",
+        "-- the existing entry is still pending, dated by its purchase; it posted on 2026-12-09",
     );
+    // Shown as an in-place update, not applied without --update-existing.
+    posted.stderr_has("Dry run: ");
 }
 
 #[test]
@@ -810,4 +852,128 @@ fn test_dataset_extract_output_is_pinned() {
         .replace(&dir.dir.path().display().to_string(), "<dir>")
         .replace(&raw_dataset().display().to_string(), "<raw>");
     insta::assert_snapshot!("simplefin_dataset_extract_report", report);
+}
+
+// ---------------------------------------------------------------------------
+// Decision 18: in-place updates of pending entries that posted
+// ---------------------------------------------------------------------------
+
+/// The scenario 09 card, with the fuel charge imported while pending and
+/// then categorized by the user: the contra split over two accounts, the
+/// payee edited, a tag, user metadata and comments. `flag` is its flag.
+fn categorized_pending(flag: char) -> String {
+    format!(
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n\
+         2020-01-01 open Expenses:Auto:Fuel\n2020-01-01 open Expenses:Food\n\
+         2020-01-01 open Expenses:Unknown\n\n\
+         ; the user's own comment\n\
+         2026-12-07 {flag} \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n  \
+           transacted: 2026-12-07\n  \
+           receipt: \"scanned\"\n  \
+           Liabilities:Card    -88.00 USD\n  \
+           Expenses:Auto:Fuel   70.00 USD\n  \
+           Expenses:Food        18.00 USD ; snacks\n"
+    )
+}
+
+const POSTED_HEADER_TAIL: &str = " \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip \
+     ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77 ; my note\n";
+
+#[test]
+fn test_pending_entry_that_posted_is_updated_in_place_keeping_the_users_work() {
+    let original = categorized_pending('!');
+    let dir = Dir::new(&original);
+    let input = scenario("09-pending-lifecycle").join("snapshot-2-posted.json");
+
+    // Dry run by default: the diff is shown, nothing is written.
+    let dry = dir.extract(&input, &[]).ok();
+    assert_eq!(dry.stdout, "");
+    dry.stderr_has(&format!("+2026-12-09 *{POSTED_HEADER_TAIL}"));
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original
+    );
+
+    // Written: only the header's date, flag and the added link change; every
+    // other byte (postings, split, payee, tag, metadata, comments) is kept.
+    dir.extract(&input, &["--update-existing"])
+        .ok()
+        .stderr_has("Updated 1 existing entry in place");
+    let expected = original.replacen(
+        "2026-12-07 ! \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n",
+        &format!("2026-12-09 *{POSTED_HEADER_TAIL}"),
+        1,
+    );
+    assert_ne!(expected, original);
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        expected
+    );
+    assert_eq!(dir.check_with("").code, 0, "{}", dir.check_with("").stderr);
+
+    // Idempotent: the posted entry now carries the new link, so a second run
+    // matches it by id and changes nothing.
+    let again = dir.extract(&input, &["--update-existing"]).ok();
+    assert!(
+        !again.stderr.contains("In-place updates"),
+        "{}",
+        again.stderr
+    );
+    again.stderr_has("1 by id link");
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn test_pending_entry_whose_flag_the_user_set_keeps_it() {
+    // The importer wrote `!`; the user has since marked it `*`. Only the
+    // date and the link change.
+    let original = categorized_pending('*');
+    let dir = Dir::new(&original);
+    dir.extract(
+        &scenario("09-pending-lifecycle").join("snapshot-2-posted.json"),
+        &["--update-existing"],
+    )
+    .ok();
+    let expected = original.replacen(
+        "2026-12-07 * \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n",
+        &format!("2026-12-09 *{POSTED_HEADER_TAIL}"),
+        1,
+    );
+    assert_ne!(expected, original);
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn test_changed_amount_is_not_a_pending_match() {
+    // A tip changed the amount: matching stays exact, so the posted charge
+    // imports as a new entry and the pending one is left as it is.
+    let original = categorized_pending('!')
+        .replace("-88.00 USD", "-80.00 USD")
+        .replace(
+            "Expenses:Auto:Fuel   70.00 USD",
+            "Expenses:Auto:Fuel   62.00 USD",
+        );
+    let dir = Dir::new(&original);
+    let run = dir
+        .extract(
+            &scenario("09-pending-lifecycle").join("snapshot-2-posted.json"),
+            &["--update-existing"],
+        )
+        .ok();
+    assert!(
+        run.out().contains("^simplefin-card/TRN-post-77"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stderr.contains("In-place updates"), "{}", run.stderr);
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original
+    );
 }

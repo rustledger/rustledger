@@ -247,6 +247,7 @@ rledger extract simplefin.json --existing ledger.beancount --timezone America/Ne
 | `-o, --output <FILE>` | write to a file; refuses a non-empty one unless `--force` |
 | `-i, --importer <NAME>`, `--config <FILE>`, `--list-importers` | named importers from `importers.toml` |
 | `--include-pending`, `--timezone <TZ>` | SimpleFIN: keep pending transactions; time zone for timestamps |
+| `--update-existing` | SimpleFIN: write the in-place updates of `--existing` entries (shown as a diff otherwise) |
 
 A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
 directory) is detected by its structure. Its accounts map from `simplefin-id:`
@@ -254,6 +255,8 @@ plus a required `simplefin-key:` on each `open` in the `--existing` (or
 `--ledger`) ledger; `simplefin-invert: TRUE`, `simplefin-currency:` and
 `simplefin-ignore: TRUE` refine that. Entries carry `^simplefin-<key>/<id>` links and `transacted:`
 dates; the feed balance is a warning-only check, never a `balance` directive.
+A pending entry that posted, or whose id rotated, is updated in place (date,
+`!` to `*`, new link) only with `--update-existing`; otherwise the diff is shown.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the
 ledger usually has not opened. Review the output, replace those accounts, then

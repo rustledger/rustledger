@@ -23,7 +23,7 @@
 
 use super::{
     Args, ImporterEntry, Messages, find_importers_config, ledger_profile, ledgers::Ledgers,
-    load_importers_config, report_existing_duplicates, resolve_payee_rules, suggest, warning_codes,
+    load_importers_config, report_existing_matches, resolve_payee_rules, suggest, warning_codes,
     write_directives,
 };
 use crate::cmd::report_cmd::Diagnostic;
@@ -32,7 +32,9 @@ use rustledger_core::Directive;
 use rustledger_importer::feed_convert::{ConvertOptions, feed_to_entries};
 use rustledger_importer::simplefin::{self, Detected};
 use rustledger_importer::toml_entry::EntryFormat;
-use rustledger_ops::feed::{FeedAccountMap, SIMPLEFIN_SOURCE, check_soft_balance};
+use rustledger_loader::source_edit::FileEdit;
+use rustledger_ops::feed::{FeedAccountMap, SIMPLEFIN_SOURCE, check_soft_balance, feed_update};
+use rustledger_parser::header_edit::FlagChange;
 use std::io::Write;
 use std::path::Path;
 
@@ -355,14 +357,25 @@ pub(super) fn run<W: Write>(
         )
     };
 
+    // In-place updates of `--existing` entries the import matched (decision
+    // 18), planned while dedup reads the ledger.
+    let mut updates: Vec<rustledger_loader::source_edit::FileEdit> = Vec::new();
     let directives = if let Some(existing_path) = args.existing.as_deref() {
-        let existing = super::duplicate::load_existing(ledgers, existing_path)?;
+        let ledger = ledgers.get(existing_path).as_ref().map_err(|e| {
+            anyhow!(
+                "Failed to load existing ledger {}: {e}",
+                existing_path.display()
+            )
+        })?;
+        let (existing, existing_at) =
+            super::duplicate::existing_with_indices(ledger, existing_path);
         if let Some(warning) = &existing.warning {
             err_out.warn(warning_codes::EXISTING_LEDGER_INCOMPLETE, warning.as_str());
         }
         // Per ledger account: each one's entries are compared with what the
         // ledger holds on that account, as one statement's would be.
         let mut dropped = vec![false; directives.len()];
+        let mut entry_edits: Vec<rustledger_loader::source_edit::EntryEdit> = Vec::new();
         let mut names: Vec<&String> = accounts.iter().collect();
         names.sort();
         names.dedup();
@@ -377,11 +390,28 @@ pub(super) fn run<W: Write>(
                     _ => None,
                 })
                 .collect();
-            let flags = report_existing_duplicates(&new, &existing.transactions, account, err_out);
-            for (&i, gone) in indices.iter().zip(flags) {
-                dropped[i] = gone;
+            for m in report_existing_matches(&new, &existing.transactions, account, err_out) {
+                dropped[indices[m.new_index]] = true;
+                let old = &existing.transactions[m.existing_index];
+                if let Some(update) = feed_update(new[m.new_index], old, &m.reason) {
+                    entry_edits.push(rustledger_loader::source_edit::EntryEdit {
+                        index: existing_at[m.existing_index],
+                        date: update.date,
+                        flag: update.settle_flag.then_some(FlagChange {
+                            expect: '!',
+                            to: '*',
+                        }),
+                        links: update.links,
+                    });
+                }
             }
         }
+        updates = rustledger_loader::source_edit::plan_edits(
+            &ledger.directives,
+            &ledger.source_map,
+            &entry_edits,
+        )
+        .context("cannot plan the in-place updates of the --existing ledger")?;
         let mut kept: Vec<Directive> = directives
             .into_iter()
             .zip(dropped)
@@ -440,6 +470,13 @@ pub(super) fn run<W: Write>(
         }
     }
 
+    // The in-place updates of the `--existing` ledger: shown as a diff, and
+    // written only with `--update-existing`. Before the new entries are
+    // written, so a failed update leaves both untouched.
+    if let Some(existing_path) = args.existing.as_deref() {
+        show_or_apply_updates(args, existing_path, &updates, err_out)?;
+    }
+
     if accounts.is_empty() {
         let _ = writeln!(err_out, "No transactions to import from {}", file.display());
         return Ok(());
@@ -448,9 +485,151 @@ pub(super) fn run<W: Write>(
         .with_context(|| format!("writing the entries from {}", file.display()))
 }
 
+/// Show the in-place updates of the `--existing` ledger as a unified diff,
+/// and with `--update-existing` write them (decision 18).
+///
+/// Before anything is written, each edited file is parsed before and after:
+/// every transaction must keep its postings, payee, narration, tags,
+/// metadata and every link it had, so an update can only have changed the
+/// date, the guarded flag and added links. The write is settle's
+/// all-or-nothing swap (`swap::replace_files`): every original backed up,
+/// every new file staged and re-checked against the bytes it was planned
+/// from, then renamed into place. Then the ledger is loaded from disk again;
+/// a load error it did not have, like a failing rename, restores every
+/// original.
+fn show_or_apply_updates(
+    args: &Args,
+    existing_path: &Path,
+    updates: &[FileEdit],
+    err_out: &mut Messages<'_>,
+) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    // The directory of the ledger as the loader resolved it (absolute), so
+    // the diff names files relative to it and the backup lands beside it.
+    let base = existing_path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| updates[0].path.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    let entries: usize = updates.iter().map(|e| e.edit.outcomes.len()).sum();
+    let _ = writeln!(
+        err_out,
+        "In-place updates of {entries} existing entr{} (the facts the bank owns: date, `!` -> `*`, the new feed link):",
+        if entries == 1 { "y" } else { "ies" }
+    );
+    for e in updates {
+        let name = e.path.strip_prefix(&base).unwrap_or(&e.path);
+        crate::cmd::settle::write_diff(err_out, &name.display().to_string(), e)?;
+        only_headers_changed(e)?;
+    }
+    if !args.update_existing {
+        let _ = writeln!(
+            err_out,
+            "Dry run: {} is unchanged. Run with --update-existing to apply these updates.",
+            existing_path.display()
+        );
+        return Ok(());
+    }
+    let before = load_errors(existing_path)?;
+    let files = updates
+        .iter()
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.original.clone().into_bytes(),
+                e.edit.text.clone(),
+            )
+        })
+        .collect();
+    let applied = crate::cmd::swap::replace_files(files, base, "extract", |phase| match phase {
+        crate::cmd::swap::Phase::BackedUp => Ok(()),
+        crate::cmd::swap::Phase::Swapped => {
+            let after = load_errors(existing_path)?;
+            let new: Vec<&String> = after.difference(&before).collect();
+            if new.is_empty() {
+                Ok(())
+            } else {
+                bail!(
+                    "the updated ledger has errors it did not have; this should be impossible, \
+                     please report it:\n  {}",
+                    new.iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n  ")
+                )
+            }
+        }
+    })
+    .context("extract did not update the --existing ledger")?;
+    let _ = writeln!(
+        err_out,
+        "Updated {entries} existing entr{} in place{}",
+        if entries == 1 { "y" } else { "ies" },
+        applied
+            .backup_dir
+            .map(|d| format!("; the originals are backed up in {}", d.display()))
+            .unwrap_or_default()
+    );
+    Ok(())
+}
+
+/// The errors of the ledger at `path`, loaded from disk as dedup loads it.
+fn load_errors(path: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let ledger = rustledger_loader::load(path, &super::ledgers::load_options())
+        .map_err(|e| anyhow!("cannot load {}: {e}", path.display()))?;
+    Ok(ledger
+        .errors
+        .iter()
+        .filter(|e| e.severity == rustledger_loader::ErrorSeverity::Error)
+        .map(|e| format!("[{}] {}", e.code, e.message))
+        .collect())
+}
+
+/// Refuse an edit that changed anything of a transaction but its date, its
+/// flag and added links. The header edit cannot, by construction; this
+/// makes the promise checkable where the file is written.
+fn only_headers_changed(e: &FileEdit) -> Result<()> {
+    let txns = |text: &str| -> Vec<rustledger_core::Transaction> {
+        rustledger_parser::parse(text)
+            .directives
+            .into_iter()
+            .filter_map(|d| match d.value {
+                Directive::Transaction(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    };
+    let (before, after) = (txns(&e.original), txns(&e.edit.text));
+    let kept = before.len() == after.len()
+        && before.iter().zip(&after).all(|(b, a)| {
+            let postings = |t: &rustledger_core::Transaction| -> Vec<rustledger_core::Posting> {
+                t.postings.iter().map(|p| (**p).clone()).collect()
+            };
+            postings(b) == postings(a)
+                && b.payee == a.payee
+                && b.narration == a.narration
+                && b.tags() == a.tags()
+                && b.meta == a.meta
+                && b.links().iter().all(|l| a.links().contains(l))
+        });
+    if kept {
+        Ok(())
+    } else {
+        bail!(
+            "{}: the in-place update would change more than a header's date, flag and links; \
+             this should be impossible, please report it",
+            e.path.display()
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn test_parse_time_zone_offsets_and_names() {
@@ -469,5 +648,147 @@ mod tests {
         assert_eq!(date("+0530"), "2026-12-02");
         assert!(parse_time_zone("Mars/Olympus").is_err());
         assert!(parse_time_zone("+99").is_err());
+    }
+
+    /// A two-file ledger: a feed entry in the main file and one in an
+    /// included file, each still pending.
+    fn two_file_ledger(dir: &Path) -> PathBuf {
+        std::fs::write(
+            dir.join("sub.beancount"),
+            "2026-12-07 ! \"In the include\" ^simplefin-card/TRN-a ; keep\r\n  \
+             transacted: 2026-12-07\r\n  Liabilities:Card  -5.00 USD\r\n  Expenses:Unknown\r\n",
+        )
+        .unwrap();
+        let main = dir.join("main.beancount");
+        std::fs::write(
+            &main,
+            "include \"sub.beancount\"\n\
+             2020-01-01 open Liabilities:Card USD\n2020-01-01 open Expenses:Unknown\n\n\
+             2026-12-07 ! \"In main\" ^simplefin-card/TRN-b\n  transacted: 2026-12-07\n  \
+             Liabilities:Card  -7.00 USD\n  Expenses:Unknown\n",
+        )
+        .unwrap();
+        main
+    }
+
+    /// The posting-date, flag and link update of every transaction.
+    fn plan_all(main: &Path) -> Vec<FileEdit> {
+        let ledger = rustledger_loader::load(main, &super::super::ledgers::load_options()).unwrap();
+        let edits: Vec<rustledger_loader::source_edit::EntryEdit> = ledger
+            .directives
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| matches!(d.value, Directive::Transaction(_)))
+            .map(|(index, _)| rustledger_loader::source_edit::EntryEdit {
+                index,
+                date: Some("2026-12-09".parse().unwrap()),
+                flag: Some(FlagChange {
+                    expect: '!',
+                    to: '*',
+                }),
+                links: vec![format!("simplefin-card/TRN-posted-{index}")],
+            })
+            .collect();
+        rustledger_loader::source_edit::plan_edits(&ledger.directives, &ledger.source_map, &edits)
+            .unwrap()
+    }
+
+    fn args(main: &Path, write: bool) -> Args {
+        use clap::Parser as _;
+        let main = main.display().to_string();
+        let mut argv = vec!["extract", "feed.json", "--existing", main.as_str()];
+        if write {
+            argv.push("--update-existing");
+        }
+        Args::parse_from(argv)
+    }
+
+    fn contents(dir: &Path) -> Vec<Vec<u8>> {
+        ["main.beancount", "sub.beancount"]
+            .iter()
+            .map(|n| std::fs::read(dir.join(n)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn test_show_or_apply_updates_dry_run_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let before = contents(dir.path());
+        let updates = plan_all(&main);
+        assert_eq!(updates.len(), 2);
+        let mut err = Vec::new();
+        show_or_apply_updates(
+            &args(&main, false),
+            &main,
+            &updates,
+            &mut Messages::new(&mut err, None),
+        )
+        .unwrap();
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("Dry run: "), "{err}");
+        assert!(err.contains("+2026-12-09 * \"In main\""), "{err}");
+        assert_eq!(contents(dir.path()), before);
+        assert!(!dir.path().join(".rledger-backup").exists());
+    }
+
+    #[test]
+    fn test_show_or_apply_updates_writes_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let updates = plan_all(&main);
+        let mut err = Vec::new();
+        show_or_apply_updates(
+            &args(&main, true),
+            &main,
+            &updates,
+            &mut Messages::new(&mut err, None),
+        )
+        .unwrap();
+        let sub = std::fs::read_to_string(dir.path().join("sub.beancount")).unwrap();
+        assert!(
+            sub.starts_with(
+                "2026-12-09 * \"In the include\" ^simplefin-card/TRN-a ^simplefin-card/TRN-posted-"
+            ),
+            "{sub}"
+        );
+        assert!(
+            sub.contains(" ; keep\r\n  transacted: 2026-12-07\r\n"),
+            "{sub}"
+        );
+        // Planned again on the written files, there is nothing left to do.
+        assert!(plan_all(&main).is_empty());
+    }
+
+    #[test]
+    fn test_show_or_apply_updates_rename_failing_part_way_restores_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let before = contents(dir.path());
+        let updates = plan_all(&main);
+        let mut renames = 0;
+        let _hook = crate::cmd::swap::inject(move |point| {
+            if let crate::cmd::swap::Fault::Rename(target) = point {
+                renames += 1;
+                if renames == 2 {
+                    anyhow::bail!("injected rename failure on {}", target.display());
+                }
+            }
+            Ok(())
+        });
+        let mut err = Vec::new();
+        let failed = show_or_apply_updates(
+            &args(&main, true),
+            &main,
+            &updates,
+            &mut Messages::new(&mut err, None),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{failed:#}").contains("injected rename failure"),
+            "{failed:#}"
+        );
+        // The file already renamed into place was restored from the backup.
+        assert_eq!(contents(dir.path()), before);
     }
 }

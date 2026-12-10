@@ -211,3 +211,143 @@ proptest! {
         }
     }
 }
+
+/// `feed` a few days later: every pending transaction has posted, a day
+/// after its purchase, under a new id (`SimpleFIN` gives no link between the
+/// two).
+fn posted_later(feed: &Value) -> Value {
+    let mut feed = feed.clone();
+    for account in feed["accounts"].as_array_mut().unwrap() {
+        for t in account["transactions"].as_array_mut().unwrap() {
+            if t.get("pending").and_then(Value::as_bool) == Some(true) {
+                let transacted = t["transacted_at"].as_i64().unwrap();
+                t["posted"] = json!(transacted + 86_400);
+                t["id"] = json!(format!("{}P", t["id"].as_str().unwrap()));
+                t["pending"] = json!(false);
+            }
+        }
+    }
+    feed
+}
+
+/// The decision 18 header edits of `ledger` (text) for the entries `new`,
+/// through the same matching and update rule `extract` uses.
+fn in_place_edits(
+    ledger: &str,
+    new: &[Directive],
+    map: &FeedAccountMap,
+) -> Vec<(usize, rustledger_ops::feed::FeedUpdate)> {
+    let parsed = rustledger_parser::parse(ledger);
+    let existing: Vec<(usize, &Transaction)> = parsed
+        .directives
+        .iter()
+        .filter_map(|d| match &d.value {
+            Directive::Transaction(t) => Some((d.span.start(), t)),
+            _ => None,
+        })
+        .collect();
+    let new: Vec<&Transaction> = new
+        .iter()
+        .filter_map(|d| match d {
+            Directive::Transaction(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for mapped in &map.mapped {
+        let on = |t: &&Transaction| {
+            t.postings
+                .iter()
+                .any(|p| p.account.as_str() == mapped.account)
+        };
+        let new_on: Vec<&Transaction> = new.iter().copied().filter(on).collect();
+        let existing_on: Vec<(usize, &Transaction)> =
+            existing.iter().copied().filter(|(_, t)| on(t)).collect();
+        let refs: Vec<&Transaction> = existing_on.iter().map(|(_, t)| *t).collect();
+        for m in find_import_duplicates(
+            &new_on,
+            &refs,
+            Some(&mapped.account),
+            &FuzzyDedupConfig::default(),
+        ) {
+            let (at, old) = existing_on[m.existing_index];
+            if let Some(update) =
+                rustledger_ops::feed::feed_update(new_on[m.new_index], old, &m.reason)
+            {
+                out.push((at, update));
+            }
+        }
+    }
+    out
+}
+
+fn apply_in_place(ledger: &str, new: &[Directive], map: &FeedAccountMap) -> String {
+    use rustledger_parser::header_edit::{FlagChange, HeaderEdit, edit_headers};
+    let edits = in_place_edits(ledger, new, map);
+    let header_edits: Vec<HeaderEdit<'_>> = edits
+        .iter()
+        .map(|(at, u)| HeaderEdit {
+            at: *at,
+            date: u.date,
+            flag: u.settle_flag.then_some(FlagChange {
+                expect: '!',
+                to: '*',
+            }),
+            links: u.links.iter().map(String::as_str).collect(),
+        })
+        .collect();
+    edit_headers(ledger, &header_edits)
+        .expect("the importer's own entries have well-formed headers")
+        .text
+}
+
+/// Everything of each transaction an in-place update must not touch.
+fn untouchable(text: &str) -> Vec<String> {
+    rustledger_parser::parse(text)
+        .directives
+        .iter()
+        .filter_map(|d| match &d.value {
+            Directive::Transaction(t) => Some(format!(
+                "{:?} {:?} {:?} {:?} {:?}",
+                t.postings.iter().map(|p| (**p).clone()).collect::<Vec<_>>(),
+                t.payee,
+                t.narration,
+                t.tags(),
+                t.meta
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(rustledger_proptest::config!(64))]
+
+    /// Decision 18: importing the feed again after its pending charges
+    /// posted updates the pending entries in place. The update never changes
+    /// a posting (or payee, narration, tags, metadata), and running it twice
+    /// is running it once.
+    #[test]
+    fn simplefin_in_place_update_keeps_postings_and_is_idempotent(feed in feed_strategy()) {
+        let opens = ledger_opens(&feed);
+        let map = map_of(&opens);
+        let (_, first) = convert(&feed, &map, true);
+        let ledger = format!("{opens}\n{first}");
+        let (posted, _) = convert(&posted_later(&feed), &map, false);
+
+        let once = apply_in_place(&ledger, &posted, &map);
+        // Not vacuous: a pending charge with money in it is always updated.
+        let has_pending = feed["accounts"].as_array().unwrap().iter().any(|a| {
+            a["transactions"].as_array().unwrap().iter().any(|t| {
+                t.get("pending").and_then(Value::as_bool) == Some(true)
+                    && !t["amount"].as_str().unwrap().trim_start_matches('-').chars().all(|c| c == '0' || c == '.')
+            })
+        });
+        if has_pending {
+            prop_assert_ne!(&once, &ledger);
+        }
+        prop_assert_eq!(untouchable(&once), untouchable(&ledger));
+        let twice = apply_in_place(&once, &posted, &map);
+        prop_assert_eq!(&twice, &once);
+    }
+}

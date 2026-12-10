@@ -109,6 +109,8 @@ pub mod warning_codes {
     /// The ledger, with this import, disagrees with a feed's balance. A feed
     /// balance is only checked, never asserted.
     pub const FEED_BALANCE_MISMATCH: &str = "FEED_BALANCE_MISMATCH";
+    /// `--update-existing` was given for an import that is not a `SimpleFIN` feed.
+    pub const UPDATE_EXISTING_NOT_APPLIED: &str = "UPDATE_EXISTING_NOT_APPLIED";
     // The feed conversion's own notes carry the codes of
     // `rustledger_importer::feed_convert::NoteKind::code` (`FEED_…`).
 }
@@ -255,6 +257,17 @@ pub struct Args {
     #[arg(long, value_name = "TZ", allow_hyphen_values = true)]
     pub timezone: Option<String>,
 
+    #[allow(
+        clippy::doc_markdown,
+        reason = "clap prints this doc as `--help` text, where backticks would show"
+    )]
+    /// SimpleFIN: write the in-place updates to the --existing ledger (a pending
+    /// entry that posted takes its posting date, `*` and the new link; an entry
+    /// whose feed id changed gains the new link). Without it they are only
+    /// shown, as a diff.
+    #[arg(long, requires = "existing")]
+    pub update_existing: bool,
+
     /// Hidden: the date a `SimpleFIN` import's future-date warning takes as
     /// today, so a test does not depend on the clock.
     #[arg(long, value_name = "DATE", hide = true)]
@@ -383,21 +396,36 @@ fn filter_existing_duplicates(
 
 /// Which of `new` the `--existing` ledger already holds (`true` at its
 /// index), with the report [`filter_existing_duplicates`] describes.
-///
-/// A match worth a second look is flagged in the report with a `-- check:`
-/// note and its own listing allowance: one resting on the money alone, one
-/// whose feed id changed (a `SimpleFIN` institution reissued it, or two
-/// look-alike transactions; bridge-issues #28), and a posted feed entry
-/// whose pending entry the ledger holds (#3397).
 fn report_existing_duplicates(
     new: &[&rustledger_core::Transaction],
     existing: &[rustledger_core::Transaction],
     account: &str,
     report: &mut Messages<'_>,
 ) -> Vec<bool> {
+    let mut dropped = vec![false; new.len()];
+    for m in report_existing_matches(new, existing, account, report) {
+        dropped[m.new_index] = true;
+    }
+    dropped
+}
+
+/// The matches of `new` against the `--existing` ledger, reported as
+/// [`filter_existing_duplicates`] describes.
+///
+/// A match worth a second look is flagged in the report with its own
+/// listing allowance: one resting on the money alone, one whose feed id
+/// changed (a `SimpleFIN` institution reissued it, or two look-alike
+/// transactions; bridge-issues #28), and a posted feed entry whose pending
+/// entry the ledger holds (#3397). The last two are updated in place by a
+/// `SimpleFIN` import (decision 18), which says so.
+fn report_existing_matches(
+    new: &[&rustledger_core::Transaction],
+    existing: &[rustledger_core::Transaction],
+    account: &str,
+    report: &mut Messages<'_>,
+) -> Vec<rustledger_ops::dedup::ImportDuplicate> {
     use rustledger_ops::dedup::DuplicateReason;
 
-    let mut dropped = vec![false; new.len()];
     let existing_refs: Vec<&rustledger_core::Transaction> = existing.iter().collect();
     let matches = rustledger_ops::dedup::find_import_duplicates(
         new,
@@ -406,7 +434,7 @@ fn report_existing_duplicates(
         &rustledger_ops::dedup::FuzzyDedupConfig::default(),
     );
     if matches.is_empty() {
-        return dropped;
+        return matches;
     }
 
     let (mut by_id, mut amount_only, mut pending_posted) = (0, 0, 0);
@@ -465,7 +493,6 @@ fn report_existing_duplicates(
     // ordinary ones. The summary line above always has the full counts.
     let (mut listed, mut listed_flagged, mut unlisted) = (0usize, 0usize, 0usize);
     for m in &matches {
-        dropped[m.new_index] = true;
         let (new_txn, old_txn) = (new[m.new_index], &existing[m.existing_index]);
         let check = match &m.reason {
             // A match with no text on either side rests on the money alone;
@@ -475,14 +502,16 @@ fn report_existing_duplicates(
                 Some(" -- check: nothing but the date and amount ties these together".to_string())
             }
             DuplicateReason::PendingPosted => Some(format!(
-                " -- check: the existing entry is still pending (`!`) and dated by its \
-                 purchase; it posted on {}, so update its date and flag",
+                " -- the existing entry is still pending, dated by its purchase; it posted on {}: \
+                 the in-place update gives it that date and the new link, and `*` if its \
+                 flag is still the importer's `!`",
                 new_txn.date
             )),
             _ => rustledger_ops::dedup::changed_feed_id(new_txn, old_txn).map(|(now, before)| {
                 format!(
-                    " -- check: the feed id changed from ^{before} to ^{now}; \
-                     the bank reissued it, or these are two look-alike transactions"
+                    " -- check: the feed id changed from ^{before} to ^{now}; the bank \
+                     reissued it, or these are two look-alike transactions. The in-place \
+                     update adds ^{now} to the existing entry"
                 )
             }),
         };
@@ -527,7 +556,7 @@ fn report_existing_duplicates(
             format_args!("  {more}"),
         );
     }
-    dropped
+    matches
 }
 
 /// List available importers — both TOML profiles and engines.
@@ -1952,6 +1981,12 @@ fn run_with_ledgers<W: Write>(
     // through the feed pipeline, so it leaves the statement path here.
     if let Some(selection) = simplefin::select(args, file, ledgers)? {
         return simplefin::run(args, file, &selection, out, err_out, ledgers);
+    }
+    if args.update_existing {
+        err_out.warn(
+            warning_codes::UPDATE_EXISTING_NOT_APPLIED,
+            "--update-existing applies to SimpleFIN feeds only; this import updates nothing in place",
+        );
     }
 
     // External preprocessing (PDF etc.): if the resolved config entry

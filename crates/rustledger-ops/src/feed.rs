@@ -32,7 +32,7 @@
 
 use std::collections::BTreeMap;
 
-use rustledger_core::{Directive, MetaValue, NaiveDate};
+use rustledger_core::{Directive, MetaValue, NaiveDate, Transaction};
 
 /// The `SimpleFIN` source name: its metadata keys are `simplefin-…` and its
 /// links `^simplefin-<key>/<id>`.
@@ -368,6 +368,70 @@ pub fn check_soft_balance<'a>(
         tolerance,
         holds: difference.abs() <= tolerance,
     }
+}
+
+/// The in-place update of an existing feed entry that a new one duplicates
+/// (#3397, ingestion decision 18): only the facts the bank owns change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedUpdate {
+    /// The new date: the posting date of a pending entry that posted.
+    pub date: Option<NaiveDate>,
+    /// Whether the flag goes from `!` to `*` (only while it is still the
+    /// importer's `!`; a flag the user set is kept).
+    pub settle_flag: bool,
+    /// Feed links to add, without `^`: the new entry's, next to the old.
+    pub links: Vec<String>,
+}
+
+/// What to change in `existing` because `new`, from the feed, matched it
+/// for `reason` (decision 18), or `None` when nothing changes.
+///
+/// - **A pending entry that posted** ([`DuplicateReason::PendingPosted`]):
+///   it takes the posting date, `!` becomes `*`, and the new feed link is
+///   added next to the old one.
+/// - **An id that rotated** (any other text match between two different
+///   feed ids in one namespace, [`crate::dedup::changed_feed_id`]): the new
+///   link is added, nothing else.
+///
+/// Everything else stays as the user has it: postings (categorization,
+/// splits, amounts), payee and narration, tags, other links, metadata
+/// including `transacted:`, comments and formatting. An id-link match
+/// changes nothing: the entry already carries the link.
+///
+/// [`DuplicateReason::PendingPosted`]: crate::dedup::DuplicateReason::PendingPosted
+#[must_use]
+pub fn feed_update(
+    new: &Transaction,
+    existing: &Transaction,
+    reason: &crate::dedup::DuplicateReason,
+) -> Option<FeedUpdate> {
+    use crate::dedup::DuplicateReason;
+    let new_feed_links = || -> Vec<String> {
+        new.links()
+            .iter()
+            .map(rustledger_core::Link::as_str)
+            .filter(|l| crate::settlement::is_feed_link(l))
+            .filter(|l| !existing.links().iter().any(|e| e.as_str() == *l))
+            .map(str::to_string)
+            .collect()
+    };
+    let update = match reason {
+        DuplicateReason::IdLink(_) => return None,
+        DuplicateReason::PendingPosted => FeedUpdate {
+            date: (new.date != existing.date).then_some(new.date),
+            settle_flag: true,
+            links: new_feed_links(),
+        },
+        _ => {
+            let (now, _) = crate::dedup::changed_feed_id(new, existing)?;
+            FeedUpdate {
+                date: None,
+                settle_flag: false,
+                links: vec![now.to_string()],
+            }
+        }
+    };
+    Some(update)
 }
 
 const fn describe(value: &MetaValue) -> &'static str {

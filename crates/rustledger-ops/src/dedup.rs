@@ -247,7 +247,8 @@ pub enum DuplicateReason {
     /// description-less rows on one day for one amount are indistinguishable.
     AmountOnly,
     /// A posted feed entry whose pending entry the ledger already holds: the
-    /// existing entry is flagged `!`, carries a link in the same feed
+    /// existing entry is still pending (flagged `!`, or still dated by its
+    /// `transacted:` date when the user changed its flag), carries a link in the same feed
     /// namespace, and has the same account, commodity, amount and
     /// `transacted:` date. A feed gives a pending transaction no link to its
     /// posted one (`SimpleFIN` has none), and dates a pending entry by its
@@ -314,8 +315,8 @@ pub struct ImportDuplicate {
 ///    [`DuplicateReason::AmountOnly`].
 /// 3. **Fuzzy text.** Same date, commodity and amount, similar payee +
 ///    narration (see [`FuzzyDedupConfig`]).
-/// 4. **Pending posted.** A feed entry against an existing pending (`!`)
-///    entry of the same feed account, with the same commodity, amount and
+/// 4. **Pending posted.** A feed entry against an existing pending entry
+///    (`!`, or still dated by its `transacted:` date) of the same feed account, with the same commodity, amount and
 ///    `transacted:` date ([`DuplicateReason::PendingPosted`]).
 ///
 /// Passes 2 and 3 never pair two transactions that both carry ids in the same
@@ -481,11 +482,17 @@ pub fn find_import_duplicates(
     // The pending entry is dated by its purchase date and the posted one by
     // its posting date, under a new id, so only the purchase date
     // (`transacted:`), the feed account and the money tie them (#3398's
-    // fallback rule). Only existing entries still flagged `!` qualify, so a
-    // posted entry is never matched to another posted one this way.
+    // fallback rule). An existing entry qualifies while it is still flagged
+    // `!` or still dated by its purchase (its date is its `transacted:`): the
+    // user may have changed the flag of a pending entry, and its update then
+    // keeps their flag (decision 18). One already moved to a posting date is
+    // a posted entry, never matched to another posted one this way.
     let pending: Vec<usize> = {
         let mut pending: Vec<usize> = (0..existing.len())
-            .filter(|&ex| existing[ex].flag == '!' && transacted_date(existing[ex]).is_some())
+            .filter(|&ex| {
+                let t = existing[ex];
+                transacted_date(t).is_some_and(|d| t.flag == '!' || t.date == d)
+            })
             .collect();
         let ranks: Vec<_> = scoped
             .keys
@@ -1912,10 +1919,18 @@ mod tests {
         assert_eq!(dups.len(), 1);
         assert_eq!(dups[0].reason, DuplicateReason::PendingPosted);
 
-        // Not when the existing entry is no longer pending, the purchase date
-        // differs, or the feed account differs.
+        // Still matched when the user changed the pending entry's flag: it is
+        // still dated by its purchase (decision 18 keeps their flag).
+        let mut user_flagged = pending.clone();
+        user_flagged.flag = '*';
+        let dups = import(std::slice::from_ref(&posted), &[user_flagged]);
+        assert_eq!(dups[0].reason, DuplicateReason::PendingPosted);
+
+        // Not when the existing entry is a posted one (moved to its posting
+        // date), the purchase date differs, or the feed account differs.
         let mut settled = pending.clone();
         settled.flag = '*';
+        settled.date = "2026-12-09".parse().unwrap();
         assert!(import(std::slice::from_ref(&posted), &[settled]).is_empty());
         let other_day = transacted(posted, "2026-12-07");
         assert!(import(&[other_day], std::slice::from_ref(&pending)).is_empty());

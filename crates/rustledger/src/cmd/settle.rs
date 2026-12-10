@@ -543,7 +543,7 @@ fn write_pruning<W: Write>(out: &mut W, p: &PruneSummary) -> std::io::Result<()>
 }
 
 /// A unified diff of one file's edit, one line of context.
-fn write_diff<W: Write>(out: &mut W, name: &str, e: &FileEdit) -> std::io::Result<()> {
+pub(crate) fn write_diff<W: Write>(out: &mut W, name: &str, e: &FileEdit) -> std::io::Result<()> {
     let diff = similar::TextDiff::from_lines(e.original.as_str(), e.edit.text.as_str());
     write!(
         out,

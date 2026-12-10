@@ -64,6 +64,7 @@ rledger extract [OPTIONS] [FILE]
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `--include-pending` | Keep pending transactions, flagged `!` and dated by their purchase date (skipped by default)                             |
 | `--timezone <TZ>`   | Time zone a timestamp's date is taken in: an IANA name, `UTC`, or an offset such as `-05:00` (default: the system's) |
+| `--update-existing` | Write the in-place updates of `--existing` entries (a pending entry that posted, an id that rotated); by default they are only shown as a diff |
 
 A SimpleFIN file maps its accounts from `simplefin-id:` and `simplefin-key:` on the `open`
 directives of the `--ledger` (or `--existing`) ledger, so `--account`,

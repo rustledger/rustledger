@@ -27,6 +27,7 @@ pub mod categorize;
 pub mod clamp;
 pub mod dedup;
 pub mod enrichment;
+pub mod feed;
 pub mod fingerprint;
 pub mod merchants;
 pub mod ml;

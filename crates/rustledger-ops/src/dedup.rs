@@ -8,7 +8,7 @@
 //!
 //! - **Import** — [`find_import_duplicates`] matches imported transactions
 //!   against an existing ledger: shared id links (`^ofx-…`, `^csv-…`,
-//!   `^wasm-<importer>/…`) with
+//!   `^wasm-<importer>/…`, `^simplefin-<key>/…`) with
 //!   the same account, commodity and amount first, then the same date,
 //!   account, commodity and amount with identical or similar payee/narration
 //!   text. Existing transactions are a multiset, so each
@@ -26,6 +26,7 @@ use rustledger_core::{Directive, Transaction};
 use rustledger_plugin_types::{DirectiveData, DirectiveWrapper, PluginError};
 
 use crate::fingerprint::structural_key;
+use crate::settlement::{FEED_LINK_PREFIXES, TRANSACTED_KEY};
 
 /// Result of finding a structural duplicate.
 #[derive(Debug)]
@@ -136,6 +137,11 @@ const FIXED_ID_LINK_PREFIXES: &[&str] = &[OFX_ID_LINK_PREFIX, CSV_ID_LINK_PREFIX
 /// WASM importer, `wasm-<importer>/` (up to the first `/`), so two WASM
 /// importers' ids never contradict each other either. A `wasm-` link with no
 /// `/`, or nothing on either side of it, is not an id link.
+///
+/// A feed's links ([`FEED_LINK_PREFIXES`], e.g. `^simplefin-<key>/<id>`,
+/// built by [`crate::feed::feed_id_link`]) are namespaced the same way, one
+/// namespace per feed account, so the same id in two accounts is two ids
+/// (#3397).
 fn id_namespace(link: &str) -> Option<&str> {
     if let Some(prefix) = FIXED_ID_LINK_PREFIXES
         .iter()
@@ -143,9 +149,47 @@ fn id_namespace(link: &str) -> Option<&str> {
     {
         return Some(prefix);
     }
-    let rest = link.strip_prefix(WASM_ID_LINK_PREFIX)?;
+    let prefix = std::iter::once(WASM_ID_LINK_PREFIX)
+        .chain(FEED_LINK_PREFIXES.iter().copied())
+        .find(|p| link.starts_with(*p))?;
+    let rest = &link[prefix.len()..];
     let slash = rest.find('/')?;
-    (slash > 0 && slash + 1 < rest.len()).then(|| &link[..=WASM_ID_LINK_PREFIX.len() + slash])
+    (slash > 0 && slash + 1 < rest.len()).then(|| &link[..=prefix.len() + slash])
+}
+
+/// Whether `namespace` (from [`id_namespace`]) is a feed's. A feed's ids are
+/// not stable: `SimpleFIN` institutions reissue them for whole blocks of
+/// dates (bridge-issues #28), so two different feed ids do not prove two
+/// transactions distinct. A shared one still proves them the same.
+fn is_feed_namespace(namespace: &str) -> bool {
+    FEED_LINK_PREFIXES.iter().any(|p| namespace.starts_with(p))
+}
+
+/// The differing feed links of two transactions in one feed namespace.
+///
+/// `(a's, b's)`: a feed reissued the id (bridge-issues #28), or the
+/// two are different transactions that look alike; a report says which ids
+/// to check. `None` when they share a feed link or have none in common
+/// namespaces.
+#[must_use]
+pub fn changed_feed_id<'a>(a: &'a Transaction, b: &'a Transaction) -> Option<(&'a str, &'a str)> {
+    let feed = |t: &'a Transaction| {
+        t.links()
+            .iter()
+            .map(rustledger_core::Link::as_str)
+            .filter(|l| id_namespace(l).is_some_and(is_feed_namespace))
+            .collect::<Vec<&'a str>>()
+    };
+    let (a_ids, b_ids) = (feed(a), feed(b));
+    if a_ids.iter().any(|l| b_ids.contains(l)) {
+        return None;
+    }
+    a_ids.iter().find_map(|x| {
+        b_ids
+            .iter()
+            .find(|y| id_namespace(x) == id_namespace(y))
+            .map(|y| (*x, *y))
+    })
 }
 
 /// Render a source transaction id as a beancount link under `prefix`, or
@@ -202,6 +246,14 @@ pub enum DuplicateReason {
     /// apart from [`Self::ExactText`] so a report can flag these: two distinct
     /// description-less rows on one day for one amount are indistinguishable.
     AmountOnly,
+    /// A posted feed entry whose pending entry the ledger already holds: the
+    /// existing entry is flagged `!`, carries a link in the same feed
+    /// namespace, and has the same account, commodity, amount and
+    /// `transacted:` date. A feed gives a pending transaction no link to its
+    /// posted one (`SimpleFIN` has none), and dates a pending entry by its
+    /// purchase date, so this is the fallback rule (#3398). The date and the
+    /// id differ, so a report should flag it.
+    PendingPosted,
 }
 
 impl std::fmt::Display for DuplicateReason {
@@ -212,6 +264,9 @@ impl std::fmt::Display for DuplicateReason {
             Self::FuzzyText => f.write_str("same date and amount, similar text"),
             Self::AmountOnly => {
                 f.write_str("same date and amount, and neither has a payee or narration to compare")
+            }
+            Self::PendingPosted => {
+                f.write_str("the posted form of a pending entry: same amount and transacted date")
             }
         }
     }
@@ -245,11 +300,11 @@ pub struct ImportDuplicate {
 /// account, such as the component's `session.dedup`), each transaction's first
 /// posting — its account, commodity and amount — is compared instead.
 ///
-/// Matching runs in three passes, strongest evidence first, so a weak match
+/// Matching runs in four passes, strongest evidence first, so a weak match
 /// can never claim an existing transaction a stronger one needed:
 ///
-/// 1. **Id links.** A shared `^ofx-…` / `^csv-…` / `^wasm-<importer>/…` link
-///    is a duplicate whatever
+/// 1. **Id links.** A shared `^ofx-…` / `^csv-…` / `^wasm-<importer>/…` /
+///    `^simplefin-<key>/…` link is a duplicate whatever
 ///    the date or text say, provided the account, commodity and amount agree
 ///    (so two different ids that sanitize to the same link cannot drop a
 ///    different transaction).
@@ -259,11 +314,17 @@ pub struct ImportDuplicate {
 ///    [`DuplicateReason::AmountOnly`].
 /// 3. **Fuzzy text.** Same date, commodity and amount, similar payee +
 ///    narration (see [`FuzzyDedupConfig`]).
+/// 4. **Pending posted.** A feed entry against an existing pending (`!`)
+///    entry of the same feed account, with the same commodity, amount and
+///    `transacted:` date ([`DuplicateReason::PendingPosted`]).
 ///
 /// Passes 2 and 3 never pair two transactions that both carry ids in the same
 /// namespace: equal ids were matched in pass 1, so different ids mean two
 /// distinct transactions however alike they look. When only one side has an
 /// id (a ledger imported before ids were emitted), the text passes decide.
+/// A feed's namespace is the exception: its ids rotate (bridge-issues #28),
+/// so two different feed ids prove nothing and the text passes decide; a
+/// caller reporting such a match can name both ids ([`changed_feed_id`]).
 ///
 /// Rows are visited, and candidates offered, in a canonical content order, so
 /// which transactions survive depends only on the contents of the statement
@@ -411,6 +472,64 @@ pub fn find_import_duplicates(
                         matched[new_i] = Some((ex, reason));
                         break 'amounts;
                     }
+                }
+            }
+        }
+    }
+
+    // Pass 4: a feed entry that posted while the ledger holds it as pending.
+    // The pending entry is dated by its purchase date and the posted one by
+    // its posting date, under a new id, so only the purchase date
+    // (`transacted:`), the feed account and the money tie them (#3398's
+    // fallback rule). Only existing entries still flagged `!` qualify, so a
+    // posted entry is never matched to another posted one this way.
+    let pending: Vec<usize> = {
+        let mut pending: Vec<usize> = (0..existing.len())
+            .filter(|&ex| existing[ex].flag == '!' && transacted_date(existing[ex]).is_some())
+            .collect();
+        let ranks: Vec<_> = scoped
+            .keys
+            .iter()
+            .map(|k| k.as_ref().map(TxnKey::rank))
+            .collect();
+        pending.sort_by(|&a, &b| ranks[a].cmp(&ranks[b]));
+        pending
+    };
+    if !pending.is_empty() {
+        for &new_i in &order {
+            if matched[new_i].is_some() {
+                continue;
+            }
+            let Some((key, in_scope)) = &new_keys[new_i] else {
+                continue;
+            };
+            let Some(transacted) = transacted_date(new[new_i]) else {
+                continue;
+            };
+            let feed_namespaces: Vec<&str> = key
+                .ids
+                .iter()
+                .filter_map(|l| id_namespace(l))
+                .filter(|ns| is_feed_namespace(ns))
+                .collect();
+            if feed_namespaces.is_empty() {
+                continue;
+            }
+            let index = index_for(*in_scope);
+            for &ex in &pending {
+                if consumed[ex] || transacted_date(existing[ex]) != Some(transacted) {
+                    continue;
+                }
+                let Some(ek) = &index.keys[ex] else { continue };
+                let same_feed_account = ek
+                    .ids
+                    .iter()
+                    .filter_map(|l| id_namespace(l))
+                    .any(|ns| feed_namespaces.contains(&ns));
+                if same_feed_account && same_money(&key.amounts, &ek.amounts) {
+                    consumed[ex] = true;
+                    matched[new_i] = Some((ex, DuplicateReason::PendingPosted));
+                    break;
                 }
             }
         }
@@ -649,11 +768,24 @@ impl<'a> TxnKey<'a> {
 /// Whether two id sets prove two transactions distinct: both carry ids in some
 /// shared namespace and no id is common to both.
 fn ids_conflict(a: &[&str], b: &[&str]) -> bool {
-    a.iter().filter_map(|l| id_namespace(l)).any(|ns| {
-        let in_ns = |l: &&str| id_namespace(l) == Some(ns);
-        let b_ns: Vec<&str> = b.iter().copied().filter(in_ns).collect();
-        !b_ns.is_empty() && !a.iter().copied().filter(in_ns).any(|l| b_ns.contains(&l))
-    })
+    // A feed namespace never proves two transactions distinct: its ids
+    // rotate (see `is_feed_namespace`).
+    a.iter()
+        .filter_map(|l| id_namespace(l))
+        .filter(|ns| !is_feed_namespace(ns))
+        .any(|ns| {
+            let in_ns = |l: &&str| id_namespace(l) == Some(ns);
+            let b_ns: Vec<&str> = b.iter().copied().filter(in_ns).collect();
+            !b_ns.is_empty() && !a.iter().copied().filter(in_ns).any(|l| b_ns.contains(&l))
+        })
+}
+
+/// A feed entry's purchase date, its `transacted:` metadata.
+fn transacted_date(txn: &Transaction) -> Option<rustledger_core::NaiveDate> {
+    match txn.meta.get(TRANSACTED_KEY) {
+        Some(rustledger_core::MetaValue::Date(d)) => Some(*d),
+        _ => None,
+    }
 }
 
 /// Build a lowercase string combining payee and narration for fuzzy matching.
@@ -1657,5 +1789,147 @@ mod tests {
         );
         let new = txn("2024-01-15", "Shop", BANK, "-10.00", "EUR", &[]);
         assert!(import(&[new], &[existing]).is_empty());
+    }
+
+    fn transacted(mut t: Transaction, date: &str) -> Transaction {
+        t.meta.insert(
+            TRANSACTED_KEY,
+            rustledger_core::MetaValue::Date(date.parse().unwrap()),
+        );
+        t
+    }
+
+    #[test]
+    fn test_find_import_duplicates_feed_links_are_scoped_per_account() {
+        // #3397: the same SimpleFIN id in two accounts is two ids; in one
+        // account it is a duplicate whatever the date says.
+        assert_eq!(
+            id_namespace("simplefin-card/TRN-1"),
+            Some("simplefin-card/")
+        );
+        assert_eq!(id_namespace("simplefin-card/"), None);
+        let existing = txn(
+            "2024-01-15",
+            "Coffee",
+            BANK,
+            "-4.00",
+            "USD",
+            &["simplefin-a/1"],
+        );
+        let same = txn(
+            "2024-01-17",
+            "COFFEE SHOP",
+            BANK,
+            "-4.00",
+            "USD",
+            &["simplefin-a/1"],
+        );
+        let dups = import(&[same], std::slice::from_ref(&existing));
+        assert_eq!(
+            dups[0].reason,
+            DuplicateReason::IdLink("simplefin-a/1".into())
+        );
+        // Another account's id 1 is a different namespace and a different date:
+        // no match.
+        let other = txn(
+            "2024-01-17",
+            "Coffee",
+            BANK,
+            "-4.00",
+            "USD",
+            &["simplefin-b/1"],
+        );
+        assert!(import(&[other], &[existing]).is_empty());
+    }
+
+    #[test]
+    fn test_find_import_duplicates_rotated_feed_id_matches_by_text() {
+        // bridge-issues #28: the same charge re-served under a new id. A feed
+        // id is no proof of a different transaction, so the text decides, and
+        // `changed_feed_id` names both ids for the report.
+        let old = txn(
+            "2026-11-12",
+            "PIXEL",
+            BANK,
+            "-19.99",
+            "USD",
+            &["simplefin-c/TRN-aaaa"],
+        );
+        let new = txn(
+            "2026-11-12",
+            "PIXEL",
+            BANK,
+            "-19.99",
+            "USD",
+            &["simplefin-c/TRN-bbbb"],
+        );
+        let dups = import(std::slice::from_ref(&new), std::slice::from_ref(&old));
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].reason, DuplicateReason::ExactText);
+        assert_eq!(
+            changed_feed_id(&new, &old),
+            Some(("simplefin-c/TRN-bbbb", "simplefin-c/TRN-aaaa"))
+        );
+        assert_eq!(changed_feed_id(&old, &old), None);
+        // Other namespaces still prove distinctness.
+        let a = txn("2026-11-12", "PIXEL", BANK, "-19.99", "USD", &["ofx-1"]);
+        let b = txn("2026-11-12", "PIXEL", BANK, "-19.99", "USD", &["ofx-2"]);
+        assert!(import(&[a], &[b]).is_empty());
+    }
+
+    #[test]
+    fn test_find_import_duplicates_pending_posted() {
+        // A pending entry, dated by its purchase date, then posted two days
+        // later under a new id: matched by feed account, money and
+        // `transacted:`.
+        let mut pending = transacted(
+            txn(
+                "2026-12-08",
+                "FUEL",
+                BANK,
+                "-88.00",
+                "USD",
+                &["simplefin-c/TRN-p"],
+            ),
+            "2026-12-08",
+        );
+        pending.flag = '!';
+        let posted = transacted(
+            txn(
+                "2026-12-10",
+                "FUEL",
+                BANK,
+                "-88.00",
+                "USD",
+                &["simplefin-c/TRN-q"],
+            ),
+            "2026-12-08",
+        );
+        let dups = import(
+            std::slice::from_ref(&posted),
+            std::slice::from_ref(&pending),
+        );
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].reason, DuplicateReason::PendingPosted);
+
+        // Not when the existing entry is no longer pending, the purchase date
+        // differs, or the feed account differs.
+        let mut settled = pending.clone();
+        settled.flag = '*';
+        assert!(import(std::slice::from_ref(&posted), &[settled]).is_empty());
+        let other_day = transacted(posted, "2026-12-07");
+        assert!(import(&[other_day], std::slice::from_ref(&pending)).is_empty());
+        let other_account = transacted(
+            txn(
+                "2026-12-10",
+                "FUEL",
+                BANK,
+                "-88.00",
+                "USD",
+                &["simplefin-d/TRN-q"],
+            ),
+            "2026-12-08",
+        );
+        assert!(import(&[other_account], &[pending]).is_empty());
     }
 }

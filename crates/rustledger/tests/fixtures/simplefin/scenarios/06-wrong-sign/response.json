@@ -1,0 +1,46 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-CC",
+      "name": "Rewards Card",
+      "currency": "USD",
+      "balance": "-124.80",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-c1",
+          "posted": 1793707200,
+          "amount": "75.20",
+          "description": "ACME HARDWARE #4",
+          "payee": "Acme Hardware #4",
+          "memo": "",
+          "transacted_at": 1793707200,
+          "mcc": null
+        },
+        {
+          "id": "TRN-c2",
+          "posted": 1794225600,
+          "amount": "-200.00",
+          "description": "PAYMENT THANK YOU",
+          "payee": "Payment Thank You",
+          "memo": "",
+          "transacted_at": 1794225600,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

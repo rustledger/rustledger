@@ -52,7 +52,7 @@ use std::path::Path;
 
 use rust_decimal::Decimal;
 use rustledger_core::NaiveDate;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The only version string this draft accepts. Multi-commodity balances
 /// (arrays) were added to this draft without changing it: the single-object
@@ -60,7 +60,7 @@ use serde::{Deserialize, Deserializer};
 pub const STATEMENT_RECORD_VERSION: &str = "rustledger-record/0.1-draft";
 
 /// Where an account's records come from (#3398's account source key).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSourceKey {
     /// The source, e.g. `simplefin`, or `manual` for a hand-written record.

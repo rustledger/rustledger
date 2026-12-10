@@ -17,7 +17,7 @@ rledger extract [OPTIONS] [FILE]
 
 | Argument | Description                                                          |
 | -------- | -------------------------------------------------------------------- |
-| `FILE`   | CSV or OFX file to import (required unless using `--list-importers`) |
+| `FILE`   | CSV, OFX or SimpleFIN file (or SimpleFIN CLI directory) to import (required unless using `--list-importers`) |
 
 ## Options
 
@@ -57,6 +57,18 @@ rledger extract [OPTIONS] [FILE]
 | `--no-header`               | CSV has no header row                                                                      |
 | `--include-zero-amounts`    | Preserve rows whose amount is exactly zero (default drops them; bank "status filler" rows) |
 | `--use-merchant-dict`       | Categorize unmatched rows with the built-in merchant dictionary (also `use_merchant_dict`) |
+
+### SimpleFIN
+
+| Option              | Description                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--include-pending` | Keep pending transactions, flagged `!` and dated by their purchase date (skipped by default)                             |
+| `--timezone <TZ>`   | Time zone a timestamp's date is taken in: an IANA name, `UTC`, or an offset such as `-05:00` (default: the system's) |
+
+A SimpleFIN file maps its accounts from `simplefin-id:` on the `open`
+directives of the `--ledger` (or `--existing`) ledger, so `--account`,
+`--currency` and `--invert-sign` do not apply, and `--balance` is refused. See
+[SimpleFIN Import](../guides/importing.md#simplefin-import).
 
 If you name no account at all, `extract` refuses an OFX statement that
 describes a **liability** (a credit card or line of credit) rather than posting
@@ -175,6 +187,21 @@ No assertion is emitted when the statement does not state a balance, when the
 `LEDGERBAL` is missing either its amount or its date, or when one file holds
 several statements — their balances cannot be attributed to a single account,
 and a warning says so.
+
+### SimpleFIN Import
+
+```bash
+rledger extract simplefin.json --existing ledger.beancount -o new.beancount
+rledger extract ~/simplefin/ --existing ledger.beancount --timezone America/New_York
+```
+
+A saved SimpleFIN `/accounts` response, or a `simplefin` CLI directory, is
+recognized by its structure; every account mapped with `simplefin-id:` on its
+`open` imports at once, as provisional entries with `^simplefin-<key>/<id>`
+links and `transacted:` dates. The feed's balance is checked against the
+ledger as a warning, never written as a `balance` assertion. See
+[SimpleFIN Import](../guides/importing.md#simplefin-import) for the `open`
+keys and the rules.
 
 ### Append to Ledger
 

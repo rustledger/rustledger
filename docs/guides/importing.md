@@ -207,6 +207,143 @@ rledger extract statement.ofx -a Assets:Bank:Checking
 
 OFX files contain structured data, so no column mapping is needed.
 
+## SimpleFIN Import
+
+> **Experimental.** The SimpleFIN converter and the feed-snapshot record it
+> goes through (#3398) may change.
+
+[SimpleFIN](https://www.simplefin.org/protocol.html) syncs recent activity
+from many accounts at once. `rledger extract` reads a **saved** response; it
+never fetches one, because a SimpleFIN access URL embeds your credentials.
+Fetch with the `simplefin` CLI or `curl`, then extract:
+
+```bash
+curl -L "$ACCESS_URL/accounts?version=2&start-date=..." > simplefin.json
+rledger extract simplefin.json --existing ledger.beancount -o new.beancount
+# Detected SimpleFIN (raw Bridge response, v2): 3 account(s), 214 transaction(s)
+```
+
+### Input shapes
+
+Both shapes are recognized by their structure, not their name or extension,
+and `extract` always says what it found:
+
+- **The raw Bridge response** to `GET /accounts`, protocol v1 or v2: one
+  JSON document with every account, epoch timestamps, and the `errors` (v1)
+  or `errlist` (v2) list.
+- **The `simplefin` CLI layout**: one `transactions_<account-id>.json` per
+  account, an `accounts.json` from `simplefin accounts --format json`, or a
+  directory holding them. Point `extract` at one file or at the directory.
+  `accounts.json` adds each account's `available-balance`.
+
+The `simplefin` CLI can write a line break inside a JSON string, which strict
+JSON refuses. `extract` reads it as a space and names the file and line in a
+warning. Any other JSON error names the file, line and column.
+
+`-i simplefin`, an `importers.toml` entry with `type = "simplefin"`, or an
+`open` with `importer: "simplefin"` (read with `--ledger`) forces SimpleFIN on
+a file it would not recognize, so the error says what is wrong with it.
+
+### Mapping accounts
+
+One file holds several accounts, so the accounts come from the ledger: each
+ledger account names its SimpleFIN account with metadata on its `open`. The
+ledger is `--ledger`, or `--existing` when there is no `--ledger`.
+
+```beancount
+2024-01-01 open Liabilities:Card USD
+  simplefin-id: "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136"
+  simplefin-key: "card"
+```
+
+| Key | Meaning |
+|---|---|
+| `simplefin-id:` | The SimpleFIN account id, matched exactly. Ids can contain spaces (`"Demo Savings"`). |
+| `simplefin-key:` | Optional. The account's short key in its links, `^simplefin-<key>/<id>`: letters, digits, `-`, `_` and `.`. Without it, the key is the account id, with every other character written as `_` and its hex code (`Demo Savings` becomes `Demo_20Savings`). |
+| `simplefin-invert: TRUE` | Negate every amount and the balance. For institutions that report the wrong sign (a card's charges as positive). |
+| `simplefin-currency:` | The commodity for an account whose SimpleFIN currency is empty or a custom-currency URL. Without it, such an account is an error naming it: there is no default currency. |
+| `simplefin-ignore: TRUE` | Import nothing for this account. A `close` directive does the same. |
+
+Two accounts with the same `simplefin-id:` or the same link key are an error.
+A SimpleFIN account no `open` maps is reported, with the line to add. A mapped
+account missing from the file is reported as *not refreshed*, not as closed:
+accounts drop out of a feed, and a failed connection leaves its accounts out.
+
+### What it produces
+
+```beancount
+2026-11-14 * "Corner Grocer" "CORNER GROCER #12" ^simplefin-card/TRN-0001
+  transacted: 2026-11-12
+  Liabilities:Card  -42.10 USD
+  Expenses:Unknown
+```
+
+- **Date**: the bank's posting date; the purchase date goes in `transacted:`.
+  A statement's closing balance counts posting dates, so this is what keeps
+  boundary purchases in the right period when the statement arrives
+  (`rledger verify`).
+- **Time zones.** Bridge sends a date with no time as exactly `12:00:00` UTC;
+  that date is taken as is, in every time zone. Any other timestamp is a real
+  moment, and its date is taken in `--timezone` (an IANA name such as
+  `America/New_York`, `UTC`, or an offset such as `-05:00`), else the entry's
+  `timezone =`, else the system's time zone.
+- **Link**: `^simplefin-<key>/<transaction-id>`, scoped to the account, since
+  SimpleFIN ids are unique only within an account. It is a feed link, not a
+  statement link: the entry stays provisional until a statement settles it.
+- **Narration** is the description; **payee** is the cleaned payee when
+  SimpleFIN sends one.
+- **Contra account**: `Expenses:Unknown` or `Income:Unknown` by sign, or what
+  the `importers.toml` entry's `mappings`, `default_expense`,
+  `default_income` and `use_merchant_dict` say. `--suggest-categories` and
+  `[payees]` work as for any import.
+- **Order**: by posting date, then id, whatever order the file lists them in.
+- **Pending** transactions are skipped. `--include-pending` keeps them,
+  flagged `!` and dated by the purchase, since they have not posted.
+- **Zero-amount** transactions are skipped with a note.
+- **Future dates** are imported with a warning.
+- **Errors** in `errlist` / `errors`, and the undocumented `x-api-message`,
+  are shown with their connection and account; the accounts that did come
+  back are still imported.
+
+**The balance is checked, never asserted.** SimpleFIN's balance was true at one
+moment and the feed is provisional, so `extract` writes no `balance`
+directive. Instead it compares the feed's balance with the ledger plus this
+import, using the tolerance a `balance` assertion would get, and warns on a
+mismatch. A balance dated before the account's newest posted transaction, or
+more than 7 days before the newest date in the file, is stale: noted, not
+checked. Only a bank statement asserts a balance (see `rledger verify`).
+
+### Re-importing
+
+SimpleFIN returns a rolling window, so consecutive downloads overlap. With
+`--existing`, each transaction is matched first by its link, then by date,
+amount and text, per ledger account:
+
+- the same id on another account is a different transaction;
+- an institution that reissues ids (the same charge under a new id) is
+  matched by date, amount and text, skipped, and flagged with both ids;
+- a transaction that posts after it was imported as pending (`!`, with
+  `--include-pending`) is matched to the pending entry by account, amount and
+  `transacted:` date, skipped, and flagged so you can update the pending
+  entry's date and flag.
+
+Every skip is reported; nothing is dropped silently.
+
+### `importers.toml`
+
+An entry with `type = "simplefin"` applies to every SimpleFIN file when it is
+the only one, or when named with `-i`:
+
+```toml
+[[importers]]
+name = "simplefin"
+type = "simplefin"
+timezone = "America/New_York"
+
+[importers.mappings]
+"GROCER" = "Expenses:Food"
+```
+
 ## WASM Importers (custom formats)
 
 For bank formats CSV and OFX don't cover — proprietary `.dat` files, PDF, MT940, FinTS, vendor-specific JSON — you can load a sandboxed `.wasm` module that implements the `Importer` trait. WASM importers participate in the same `identify`-then-`extract` dispatch as the built-ins; they're indistinguishable to the CLI once loaded.

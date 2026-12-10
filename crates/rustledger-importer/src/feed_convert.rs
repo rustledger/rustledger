@@ -1,0 +1,683 @@
+//! Feed snapshot to Beancount entries: the one conversion every feed source
+//! goes through (#3398). **Experimental.**
+//!
+//! A source-specific reader (`SimpleFIN` today, [`crate::simplefin`]) turns
+//! its input into a [`FeedSnapshot`]; [`feed_to_entries`] turns that into
+//! provisional entries for the ledger accounts the ledger maps
+//! ([`FeedAccountMap`]). Nothing here knows which source it is converting.
+//!
+//! Each booked transaction becomes:
+//!
+//! ```beancount
+//! 2026-11-14 * "Corner Grocer" "CORNER GROCER #12" ^simplefin-card/TRN-0001
+//!   transacted: 2026-11-12
+//!   Liabilities:Card  -42.10 USD
+//!   Expenses:Unknown
+//! ```
+//!
+//! - **Date**: the posting date; the purchase date goes in `transacted:`. A
+//!   [`Moment::Date`](crate::feed_record::Moment::Date) is taken as is; an instant is converted in the
+//!   declared time zone ([`ConvertOptions::time_zone`]).
+//! - **Link**: `^<source>-<key>/<id>`, scoped to the account
+//!   ([`rustledger_ops::feed::feed_id_link`]). Never a statement link.
+//! - **Narration** from the description; **payee** when the source gives
+//!   one.
+//! - **Contra account**: the first rule that matches (`importers.toml`
+//!   mappings, the merchant dictionary), else the default expense or income
+//!   account by sign.
+//! - **Pending** transactions are skipped unless
+//!   [`ConvertOptions::include_pending`]; kept, they are flagged `!` and
+//!   dated by their purchase date, since they have not posted.
+//! - **Zero amounts** are skipped with a note: a zero posting moves no money.
+//! - **Future dates** are imported with a warning.
+//! - **Order**: by date, then id, whatever order the source listed them in.
+//!
+//! The booked balance becomes a [`SoftBalance`] to check against the ledger
+//! once the entries are deduplicated ([`rustledger_ops::feed::check_soft_balance`]),
+//! never a `balance` assertion: only a statement asserts a balance (#3399).
+//! A balance dated before the account's newest posted transaction, or more
+//! than [`ConvertOptions::stale_after_days`] before the snapshot's newest
+//! moment, is stale: noted, not checked.
+
+use std::cmp::Ordering;
+
+use rust_decimal::Decimal;
+use rustledger_core::{Amount, Directive, MetaValue, NaiveDate, Posting, Transaction};
+use rustledger_ops::categorize::RulesEngine;
+use rustledger_ops::feed::{Exclusion, FeedAccountMap, SoftBalance, feed_id_link};
+use rustledger_ops::settlement::TRANSACTED_KEY;
+
+use crate::feed_record::{BalanceKind, FeedSnapshot, TransactionStatus};
+
+/// The default number of days a balance may be older than the snapshot's
+/// newest moment and still be checked.
+pub const DEFAULT_STALE_AFTER_DAYS: i32 = 7;
+
+/// How to convert a feed snapshot.
+#[derive(Debug, Clone)]
+pub struct ConvertOptions {
+    /// The time zone an instant's date is taken in.
+    pub time_zone: jiff::tz::TimeZone,
+    /// Keep pending transactions, flagged `!`.
+    pub include_pending: bool,
+    /// Today, for the future-date warning.
+    pub today: NaiveDate,
+    /// How many days older than the snapshot's newest moment a balance may
+    /// be and still be checked.
+    pub stale_after_days: i32,
+    /// The contra account for money out when no rule matches.
+    pub default_expense: String,
+    /// The contra account for money in when no rule matches.
+    pub default_income: String,
+}
+
+impl ConvertOptions {
+    /// Options with the defaults: pending skipped, a stale threshold of
+    /// [`DEFAULT_STALE_AFTER_DAYS`], `Expenses:Unknown` / `Income:Unknown`.
+    #[must_use]
+    pub fn new(time_zone: jiff::tz::TimeZone, today: NaiveDate) -> Self {
+        Self {
+            time_zone,
+            include_pending: false,
+            today,
+            stale_after_days: DEFAULT_STALE_AFTER_DAYS,
+            default_expense: "Expenses:Unknown".to_string(),
+            default_income: "Income:Unknown".to_string(),
+        }
+    }
+}
+
+/// What a [`FeedNote`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoteKind {
+    /// An error the source reported (its partial result is still used).
+    SourceError,
+    /// A message the source sent for the user.
+    SourceMessage,
+    /// A source account no ledger account maps.
+    Unmapped,
+    /// A mapped account the snapshot does not include.
+    NotRefreshed,
+    /// A source account mapped to an ignored or closed ledger account.
+    Excluded,
+    /// Pending transactions were skipped.
+    PendingSkipped,
+    /// A zero-amount transaction was skipped.
+    ZeroSkipped,
+    /// An information-only transaction was skipped.
+    InformationSkipped,
+    /// A transaction with no date to use was skipped.
+    NoDate,
+    /// A transaction or balance dated after today.
+    FutureDate,
+    /// A balance too old to check.
+    StaleBalance,
+    /// A transaction whose id makes no link.
+    NoLink,
+    /// Control characters in the source's text were replaced.
+    TextNeutralized,
+}
+
+impl NoteKind {
+    /// The stable code a caller reports the note under.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::SourceError => "FEED_SOURCE_ERROR",
+            Self::SourceMessage => "FEED_SOURCE_MESSAGE",
+            Self::Unmapped => "FEED_ACCOUNT_UNMAPPED",
+            Self::NotRefreshed => "FEED_ACCOUNT_NOT_REFRESHED",
+            Self::Excluded => "FEED_ACCOUNT_EXCLUDED",
+            Self::PendingSkipped => "FEED_PENDING_SKIPPED",
+            Self::ZeroSkipped => "FEED_ZERO_AMOUNT_SKIPPED",
+            Self::InformationSkipped => "FEED_INFORMATION_SKIPPED",
+            Self::NoDate => "FEED_NO_DATE",
+            Self::FutureDate => "FEED_FUTURE_DATE",
+            Self::StaleBalance => "FEED_BALANCE_STALE",
+            Self::NoLink => "FEED_NO_LINK",
+            Self::TextNeutralized => "FEED_TEXT_NEUTRALIZED",
+        }
+    }
+
+    /// Whether the note is a warning (something to look at), rather than
+    /// information about what was done.
+    #[must_use]
+    pub const fn is_warning(self) -> bool {
+        !matches!(
+            self,
+            Self::Excluded
+                | Self::PendingSkipped
+                | Self::ZeroSkipped
+                | Self::InformationSkipped
+                | Self::StaleBalance
+        )
+    }
+}
+
+/// Something the conversion did or noticed, for the caller to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedNote {
+    /// What it is about.
+    pub kind: NoteKind,
+    /// The ledger account, when it concerns one.
+    pub account: Option<String>,
+    /// The date, when it concerns one.
+    pub date: Option<NaiveDate>,
+    /// The message.
+    pub message: String,
+}
+
+/// One converted entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedEntry {
+    /// The ledger account it posts to.
+    pub account: String,
+    /// The entry (a transaction).
+    pub directive: Directive,
+}
+
+/// The result of [`feed_to_entries`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedConversion {
+    /// The entries, by date, then id.
+    pub entries: Vec<FeedEntry>,
+    /// The booked balances to check once the entries are deduplicated.
+    pub balances: Vec<SoftBalance>,
+    /// What was skipped or noticed, in a stable order.
+    pub notes: Vec<FeedNote>,
+    /// Errors: an account that cannot be converted (no currency). The
+    /// caller must not write a partial import while there are any.
+    pub errors: Vec<String>,
+}
+
+/// Convert a feed snapshot to entries for the accounts `map` maps (see the
+/// module docs). `rules` categorizes the contra account.
+#[must_use]
+pub fn feed_to_entries(
+    snapshot: &FeedSnapshot,
+    map: &FeedAccountMap,
+    options: &ConvertOptions,
+    rules: Option<&RulesEngine>,
+) -> FeedConversion {
+    let tz = &options.time_zone;
+    let mut out = FeedConversion::default();
+
+    for e in &snapshot.errors {
+        let mut message = String::new();
+        if let Some(code) = &e.code {
+            message.push_str(&format!("[{code}] "));
+        }
+        message.push_str(&e.message);
+        match (&e.connection, &e.account) {
+            (Some(c), Some(a)) => message.push_str(&format!(" (connection {c}, account {a})")),
+            (Some(c), None) => message.push_str(&format!(" (connection {c})")),
+            (None, Some(a)) => message.push_str(&format!(" (account {a})")),
+            (None, None) => {}
+        }
+        out.notes.push(note(
+            NoteKind::SourceError,
+            None,
+            None,
+            format!("{} reported an error: {message}", map.source),
+        ));
+    }
+    for m in &snapshot.messages {
+        out.notes.push(note(
+            NoteKind::SourceMessage,
+            None,
+            None,
+            format!("{} says: {m}", map.source),
+        ));
+    }
+
+    // The newest moment the snapshot speaks for, the reference for stale
+    // balances: a future-dated one included, as the snapshot says so.
+    let newest = snapshot
+        .accounts
+        .iter()
+        .flat_map(|a| {
+            a.balances
+                .iter()
+                .map(|b| b.at)
+                .chain(a.transactions.iter().filter_map(|t| t.posted))
+        })
+        .map(|m| m.date_in(tz))
+        .max();
+
+    // (date, id, account, amount, narration) sorts the entries.
+    let mut keyed: Vec<((NaiveDate, String, String, Decimal, String), FeedEntry)> = Vec::new();
+    let mut accounts: Vec<&crate::feed_record::FeedAccountRecord> =
+        snapshot.accounts.iter().collect();
+    accounts.sort_by(|a, b| a.key.account.cmp(&b.key.account));
+    for record in accounts {
+        let id = &record.key.account;
+        let named = match &record.name {
+            Some(name) => format!("{id:?} ({name})"),
+            None => format!("{id:?}"),
+        };
+        let Some(mapped) = map.get(id) else {
+            if let Some(excluded) = map.excluded(id) {
+                let why = match excluded.why {
+                    Exclusion::Ignored => format!("`{}-ignore: TRUE`", map.source),
+                    Exclusion::Closed(date) => format!("closed on {date}"),
+                };
+                out.notes.push(note(
+                    NoteKind::Excluded,
+                    Some(&excluded.account),
+                    None,
+                    format!(
+                        "{} account {named} maps to {}, which is {why}: nothing imported",
+                        map.source, excluded.account
+                    ),
+                ));
+            } else {
+                out.notes.push(note(
+                    NoteKind::Unmapped,
+                    None,
+                    None,
+                    format!(
+                        "{} account {named} with {} transaction(s) is not mapped to a ledger \
+                         account; to import it, add `{}-id: {id:?}` to its `open`, or \
+                         `{}-ignore: TRUE` to silence this",
+                        map.source,
+                        record.transactions.len(),
+                        map.source,
+                        map.source,
+                    ),
+                ));
+            }
+            continue;
+        };
+        let account = mapped.account.as_str();
+
+        // The currency: the source's, or the ledger's when the source has
+        // none; never a default.
+        let currency = match (&record.currency, &mapped.currency) {
+            (Some(c), None) => c.clone(),
+            (Some(c), Some(m)) if c == m => c.clone(),
+            (Some(c), Some(m)) => {
+                out.errors.push(format!(
+                    "{account}: {} account {named} is in {c}, but its `open` says \
+                     `{}-currency: \"{m}\"`; remove `{}-currency:`, which is only for \
+                     an account the source gives no currency for",
+                    map.source, map.source, map.source
+                ));
+                continue;
+            }
+            (None, Some(m)) if rustledger_parser::is_valid_currency(m) => m.clone(),
+            (None, Some(m)) => {
+                out.errors.push(format!(
+                    "{account}: `{}-currency: \"{m}\"` is not a valid commodity",
+                    map.source
+                ));
+                continue;
+            }
+            (None, None) => {
+                let given = record.source_currency.as_deref().unwrap_or("");
+                out.errors.push(format!(
+                    "{account}: {} account {named} has no usable currency (it gives {given:?}); \
+                     add `{}-currency: \"…\"` to the `open` of {account}, or \
+                     `{}-ignore: TRUE` to skip it",
+                    map.source, map.source, map.source
+                ));
+                continue;
+            }
+        };
+        let sign = if mapped.invert {
+            Decimal::NEGATIVE_ONE
+        } else {
+            Decimal::ONE
+        };
+
+        let mut newest_posted: Option<NaiveDate> = None;
+        let mut pending_skipped = 0usize;
+        let mut txns: Vec<&crate::feed_record::FeedTransaction> =
+            record.transactions.iter().collect();
+        txns.sort_by(|a, b| a.id.cmp(&b.id));
+        for t in txns {
+            let (date, flag) = match t.status {
+                TransactionStatus::Information => {
+                    out.notes.push(note(
+                        NoteKind::InformationSkipped,
+                        Some(account),
+                        None,
+                        format!(
+                            "skipped information-only transaction {:?} on {account}",
+                            t.id
+                        ),
+                    ));
+                    continue;
+                }
+                TransactionStatus::Pending if !options.include_pending => {
+                    pending_skipped += 1;
+                    continue;
+                }
+                // Not posted: dated by the purchase, the only date it has.
+                TransactionStatus::Pending => (t.transacted.or(t.posted), '!'),
+                TransactionStatus::Booked => (t.posted, '*'),
+            };
+            let Some(date) = date.map(|m| m.date_in(tz)) else {
+                out.notes.push(note(
+                    NoteKind::NoDate,
+                    Some(account),
+                    None,
+                    format!(
+                        "skipped transaction {:?} on {account}: it has no {} date",
+                        t.id,
+                        if flag == '!' { "transacted" } else { "posted" }
+                    ),
+                ));
+                continue;
+            };
+            if flag == '*' {
+                newest_posted = Some(newest_posted.map_or(date, |d| d.max(date)));
+            }
+            if t.amount.is_zero() {
+                out.notes.push(note(
+                    NoteKind::ZeroSkipped,
+                    Some(account),
+                    Some(date),
+                    format!(
+                        "skipped zero-amount transaction {:?} on {account} ({date}, {:?}): \
+                         it moves no money",
+                        t.id, t.description
+                    ),
+                ));
+                continue;
+            }
+            if date > options.today {
+                out.notes.push(note(
+                    NoteKind::FutureDate,
+                    Some(account),
+                    Some(date),
+                    format!(
+                        "transaction {:?} on {account} is dated {date}, after today ({}); \
+                         imported as given",
+                        t.id, options.today
+                    ),
+                ));
+            }
+            let amount = t.amount * sign;
+            let contra = rules
+                .and_then(|r| r.categorize(t.payee.as_deref(), &t.description))
+                .map_or_else(
+                    || {
+                        if amount < Decimal::ZERO {
+                            options.default_expense.clone()
+                        } else {
+                            options.default_income.clone()
+                        }
+                    },
+                    |m| m.account,
+                );
+            let mut txn = Transaction::new(date, t.description.as_str())
+                .with_flag(flag)
+                .with_synthesized_posting(Posting::new(account, Amount::new(amount, &currency)))
+                .with_synthesized_posting(Posting::auto(contra.as_str()));
+            if let Some(payee) = &t.payee {
+                txn = txn.with_payee(payee.as_str());
+            }
+            match feed_id_link(&map.source, &mapped.key, &t.id) {
+                Some(link) => txn = txn.with_link(link.as_str()),
+                None => out.notes.push(note(
+                    NoteKind::NoLink,
+                    Some(account),
+                    Some(date),
+                    format!(
+                        "transaction {:?} on {account} has an id with no letter or digit, \
+                         so it gets no link; a re-import matches it by date, amount and text",
+                        t.id
+                    ),
+                )),
+            }
+            if let Some(transacted) = t.transacted {
+                txn.meta
+                    .insert(TRANSACTED_KEY, MetaValue::Date(transacted.date_in(tz)));
+            }
+            let mut directive = Directive::Transaction(txn);
+            let fields = crate::imported_text::neutralize_directive(&mut directive);
+            if !fields.is_empty() {
+                out.notes.push(note(
+                    NoteKind::TextNeutralized,
+                    Some(account),
+                    Some(date),
+                    crate::imported_text::warning(
+                        &format!("transaction {:?} on {account}", t.id.escape_debug()),
+                        &fields,
+                    ),
+                ));
+            }
+            keyed.push((
+                (
+                    date,
+                    t.id.clone(),
+                    account.to_string(),
+                    amount,
+                    t.description.clone(),
+                ),
+                FeedEntry {
+                    account: account.to_string(),
+                    directive,
+                },
+            ));
+        }
+        if pending_skipped > 0 {
+            out.notes.push(note(
+                NoteKind::PendingSkipped,
+                Some(account),
+                None,
+                format!(
+                    "skipped {pending_skipped} pending transaction(s) on {account}; \
+                     --include-pending keeps them, flagged `!`"
+                ),
+            ));
+        }
+
+        for balance in record
+            .balances
+            .iter()
+            .filter(|b| b.kind == BalanceKind::Booked)
+        {
+            let date = balance.at.date_in(tz);
+            let amount = balance.amount * sign;
+            let shown = format!("{amount} {currency}");
+            if date > options.today {
+                out.notes.push(note(
+                    NoteKind::FutureDate,
+                    Some(account),
+                    Some(date),
+                    format!(
+                        "the balance of {account} ({shown}) is dated {date}, after today ({})",
+                        options.today
+                    ),
+                ));
+            }
+            let stale = match (newest_posted, newest) {
+                (Some(posted), _) if date < posted => {
+                    Some(format!("before its newest posted transaction ({posted})"))
+                }
+                (_, Some(newest))
+                    if (newest - date).get_days() > options.stale_after_days && date < newest =>
+                {
+                    Some(format!(
+                        "more than {} days before the snapshot's newest date ({newest})",
+                        options.stale_after_days
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(why) = stale {
+                out.notes.push(note(
+                    NoteKind::StaleBalance,
+                    Some(account),
+                    Some(date),
+                    format!(
+                        "the balance of {account} ({shown}) is dated {date}, {why}: \
+                         stale, so not checked"
+                    ),
+                ));
+                continue;
+            }
+            out.balances.push(SoftBalance {
+                account: account.to_string(),
+                currency: currency.clone(),
+                amount,
+                date,
+            });
+        }
+    }
+
+    // Mapped accounts the snapshot left out: not refreshed, which says
+    // nothing about whether they are closed (accounts drop out of a feed).
+    let failed: Vec<&str> = snapshot
+        .errors
+        .iter()
+        .filter_map(|e| e.connection.as_deref())
+        .collect();
+    for mapped in &map.mapped {
+        if snapshot
+            .accounts
+            .iter()
+            .any(|a| a.key.account == mapped.source_id)
+        {
+            continue;
+        }
+        let mut message = format!(
+            "{} ({}-id: {:?}) is not in this snapshot, so it was not refreshed",
+            mapped.account, map.source, mapped.source_id
+        );
+        if !failed.is_empty() {
+            message.push_str(&format!(
+                "; {} reported errors for connection(s) {}",
+                map.source,
+                failed.join(", ")
+            ));
+        }
+        out.notes.push(note(
+            NoteKind::NotRefreshed,
+            Some(&mapped.account),
+            None,
+            message,
+        ));
+    }
+
+    keyed.sort_by(|(a, _), (b, _)| cmp_keys(a, b));
+    out.entries = keyed.into_iter().map(|(_, e)| e).collect();
+    out
+}
+
+fn cmp_keys(
+    a: &(NaiveDate, String, String, Decimal, String),
+    b: &(NaiveDate, String, String, Decimal, String),
+) -> Ordering {
+    a.0.cmp(&b.0)
+        .then_with(|| a.1.cmp(&b.1))
+        .then_with(|| a.2.cmp(&b.2))
+        .then_with(|| a.3.cmp(&b.3))
+        .then_with(|| a.4.cmp(&b.4))
+}
+
+fn note(
+    kind: NoteKind,
+    account: Option<&str>,
+    date: Option<NaiveDate>,
+    message: String,
+) -> FeedNote {
+    FeedNote {
+        kind,
+        account: account.map(str::to_string),
+        date,
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simplefin::{parse_str, to_feed_snapshot};
+    use rustledger_core::Open;
+
+    fn map(meta: &[(&str, &str)]) -> FeedAccountMap {
+        let mut open = Open::new("2020-01-01".parse().unwrap(), "Assets:Bank");
+        for (k, v) in meta {
+            open.meta.insert(*k, MetaValue::String((*v).to_string()));
+        }
+        FeedAccountMap::from_directives("simplefin", &[Directive::Open(open)])
+    }
+
+    fn convert(json: &str, map: &FeedAccountMap) -> FeedConversion {
+        let snapshot = to_feed_snapshot(&parse_str(json, "t.json").unwrap());
+        let options = ConvertOptions::new(jiff::tz::TimeZone::UTC, "2026-12-10".parse().unwrap());
+        feed_to_entries(&snapshot, map, &options, None)
+    }
+
+    fn feed(balance_date: i64, transactions: &str) -> String {
+        format!(
+            r#"{{"errlist": [], "accounts": [{{"id": "ACT-1", "currency": "USD",
+            "balance": "-5.00", "balance-date": {balance_date}, "transactions": [{transactions}]}}]}}"#
+        )
+    }
+
+    const TXN: &str = r#"{"id": "B", "posted": 1796040000, "amount": "-5.00", "description": "x"},
+        {"id": "A", "posted": 1796040000, "amount": "-1.00", "description": "y"},
+        {"id": "C", "posted": 1795953600, "amount": "1.00", "description": "z"}"#;
+
+    #[test]
+    fn test_feed_to_entries_orders_by_date_then_id() {
+        let out = convert(
+            &feed(1_796_040_000, TXN),
+            &map(&[("simplefin-id", "ACT-1")]),
+        );
+        let order: Vec<String> = out
+            .entries
+            .iter()
+            .map(|e| match &e.directive {
+                Directive::Transaction(t) => t.links().iter().next().unwrap().to_string(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "simplefin-ACT-1/C",
+                "simplefin-ACT-1/A",
+                "simplefin-ACT-1/B"
+            ]
+        );
+        assert_eq!(out.balances.len(), 1, "{:?}", out.notes);
+    }
+
+    #[test]
+    fn test_feed_to_entries_stale_balance_is_noted_not_checked() {
+        // Balance on 2026-11-29, newest posted transaction on 2026-11-30.
+        let out = convert(
+            &feed(1_795_953_600, TXN),
+            &map(&[("simplefin-id", "ACT-1")]),
+        );
+        assert!(out.balances.is_empty());
+        assert!(
+            out.notes.iter().any(|n| n.kind == NoteKind::StaleBalance
+                && n.message
+                    .contains("before its newest posted transaction (2026-11-30)")),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    #[test]
+    fn test_feed_to_entries_invert_negates_amounts_and_balance() {
+        let mut m = map(&[("simplefin-id", "ACT-1")]);
+        m.mapped[0].invert = true;
+        let out = convert(&feed(1_796_040_000, TXN), &m);
+        assert_eq!(out.balances[0].amount, Decimal::new(500, 2));
+        let Directive::Transaction(t) = &out.entries[0].directive else {
+            unreachable!()
+        };
+        // C was +1.00: inverted, it is money out, so its contra is an expense.
+        assert_eq!(
+            t.postings[0].amount().unwrap().number,
+            Decimal::NEGATIVE_ONE
+        );
+        assert_eq!(t.postings[1].account.as_str(), "Expenses:Unknown");
+    }
+}

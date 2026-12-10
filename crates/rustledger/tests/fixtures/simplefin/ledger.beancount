@@ -1,0 +1,64 @@
+;; The ledger the fake SimpleFIN dataset (raw/ and ../verify/simplefin/) maps
+;; into (#3397). Each account's `open` names its SimpleFIN account; the
+;; opening balances make each feed balance agree with the ledger once the
+;; feed is imported.
+option "operating_currency" "USD"
+
+2026-01-01 open Equity:Opening-Balances
+2026-01-01 open Expenses:Unknown
+2026-01-01 open Income:Unknown
+
+2026-01-01 open Assets:Bank:Checking USD
+  simplefin-id: "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"
+  simplefin-key: "checking"
+
+2026-01-01 open Assets:Bank:Savings USD
+  simplefin-id: "ACT-921fac7f-8715-4130-8fa1-27c14b1da136"
+  simplefin-key: "savings"
+
+2026-01-01 open Liabilities:Card:Cashback USD
+  simplefin-id: "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136"
+  simplefin-key: "cashback"
+
+2026-01-01 open Liabilities:Card:Travel USD
+  simplefin-id: "ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3"
+  simplefin-key: "travel"
+
+; No `simplefin-key:`: its links use the account id.
+2026-01-01 open Assets:Bank:ShareSavings USD
+  simplefin-id: "ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6"
+
+2026-01-01 open Liabilities:Card:Rewards USD
+  simplefin-id: "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"
+  simplefin-key: "rewards"
+
+2026-01-01 open Assets:Bank:HolidayClub USD
+  simplefin-id: "ACT-aa6ae605-8709-420a-ad67-732025c7136f"
+  simplefin-key: "holiday"
+
+; The feed gives no currency for the investment accounts: one is mapped to
+; USD, the other opted out.
+2026-01-01 open Assets:Invest:Brokerage USD
+  simplefin-id: "ACT-9f4796ba-07b9-494d-a4f4-8ea62275000c"
+  simplefin-key: "brokerage"
+  simplefin-currency: "USD"
+
+2026-01-01 open Assets:Invest:RothIRA
+  simplefin-id: "ACT-b3007f6c-7d6b-4395-88b1-60fa81f30991"
+  simplefin-ignore: TRUE
+
+2026-01-01 open Liabilities:Loan:Auto USD
+  simplefin-id: "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060"
+  simplefin-key: "loan"
+
+2026-11-01 * "Opening balances"
+  Assets:Bank:Checking          3120.44 USD
+  Assets:Bank:Savings          12850.00 USD
+  Liabilities:Card:Cashback     -842.17 USD
+  Liabilities:Card:Travel       -311.90 USD
+  Assets:Bank:ShareSavings       520.33 USD
+  Liabilities:Card:Rewards       -96.12 USD
+  Assets:Bank:HolidayClub         75.00 USD
+  Assets:Invest:Brokerage      48211.07 USD
+  Liabilities:Loan:Auto        -9310.64 USD
+  Equity:Opening-Balances

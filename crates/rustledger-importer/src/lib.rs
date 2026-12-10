@@ -35,11 +35,17 @@
 pub mod config;
 pub mod csv_importer;
 pub mod csv_inference;
+#[cfg(feature = "record")]
+pub mod feed_convert;
+#[cfg(feature = "record")]
+pub mod feed_record;
 mod imported_text;
 pub mod ofx_importer;
 pub mod order;
 pub mod payees;
 pub mod registry;
+#[cfg(feature = "record")]
+pub mod simplefin;
 #[cfg(feature = "record")]
 pub mod simplefin_window;
 #[cfg(feature = "record")]

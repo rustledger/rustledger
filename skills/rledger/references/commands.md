@@ -220,13 +220,15 @@ consumes everything after it.
 
 ## extract
 
-Turns a bank statement (CSV, OFX/QFX) into Beancount transactions on stdout.
+Turns a bank statement (CSV, OFX/QFX) or a saved SimpleFIN feed into Beancount
+transactions on stdout.
 
 ```bash
 rledger extract bank.csv -a Assets:Bank:Checking
 rledger extract bank.csv --auto -a Assets:Bank:Checking --existing ledger.beancount
 rledger extract bank.csv -a Assets:Bank:Checking --balance 1234.56 --balance-date 2024-03-04
 rledger extract statement.ofx -a Liabilities:CreditCard -o new.beancount
+rledger extract simplefin.json --existing ledger.beancount --timezone America/New_York
 ```
 
 | Flag | Meaning |
@@ -244,6 +246,14 @@ rledger extract statement.ofx -a Liabilities:CreditCard -o new.beancount
 | `--balance <AMOUNT>`, `--balance-date <DATE>` | append a balance assertion |
 | `-o, --output <FILE>` | write to a file; refuses a non-empty one unless `--force` |
 | `-i, --importer <NAME>`, `--config <FILE>`, `--list-importers` | named importers from `importers.toml` |
+| `--include-pending`, `--timezone <TZ>` | SimpleFIN: keep pending transactions; time zone for timestamps |
+
+A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
+directory) is detected by its structure. Its accounts map from `simplefin-id:`
+on each `open` in the `--existing` (or `--ledger`) ledger; `simplefin-key:`,
+`simplefin-invert: TRUE`, `simplefin-currency:` and `simplefin-ignore: TRUE`
+refine that. Entries carry `^simplefin-<key>/<id>` links and `transacted:`
+dates; the feed balance is a warning-only check, never a `balance` directive.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the
 ledger usually has not opened. Review the output, replace those accounts, then

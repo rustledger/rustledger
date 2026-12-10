@@ -1,0 +1,806 @@
+//! `rledger extract` on saved `SimpleFIN` responses (#3397).
+//!
+//! The fixtures are the fake `SimpleFIN` dataset: `fixtures/simplefin/raw/`
+//! (the raw Bridge response), `fixtures/verify/simplefin/` (the same data in
+//! the `simplefin` CLI layout), and `fixtures/simplefin/scenarios/NN-*/`, one
+//! per edge case, each with an `expect.md` stating the required behavior.
+//! Every run is hermetic: its own temp dir as the working and config
+//! directory, an explicit time zone, and an explicit `--today`.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+/// The day the fixtures were "fetched" on: the fake window ends 2026-12-09.
+const TODAY: &str = "2026-12-10";
+
+fn scenario(name: &str) -> PathBuf {
+    common::test_fixtures_dir()
+        .join("simplefin/scenarios")
+        .join(name)
+}
+
+fn raw_dataset() -> PathBuf {
+    common::test_fixtures_dir().join("simplefin/raw/accounts-response.json")
+}
+
+fn cli_dataset() -> PathBuf {
+    common::test_fixtures_dir().join("verify/simplefin")
+}
+
+fn dataset_ledger() -> String {
+    std::fs::read_to_string(common::test_fixtures_dir().join("simplefin/ledger.beancount"))
+        .expect("read the dataset ledger")
+}
+
+/// The contra accounts every scenario ledger opens, plus `opens`.
+fn ledger(opens: &str) -> String {
+    format!(
+        "2020-01-01 open Expenses:Unknown\n2020-01-01 open Income:Unknown\n\
+         2020-01-01 open Equity:Opening-Balances\n{opens}"
+    )
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// One working directory: a ledger at `ledger.beancount`, `extract` run from
+/// inside it.
+struct Dir {
+    dir: TempDir,
+}
+
+impl Dir {
+    fn new(ledger: &str) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("ledger.beancount"), ledger).expect("write ledger");
+        Self { dir }
+    }
+
+    fn ledger_path(&self) -> PathBuf {
+        self.dir.path().join("ledger.beancount")
+    }
+
+    /// Append `text` to the ledger, as a user appending an import does.
+    fn append(&self, text: &str) {
+        let mut ledger = std::fs::read_to_string(self.ledger_path()).unwrap();
+        ledger.push('\n');
+        ledger.push_str(text);
+        std::fs::write(self.ledger_path(), ledger).unwrap();
+    }
+
+    /// `rledger extract <input> --existing ledger.beancount --timezone UTC
+    /// --today TODAY <extra>`.
+    fn extract(&self, input: &Path, extra: &[&str]) -> Run {
+        let mut args: Vec<String> = vec![
+            "extract".into(),
+            input.display().to_string(),
+            "--existing".into(),
+            self.ledger_path().display().to_string(),
+            "--today".into(),
+            TODAY.into(),
+        ];
+        if !extra.contains(&"--timezone") {
+            args.extend(["--timezone".into(), "UTC".into()]);
+        }
+        args.extend(extra.iter().map(|s| (*s).to_string()));
+        self.run(&args)
+    }
+
+    fn run(&self, args: &[String]) -> Run {
+        let out = Command::new(common::rledger_binary())
+            .args(args)
+            .current_dir(self.dir.path())
+            .env("RLEDGER_CONFIG_DIR", self.dir.path())
+            .output()
+            .expect("run rledger");
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8(out.stdout).expect("utf-8 stdout"),
+            stderr: String::from_utf8(out.stderr).expect("utf-8 stderr"),
+        }
+    }
+
+    /// `rledger check` on the ledger with `extra` appended, in a copy.
+    fn check_with(&self, extra: &str) -> Run {
+        let mut ledger = std::fs::read_to_string(self.ledger_path()).unwrap();
+        ledger.push('\n');
+        ledger.push_str(extra);
+        let path = self.dir.path().join("checked.beancount");
+        std::fs::write(&path, ledger).unwrap();
+        self.run(&["check".into(), path.display().to_string()])
+    }
+}
+
+impl Run {
+    /// stdout with runs of spaces squashed, so assertions do not depend on
+    /// the formatter's amount alignment.
+    fn out(&self) -> String {
+        let mut s = String::with_capacity(self.stdout.len());
+        for c in self.stdout.chars() {
+            if !(c == ' ' && s.ends_with(' ')) {
+                s.push(c);
+            }
+        }
+        s
+    }
+
+    #[track_caller]
+    fn ok(self) -> Self {
+        assert_eq!(
+            self.code, 0,
+            "stdout:\n{}\nstderr:\n{}",
+            self.stdout, self.stderr
+        );
+        self
+    }
+
+    #[track_caller]
+    fn failed(self) -> Self {
+        assert_ne!(
+            self.code, 0,
+            "expected a failure\nstdout:\n{}\nstderr:\n{}",
+            self.stdout, self.stderr
+        );
+        self
+    }
+
+    #[track_caller]
+    fn stderr_has(&self, needle: &str) -> &Self {
+        assert!(
+            self.stderr.contains(needle),
+            "stderr lacks {needle:?}:\n{}",
+            self.stderr
+        );
+        self
+    }
+}
+
+/// The entries of an `extract` output, one string each.
+fn entries(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with(' ') || out.is_empty() {
+            out.push(String::new());
+        }
+        let last = out.last_mut().unwrap();
+        last.push_str(line);
+        last.push('\n');
+    }
+    out
+}
+
+fn one_account(id: &str, extra: &str) -> String {
+    ledger(&format!(
+        "2020-01-01 open Assets:Account USD\n  simplefin-id: \"{id}\"\n  simplefin-key: \"acct\"\n{extra}"
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Scenarios 01-14 (fixtures/simplefin/scenarios/*/expect.md)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_scenario_01_v1_and_v2_give_identical_entries() {
+    let dir = Dir::new(&one_account("ACT-0001", ""));
+    let v1 = dir
+        .extract(&scenario("01-v1-and-v2-same-data").join("v1.json"), &[])
+        .ok();
+    let v2 = dir
+        .extract(&scenario("01-v1-and-v2-same-data").join("v2.json"), &[])
+        .ok();
+    v1.stderr_has("Detected SimpleFIN (raw Bridge response, v1): 1 account(s), 2 transaction(s)");
+    v2.stderr_has("Detected SimpleFIN (raw Bridge response, v2): 1 account(s), 2 transaction(s)");
+    assert_eq!(v1.stdout, v2.stdout);
+    assert_eq!(
+        v1.stdout,
+        "2026-11-20 * \"Corner Grocer\" \"CORNER GROCER #12\" ^simplefin-acct/TRN-0001\n  \
+         transacted: 2026-11-19\n  Assets:Account   -42.10 USD\n  Expenses:Unknown\n\
+         2026-11-22 * \"Example Corp\" \"PAYROLL EXAMPLE CORP\" ^simplefin-acct/TRN-0002\n  \
+         transacted: 2026-11-22\n  Assets:Account  2500.00 USD\n  Income:Unknown\n"
+    );
+}
+
+#[test]
+fn test_scenario_02_account_id_with_spaces() {
+    let input = scenario("02-account-id-with-spaces").join("response.json");
+    // Mapped by the exact id; without a key, the link encodes the id.
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"Demo Savings\"\n",
+    ));
+    let run = dir.extract(&input, &[]).ok();
+    assert!(
+        run.out().contains("^simplefin-Demo_20Savings/1796889600"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(dir.check_with(&run.stdout).code, 0);
+    // With a key, the key.
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"Demo Savings\"\n  simplefin-key: \"demo\"\n",
+    ));
+    let run = dir.extract(&input, &[]).ok();
+    assert!(
+        run.out().contains("^simplefin-demo/1796889600"),
+        "{}",
+        run.stdout
+    );
+    // Ids match exactly: a different case is not the account.
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"demo savings\"\n",
+    ));
+    let run = dir.extract(&input, &[]).ok();
+    run.stderr_has(
+        "account \"Demo Savings\" (Example Savings) with 1 transaction(s) is not mapped",
+    );
+    assert_eq!(run.stdout, "");
+}
+
+const TWO_ACCOUNTS: &str = "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-A\"\n  \
+     simplefin-key: \"a\"\n2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-B\"\n  \
+     simplefin-key: \"b\"\n";
+
+#[test]
+fn test_scenario_03_same_id_in_two_accounts_is_not_a_duplicate() {
+    let input = scenario("03-same-id-two-accounts").join("response.json");
+    let dir = Dir::new(&ledger(TWO_ACCOUNTS));
+    let run = dir.extract(&input, &[]).ok();
+    assert!(
+        run.out().contains("^simplefin-a/1796889600"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.out().contains("^simplefin-b/1796889600"),
+        "{}",
+        run.stdout
+    );
+    // With account A's entry already in the ledger, B's still imports.
+    let a_entry: String = entries(&run.stdout)
+        .into_iter()
+        .find(|e| e.contains("^simplefin-a/"))
+        .unwrap();
+    dir.append(&a_entry);
+    let again = dir.extract(&input, &[]).ok();
+    assert!(
+        again.out().contains("^simplefin-b/1796889600"),
+        "{}",
+        again.stdout
+    );
+    assert!(!again.out().contains("^simplefin-a/"), "{}", again.stdout);
+    again.stderr_has("1 by id link");
+}
+
+#[test]
+fn test_scenario_04_rotated_id_is_flagged_not_duplicated() {
+    let dir = Dir::new(&one_account("ACT-0001", ""));
+    let first = dir
+        .extract(&scenario("04-id-rotation").join("snapshot-1.json"), &[])
+        .ok();
+    assert!(first.out().contains("^simplefin-acct/TRN-aaaa-1"));
+    dir.append(&first.stdout);
+    let second = dir
+        .extract(&scenario("04-id-rotation").join("snapshot-2.json"), &[])
+        .ok();
+    // Neither a second copy nor a silent drop: skipped, and flagged.
+    assert_eq!(second.stdout, "");
+    second.stderr_has(
+        "skipped 2026-11-10 \"Pixel Streaming Svc\" \"PIXEL STREAMING SVC\" -19.99 USD",
+    );
+    second.stderr_has(
+        "-- check: the feed id changed from ^simplefin-acct/TRN-aaaa-1 to ^simplefin-acct/TRN-bbbb-9",
+    );
+}
+
+#[test]
+fn test_scenario_05_mirror_transaction_imports_on_both_accounts() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-CHK\"\n\
+         2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-SAVINGS\"\n",
+    ));
+    let run = dir
+        .extract(
+            &scenario("05-mirror-transaction").join("response.json"),
+            &[],
+        )
+        .ok();
+    assert!(
+        run.out().contains("Assets:Checking 3157.00 USD"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.out().contains("Assets:Savings 3157.00 USD"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.out().contains("^simplefin-ACT-SAVINGS/TRN-w-1-mirror"));
+}
+
+#[test]
+fn test_scenario_06_wrong_sign_with_and_without_invert() {
+    let input = scenario("06-wrong-sign").join("response.json");
+    let card = |extra: &str| {
+        ledger(&format!(
+            "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n{extra}"
+        ))
+    };
+    let as_is = Dir::new(&card("")).extract(&input, &[]).ok();
+    assert!(
+        as_is.out().contains("Liabilities:Card 75.20 USD"),
+        "{}",
+        as_is.stdout
+    );
+    assert!(as_is.out().contains("Liabilities:Card -200.00 USD"));
+    let dir = Dir::new(&card("  simplefin-invert: TRUE\n"));
+    let inverted = dir.extract(&input, &[]).ok();
+    assert!(
+        inverted.out().contains("Liabilities:Card -75.20 USD"),
+        "{}",
+        inverted.stdout
+    );
+    assert!(inverted.out().contains("Liabilities:Card 200.00 USD"));
+    // The balance is negated too, so it agrees with the negated entries.
+    inverted.stderr_has("Liabilities:Card agrees with the feed's balance of 124.80 USD");
+}
+
+#[test]
+fn test_scenario_07_missing_and_url_currency() {
+    let input = scenario("07-currency-missing-and-url").join("response.json");
+    let accounts = |nocur: &str, pts: &str| {
+        ledger(&format!(
+            "2020-01-01 open Assets:Spending\n  simplefin-id: \"ACT-NOCUR\"\n{nocur}\
+             2020-01-01 open Assets:Points\n  simplefin-id: \"ACT-PTS\"\n{pts}"
+        ))
+    };
+    // No silent default: an error naming each account.
+    let run = Dir::new(&accounts("", "")).extract(&input, &[]).failed();
+    run.stderr_has("Assets:Spending: simplefin account \"ACT-NOCUR\" (Spending) has no usable currency (it gives \"\")");
+    run.stderr_has(
+        "Assets:Points: simplefin account \"ACT-PTS\" (Rewards Points) has no usable currency \
+         (it gives \"https://example-bank.test/currency/points\")",
+    );
+    assert_eq!(run.stdout, "");
+    // Mapped with `simplefin-currency:`.
+    let run = Dir::new(&accounts(
+        "  simplefin-currency: \"USD\"\n",
+        "  simplefin-currency: \"PTS\"\n",
+    ))
+    .extract(&input, &[])
+    .ok();
+    assert!(
+        run.out().contains("Assets:Spending -9.00 USD"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.out().contains("Assets:Points 120 PTS"),
+        "{}",
+        run.stdout
+    );
+    // An invalid commodity is refused; an ignored account needs none.
+    let run = Dir::new(&accounts(
+        "  simplefin-ignore: TRUE\n",
+        "  simplefin-currency: \"pts\"\n",
+    ))
+    .extract(&input, &[])
+    .failed();
+    run.stderr_has("Assets:Points: `simplefin-currency: \"pts\"` is not a valid commodity");
+    assert!(!run.stderr.contains("Assets:Spending:"), "{}", run.stderr);
+}
+
+#[test]
+fn test_scenario_08_truncated_description_is_kept() {
+    let run = Dir::new(&one_account("ACT-0001", ""))
+        .extract(
+            &scenario("08-truncated-description").join("response.json"),
+            &[],
+        )
+        .ok();
+    assert!(
+        run.out()
+            .contains("\"Riverside Groce\" \"WITHDRAWAL 11/05 RIVERSIDE GROCE\""),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn test_scenario_09_pending_lifecycle() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n",
+    ));
+    let pending = scenario("09-pending-lifecycle").join("snapshot-1-pending.json");
+    // Skipped by default.
+    let run = dir.extract(&pending, &[]).ok();
+    assert_eq!(run.stdout, "");
+    run.stderr_has(
+        "skipped 2 pending transaction(s) on Liabilities:Card; --include-pending keeps them",
+    );
+    // Kept with --include-pending: flagged `!`, dated by the purchase.
+    let run = dir.extract(&pending, &["--include-pending"]).ok();
+    assert!(
+        run.stdout.starts_with(
+            "2026-11-20 ! \"Hotel Example Auth Hold\" \"HOTEL EXAMPLE AUTH HOLD\" ^simplefin-card/TRN-hold-1\n"
+        ),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.out().contains(
+            "2026-12-07 ! \"Northwind Fuel 42\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-pend-1\n transacted: 2026-12-07\n"
+        ),
+        "{}",
+        run.stdout
+    );
+    dir.append(&run.stdout);
+    // The fuel charge posts under a new id: matched to its pending entry and
+    // flagged, never a second copy. The hotel hold never posts.
+    let posted = dir
+        .extract(
+            &scenario("09-pending-lifecycle").join("snapshot-2-posted.json"),
+            &[],
+        )
+        .ok();
+    assert_eq!(posted.stdout, "");
+    posted.stderr_has("1 as the posted form of a pending entry");
+    posted.stderr_has(
+        "-- check: the existing entry is still pending (`!`) and dated by its purchase; \
+         it posted on 2026-12-09",
+    );
+}
+
+#[test]
+fn test_scenario_10_timestamps() {
+    let input = scenario("10-timestamps").join("response.json");
+    let dir = Dir::new(&one_account("ACT-0001", ""));
+    let date_of = |run: &Run, id: &str| -> String {
+        run.stdout
+            .lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| panic!("{id} not in\n{}", run.stdout))[..10]
+            .to_string()
+    };
+    let utc = dir.extract(&input, &[]).ok();
+    assert_eq!(date_of(&utc, "TRN-ts1"), "2026-11-30");
+    assert_eq!(date_of(&utc, "TRN-ts2"), "2026-12-01");
+    assert_eq!(date_of(&utc, "TRN-ts3"), "2026-12-01");
+    // A future-dated transaction and balance date import, with a warning.
+    assert_eq!(date_of(&utc, "TRN-ts4"), "2026-12-11");
+    utc.stderr_has(
+        "transaction \"TRN-ts4\" on Assets:Account is dated 2026-12-11, after today (2026-12-10)",
+    );
+    utc.stderr_has("the balance of Assets:Account (974.00 USD) is dated 2026-12-12, after today");
+    // 04:00Z is the previous day in US zones; 23:30Z the next day east of UTC.
+    let new_york = dir
+        .extract(&input, &["--timezone", "America/New_York"])
+        .ok();
+    assert_eq!(date_of(&new_york, "TRN-ts1"), "2026-11-30");
+    assert_eq!(date_of(&new_york, "TRN-ts2"), "2026-11-30");
+    let paris = dir.extract(&input, &["--timezone", "+01:00"]).ok();
+    assert_eq!(date_of(&paris, "TRN-ts3"), "2026-12-02");
+}
+
+#[test]
+fn test_scenario_11_window_uses_posted_dates() {
+    let run = Dir::new(&one_account("ACT-0001", ""))
+        .extract(
+            &scenario("11-window-transacted-vs-posted").join("response.json"),
+            &[],
+        )
+        .ok();
+    assert!(
+        run.stdout.starts_with(
+            "2026-11-03 * \"Bean There Coffee\" \"BEAN THERE COFFEE\" ^simplefin-acct/TRN-w1\n  transacted: 2026-10-31\n"
+        ),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn test_scenario_12_zero_amount_skipped_and_holdings_parse() {
+    let run = Dir::new(&one_account("ACT-INV", ""))
+        .extract(
+            &scenario("12-zero-amount-investment").join("response.json"),
+            &[],
+        )
+        .ok();
+    assert_eq!(run.stdout, "");
+    run.stderr_has("note: skipped zero-amount transaction \"TRN-z1\" on Assets:Account (2026-11-07, \"Transfers\")");
+    run.stderr_has("No transactions to import");
+}
+
+#[test]
+fn test_scenario_13_partial_errors_and_optional_fields() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-OK\"\n\
+         2020-01-01 open Assets:Union USD\n  simplefin-id: \"ACT-UNION\"\n",
+    ));
+    let run = dir
+        .extract(
+            &scenario("13-optional-fields-and-partial-errors").join("response.json"),
+            &[],
+        )
+        .ok();
+    assert!(
+        run.out().contains("Assets:Checking -3.50 USD"),
+        "{}",
+        run.stdout
+    );
+    run.stderr_has(
+        "warning: simplefin reported an error: [con.auth] Authentication required (connection CON-EXAMPLE-2)",
+    );
+    run.stderr_has(
+        "warning: simplefin says: Provide a 'start-date' parameter to receive transactions prior to yesterday",
+    );
+    run.stderr_has(
+        "Assets:Union (simplefin-id: \"ACT-UNION\") is not in this snapshot, so it was not refreshed; \
+         simplefin reported errors for connection(s) CON-EXAMPLE-2",
+    );
+}
+
+#[test]
+fn test_scenario_14_cli_literal_newline_is_read_and_reported() {
+    let input = scenario("14-cli-literal-newline").join("transactions_ACT-0001.json");
+    let run = Dir::new(&one_account("ACT-0001", ""))
+        .extract(&input, &[])
+        .ok();
+    run.stderr_has("Detected SimpleFIN (CLI layout, v1, one account file)");
+    run.stderr_has(&format!(
+        "{}:3: a line break inside a JSON string was read as a space",
+        input.display()
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Mapping, opt-out, detection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_unmapped_account_is_reported_and_mapped_one_imports() {
+    let run = Dir::new(&ledger(
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-A\"\n",
+    ))
+    .extract(
+        &scenario("03-same-id-two-accounts").join("response.json"),
+        &[],
+    )
+    .ok();
+    assert!(
+        run.out().contains("Assets:Savings -50.00 USD"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.out().contains("-12.00"), "{}", run.stdout);
+    run.stderr_has(
+        "warning: simplefin account \"ACT-B\" (Checking) with 1 transaction(s) is not mapped to a \
+         ledger account; to import it, add `simplefin-id: \"ACT-B\"` to its `open`",
+    );
+}
+
+#[test]
+fn test_closed_or_ignored_account_produces_nothing() {
+    let input = scenario("03-same-id-two-accounts").join("response.json");
+    let run = Dir::new(&ledger(&format!(
+        "{TWO_ACCOUNTS}  simplefin-ignore: TRUE\n2025-01-01 close Assets:Savings\n"
+    )))
+    .extract(&input, &[])
+    .ok();
+    assert_eq!(run.stdout, "");
+    run.stderr_has("maps to Assets:Savings, which is closed on 2025-01-01: nothing imported");
+    run.stderr_has("maps to Assets:Checking, which is `simplefin-ignore: TRUE`: nothing imported");
+}
+
+#[test]
+fn test_key_collision_is_an_error() {
+    let run = Dir::new(&ledger(
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-A\"\n  simplefin-key: \"x\"\n\
+         2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-B\"\n  simplefin-key: \"x\"\n",
+    ))
+    .extract(
+        &scenario("03-same-id-two-accounts").join("response.json"),
+        &[],
+    )
+    .failed();
+    run.stderr_has(
+        "the link key \"x\" is used by more than one account: Assets:Checking, Assets:Savings",
+    );
+}
+
+#[test]
+fn test_forced_with_importer_flag_reports_what_is_wrong() {
+    let dir = Dir::new(&ledger(""));
+    let csv = dir.dir.path().join("bank.csv");
+    std::fs::write(&csv, "Date,Description,Amount\n2024-01-01,x,1\n").unwrap();
+    let run = dir.extract(&csv, &["-i", "simplefin"]).failed();
+    run.stderr_has("was read as SimpleFIN because it was forced, but it is not one");
+    run.stderr_has("bank.csv:1:1: invalid JSON");
+}
+
+#[test]
+fn test_balance_flag_is_refused() {
+    Dir::new(&one_account("ACT-0001", ""))
+        .extract(
+            &scenario("01-v1-and-v2-same-data").join("v1.json"),
+            &["--balance", "1.00"],
+        )
+        .failed()
+        .stderr_has("a SimpleFIN feed never produces one");
+}
+
+#[test]
+fn test_importers_toml_entry_sets_timezone_and_rules() {
+    let dir = Dir::new(&one_account("ACT-0001", "2020-01-01 open Expenses:Food\n"));
+    std::fs::write(
+        dir.dir.path().join("importers.toml"),
+        "[[importers]]\nname = \"bridge\"\ntype = \"simplefin\"\ntimezone = \"America/New_York\"\n\
+         [importers.mappings]\n\"GROCER\" = \"Expenses:Food\"\n",
+    )
+    .unwrap();
+    let input = scenario("10-timestamps").join("response.json");
+    // No --timezone: the entry's zone applies (04:00Z on 2026-12-01 is
+    // 2026-11-30 in New York; in UTC it would be 2026-12-01).
+    let mut args: Vec<String> = vec![
+        "extract".into(),
+        input.display().to_string(),
+        "--existing".into(),
+        dir.ledger_path().display().to_string(),
+        "--today".into(),
+        TODAY.into(),
+    ];
+    let run = dir.run(&args).ok();
+    assert!(
+        run.out().contains("2026-11-30 * \"Four Am Utc\""),
+        "{}",
+        run.stdout
+    );
+    // The entry's mappings categorize.
+    let grocer = scenario("01-v1-and-v2-same-data").join("v1.json");
+    args[1] = grocer.display().to_string();
+    let run = dir.run(&args).ok();
+    assert!(run.out().contains(" Expenses:Food\n"), "{}", run.stdout);
+}
+
+// ---------------------------------------------------------------------------
+// The fake dataset: both shapes, order, re-import, pinned output
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_both_shapes_give_identical_entries() {
+    let dir = Dir::new(&dataset_ledger());
+    let raw = dir.extract(&raw_dataset(), &[]).ok();
+    let cli = dir.extract(&cli_dataset(), &[]).ok();
+    raw.stderr_has(
+        "Detected SimpleFIN (raw Bridge response, v1): 10 account(s), 185 transaction(s)",
+    );
+    cli.stderr_has(
+        "Detected SimpleFIN (CLI layout, v1, 10 account file(s) and accounts.json): \
+         10 account(s), 185 transaction(s)",
+    );
+    assert_eq!(raw.stdout, cli.stdout);
+    // Without accounts.json (no available balance), still the same entries.
+    let no_accounts_json = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(cli_dataset()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap() != "accounts.json" {
+            std::fs::copy(
+                &path,
+                no_accounts_json.path().join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+    }
+    let files_only = dir.extract(no_accounts_json.path(), &[]).ok();
+    assert_eq!(raw.stdout, files_only.stdout);
+    // The soft checks agree in every shape.
+    assert!(
+        !raw.stderr.contains("FEED_BALANCE_MISMATCH")
+            && !raw.stderr.contains("with this import, but the feed says"),
+        "{}",
+        raw.stderr
+    );
+    assert!(
+        !cli.stderr.contains("with this import, but the feed says"),
+        "{}",
+        cli.stderr
+    );
+}
+
+/// The raw dataset with every account's transactions, and the accounts
+/// themselves, reordered by `reorder`.
+fn reordered(reorder: impl Fn(&mut Vec<serde_json::Value>)) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(raw_dataset()).unwrap()).unwrap();
+    let accounts = value["accounts"].as_array_mut().unwrap();
+    reorder(accounts);
+    for account in accounts {
+        reorder(account["transactions"].as_array_mut().unwrap());
+    }
+    serde_json::to_string_pretty(&value).unwrap()
+}
+
+#[test]
+fn test_descending_and_unsorted_input_give_the_same_output() {
+    let dir = Dir::new(&dataset_ledger());
+    let expected = dir.extract(&raw_dataset(), &[]).ok().stdout;
+    let descending = dir.dir.path().join("descending.json");
+    std::fs::write(&descending, reordered(|v| v.reverse())).unwrap();
+    assert_eq!(dir.extract(&descending, &[]).ok().stdout, expected);
+    let unsorted = dir.dir.path().join("unsorted.json");
+    std::fs::write(
+        &unsorted,
+        reordered(|v| {
+            // A fixed interleaving: odd positions first, then even.
+            let (odd, even): (Vec<_>, Vec<_>) =
+                v.drain(..).enumerate().partition(|(i, _)| i % 2 == 1);
+            v.extend(odd.into_iter().chain(even).map(|(_, x)| x));
+        }),
+    )
+    .unwrap();
+    assert_eq!(dir.extract(&unsorted, &[]).ok().stdout, expected);
+}
+
+#[test]
+fn test_noon_timestamp_keeps_its_date_in_every_zone() {
+    let input = scenario("10-timestamps").join("response.json");
+    let dir = Dir::new(&one_account("ACT-0001", ""));
+    for hours in -10i32..=12 {
+        let zone = format!("{}{:02}:00", if hours < 0 { '-' } else { '+' }, hours.abs());
+        let run = dir.extract(&input, &["--timezone", &zone]).ok();
+        let line = run
+            .stdout
+            .lines()
+            .find(|l| l.contains("TRN-ts1"))
+            .unwrap()
+            .to_string();
+        assert!(line.starts_with("2026-11-30 "), "{zone}: {line}");
+    }
+}
+
+#[test]
+fn test_overlapping_reimport_is_fully_deduplicated() {
+    let dir = Dir::new(&dataset_ledger());
+    let first = dir.extract(&raw_dataset(), &[]).ok();
+    assert_eq!(
+        dir.check_with(&first.stdout).code,
+        0,
+        "{}",
+        dir.check_with(&first.stdout).stderr
+    );
+    dir.append(&first.stdout);
+    // The same window again, in the other shape: nothing new.
+    let again = dir.extract(&cli_dataset(), &[]).ok();
+    assert_eq!(again.stdout, "");
+    again.stderr_has("Nothing to write");
+    assert!(
+        !again.stderr.contains("by date, amount and text, "),
+        "{}",
+        again.stderr
+    );
+    // Every balance still agrees once the import is in the ledger.
+    assert!(
+        !again.stderr.contains("but the feed says"),
+        "{}",
+        again.stderr
+    );
+}
+
+#[test]
+fn test_dataset_extract_output_is_pinned() {
+    let dir = Dir::new(&dataset_ledger());
+    let run = dir.extract(&raw_dataset(), &[]).ok();
+    insta::assert_snapshot!("simplefin_dataset_extract", run.stdout);
+    // The report, with the temp dir's path taken out.
+    let report = run
+        .stderr
+        .replace(&dir.dir.path().display().to_string(), "<dir>")
+        .replace(&raw_dataset().display().to_string(), "<raw>");
+    insta::assert_snapshot!("simplefin_dataset_extract_report", report);
+}

@@ -67,6 +67,10 @@ toml = { workspace = true, optional = true }
 tempfile.workspace = true
 proptest.workspace = true
 rustledger-proptest.workspace = true
+# `tests/simplefin_property.rs`: generated SimpleFIN feeds must convert to
+# entries that load and validate, as `rledger check` would run them.
+rustledger-loader.workspace = true
+serde_json.workspace = true
 # WAT (WebAssembly text format) — used by wasm.rs unit tests to author
 # tiny modules inline rather than shipping `.wasm` test fixtures.
 wat = { workspace = true }

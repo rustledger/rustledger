@@ -675,7 +675,7 @@ fn extract_command(name: &'static str, description: &'static str) -> Command {
             name,
             "ag-rledger extract [<file>] [--file <file>] [--list-importers] [--importer <name>] [-i <name>] \
              [--config <file>] [--account <account>] [-a <account>] [--currency <currency>] [-c <currency>] [--auto] \
-             [--invert-sign] [--include-zero-amounts] [--no-header] \
+             [--invert-sign] [--include-zero-amounts] [--include-pending] [--timezone <tz>] [--today <date>] [--no-header] \
              [--output <file>] [-o <file>] [--existing <file>] [--suggest-categories] [--balance <amount>] \
              [--wasm-importer <path>] [--wasm-importer-dir <dir>] [--delimiter <char>] \
              [--importers-config <file>] [--date-column <col>] [--date-format <fmt>] \
@@ -1967,6 +1967,9 @@ fn build_extract_args(req: &Req<'_>) -> Result<rustledger::cmd::extract_cmd::Arg
         skip_rows: optional_parse_flag(req, "skip-rows", None)?,
         invert_sign: bool_flag(req, "invert-sign", None),
         include_zero_amounts: bool_flag(req, "include-zero-amounts", None),
+        include_pending: bool_flag(req, "include-pending", None),
+        timezone: string_flag(req, "timezone", None),
+        today: optional_parse_flag(req, "today", None)?,
         auto: bool_flag(req, "auto", None),
         no_header: bool_flag(req, "no-header", None),
         use_merchant_dict: bool_flag(req, "use-merchant-dict", None),

@@ -34,6 +34,11 @@ pub enum EntryFormat {
     /// OFX/QFX. Only `account`, `currency` and `filename_pattern` apply; the
     /// column-mapping fields have no meaning for a self-describing format.
     Ofx,
+    /// A saved `SimpleFIN` response (#3397). Accounts come from `simplefin-id:`
+    /// on the ledger's `open` directives, so `account` and `currency` do not
+    /// apply; `timezone`, `mappings`, `default_expense`,
+    /// `default_income`, `use_merchant_dict` and `payees` do.
+    Simplefin,
 }
 
 /// A single importer entry in `importers.toml`.
@@ -47,8 +52,8 @@ pub struct ImporterEntry {
     /// Name used to select this importer via --importer flag.
     pub name: String,
 
-    /// Which built-in parser this entry configures: `csv` (the default) or
-    /// `ofx`. `qfx` is accepted as a spelling of `ofx`, since Quicken exports
+    /// Which built-in parser this entry configures: `csv` (the default),
+    /// `ofx` or `simplefin`. `qfx` is accepted as a spelling of `ofx`, since Quicken exports
     /// carry that extension and users reach for it.
     #[serde(rename = "type")]
     pub format: Option<String>,
@@ -160,6 +165,11 @@ pub struct ImporterEntry {
     /// output as content instead).
     #[serde(default)]
     pub preprocess: Option<Vec<String>>,
+    /// `SimpleFIN` only: the time zone a timestamp's date is taken in, an IANA
+    /// name (`America/New_York`) or a UTC offset (`-05:00`). `--timezone`
+    /// outranks it; without either, the system's time zone. A timestamp of
+    /// exactly `12:00:00` UTC is a date with no time, the same in every zone.
+    pub timezone: Option<String>,
 }
 
 /// An `[importers.mappings]` table, kept in file order.
@@ -459,8 +469,9 @@ impl ImporterEntry {
         match self.format.as_deref() {
             None | Some("csv") => Ok(EntryFormat::Csv),
             Some("ofx" | "qfx") => Ok(EntryFormat::Ofx),
+            Some("simplefin") => Ok(EntryFormat::Simplefin),
             Some(other) => Err(anyhow::anyhow!(
-                "importer '{}': unknown type '{other}' (expected \"csv\" or \"ofx\")",
+                "importer '{}': unknown type '{other}' (expected \"csv\", \"ofx\" or \"simplefin\")",
                 self.name
             )),
         }

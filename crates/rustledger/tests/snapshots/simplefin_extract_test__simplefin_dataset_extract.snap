@@ -1,0 +1,744 @@
+---
+source: crates/rustledger/tests/simplefin_extract_test.rs
+expression: run.stdout
+---
+2026-11-12 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-cashback/TRN-0586ee7e-ad68-40d6-842e-394227afee00
+  transacted: 2026-11-10
+  Liabilities:Card:Cashback   -58.20 USD
+  Expenses:Unknown
+2026-11-12 * "Northwind Fuel" "NORTHWIND FUEL 4667 RIVERTON" ^simplefin-cashback/TRN-241387ea-047b-4141-8975-cd630c5b3f4a
+  transacted: 2026-11-10
+  Liabilities:Card:Cashback   -35.13 USD
+  Expenses:Unknown
+2026-11-12 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-rewards/TRN-4beeb030-ad9b-46ad-9a64-7474a21ad27f
+  transacted: 2026-11-12
+  Liabilities:Card:Rewards    -30.83 USD
+  Expenses:Unknown
+2026-11-12 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-cashback/TRN-6419af71-216a-452c-a3ac-28d0a37e0645
+  transacted: 2026-11-09
+  Liabilities:Card:Cashback  -169.08 USD
+  Expenses:Unknown
+2026-11-12 * "Acme Hardware" "ACME HARDWARE #7558" ^simplefin-checking/TRN-72b046cd-17cf-452e-90df-84031f0ad81f
+  transacted: 2026-11-12
+  Assets:Bank:Checking       -237.02 USD
+  Expenses:Unknown
+2026-11-12 * "Corner Grocer" "CORNER GROCER #8281 SPRINGFIELD ST" ^simplefin-cashback/TRN-f17646c3-a162-4a4d-9ac5-74254714dcd9
+  transacted: 2026-11-12
+  Liabilities:Card:Cashback   -92.21 USD
+  Expenses:Unknown
+2026-11-13 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-cashback/TRN-262cb179-59f7-4cef-9b5d-2e645a155ff4
+  transacted: 2026-11-12
+  Liabilities:Card:Cashback   -76.23 USD
+  Expenses:Unknown
+2026-11-13 * "Northwind Fuel" "NORTHWIND FUEL 8864 RIVERTON" ^simplefin-travel/TRN-66a2d82f-0f5d-4c74-8985-8c9f472d492c
+  transacted: 2026-11-12
+  Liabilities:Card:Travel     -65.41 USD
+  Expenses:Unknown
+2026-11-13 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-c24a48c9-587a-4ac4-bac7-5e7cd9ad4d73
+  transacted: 2026-11-12
+  Assets:Bank:Checking         12.15 USD
+  Income:Unknown
+2026-11-13 * "Interest" "INTEREST PAYMENT" ^simplefin-savings/TRN-e517cfb5-a0c0-4401-b920-8aa0ac8a0c19
+  transacted: 2026-11-12
+  Assets:Bank:Savings           8.68 USD
+  Income:Unknown
+2026-11-14 * "Online Marketplace" "ONLINE MARKETPLACE*68C434NEM" ^simplefin-travel/TRN-242e2cd2-f202-4593-9752-d1fdd991eca7
+  transacted: 2026-11-13
+  Liabilities:Card:Travel     -52.93 USD
+  Expenses:Unknown
+2026-11-14 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-rewards/TRN-3a8f15bc-c019-4be1-b502-9e6a228a7dfc
+  transacted: 2026-11-13
+  Liabilities:Card:Rewards    -61.73 USD
+  Expenses:Unknown
+2026-11-14 * "BEAN THERE COFFEE 6883" "BEAN THERE COFFEE 6883" ^simplefin-checking/TRN-4dda6767-3a5b-47cf-b461-b2f6a6caa3a2
+  transacted: 2026-11-13
+  Assets:Bank:Checking         -6.69 USD
+  Expenses:Unknown
+2026-11-14 * "Metro Transit" "METRO TRANSIT FARE 1972" ^simplefin-checking/TRN-81819399-e53e-40ee-80fd-de42e5e0d8e6
+  transacted: 2026-11-13
+  Assets:Bank:Checking        -23.62 USD
+  Expenses:Unknown
+2026-11-14 * "Harbor Pharmacy" "HARBOR PHARMACY 4749" ^simplefin-checking/TRN-c7cff98e-0177-4430-9159-5a2532aedc88
+  transacted: 2026-11-13
+  Assets:Bank:Checking        -25.49 USD
+  Expenses:Unknown
+2026-11-14 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-checking/TRN-caf26227-7208-496b-b13d-ec4096a25f28
+  transacted: 2026-11-13
+  Assets:Bank:Checking        -96.34 USD
+  Expenses:Unknown
+2026-11-15 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-cashback/TRN-13a8c34f-472a-44c7-b81f-e20915b542a6
+  transacted: 2026-11-15
+  Liabilities:Card:Cashback   -26.60 USD
+  Expenses:Unknown
+2026-11-15 * "Northwind Fuel" "NORTHWIND FUEL 669 RIVERTON" ^simplefin-travel/TRN-47475407-fe86-4e71-8aa6-ab488e2160d3
+  transacted: 2026-11-14
+  Liabilities:Card:Travel     -32.21 USD
+  Expenses:Unknown
+2026-11-15 * "Corner Grocer" "CORNER GROCER #6153 SPRINGFIELD ST" ^simplefin-checking/TRN-59b21ada-3897-4e75-9180-209830f597e7
+  transacted: 2026-11-15
+  Assets:Bank:Checking        -46.17 USD
+  Expenses:Unknown
+2026-11-15 * "Online Marketplace" "ONLINE MARKETPLACE*P525FGBSN" ^simplefin-rewards/TRN-89943166-1512-4a1a-85c3-0f5a49cff9f9
+  transacted: 2026-11-15
+  Liabilities:Card:Rewards   -144.75 USD
+  Expenses:Unknown
+2026-11-15 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-checking/TRN-9ab352c4-8f6b-4eea-96d6-eecbb22fc46f
+  transacted: 2026-11-14
+  Assets:Bank:Checking       -132.36 USD
+  Expenses:Unknown
+2026-11-15 * "Northwind Fuel" "NORTHWIND FUEL 7278 RIVERTON" ^simplefin-rewards/TRN-ac7ebc7c-61ed-4cbc-a5ba-0ab0af16838e
+  transacted: 2026-11-15
+  Liabilities:Card:Rewards    -73.81 USD
+  Expenses:Unknown
+2026-11-15 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-travel/TRN-d14195f1-2bfc-4b12-802c-70c55d370c11
+  transacted: 2026-11-12
+  Liabilities:Card:Travel     -76.44 USD
+  Expenses:Unknown
+2026-11-15 * "Acme Hardware" "ACME HARDWARE #2921" ^simplefin-checking/TRN-e446485d-93a9-4c16-9c5f-c90ba1c61128
+  transacted: 2026-11-14
+  Assets:Bank:Checking       -166.97 USD
+  Expenses:Unknown
+2026-11-16 * "Metro Transit" "METRO TRANSIT FARE 1818" ^simplefin-checking/TRN-07c7c9c9-da59-4f08-b8da-e04feca193ea
+  transacted: 2026-11-16
+  Assets:Bank:Checking         -7.92 USD
+  Expenses:Unknown
+2026-11-16 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-checking/TRN-18eb9b35-3a3f-4760-ae74-2ec4c625627d
+  transacted: 2026-11-15
+  Assets:Bank:Checking         -8.30 USD
+  Expenses:Unknown
+2026-11-16 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-rewards/TRN-4e9d6604-633b-4720-ae6f-4e8ac5c1d366
+  transacted: 2026-11-16
+  Liabilities:Card:Rewards   -169.68 USD
+  Expenses:Unknown
+2026-11-16 * "Corner Grocer" "CORNER GROCER #8162 SPRINGFIELD ST" ^simplefin-rewards/TRN-63115bc9-0180-4d36-8033-f16f3dca39bf
+  transacted: 2026-11-16
+  Liabilities:Card:Rewards    -40.99 USD
+  Expenses:Unknown
+2026-11-16 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-travel/TRN-8e8bb440-0068-4352-b4a3-9fa456516933
+  transacted: 2026-11-16
+  Liabilities:Card:Travel     -15.66 USD
+  Expenses:Unknown
+2026-11-16 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-952db36e-e46f-4806-898a-8e306924470f
+  transacted: 2026-11-14
+  Assets:Bank:Checking          2.99 USD
+  Income:Unknown
+2026-11-16 * "Bean There Coffee" "BEAN THERE COFFEE 5314" ^simplefin-checking/TRN-c6f17100-2058-4236-8046-e451bc722fe3
+  transacted: 2026-11-16
+  Assets:Bank:Checking         -4.69 USD
+  Expenses:Unknown
+2026-11-16 * "Harbor Pharmacy" "HARBOR PHARMACY 8632" ^simplefin-checking/TRN-cc49e4b9-f2f1-47a8-bd9a-e431bf70fba7
+  transacted: 2026-11-15
+  Assets:Bank:Checking        -89.00 USD
+  Expenses:Unknown
+2026-11-16 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-travel/TRN-da1067d6-1fa0-4fa3-aef4-7740e7b90c25
+  transacted: 2026-11-16
+  Liabilities:Card:Travel     -29.34 USD
+  Expenses:Unknown
+2026-11-16 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-travel/TRN-fdad972a-f308-4339-952c-050eb84ff8dd
+  transacted: 2026-11-14
+  Liabilities:Card:Travel     -15.07 USD
+  Expenses:Unknown
+2026-11-17 * "Online Marketplace" "ONLINE MARKETPLACE*ALBNTK9EC" ^simplefin-checking/TRN-012243f1-76de-49d9-8258-50de9c6582c9
+  transacted: 2026-11-16
+  Assets:Bank:Checking       -272.69 USD
+  Expenses:Unknown
+2026-11-17 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-checking/TRN-5d48a1c1-356d-40de-afe4-c50bb1ee8cfe
+  transacted: 2026-11-16
+  Assets:Bank:Checking        -63.53 USD
+  Expenses:Unknown
+2026-11-17 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-checking/TRN-86a3d16d-4fbf-48d7-b532-72db66448e55
+  transacted: 2026-11-16
+  Assets:Bank:Checking        -92.63 USD
+  Expenses:Unknown
+2026-11-17 * "Corner Grocer" "CORNER GROCER #7144 SPRINGFIELD ST" ^simplefin-checking/TRN-baf73319-8444-40ad-a9a8-826f44b83afe
+  transacted: 2026-11-17
+  Assets:Bank:Checking       -134.43 USD
+  Expenses:Unknown
+2026-11-17 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
+  transacted: 2026-11-16
+  Assets:Bank:Checking       3778.86 USD
+  Income:Unknown
+2026-11-17 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-d9c9c109-91e1-4f3d-9990-9c4f9bbaa1e5
+  transacted: 2026-11-17
+  Assets:Bank:Checking        -14.77 USD
+  Expenses:Unknown
+2026-11-17 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-travel/TRN-dc3d2f73-bba1-4073-bac8-b5f2abad5fae
+  transacted: 2026-11-14
+  Liabilities:Card:Travel     -11.57 USD
+  Expenses:Unknown
+2026-11-17 * "Northwind Fuel" "NORTHWIND FUEL 4502 RIVERTON" ^simplefin-checking/TRN-eb5841cb-dd47-4242-9a24-7bfb6ca05d67
+  transacted: 2026-11-17
+  Assets:Bank:Checking        -59.64 USD
+  Expenses:Unknown
+2026-11-18 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*DCMZCZF4U" ^simplefin-checking/TRN-3392ce0e-af2f-42ce-8b5a-20f2481740d3
+  transacted: 2026-11-18
+  Assets:Bank:Checking        119.33 USD
+  Income:Unknown
+2026-11-18 * "LOAN PAYMENT THANK YOU" "LOAN PAYMENT THANK YOU" ^simplefin-loan/TRN-568bb21d-a14a-460a-b297-2dac20b2998d
+  transacted: 2026-11-18
+  Liabilities:Loan:Auto       412.38 USD
+  Income:Unknown
+2026-11-18 * "Corner Grocer" "CORNER GROCER #3204 SPRINGFIELD ST" ^simplefin-travel/TRN-981b8b5a-71a9-41f4-8a59-27d5ffd047b0
+  transacted: 2026-11-18
+  Liabilities:Card:Travel    -132.78 USD
+  Expenses:Unknown
+2026-11-18 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0
+  transacted: 2026-11-17
+  Liabilities:Card:Cashback   -63.37 USD
+  Expenses:Unknown
+2026-11-18 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-cdeb8f71-a140-4b37-b48a-79183d3e0e60
+  transacted: 2026-11-17
+  Assets:Bank:Checking       3136.09 USD
+  Income:Unknown
+2026-11-18 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-cashback/TRN-d2cd694a-e49d-4f1b-9ef8-f45a966fea00
+  transacted: 2026-11-18
+  Liabilities:Card:Cashback   -22.45 USD
+  Expenses:Unknown
+2026-11-19 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-2a8f4111-ce84-4d48-b9d5-301868952401
+  transacted: 2026-11-18
+  Assets:Bank:Checking       3728.37 USD
+  Income:Unknown
+2026-11-19 * "Corner Grocer" "CORNER GROCER #8823 SPRINGFIELD ST" ^simplefin-checking/TRN-3586d200-d7a5-409b-8b93-336cd0d4c4e5
+  transacted: 2026-11-17
+  Assets:Bank:Checking       -122.58 USD
+  Expenses:Unknown
+2026-11-19 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-37102398-a1a8-481e-9479-281829e35e98
+  transacted: 2026-11-19
+  Assets:Bank:Checking         12.01 USD
+  Income:Unknown
+2026-11-19 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-checking/TRN-58947fa0-77a0-4246-b82e-31dd144abab2
+  transacted: 2026-11-17
+  Assets:Bank:Checking        -44.47 USD
+  Expenses:Unknown
+2026-11-19 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-66d4c00a-cbc3-4bc0-a239-1ddec434dfd2
+  transacted: 2026-11-19
+  Assets:Bank:Checking          1.89 USD
+  Income:Unknown
+2026-11-19 * "Acme Hardware" "ACME HARDWARE #9902" ^simplefin-checking/TRN-83f26ac5-86e5-451b-8877-8483607d71b3
+  transacted: 2026-11-19
+  Assets:Bank:Checking       -210.57 USD
+  Expenses:Unknown
+2026-11-19 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-checking/TRN-bbcca330-a5fd-4a00-85e5-f71f6200289e
+  transacted: 2026-11-19
+  Assets:Bank:Checking        -52.81 USD
+  Expenses:Unknown
+2026-11-19 * "Bean There Coffee" "BEAN THERE COFFEE 5564" ^simplefin-checking/TRN-d27819f1-31aa-4801-8e6d-25e77c8619bc
+  transacted: 2026-11-17
+  Assets:Bank:Checking         -7.59 USD
+  Expenses:Unknown
+2026-11-19 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-ed22b015-8920-403a-b423-b6081ae44f94
+  transacted: 2026-11-18
+  Assets:Bank:Checking       4070.72 USD
+  Income:Unknown
+2026-11-20 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-27fd2347-c349-4f0b-9639-eec83edae6a3
+  transacted: 2026-11-19
+  Assets:Bank:Checking          2.25 USD
+  Income:Unknown
+2026-11-20 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-checking/TRN-45558716-1488-4479-b59e-48cbe3c7d0d9
+  transacted: 2026-11-20
+  Assets:Bank:Checking       -128.97 USD
+  Expenses:Unknown
+2026-11-20 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-d42dd8e9-0f7f-4ac8-b15d-410d80c5ae05
+  transacted: 2026-11-18
+  Assets:Bank:Checking        -12.60 USD
+  Expenses:Unknown
+2026-11-21 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-281553ae-2c2c-4455-b9a3-3823bb7b570d
+  transacted: 2026-11-21
+  Assets:Bank:Checking        -21.46 USD
+  Expenses:Unknown
+2026-11-21 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-checking/TRN-3d136d7f-ecad-4306-8520-ca19697fe3db
+  transacted: 2026-11-21
+  Assets:Bank:Checking        -69.98 USD
+  Expenses:Unknown
+2026-11-21 * "METRO TRANSIT FARE 794" "METRO TRANSIT FARE 794" ^simplefin-cashback/TRN-467c4722-b55a-41d6-802b-e002606062b2
+  transacted: 2026-11-21
+  Liabilities:Card:Cashback   -26.43 USD
+  Expenses:Unknown
+2026-11-21 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-travel/TRN-611eb92e-61d6-4d2f-9b7c-b8c5555c5530
+  transacted: 2026-11-20
+  Liabilities:Card:Travel     -62.28 USD
+  Expenses:Unknown
+2026-11-21 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*DHR2EURWB" ^simplefin-checking/TRN-6286d9b4-4767-4a9d-8170-24be72abcafc
+  transacted: 2026-11-20
+  Assets:Bank:Checking         52.28 USD
+  Income:Unknown
+2026-11-21 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-checking/TRN-6e564e39-6e03-45b6-95fa-37acc4d070b6
+  transacted: 2026-11-21
+  Assets:Bank:Checking        -49.58 USD
+  Expenses:Unknown
+2026-11-21 * "Online Marketplace" "ONLINE MARKETPLACE*WN5C5H6YP" ^simplefin-checking/TRN-6e8a509e-dba1-40e1-a419-490f6bc4fd02
+  transacted: 2026-11-21
+  Assets:Bank:Checking       -133.10 USD
+  Expenses:Unknown
+2026-11-21 * "Metro Transit" "METRO TRANSIT FARE 6287" ^simplefin-cashback/TRN-c37dce84-38f2-4866-8832-650126ffd2ae
+  transacted: 2026-11-21
+  Liabilities:Card:Cashback   -34.77 USD
+  Expenses:Unknown
+2026-11-22 * "Northwind Fuel" "NORTHWIND FUEL 2936 RIVERTON" ^simplefin-rewards/TRN-099ec1a0-953a-49cb-806c-4e505618982f
+  transacted: 2026-11-22
+  Liabilities:Card:Rewards    -32.86 USD
+  Expenses:Unknown
+2026-11-22 * "Corner Grocer" "CORNER GROCER #7576 SPRINGFIELD ST" ^simplefin-travel/TRN-35425db5-57dc-428d-b3ce-133f53bf2a81
+  transacted: 2026-11-22
+  Liabilities:Card:Travel    -147.43 USD
+  Expenses:Unknown
+2026-11-22 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-rewards/TRN-b2252b45-dcf8-4538-8d52-96010e52949a
+  transacted: 2026-11-22
+  Liabilities:Card:Rewards    -94.57 USD
+  Expenses:Unknown
+2026-11-22 * "Harbor Pharmacy" "HARBOR PHARMACY 8335" ^simplefin-travel/TRN-b34beacc-e126-4f57-bbca-17bfe6c22ed4
+  transacted: 2026-11-19
+  Liabilities:Card:Travel     -81.15 USD
+  Expenses:Unknown
+2026-11-23 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-checking/TRN-1fb59325-98cd-4c29-b6d5-c6e7dcd055e1
+  transacted: 2026-11-23
+  Assets:Bank:Checking        -67.28 USD
+  Expenses:Unknown
+2026-11-23 * "Metro Transit" "METRO TRANSIT FARE 9580" ^simplefin-checking/TRN-30423f32-f659-4c0f-9730-332e1a3e9e42
+  transacted: 2026-11-22
+  Assets:Bank:Checking        -30.26 USD
+  Expenses:Unknown
+2026-11-23 * "Northwind Fuel" "NORTHWIND FUEL 6614 RIVERTON" ^simplefin-travel/TRN-3f35d17c-17a1-4550-80c0-61436fadc2f1
+  transacted: 2026-11-23
+  Liabilities:Card:Travel     -29.76 USD
+  Expenses:Unknown
+2026-11-23 * "Metro Transit" "METRO TRANSIT FARE 2853" ^simplefin-checking/TRN-3f9ba12f-207a-4ec5-87b7-d7139a355e30
+  transacted: 2026-11-22
+  Assets:Bank:Checking         -9.29 USD
+  Expenses:Unknown
+2026-11-23 * "Bean There Coffee" "BEAN THERE COFFEE 7341" ^simplefin-checking/TRN-5084e366-fb5f-41c1-98f7-3a9122a7ae21
+  transacted: 2026-11-22
+  Assets:Bank:Checking         -9.31 USD
+  Expenses:Unknown
+2026-11-23 * "Bean There Coffee" "BEAN THERE COFFEE 6181" ^simplefin-cashback/TRN-a50f2c53-3e1f-49da-9029-dea60cdfe6d3
+  transacted: 2026-11-23
+  Liabilities:Card:Cashback    -8.50 USD
+  Expenses:Unknown
+2026-11-23 * "Northwind Fuel" "NORTHWIND FUEL 878 RIVERTON" ^simplefin-cashback/TRN-b6630a1f-e73f-4dc0-b924-d58face89af8
+  transacted: 2026-11-23
+  Liabilities:Card:Cashback   -39.47 USD
+  Expenses:Unknown
+2026-11-23 * "Northwind Fuel" "NORTHWIND FUEL 5549 RIVERTON" ^simplefin-rewards/TRN-ccf986b3-15d4-495f-913f-a5358be46463
+  transacted: 2026-11-22
+  Liabilities:Card:Rewards    -74.95 USD
+  Expenses:Unknown
+2026-11-24 * "Online Marketplace" "ONLINE MARKETPLACE*ZXFQZC5TJ" ^simplefin-rewards/TRN-04f1b9b8-0556-40f0-b6c0-7178b116fac6
+  transacted: 2026-11-23
+  Liabilities:Card:Rewards   -119.43 USD
+  Expenses:Unknown
+2026-11-24 * "Harbor Pharmacy" "HARBOR PHARMACY 7375" ^simplefin-checking/TRN-62ed15cf-c442-4ac7-a377-7fe89a467c1c
+  transacted: 2026-11-23
+  Assets:Bank:Checking        -38.07 USD
+  Expenses:Unknown
+2026-11-24 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-cashback/TRN-85adc6af-8f3e-42e4-bf9f-f55c18084c43
+  transacted: 2026-11-23
+  Liabilities:Card:Cashback   -41.52 USD
+  Expenses:Unknown
+2026-11-24 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-travel/TRN-93874a18-0e66-48ea-8be8-b8102259adef
+  transacted: 2026-11-24
+  Liabilities:Card:Travel     -20.14 USD
+  Expenses:Unknown
+2026-11-24 * "Acme Hardware" "ACME HARDWARE #517" ^simplefin-checking/TRN-9cc0432c-68ca-4ec2-be5a-65cccbcb57cc
+  transacted: 2026-11-23
+  Assets:Bank:Checking       -134.36 USD
+  Expenses:Unknown
+2026-11-24 * "Harbor Pharmacy" "HARBOR PHARMACY 887" ^simplefin-cashback/TRN-a9cc1f01-5f08-4ee5-be61-fd10d74867d1
+  transacted: 2026-11-24
+  Liabilities:Card:Cashback   -20.70 USD
+  Expenses:Unknown
+2026-11-24 * "Online Marketplace" "ONLINE MARKETPLACE*5ZQ9UUAPK" ^simplefin-checking/TRN-b3996e80-1736-4809-b0b5-1f6032d16e82
+  transacted: 2026-11-24
+  Assets:Bank:Checking       -213.15 USD
+  Expenses:Unknown
+2026-11-24 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-rewards/TRN-da5ca70f-5bf9-49c8-98b9-e0203a0fa1a7
+  transacted: 2026-11-21
+  Liabilities:Card:Rewards   -103.96 USD
+  Expenses:Unknown
+2026-11-25 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-0920b438-0b8c-4c35-b4c6-979876c9280c
+  transacted: 2026-11-23
+  Assets:Bank:Checking        -15.58 USD
+  Expenses:Unknown
+2026-11-25 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-rewards/TRN-a25f154c-bac2-4df7-9926-b9c63b48f411
+  transacted: 2026-11-25
+  Liabilities:Card:Rewards    -12.53 USD
+  Expenses:Unknown
+2026-11-25 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-rewards/TRN-aaa4f4ac-93e4-4050-abfa-f42d7229b840
+  transacted: 2026-11-24
+  Liabilities:Card:Rewards   -112.59 USD
+  Expenses:Unknown
+2026-11-25 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-c0709d54-4973-4bf6-94f5-0ecdf7dd1ee0
+  transacted: 2026-11-24
+  Assets:Bank:Checking       3201.78 USD
+  Income:Unknown
+2026-11-26 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-2b185108-e4d5-424d-9ba9-ebf73850d0c9
+  transacted: 2026-11-25
+  Assets:Bank:Checking        -17.51 USD
+  Expenses:Unknown
+2026-11-26 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-cashback/TRN-416f0ce3-361f-4a31-8c6e-5de2fdbca077
+  transacted: 2026-11-25
+  Liabilities:Card:Cashback   -79.48 USD
+  Expenses:Unknown
+2026-11-26 * "Metro Transit" "METRO TRANSIT FARE 2396" ^simplefin-checking/TRN-53d32850-7e06-4bb4-ac74-853780f73828
+  transacted: 2026-11-25
+  Assets:Bank:Checking        -31.70 USD
+  Expenses:Unknown
+2026-11-26 * "Bean There Coffee" "BEAN THERE COFFEE 1265" ^simplefin-cashback/TRN-8625ef72-2fd1-47b6-b91b-4dafa84ee899
+  transacted: 2026-11-26
+  Liabilities:Card:Cashback    -7.37 USD
+  Expenses:Unknown
+2026-11-26 * "Bean There Coffee" "BEAN THERE COFFEE 4502" ^simplefin-checking/TRN-8872ece4-7b89-42ce-84f7-f82b13224b30
+  transacted: 2026-11-26
+  Assets:Bank:Checking         -7.72 USD
+  Expenses:Unknown
+2026-11-26 * "Northwind Fuel" "NORTHWIND FUEL 7583 RIVERTON" ^simplefin-checking/TRN-c7627765-f095-4f45-96b8-fcddf5a9f6f3
+  transacted: 2026-11-25
+  Assets:Bank:Checking        -52.78 USD
+  Expenses:Unknown
+2026-11-26 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-rewards/TRN-e8cc5b10-9d6b-4e05-adec-da69de0f60a4
+  transacted: 2026-11-25
+  Liabilities:Card:Rewards   -183.56 USD
+  Expenses:Unknown
+2026-11-27 * "CITY UTILITIES WATER" "CITY UTILITIES WATER" ^simplefin-checking/TRN-34477f07-6786-4be5-950b-bad9b84956f5
+  transacted: 2026-11-26
+  Assets:Bank:Checking       -108.86 USD
+  Expenses:Unknown
+2026-11-27 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-90b71aac-6ed2-4ce9-9a50-a0a84d871a62
+  transacted: 2026-11-27
+  Assets:Bank:Checking       3904.75 USD
+  Income:Unknown
+2026-11-27 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-rewards/TRN-fcdbb1fa-89cc-47e4-8563-21928120fd77
+  transacted: 2026-11-27
+  Liabilities:Card:Rewards    -14.88 USD
+  Expenses:Unknown
+2026-11-28 * "Acme Hardware" "ACME HARDWARE #6360" ^simplefin-checking/TRN-3cac1fb0-fdda-49f5-a87b-72370cacbb44
+  transacted: 2026-11-26
+  Assets:Bank:Checking       -151.09 USD
+  Expenses:Unknown
+2026-11-28 * "Northwind Fuel" "NORTHWIND FUEL 610 RIVERTON" ^simplefin-checking/TRN-3fc9b65b-038f-45c1-ac8c-7f7f3969db62
+  transacted: 2026-11-27
+  Assets:Bank:Checking        -69.79 USD
+  Expenses:Unknown
+2026-11-28 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-travel/TRN-510cbb5d-99c3-4036-8265-e965a6422f3b
+  transacted: 2026-11-28
+  Liabilities:Card:Travel     -34.75 USD
+  Expenses:Unknown
+2026-11-28 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*H5F1TPQUU" ^simplefin-checking/TRN-6bd8714e-26c2-47ac-8e10-acc6cae2f0a8
+  transacted: 2026-11-28
+  Assets:Bank:Checking        112.90 USD
+  Income:Unknown
+2026-11-28 * "Online Marketplace" "ONLINE MARKETPLACE*H489VFU0P" ^simplefin-cashback/TRN-70403e25-49a1-4873-9531-df4639ee9906
+  transacted: 2026-11-26
+  Liabilities:Card:Cashback  -274.47 USD
+  Expenses:Unknown
+2026-11-28 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-cashback/TRN-89deddac-85de-4304-812c-5458347f3580
+  transacted: 2026-11-28
+  Liabilities:Card:Cashback   -11.40 USD
+  Expenses:Unknown
+2026-11-28 * "Northwind Fuel" "NORTHWIND FUEL 6847 RIVERTON" ^simplefin-travel/TRN-d6492c43-cf6c-4049-b57a-7909aa1c6d1d
+  transacted: 2026-11-28
+  Liabilities:Card:Travel     -61.31 USD
+  Expenses:Unknown
+2026-11-28 * "NORTHWIND FUEL 1709 RIVERTON" "NORTHWIND FUEL 1709 RIVERTON" ^simplefin-checking/TRN-e0a0b33c-5867-4cfa-891e-462a995b240e
+  transacted: 2026-11-27
+  Assets:Bank:Checking        -71.20 USD
+  Expenses:Unknown
+2026-11-29 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-travel/TRN-07f9d232-6cc2-4be2-ae96-e9bb5e08bbe0
+  transacted: 2026-11-29
+  Liabilities:Card:Travel    -151.34 USD
+  Expenses:Unknown
+2026-11-29 * "Online Marketplace" "ONLINE MARKETPLACE*JNRHNF2WK" ^simplefin-cashback/TRN-1fe7d023-984e-4289-ad47-99077036eaa9
+  transacted: 2026-11-29
+  Liabilities:Card:Cashback  -203.55 USD
+  Expenses:Unknown
+2026-11-29 * "Bean There Coffee" "BEAN THERE COFFEE 2419" ^simplefin-checking/TRN-33344c7e-9410-4e33-8e9f-b58f9db32f4e
+  transacted: 2026-11-29
+  Assets:Bank:Checking        -12.99 USD
+  Expenses:Unknown
+2026-11-29 * "Online Marketplace" "ONLINE MARKETPLACE*9289HBDRV" ^simplefin-checking/TRN-62b12391-4c5a-4b0c-a637-071a11bffb6e
+  transacted: 2026-11-29
+  Assets:Bank:Checking       -308.82 USD
+  Expenses:Unknown
+2026-11-29 * "Corner Grocer" "CORNER GROCER #3489 SPRINGFIELD ST" ^simplefin-rewards/TRN-a5dfca10-8e2a-4255-9dcc-a5ae7f9aed7b
+  transacted: 2026-11-27
+  Liabilities:Card:Rewards    -79.19 USD
+  Expenses:Unknown
+2026-11-29 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*NPAM16PPH" ^simplefin-checking/TRN-aa7f550a-0aeb-4527-9a9f-f08d0268fd12
+  transacted: 2026-11-28
+  Assets:Bank:Checking         24.04 USD
+  Income:Unknown
+2026-11-29 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*QAWU2CKT4" ^simplefin-checking/TRN-ab61b6f4-089d-47d3-8eb9-41925af5c29e
+  transacted: 2026-11-29
+  Assets:Bank:Checking         88.34 USD
+  Income:Unknown
+2026-11-29 * "Corner Grocer" "CORNER GROCER #642 SPRINGFIELD ST" ^simplefin-checking/TRN-c01c6840-4861-4e36-9e26-0bffed9c0106
+  transacted: 2026-11-28
+  Assets:Bank:Checking       -113.50 USD
+  Expenses:Unknown
+2026-11-29 * "Northwind Fuel" "NORTHWIND FUEL 9438 RIVERTON" ^simplefin-checking/TRN-e8564a83-bded-42cb-adfd-03ff2401e8ce
+  transacted: 2026-11-29
+  Assets:Bank:Checking        -50.60 USD
+  Expenses:Unknown
+2026-11-29 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-checking/TRN-f15f62c1-01f7-41ad-a183-567595100fb7
+  transacted: 2026-11-27
+  Assets:Bank:Checking        -24.18 USD
+  Expenses:Unknown
+2026-11-30 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c
+  transacted: 2026-11-28
+  Liabilities:Card:Cashback   -29.18 USD
+  Expenses:Unknown
+2026-11-30 * "Northwind Fuel" "NORTHWIND FUEL 4921 RIVERTON" ^simplefin-travel/TRN-16688c5b-b9ed-427f-943d-033396d2f1a7
+  transacted: 2026-11-29
+  Liabilities:Card:Travel     -56.23 USD
+  Expenses:Unknown
+2026-11-30 * "Northwind Fuel" "NORTHWIND FUEL 2376 RIVERTON" ^simplefin-checking/TRN-3da97661-8bc8-42a5-b6a2-8ed5206f072e
+  transacted: 2026-11-30
+  Assets:Bank:Checking        -30.63 USD
+  Expenses:Unknown
+2026-11-30 * "Northwind Fuel" "NORTHWIND FUEL 7066 RIVERTON" ^simplefin-checking/TRN-585f2229-8fcf-4ce3-8ddf-94ed09d67d65
+  transacted: 2026-11-30
+  Assets:Bank:Checking        -50.87 USD
+  Expenses:Unknown
+2026-11-30 * "Harbor Pharmacy" "HARBOR PHARMACY 1112" ^simplefin-rewards/TRN-9acd8104-62a3-440f-ac16-d344b239ee61
+  transacted: 2026-11-30
+  Liabilities:Card:Rewards    -77.64 USD
+  Expenses:Unknown
+2026-11-30 * "Northwind Fuel" "NORTHWIND FUEL 2043 RIVERTON" ^simplefin-rewards/TRN-b4ce3980-ac5c-4ae4-8fde-01d6c96ec6bd
+  transacted: 2026-11-27
+  Liabilities:Card:Rewards    -63.24 USD
+  Expenses:Unknown
+2026-12-01 * "Interest" "INTEREST PAYMENT" ^simplefin-ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6/TRN-03b712ce-609c-4aab-940d-349ad11991e9
+  transacted: 2026-12-01
+  Assets:Bank:ShareSavings     10.27 USD
+  Income:Unknown
+2026-12-01 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-18af302b-f226-46c3-8989-5e00bcaaf66f
+  transacted: 2026-11-30
+  Assets:Bank:Checking          8.31 USD
+  Income:Unknown
+2026-12-01 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-2839ea75-e17b-4da4-b8ac-b1a24d0b2807
+  transacted: 2026-11-30
+  Assets:Bank:Checking       2951.22 USD
+  Income:Unknown
+2026-12-01 * "Acme Hardware" "ACME HARDWARE #5521" ^simplefin-cashback/TRN-7fe7e775-ff06-404a-b774-f8b3a34958dc
+  transacted: 2026-11-30
+  Liabilities:Card:Cashback   -57.34 USD
+  Expenses:Unknown
+2026-12-01 * "METRO TRANSIT FARE 3008" "METRO TRANSIT FARE 3008" ^simplefin-checking/TRN-e7c3bccd-cb41-4f5c-89d7-cbb9747eb042
+  transacted: 2026-11-30
+  Assets:Bank:Checking        -31.45 USD
+  Expenses:Unknown
+2026-12-01 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-f512e120-99ce-4077-9535-ff01f4cebee0
+  transacted: 2026-12-01
+  Assets:Bank:Checking         11.86 USD
+  Income:Unknown
+2026-12-02 * "Corner Grocer" "CORNER GROCER #7431 SPRINGFIELD ST" ^simplefin-travel/TRN-113f289a-97c0-41c2-8e26-919f03c4fe25
+  transacted: 2026-12-01
+  Liabilities:Card:Travel    -131.59 USD
+  Expenses:Unknown
+2026-12-02 * "Harbor Pharmacy" "HARBOR PHARMACY 2107" ^simplefin-rewards/TRN-360a7115-cd56-48ef-b34b-2da219d4ca8a
+  transacted: 2026-12-02
+  Liabilities:Card:Rewards    -49.27 USD
+  Expenses:Unknown
+2026-12-02 * "Harbor Pharmacy" "HARBOR PHARMACY 3474" ^simplefin-cashback/TRN-45c520e5-1f5b-4a38-9dcf-324a01e44b54
+  transacted: 2026-12-01
+  Liabilities:Card:Cashback   -26.83 USD
+  Expenses:Unknown
+2026-12-02 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-rewards/TRN-89e93c04-a4bd-46cd-8f4c-5f654d89a4d8
+  transacted: 2026-12-02
+  Liabilities:Card:Rewards    -16.59 USD
+  Expenses:Unknown
+2026-12-02 * "CORNER GROCER #1888 SPRINGFIELD ST" "CORNER GROCER #1888 SPRINGFIELD ST" ^simplefin-travel/TRN-8ed7fd4a-c2ba-49c2-8f0e-0427322ef709
+  transacted: 2026-12-02
+  Liabilities:Card:Travel     -74.27 USD
+  Expenses:Unknown
+2026-12-02 * "Harbor Pharmacy" "HARBOR PHARMACY 3073" ^simplefin-rewards/TRN-9469aa41-8084-47e2-a7da-9dbd4f6185f5
+  transacted: 2026-12-02
+  Liabilities:Card:Rewards    -28.46 USD
+  Expenses:Unknown
+2026-12-02 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*ECKE71GN1" ^simplefin-checking/TRN-d65c4887-3b80-4da0-8f2c-21ffab855273
+  transacted: 2026-12-02
+  Assets:Bank:Checking         61.72 USD
+  Income:Unknown
+2026-12-02 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-cashback/TRN-ec73375a-d114-43d2-a889-1f23d3f32557
+  transacted: 2026-12-02
+  Liabilities:Card:Cashback   -69.56 USD
+  Expenses:Unknown
+2026-12-03 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-checking/TRN-1a8514e8-0eef-4507-a422-44463006499f
+  transacted: 2026-12-03
+  Assets:Bank:Checking        -97.31 USD
+  Expenses:Unknown
+2026-12-03 * "Metro Transit" "METRO TRANSIT FARE 7718" ^simplefin-travel/TRN-3c4206f2-96dd-44e0-b6b8-f27e1a25461c
+  transacted: 2026-12-02
+  Liabilities:Card:Travel     -35.49 USD
+  Expenses:Unknown
+2026-12-03 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-cashback/TRN-bb33d59b-a9fb-4da6-9d46-4e00cd9e8d25
+  transacted: 2026-12-03
+  Liabilities:Card:Cashback  -206.19 USD
+  Expenses:Unknown
+2026-12-03 * "Interest" "INTEREST PAYMENT" ^simplefin-savings/TRN-d87bae04-f40f-4f46-abc3-0756215d8f51
+  transacted: 2026-11-30
+  Assets:Bank:Savings          11.31 USD
+  Income:Unknown
+2026-12-04 * "Northwind Fuel" "NORTHWIND FUEL 6381 RIVERTON" ^simplefin-checking/TRN-0e98a5c7-903f-44a0-b180-e23d4d846e05
+  transacted: 2026-12-03
+  Assets:Bank:Checking        -32.78 USD
+  Expenses:Unknown
+2026-12-04 * "Bean There Coffee" "BEAN THERE COFFEE 7313" ^simplefin-travel/TRN-596d07f2-83e1-4cb1-a5e5-8f625afe0c6d
+  transacted: 2026-12-03
+  Liabilities:Card:Travel      -9.75 USD
+  Expenses:Unknown
+2026-12-04 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-checking/TRN-7b479cc5-57ba-42b9-9eea-745a72f225cb
+  transacted: 2026-12-04
+  Assets:Bank:Checking       -139.19 USD
+  Expenses:Unknown
+2026-12-04 * "Interest" "INTEREST PAYMENT" ^simplefin-checking/TRN-81ef86f5-855e-4e6d-91f5-94410313b42c
+  transacted: 2026-12-04
+  Assets:Bank:Checking          5.82 USD
+  Income:Unknown
+2026-12-04 * "Acme Hardware" "ACME HARDWARE #8607" ^simplefin-checking/TRN-984a2250-e283-45e5-88c4-a03a4ec0740f
+  transacted: 2026-12-03
+  Assets:Bank:Checking       -134.01 USD
+  Expenses:Unknown
+2026-12-04 * "Harbor Pharmacy" "HARBOR PHARMACY 5463" ^simplefin-checking/TRN-cfc2aba1-9f65-4c87-8fb6-06532c457bad
+  transacted: 2026-12-04
+  Assets:Bank:Checking        -37.56 USD
+  Expenses:Unknown
+2026-12-04 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-checking/TRN-f11d0ea2-53dc-4861-a5c9-5953b7d77a6e
+  transacted: 2026-12-04
+  Assets:Bank:Checking        -22.76 USD
+  Expenses:Unknown
+2026-12-05 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-checking/TRN-29ceb1e8-d769-4bd0-8460-58cfd80dd01f
+  transacted: 2026-12-05
+  Assets:Bank:Checking        -85.53 USD
+  Expenses:Unknown
+2026-12-05 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-591e9aec-b98b-463e-a6c2-75f068598e6e
+  transacted: 2026-12-04
+  Assets:Bank:Checking       3438.79 USD
+  Income:Unknown
+2026-12-05 * "GRIDPOWER ELECTRIC" "GRIDPOWER ELECTRIC" ^simplefin-checking/TRN-6cafc3cf-ca68-4c69-8816-069f03632bd9
+  transacted: 2026-12-04
+  Assets:Bank:Checking       -198.40 USD
+  Expenses:Unknown
+2026-12-05 * "Corner Grocer" "CORNER GROCER #2858 SPRINGFIELD ST" ^simplefin-checking/TRN-96ab9cb4-2344-4acb-a874-1a0d1435db64
+  transacted: 2026-12-04
+  Assets:Bank:Checking       -130.24 USD
+  Expenses:Unknown
+2026-12-05 * "Harbor Pharmacy" "HARBOR PHARMACY 6291" ^simplefin-checking/TRN-9eebe79e-6241-4bd4-999b-9cdc97f683e2
+  transacted: 2026-12-04
+  Assets:Bank:Checking        -86.16 USD
+  Expenses:Unknown
+2026-12-05 * "Harbor Pharmacy" "HARBOR PHARMACY 4100" ^simplefin-cashback/TRN-c3da6b33-fc3b-45cd-a781-d53f6c1b7930
+  transacted: 2026-12-05
+  Liabilities:Card:Cashback   -35.76 USD
+  Expenses:Unknown
+2026-12-05 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-travel/TRN-c9676a63-ea7f-46d8-ab6f-ed696a9accb9
+  transacted: 2026-12-03
+  Liabilities:Card:Travel     -92.10 USD
+  Expenses:Unknown
+2026-12-05 * "Online Marketplace" "ONLINE MARKETPLACE*8JPUGQ18G" ^simplefin-travel/TRN-dd01b794-c473-43b9-b2a6-c454c9cd22c1
+  transacted: 2026-12-05
+  Liabilities:Card:Travel    -107.37 USD
+  Expenses:Unknown
+2026-12-06 * "Loan Payment" "LOAN PAYMENT THANK YOU" ^simplefin-loan/TRN-19b66d0c-e4f6-48b6-bce7-f91871465d7c
+  transacted: 2026-12-05
+  Liabilities:Loan:Auto       412.38 USD
+  Income:Unknown
+2026-12-06 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-travel/TRN-3079b6b2-3fb5-46a9-a5b2-9c8417d8a0be
+  transacted: 2026-12-06
+  Liabilities:Card:Travel     -79.16 USD
+  Expenses:Unknown
+2026-12-06 * "Bean There Coffee" "BEAN THERE COFFEE 5419" ^simplefin-checking/TRN-60f9470b-8ff2-4066-8502-534dec7d78ff
+  transacted: 2026-12-05
+  Assets:Bank:Checking         -4.77 USD
+  Expenses:Unknown
+2026-12-06 * "GRIDPOWER ELECTRIC" "GRIDPOWER ELECTRIC" ^simplefin-rewards/TRN-68c46385-14f4-441c-93e8-a019a17855da
+  transacted: 2026-12-05
+  Liabilities:Card:Rewards    -94.97 USD
+  Expenses:Unknown
+2026-12-06 * "Bean There Coffee" "BEAN THERE COFFEE 9725" ^simplefin-cashback/TRN-6d648843-043c-4a43-abae-8b50a61dbddb
+  transacted: 2026-12-05
+  Liabilities:Card:Cashback    -7.64 USD
+  Expenses:Unknown
+2026-12-06 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-ddd97e02-00b5-4731-b58b-6bc71cbd70df
+  transacted: 2026-12-05
+  Assets:Bank:Checking        -20.61 USD
+  Expenses:Unknown
+2026-12-06 * "Metro Transit" "METRO TRANSIT FARE 2510" ^simplefin-travel/TRN-feae429a-c6c9-4cf4-a9d4-943b8496daa6
+  transacted: 2026-12-06
+  Liabilities:Card:Travel     -12.47 USD
+  Expenses:Unknown
+2026-12-07 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-checking/TRN-045c4cbf-6e19-435f-94bb-ef818757312d
+  transacted: 2026-12-06
+  Assets:Bank:Checking       -102.38 USD
+  Expenses:Unknown
+2026-12-07 * "Online Marketplace" "ONLINE MARKETPLACE*6WHV8WMJ4" ^simplefin-checking/TRN-304ea285-7a93-42c5-86fd-428fe1448f22
+  transacted: 2026-12-06
+  Assets:Bank:Checking       -172.40 USD
+  Expenses:Unknown
+2026-12-07 * "Online Marketplace" "ONLINE MARKETPLACE*L1HDMLCVN" ^simplefin-cashback/TRN-9c10eb38-ffc9-4482-ad00-c937e4769e13
+  transacted: 2026-12-06
+  Liabilities:Card:Cashback  -148.68 USD
+  Expenses:Unknown
+2026-12-07 * "Taco Truck" "TACO TRUCK EXAMPLE" ^simplefin-travel/TRN-c81a514f-1c03-4e12-a3b3-a4cd6e57fab1
+  transacted: 2026-12-06
+  Liabilities:Card:Travel     -15.00 USD
+  Expenses:Unknown
+2026-12-07 * "Online Marketplace" "REFUND ONLINE MARKETPLACE*D2DVHJQ33" ^simplefin-checking/TRN-d87b15c2-71f1-4619-9eb3-f9e9da9efbfa
+  transacted: 2026-12-07
+  Assets:Bank:Checking         54.56 USD
+  Income:Unknown
+2026-12-07 * "Acme Hardware" "ACME HARDWARE #3595" ^simplefin-cashback/TRN-ed294018-b196-4f73-944f-49cf11273852
+  transacted: 2026-12-06
+  Liabilities:Card:Cashback  -168.31 USD
+  Expenses:Unknown
+2026-12-08 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-3e93b833-ed19-40b9-81d3-7f17facdc826
+  transacted: 2026-12-08
+  Assets:Bank:Checking       3196.22 USD
+  Income:Unknown
+2026-12-08 * "Northwind Fuel" "NORTHWIND FUEL 7244 RIVERTON" ^simplefin-checking/TRN-6535a821-5ca7-4a6f-ba0a-08dc74384644
+  transacted: 2026-12-08
+  Assets:Bank:Checking        -40.25 USD
+  Expenses:Unknown
+2026-12-08 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-rewards/TRN-6b594fcf-ab36-4118-b76f-4b78643075aa
+  transacted: 2026-12-08
+  Liabilities:Card:Rewards   -198.30 USD
+  Expenses:Unknown
+2026-12-08 * "City Utilities" "CITY UTILITIES WATER" ^simplefin-cashback/TRN-b689d109-e1c2-482a-a64f-eea2c1ac8b72
+  transacted: 2026-12-08
+  Liabilities:Card:Cashback   -99.31 USD
+  Expenses:Unknown
+2026-12-08 * "Corner Grocer" "CORNER GROCER #992 SPRINGFIELD ST" ^simplefin-travel/TRN-cfa49f7b-d059-44b0-ac22-412e8744b7bf
+  transacted: 2026-12-08
+  Liabilities:Card:Travel     -70.44 USD
+  Expenses:Unknown
+2026-12-09 * "Gridpower Electric" "GRIDPOWER ELECTRIC" ^simplefin-rewards/TRN-07e517a5-bf83-48d1-a7ff-1ad717761437
+  transacted: 2026-12-09
+  Liabilities:Card:Rewards   -130.27 USD
+  Expenses:Unknown
+2026-12-09 * "Metro Transit" "METRO TRANSIT FARE 2231" ^simplefin-checking/TRN-19d1dbc0-8b0c-4961-a787-a5c26ade5137
+  transacted: 2026-12-08
+  Assets:Bank:Checking        -32.18 USD
+  Expenses:Unknown
+2026-12-09 * "Example Corp" "PAYROLL EXAMPLE CORP DIR DEP" ^simplefin-checking/TRN-35fce9e4-7ecd-4d05-88a3-a51d966af55c
+  transacted: 2026-12-09
+  Assets:Bank:Checking       2730.53 USD
+  Income:Unknown
+2026-12-09 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-4aef4fd4-f1b3-43f5-a652-e456bf2d01ac
+  transacted: 2026-12-08
+  Assets:Bank:Checking        -11.71 USD
+  Expenses:Unknown
+2026-12-09 * "Acme Hardware" "ACME HARDWARE #6519" ^simplefin-checking/TRN-97e3525d-383f-480b-9404-74a2898227cb
+  transacted: 2026-12-07
+  Assets:Bank:Checking       -117.29 USD
+  Expenses:Unknown
+2026-12-09 * "Bean There Coffee" "BEAN THERE COFFEE 3050" ^simplefin-travel/TRN-b5dc9105-48e7-4045-a7ee-721bde84fa9d
+  transacted: 2026-12-09
+  Liabilities:Card:Travel      -9.34 USD
+  Expenses:Unknown
+2026-12-09 * "Bean There Coffee" "BEAN THERE COFFEE 7186" ^simplefin-cashback/TRN-b9b5a9a2-9f5e-47c0-9e39-513c30086656
+  transacted: 2026-12-09
+  Liabilities:Card:Cashback    -9.81 USD
+  Expenses:Unknown
+2026-12-09 * "Pixel Streaming" "PIXEL STREAMING SVC" ^simplefin-checking/TRN-be5f0aa0-33af-455d-a139-8bbf64e33baa
+  transacted: 2026-12-08
+  Assets:Bank:Checking        -11.45 USD
+  Expenses:Unknown

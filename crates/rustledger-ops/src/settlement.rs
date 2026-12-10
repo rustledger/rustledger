@@ -1825,6 +1825,11 @@ pub fn verify(
 }
 
 /// Each account's `simplefin-id:` from its `open` directive.
+///
+/// Only the ids, for feed coverage: the importer's full mapping (ignored and
+/// closed accounts, link keys, collisions) is
+/// [`crate::feed::FeedAccountMap`], which reads the same key
+/// (`feed::tests::test_meta_key_matches_settlement` pins that).
 fn simplefin_ids(entries: &[&Directive]) -> BTreeMap<String, String> {
     entries
         .iter()

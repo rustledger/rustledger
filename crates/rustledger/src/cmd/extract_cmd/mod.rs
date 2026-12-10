@@ -59,6 +59,7 @@ mod config;
 mod duplicate;
 mod ledger_profile;
 mod ledgers;
+mod simplefin;
 mod suggest;
 
 /// The codes `extract`'s warnings carry when the caller collects them as
@@ -100,6 +101,16 @@ pub mod warning_codes {
     pub const WASM_IMPORTERS_NOT_TRIED: &str = "WASM_IMPORTERS_NOT_TRIED";
     /// `--suggest-categories` had too little training data and did nothing.
     pub const SUGGESTIONS_SKIPPED: &str = "SUGGESTIONS_SKIPPED";
+    /// A flag that does not apply to a `SimpleFIN` import was given and ignored.
+    pub const SIMPLEFIN_FLAG_IGNORED: &str = "SIMPLEFIN_FLAG_IGNORED";
+    /// Invalid JSON in a `SimpleFIN` input (a line break inside a string) was
+    /// read anyway; the message names the file and line.
+    pub const FEED_INPUT_REPAIRED: &str = "FEED_INPUT_REPAIRED";
+    /// The ledger, with this import, disagrees with a feed's balance. A feed
+    /// balance is only checked, never asserted.
+    pub const FEED_BALANCE_MISMATCH: &str = "FEED_BALANCE_MISMATCH";
+    // The feed conversion's own notes carry the codes of
+    // `rustledger_importer::feed_convert::NoteKind::code` (`FEED_…`).
 }
 
 use crate::cmd::completions::ShellType;
@@ -226,6 +237,29 @@ pub struct Args {
     #[arg(long)]
     pub include_zero_amounts: bool,
 
+    #[allow(
+        clippy::doc_markdown,
+        reason = "clap prints this doc as `--help` text, where backticks would show"
+    )]
+    /// SimpleFIN: keep pending transactions, flagged `!` and dated by their
+    /// purchase date. By default they are skipped until they post.
+    #[arg(long)]
+    pub include_pending: bool,
+
+    #[allow(
+        clippy::doc_markdown,
+        reason = "clap prints this doc as `--help` text, where backticks would show"
+    )]
+    /// SimpleFIN: the time zone a timestamp's date is taken in, an IANA name
+    /// (America/New_York) or a UTC offset (-05:00). Default: the system's.
+    #[arg(long, value_name = "TZ", allow_hyphen_values = true)]
+    pub timezone: Option<String>,
+
+    /// Hidden: the date a `SimpleFIN` import's future-date warning takes as
+    /// today, so a test does not depend on the clock.
+    #[arg(long, value_name = "DATE", hide = true)]
+    pub today: Option<rustledger_core::NaiveDate>,
+
     /// Auto-detect CSV format (delimiter, columns, date format)
     #[arg(long, conflicts_with_all = [
         "date_column", "date_format", "narration_column", "amount_column",
@@ -303,6 +337,10 @@ pub struct Args {
     pub wasm_importer_dir: Vec<PathBuf>,
 }
 
+/// How many skipped rows of each kind (ordinary, flagged) the `--existing`
+/// report lists before summarizing the rest.
+const MAX_LISTED_SKIPS: usize = 20;
+
 /// Drop the transactions `--existing` already holds, reporting each one.
 ///
 /// Matching is [`rustledger_ops::dedup::find_import_duplicates`], scoped to the
@@ -313,51 +351,85 @@ pub struct Args {
 /// (#2421). The counts of every skip, and a bounded sample of skipped rows
 /// with their reasons, are written to `report`, so a transaction never
 /// disappears silently.
-/// How many skipped rows of each kind (ordinary, flagged money-only) the
-/// `--existing` report lists before summarizing the rest.
-const MAX_LISTED_SKIPS: usize = 20;
-
 fn filter_existing_duplicates(
     directives: Vec<Directive>,
     existing: &[rustledger_core::Transaction],
     account: &str,
     report: &mut Messages<'_>,
 ) -> Result<Vec<Directive>> {
+    let dropped = {
+        let new: Vec<&rustledger_core::Transaction> = directives
+            .iter()
+            .filter_map(|d| match d {
+                Directive::Transaction(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        report_existing_duplicates(&new, existing, account, report)
+    };
+    let mut txn_index = 0;
+    Ok(directives
+        .into_iter()
+        .filter(|d| {
+            if matches!(d, Directive::Transaction(_)) {
+                txn_index += 1;
+                !dropped[txn_index - 1]
+            } else {
+                true
+            }
+        })
+        .collect())
+}
+
+/// Which of `new` the `--existing` ledger already holds (`true` at its
+/// index), with the report [`filter_existing_duplicates`] describes.
+///
+/// A match worth a second look is flagged in the report with a `-- check:`
+/// note and its own listing allowance: one resting on the money alone, one
+/// whose feed id changed (a `SimpleFIN` institution reissued it, or two
+/// look-alike transactions; bridge-issues #28), and a posted feed entry
+/// whose pending entry the ledger holds (#3397).
+fn report_existing_duplicates(
+    new: &[&rustledger_core::Transaction],
+    existing: &[rustledger_core::Transaction],
+    account: &str,
+    report: &mut Messages<'_>,
+) -> Vec<bool> {
     use rustledger_ops::dedup::DuplicateReason;
 
-    let new: Vec<&rustledger_core::Transaction> = directives
-        .iter()
-        .filter_map(|d| match d {
-            Directive::Transaction(t) => Some(t),
-            _ => None,
-        })
-        .collect();
+    let mut dropped = vec![false; new.len()];
     let existing_refs: Vec<&rustledger_core::Transaction> = existing.iter().collect();
     let matches = rustledger_ops::dedup::find_import_duplicates(
-        &new,
+        new,
         &existing_refs,
         Some(account),
         &rustledger_ops::dedup::FuzzyDedupConfig::default(),
     );
     if matches.is_empty() {
-        return Ok(directives);
+        return dropped;
     }
 
-    let (mut by_id, mut amount_only) = (0, 0);
+    let (mut by_id, mut amount_only, mut pending_posted) = (0, 0, 0);
     for m in &matches {
         match m.reason {
             DuplicateReason::IdLink(_) => by_id += 1,
             DuplicateReason::AmountOnly => amount_only += 1,
+            DuplicateReason::PendingPosted => pending_posted += 1,
             _ => {}
         }
     }
     let summary = format!(
         "Filtered {} duplicate transaction(s) already in the existing ledger \
-         ({by_id} by id link, {} by date, amount and text{}):",
+         ({by_id} by id link, {} by date, amount and text{}{}):",
         matches.len(),
-        matches.len() - by_id - amount_only,
+        matches.len() - by_id - amount_only - pending_posted,
         if amount_only > 0 {
             format!(", {amount_only} by date and amount alone")
+        } else {
+            String::new()
+        },
+        if pending_posted > 0 {
+            format!(", {pending_posted} as the posted form of a pending entry")
         } else {
             String::new()
         },
@@ -388,15 +460,33 @@ fn filter_existing_duplicates(
     };
     // A full re-import skips every row, so listing them all buries the
     // terminal in tens of thousands of lines nobody reads. List a bounded
-    // sample of each kind instead: the flagged money-only matches are the ones
-    // worth checking, so they get their own allowance and never hide behind
+    // sample of each kind instead: the flagged matches are the ones worth
+    // checking, so they get their own allowance and never hide behind
     // ordinary ones. The summary line above always has the full counts.
-    let mut dropped = vec![false; new.len()];
     let (mut listed, mut listed_flagged, mut unlisted) = (0usize, 0usize, 0usize);
     for m in &matches {
         dropped[m.new_index] = true;
-        let flagged = m.reason == DuplicateReason::AmountOnly;
-        let shown = if flagged {
+        let (new_txn, old_txn) = (new[m.new_index], &existing[m.existing_index]);
+        let check = match &m.reason {
+            // A match with no text on either side rests on the money alone;
+            // two different description-less rows on one day for one amount
+            // look the same, so say so where the user will see it.
+            DuplicateReason::AmountOnly => {
+                Some(" -- check: nothing but the date and amount ties these together".to_string())
+            }
+            DuplicateReason::PendingPosted => Some(format!(
+                " -- check: the existing entry is still pending (`!`) and dated by its \
+                 purchase; it posted on {}, so update its date and flag",
+                new_txn.date
+            )),
+            _ => rustledger_ops::dedup::changed_feed_id(new_txn, old_txn).map(|(now, before)| {
+                format!(
+                    " -- check: the feed id changed from ^{before} to ^{now}; \
+                     the bank reissued it, or these are two look-alike transactions"
+                )
+            }),
+        };
+        let shown = if check.is_some() {
             &mut listed_flagged
         } else {
             &mut listed
@@ -406,24 +496,17 @@ fn filter_existing_duplicates(
             continue;
         }
         *shown += 1;
-        // A match with no text on either side rests on the money alone; two
-        // different description-less rows on one day for one amount look the
-        // same, so say so where the user will see it.
-        let check = if m.reason == DuplicateReason::AmountOnly {
-            " -- check: nothing but the date and amount ties these together"
-        } else {
-            ""
-        };
         let skipped = format!(
-            "skipped {} ({}; existing: {}){check}",
-            describe(new[m.new_index]),
+            "skipped {} ({}; existing: {}){}",
+            describe(new_txn),
             m.reason,
-            describe(&existing[m.existing_index]),
+            describe(old_txn),
+            check.unwrap_or_default(),
         );
         report.emit_as(
             Diagnostic {
                 code: Some(warning_codes::DUPLICATE_SKIPPED.to_string()),
-                date: Some(new[m.new_index].date),
+                date: Some(new_txn.date),
                 account: Some(account.to_string()),
                 ..Diagnostic::message(skipped.clone())
             },
@@ -444,19 +527,7 @@ fn filter_existing_duplicates(
             format_args!("  {more}"),
         );
     }
-
-    let mut txn_index = 0;
-    Ok(directives
-        .into_iter()
-        .filter(|d| {
-            if matches!(d, Directive::Transaction(_)) {
-                txn_index += 1;
-                !dropped[txn_index - 1]
-            } else {
-                true
-            }
-        })
-        .collect())
+    dropped
 }
 
 /// List available importers — both TOML profiles and engines.
@@ -1876,6 +1947,13 @@ fn run_with_ledgers<W: Write>(
         check_currency(currency, "--currency")?;
     }
 
+    // A saved SimpleFIN response, recognized by its structure or forced
+    // (#3397). It maps many accounts at once from the ledger and goes
+    // through the feed pipeline, so it leaves the statement path here.
+    if let Some(selection) = simplefin::select(args, file, ledgers)? {
+        return simplefin::run(args, file, &selection, out, err_out, ledgers);
+    }
+
     // External preprocessing (PDF etc.): if the resolved config entry
     // declares `preprocess`, run it FIRST and hand the rest of the
     // pipeline a temp .csv holding its stdout — so `--auto` inference,
@@ -2456,10 +2534,23 @@ fn run_with_ledgers<W: Write>(
         directives
     };
 
-    // Nothing survived (typically: every transaction was already present in
-    // `--existing`). Writing here would truncate the target to an empty file
-    // while reporting a successful no-op — the #2251 all-duplicates case.
-    // Leaving it untouched is the correct outcome, and is not an error.
+    write_directives(args, &directives, file, out, err_out)
+}
+
+/// Write the run's directives to `--output` or `out`, the last step of every
+/// importer's path, then say how many were written.
+///
+/// Nothing survived (typically: every transaction was already present in
+/// `--existing`): writing would truncate the target to an empty file while
+/// reporting a successful no-op, the #2251 all-duplicates case. Leaving it
+/// untouched is the correct outcome, and is not an error.
+fn write_directives<W: Write>(
+    args: &Args,
+    directives: &[Directive],
+    file: &Path,
+    out: &mut W,
+    err_out: &mut Messages<'_>,
+) -> Result<()> {
     if directives.is_empty() {
         let _ = writeln!(
             err_out,
@@ -3158,6 +3249,7 @@ preprocess = ["cat", "{input}"]
             filename_pattern: None,
             use_merchant_dict: None,
             preprocess: None,
+            timezone: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 
@@ -3204,6 +3296,7 @@ preprocess = ["cat", "{input}"]
             filename_pattern: None,
             use_merchant_dict: None,
             preprocess: None,
+            timezone: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 
@@ -3246,6 +3339,7 @@ preprocess = ["cat", "{input}"]
             filename_pattern: None,
             use_merchant_dict: None,
             preprocess: None,
+            timezone: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 
@@ -3289,6 +3383,7 @@ preprocess = ["cat", "{input}"]
             filename_pattern: None,
             use_merchant_dict: None,
             preprocess: None,
+            timezone: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 

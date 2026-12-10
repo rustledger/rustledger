@@ -22,6 +22,9 @@
 //!   ([`rustledger_ops::feed::feed_id_link`]). Never a statement link.
 //! - **Narration** from the description; **payee** when the source gives
 //!   one.
+//! - **Memo** as `memo:` metadata, only when it adds something: non-empty
+//!   and different from both the description and the payee
+//!   ([`memo_worth_keeping`]).
 //! - **Contra account**: the first rule that matches (`importers.toml`
 //!   mappings, the merchant dictionary), else the default expense or income
 //!   account by sign.
@@ -47,7 +50,24 @@ use rustledger_ops::categorize::RulesEngine;
 use rustledger_ops::feed::{Exclusion, FeedAccountMap, SoftBalance, feed_id_link};
 use rustledger_ops::settlement::TRANSACTED_KEY;
 
-use crate::feed_record::{BalanceKind, FeedSnapshot, TransactionStatus};
+use crate::feed_record::{BalanceKind, FeedSnapshot, FeedTransaction, TransactionStatus};
+
+/// The metadata key a feed transaction's memo is written under.
+pub const MEMO_KEY: &str = "memo";
+
+/// The memo to write as `memo:` metadata, if it adds something (#3397).
+///
+/// It must be non-empty, and different from both the description and the payee. Compared
+/// trimmed and case-insensitively, so a memo that repeats either in another
+/// case adds nothing. Real `SimpleFIN` memos are almost always empty, and
+/// when present usually repeat the description.
+#[must_use]
+pub fn memo_worth_keeping(t: &FeedTransaction) -> Option<&str> {
+    let memo = t.memo.as_deref()?.trim();
+    let same = |other: &str| other.trim().to_lowercase() == memo.to_lowercase();
+    (!memo.is_empty() && !same(&t.description) && !t.payee.as_deref().is_some_and(same))
+        .then_some(memo)
+}
 
 /// The default number of days a balance may be older than the snapshot's
 /// newest moment and still be checked.
@@ -417,6 +437,10 @@ pub fn feed_to_entries(
             if let Some(payee) = &t.payee {
                 txn = txn.with_payee(payee.as_str());
             }
+            if let Some(memo) = memo_worth_keeping(t) {
+                txn.meta
+                    .insert(MEMO_KEY, MetaValue::String(memo.to_string()));
+            }
             match feed_id_link(&map.source, &mapped.key, &t.id) {
                 Some(link) => txn = txn.with_link(link.as_str()),
                 None => out.notes.push(note(
@@ -626,7 +650,7 @@ mod tests {
     fn test_feed_to_entries_orders_by_date_then_id() {
         let out = convert(
             &feed(1_796_040_000, TXN),
-            &map(&[("simplefin-id", "ACT-1")]),
+            &map(&[("simplefin-id", "ACT-1"), ("simplefin-key", "one")]),
         );
         let order: Vec<String> = out
             .entries
@@ -638,11 +662,7 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            [
-                "simplefin-ACT-1/C",
-                "simplefin-ACT-1/A",
-                "simplefin-ACT-1/B"
-            ]
+            ["simplefin-one/C", "simplefin-one/A", "simplefin-one/B"]
         );
         assert_eq!(out.balances.len(), 1, "{:?}", out.notes);
     }
@@ -652,7 +672,7 @@ mod tests {
         // Balance on 2026-11-29, newest posted transaction on 2026-11-30.
         let out = convert(
             &feed(1_795_953_600, TXN),
-            &map(&[("simplefin-id", "ACT-1")]),
+            &map(&[("simplefin-id", "ACT-1"), ("simplefin-key", "one")]),
         );
         assert!(out.balances.is_empty());
         assert!(
@@ -666,7 +686,7 @@ mod tests {
 
     #[test]
     fn test_feed_to_entries_invert_negates_amounts_and_balance() {
-        let mut m = map(&[("simplefin-id", "ACT-1")]);
+        let mut m = map(&[("simplefin-id", "ACT-1"), ("simplefin-key", "one")]);
         m.mapped[0].invert = true;
         let out = convert(&feed(1_796_040_000, TXN), &m);
         assert_eq!(out.balances[0].amount, Decimal::new(500, 2));
@@ -679,5 +699,45 @@ mod tests {
             Decimal::NEGATIVE_ONE
         );
         assert_eq!(t.postings[1].account.as_str(), "Expenses:Unknown");
+    }
+
+    /// The memo of the one converted entry of a feed whose transaction has
+    /// this description, payee and memo.
+    fn memo_of(description: &str, payee: Option<&str>, memo: &str) -> Option<MetaValue> {
+        let txn = serde_json::json!({"id": "T", "posted": 1_796_040_000, "amount": "-5.00",
+            "description": description, "payee": payee, "memo": memo});
+        let out = convert(
+            &feed(1_796_040_000, &txn.to_string()),
+            &map(&[("simplefin-id", "ACT-1"), ("simplefin-key", "one")]),
+        );
+        let Directive::Transaction(t) = &out.entries[0].directive else {
+            unreachable!()
+        };
+        t.meta.get(MEMO_KEY).cloned()
+    }
+
+    #[test]
+    fn test_feed_to_entries_memo_only_when_it_adds_information() {
+        // Empty: nothing.
+        assert_eq!(memo_of("CORNER GROCER", Some("Corner Grocer"), ""), None);
+        assert_eq!(memo_of("CORNER GROCER", Some("Corner Grocer"), "   "), None);
+        // The description or the payee again, in any case: nothing.
+        assert_eq!(
+            memo_of("CORNER GROCER", Some("Corner Grocer"), "CORNER GROCER"),
+            None
+        );
+        assert_eq!(
+            memo_of("CORNER GROCER", Some("Corner Grocer"), "corner grocer "),
+            None
+        );
+        assert_eq!(
+            memo_of("CORNER GROCER #12", None, "corner grocer #12"),
+            None
+        );
+        // Something new: kept, as written.
+        assert_eq!(
+            memo_of("CORNER GROCER", Some("Corner Grocer"), "Store 12, aisle 4"),
+            Some(MetaValue::String("Store 12, aisle 4".into()))
+        );
     }
 }

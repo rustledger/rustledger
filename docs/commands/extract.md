@@ -65,7 +65,7 @@ rledger extract [OPTIONS] [FILE]
 | `--include-pending` | Keep pending transactions, flagged `!` and dated by their purchase date (skipped by default)                             |
 | `--timezone <TZ>`   | Time zone a timestamp's date is taken in: an IANA name, `UTC`, or an offset such as `-05:00` (default: the system's) |
 
-A SimpleFIN file maps its accounts from `simplefin-id:` on the `open`
+A SimpleFIN file maps its accounts from `simplefin-id:` and `simplefin-key:` on the `open`
 directives of the `--ledger` (or `--existing`) ledger, so `--account`,
 `--currency` and `--invert-sign` do not apply, and `--balance` is refused. See
 [SimpleFIN Import](../guides/importing.md#simplefin-import).
@@ -196,7 +196,7 @@ rledger extract ~/simplefin/ --existing ledger.beancount --timezone America/New_
 ```
 
 A saved SimpleFIN `/accounts` response, or a `simplefin` CLI directory, is
-recognized by its structure; every account mapped with `simplefin-id:` on its
+recognized by its structure; every account mapped with `simplefin-id:` and `simplefin-key:` on its
 `open` imports at once, as provisional entries with `^simplefin-<key>/<id>`
 links and `transacted:` dates. The feed's balance is checked against the
 ledger as a warning, never written as a `balance` assertion. See

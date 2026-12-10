@@ -250,9 +250,9 @@ rledger extract simplefin.json --existing ledger.beancount --timezone America/Ne
 
 A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
 directory) is detected by its structure. Its accounts map from `simplefin-id:`
-on each `open` in the `--existing` (or `--ledger`) ledger; `simplefin-key:`,
-`simplefin-invert: TRUE`, `simplefin-currency:` and `simplefin-ignore: TRUE`
-refine that. Entries carry `^simplefin-<key>/<id>` links and `transacted:`
+plus a required `simplefin-key:` on each `open` in the `--existing` (or
+`--ledger`) ledger; `simplefin-invert: TRUE`, `simplefin-currency:` and
+`simplefin-ignore: TRUE` refine that. Entries carry `^simplefin-<key>/<id>` links and `transacted:`
 dates; the feed balance is a warning-only check, never a `balance` directive.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the

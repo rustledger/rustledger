@@ -210,18 +210,8 @@ fn test_scenario_01_v1_and_v2_give_identical_entries() {
 #[test]
 fn test_scenario_02_account_id_with_spaces() {
     let input = scenario("02-account-id-with-spaces").join("response.json");
-    // Mapped by the exact id; without a key, the link encodes the id.
-    let dir = Dir::new(&ledger(
-        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"Demo Savings\"\n",
-    ));
-    let run = dir.extract(&input, &[]).ok();
-    assert!(
-        run.out().contains("^simplefin-Demo_20Savings/1796889600"),
-        "{}",
-        run.stdout
-    );
-    assert_eq!(dir.check_with(&run.stdout).code, 0);
-    // With a key, the key.
+    // Mapped by the exact id, spaces and all; the link uses the key, which
+    // has none.
     let dir = Dir::new(&ledger(
         "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"Demo Savings\"\n  simplefin-key: \"demo\"\n",
     ));
@@ -231,9 +221,22 @@ fn test_scenario_02_account_id_with_spaces() {
         "{}",
         run.stdout
     );
+    assert_eq!(dir.check_with(&run.stdout).code, 0);
+    // Without a key the account is refused, with a key to add (decision 20):
+    // a link is permanent, so its key is never derived.
+    let run = Dir::new(&ledger(
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"Demo Savings\"\n",
+    ))
+    .extract(&input, &[])
+    .failed();
+    run.stderr_has(
+        "Assets:Savings: `simplefin-key:` is required on every mapped account, since each link \
+         it imports carries it and a link is permanent; add e.g. `simplefin-key: \"savings\"`",
+    );
+    assert_eq!(run.stdout, "");
     // Ids match exactly: a different case is not the account.
     let dir = Dir::new(&ledger(
-        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"demo savings\"\n",
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"demo savings\"\n  simplefin-key: \"demo\"\n",
     ));
     let run = dir.extract(&input, &[]).ok();
     run.stderr_has(
@@ -301,8 +304,8 @@ fn test_scenario_04_rotated_id_is_flagged_not_duplicated() {
 #[test]
 fn test_scenario_05_mirror_transaction_imports_on_both_accounts() {
     let dir = Dir::new(&ledger(
-        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-CHK\"\n\
-         2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-SAVINGS\"\n",
+        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-CHK\"\n  simplefin-key: \"chk\"\n\
+         2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-SAVINGS\"\n  simplefin-key: \"savings\"\n",
     ));
     let run = dir
         .extract(
@@ -320,7 +323,7 @@ fn test_scenario_05_mirror_transaction_imports_on_both_accounts() {
         "{}",
         run.stdout
     );
-    assert!(run.out().contains("^simplefin-ACT-SAVINGS/TRN-w-1-mirror"));
+    assert!(run.out().contains("^simplefin-savings/TRN-w-1-mirror"));
 }
 
 #[test]
@@ -328,7 +331,7 @@ fn test_scenario_06_wrong_sign_with_and_without_invert() {
     let input = scenario("06-wrong-sign").join("response.json");
     let card = |extra: &str| {
         ledger(&format!(
-            "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n{extra}"
+            "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n{extra}"
         ))
     };
     let as_is = Dir::new(&card("")).extract(&input, &[]).ok();
@@ -355,13 +358,17 @@ fn test_scenario_07_missing_and_url_currency() {
     let input = scenario("07-currency-missing-and-url").join("response.json");
     let accounts = |nocur: &str, pts: &str| {
         ledger(&format!(
-            "2020-01-01 open Assets:Spending\n  simplefin-id: \"ACT-NOCUR\"\n{nocur}\
-             2020-01-01 open Assets:Points\n  simplefin-id: \"ACT-PTS\"\n{pts}"
+            "2020-01-01 open Assets:Spending\n  simplefin-id: \"ACT-NOCUR\"\n  simplefin-key: \"spending\"\n{nocur}\
+             2020-01-01 open Assets:Points\n  simplefin-id: \"ACT-PTS\"\n  simplefin-key: \"points\"\n{pts}"
         ))
     };
     // No silent default: an error naming each account.
     let run = Dir::new(&accounts("", "")).extract(&input, &[]).failed();
     run.stderr_has("Assets:Spending: simplefin account \"ACT-NOCUR\" (Spending) has no usable currency (it gives \"\")");
+    // Both fixes are named.
+    run.stderr_has(
+        "add `simplefin-currency: \"…\"` to the `open` of Assets:Spending, or `simplefin-ignore: TRUE` to skip it",
+    );
     run.stderr_has(
         "Assets:Points: simplefin account \"ACT-PTS\" (Rewards Points) has no usable currency \
          (it gives \"https://example-bank.test/currency/points\")",
@@ -520,8 +527,8 @@ fn test_scenario_12_zero_amount_skipped_and_holdings_parse() {
 #[test]
 fn test_scenario_13_partial_errors_and_optional_fields() {
     let dir = Dir::new(&ledger(
-        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-OK\"\n\
-         2020-01-01 open Assets:Union USD\n  simplefin-id: \"ACT-UNION\"\n",
+        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"ACT-OK\"\n  simplefin-key: \"ok\"\n\
+         2020-01-01 open Assets:Union USD\n  simplefin-id: \"ACT-UNION\"\n  simplefin-key: \"union\"\n",
     ));
     let run = dir
         .extract(
@@ -566,7 +573,7 @@ fn test_scenario_14_cli_literal_newline_is_read_and_reported() {
 #[test]
 fn test_unmapped_account_is_reported_and_mapped_one_imports() {
     let run = Dir::new(&ledger(
-        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-A\"\n",
+        "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-A\"\n  simplefin-key: \"a\"\n",
     ))
     .extract(
         &scenario("03-same-id-two-accounts").join("response.json"),

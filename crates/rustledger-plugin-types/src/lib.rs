@@ -1467,47 +1467,20 @@ pub fn id_link(prefix: &str, raw: &str) -> Option<String> {
 /// transaction on any date.
 #[must_use]
 pub fn wasm_id_link(importer: &str, raw: &str) -> Option<String> {
+    use std::fmt::Write as _;
     if importer.is_empty() {
         return None;
     }
-    let name = link_namespace_name(importer);
-    id_link(&format!("{WASM_ID_LINK_PREFIX}{name}/"), raw)
-}
-
-/// Encode `name` **injectively** into the link charset, for the part of an
-/// id link that names a namespace (`wasm-<importer>/…`,
-/// `simplefin-<account>/…`).
-///
-/// ASCII letters (case kept), digits, `-` and `.` are kept, and every other
-/// byte, `_` and `/` included, becomes `_` and two hex digits: `My Bank` is
-/// `My_20Bank`, `a/b` is `a_2Fb`, `a_b` is `a_5Fb`. Two different names
-/// therefore never encode alike, and the result never contains `/`, which
-/// ends the namespace in a link. Empty in, empty out.
-///
-/// The one encoder for namespace names: [`wasm_id_link`] uses it for an
-/// importer's name, and the `SimpleFIN` converter for an account id whose
-/// `open` sets no `simplefin-key:` (#3397).
-///
-/// ```
-/// use rustledger_plugin_types::link_namespace_name;
-///
-/// assert_eq!(link_namespace_name("Demo Savings"), "Demo_20Savings");
-/// assert_eq!(link_namespace_name("ACT-1.2"), "ACT-1.2");
-/// assert_ne!(link_namespace_name("a b"), link_namespace_name("a-b"));
-/// ```
-#[must_use]
-pub fn link_namespace_name(name: &str) -> String {
-    use std::fmt::Write as _;
-    let mut encoded = String::with_capacity(name.len());
-    for byte in name.bytes() {
+    let mut name = String::with_capacity(importer.len());
+    for byte in importer.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
-            encoded.push(char::from(byte));
+            name.push(char::from(byte));
         } else {
             // Infallible: writing to a String.
-            let _ = write!(encoded, "_{byte:02X}");
+            let _ = write!(name, "_{byte:02X}");
         }
     }
-    encoded
+    id_link(&format!("{WASM_ID_LINK_PREFIX}{name}/"), raw)
 }
 
 /// Wire-format output returned from a WASM importer's

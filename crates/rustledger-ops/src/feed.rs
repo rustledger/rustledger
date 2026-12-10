@@ -8,7 +8,7 @@
 //! ```beancount
 //! 2024-01-01 open Liabilities:Card USD
 //!   simplefin-id: "ACT-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-//!   simplefin-key: "card"        ; optional: the account's part of its links
+//!   simplefin-key: "card"        ; required: the account's part of its links
 //!   simplefin-invert: TRUE       ; optional: the source reports the wrong sign
 //!   simplefin-currency: "PTS"    ; optional: the source gives no usable currency
 //!   simplefin-ignore: TRUE       ; optional: never import this account
@@ -21,10 +21,11 @@
 //! Feed entries carry one link per transaction, `^<source>-<key>/<id>`
 //! ([`feed_id_link`]), scoped to the account because a source's ids are
 //! only unique within one account (the `SimpleFIN` spec allows the same id
-//! in two accounts). The key is the account's `<source>-key:` or, without
-//! one, the source's account id encoded injectively into the link charset
-//! ([`rustledger_plugin_types::link_namespace_name`]), so two derived keys
-//! never collide; two keys that do collide are reported, never merged.
+//! in two accounts). The key is the account's `<source>-key:`, which every
+//! mapped account must have: a link is permanent once written, so its key is
+//! the user's choice, never derived. An account without one is refused with
+//! a suggested key ([`suggested_link_key`]), and two accounts with the same
+//! key are refused too.
 //!
 //! `rledger verify` reads only the `simplefin-id:` keys, for feed coverage
 //! (`settlement::simplefin_ids`); this module is the full mapping.
@@ -71,22 +72,25 @@ pub fn feed_id_link(source: &str, key: &str, id: &str) -> Option<String> {
     crate::dedup::id_link(&feed_link_namespace(source, key), id)
 }
 
-/// The key an account without a `<source>-key:` gets: its source id,
-/// encoded injectively into the link charset
-/// ([`rustledger_plugin_types::link_namespace_name`]). `None` for an empty
-/// id.
+/// A `<source>-key:` to suggest for a ledger account that has none.
+///
+/// The account's last component, lowercased, with every character outside
+/// the link charset as `-` (`Liabilities:Card:Cashback` suggests
+/// `cashback`). `None` when nothing usable is left. Only a suggestion in an
+/// error message: the key is the user's to write, since every link carries
+/// it.
 ///
 /// ```
-/// use rustledger_ops::feed::derived_link_key;
+/// use rustledger_ops::feed::suggested_link_key;
 ///
-/// assert_eq!(derived_link_key("ACT-0001").as_deref(), Some("ACT-0001"));
-/// assert_eq!(derived_link_key("Demo Savings").as_deref(), Some("Demo_20Savings"));
-/// assert_eq!(derived_link_key(""), None);
+/// assert_eq!(suggested_link_key("Liabilities:Card:Cashback").as_deref(), Some("cashback"));
+/// assert_eq!(suggested_link_key("Assets:Joint Account").as_deref(), Some("joint-account"));
 /// ```
 #[must_use]
-pub fn derived_link_key(source_account_id: &str) -> Option<String> {
-    (!source_account_id.is_empty())
-        .then(|| rustledger_plugin_types::link_namespace_name(source_account_id))
+pub fn suggested_link_key(account: &str) -> Option<String> {
+    let last = account.rsplit(':').next().unwrap_or(account);
+    let slug = crate::dedup::id_link("", &last.to_lowercase())?.replace('/', "-");
+    is_valid_link_key(&slug).then_some(slug)
 }
 
 /// Whether `key` may be written as a `<source>-key:`.
@@ -106,8 +110,7 @@ pub struct FeedAccount {
     pub account: String,
     /// The source's id for the account (`<source>-id:`), matched exactly.
     pub source_id: String,
-    /// The account's part of its links: `<source>-key:`, or derived from
-    /// the id ([`derived_link_key`]).
+    /// The account's part of its links, its `<source>-key:`.
     pub key: String,
     /// `<source>-invert: TRUE`: negate every amount and the balance.
     pub invert: bool,
@@ -250,11 +253,14 @@ impl FeedAccountMap {
                     continue;
                 }
                 None => {
-                    let Some(key) = derived_link_key(&source_id) else {
-                        problems.push(format!("{account}: `{id_key}:` is empty"));
-                        continue;
-                    };
-                    key
+                    let example =
+                        suggested_link_key(&account).unwrap_or_else(|| "short-name".to_string());
+                    problems.push(format!(
+                        "{account}: `{key_key}:` is required on every mapped account, since \
+                         each link it imports carries it and a link is permanent; add e.g. \
+                         `{key_key}: \"{example}\"` (letters, digits, `-`, `_` and `.`)"
+                    ));
+                    continue;
                 }
             };
             map.mapped.push(FeedAccount {
@@ -411,7 +417,13 @@ mod tests {
                     ("simplefin-invert", MetaValue::Bool(true)),
                 ],
             ),
-            open("Assets:Savings", &[("simplefin-id", s("Demo Savings"))]),
+            open(
+                "Assets:Savings",
+                &[
+                    ("simplefin-id", s("Demo Savings")),
+                    ("simplefin-key", s("demo")),
+                ],
+            ),
             open(
                 "Assets:Old",
                 &[
@@ -429,7 +441,7 @@ mod tests {
         assert_eq!(card.account, "Liabilities:Card");
         assert_eq!(card.key, "card");
         assert!(card.invert);
-        assert_eq!(map.get("Demo Savings").unwrap().key, "Demo_20Savings");
+        assert_eq!(map.get("Demo Savings").unwrap().key, "demo");
         assert!(map.get("demo savings").is_none(), "ids match exactly");
         assert_eq!(map.excluded("ACT-2").unwrap().why, Exclusion::Ignored);
         assert_eq!(
@@ -450,8 +462,18 @@ mod tests {
                 "Assets:B",
                 &[("simplefin-id", s("ACT-2")), ("simplefin-key", s("bank"))],
             ),
-            open("Assets:C", &[("simplefin-id", s("ACT-9"))]),
-            open("Assets:D", &[("simplefin-id", s("ACT-9"))]),
+            open(
+                "Assets:C",
+                &[("simplefin-id", s("ACT-9")), ("simplefin-key", s("c"))],
+            ),
+            open(
+                "Assets:D",
+                &[("simplefin-id", s("ACT-9")), ("simplefin-key", s("d"))],
+            ),
+            open(
+                "Liabilities:Card:Joint Card",
+                &[("simplefin-id", s("ACT-7"))],
+            ),
             open(
                 "Assets:E",
                 &[("simplefin-id", s("ACT-5")), ("simplefin-key", s("a/b"))],
@@ -477,6 +499,13 @@ mod tests {
         );
         assert!(
             all.contains("Assets:F: `simplefin-invert:` must be TRUE or FALSE"),
+            "{all}"
+        );
+        // Decision 20: no derived key; the error suggests one.
+        assert!(
+            all.contains(
+                "Liabilities:Card:Joint Card: `simplefin-key:` is required on every mapped account"
+            ) && all.contains("add e.g. `simplefin-key: \"joint-card\"`"),
             "{all}"
         );
     }

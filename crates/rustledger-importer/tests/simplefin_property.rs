@@ -89,7 +89,7 @@ fn ledger_opens(feed: &Value) -> String {
         String::from("2020-01-01 open Expenses:Unknown\n2020-01-01 open Income:Unknown\n");
     for (i, a) in feed["accounts"].as_array().unwrap().iter().enumerate() {
         text.push_str(&format!(
-            "2020-01-01 open Assets:Feed{i} USD\n  simplefin-id: {}\n",
+            "2020-01-01 open Assets:Feed{i} USD\n  simplefin-id: {}\n  simplefin-key: \"feed{i}\"\n",
             a["id"]
         ));
     }

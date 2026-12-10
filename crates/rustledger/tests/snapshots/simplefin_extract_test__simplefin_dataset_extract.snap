@@ -506,7 +506,7 @@ expression: run.stdout
   transacted: 2026-11-27
   Liabilities:Card:Rewards    -63.24 USD
   Expenses:Unknown
-2026-12-01 * "Interest" "INTEREST PAYMENT" ^simplefin-ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6/TRN-03b712ce-609c-4aab-940d-349ad11991e9
+2026-12-01 * "Interest" "INTEREST PAYMENT" ^simplefin-share/TRN-03b712ce-609c-4aab-940d-349ad11991e9
   transacted: 2026-12-01
   Assets:Bank:ShareSavings     10.27 USD
   Income:Unknown

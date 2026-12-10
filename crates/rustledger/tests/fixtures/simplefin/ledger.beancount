@@ -24,9 +24,9 @@ option "operating_currency" "USD"
   simplefin-id: "ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3"
   simplefin-key: "travel"
 
-; No `simplefin-key:`: its links use the account id.
 2026-01-01 open Assets:Bank:ShareSavings USD
   simplefin-id: "ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6"
+  simplefin-key: "share"
 
 2026-01-01 open Liabilities:Card:Rewards USD
   simplefin-id: "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"

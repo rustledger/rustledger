@@ -259,12 +259,13 @@ ledger is `--ledger`, or `--existing` when there is no `--ledger`.
 | Key | Meaning |
 |---|---|
 | `simplefin-id:` | The SimpleFIN account id, matched exactly. Ids can contain spaces (`"Demo Savings"`). |
-| `simplefin-key:` | Optional. The account's short key in its links, `^simplefin-<key>/<id>`: letters, digits, `-`, `_` and `.`. Without it, the key is the account id, with every other character written as `_` and its hex code (`Demo Savings` becomes `Demo_20Savings`). |
+| `simplefin-key:` | **Required.** The account's short key in its links, `^simplefin-<key>/<id>`: letters, digits, `-`, `_` and `.`. A link is permanent once written, so the key is never derived: an account mapped without one is refused, and the error suggests one from the account's last component. Two accounts with the same key are an error. |
 | `simplefin-invert: TRUE` | Negate every amount and the balance. For institutions that report the wrong sign (a card's charges as positive). |
 | `simplefin-currency:` | The commodity for an account whose SimpleFIN currency is empty or a custom-currency URL. Without it, such an account is an error naming it: there is no default currency. |
 | `simplefin-ignore: TRUE` | Import nothing for this account. A `close` directive does the same. |
 
-Two accounts with the same `simplefin-id:` or the same link key are an error.
+Two accounts with the same `simplefin-id:` or the same `simplefin-key:` are an
+error.
 A SimpleFIN account no `open` maps is reported, with the line to add. A mapped
 account missing from the file is reported as *not refreshed*, not as closed:
 accounts drop out of a feed, and a failed connection leaves its accounts out.
@@ -292,6 +293,8 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
   statement link: the entry stays provisional until a statement settles it.
 - **Narration** is the description; **payee** is the cleaned payee when
   SimpleFIN sends one.
+- **Memo** becomes `memo:` metadata only when it adds something: non-empty and
+  different from both the description and the payee (ignoring case).
 - **Contra account**: `Expenses:Unknown` or `Income:Unknown` by sign, or what
   the `importers.toml` entry's `mappings`, `default_expense`,
   `default_income` and `use_merchant_dict` say. `--suggest-categories` and

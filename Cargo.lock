@@ -2965,6 +2965,7 @@ dependencies = [
  "agcli",
  "anyhow",
  "bigdecimal",
+ "blake3",
  "clap",
  "clap_complete",
  "clap_complete_nushell",

@@ -323,8 +323,8 @@ Experimental: runs `verify`'s check and, for each statement in scope that
 would settle (all or nothing), adds the statement's `^link` to the header
 line of every entry it settles that lacks it, keeping every other byte of
 every file. Without `--write` it prints a unified diff per file and writes
-nothing. `--write` refuses if a file changed since it was loaded, writes
-atomically, and re-verifies afterwards. It never writes a statement's
+nothing. `--write` changes every file or none (backup, staged writes, a
+content-hash re-check, rollback on any failure) and re-verifies. It never writes a statement's
 `document` or closing `balance`; when one is missing it prints what to add.
 Exit codes as `verify`'s (2 also when a write is refused or fails).
 `ag-rledger` does not offer it.

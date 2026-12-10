@@ -63,16 +63,25 @@ All other bytes stay exactly as they were, in every file. That includes line
 endings (CRLF too), comments, spacing and the order of entries. `settle` edits
 an included file only when one of its entries needs a link.
 
-`--write` makes the change safely:
+`--write` changes every file or none, the way `rledger split` and `merge`
+do:
 
-- Each changed file is written to a temporary file next to it, with the
-  original's permissions, and then renamed over the original.
-- If any file changed on disk since `settle` loaded it, `settle` writes
-  nothing and says which file changed.
-- Afterwards it loads the ledger again and checks the result. Each settled
-  statement must report all its entries linked, and the ledger must have no
-  error it did not have before. If that check fails, `settle` reports it and
-  exits with code 2.
+- It copies each file it will change into a backup directory,
+  `.rledger-backup/<time>-settle/` next to the ledger, and says where.
+- It writes each new file to a temporary file next to the original, with
+  the original's permissions.
+- It checks that no file changed on disk since `settle` loaded it (by
+  content hash). If one did, it writes nothing and says which file.
+- It renames all the new files into place.
+- It loads the ledger again and checks the result. Each settled statement
+  must report all its entries linked, and the ledger must have no error it
+  did not have before.
+
+If any step fails, including a rename part way through or that last check,
+every file is put back exactly as it was, and `settle` exits with code 2.
+A statement chain that is broken around a statement (a gap, or an opening
+balance that does not match) does not stop that statement from settling;
+the break is still reported.
 
 `settle` never writes a statement's `document` or its closing `balance`
 assertion. If one is missing, the report shows what to add:

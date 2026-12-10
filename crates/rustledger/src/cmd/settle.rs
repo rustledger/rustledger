@@ -13,12 +13,15 @@
 //! - Without `--write` it prints the change as a unified diff per file and
 //!   writes nothing (the ledger is loaded without the parse cache, as verify
 //!   loads it).
-//! - With `--write` it applies the change through
-//!   [`rustledger_loader::source_edit`]: only the files that need a link,
-//!   each written atomically, all refused if any changed since it was
-//!   loaded. It then loads and verifies the ledger again and confirms each
-//!   settled statement now reports every one of its entries linked and that
-//!   the ledger has no new error. A failed confirmation is an error (exit 2).
+//! - With `--write` it plans the edits with
+//!   [`rustledger_loader::source_edit`] (only the files that need a link)
+//!   and writes them all or nothing through the swap `rledger split` and
+//!   `merge` use: every original backed up, every new file staged, every
+//!   original re-checked by content hash, then all renamed into place. It
+//!   then loads and verifies the ledger again and confirms each settled
+//!   statement reports every one of its entries linked and that the ledger
+//!   has no new error. A failed rename or confirmation restores every
+//!   original and is an error (exit 2).
 //! - It never writes a statement's `document` or closing `balance`
 //!   assertion: when one is missing, the report says what to add.
 //!
@@ -27,13 +30,14 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use rustledger_loader::source_edit::{self, FileLinkEdit};
+use rustledger_loader::source_edit::{self, FileEdit};
 use rustledger_ops::settlement::{self, StatementReport, VerifyReport};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use super::swap;
 use super::verify::{self, Verified};
 
 /// Arguments of `rledger settle` (experimental; its help text is on the
@@ -71,7 +75,7 @@ const NOT_SETTLED: u8 = 1;
 pub struct Plan {
     verified: Verified,
     /// The planned edits, one per file that changes.
-    edits: Vec<FileLinkEdit>,
+    edits: Vec<FileEdit>,
     /// Per statement that settles: its link and how many of its entries get
     /// it now.
     linking: Vec<(String, usize)>,
@@ -95,7 +99,7 @@ impl Plan {
 
     /// The planned edits, one per file that changes.
     #[must_use]
-    pub fn edits(&self) -> &[FileLinkEdit] {
+    pub fn edits(&self) -> &[FileEdit] {
         &self.edits
     }
 }
@@ -127,7 +131,7 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
     verify::write_text(out, plan.report(), title)?;
     write_plan(out, &plan)?;
     let ok = if args.write && plan.changes_files() {
-        let after = apply(&plan)?;
+        let settled = apply(&plan)?;
         let files = plan.edits.len();
         let links: usize = plan.linking.iter().map(|(_, n)| n).sum();
         writeln!(
@@ -139,7 +143,14 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
                 .collect::<Vec<_>>()
                 .join(", ")
         )?;
-        after.ok
+        if let Some(dir) = &settled.backup_dir {
+            writeln!(
+                out,
+                "The original files are backed up in {}.",
+                dir.display()
+            )?;
+        }
+        settled.report.ok
     } else {
         if plan.changes_files() {
             writeln!(
@@ -223,18 +234,62 @@ pub fn plan(args: &Args) -> Result<Plan> {
     })
 }
 
-/// Write the plan's edits, then load and verify the ledger again and
-/// confirm the result. Returns the report after writing.
+/// What `--write` did.
+#[derive(Debug)]
+pub struct Settled {
+    /// The verify report of the ledger as written.
+    pub report: VerifyReport,
+    /// Where the originals were backed up.
+    pub backup_dir: Option<PathBuf>,
+}
+
+/// Write the plan's edits all or nothing, then confirm the result.
+///
+/// The write goes through the swap `rledger split` and `merge` use
+/// (`swap::replace_files`): every original backed up, every new file staged,
+/// every original re-checked by content hash, then all renamed into place.
+/// Then the ledger is loaded and verified again; a failing confirmation, like
+/// a failing rename, restores every original.
 ///
 /// # Errors
 ///
-/// When a file changed since it was loaded (nothing is written then), a
-/// write fails, or the confirmation fails: a settled statement no longer
-/// reports every entry linked, or the ledger has an error it did not have.
-pub fn apply(plan: &Plan) -> Result<VerifyReport> {
-    source_edit::write_planned(&plan.edits).context("settle wrote nothing")?;
+/// When a file changed since it was loaded or a write fails (nothing is
+/// changed then), or the confirmation fails (the originals are restored):
+/// the ledger no longer loads, a settled statement does not report every
+/// entry linked, or the ledger has an error it did not have.
+pub fn apply(plan: &Plan) -> Result<Settled> {
+    let files = plan
+        .edits
+        .iter()
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.original.clone().into_bytes(),
+                e.edit.text.clone(),
+            )
+        })
+        .collect();
+    let mut report = None;
+    let applied = swap::replace_files(files, plan.base.clone(), "settle", |phase| match phase {
+        swap::Phase::BackedUp => Ok(()),
+        swap::Phase::Swapped => {
+            report = Some(confirm(plan)?);
+            Ok(())
+        }
+    })
+    .context("settle did not add the links")?;
+    let report = report.context("the written ledger was not checked")?;
+    Ok(Settled {
+        report,
+        backup_dir: applied.backup_dir,
+    })
+}
+
+/// Load and verify the ledger as written, and confirm each settled
+/// statement reports every entry linked and the ledger has no new error.
+fn confirm(plan: &Plan) -> Result<VerifyReport> {
     let after = verify::verify_file(&plan.args).context(
-        "settle wrote the links, but the ledger no longer loads; this should be impossible, please report it",
+        "the ledger with the links no longer loads; this should be impossible, please report it",
     )?;
     let mut problems = Vec::new();
     for (link, _) in &plan.linking {
@@ -266,7 +321,7 @@ pub fn apply(plan: &Plan) -> Result<VerifyReport> {
     }
     if !problems.is_empty() {
         bail!(
-            "settle wrote the links, but checking the ledger again failed; this should be impossible, please report it:\n  {}",
+            "checking the ledger with the links failed; this should be impossible, please report it:\n  {}",
             problems.join("\n  ")
         );
     }
@@ -310,11 +365,165 @@ fn write_plan<W: Write>(out: &mut W, plan: &Plan) -> std::io::Result<()> {
 }
 
 /// A unified diff of one file's edit, one line of context.
-fn write_diff<W: Write>(out: &mut W, name: &str, e: &FileLinkEdit) -> std::io::Result<()> {
+fn write_diff<W: Write>(out: &mut W, name: &str, e: &FileEdit) -> std::io::Result<()> {
     let diff = similar::TextDiff::from_lines(e.original.as_str(), e.edit.text.as_str());
     write!(
         out,
         "{}",
         diff.unified_diff().context_radius(1).header(name, name)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A two-file ledger in `dir` whose one balance-only statement settles
+    /// an entry in each file: the main file and an included one.
+    fn two_file_ledger(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir.join("statements")).unwrap();
+        fs::write(
+            dir.join("statements/bank-2026-11.json"),
+            r#"{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {"source": "manual", "account": "bank"},
+  "period": {"start": "2026-11-01", "end": "2026-11-30"},
+  "opening_balance": {"amount": "0.00", "currency": "USD"},
+  "closing_balance": {"amount": "30.00", "currency": "USD"}
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("sub.beancount"),
+            "2026-11-20 * \"In the include\" ; keep\r\n  Assets:Bank  20.00 USD\r\n  Income:Other\r\n",
+        )
+        .unwrap();
+        let main = dir.join("main.beancount");
+        fs::write(
+            &main,
+            "include \"sub.beancount\"\n\
+             2026-01-01 open Assets:Bank USD\n\
+             2026-01-01 open Income:Other\n\n\
+             2026-11-10 * \"In main\"\n  Assets:Bank  10.00 USD\n  Income:Other\n\n\
+             2026-11-30 document Assets:Bank \"statements/bank-2026-11.json\" ^stmt-bank-2026-11\n  \
+               statement-start: 2026-11-01\n\n\
+             2026-12-01 balance Assets:Bank  30.00 USD\n  \
+               statement: \"stmt-bank-2026-11\"\n",
+        )
+        .unwrap();
+        main
+    }
+
+    fn write_args(main: &Path) -> Args {
+        Args {
+            file: Some(main.to_path_buf()),
+            account: None,
+            statement: None,
+            date_tolerance: 3,
+            write: true,
+        }
+    }
+
+    /// Every ledger file's bytes.
+    fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        ["main.beancount", "sub.beancount"]
+            .iter()
+            .map(|n| (dir.join(n), fs::read(dir.join(n)).unwrap()))
+            .collect()
+    }
+
+    /// The files in `dir` other than the ledger, its statements and the
+    /// backup: temporaries left behind.
+    fn strays(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                !matches!(
+                    n.as_str(),
+                    "main.beancount" | "sub.beancount" | "statements" | ".rledger-backup"
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_apply_writes_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let plan = plan(&write_args(&main)).unwrap();
+        assert_eq!(plan.edits().len(), 2);
+        let settled = apply(&plan).unwrap();
+        assert!(settled.report.ok);
+        assert!(settled.backup_dir.is_some());
+        let main_text = fs::read_to_string(&main).unwrap();
+        assert!(
+            main_text.contains("\"In main\" ^stmt-bank-2026-11\n"),
+            "{main_text}"
+        );
+        let sub_text = fs::read_to_string(dir.path().join("sub.beancount")).unwrap();
+        assert!(
+            sub_text.contains("\"In the include\" ^stmt-bank-2026-11 ; keep\r\n"),
+            "{sub_text}"
+        );
+        assert!(strays(dir.path()).is_empty(), "{:?}", strays(dir.path()));
+    }
+
+    #[test]
+    fn test_apply_file_changed_after_staging_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let before = contents(dir.path());
+        let plan = plan(&write_args(&main)).unwrap();
+        let sub = dir.path().join("sub.beancount");
+        let changed = format!(
+            "{}; edited meanwhile\r\n",
+            fs::read_to_string(&sub).unwrap()
+        );
+        let hook_sub = sub.clone();
+        let hook_text = changed.clone();
+        let _hook = swap::inject(move |point| {
+            if matches!(point, swap::Fault::BeforeRename) {
+                fs::write(&hook_sub, &hook_text).unwrap();
+            }
+            Ok(())
+        });
+        let err = apply(&plan).unwrap_err();
+        assert!(format!("{err:#}").contains("changed on disk"), "{err:#}");
+        // Nothing of settle's was written: the main file is byte-identical
+        // to the original, and the include keeps the outside edit.
+        assert_eq!(fs::read(&main).unwrap(), before[0].1);
+        assert_eq!(fs::read_to_string(&sub).unwrap(), changed);
+        assert!(strays(dir.path()).is_empty(), "{:?}", strays(dir.path()));
+    }
+
+    #[test]
+    fn test_apply_rename_failing_part_way_restores_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let before = contents(dir.path());
+        let plan = plan(&write_args(&main)).unwrap();
+        // The first rename succeeds, the second fails.
+        let mut renames = 0;
+        let _hook = swap::inject(move |point| {
+            if let swap::Fault::Rename(target) = point {
+                renames += 1;
+                if renames == 2 {
+                    anyhow::bail!("injected rename failure on {}", target.display());
+                }
+            }
+            Ok(())
+        });
+        let err = apply(&plan).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("injected rename failure"),
+            "{err:#}"
+        );
+        // The file already renamed into place was restored from the backup.
+        assert_eq!(contents(dir.path()), before);
+        assert!(strays(dir.path()).is_empty(), "{:?}", strays(dir.path()));
+    }
 }

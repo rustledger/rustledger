@@ -43,7 +43,7 @@
 //! Everything here is pure: the caller loads the ledger and reads each
 //! statement's evidence file, and gets a typed [`VerifyReport`] back. Nothing
 //! is written here: `rledger settle` adds the statement links, for the entries
-//! [`StatementReport::settles`] names, through the parser's `link_edit`.
+//! [`StatementReport::settles`] names, through the parser's `header_edit`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

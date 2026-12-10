@@ -1241,6 +1241,21 @@ impl Transaction {
             .filter_map(Link::cast)
     }
 
+    /// Whether the header has beancount's shape: its date, one flag, then
+    /// strings, then tags and links, with no defect by `txn_header`'s rule
+    /// (the one the parser reports header errors by). Every narrow header
+    /// edit (`header_edit`) requires it: in a recovered, malformed header no
+    /// token is sure to mean what it would in a well-formed one.
+    #[must_use]
+    pub fn has_well_formed_header(&self) -> bool {
+        let tokens = self
+            .header_kinds()
+            .map(|(k, r, _)| (k, usize::from(r.start())..usize::from(r.end())));
+        super::txn_header::first_header_defect(tokens).is_none()
+            && self.date_text().is_some()
+            && self.flag_found().is_some()
+    }
+
     /// Where a link added to this transaction goes: the end of the header
     /// line's last token (its narration, payee, last tag or link, or its flag
     /// when nothing follows the flag), so before any blanks, a trailing `;`
@@ -1253,13 +1268,13 @@ impl Transaction {
     /// sure to read back as a link of this transaction.
     #[must_use]
     pub fn link_insertion_offset(&self) -> Option<rowan::TextSize> {
+        if !self.has_well_formed_header() {
+            return None;
+        }
         let tokens: Vec<_> = self
             .header_kinds()
             .map(|(k, r, _)| (k, usize::from(r.start())..usize::from(r.end())))
             .collect();
-        if super::txn_header::first_header_defect(tokens.iter().cloned()).is_some() {
-            return None;
-        }
         let flag = self.flag_found().map(|((_, range, _), _)| range);
         let (kind, range) = tokens.iter().rev().find(|(k, _)| {
             !matches!(

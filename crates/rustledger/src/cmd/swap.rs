@@ -1,5 +1,9 @@
 //! Writing a verified plan: new files alongside the originals, a backup, and
-//! one commit point.
+//! one commit point. Shared by `rledger split` / `merge` (`restructure`) and
+//! `rledger settle`, which replaces existing files only (every write is one
+//! of the plan's originals): a rename that fails part way restores the
+//! originals already replaced from the backup, so no run leaves a ledger half
+//! written.
 //!
 //! The originals that will change are copied into a backup directory first.
 //! Then every new file is written to a temporary name next to its target.
@@ -26,7 +30,7 @@
 //! immediately before the first rename, so an edit made while the backup and
 //! the temporaries were being written and flushed is not overwritten.
 
-use super::Refusal;
+use super::restructure::{Refusal, code};
 use anyhow::{Context, Result};
 use std::fs;
 use std::io::Write as _;
@@ -34,32 +38,32 @@ use std::path::{Path, PathBuf};
 
 /// What to write.
 #[derive(Debug)]
-pub(super) struct Plan {
+pub struct Plan {
     /// Files to write, with their new content. The commit file may replace an
     /// existing file; every other write must create a new one.
-    pub(super) writes: Vec<(PathBuf, String)>,
+    pub writes: Vec<(PathBuf, String)>,
     /// The write that makes the new layout live. Renamed into place last.
-    pub(super) commit: PathBuf,
+    pub commit: PathBuf,
     /// Files to delete once the commit is in place (backed up first).
-    pub(super) removes: Vec<PathBuf>,
+    pub removes: Vec<PathBuf>,
     /// Directory the backup goes under (`<dir>/.rledger-backup/...`).
-    pub(super) backup_base: PathBuf,
+    pub backup_base: PathBuf,
     /// Original contents of every file this plan replaces or removes, as read
     /// when the plan was made. The swap refuses to proceed if any has changed
     /// on disk since.
-    pub(super) originals: Vec<(PathBuf, Vec<u8>)>,
+    pub originals: Vec<(PathBuf, Vec<u8>)>,
     /// `split` or `merge`, used in the backup directory's name.
-    pub(super) operation: &'static str,
+    pub operation: &'static str,
     /// Whose permissions new files get (the file being restructured).
-    pub(super) template: PathBuf,
+    pub template: PathBuf,
     /// Unix permission bits the commit file may have at most (`merge`: the
     /// bits every merged file allows).
-    pub(super) mode_mask: Option<u32>,
+    pub mode_mask: Option<u32>,
 }
 
 /// When `apply` asks for the ledger to be verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Phase {
+pub enum Phase {
     /// The backup exists and nothing else has been touched.
     BackedUp,
     /// The new layout is in place.
@@ -69,17 +73,17 @@ pub(super) enum Phase {
 /// Whether anything (a file, a directory, or a symlink, dangling or not)
 /// occupies `path`. `Path::exists` follows symlinks, so a dangling one reads
 /// as free and `rename` would silently replace it.
-pub(super) fn occupied(path: &Path) -> bool {
+pub fn occupied(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
 /// Where the backup went.
 #[derive(Debug)]
-pub(super) struct Applied {
+pub struct Applied {
     /// `None` when the plan replaced and removed nothing.
-    pub(super) backup_dir: Option<PathBuf>,
+    pub backup_dir: Option<PathBuf>,
     /// Files the plan should have removed and could not, with why.
-    pub(super) not_removed: Vec<(PathBuf, std::io::Error)>,
+    pub not_removed: Vec<(PathBuf, std::io::Error)>,
 }
 
 /// What [`apply_recording`] did to disk, kept as it goes so a caller can say
@@ -87,24 +91,35 @@ pub(super) struct Applied {
 /// stopped — a rollback may have restored them afterwards, which the
 /// refusal's code says — and where the originals are.
 #[derive(Debug, Default)]
-pub(super) struct Touched {
+pub struct Touched {
     /// The backup directory from the moment it exists, `None` again if it
     /// was removed.
-    pub(super) backup_dir: Option<PathBuf>,
+    pub backup_dir: Option<PathBuf>,
     /// Files renamed into place.
-    pub(super) written: Vec<PathBuf>,
+    pub written: Vec<PathBuf>,
     /// Files removed.
-    pub(super) removed: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
     /// Files the plan should have removed and could not, with why.
-    pub(super) not_removed: Vec<(PathBuf, std::io::Error)>,
+    pub not_removed: Vec<(PathBuf, std::io::Error)>,
+}
+
+/// Return a [`Refusal`] with a stable code (as `restructure`'s `refuse!`).
+macro_rules! refuse {
+    ($code:expr, $($arg:tt)+) => {
+        return Err(anyhow::Error::new(Refusal::new($code, format!($($arg)+))))
+    };
 }
 
 /// Refuse a plan whose preconditions no longer hold, before touching anything.
-pub(super) fn preflight(plan: &Plan) -> Result<()> {
+///
+/// A write may replace an existing file only when it is the commit file or
+/// one of the [`Plan::originals`] (whose bytes are backed up first); any
+/// other write must create a new file.
+pub fn preflight(plan: &Plan) -> Result<()> {
     for (path, _) in &plan.writes {
-        if path != &plan.commit && occupied(path) {
+        if path != &plan.commit && !is_original(plan, path) && occupied(path) {
             refuse!(
-                super::code::TARGET_EXISTS,
+                code::TARGET_EXISTS,
                 "{} already exists; refusing to overwrite it (move it away or choose another --dir)",
                 path.display()
             );
@@ -113,13 +128,19 @@ pub(super) fn preflight(plan: &Plan) -> Result<()> {
     unchanged(plan)
 }
 
-/// Refuse if any original no longer has the bytes the plan was made from.
+/// Whether `path` is one of the plan's originals.
+fn is_original(plan: &Plan, path: &Path) -> bool {
+    plan.originals.iter().any(|(p, _)| p == path)
+}
+
+/// Refuse if any original no longer has the content the plan was made from:
+/// the BLAKE3 hash of the file on disk against that of the plan's bytes.
 fn unchanged(plan: &Plan) -> Result<()> {
     for (path, original) in &plan.originals {
         let now = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-        if &now != original {
+        if blake3::hash(&now) != blake3::hash(original) {
             refuse!(
-                super::code::CHANGED_ON_DISK,
+                code::CHANGED_ON_DISK,
                 "{} changed on disk while the plan was being checked; nothing was written",
                 path.display()
             );
@@ -134,14 +155,56 @@ fn unchanged(plan: &Plan) -> Result<()> {
 /// nothing), and once after the swap ([`Phase::Swapped`]; a failure restores
 /// the backup).
 #[cfg(test)]
-pub(super) fn apply(plan: &Plan, verify: impl FnMut(Phase) -> Result<()>) -> Result<Applied> {
+pub fn apply(plan: &Plan, verify: impl FnMut(Phase) -> Result<()>) -> Result<Applied> {
     apply_recording(plan, &mut Touched::default(), verify)
+}
+
+/// Replace existing files, all or nothing: each `(path, bytes it must still
+/// hold, new text)`. Every original is backed up under `backup_base`, every
+/// new text staged beside its file, every original re-checked by content
+/// hash, then all are renamed into place; a failing rename, or a failing
+/// `verify` (called as for [`apply_recording`]), restores every original
+/// already replaced. Used by `rledger settle`.
+///
+/// # Errors
+///
+/// When a file changed since it was read, a write fails (nothing is changed
+/// then), or `verify` fails (the originals are restored then).
+pub fn replace_files(
+    files: Vec<(PathBuf, Vec<u8>, String)>,
+    backup_base: PathBuf,
+    operation: &'static str,
+    verify: impl FnMut(Phase) -> Result<()>,
+) -> Result<Applied> {
+    let Some(commit) = files.last().map(|(p, _, _)| p.clone()) else {
+        return Ok(Applied {
+            backup_dir: None,
+            not_removed: Vec::new(),
+        });
+    };
+    let mut writes = Vec::with_capacity(files.len());
+    let mut originals = Vec::with_capacity(files.len());
+    for (path, original, new) in files {
+        writes.push((path.clone(), new));
+        originals.push((path, original));
+    }
+    let plan = Plan {
+        writes,
+        template: commit.clone(),
+        commit,
+        removes: Vec::new(),
+        backup_base,
+        originals,
+        operation,
+        mode_mask: None,
+    };
+    apply_recording(&plan, &mut Touched::default(), verify)
 }
 
 /// `apply`, also recording what the run did in `touched` as it goes — where
 /// the backup is and which files it renamed or removed — so a caller can say
 /// how far a failing write got even when `apply` rolls it back (#2721).
-pub(super) fn apply_recording(
+pub fn apply_recording(
     plan: &Plan,
     touched: &mut Touched,
     mut verify: impl FnMut(Phase) -> Result<()>,
@@ -166,7 +229,7 @@ pub(super) fn apply_recording(
             format!("could not be removed; delete {} by hand", dir.display())
         };
         return Err(e.context(Refusal::new(
-            super::code::BACKUP_INCLUDED,
+            code::BACKUP_INCLUDED,
             format!(
                 "nothing was changed: with the backup in {} the ledger no longer loads as \
                  before (an include pattern that matches the backup is the usual cause), \
@@ -195,19 +258,33 @@ pub(super) fn apply_recording(
         temps.iter().filter(|(_, t)| t != &plan.commit).collect();
     order.extend(temps.iter().filter(|(_, t)| t == &plan.commit));
     for (tmp, target) in order {
-        if let Err(e) = fs::rename(tmp, target) {
+        let renamed = fault(&Fault::Rename(target))
+            .and_then(|()| fs::rename(tmp, target).map_err(anyhow::Error::new));
+        if let Err(e) = renamed {
             let committed = placed.contains(&plan.commit);
             if !committed {
-                cleanup(&temps, &placed, &created_dirs);
+                // Undo the renames already done: an original that was
+                // replaced comes back from the backup, a new file goes.
+                let undone = undo_placed(plan, backup_dir.as_deref(), &placed);
+                cleanup(&temps, &[], &created_dirs);
                 touched.written.clear();
-                return Err(anyhow::Error::new(e).context(format!(
+                let e = e.context(format!(
                     "failed to move {} into place; nothing was changed",
                     target.display()
-                )));
+                ));
+                return Err(match undone {
+                    Ok(()) => e,
+                    Err(r) => e.context(Refusal::new(
+                        code::RESTORE_FAILED,
+                        format!(
+                            "failed to move {} into place, and restoring the files already replaced failed too ({r:#}){backup_note}",
+                            target.display()
+                        ),
+                    )),
+                });
             }
             // Unreachable in practice: the commit is renamed last.
-            return Err(anyhow::Error::new(e)
-                .context(format!("failed to move {} into place", target.display())));
+            return Err(e.context(format!("failed to move {} into place", target.display())));
         }
         placed.push(target.clone());
         touched.written.push(target.clone());
@@ -224,7 +301,7 @@ pub(super) fn apply_recording(
         let restored = restore(plan, backup_dir.as_deref(), &placed, &created_dirs);
         let (code, how) = match restored {
             Ok(()) => (
-                super::code::WRITE_ROLLED_BACK,
+                code::WRITE_ROLLED_BACK,
                 if plan.originals.is_empty() {
                     "nothing original was replaced and the output file was removed".to_string()
                 } else {
@@ -232,7 +309,7 @@ pub(super) fn apply_recording(
                 },
             ),
             Err(r) => (
-                super::code::RESTORE_FAILED,
+                code::RESTORE_FAILED,
                 format!("restoring failed too ({r:#}){backup_note}"),
             ),
         };
@@ -251,7 +328,7 @@ pub(super) fn apply_recording(
             .map(|(path, e)| format!("{}: {e}", path.display()))
             .collect();
         rustledger_plugin::notice::emit_warning(
-            super::code::FILES_NOT_REMOVED,
+            code::FILES_NOT_REMOVED,
             &format!(
                 "could not remove {} file(s) that are no longer included:\n  {}",
                 listed.len(),
@@ -344,27 +421,10 @@ fn restore(
     placed: &[PathBuf],
     created: &[PathBuf],
 ) -> Result<()> {
-    let base = &plan.backup_base;
-    for (path, _) in &plan.originals {
-        let Some(backup_dir) = backup_dir else {
-            break;
-        };
-        let saved = backup_dir.join(backup_rel(base, path));
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let tmp = path.with_file_name(format!(".{name}.rledger-restore-{}", unique_suffix()));
-        let bytes =
-            fs::read(&saved).with_context(|| format!("failed to restore {}", path.display()))?;
-        let mut f = create_private(&tmp)?;
-        f.write_all(&bytes)
-            .and_then(|()| f.sync_all())
-            .with_context(|| format!("failed to restore {}", path.display()))?;
-        // The backup copy carries the original's group and mode; so must the
-        // restored file (a plain copy would take the process's group).
-        let meta = fs::metadata(&saved)
-            .with_context(|| format!("failed to restore {}", path.display()))?;
-        copy_access(&tmp, &meta, None)?;
-        fault(&Fault::Restore(path))?;
-        fs::rename(&tmp, path).with_context(|| format!("failed to restore {}", path.display()))?;
+    if let Some(backup_dir) = backup_dir {
+        for (path, _) in &plan.originals {
+            restore_one(plan, backup_dir, path)?;
+        }
     }
     let originals: Vec<&PathBuf> = plan.originals.iter().map(|(p, _)| p).collect();
     for p in placed {
@@ -376,6 +436,47 @@ fn restore(
         let _ = fs::remove_dir(d);
     }
     Ok(())
+}
+
+/// Undo the renames done before one failed: each placed original is restored
+/// from the backup, each placed new file removed. Created directories are
+/// left to `cleanup`.
+fn undo_placed(plan: &Plan, backup_dir: Option<&Path>, placed: &[PathBuf]) -> Result<()> {
+    let mut first_error = None;
+    for p in placed.iter().rev() {
+        if is_original(plan, p) {
+            let restored = backup_dir
+                .context("no backup to restore from")
+                .and_then(|dir| restore_one(plan, dir, p));
+            if let Err(e) = restored {
+                first_error.get_or_insert(e);
+            }
+        } else {
+            let _ = fs::remove_file(p);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Put the backup copy of original `path` back in place, atomically, with
+/// the original's permissions.
+fn restore_one(plan: &Plan, backup_dir: &Path, path: &Path) -> Result<()> {
+    let saved = backup_dir.join(backup_rel(&plan.backup_base, path));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.rledger-restore-{}", unique_suffix()));
+    let bytes =
+        fs::read(&saved).with_context(|| format!("failed to restore {}", path.display()))?;
+    let mut f = create_private(&tmp)?;
+    f.write_all(&bytes)
+        .and_then(|()| f.sync_all())
+        .with_context(|| format!("failed to restore {}", path.display()))?;
+    // The backup copy carries the original's group and mode; so must the
+    // restored file (a plain copy would take the process's group).
+    let meta =
+        fs::metadata(&saved).with_context(|| format!("failed to restore {}", path.display()))?;
+    copy_access(&tmp, &meta, None)?;
+    fault(&Fault::Restore(path))?;
+    fs::rename(&tmp, path).with_context(|| format!("failed to restore {}", path.display()))
 }
 
 /// Copy every file the plan replaces or removes into a fresh backup
@@ -533,7 +634,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// for the process being killed) or a concurrent change.
 #[derive(Debug)]
 #[cfg_attr(not(test), allow(dead_code))] // read only by the tests' hooks
-pub(super) enum Fault<'a> {
+pub enum Fault<'a> {
     /// About to create this backup directory.
     ClaimBackup(&'a Path),
     /// About to write this backup copy.
@@ -542,6 +643,8 @@ pub(super) enum Fault<'a> {
     Write(&'a Path),
     /// Everything staged; about to rename the first file into place.
     BeforeRename,
+    /// About to rename the staged file for this target into place.
+    Rename(&'a Path),
     /// About to rename this restored original into place.
     Restore(&'a Path),
 }
@@ -556,7 +659,7 @@ thread_local! {
 
 /// Install `hook` for the swaps run on this thread until the guard drops.
 #[cfg(test)]
-pub(super) fn inject(hook: impl FnMut(&Fault<'_>) -> Result<()> + 'static) -> impl Drop {
+pub fn inject(hook: impl FnMut(&Fault<'_>) -> Result<()> + 'static) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {

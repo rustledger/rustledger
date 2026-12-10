@@ -66,7 +66,7 @@ pub mod merge;
 mod overlay;
 mod segment;
 pub mod split;
-mod swap;
+use super::swap;
 
 use anyhow::{Context, Result, bail};
 use std::fmt;

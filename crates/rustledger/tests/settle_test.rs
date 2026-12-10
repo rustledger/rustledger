@@ -324,10 +324,13 @@ fn test_settle_refuses_a_file_changed_since_it_was_loaded() {
     let err = rustledger::cmd::settle::apply(&plan).expect_err("must refuse");
     let message = format!("{err:#}");
     assert!(
-        message.contains("changed on disk since it was loaded"),
+        message.contains("changed on disk while the plan was being checked; nothing was written"),
         "{message}"
     );
-    assert!(message.contains("settle wrote nothing"), "{message}");
+    assert!(
+        message.contains("settle did not add the links"),
+        "{message}"
+    );
     assert_eq!(std::fs::read_to_string(&ledger).expect("read"), edited);
 }
 

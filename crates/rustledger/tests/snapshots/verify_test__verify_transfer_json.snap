@@ -36,13 +36,13 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:113",
+                "location": "ledger.beancount:116",
                 "date": "2026-10-15",
                 "transacted": "2026-10-14",
                 "amount": "1800.00",
                 "description": "Example Corp | Payroll",
                 "links": [
-                  "simplefin-checking/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852",
+                  "simplefin-checking/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a",
                   "stmt-checking-2026-10"
                 ]
               },
@@ -57,7 +57,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:124",
+                "location": "ledger.beancount:127",
                 "date": "2026-10-20",
                 "transacted": "2026-10-20",
                 "amount": "-300.00",
@@ -82,6 +82,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
             "expected": "4000.00",
             "actual": "4000.00",
             "difference": "0.00",
+            "tolerance": "0.010",
             "holds": true
           },
           "issues": [],
@@ -105,7 +106,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:265",
+                "location": "ledger.beancount:268",
                 "date": "2026-11-17",
                 "transacted": "2026-11-16",
                 "amount": "3778.86",
@@ -125,7 +126,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:296",
+                "location": "ledger.beancount:299",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "-250.00",
@@ -146,14 +147,14 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:316",
+                "location": "ledger.beancount:319",
                 "date": "2026-11-25",
                 "transacted": "2026-11-25",
                 "amount": "-500.00",
                 "description": "Transfer to savings",
                 "links": [
-                  "simplefin-checking/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9",
-                  "simplefin-savings/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a"
+                  "simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5",
+                  "simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e"
                 ]
               },
               "days_apart": 0
@@ -169,6 +170,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
             "expected": "7028.86",
             "actual": "7028.86",
             "difference": "0.00",
+            "tolerance": "0.010",
             "holds": true
           },
           "issues": [],

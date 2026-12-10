@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use rustledger_core::{Directive, MetaValue, NaiveDate, Transaction};
 
-use crate::reconcile::{account_total, transaction_total};
+use crate::reconcile::{account_tree_total, transaction_total};
 
 /// The default date tolerance, in days, between a statement line and the
 /// entry it matches.
@@ -243,6 +243,9 @@ pub struct VerifyOptions {
     pub date_tolerance_days: u32,
     /// Verify only this account.
     pub account: Option<String>,
+    /// The ledger's `tolerance_multiplier` option, for the closing balance's
+    /// tolerance ([`rustledger_booking::balance_tolerance`]).
+    pub tolerance_multiplier: Decimal,
 }
 
 impl Default for VerifyOptions {
@@ -250,6 +253,7 @@ impl Default for VerifyOptions {
         Self {
             date_tolerance_days: DEFAULT_DATE_TOLERANCE_DAYS,
             account: None,
+            tolerance_multiplier: rustledger_booking::DEFAULT_TOLERANCE_MULTIPLIER,
         }
     }
 }
@@ -304,6 +308,10 @@ pub struct MatchedPair {
     pub entry: EntryRef,
     /// Entry date minus line date, in days.
     pub days_apart: i64,
+    /// Whether the line is one of a group of identical lines paired, in
+    /// order, with identical entries: any pairing links the same entries.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub interchangeable: bool,
 }
 
 /// Lines and entries that could pair up in more than one way, reported
@@ -333,7 +341,10 @@ pub struct BalanceResult {
     pub actual: Decimal,
     /// `actual - expected`.
     pub difference: Decimal,
-    /// Whether the closing balance holds (`difference` is zero).
+    /// The largest difference that still holds: the tolerance `rledger
+    /// check` gives the closing `balance` assertion.
+    pub tolerance: Decimal,
+    /// Whether the closing balance holds (`|difference| <= tolerance`).
     pub holds: bool,
 }
 
@@ -499,6 +510,10 @@ pub struct VerifyReport {
 pub struct LineMatching {
     /// `(line, entry)` index pairs that matched.
     pub matched: Vec<(usize, usize)>,
+    /// The pairs of `matched` from groups of identical lines: every largest
+    /// pairing of the group links the same entries, so the pairing within
+    /// it (made in order) changes nothing that settling would do.
+    pub interchangeable: Vec<(usize, usize)>,
     /// Lines with no entry.
     pub missing: Vec<usize>,
     /// Entries with no line.
@@ -529,11 +544,15 @@ fn days_between(a: NaiveDate, b: NaiveDate) -> i64 {
 /// dates at most `tolerance_days` apart. The possible pairs split into
 /// independent groups; within each group:
 ///
-/// - if exactly one largest set of pairs exists, those pairs match, and the
-///   group's other lines are missing and its other entries extra;
-/// - otherwise the group is ambiguous (for instance two same-day,
-///   same-amount entries for one line, or two of each), and nothing in it
-///   matches: which pairing is right is never guessed.
+/// - if every largest set of pairs links the same entries, the group
+///   matches: its lines pair with those entries (in order when several
+///   pairings exist, as for two identical same-day lines and two identical
+///   entries; those pairs are also listed in
+///   [`LineMatching::interchangeable`]), its other lines are missing and its
+///   other entries extra;
+/// - otherwise the group is ambiguous (for instance one line and two
+///   same-day, same-amount entries), and nothing in it matches: which entry
+///   is right is never guessed.
 ///
 /// A line with no possible entry is missing; an entry with no possible line
 /// is extra.
@@ -581,8 +600,11 @@ pub fn match_lines(
             ([], es) => out.extra.extend_from_slice(es),
             (ls, []) => out.missing.extend_from_slice(ls),
             ([l], [e]) => out.matched.push((*l, *e)),
-            _ => match unique_maximum_matching(&comp_lines, &edges) {
-                Some(pairs) => {
+            _ => match settled_maximum_matching(&comp_lines, &edges) {
+                Some((pairs, interchangeable)) => {
+                    if interchangeable {
+                        out.interchangeable.extend(pairs.iter().copied());
+                    }
                     let used_lines: BTreeSet<usize> = pairs.iter().map(|p| p.0).collect();
                     let used_entries: BTreeSet<usize> = pairs.iter().map(|p| p.1).collect();
                     out.missing
@@ -596,21 +618,29 @@ pub fn match_lines(
         }
     }
     out.matched.sort_unstable();
+    out.interchangeable.sort_unstable();
     out.missing.sort_unstable();
     out.extra.sort_unstable();
     out
 }
 
-/// The one largest matching of `lines` over `edges`, or `None` when there
-/// is more than one (or the group is too large to search).
-fn unique_maximum_matching(lines: &[usize], edges: &[Vec<usize>]) -> Option<Vec<(usize, usize)>> {
+/// A largest matching of `lines` over `edges` (the first found, lines
+/// taking entries in order), and whether there are several, when every
+/// largest matching links the same entries. `None` when two largest
+/// matchings link different entries (or the group is too large to search).
+fn settled_maximum_matching(
+    lines: &[usize],
+    edges: &[Vec<usize>],
+) -> Option<(Vec<(usize, usize)>, bool)> {
     struct Search<'a> {
         lines: &'a [usize],
         edges: &'a [Vec<usize>],
         used: BTreeSet<usize>,
         current: Vec<(usize, usize)>,
         best: Vec<(usize, usize)>,
+        best_entries: BTreeSet<usize>,
         best_count: usize,
+        same_entries: bool,
     }
     impl Search<'_> {
         fn run(&mut self, k: usize) {
@@ -618,9 +648,16 @@ fn unique_maximum_matching(lines: &[usize], edges: &[Vec<usize>]) -> Option<Vec<
                 match self.current.len().cmp(&self.best.len()) {
                     std::cmp::Ordering::Greater => {
                         self.best = self.current.clone();
+                        self.best_entries = self.used.clone();
                         self.best_count = 1;
+                        self.same_entries = true;
                     }
-                    std::cmp::Ordering::Equal => self.best_count += 1,
+                    std::cmp::Ordering::Equal => {
+                        self.best_count += 1;
+                        if self.used != self.best_entries {
+                            self.same_entries = false;
+                        }
+                    }
                     std::cmp::Ordering::Less => {}
                 }
                 return;
@@ -650,10 +687,14 @@ fn unique_maximum_matching(lines: &[usize], edges: &[Vec<usize>]) -> Option<Vec<
         used: BTreeSet::new(),
         current: Vec::new(),
         best: Vec::new(),
+        best_entries: BTreeSet::new(),
         best_count: 0,
+        same_entries: true,
     };
     search.run(0);
-    (search.best_count == 1).then_some(search.best)
+    search
+        .same_entries
+        .then_some((search.best, search.best_count > 1))
 }
 
 /// Whether `link` is a feed link ([`FEED_LINK_PREFIXES`]).
@@ -723,14 +764,16 @@ fn names_statement(value: Option<&MetaValue>, link: &str) -> bool {
     }
 }
 
-/// The amount of the statement's closing `balance` assertion, in
-/// `currency`, plus an issue when it is missing or does not name the
-/// statement.
+/// The statement's closing `balance` assertion, as `(amount, currency,
+/// explicit tolerance)`, plus an issue when it is missing or does not name
+/// the statement.
+type Assertion = (Decimal, String, Option<Decimal>);
+
 fn closing_assertion(
     entries: &[&Directive],
     stmt: &StatementDoc,
     currency: Option<&str>,
-) -> (Option<(Decimal, String)>, Option<String>) {
+) -> (Option<Assertion>, Option<String>) {
     let Ok(day_after) = stmt.end.tomorrow() else {
         return (
             None,
@@ -755,7 +798,11 @@ fn closing_assertion(
         .find(|b| names_statement(b.meta.get(STATEMENT_BALANCE_KEY), &stmt.link))
     {
         return (
-            Some((b.amount.number, b.amount.currency.as_str().to_string())),
+            Some((
+                b.amount.number,
+                b.amount.currency.as_str().to_string(),
+                b.tolerance(),
+            )),
             None,
         );
     }
@@ -780,6 +827,12 @@ fn closing_assertion(
 /// are computed from (the entries plus any padding, see
 /// `Ledger::balance_view`). `evidence` is what the statement's file says,
 /// or why it could not be read.
+///
+/// The closing balance holds as `rledger check` would hold the statement's
+/// closing `balance` assertion: the account's balance, sub-accounts
+/// included, within [`rustledger_booking::balance_tolerance`] of the
+/// assertion's amount (its explicit `~ tolerance` when it has one; the
+/// statement's closing balance when there is no assertion).
 #[must_use]
 pub fn verify_statement(
     entries: &[&Directive],
@@ -787,7 +840,7 @@ pub fn verify_statement(
     index: &StatementIndex,
     stmt: &StatementDoc,
     evidence: Result<&StatementEvidence, &str>,
-    tolerance_days: u32,
+    options: &VerifyOptions,
 ) -> StatementReport {
     let mut report = StatementReport {
         link: stmt.link.clone(),
@@ -845,13 +898,28 @@ pub fn verify_statement(
             ));
         }
     }
-    match closing_assertion(entries, stmt, Some(currency)) {
-        (Some((amount, _)), _) if amount != evidence.closing => report.issues.push(format!(
+    let (assertion, issue) = closing_assertion(entries, stmt, Some(currency));
+    report.issues.extend(issue);
+    if let Some((amount, _, _)) = &assertion
+        && *amount != evidence.closing
+    {
+        report.issues.push(format!(
             "the closing `balance` assertion says {amount} {currency}, the statement {} {currency}",
             evidence.closing
-        )),
-        (_, issue) => report.issues.extend(issue),
+        ));
     }
+    // The tolerance `rledger check` gives the closing assertion, from the
+    // one function its balance check calls, so the two cannot disagree.
+    let tolerance = match &assertion {
+        Some((amount, _, explicit)) => {
+            rustledger_booking::balance_tolerance(*amount, *explicit, options.tolerance_multiplier)
+        }
+        None => rustledger_booking::balance_tolerance(
+            evidence.closing,
+            None,
+            options.tolerance_multiplier,
+        ),
+    };
 
     // The pool: the period's entries on this account in this currency that
     // no other statement of this account settles.
@@ -886,8 +954,9 @@ pub fn verify_statement(
         pool.push(entry_ref(i, txn, transaction_total(txn, account, currency)));
     }
 
-    let ledger_opening = account_total(balance_view, account, currency, |d| d < stmt.start);
-    let actual = account_total(balance_view, account, currency, |d| d <= stmt.end);
+    // Sub-accounts included, as a `balance` assertion counts them.
+    let ledger_opening = account_tree_total(balance_view, account, currency, |d| d < stmt.start);
+    let actual = account_tree_total(balance_view, account, currency, |d| d <= stmt.end);
     let difference = actual - evidence.closing;
     report.balance = Some(BalanceResult {
         currency: currency.to_string(),
@@ -896,14 +965,15 @@ pub fn verify_statement(
         expected: evidence.closing,
         actual,
         difference,
-        holds: difference.is_zero(),
+        tolerance,
+        holds: difference.abs() <= tolerance,
     });
 
     if evidence.lines.is_empty() {
         // Balance-only: the period's entries must move the opening balance
         // to the closing one.
         let pool_sum: Decimal = pool.iter().map(|e| e.amount).sum();
-        if pool_sum != movement {
+        if (pool_sum - movement).abs() > tolerance {
             report.issues.push(format!(
                 "the period's entries move the balance by {pool_sum} {currency}, the statement by {movement} {currency}"
             ));
@@ -911,7 +981,7 @@ pub fn verify_statement(
     } else {
         let line_keys: Vec<_> = evidence.lines.iter().map(|l| (l.date, l.amount)).collect();
         let entry_keys: Vec<_> = pool.iter().map(|e| (e.date, e.amount)).collect();
-        let m = match_lines(&line_keys, &entry_keys, tolerance_days);
+        let m = match_lines(&line_keys, &entry_keys, options.date_tolerance_days);
         let line = |i: usize| line_ref(i, &evidence.lines[i]);
         report.matched = m
             .matched
@@ -920,6 +990,7 @@ pub fn verify_statement(
                 line: line(l),
                 entry: pool[e].clone(),
                 days_apart: days_between(evidence.lines[l].date, pool[e].date),
+                interchangeable: m.interchangeable.contains(&(l, e)),
             })
             .collect();
         report.missing = m.missing.iter().map(|&l| line(l)).collect();
@@ -1058,7 +1129,7 @@ pub fn verify(
                     index,
                     &index.statements[i],
                     evidence[i].as_ref().map_err(String::as_str),
-                    options.date_tolerance_days,
+                    options,
                 )
             })
             .collect();
@@ -1075,7 +1146,9 @@ pub fn verify(
             .iter()
             .map(|&i| match &evidence[i] {
                 Ok(e) => Some((e.closing, e.currency.clone())),
-                Err(_) => closing_assertion(entries, &index.statements[i], None).0,
+                Err(_) => closing_assertion(entries, &index.statements[i], None)
+                    .0
+                    .map(|(amount, currency, _)| (amount, currency)),
             })
             .collect();
         let chain = chain_issues(&stmts, &openings, &closings);
@@ -1192,22 +1265,47 @@ mod tests {
     }
 
     #[test]
-    fn test_match_lines_same_day_duplicate_pair_is_ambiguous() {
-        // Decision 3: same-day duplicates that cannot be told apart are
-        // flagged, even when the counts agree.
-        let lines = [key("2026-11-18", "-2.90"), key("2026-11-18", "-2.90")];
-        let entries = [key("2026-11-18", "-2.90"), key("2026-11-18", "-2.90")];
+    fn test_match_lines_identical_same_day_pair_is_matched() {
+        // Two identical lines and two identical entries: every pairing links
+        // the same two entries, so the group matches, in order, and is
+        // marked interchangeable.
+        let lines = [key("2026-11-18", "-4.50"), key("2026-11-18", "-4.50")];
+        let entries = [key("2026-11-18", "-4.50"), key("2026-11-18", "-4.50")];
         let m = match_lines(&lines, &entries, 3);
-        assert!(m.matched.is_empty());
-        assert_eq!(m.ambiguous, vec![(vec![0, 1], vec![0, 1])]);
+        assert_eq!(m.matched, vec![(0, 0), (1, 1)]);
+        assert_eq!(m.interchangeable, vec![(0, 0), (1, 1)]);
+        assert!(m.ambiguous.is_empty() && m.missing.is_empty() && m.extra.is_empty());
     }
 
     #[test]
-    fn test_match_lines_two_lines_one_entry_is_ambiguous() {
-        let lines = [key("2026-11-18", "-2.90"), key("2026-11-19", "-2.90")];
+    fn test_match_lines_pairings_linking_the_same_entries_match() {
+        // Different dates, but both pairings link both entries.
+        let lines = [key("2026-11-18", "-2.90"), key("2026-11-20", "-2.90")];
+        let entries = [key("2026-11-18", "-2.90"), key("2026-11-21", "-2.90")];
+        let m = match_lines(&lines, &entries, 3);
+        assert_eq!(m.matched, vec![(0, 0), (1, 1)]);
+        assert!(m.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn test_match_lines_two_lines_one_entry_links_that_entry() {
+        // Either line could take the one entry; both pairings link it, so
+        // the entry matches (the earlier line takes it) and the other line
+        // is missing.
+        let lines = [key("2026-11-18", "-2.90"), key("2026-11-18", "-2.90")];
         let entries = [key("2026-11-18", "-2.90")];
         let m = match_lines(&lines, &entries, 3);
-        assert_eq!(m.ambiguous, vec![(vec![0, 1], vec![0])]);
+        assert_eq!(m.matched, vec![(0, 0)]);
+        assert_eq!(m.missing, vec![1]);
+        assert!(m.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn test_match_lines_one_line_two_entries_on_different_days_is_ambiguous() {
+        let lines = [key("2026-11-18", "-2.90")];
+        let entries = [key("2026-11-17", "-2.90"), key("2026-11-19", "-2.90")];
+        let m = match_lines(&lines, &entries, 3);
+        assert_eq!(m.ambiguous, vec![(vec![0], vec![0, 1])]);
     }
 
     #[test]
@@ -1280,7 +1378,14 @@ mod tests {
         let refs: Vec<&Directive> = directives.iter().collect();
         let index = find_statements(&refs);
         assert!(index.problems.is_empty(), "{:?}", index.problems);
-        verify_statement(&refs, directives, &index, &index.statements[0], Ok(ev), 3)
+        verify_statement(
+            &refs,
+            directives,
+            &index,
+            &index.statements[0],
+            Ok(ev),
+            &VerifyOptions::default(),
+        )
     }
 
     #[test]
@@ -1491,5 +1596,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn test_verify_statement_balance_uses_check_tolerance() {
+        // An FX entry with four decimals: 100.0049 against a 2-decimal
+        // statement of 100.00 holds, as `rledger check` holds the assertion.
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "100.0049", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "100.00", "stmt-11"),
+        ];
+        let r = run(&ledger, &evidence(&[], "0", "100.00"));
+        let b = r.balance.as_ref().unwrap();
+        assert_eq!(b.tolerance, dec("0.010"));
+        assert!(b.holds && r.would_settle, "{r:?}");
+    }
+
+    #[test]
+    fn test_verify_statement_balance_beyond_tolerance_fails() {
+        // 0.02 off a 2-decimal statement is past beancount's 0.01.
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "100.02", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "100.00", "stmt-11"),
+        ];
+        let r = run(&ledger, &evidence(&[], "0", "100.00"));
+        assert!(!r.balance.as_ref().unwrap().holds);
+        assert!(!r.would_settle);
+    }
+
+    #[test]
+    fn test_verify_statement_balance_counts_sub_accounts() {
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &[]),
+            txn("2026-11-04", "Liabilities:Card:Fees", "-1.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-11.00", "stmt-11"),
+        ];
+        let r = run(&ledger, &evidence(&[], "0", "-11.00"));
+        assert_eq!(r.balance.as_ref().unwrap().actual, dec("-11.00"));
     }
 }

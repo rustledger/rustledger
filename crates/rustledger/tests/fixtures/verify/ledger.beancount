@@ -2,9 +2,12 @@
 ;; built on the fake SimpleFIN dataset in tests/fixtures/verify/simplefin/.
 ;; Each account shows one scenario; see the comments on its `open`.
 ;;
-;; `rledger check` passes except for two closing balances broken on purpose:
-;; Liabilities:Card:Travel (a missing and an extra entry) and Liabilities:Loan:Auto
-;; (the bank's November statement opens 25.00 away from October's close).
+;; `rledger check` passes except for closing balances broken on purpose:
+;; Liabilities:Card:Travel (a missing and an extra entry),
+;; Liabilities:Card:Rewards (a fare imported twice),
+;; Liabilities:Loan:Auto (the bank's November statement opens 25.00 away from
+;; October's close), Assets:Business:Savings (a mirrored wire) and
+;; Liabilities:Card:Inverted (amounts imported with the wrong sign).
 
 option "operating_currency" "USD"
 
@@ -29,7 +32,7 @@ option "operating_currency" "USD"
 2026-01-01 open Liabilities:Card:Travel USD
   simplefin-id: "ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3"
 
-; ambiguous: a same-day, same-amount pair
+; ambiguous: one statement line, two same-day entries of its amount
 2026-01-01 open Liabilities:Card:Rewards USD
   simplefin-id: "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"
 
@@ -110,12 +113,12 @@ option "operating_currency" "USD"
   Liabilities:Card:Cashback  -41.30 USD
   Expenses:Transport
 
-2026-10-15 * "Example Corp" "Payroll" ^simplefin-checking/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852 ^stmt-checking-2026-10
+2026-10-15 * "Example Corp" "Payroll" ^simplefin-checking/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a ^stmt-checking-2026-10
   transacted: 2026-10-14
   Assets:Bank:Checking  1800.00 USD
   Income:Salary
 
-2026-10-18 * "Mock Lending Co" "Loan payment" ^simplefin-loan/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^stmt-loan-2026-10
+2026-10-18 * "Mock Lending Co" "Loan payment" ^simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96 ^stmt-loan-2026-10
   transacted: 2026-10-18
   Liabilities:Loan:Auto  412.38 USD
   Assets:Cash
@@ -151,7 +154,7 @@ option "operating_currency" "USD"
   Liabilities:Card:Inverted  -249.60 USD
   Equity:Opening-Balances
 
-2026-10-31 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e ^stmt-loan-2026-10
+2026-10-31 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6 ^stmt-loan-2026-10
   transacted: 2026-10-31
   Liabilities:Loan:Auto  -37.50 USD
   Expenses:Interest
@@ -232,7 +235,7 @@ option "operating_currency" "USD"
   Expenses:Shopping
 
 ; Extra: a pending hold that never posted; the statement does not list it
-2026-11-14 * "Grand Hotel" "" ^simplefin-travel/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8
+2026-11-14 * "Grand Hotel" "" ^simplefin-travel/TRN-e8b33b1e-cc7a-43e4-8600-c0bb8b177a9e
   transacted: 2026-11-12
   Liabilities:Card:Travel  -200.00 USD
   Expenses:Travel
@@ -277,13 +280,13 @@ option "operating_currency" "USD"
   Liabilities:Card:Travel  -132.78 USD
   Expenses:Food
 
-; Ambiguous: two same-day fares of the same amount
-2026-11-18 * "Metro Transit" "" ^simplefin-rewards/TRN-09471921-7c35-4d83-a063-6e5955ca25ed
+; Ambiguous: one statement line, two same-day entries of the same amount
+2026-11-18 * "Metro Transit" "" ^simplefin-rewards/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852
   transacted: 2026-11-18
   Liabilities:Card:Rewards  -2.90 USD
   Expenses:Transport
 
-2026-11-18 * "Metro Transit" "" ^simplefin-rewards/TRN-e8b33b1e-cc7a-43e4-8600-c0bb8b177a9e
+2026-11-18 * "Metro Transit" "" ^simplefin-rewards/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9
   transacted: 2026-11-18
   Liabilities:Card:Rewards  -2.90 USD
   Expenses:Transport
@@ -313,22 +316,33 @@ option "operating_currency" "USD"
   Liabilities:Card:Cashback  -8.50 USD
   Expenses:Food
 
-2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9 ^simplefin-savings/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a
+2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e
   transacted: 2026-11-25
   Assets:Bank:Checking  -500.00 USD
   Assets:Bank:Savings  500.00 USD
+
+; Identical pair: two same-day coffees of the same amount, both on the statement
+2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8
+  transacted: 2026-11-26
+  Liabilities:Card:Cashback  -4.50 USD
+  Expenses:Food
+
+2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-09471921-7c35-4d83-a063-6e5955ca25ed
+  transacted: 2026-11-26
+  Liabilities:Card:Cashback  -4.50 USD
+  Expenses:Food
 
 2026-11-30 * "Taco Truck" "" ^simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c
   transacted: 2026-11-28
   Liabilities:Card:Cashback  -29.18 USD
   Expenses:Food
 
-2026-11-30 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96
+2026-11-30 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-70e604fa-8c95-4b9e-a6f3-01d38e74145f
   transacted: 2026-11-30
   Liabilities:Loan:Auto  -36.90 USD
   Expenses:Interest
 
-2026-11-30 * "Interest" ^simplefin-bizsavings/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6
+2026-11-30 * "Interest" ^simplefin-bizsavings/TRN-64db56a8-f4da-4341-9371-848e37d6c519
   transacted: 2026-11-30
   Assets:Business:Savings  1.20 USD
   Income:Interest
@@ -360,13 +374,13 @@ option "operating_currency" "USD"
 2026-11-30 document Liabilities:Card:Inverted "statements/inverted-2026-11.json" ^stmt-inverted-2026-11
   statement-start: 2026-11-01
 
-2026-12-01 balance Liabilities:Card:Cashback  -206.70 USD
+2026-12-01 balance Liabilities:Card:Cashback  -215.70 USD
   statement: "stmt-cashback-2026-11"
 
 2026-12-01 balance Liabilities:Card:Travel  -1054.67 USD
   statement: "stmt-travel-2026-11"
 
-2026-12-01 balance Liabilities:Card:Rewards  -226.22 USD
+2026-12-01 balance Liabilities:Card:Rewards  -223.32 USD
   statement: "stmt-rewards-2026-11"
 
 2026-12-01 balance Assets:Bank:Checking  7028.86 USD

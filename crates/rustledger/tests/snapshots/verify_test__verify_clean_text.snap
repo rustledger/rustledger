@@ -5,12 +5,12 @@ expression: out
 rledger verify (experimental, read-only): date tolerance 3 days
 
 Liabilities:Card:Cashback  ok
-  entries: 4 settled, 9 provisional, 0 unaccounted (1 before the first statement)
+  entries: 4 settled, 11 provisional, 0 unaccounted (1 before the first statement)
   ^stmt-cashback-2026-10  2026-10-01..2026-10-31  statements/cashback-2026-10.json  4 lines  would settle (4 entries already linked)
     matched: 4
     balance: -123.65 USD holds
-  ^stmt-cashback-2026-11  2026-11-01..2026-11-30  statements/cashback-2026-11.json  8 lines  would settle
-    matched: 8
-    balance: -206.70 USD holds
+  ^stmt-cashback-2026-11  2026-11-01..2026-11-30  statements/cashback-2026-11.json  10 lines  would settle
+    matched: 10 (2 identical lines paired in order with identical entries)
+    balance: -215.70 USD holds
 
 2 of 2 statement(s) would settle; everything verifies.

@@ -36,13 +36,13 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:118",
+                "location": "ledger.beancount:121",
                 "date": "2026-10-18",
                 "transacted": "2026-10-18",
                 "amount": "412.38",
                 "description": "Mock Lending Co | Loan payment",
                 "links": [
-                  "simplefin-loan/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5",
+                  "simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96",
                   "stmt-loan-2026-10"
                 ]
               },
@@ -57,13 +57,13 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:154",
+                "location": "ledger.beancount:157",
                 "date": "2026-10-31",
                 "transacted": "2026-10-31",
                 "amount": "-37.50",
                 "description": "Mock Lending Co | Interest",
                 "links": [
-                  "simplefin-loan/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e",
+                  "simplefin-loan/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6",
                   "stmt-loan-2026-10"
                 ]
               },
@@ -80,6 +80,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
             "expected": "-8625.12",
             "actual": "-8625.12",
             "difference": "0.00",
+            "tolerance": "0.010",
             "holds": true
           },
           "issues": [],
@@ -103,7 +104,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:291",
+                "location": "ledger.beancount:294",
                 "date": "2026-11-18",
                 "transacted": "2026-11-18",
                 "amount": "412.38",
@@ -123,13 +124,13 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:326",
+                "location": "ledger.beancount:340",
                 "date": "2026-11-30",
                 "transacted": "2026-11-30",
                 "amount": "-36.90",
                 "description": "Mock Lending Co | Interest",
                 "links": [
-                  "simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96"
+                  "simplefin-loan/TRN-70e604fa-8c95-4b9e-a6f3-01d38e74145f"
                 ]
               },
               "days_apart": 0
@@ -145,6 +146,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
             "expected": "-8224.64",
             "actual": "-8249.64",
             "difference": "-25.00",
+            "tolerance": "0.010",
             "holds": false
           },
           "issues": [],

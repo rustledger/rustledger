@@ -96,6 +96,33 @@ pub fn account_total<'a>(
     total
 }
 
+/// [`account_total`] over `account` and its sub-accounts, the balance a
+/// `balance` assertion on `account` checks.
+#[must_use]
+pub fn account_tree_total<'a>(
+    directives: impl IntoIterator<Item = &'a Directive>,
+    account: &str,
+    currency: &str,
+    include: impl Fn(NaiveDate) -> bool,
+) -> Decimal {
+    let mut total = Decimal::ZERO;
+    for d in directives {
+        if let Directive::Transaction(txn) = d
+            && include(txn.date)
+        {
+            total += txn
+                .postings
+                .iter()
+                .filter(|p| rustledger_core::is_subaccount_or_equal(p.account.as_str(), account))
+                .filter_map(|p| p.amount())
+                .filter(|units| units.currency.as_str() == currency)
+                .map(|units| units.number)
+                .sum::<Decimal>();
+        }
+    }
+    total
+}
+
 /// The net amount `txn` posts to `account` in `currency` (zero when it
 /// posts nothing there).
 #[must_use]

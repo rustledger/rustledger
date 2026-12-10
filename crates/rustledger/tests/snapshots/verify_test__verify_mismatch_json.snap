@@ -36,7 +36,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:219",
+                "location": "ledger.beancount:222",
                 "date": "2026-11-13",
                 "transacted": "2026-11-12",
                 "amount": "-65.41",
@@ -56,7 +56,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:229",
+                "location": "ledger.beancount:232",
                 "date": "2026-11-14",
                 "transacted": "2026-11-13",
                 "amount": "-52.93",
@@ -76,7 +76,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:275",
+                "location": "ledger.beancount:278",
                 "date": "2026-11-18",
                 "transacted": "2026-11-18",
                 "amount": "-132.78",
@@ -96,7 +96,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:301",
+                "location": "ledger.beancount:304",
                 "date": "2026-11-22",
                 "transacted": "2026-11-19",
                 "amount": "-81.15",
@@ -119,13 +119,13 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
           ],
           "extra": [
             {
-              "location": "ledger.beancount:235",
+              "location": "ledger.beancount:238",
               "date": "2026-11-14",
               "transacted": "2026-11-12",
               "amount": "-200.00",
               "description": "Grand Hotel",
               "links": [
-                "simplefin-travel/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8"
+                "simplefin-travel/TRN-e8b33b1e-cc7a-43e4-8600-c0bb8b177a9e"
               ]
             }
           ],
@@ -137,6 +137,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
             "expected": "-1054.67",
             "actual": "-942.27",
             "difference": "112.40",
+            "tolerance": "0.010",
             "holds": false
           },
           "issues": [],

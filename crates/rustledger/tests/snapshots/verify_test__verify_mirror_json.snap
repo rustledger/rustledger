@@ -36,13 +36,13 @@ expression: "account_json(\"Assets:Business:Savings\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:331",
+                "location": "ledger.beancount:345",
                 "date": "2026-11-30",
                 "transacted": "2026-11-30",
                 "amount": "1.20",
                 "description": "Interest",
                 "links": [
-                  "simplefin-bizsavings/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6"
+                  "simplefin-bizsavings/TRN-64db56a8-f4da-4341-9371-848e37d6c519"
                 ]
               },
               "days_apart": 0
@@ -51,7 +51,7 @@ expression: "account_json(\"Assets:Business:Savings\", &[], 1)"
           "missing": [],
           "extra": [
             {
-              "location": "ledger.beancount:251",
+              "location": "ledger.beancount:254",
               "date": "2026-11-14",
               "transacted": "2026-11-14",
               "amount": "3157.00",
@@ -69,6 +69,7 @@ expression: "account_json(\"Assets:Business:Savings\", &[], 1)"
             "expected": "1200.00",
             "actual": "4357.00",
             "difference": "3157.00",
+            "tolerance": "0.010",
             "holds": false
           },
           "issues": [],

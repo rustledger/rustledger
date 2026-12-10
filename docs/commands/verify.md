@@ -89,14 +89,26 @@ For each statement, on its own account:
 - **Candidates** are the entries on the account dated in the period that no
   other statement of the account settles.
 - **Matching.** Each line matches exactly one candidate with an equal amount
-  and a date at most `--date-tolerance` days away. Lines and candidates that
-  could pair up in more than one way, such as two same-day entries of the
-  same amount, are reported as **ambiguous**, never guessed. A line with no
-  entry is **missing**; an entry with no line is **extra** (for example a
-  pending hold that never posted).
-- **Balance.** The ledger's balance at the end of the period must equal the
-  statement's closing balance. A statement with no lines must instead have
-  its candidates move the opening balance to the closing one.
+  and a date at most `--date-tolerance` days away. When lines and candidates
+  could pair up in more than one way, what matters is which entries would be
+  linked:
+  - if every possible pairing links the same entries (two identical
+    same-day lines and two identical entries, for example), they match,
+    paired in order, and the report says identical lines were paired;
+  - if different pairings would link different entries (one line and two
+    same-day entries of its amount, for example), the group is reported as
+    **ambiguous**, never guessed.
+
+  A line with no entry is **missing**; an entry with no line is **extra**
+  (for example a pending hold that never posted).
+- **Balance.** The ledger's balance at the end of the period, sub-accounts
+  included, must equal the statement's closing balance within the tolerance
+  `rledger check` gives the closing `balance` assertion: its explicit
+  `~ tolerance` if it has one, otherwise `tolerance_multiplier` × 2 units of
+  its last digit (0.01 for a 2-decimal amount by default). `verify` and
+  `check` therefore never disagree about a closing balance. A statement with
+  no lines must instead have its candidates move the opening balance to the
+  closing one, within the same tolerance.
 - **The file itself**: its period is the document's, its lines lie in the
   period and add up from the opening to the closing balance, and the closing
   `balance` assertion exists and agrees.
@@ -128,8 +140,8 @@ Liabilities:Card:Travel  DOES NOT VERIFY
   ^stmt-travel-2026-11  2026-11-01..2026-11-30  statements/travel-2026-11.json  5 lines  would NOT settle
     matched: 4
     missing:   2026-11-24     -312.40  SKYWAY AIRLINES (statement line 5)
-    extra:     2026-11-14     -200.00  Grand Hotel  ledger.beancount:235
-    balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD
+    extra:     2026-11-14     -200.00  Grand Hotel  ledger.beancount:238
+    balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD (tolerance 0.010)
 
 0 of 1 statement(s) would settle; 1 account(s) do not verify.
 ```

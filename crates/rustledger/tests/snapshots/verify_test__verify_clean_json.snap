@@ -13,7 +13,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
       "ok": true,
       "status": {
         "settled": 4,
-        "provisional": 9,
+        "provisional": 11,
         "unaccounted": 0,
         "before_statements": 1
       },
@@ -36,7 +36,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:103",
+                "location": "ledger.beancount:106",
                 "date": "2026-10-05",
                 "transacted": "2026-10-05",
                 "amount": "-64.10",
@@ -57,7 +57,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:108",
+                "location": "ledger.beancount:111",
                 "date": "2026-10-12",
                 "transacted": "2026-10-11",
                 "amount": "-41.30",
@@ -78,7 +78,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:124",
+                "location": "ledger.beancount:127",
                 "date": "2026-10-20",
                 "transacted": "2026-10-20",
                 "amount": "300.00",
@@ -101,7 +101,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:129",
+                "location": "ledger.beancount:132",
                 "date": "2026-10-27",
                 "transacted": "2026-10-27",
                 "amount": "-18.25",
@@ -124,6 +124,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
             "expected": "-123.65",
             "actual": "-123.65",
             "difference": "0.00",
+            "tolerance": "0.010",
             "holds": true
           },
           "issues": [],
@@ -135,7 +136,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,
-          "lines": 8,
+          "lines": 10,
           "already_linked": 0,
           "matched": [
             {
@@ -147,7 +148,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:188",
+                "location": "ledger.beancount:191",
                 "date": "2026-11-01",
                 "transacted": "2026-10-31",
                 "amount": "-54.99",
@@ -167,7 +168,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:204",
+                "location": "ledger.beancount:207",
                 "date": "2026-11-12",
                 "transacted": "2026-11-10",
                 "amount": "-58.20",
@@ -187,7 +188,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:209",
+                "location": "ledger.beancount:212",
                 "date": "2026-11-12",
                 "transacted": "2026-11-12",
                 "amount": "-92.21",
@@ -207,7 +208,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:256",
+                "location": "ledger.beancount:259",
                 "date": "2026-11-15",
                 "transacted": "2026-11-15",
                 "amount": "-26.60",
@@ -227,7 +228,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L05"
               },
               "entry": {
-                "location": "ledger.beancount:270",
+                "location": "ledger.beancount:273",
                 "date": "2026-11-18",
                 "transacted": "2026-11-17",
                 "amount": "-63.37",
@@ -247,7 +248,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L06"
               },
               "entry": {
-                "location": "ledger.beancount:296",
+                "location": "ledger.beancount:299",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "250.00",
@@ -268,7 +269,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L07"
               },
               "entry": {
-                "location": "ledger.beancount:311",
+                "location": "ledger.beancount:314",
                 "date": "2026-11-23",
                 "transacted": "2026-11-23",
                 "amount": "-8.50",
@@ -282,13 +283,55 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
             {
               "line": {
                 "line": 8,
-                "date": "2026-11-30",
-                "amount": "-29.18",
-                "description": "TACO TRUCK",
+                "date": "2026-11-26",
+                "amount": "-4.50",
+                "description": "BEAN THERE COFFEE",
                 "id": "L08"
               },
               "entry": {
-                "location": "ledger.beancount:321",
+                "location": "ledger.beancount:325",
+                "date": "2026-11-26",
+                "transacted": "2026-11-26",
+                "amount": "-4.50",
+                "description": "Bean There Coffee",
+                "links": [
+                  "simplefin-cashback/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8"
+                ]
+              },
+              "days_apart": 0,
+              "interchangeable": true
+            },
+            {
+              "line": {
+                "line": 9,
+                "date": "2026-11-26",
+                "amount": "-4.50",
+                "description": "BEAN THERE COFFEE",
+                "id": "L09"
+              },
+              "entry": {
+                "location": "ledger.beancount:330",
+                "date": "2026-11-26",
+                "transacted": "2026-11-26",
+                "amount": "-4.50",
+                "description": "Bean There Coffee",
+                "links": [
+                  "simplefin-cashback/TRN-09471921-7c35-4d83-a063-6e5955ca25ed"
+                ]
+              },
+              "days_apart": 0,
+              "interchangeable": true
+            },
+            {
+              "line": {
+                "line": 10,
+                "date": "2026-11-30",
+                "amount": "-29.18",
+                "description": "TACO TRUCK",
+                "id": "L10"
+              },
+              "entry": {
+                "location": "ledger.beancount:335",
                 "date": "2026-11-30",
                 "transacted": "2026-11-28",
                 "amount": "-29.18",
@@ -307,9 +350,10 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
             "currency": "USD",
             "statement_opening": "-123.65",
             "ledger_opening": "-123.65",
-            "expected": "-206.70",
-            "actual": "-206.70",
+            "expected": "-215.70",
+            "actual": "-215.70",
             "difference": "0.00",
+            "tolerance": "0.010",
             "holds": true
           },
           "issues": [],

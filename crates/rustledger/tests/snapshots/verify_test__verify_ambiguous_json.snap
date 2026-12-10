@@ -24,7 +24,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,
-          "lines": 5,
+          "lines": 4,
           "already_linked": 0,
           "matched": [
             {
@@ -36,7 +36,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:214",
+                "location": "ledger.beancount:217",
                 "date": "2026-11-12",
                 "transacted": "2026-11-12",
                 "amount": "-30.83",
@@ -56,7 +56,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:240",
+                "location": "ledger.beancount:243",
                 "date": "2026-11-14",
                 "transacted": "2026-11-13",
                 "amount": "-61.73",
@@ -69,14 +69,14 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
             },
             {
               "line": {
-                "line": 5,
+                "line": 4,
                 "date": "2026-11-22",
                 "amount": "-32.86",
                 "description": "NORTHWIND FUEL",
-                "id": "L05"
+                "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:306",
+                "location": "ledger.beancount:309",
                 "date": "2026-11-22",
                 "transacted": "2026-11-22",
                 "amount": "-32.86",
@@ -99,34 +99,27 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                   "amount": "-2.90",
                   "description": "METRO TRANSIT",
                   "id": "L03"
-                },
-                {
-                  "line": 4,
-                  "date": "2026-11-18",
-                  "amount": "-2.90",
-                  "description": "METRO TRANSIT",
-                  "id": "L04"
                 }
               ],
               "entries": [
                 {
-                  "location": "ledger.beancount:281",
+                  "location": "ledger.beancount:284",
                   "date": "2026-11-18",
                   "transacted": "2026-11-18",
                   "amount": "-2.90",
                   "description": "Metro Transit",
                   "links": [
-                    "simplefin-rewards/TRN-09471921-7c35-4d83-a063-6e5955ca25ed"
+                    "simplefin-rewards/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852"
                   ]
                 },
                 {
-                  "location": "ledger.beancount:286",
+                  "location": "ledger.beancount:289",
                   "date": "2026-11-18",
                   "transacted": "2026-11-18",
                   "amount": "-2.90",
                   "description": "Metro Transit",
                   "links": [
-                    "simplefin-rewards/TRN-e8b33b1e-cc7a-43e4-8600-c0bb8b177a9e"
+                    "simplefin-rewards/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9"
                   ]
                 }
               ]
@@ -136,10 +129,11 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
             "currency": "USD",
             "statement_opening": "-95.00",
             "ledger_opening": "-95.00",
-            "expected": "-226.22",
+            "expected": "-223.32",
             "actual": "-226.22",
-            "difference": "0.00",
-            "holds": true
+            "difference": "-2.90",
+            "tolerance": "0.010",
+            "holds": false
           },
           "issues": [],
           "would_settle": false

@@ -131,6 +131,7 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
     let mut options = VerifyOptions {
         date_tolerance_days: args.date_tolerance,
         account: args.account.clone(),
+        tolerance_multiplier: ledger.options.inferred_tolerance_multiplier,
     };
     let mut evidence: Vec<Result<StatementEvidence, String>> = index
         .statements
@@ -442,7 +443,16 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
         writeln!(out, "    error: {e}")?;
     }
     if !s.matched.is_empty() {
-        writeln!(out, "    matched: {}", s.matched.len())?;
+        let identical = s.matched.iter().filter(|m| m.interchangeable).count();
+        if identical > 0 {
+            writeln!(
+                out,
+                "    matched: {} ({identical} identical lines paired in order with identical entries)",
+                s.matched.len()
+            )?;
+        } else {
+            writeln!(out, "    matched: {}", s.matched.len())?;
+        }
     }
     let line_text = |l: &LineRef| {
         format!(
@@ -485,10 +495,11 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
         } else {
             writeln!(
                 out,
-                "    balance: statement {} {c}, ledger {} {c}, difference {} {c}",
+                "    balance: statement {} {c}, ledger {} {c}, difference {} {c} (tolerance {})",
                 b.expected,
                 b.actual,
                 b.difference,
+                b.tolerance,
                 c = b.currency
             )?;
         }

@@ -37,6 +37,7 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
             "expected": "500.60",
             "actual": "500.60",
             "difference": "0.00",
+            "tolerance": "0.010",
             "holds": true
           },
           "issues": [],

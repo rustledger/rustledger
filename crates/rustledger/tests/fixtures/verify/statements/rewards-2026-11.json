@@ -14,7 +14,7 @@
     "currency": "USD"
   },
   "closing_balance": {
-    "amount": "-226.22",
+    "amount": "-223.32",
     "currency": "USD"
   },
   "lines": [
@@ -40,18 +40,11 @@
       "id": "L03"
     },
     {
-      "date": "2026-11-18",
-      "amount": "-2.90",
-      "currency": "USD",
-      "description": "METRO TRANSIT",
-      "id": "L04"
-    },
-    {
       "date": "2026-11-22",
       "amount": "-32.86",
       "currency": "USD",
       "description": "NORTHWIND FUEL",
-      "id": "L05"
+      "id": "L04"
     }
   ]
 }

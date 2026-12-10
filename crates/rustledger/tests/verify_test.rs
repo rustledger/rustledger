@@ -338,3 +338,76 @@ fn test_verify_writes_nothing() {
         "verify changed, created or removed a file"
     );
 }
+
+/// A one-statement ledger in `dir`: one entry of `posted` USD on an FX
+/// account, a balance-only statement and its closing assertion of 100.00.
+fn tolerance_ledger(dir: &Path, posted: &str) -> PathBuf {
+    std::fs::create_dir_all(dir.join("statements")).expect("mkdir");
+    std::fs::write(
+        dir.join("statements/wise-2026-11.json"),
+        r#"{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {"source": "manual", "account": "wise"},
+  "period": {"start": "2026-11-01", "end": "2026-11-30"},
+  "opening_balance": {"amount": "0.00", "currency": "USD"},
+  "closing_balance": {"amount": "100.00", "currency": "USD"}
+}
+"#,
+    )
+    .expect("write record");
+    let ledger = dir.join("ledger.beancount");
+    std::fs::write(
+        &ledger,
+        format!(
+            "2026-01-01 open Assets:Wise USD\n\
+             2026-01-01 open Income:Transfers\n\n\
+             2026-11-10 * \"FX transfer in\"\n  \
+               Assets:Wise  {posted} USD\n  \
+               Income:Transfers\n\n\
+             2026-11-30 document Assets:Wise \"statements/wise-2026-11.json\" ^stmt-wise-2026-11\n  \
+               statement-start: 2026-11-01\n\n\
+             2026-12-01 balance Assets:Wise  100.00 USD\n  \
+               statement: \"stmt-wise-2026-11\"\n"
+        ),
+    )
+    .expect("write ledger");
+    ledger
+}
+
+/// `check` and `verify` on the same closing balance: whether each accepts it.
+fn check_and_verify_accept(posted: &str) -> (bool, bool) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = tolerance_ledger(dir.path(), posted);
+    let check = Command::new(common::rledger_binary())
+        .args(["check", "--no-cache"])
+        .arg(&ledger)
+        .output()
+        .expect("run rledger check");
+    let verify = verify_in(dir.path(), &["-f", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&verify.stdout).expect("verify json");
+    let holds = report["accounts"][0]["statements"][0]["balance"]["holds"]
+        .as_bool()
+        .expect("holds");
+    assert_eq!(
+        holds,
+        verify.status.success(),
+        "the run's exit follows the balance here: {report}"
+    );
+    (check.status.success(), holds)
+}
+
+#[test]
+fn test_verify_balance_tolerance_agrees_with_check_on_extra_precision() {
+    // A four-decimal FX amount 0.0049 away from the 2-decimal statement:
+    // `check` accepts the assertion, so `verify` must too.
+    assert_eq!(check_and_verify_accept("100.0049"), (true, true));
+}
+
+#[test]
+fn test_verify_balance_tolerance_agrees_with_check_at_the_boundary() {
+    // Beancount's tolerance for a 2-decimal `balance` is 0.01, inclusive:
+    // 0.01 off is accepted by both, 0.02 off is rejected by both.
+    assert_eq!(check_and_verify_accept("100.01"), (true, true));
+    assert_eq!(check_and_verify_accept("100.02"), (false, false));
+}

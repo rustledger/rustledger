@@ -312,6 +312,30 @@ yet.
 | `--date-tolerance N` | days a line may be from its entry (default 3) |
 | `-f, --format text\|json` | output format |
 
+## settle (experimental)
+
+```bash
+rledger settle ledger.beancount --account Liabilities:Card          # dry run: prints a diff
+rledger settle ledger.beancount --account Liabilities:Card --write  # adds the links
+```
+
+Experimental: runs `verify`'s check and, for each statement in scope that
+would settle (all or nothing), adds the statement's `^link` to the header
+line of every entry it settles that lacks it, keeping every other byte of
+every file. Without `--write` it prints a unified diff per file and writes
+nothing. `--write` refuses if a file changed since it was loaded, writes
+atomically, and re-verifies afterwards. It never writes a statement's
+`document` or closing `balance`; when one is missing it prints what to add.
+Exit codes as `verify`'s (2 also when a write is refused or fails).
+`ag-rledger` does not offer it.
+
+| Flag | Meaning |
+|------|---------|
+| `--account A` | only this account's statements |
+| `--statement FILE` | only the statement this statement-record file stands for |
+| `--date-tolerance N` | days a line may be from its entry (default 3) |
+| `--write` | add the links (default: dry run) |
+
 ## config, compat, completions
 
 - `rledger config path` shows where config files are looked for;

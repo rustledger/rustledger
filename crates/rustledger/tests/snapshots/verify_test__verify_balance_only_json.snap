@@ -31,6 +31,29 @@ expression: "account_json(\"Assets:Bank:Savings\", &[], 0)"
           "matched": [],
           "missing": [],
           "extra": [],
+          "by_sum": [
+            {
+              "location": "ledger.beancount:227",
+              "date": "2026-11-13",
+              "transacted": "2026-11-12",
+              "amount": "8.68",
+              "description": "Rainy Day Savings | Interest",
+              "links": [
+                "simplefin-savings/TRN-e517cfb5-a0c0-4401-b920-8aa0ac8a0c19"
+              ]
+            },
+            {
+              "location": "ledger.beancount:319",
+              "date": "2026-11-25",
+              "transacted": "2026-11-25",
+              "amount": "500.00",
+              "description": "Transfer to savings",
+              "links": [
+                "simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5",
+                "simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e"
+              ]
+            }
+          ],
           "ambiguous": [],
           "not_covered": [],
           "near_misses": [],

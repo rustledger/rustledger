@@ -128,6 +128,10 @@ const UNSUPPORTED_COMMANDS: &[(&str, &str)] = &[
         "verify",
         "it is an experimental prototype (#3399) whose flags and output may still change",
     ),
+    (
+        "settle",
+        "it is an experimental prototype (#3399) that rewrites ledger files, and its flags and output may still change",
+    ),
 ];
 
 fn build_cli() -> AgentCli {
@@ -3048,6 +3052,7 @@ const COMMAND_NAMES: &[&str] = &[
     "split",
     "merge",
     "verify",
+    "settle",
     "completions",
 ];
 
@@ -3568,6 +3573,10 @@ mod tests {
             (
                 &["verify"],
                 cmd::verify::Args::augment_args(command("verify")),
+            ),
+            (
+                &["settle"],
+                cmd::settle::Args::augment_args(command("settle")),
             ),
         ]
     }

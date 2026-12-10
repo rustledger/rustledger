@@ -31,6 +31,15 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
           "matched": [],
           "missing": [],
           "extra": [],
+          "by_sum": [
+            {
+              "location": "ledger.beancount:162",
+              "date": "2026-10-31",
+              "amount": "0.60",
+              "description": "Sample Credit Union | Dividend",
+              "links": []
+            }
+          ],
           "ambiguous": [],
           "not_covered": [],
           "near_misses": [],

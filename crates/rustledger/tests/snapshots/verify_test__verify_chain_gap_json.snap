@@ -31,6 +31,15 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "matched": [],
           "missing": [],
           "extra": [],
+          "by_sum": [
+            {
+              "location": "ledger.beancount:72",
+              "date": "2026-09-15",
+              "amount": "25.00",
+              "description": "Holiday club deposit",
+              "links": []
+            }
+          ],
           "ambiguous": [],
           "not_covered": [],
           "near_misses": [],
@@ -66,6 +75,15 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "matched": [],
           "missing": [],
           "extra": [],
+          "by_sum": [
+            {
+              "location": "ledger.beancount:264",
+              "date": "2026-11-15",
+              "amount": "25.00",
+              "description": "Holiday club deposit",
+              "links": []
+            }
+          ],
           "ambiguous": [],
           "not_covered": [],
           "near_misses": [],

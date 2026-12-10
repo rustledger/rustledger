@@ -111,6 +111,8 @@ rustledger-importer = { workspace = true, features = ["toml-config", "record"] }
 # External `preprocess` hook: capture a command's stdout into a temp
 # file the normal extract pipeline consumes (PDF-via-pdftotext etc.).
 tempfile.workspace = true
+# The unified diff `rledger settle` prints of the links it would add.
+similar.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 clap_complete_nushell.workspace = true

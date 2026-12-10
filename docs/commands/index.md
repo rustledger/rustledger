@@ -25,6 +25,7 @@ rustledger provides several commands for working with beancount ledgers.
 | compat | Install or uninstall bean-* compatibility wrapper scripts |
 | explain | Explain a validation error code (e.g. `E2001`), or list all codes |
 | [verify](verify.md) | **Experimental.** Check ledger periods against bank statements (read-only) |
+| [settle](settle.md) | **Experimental.** Link the entries a bank statement settles (dry run unless `--write`) |
 | [lint](lint.md) | Non-fatal advisory passes (transfer pairs, linked transit transfers, transactions across account groups, closed accounts with a balance, control characters) |
 | completions | Generate shell completions |
 

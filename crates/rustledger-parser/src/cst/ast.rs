@@ -1241,6 +1241,51 @@ impl Transaction {
             .filter_map(Link::cast)
     }
 
+    /// Where a link added to this transaction goes: the end of the header
+    /// line's last token (its narration, payee, last tag or link, or its flag
+    /// when nothing follows the flag), so before any blanks, a trailing `;`
+    /// comment and the line end.
+    ///
+    /// `None` unless the header has beancount's shape (its date, one flag,
+    /// then strings, then tags and links: `txn_header`'s rule, the one the
+    /// parser reports header errors by) and ends in one of those tokens. A
+    /// recovered, malformed header has no position where an added link is
+    /// sure to read back as a link of this transaction.
+    #[must_use]
+    pub fn link_insertion_offset(&self) -> Option<rowan::TextSize> {
+        let tokens: Vec<_> = self
+            .header_kinds()
+            .map(|(k, r, _)| (k, usize::from(r.start())..usize::from(r.end())))
+            .collect();
+        if super::txn_header::first_header_defect(tokens.iter().cloned()).is_some() {
+            return None;
+        }
+        let flag = self.flag_found().map(|((_, range, _), _)| range);
+        let (kind, range) = tokens.iter().rev().find(|(k, _)| {
+            !matches!(
+                k,
+                SyntaxKind::WHITESPACE | SyntaxKind::CR_BLANK | SyntaxKind::COMMENT
+            )
+        })?;
+        let end = rowan::TextSize::try_from(range.end).ok()?;
+        let ends_header = matches!(
+            kind,
+            SyntaxKind::STRING | SyntaxKind::TAG | SyntaxKind::LINK
+        ) || flag.is_some_and(|f| f.end() == end);
+        ends_header.then_some(end)
+    }
+
+    /// Every `^LINK` of the transaction itself: on its header line and on
+    /// its tag-and-link continuation lines, but not a link-valued metadata
+    /// entry (`key: ^x`), which is a value, not one of its links.
+    pub fn all_links(&self) -> impl Iterator<Item = Link> + '_ {
+        self.syntax()
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|t| t.kind() == SyntaxKind::LINK)
+            .filter_map(Link::cast)
+    }
+
     /// All `POSTING` sub-lines, in source order.
     pub fn postings(&self) -> impl Iterator<Item = Posting> + '_ {
         children(self.syntax())

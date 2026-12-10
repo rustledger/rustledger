@@ -1,0 +1,150 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Card:Travel",
+      "ok": false,
+      "status": {
+        "settled": 0,
+        "provisional": 5,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-travel-2026-11",
+          "document": "statements/travel-2026-11.json",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 5,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-13",
+                "amount": "-65.41",
+                "description": "NORTHWIND FUEL",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:219",
+                "date": "2026-11-13",
+                "transacted": "2026-11-12",
+                "amount": "-65.41",
+                "description": "Northwind Fuel",
+                "links": [
+                  "simplefin-travel/TRN-66a2d82f-0f5d-4c74-8985-8c9f472d492c"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-14",
+                "amount": "-52.93",
+                "description": "ONLINE MARKETPLACE",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:229",
+                "date": "2026-11-14",
+                "transacted": "2026-11-13",
+                "amount": "-52.93",
+                "description": "Online Marketplace",
+                "links": [
+                  "simplefin-travel/TRN-242e2cd2-f202-4593-9752-d1fdd991eca7"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 3,
+                "date": "2026-11-18",
+                "amount": "-132.78",
+                "description": "CORNER GROCER",
+                "id": "L03"
+              },
+              "entry": {
+                "location": "ledger.beancount:275",
+                "date": "2026-11-18",
+                "transacted": "2026-11-18",
+                "amount": "-132.78",
+                "description": "Corner Grocer",
+                "links": [
+                  "simplefin-travel/TRN-981b8b5a-71a9-41f4-8a59-27d5ffd047b0"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 4,
+                "date": "2026-11-22",
+                "amount": "-81.15",
+                "description": "HARBOR PHARMACY",
+                "id": "L04"
+              },
+              "entry": {
+                "location": "ledger.beancount:301",
+                "date": "2026-11-22",
+                "transacted": "2026-11-19",
+                "amount": "-81.15",
+                "description": "Harbor Pharmacy",
+                "links": [
+                  "simplefin-travel/TRN-b34beacc-e126-4f57-bbca-17bfe6c22ed4"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [
+            {
+              "line": 5,
+              "date": "2026-11-24",
+              "amount": "-312.40",
+              "description": "SKYWAY AIRLINES",
+              "id": "L05"
+            }
+          ],
+          "extra": [
+            {
+              "location": "ledger.beancount:235",
+              "date": "2026-11-14",
+              "transacted": "2026-11-12",
+              "amount": "-200.00",
+              "description": "Grand Hotel",
+              "links": [
+                "simplefin-travel/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8"
+              ]
+            }
+          ],
+          "ambiguous": [],
+          "balance": {
+            "currency": "USD",
+            "statement_opening": "-410.00",
+            "ledger_opening": "-410.00",
+            "expected": "-1054.67",
+            "actual": "-942.27",
+            "difference": "112.40",
+            "holds": false
+          },
+          "issues": [],
+          "would_settle": false
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

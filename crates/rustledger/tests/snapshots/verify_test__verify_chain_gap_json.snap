@@ -1,0 +1,82 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "accounts": [
+    {
+      "account": "Assets:Bank:HolidayClub",
+      "ok": false,
+      "status": {
+        "settled": 0,
+        "provisional": 0,
+        "unaccounted": 2,
+        "before_statements": 0
+      },
+      "statements": [
+        {
+          "link": "stmt-holiday-2026-09",
+          "document": "statements/holiday-2026-09.json",
+          "start": "2026-09-01",
+          "end": "2026-09-30",
+          "error": null,
+          "lines": 0,
+          "already_linked": 0,
+          "matched": [],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "balance": {
+            "currency": "USD",
+            "statement_opening": "0.00",
+            "ledger_opening": "0",
+            "expected": "25.00",
+            "actual": "25.00",
+            "difference": "0.00",
+            "holds": true
+          },
+          "issues": [],
+          "would_settle": true
+        },
+        {
+          "link": "stmt-holiday-2026-11",
+          "document": "statements/holiday-2026-11.json",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 0,
+          "already_linked": 0,
+          "matched": [],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "balance": {
+            "currency": "USD",
+            "statement_opening": "25.00",
+            "ledger_opening": "25.00",
+            "expected": "50.00",
+            "actual": "50.00",
+            "difference": "0.00",
+            "holds": true
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [
+        {
+          "kind": "gap",
+          "after": "stmt-holiday-2026-09",
+          "before": "stmt-holiday-2026-11",
+          "from": "2026-10-01",
+          "to": "2026-10-31"
+        }
+      ],
+      "feed": null
+    }
+  ]
+}

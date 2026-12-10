@@ -1,0 +1,256 @@
+{
+  "id": "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91",
+  "name": "Rewards Card",
+  "org": {
+    "domain": "sampleunion.test",
+    "name": "Sample Credit Union",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://sampleunion.test",
+    "id": "www.sampleunion.test"
+  },
+  "currency": "USD",
+  "balance": "-2105.17",
+  "balance-date": 1796706682,
+  "transactions": [
+    {
+      "id": "TRN-4beeb030-ad9b-46ad-9a64-7474a21ad27f",
+      "posted": "2026-11-12T12:00:00+00:00",
+      "amount": "-30.83",
+      "description": "TACO TRUCK EXAMPLE",
+      "payee": "Taco Truck",
+      "memo": "",
+      "transacted_at": "2026-11-12T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3a8f15bc-c019-4be1-b502-9e6a228a7dfc",
+      "posted": "2026-11-14T12:00:00+00:00",
+      "amount": "-61.73",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-11-13T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-89943166-1512-4a1a-85c3-0f5a49cff9f9",
+      "posted": "2026-11-15T12:00:00+00:00",
+      "amount": "-144.75",
+      "description": "ONLINE MARKETPLACE*P525FGBSN",
+      "payee": "Online Marketplace",
+      "memo": "ONLINE MARKETPLACE*P525FGBSN",
+      "transacted_at": "2026-11-15T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-ac7ebc7c-61ed-4cbc-a5ba-0ab0af16838e",
+      "posted": "2026-11-15T12:00:00+00:00",
+      "amount": "-73.81",
+      "description": "NORTHWIND FUEL 7278 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-15T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-4e9d6604-633b-4720-ae6f-4e8ac5c1d366",
+      "posted": "2026-11-16T12:00:00+00:00",
+      "amount": "-169.68",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-63115bc9-0180-4d36-8033-f16f3dca39bf",
+      "posted": "2026-11-16T12:00:00+00:00",
+      "amount": "-40.99",
+      "description": "CORNER GROCER #8162 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-099ec1a0-953a-49cb-806c-4e505618982f",
+      "posted": "2026-11-22T12:00:00+00:00",
+      "amount": "-32.86",
+      "description": "NORTHWIND FUEL 2936 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-22T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-b2252b45-dcf8-4538-8d52-96010e52949a",
+      "posted": "2026-11-22T12:00:00+00:00",
+      "amount": "-94.57",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-11-22T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-ccf986b3-15d4-495f-913f-a5358be46463",
+      "posted": "2026-11-23T12:00:00+00:00",
+      "amount": "-74.95",
+      "description": "NORTHWIND FUEL 5549 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-22T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-04f1b9b8-0556-40f0-b6c0-7178b116fac6",
+      "posted": "2026-11-24T12:00:00+00:00",
+      "amount": "-119.43",
+      "description": "ONLINE MARKETPLACE*ZXFQZC5TJ",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-23T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-da5ca70f-5bf9-49c8-98b9-e0203a0fa1a7",
+      "posted": "2026-11-24T15:58:20+00:00",
+      "amount": "-103.96",
+      "description": "CITY UTILITIES WATER",
+      "payee": "City Utilities",
+      "memo": "",
+      "transacted_at": "2026-11-21T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-aaa4f4ac-93e4-4050-abfa-f42d7229b840",
+      "posted": "2026-11-25T12:00:00+00:00",
+      "amount": "-112.59",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-11-24T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-a25f154c-bac2-4df7-9926-b9c63b48f411",
+      "posted": "2026-11-25T12:00:00+00:00",
+      "amount": "-12.53",
+      "description": "TACO TRUCK EXAMPLE",
+      "payee": "Taco Truck",
+      "memo": "",
+      "transacted_at": "2026-11-25T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-e8cc5b10-9d6b-4e05-adec-da69de0f60a4",
+      "posted": "2026-11-26T12:00:00+00:00",
+      "amount": "-183.56",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-11-25T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-fcdbb1fa-89cc-47e4-8563-21928120fd77",
+      "posted": "2026-11-27T12:00:00+00:00",
+      "amount": "-14.88",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-a5dfca10-8e2a-4255-9dcc-a5ae7f9aed7b",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "-79.19",
+      "description": "CORNER GROCER #3489 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-b4ce3980-ac5c-4ae4-8fde-01d6c96ec6bd",
+      "posted": "2026-11-30T12:00:00+00:00",
+      "amount": "-63.24",
+      "description": "NORTHWIND FUEL 2043 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-9acd8104-62a3-440f-ac16-d344b239ee61",
+      "posted": "2026-11-30T12:00:00+00:00",
+      "amount": "-77.64",
+      "description": "HARBOR PHARMACY 1112",
+      "payee": "Harbor Pharmacy",
+      "memo": "HARBOR PHARMACY 1112",
+      "transacted_at": "2026-11-30T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-9469aa41-8084-47e2-a7da-9dbd4f6185f5",
+      "posted": "2026-12-02T12:00:00+00:00",
+      "amount": "-28.46",
+      "description": "HARBOR PHARMACY 3073",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-12-02T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-89e93c04-a4bd-46cd-8f4c-5f654d89a4d8",
+      "posted": "2026-12-02T12:00:00+00:00",
+      "amount": "-16.59",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-12-02T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-360a7115-cd56-48ef-b34b-2da219d4ca8a",
+      "posted": "2026-12-02T12:00:00+00:00",
+      "amount": "-49.27",
+      "description": "HARBOR PHARMACY 2107",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-12-02T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-68c46385-14f4-441c-93e8-a019a17855da",
+      "posted": "2026-12-06T12:00:00+00:00",
+      "amount": "-94.97",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "GRIDPOWER ELECTRIC",
+      "memo": "",
+      "transacted_at": "2026-12-05T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6b594fcf-ab36-4118-b76f-4b78643075aa",
+      "posted": "2026-12-08T12:00:00+00:00",
+      "amount": "-198.30",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-12-08T22:47:02+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-07e517a5-bf83-48d1-a7ff-1ad717761437",
+      "posted": "2026-12-09T12:00:00+00:00",
+      "amount": "-130.27",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-12-09T12:00:00+00:00",
+      "mcc": null
+    }
+  ]
+}

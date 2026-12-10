@@ -1,0 +1,172 @@
+[
+  {
+    "id": "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1",
+    "name": "Everyday Checking",
+    "currency": "USD",
+    "balance": "32364.28",
+    "available-balance": "0.00",
+    "balance-date": 1796780842,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "firstexample.test",
+      "name": "First Example Bank",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://firstexample.test",
+      "id": "www.firstexample.test"
+    }
+  },
+  {
+    "id": "ACT-921fac7f-8715-4130-8fa1-27c14b1da136",
+    "name": "Rainy Day Savings",
+    "currency": "USD",
+    "balance": "12869.99",
+    "available-balance": "0.00",
+    "balance-date": 1796626762,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "firstexample.test",
+      "name": "First Example Bank",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://firstexample.test",
+      "id": "www.firstexample.test"
+    }
+  },
+  {
+    "id": "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136",
+    "name": "Cashback Card",
+    "currency": "USD",
+    "balance": "-2991.71",
+    "available-balance": "2008.29",
+    "balance-date": 1796731042,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "placeholdercard.test",
+      "name": "Placeholder Card Services",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://placeholdercard.test",
+      "id": "www.placeholdercard.test"
+    }
+  },
+  {
+    "id": "ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3",
+    "name": "Travel Card",
+    "currency": "USD",
+    "balance": "-2024.68",
+    "available-balance": "2975.32",
+    "balance-date": 1796762122,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "placeholdercard.test",
+      "name": "Placeholder Card Services",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://placeholdercard.test",
+      "id": "www.placeholdercard.test"
+    }
+  },
+  {
+    "id": "ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6",
+    "name": "Share Savings",
+    "currency": "USD",
+    "balance": "530.60",
+    "available-balance": "0.00",
+    "balance-date": 1781430067,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "sampleunion.test",
+      "name": "Sample Credit Union",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://sampleunion.test",
+      "id": "www.sampleunion.test"
+    }
+  },
+  {
+    "id": "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91",
+    "name": "Rewards Card",
+    "currency": "USD",
+    "balance": "-2105.17",
+    "available-balance": "2894.83",
+    "balance-date": 1796706682,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "sampleunion.test",
+      "name": "Sample Credit Union",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://sampleunion.test",
+      "id": "www.sampleunion.test"
+    }
+  },
+  {
+    "id": "ACT-aa6ae605-8709-420a-ad67-732025c7136f",
+    "name": "Holiday Club",
+    "currency": "USD",
+    "balance": "75.00",
+    "available-balance": "75.00",
+    "balance-date": 1796792002,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "sampleunion.test",
+      "name": "Sample Credit Union",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://sampleunion.test",
+      "id": "www.sampleunion.test"
+    }
+  },
+  {
+    "id": "ACT-9f4796ba-07b9-494d-a4f4-8ea62275000c",
+    "name": "Individual Brokerage",
+    "currency": "",
+    "balance": "48211.07",
+    "available-balance": "0.00",
+    "balance-date": 1796618002,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "demobrokerage.test",
+      "name": "Demo Brokerage",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://demobrokerage.test",
+      "id": "www.demobrokerage.test"
+    }
+  },
+  {
+    "id": "ACT-b3007f6c-7d6b-4395-88b1-60fa81f30991",
+    "name": "Roth IRA",
+    "currency": "",
+    "balance": "23904.55",
+    "available-balance": "0.00",
+    "balance-date": 1796582662,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "demobrokerage.test",
+      "name": "Demo Brokerage",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://demobrokerage.test",
+      "id": "www.demobrokerage.test"
+    }
+  },
+  {
+    "id": "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060",
+    "name": "Auto Loan",
+    "currency": "USD",
+    "balance": "-8485.88",
+    "available-balance": "-8485.88",
+    "balance-date": 1796616082,
+    "transactions": [],
+    "holdings": [],
+    "org": {
+      "domain": "mocklending.test",
+      "name": "Mock Lending Co",
+      "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+      "url": "https://mocklending.test",
+      "id": "www.mocklending.test"
+    }
+  }
+]

@@ -1,0 +1,167 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Loan:Auto",
+      "ok": false,
+      "status": {
+        "settled": 2,
+        "provisional": 2,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-loan-2026-10",
+          "document": "statements/loan-2026-10.json",
+          "start": "2026-10-01",
+          "end": "2026-10-31",
+          "error": null,
+          "lines": 2,
+          "already_linked": 2,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-10-18",
+                "amount": "412.38",
+                "description": "MOCK LENDING CO",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:118",
+                "date": "2026-10-18",
+                "transacted": "2026-10-18",
+                "amount": "412.38",
+                "description": "Mock Lending Co | Loan payment",
+                "links": [
+                  "simplefin-loan/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5",
+                  "stmt-loan-2026-10"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-10-31",
+                "amount": "-37.50",
+                "description": "MOCK LENDING CO",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:154",
+                "date": "2026-10-31",
+                "transacted": "2026-10-31",
+                "amount": "-37.50",
+                "description": "Mock Lending Co | Interest",
+                "links": [
+                  "simplefin-loan/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e",
+                  "stmt-loan-2026-10"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "balance": {
+            "currency": "USD",
+            "statement_opening": "-9000.00",
+            "ledger_opening": "-9000.00",
+            "expected": "-8625.12",
+            "actual": "-8625.12",
+            "difference": "0.00",
+            "holds": true
+          },
+          "issues": [],
+          "would_settle": true
+        },
+        {
+          "link": "stmt-loan-2026-11",
+          "document": "statements/loan-2026-11.json",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 2,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-18",
+                "amount": "412.38",
+                "description": "MOCK LENDING CO",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:291",
+                "date": "2026-11-18",
+                "transacted": "2026-11-18",
+                "amount": "412.38",
+                "description": "Mock Lending Co | Loan payment",
+                "links": [
+                  "simplefin-loan/TRN-568bb21d-a14a-460a-b297-2dac20b2998d"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-30",
+                "amount": "-36.90",
+                "description": "MOCK LENDING CO",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:326",
+                "date": "2026-11-30",
+                "transacted": "2026-11-30",
+                "amount": "-36.90",
+                "description": "Mock Lending Co | Interest",
+                "links": [
+                  "simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "balance": {
+            "currency": "USD",
+            "statement_opening": "-8600.12",
+            "ledger_opening": "-8625.12",
+            "expected": "-8224.64",
+            "actual": "-8249.64",
+            "difference": "-25.00",
+            "holds": false
+          },
+          "issues": [],
+          "would_settle": false
+        }
+      ],
+      "chain": [
+        {
+          "kind": "opening-mismatch",
+          "statement": "stmt-loan-2026-11",
+          "previous": "stmt-loan-2026-10",
+          "expected": "-8625.12",
+          "actual": "-8600.12",
+          "difference": "25.00"
+        }
+      ],
+      "feed": null
+    }
+  ]
+}

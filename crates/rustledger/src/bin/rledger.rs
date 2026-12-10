@@ -200,6 +200,23 @@ enum Commands {
         args: rustledger::cmd::lint::Args,
     },
 
+    /// EXPERIMENTAL: verify ledger periods against bank statements (read-only)
+    ///
+    /// A statement is a `document` with `statement-start:`; its lines come
+    /// from its file, a draft statement-record JSON file. Reports, per
+    /// statement, matched, missing, extra and ambiguous entries, the balance
+    /// check, and whether the statement would settle; per account, settled,
+    /// provisional and unaccounted entries and breaks in the statement chain.
+    /// Never writes. Exits 0 when everything verifies, 1 when anything does
+    /// not, 2 when it cannot run.
+    ///
+    /// This command is a prototype (#3399): its flags, its output and the
+    /// statement-record format may change in any release.
+    Verify {
+        #[command(flatten)]
+        args: rustledger::cmd::verify::Args,
+    },
+
     /// Generate shell completions
     Completions {
         /// Shell to generate completions for
@@ -580,6 +597,18 @@ fn main() -> ExitCode {
             Ok(code) => code,
             Err(e) => exit_with_error(&e, rustledger::cmd::lint::ERROR_EXIT_CODE),
         },
+        Commands::Verify { mut args } => {
+            if args.file.is_none() {
+                match require_file(None, &config, profile_ref) {
+                    Ok(file) => args.file = Some(file),
+                    Err(code) => return code,
+                }
+            }
+            match rustledger::cmd::verify::run(&args) {
+                Ok(code) => code,
+                Err(e) => exit_with_error(&e, 2),
+            }
+        }
         Commands::Compat { action } => match action {
             CompatAction::Install { prefix } => {
                 match rustledger::cmd::compat::install(prefix.as_deref()) {

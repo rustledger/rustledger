@@ -1,0 +1,98 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: out
+---
+rledger verify (experimental, read-only): date tolerance 3 days, feed from 2026-11-12
+
+Assets:Bank:Checking  ok
+  entries: 2 settled, 3 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-checking-2026-10  2026-10-01..2026-10-31  statements/checking-2026-10.json  2 lines  would settle (2 entries already linked)
+    matched: 2
+    balance: 4000.00 USD holds
+  ^stmt-checking-2026-11  2026-11-01..2026-11-30  statements/checking-2026-11.json  3 lines  would settle
+    matched: 3
+    balance: 7028.86 USD holds
+  feed: reaches the last statement
+
+Assets:Bank:HolidayClub  DOES NOT VERIFY
+  entries: 0 settled, 0 provisional, 2 unaccounted (0 before the first statement)
+  ^stmt-holiday-2026-09  2026-09-01..2026-09-30  statements/holiday-2026-09.json  balance only  would settle
+    balance: 25.00 USD holds
+  ^stmt-holiday-2026-11  2026-11-01..2026-11-30  statements/holiday-2026-11.json  balance only  would settle
+    balance: 50.00 USD holds
+  chain: gap 2026-10-01..2026-10-31 between ^stmt-holiday-2026-09 and ^stmt-holiday-2026-11 (missing statement?)
+  feed: reaches the last statement
+
+Assets:Bank:Savings  ok
+  entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-savings-2026-11  2026-11-01..2026-11-30  statements/savings-2026-11.json  balance only  would settle
+    balance: 5508.68 USD holds
+  feed: reaches the last statement
+
+Assets:Bank:ShareSavings  DOES NOT VERIFY
+  entries: 0 settled, 1 provisional, 1 unaccounted (1 before the first statement)
+  ^stmt-share-2026-10  2026-10-01..2026-10-31  statements/share-2026-10.json  balance only  would settle
+    balance: 500.60 USD holds
+  feed: gap 2026-11-01..2026-11-11: neither a statement nor the feed covers these days
+
+Assets:Business:Savings  DOES NOT VERIFY
+  entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-bizsavings-2026-11  2026-11-01..2026-11-30  statements/bizsavings-2026-11.json  1 line  would NOT settle
+    matched: 1
+    extra:     2026-11-14     3157.00  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:251
+    balance: statement 1200.00 USD, ledger 4357.00 USD, difference 3157.00 USD
+  feed: account not in the feed
+
+Liabilities:Card:Cashback  ok
+  entries: 4 settled, 9 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-cashback-2026-10  2026-10-01..2026-10-31  statements/cashback-2026-10.json  4 lines  would settle (4 entries already linked)
+    matched: 4
+    balance: -123.65 USD holds
+  ^stmt-cashback-2026-11  2026-11-01..2026-11-30  statements/cashback-2026-11.json  8 lines  would settle
+    matched: 8
+    balance: -206.70 USD holds
+  feed: reaches the last statement
+
+Liabilities:Card:Inverted  DOES NOT VERIFY
+  entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-inverted-2026-11  2026-11-01..2026-11-30  statements/inverted-2026-11.json  2 lines  would NOT settle
+    missing:   2026-11-03      -75.20  ACME HARDWARE #4 (statement line 1)
+    missing:   2026-11-09      200.00  PAYMENT THANK YOU (statement line 2)
+    extra:     2026-11-03       75.20  ACME HARDWARE #4  ledger.beancount:194
+    extra:     2026-11-09     -200.00  PAYMENT THANK YOU  ledger.beancount:199
+    balance: statement -124.80 USD, ledger -374.40 USD, difference -249.60 USD
+  feed: account not in the feed
+
+Liabilities:Card:Rewards  DOES NOT VERIFY
+  entries: 0 settled, 5 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-rewards-2026-11  2026-11-01..2026-11-30  statements/rewards-2026-11.json  5 lines  would NOT settle
+    matched: 3
+    ambiguous: 2 line(s), 2 entries:
+      line   2026-11-18       -2.90  METRO TRANSIT (statement line 3)
+      line   2026-11-18       -2.90  METRO TRANSIT (statement line 4)
+      entry  2026-11-18       -2.90  Metro Transit  ledger.beancount:281
+      entry  2026-11-18       -2.90  Metro Transit  ledger.beancount:286
+    balance: -226.22 USD holds
+  feed: reaches the last statement
+
+Liabilities:Card:Travel  DOES NOT VERIFY
+  entries: 0 settled, 5 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-travel-2026-11  2026-11-01..2026-11-30  statements/travel-2026-11.json  5 lines  would NOT settle
+    matched: 4
+    missing:   2026-11-24     -312.40  SKYWAY AIRLINES (statement line 5)
+    extra:     2026-11-14     -200.00  Grand Hotel  ledger.beancount:235
+    balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD
+  feed: reaches the last statement
+
+Liabilities:Loan:Auto  DOES NOT VERIFY
+  entries: 2 settled, 2 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-loan-2026-10  2026-10-01..2026-10-31  statements/loan-2026-10.json  2 lines  would settle (2 entries already linked)
+    matched: 2
+    balance: -8625.12 USD holds
+  ^stmt-loan-2026-11  2026-11-01..2026-11-30  statements/loan-2026-11.json  2 lines  would NOT settle
+    matched: 2
+    balance: statement -8224.64 USD, ledger -8249.64 USD, difference -25.00 USD
+  chain: ^stmt-loan-2026-11 opens at -8600.12, ^stmt-loan-2026-10 closed at -8625.12 (difference 25.00)
+  feed: reaches the last statement
+
+9 of 14 statement(s) would settle; 7 account(s) do not verify.

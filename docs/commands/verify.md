@@ -1,0 +1,135 @@
+---
+title: rledger verify
+description: Check ledger periods against bank statements (experimental, read-only)
+---
+
+# rledger verify
+
+::: warning Experimental
+`rledger verify` is a prototype of the statement settlement designed in
+[#3399](https://github.com/rustledger/rustledger/issues/3399). Its flags,
+its output and the statement-record format it reads may change in any
+release.
+:::
+
+Check each bank statement in a ledger against the ledger's entries for that
+period, and report what agrees and what does not. `verify` never writes:
+it adds no links and changes no file.
+
+## Usage
+
+```bash
+rledger verify <FILE> [--account ACCOUNT] [--statement FILE] [--feed PATH]
+               [--date-tolerance DAYS] [-f text|json]
+```
+
+| Option | Meaning |
+|--------|---------|
+| `--account ACCOUNT` | Verify only this account's statements |
+| `--statement FILE` | Read this statement-record file instead of the one the statement's `document` names. It is matched to the document by path, else by period (add `--account` when several statements share the period) |
+| `--feed PATH` | A saved SimpleFIN feed, a file or a directory: report the days between the last statement and the feed's earliest posted date |
+| `--date-tolerance DAYS` | How many days a statement line's date may be from its entry's (default 3) |
+| `-f, --format text\|json` | Output format (default `text`) |
+
+## In the ledger
+
+A statement is a `document` with `statement-start:`. Its period runs from
+`statement-start` to the document's date, both inclusive, and it carries
+exactly one link. Its closing balance is a `balance` assertion dated the day
+after the period. Beancount does not allow links on `balance`, so the
+assertion names its statement in metadata:
+
+```beancount
+2026-11-30 document Liabilities:Card "statements/card-2026-11.json" ^stmt-card-2026-11
+  statement-start: 2026-11-01
+
+2026-12-01 balance Liabilities:Card  -1234.56 USD
+  statement: "stmt-card-2026-11"
+
+2026-11-14 * "Grocer" "" ^simplefin-card/TRN-0001
+  transacted: 2026-11-12
+  Liabilities:Card  -42.10 USD
+  Expenses:Food
+```
+
+An entry is **settled** on an account when one of its links is the link of a
+statement of that account, **provisional** when it has a feed link
+(`^simplefin-…`), and **unaccounted** otherwise.
+
+## The statement file
+
+The document's path is resolved like any `document` path, relative to the
+file that contains it. For now it must be a statement-record JSON file, a
+draft of the record format in
+[#3398](https://github.com/rustledger/rustledger/issues/3398). A PDF, OFX or
+CSV statement is reported as an unsupported statement file type.
+
+```json
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": { "source": "simplefin", "account": "ACT-…" },
+  "period": { "start": "2026-11-01", "end": "2026-11-30" },
+  "opening_balance": { "amount": "-1100.00", "currency": "USD" },
+  "closing_balance": { "amount": "-1234.56", "currency": "USD" },
+  "lines": [
+    { "date": "2026-11-14", "amount": "-42.10", "currency": "USD",
+      "description": "GROCER #12", "id": "L01" }
+  ]
+}
+```
+
+Amounts are decimal strings, positive for money into the account. Leave
+`lines` out, or empty, for a statement that gives only balances.
+
+## What is checked
+
+For each statement, on its own account:
+
+- **Candidates** are the entries on the account dated in the period that no
+  other statement of the account settles.
+- **Matching.** Each line matches exactly one candidate with an equal amount
+  and a date at most `--date-tolerance` days away. Lines and candidates that
+  could pair up in more than one way, such as two same-day entries of the
+  same amount, are reported as **ambiguous**, never guessed. A line with no
+  entry is **missing**; an entry with no line is **extra** (for example a
+  pending hold that never posted).
+- **Balance.** The ledger's balance at the end of the period must equal the
+  statement's closing balance. A statement with no lines must instead have
+  its candidates move the opening balance to the closing one.
+- **The file itself**: its period is the document's, its lines lie in the
+  period and add up from the opening to the closing balance, and the closing
+  `balance` assertion exists and agrees.
+
+A statement **would settle** only when all of that holds: every line
+matched, nothing extra or ambiguous, and the balance holds.
+
+For each account, `verify` also counts settled, provisional and unaccounted
+entries (entries before the first statement are not judged), and checks the
+chain of statements: each starts the day after the previous one ends, and
+opens at the previous closing balance.
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Everything verifies |
+| 1 | Something does not verify, or there is no statement to verify |
+| 2 | `verify` could not run: a missing or unloadable ledger, an unknown `--account`, an unusable `--statement` or `--feed` |
+
+## Example
+
+```text
+$ rledger verify ledger.beancount --account Liabilities:Card:Travel
+rledger verify (experimental, read-only): date tolerance 3 days
+
+Liabilities:Card:Travel  DOES NOT VERIFY
+  entries: 0 settled, 5 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-travel-2026-11  2026-11-01..2026-11-30  statements/travel-2026-11.json  5 lines  would NOT settle
+    matched: 4
+    missing:   2026-11-24     -312.40  SKYWAY AIRLINES (statement line 5)
+    extra:     2026-11-14     -200.00  Grand Hotel  ledger.beancount:235
+    balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD
+
+0 of 1 statement(s) would settle; 1 account(s) do not verify.
+```

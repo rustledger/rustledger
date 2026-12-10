@@ -158,7 +158,10 @@ const ALLOWED: &[Allowed] = &[
             VFS,
         ],
         check: &[],
-        surface: &[(DOC_EXPLICIT, "E8001", 9)],
+        surface: &[
+            (DOC_EXPLICIT, "E8001", 9),
+            (VERIFY_STATEMENTS, "E8001", ANY_LINE),
+        ],
         reason: "No disk: a relative `document` path resolves next to the ledger's \
                  file, and these surfaces are given no file on disk to resolve it \
                  against (`ffi load` is, by its `filename`, and agrees).",
@@ -255,7 +258,7 @@ const ALLOWED: &[Allowed] = &[
 ];
 
 /// An [`Item`] line that matches every line: the parse errors of a file that
-/// is not a ledger at all.
+/// is not a ledger at all, or every `document` of a ledger.
 const ANY_LINE: u32 = u32::MAX;
 
 // The corpus files the allowed differences name.
@@ -274,6 +277,9 @@ const DOC_DISCOVERY_UNKNOWN: &str =
     "crates/rustledger-loader/tests/fixtures/doc_discovery_unknown.beancount";
 const DOC_EXPLICIT: &str =
     "crates/rustledger-loader/tests/fixtures/doc_discovery_with_explicit.beancount";
+/// The `rledger verify` fixture: every statement is a `document` whose
+/// relative path names a statement-record file beside the ledger.
+const VERIFY_STATEMENTS: &str = "crates/rustledger/tests/fixtures/verify/ledger.beancount";
 const OPTION_LIST: &str = "tests/fixtures/lima-tests/ParserOptions.OptionListValue.beancount";
 const PATH_TRAVERSAL: &str = "crates/rustledger-loader/tests/fixtures/path_traversal.beancount";
 const CYCLE_A: &str = "crates/rustledger-loader/tests/fixtures/cycle_a.beancount";

@@ -289,6 +289,29 @@ It knows every code `check` prints: the validator's `E` codes, the parse (`P`)
 codes, the loader's `E0xxx` include codes, the option (`E7xxx`) and plugin
 (`E8xxx`) codes, and `BOOK`, `PLUGIN` and `LOAD`.
 
+## verify (experimental)
+
+```bash
+rledger verify ledger.beancount --account Liabilities:Card -f json
+```
+
+Read-only and experimental: checks each statement (a `document` with
+`statement-start:` whose file is a draft statement-record JSON file) against
+the period's entries on its account, and reports matched, missing, extra and
+ambiguous entries, the balance difference, and whether the statement would
+settle. Also checks the statement chain, and with `--feed <simplefin file or
+dir>` the days the feed does not reach. Exits 0 when everything verifies, 1
+when anything does not, 2 when it cannot run. `ag-rledger` does not offer it
+yet.
+
+| Flag | Meaning |
+|------|---------|
+| `--account A` | only this account's statements |
+| `--statement FILE` | read this statement-record file instead of the document's |
+| `--feed PATH` | a saved SimpleFIN feed, for the feed-gap check |
+| `--date-tolerance N` | days a line may be from its entry (default 3) |
+| `-f, --format text\|json` | output format |
+
 ## config, compat, completions
 
 - `rledger config path` shows where config files are looked for;

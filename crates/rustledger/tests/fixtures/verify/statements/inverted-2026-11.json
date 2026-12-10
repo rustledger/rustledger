@@ -1,0 +1,36 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-CC"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": {
+    "amount": "-249.60",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "-124.80",
+    "currency": "USD"
+  },
+  "lines": [
+    {
+      "date": "2026-11-03",
+      "amount": "-75.20",
+      "currency": "USD",
+      "description": "ACME HARDWARE #4",
+      "id": "L01"
+    },
+    {
+      "date": "2026-11-09",
+      "amount": "200.00",
+      "currency": "USD",
+      "description": "PAYMENT THANK YOU",
+      "id": "L02"
+    }
+  ]
+}

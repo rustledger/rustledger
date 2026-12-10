@@ -32,6 +32,9 @@ wasm-importer = [
 # declarative-config parser shared by the CLI and the WASI component's
 # `importer` interface. Off by default so slim builds skip toml/serde.
 toml-config = ["dep:serde", "dep:toml"]
+# Draft statement records (#3398) and the SimpleFIN feed window, read by the
+# experimental `rledger verify` (#3399). Off by default.
+record = ["dep:serde", "dep:serde_json", "dep:thiserror"]
 
 [dependencies]
 rustledger-core.workspace = true
@@ -56,6 +59,7 @@ csv.workspace = true
 wasmtime = { workspace = true, optional = true }
 rmp-serde = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 

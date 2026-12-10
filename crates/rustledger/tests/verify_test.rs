@@ -1,0 +1,340 @@
+//! `rledger verify` (experimental, #3399) on the fake fixture in
+//! `tests/fixtures/verify/`: one account per scenario, each report pinned
+//! exactly, plus the read-only guarantee.
+//!
+//! The fixture is fake data built on the fake `SimpleFIN` dataset copied into
+//! `tests/fixtures/verify/simplefin/`.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::SystemTime;
+
+fn fixture_dir() -> PathBuf {
+    common::test_fixtures_dir().join("verify")
+}
+
+fn verify_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(common::rledger_binary())
+        .arg("verify")
+        .arg(dir.join("ledger.beancount"))
+        .args(args)
+        .output()
+        .expect("run rledger verify")
+}
+
+fn verify(args: &[&str]) -> Output {
+    verify_in(&fixture_dir(), args)
+}
+
+/// stdout of a run expected to exit `code`.
+fn stdout(output: &Output, code: i32) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout.clone()).expect("utf-8 stdout")
+}
+
+/// The JSON report for one account, which must exit `code`.
+fn account_json(account: &str, extra: &[&str], code: i32) -> String {
+    let mut args = vec!["--account", account, "-f", "json"];
+    args.extend_from_slice(extra);
+    stdout(&verify(&args), code)
+}
+
+#[test]
+fn test_verify_clean_card_statement_settles() {
+    // October is already settled (its entries carry its link); November
+    // settles: every line matches, including a boundary purchase made on
+    // October 31 and posted November 1, and a line one day off its entry.
+    insta::assert_snapshot!(
+        "verify_clean_json",
+        account_json("Liabilities:Card:Cashback", &[], 0)
+    );
+}
+
+#[test]
+fn test_verify_clean_card_statement_text() {
+    let out = stdout(&verify(&["--account", "Liabilities:Card:Cashback"]), 0);
+    insta::assert_snapshot!("verify_clean_text", out);
+}
+
+#[test]
+fn test_verify_missing_and_extra_entry() {
+    insta::assert_snapshot!(
+        "verify_mismatch_json",
+        account_json("Liabilities:Card:Travel", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_missing_and_extra_entry_text() {
+    let out = stdout(&verify(&["--account", "Liabilities:Card:Travel"]), 1);
+    insta::assert_snapshot!("verify_mismatch_text", out);
+}
+
+#[test]
+fn test_verify_ambiguous_same_day_pair() {
+    insta::assert_snapshot!(
+        "verify_ambiguous_json",
+        account_json("Liabilities:Card:Rewards", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_mirror_transaction_is_extra() {
+    // Fake SimpleFIN scenario 05: the feed copies a checking wire onto the
+    // linked savings account under its own id; the savings statement does
+    // not list it.
+    insta::assert_snapshot!(
+        "verify_mirror_json",
+        account_json("Assets:Business:Savings", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_wrong_sign_fails_balance() {
+    // Fake SimpleFIN scenario 06: an institution that reports charges as
+    // positive, imported without inverting: no line matches and the
+    // statement balance fails.
+    insta::assert_snapshot!(
+        "verify_wrong_sign_json",
+        account_json("Liabilities:Card:Inverted", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_balance_only_statement() {
+    insta::assert_snapshot!(
+        "verify_balance_only_json",
+        account_json("Assets:Bank:Savings", &[], 0)
+    );
+}
+
+#[test]
+fn test_verify_transfer_settles_on_each_account() {
+    // The card payments and the transfer to savings are matched on the
+    // checking statement; the same entries settle the card and savings
+    // statements (see the clean and balance-only reports).
+    insta::assert_snapshot!(
+        "verify_transfer_json",
+        account_json("Assets:Bank:Checking", &[], 0)
+    );
+}
+
+#[test]
+fn test_verify_chain_gap() {
+    insta::assert_snapshot!(
+        "verify_chain_gap_json",
+        account_json("Assets:Bank:HolidayClub", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_opening_balance_mismatch() {
+    insta::assert_snapshot!(
+        "verify_opening_mismatch_json",
+        account_json("Liabilities:Loan:Auto", &[], 1)
+    );
+}
+
+#[test]
+fn test_verify_feed_gap() {
+    let feed = fixture_dir().join("simplefin");
+    let feed = feed.to_str().expect("utf-8 path");
+    insta::assert_snapshot!(
+        "verify_feed_gap_json",
+        account_json("Assets:Bank:ShareSavings", &["--feed", feed], 1)
+    );
+}
+
+#[test]
+fn test_verify_feed_reaching_last_statement_is_ok() {
+    let feed = fixture_dir().join("simplefin");
+    let out = account_json(
+        "Liabilities:Card:Cashback",
+        &["--feed", feed.to_str().expect("utf-8 path")],
+        0,
+    );
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(report["feed_start"], "2026-11-12");
+    assert_eq!(report["accounts"][0]["feed"]["status"], "covered");
+}
+
+#[test]
+fn test_verify_whole_ledger_text() {
+    let feed = fixture_dir().join("simplefin");
+    let out = stdout(&verify(&["--feed", feed.to_str().expect("utf-8 path")]), 1);
+    insta::assert_snapshot!("verify_whole_ledger_text", out);
+}
+
+#[test]
+fn test_verify_date_tolerance_flag() {
+    // The Cloudnet line is dated one day before its entry: with no
+    // tolerance it is missing and the entry extra.
+    let out = account_json("Liabilities:Card:Cashback", &["--date-tolerance", "0"], 1);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let november = &report["accounts"][0]["statements"][1];
+    assert_eq!(november["missing"][0]["description"], "CLOUDNET");
+    assert_eq!(november["extra"][0]["description"], "Cloudnet");
+    assert_eq!(report["date_tolerance_days"], 0);
+}
+
+#[test]
+fn test_verify_statement_flag_by_period() {
+    // A copy of the travel statement outside the ledger's directory is
+    // matched to its document by period and read in its place; only that
+    // statement's account is verified.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = std::fs::read_to_string(fixture_dir().join("statements/travel-2026-11.json"))
+        .expect("read record");
+    let path = dir.path().join("travel.json");
+    std::fs::write(&path, src).expect("write record");
+    let path = path.to_str().expect("utf-8");
+    // Nine statements cover November: the period alone does not say which.
+    let output = verify(&["--statement", path]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "9 statement documents cover 2026-11-01 to 2026-11-30; choose one with --account"
+        ),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out = stdout(
+        &verify(&[
+            "--statement",
+            path,
+            "--account",
+            "Liabilities:Card:Travel",
+            "-f",
+            "json",
+        ]),
+        1,
+    );
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(report["accounts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(report["accounts"][0]["account"], "Liabilities:Card:Travel");
+    assert_eq!(
+        report["accounts"][0]["statements"][0]["missing"][0]["description"],
+        "SKYWAY AIRLINES"
+    );
+}
+
+#[test]
+fn test_verify_statement_flag_unsupported_type() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pdf = dir.path().join("card-2026-11.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4 fake").expect("write pdf");
+    let output = verify(&["--statement", pdf.to_str().expect("utf-8")]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unsupported statement file type: PDF"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn test_verify_unknown_account_is_an_error() {
+    let output = verify(&["--account", "Assets:Nowhere"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn test_verify_missing_ledger_exits_two() {
+    let output = Command::new(common::rledger_binary())
+        .args(["verify", "no-such-ledger.beancount"])
+        .output()
+        .expect("run rledger verify");
+    assert_eq!(output.status.code(), Some(2));
+}
+
+/// Every file under `dir`: its bytes and modification time.
+fn tree_state(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let meta = std::fs::metadata(&path).expect("metadata");
+                out.insert(
+                    path.clone(),
+                    (
+                        std::fs::read(&path).expect("read"),
+                        meta.modified().expect("mtime"),
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("mkdir");
+    for entry in std::fs::read_dir(from).expect("read dir") {
+        let path = entry.expect("dir entry").path();
+        let target = to.join(path.file_name().expect("name"));
+        if path.is_dir() {
+            copy_tree(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("copy");
+        }
+    }
+}
+
+#[test]
+fn test_verify_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger_dir = dir.path().join("ledger");
+    copy_tree(&fixture_dir(), &ledger_dir);
+    // An empty home, config and cache: anything verify wrote there (a parse
+    // cache, a config file) would show up.
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).expect("mkdir home");
+    let before = tree_state(dir.path());
+
+    let feed = ledger_dir.join("simplefin");
+    let statement = ledger_dir.join("statements/cashback-2026-11.json");
+    for args in [
+        vec!["-f", "json"],
+        vec!["-f", "text"],
+        vec![
+            "--statement",
+            statement.to_str().expect("utf-8"),
+            "--feed",
+            feed.to_str().expect("utf-8"),
+        ],
+    ] {
+        let output = Command::new(common::rledger_binary())
+            .arg("verify")
+            .arg(ledger_dir.join("ledger.beancount"))
+            .args(&args)
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .output()
+            .expect("run rledger verify");
+        assert!(
+            matches!(output.status.code(), Some(0 | 1)),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    assert_eq!(
+        tree_state(dir.path()),
+        before,
+        "verify changed, created or removed a file"
+    );
+}

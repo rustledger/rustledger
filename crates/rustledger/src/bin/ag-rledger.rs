@@ -119,10 +119,16 @@ async fn handler_panic(args: Vec<String>, error: tokio::task::JoinError) -> agcl
 ///
 /// The drift guard in `tests/ag_rledger_test.rs` fails when `rledger` has a
 /// command that is neither offered here nor listed in this table (#2567).
-const UNSUPPORTED_COMMANDS: &[(&str, &str)] = &[(
-    "completions",
-    "it writes a shell completion script, which is for an interactive shell, not an agent",
-)];
+const UNSUPPORTED_COMMANDS: &[(&str, &str)] = &[
+    (
+        "completions",
+        "it writes a shell completion script, which is for an interactive shell, not an agent",
+    ),
+    (
+        "verify",
+        "it is an experimental prototype (#3399) whose flags and output may still change",
+    ),
+];
 
 fn build_cli() -> AgentCli {
     build_cli_with(&|command| command)
@@ -3041,6 +3047,7 @@ const COMMAND_NAMES: &[&str] = &[
     "lint",
     "split",
     "merge",
+    "verify",
     "completions",
 ];
 
@@ -3558,6 +3565,10 @@ mod tests {
             (&["lint"], cmd::lint::Args::augment_args(command("lint"))),
             (&["split"], split_definition()),
             (&["merge"], merge_definition()),
+            (
+                &["verify"],
+                cmd::verify::Args::augment_args(command("verify")),
+            ),
         ]
     }
 

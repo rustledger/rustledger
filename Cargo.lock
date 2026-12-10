@@ -3151,6 +3151,7 @@ dependencies = [
  "rustledger-plugin-types",
  "rustledger-proptest",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
@@ -3231,6 +3232,7 @@ dependencies = [
  "rustledger-parser",
  "rustledger-plugin-types",
  "rustledger-proptest",
+ "serde",
  "unicode-normalization",
 ]
 

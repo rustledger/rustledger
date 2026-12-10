@@ -1,0 +1,43 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": {
+    "amount": "4000.00",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "7028.86",
+    "currency": "USD"
+  },
+  "lines": [
+    {
+      "date": "2026-11-17",
+      "amount": "3778.86",
+      "currency": "USD",
+      "description": "EXAMPLE CORP",
+      "id": "L01"
+    },
+    {
+      "date": "2026-11-20",
+      "amount": "-250.00",
+      "currency": "USD",
+      "description": "PLACEHOLDER CARD SERVICES",
+      "id": "L02"
+    },
+    {
+      "date": "2026-11-25",
+      "amount": "-500.00",
+      "currency": "USD",
+      "description": "TRANSFER TO SAVINGS",
+      "id": "L03"
+    }
+  ]
+}

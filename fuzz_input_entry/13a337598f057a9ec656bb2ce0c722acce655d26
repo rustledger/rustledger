@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"AssA:Broker","units":{"number":"1","currency":"VA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"40.444444444444444444444446400","total":"110"},"currency":"US"}}]}

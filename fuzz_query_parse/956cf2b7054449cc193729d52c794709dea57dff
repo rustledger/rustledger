@@ -1,1 +1,0 @@
-SELECT dn AS p FROM (SELECT daa(	-))

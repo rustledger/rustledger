@@ -1,6 +1,0 @@
-SELECT 1, MIN(nber) OVER (PARTITION BY acou
-
-
-
-å
-u—

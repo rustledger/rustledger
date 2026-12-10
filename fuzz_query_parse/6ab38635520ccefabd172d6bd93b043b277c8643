@@ -1,1 +1,0 @@
-SELECT acAoun OVER (PARTITION BY t,	

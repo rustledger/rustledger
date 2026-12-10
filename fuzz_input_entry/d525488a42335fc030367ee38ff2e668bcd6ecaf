@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"AssA:Brokeropen","units":{"number":"2","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"39.444444444444444444444446404","total":"-15.0"},"currency":"U"}}]}

@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"Aker","units":{"number":"42576","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"-0","total":".000000000000000008255807"},"currency":"SD"}}]}

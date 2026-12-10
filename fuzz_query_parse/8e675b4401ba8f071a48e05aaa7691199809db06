@@ -1,1 +1,0 @@
-SELECT datrrER() OVER (ORDER BY date) AS r ORDER BY da

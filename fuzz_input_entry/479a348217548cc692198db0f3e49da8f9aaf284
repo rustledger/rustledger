@@ -1,1 +1,0 @@
-{"type":"transaction","date":"4048-02-01","postings":[{"account":"Assets:Broker","units":{"number":"6","currency":"A"},"meta":{"9":"USD","de":"-01"}},{"account":"Assets:BerAets:Broker","units":{"number":"2","currency":"A"},"meta":{"'89":"USD","d":"-1200","currency":"D"}}]}

@@ -1,0 +1,10 @@
+
+SELECT ac OVER (PARTITION BY adu
+
+
+
+
+
+
+
+-nt

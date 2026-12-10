@@ -1,0 +1,1 @@
+SELECT DISTINCT MIN(un(position)) OVER (), MAX(u(ition)) OVER (), MIX(position) OVER () WHERE Yccout = 'ExpensFood'

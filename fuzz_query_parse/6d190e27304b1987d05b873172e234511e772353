@@ -1,0 +1,3 @@
+SELECT
++++B OVER (PARTITION BY d,   
+			s

@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"Assets:Broker","units":{"number":"2","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"00.00","total":".00"},"currency":"USD","date":"2024-0r-01"}},{"account":"AsseCash","units":{"number":"-120.","currency":"USD"}}]}

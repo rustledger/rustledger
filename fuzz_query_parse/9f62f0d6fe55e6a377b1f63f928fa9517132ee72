@@ -1,0 +1,3 @@
+SELECT datw_number() OVER (PARTITION BY account ORDER BY date),
+       min(number) OVER (PARTITION BY date),
+       max(number) OVER (PARTITION BY account)

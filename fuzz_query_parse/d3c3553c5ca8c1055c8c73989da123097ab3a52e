@@ -1,1 +1,0 @@
-SELECT dast(p) FROM (SELECT dun   

@@ -1,1 +1,0 @@
-SELECT date, acco(number) OVER (PARTITION BY account ORDER BY d, ac,   (	Bnumber

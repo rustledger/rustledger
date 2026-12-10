@@ -1,0 +1,3 @@
+SELECT	(SLEC OVER (PARTITION BY acount ORDER BY d, ac, ut, r,
+     N
+

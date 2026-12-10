@@ -1,1 +1,0 @@
-SELECT MIN(cost_num) OVER (PARTITION BY account), MAX(payee) OVER (PARTITION BY account ORDER BY date) WHERE acc 2

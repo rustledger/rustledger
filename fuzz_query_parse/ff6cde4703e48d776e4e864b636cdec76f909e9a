@@ -1,0 +1,1 @@
+SELECT((bn() OVER (PARTITION BY  t,*,Q,b,*

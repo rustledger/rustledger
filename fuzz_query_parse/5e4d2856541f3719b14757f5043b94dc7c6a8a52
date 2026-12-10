@@ -1,0 +1,1 @@
+SELECT dat(p) FROM (SELECT d																

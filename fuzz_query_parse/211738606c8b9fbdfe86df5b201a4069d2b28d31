@@ -1,1 +1,0 @@
-SELECT * FROM (SELECT * WHERE y) WHERE ccout ~ "Es:"

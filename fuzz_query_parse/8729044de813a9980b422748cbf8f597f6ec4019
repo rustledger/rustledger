@@ -1,0 +1,1 @@
+SELECT MIN(cost_number) OVER (PARTITION BY account), MAX(payee) OVER (PARTITION BY account ORDER BY date) WHERE account = 'Assets:ank' ORDER BY MIN(cost_numb) OVER (PARTITION BY accouet), MAX(pay) OVER (PARTITION BY account ORDER BY date) WHEREcÿÿÿÿÿÿIT 1

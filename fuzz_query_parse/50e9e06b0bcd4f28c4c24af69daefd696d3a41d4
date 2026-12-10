@@ -1,3 +1,0 @@
-SELECT	(SELEC OVER (PARTITION BY acount ORDER BY d, accou, ut, r,
-     N
-

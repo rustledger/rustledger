@@ -1,5 +1,0 @@
-SELECT * FROM (SELECT * FROM (SELECT	(SELCB OVER (PARTITION BY d,   
-		
-Ý*
-+
-*/

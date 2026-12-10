@@ -1,1 +1,0 @@
-SELECT date, units(position), RNK() OVER (ORDER BY date), MIN(number) OVER (ORDER BY date), MAX(number) OVER (ORDER BY date) WHERE accoun = 'Expenses:Food' ORDER BY daate, units(position), RNK() OVER (ORDER BY date), MIN(number) OVER (ORDER BY date), MAX(number) OVER (ORDER BY dat) WHEte,ber

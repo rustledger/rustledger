@@ -1,1 +1,0 @@
-SELECT account, dIN(date) OVER (PARTITION BY bccount), MAX(date) OVER (PARTITION BY account), MIN(ate) oVER (PARTITION BY account ORDER BY date), MAX(date) OVER (PARTITION BY acate)

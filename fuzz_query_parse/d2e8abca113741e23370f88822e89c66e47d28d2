@@ -1,2 +1,0 @@
-SELECT(L(ENBETWEEN
-	d(					r) OVER (PARTITION BY acc	,																			

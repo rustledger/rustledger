@@ -182,7 +182,7 @@ fn test_settle_write_links_exactly_the_settled_entries() {
     assert!(expected.len() > 10, "{expected:?}");
 
     let out = stdout(&run("settle", &ledger, &["--write"]), 1);
-    assert!(out.contains("Wrote 18 link(s) to 1 file(s)"), "{out}");
+    assert!(out.contains("Wrote 25 link(s) to 1 file(s)"), "{out}");
     assert!(out.contains("every entry linked; no new error"), "{out}");
 
     // Exactly the expected header lines changed, each by its links only.
@@ -212,9 +212,17 @@ fn test_settle_write_links_exactly_the_settled_entries() {
     for account in after["accounts"].as_array().expect("accounts") {
         for s in account["statements"].as_array().expect("statements") {
             if s["would_settle"] == true {
-                let entries = s["matched"].as_array().expect("matched").len()
-                    + s["by_sum"].as_array().map_or(0, Vec::len);
-                assert_eq!(s["already_linked"], entries, "{s}");
+                // Distinct entries: a multi-commodity entry is matched (or
+                // summed) once per commodity.
+                let entries: BTreeSet<&str> = s["matched"]
+                    .as_array()
+                    .expect("matched")
+                    .iter()
+                    .map(|m| &m["entry"])
+                    .chain(s["by_sum"].as_array().into_iter().flatten())
+                    .map(|e| e["location"].as_str().expect("location"))
+                    .collect();
+                assert_eq!(s["already_linked"], entries.len(), "{s}");
             }
         }
     }

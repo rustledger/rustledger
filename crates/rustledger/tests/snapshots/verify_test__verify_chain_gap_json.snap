@@ -33,9 +33,10 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "extra": [],
           "by_sum": [
             {
-              "location": "ledger.beancount:72",
+              "location": "ledger.beancount:92",
               "date": "2026-09-15",
               "amount": "25.00",
+              "commodity": "USD",
               "description": "Holiday club deposit",
               "links": []
             }
@@ -77,9 +78,10 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "extra": [],
           "by_sum": [
             {
-              "location": "ledger.beancount:264",
+              "location": "ledger.beancount:329",
               "date": "2026-11-15",
               "amount": "25.00",
+              "commodity": "USD",
               "description": "Holiday club deposit",
               "links": []
             }

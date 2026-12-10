@@ -44,6 +44,9 @@ extra or ambiguous, and the closing balance holds.
 
 - For a statement with lines, the matched entries get its link.
 - For a balance-only statement, the period's entries on its account get it.
+- A statement in several commodities (currencies or securities) settles only
+  when every commodity passes. An entry with postings in several of them
+  gets the link once.
 
 Entries that already carry the link are left alone, so running `settle`
 again changes nothing.
@@ -114,9 +117,11 @@ Assets:Bank:Checking  ok
   ^stmt-checking-2026-10  2026-10-01..2026-10-31  statements/checking-2026-10.json  2 lines  would settle (2 entries already linked)
     matched: 2
     balance: 4000.00 USD holds
+    account id: ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1 agrees with `simplefin-id:`
   ^stmt-checking-2026-11  2026-11-01..2026-11-30  statements/checking-2026-11.json  3 lines  would settle
     matched: 3
     balance: 7028.86 USD holds
+    account id: ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1 agrees with `simplefin-id:`
 
 2 of 2 statement(s) would settle; everything verifies.
 
@@ -124,10 +129,10 @@ Assets:Bank:Checking  ok
 
 --- ledger.beancount
 +++ ledger.beancount
-@@ -267,3 +267,3 @@
+@@ -337,3 +337,3 @@
  
--2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0
-+2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0 ^stmt-checking-2026-11
+-2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
++2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350 ^stmt-checking-2026-11
    transacted: 2026-11-16
 …
 

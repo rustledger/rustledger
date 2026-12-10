@@ -1,5 +1,5 @@
 # Rustledger Compatibility Results
-# Generated: 2026-12-09T03:46:17Z
+# Generated: 2026-12-10T03:43:37Z
 
 summary:
   total_files: 1283
@@ -30,13 +30,13 @@ ast_compatibility:
 
 bql_compatibility:
   queries_tested: 13034
-  queries_matching: 12320
+  queries_matching: 12325
   match_pct: 100
   # Raw = nothing masked. Reported next to match_pct so the size of
   # KNOWN_*_DIVERGENCES is visible rather than inferable; the gap
   # between the two moves whenever pins are added (#1902).
   raw_match_pct: 94
-  known_divergences: 714
+  known_divergences: 709
 
 regressions:
   count: 0

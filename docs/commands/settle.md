@@ -70,7 +70,10 @@ an included file only when one of its entries needs a link.
 do:
 
 - It copies each file it will change into a backup directory,
-  `.rledger-backup/<time>-settle/` next to the ledger, and says where.
+  `.rledger-backup/<time>-settle/` next to the ledger, and says where. The
+  `.rledger-backup/` folder ignores itself in git (it holds a `.gitignore`
+  with `*`, written whenever it is missing; an existing one is kept), so
+  backups never show up as untracked files in a ledger kept in git.
 - It writes each new file to a temporary file next to the original, with
   the original's permissions.
 - It checks that no file changed on disk since `settle` loaded it (by

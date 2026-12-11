@@ -108,6 +108,11 @@ the old ledger is intact, and once it is the new one is complete. If anything
 fails before that point, nothing but the backup is left on disk. `split` refuses
 to overwrite a period file that already exists (a dangling symlink counts).
 
+`.rledger-backup/` ignores itself in git: whenever rledger backs files up there,
+it makes sure the folder holds a `.gitignore` with `*` (an existing one is left
+alone), so backups never show up as untracked files in a ledger kept in git.
+The same applies to [merge](merge.md) and [settle](settle.md).
+
 The ledger is loaded once more as soon as the backup exists. The backup sits in
 `FILE`'s directory, so an include pattern that matches it (`include "years/*"`
 when `FILE` is in `years/`) would read it as part of the ledger; that is refused

@@ -526,4 +526,59 @@ mod tests {
         assert_eq!(contents(dir.path()), before);
         assert!(strays(dir.path()).is_empty(), "{:?}", strays(dir.path()));
     }
+
+    /// `git` run in `dir`, or `None` when git cannot be run here.
+    fn git(dir: &Path, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[test]
+    fn test_apply_backup_ignores_itself_in_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let in_git = git(dir.path(), &["init", "-q"]).is_some();
+        let settled = apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        let backup = settled.backup_dir.expect("a backup");
+        assert!(backup.starts_with(dir.path().join(swap::BACKUP_ROOT)));
+        assert_eq!(
+            fs::read_to_string(dir.path().join(swap::BACKUP_ROOT).join(".gitignore")).unwrap(),
+            "*\n"
+        );
+        if in_git {
+            let status = git(
+                dir.path(),
+                &["status", "--porcelain", "--untracked-files=all"],
+            )
+            .expect("git status");
+            assert!(
+                !status.contains(swap::BACKUP_ROOT),
+                "the backup shows up in git:\n{status}"
+            );
+            // The ledger itself still does.
+            assert!(status.contains("main.beancount"), "{status}");
+        }
+    }
+
+    #[test]
+    fn test_apply_keeps_an_existing_backup_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let root = dir.path().join(swap::BACKUP_ROOT);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".gitignore"), "# mine\n*.bak\n").unwrap();
+        apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(".gitignore")).unwrap(),
+            "# mine\n*.bak\n"
+        );
+    }
 }

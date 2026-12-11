@@ -279,11 +279,13 @@ fn split_backs_up_the_original_and_writes_a_manifest() {
     let (code, out, _) = run_split(&split_args(&file, Period::Year));
     assert_eq!(code, ExitCode::SUCCESS);
     assert!(out.contains("Backup of the original files"), "{out}");
-    let backups: Vec<PathBuf> = fs::read_dir(dir.path().join(".rledger-backup"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
+    let backups = backup_dirs(&dir.path().join(".rledger-backup"));
     assert_eq!(backups.len(), 1);
+    // The backup root ignores itself, so it never shows up in git.
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".rledger-backup/.gitignore")).unwrap(),
+        "*\n"
+    );
     let saved = fs::read_to_string(backups[0].join("ledger.beancount.bak")).unwrap();
     assert_eq!(saved, LEDGER);
     let manifest = fs::read_to_string(backups[0].join("manifest.txt")).unwrap();
@@ -775,12 +777,10 @@ fn permissions_carry_over() {
     assert_eq!(code, ExitCode::SUCCESS, "{err}");
     assert_eq!(mode(&dir.path().join("ledger/2023.beancount")), 0o600);
     assert_eq!(mode(&file), 0o600);
-    let backup = fs::read_dir(dir.path().join(".rledger-backup"))
-        .unwrap()
+    let backup = backup_dirs(&dir.path().join(".rledger-backup"))
+        .into_iter()
         .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .unwrap();
     assert_eq!(mode(&backup.join("ledger.beancount.bak")), 0o600);
 
     let out_path = dir.path().join("flat.beancount");
@@ -791,12 +791,7 @@ fn permissions_carry_over() {
     assert_eq!(mode(&out_path), 0o600);
     // Nothing was replaced, so there is nothing to back up.
     assert!(!out.contains("Backup"), "{out}");
-    assert_eq!(
-        fs::read_dir(dir.path().join(".rledger-backup"))
-            .unwrap()
-            .count(),
-        1
-    );
+    assert_eq!(backup_dirs(&dir.path().join(".rledger-backup")).len(), 1);
 }
 
 /// A file kept because it is reached through a symlink keeps its children
@@ -940,12 +935,10 @@ fn group_ownership_carries_over() {
     let gid = |p: &Path| fs::metadata(p).unwrap().gid();
     assert_eq!(gid(&file), other);
     assert_eq!(gid(&dir.path().join("ledger/2023.beancount")), other);
-    let backup = fs::read_dir(dir.path().join(".rledger-backup"))
-        .unwrap()
+    let backup = backup_dirs(&dir.path().join(".rledger-backup"))
+        .into_iter()
         .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .unwrap();
     assert_eq!(gid(&backup.join("ledger.beancount.bak")), other);
 
     // Merge a file of the user's own group into a root of `other`: the
@@ -1072,9 +1065,8 @@ fn split_plan(dir: &Path) -> (swap::Plan, PathBuf) {
 /// The one backup directory under `dir`, checked to be complete: a manifest
 /// and a `.bak` copy of `file` with `original` in it.
 fn complete_backup(dir: &Path, file: &str, original: &str) -> PathBuf {
-    let backups: Vec<PathBuf> = fs::read_dir(dir.join(".rledger-backup"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
+    let backups: Vec<PathBuf> = backup_dirs(&dir.join(".rledger-backup"))
+        .into_iter()
         .collect();
     assert_eq!(backups.len(), 1, "{backups:?}");
     let b = backups[0].clone();
@@ -1188,9 +1180,8 @@ fn runs_started_in_the_same_second_get_separate_backups() {
     });
     let applied = swap::apply(&plan, ok).unwrap();
     let mine = applied.backup_dir.unwrap();
-    let others: Vec<PathBuf> = fs::read_dir(dir.path().join(".rledger-backup"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
+    let others: Vec<PathBuf> = backup_dirs(&dir.path().join(".rledger-backup"))
+        .into_iter()
         .filter(|p| p != &mine)
         .collect();
     assert_eq!(others.len(), 1, "both runs used {}", mine.display());
@@ -1819,4 +1810,15 @@ fn a_file_merge_cannot_remove_is_a_notice() {
     let written = outcome.written.expect("written");
     assert!(written.removed.is_empty(), "{written:?}");
     assert_eq!(written.not_removed.len(), 2, "{written:?}");
+}
+
+/// The backup directories under a backup root: its `.gitignore` is not one.
+fn backup_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
 }

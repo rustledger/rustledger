@@ -1,0 +1,1 @@
+- **`.rledger-backup/` ignores itself in git**: `rledger split`, `merge` and `settle --write` write a `.gitignore` holding `*` into the backup folder when it has none, so their backups no longer show up as untracked files in a ledger kept in git. An existing `.gitignore` there is left alone.

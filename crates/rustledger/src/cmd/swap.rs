@@ -486,8 +486,9 @@ fn make_backup(plan: &Plan) -> Result<PathBuf> {
     let stamp = jiff::Timestamp::now()
         .strftime("%Y%m%dT%H%M%SZ")
         .to_string();
-    let root = plan.backup_base.join(".rledger-backup");
+    let root = plan.backup_base.join(BACKUP_ROOT);
     create_private_dirs(&root)?;
+    ignore_itself(&root)?;
     // Claim a directory no other run is using. Creating it is the claim: a
     // check-then-create would let two runs started in the same second share
     // one directory, and the second's manifest would replace the first's.
@@ -556,12 +557,50 @@ fn fill_backup(plan: &Plan, dir: &Path, stamp: &str) -> Result<()> {
     Ok(())
 }
 
-/// Remove a backup directory this run created, and `.rledger-backup` too if
-/// that leaves it empty. Returns whether the backup directory is gone.
+/// The directory backups go in, under the ledger's directory.
+pub const BACKUP_ROOT: &str = ".rledger-backup";
+
+/// What the backup root's own `.gitignore` holds: everything, itself
+/// included, so the backups never show up in the ledger's git repository
+/// as untracked files.
+pub const BACKUP_GITIGNORE: &str = "*\n";
+
+/// Make the backup root ignore itself in git: a `.gitignore` holding `*`,
+/// written only when the root has none (one the user wrote is kept).
+fn ignore_itself(root: &Path) -> Result<()> {
+    let path = root.join(".gitignore");
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut f) => f
+            .write_all(BACKUP_GITIGNORE.as_bytes())
+            .with_context(|| format!("failed to write {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => {
+            Err(anyhow::Error::new(e).context(format!("failed to create {}", path.display())))
+        }
+    }
+}
+
+/// Remove a backup directory this run created, and the backup root too if
+/// that leaves nothing in it but its own `.gitignore`. Returns whether the
+/// backup directory is gone.
 fn remove_backup(dir: &Path) -> bool {
     let gone = fs::remove_dir_all(dir).is_ok();
-    if let Some(parent) = dir.parent() {
-        let _ = fs::remove_dir(parent);
+    if let Some(root) = dir.parent() {
+        let ignore = root.join(".gitignore");
+        let only_ignore = fs::read_dir(root).is_ok_and(|entries| {
+            entries
+                .map(|e| e.map(|e| e.file_name()))
+                .collect::<Result<Vec<_>, _>>()
+                .is_ok_and(|names| names == [std::ffi::OsString::from(".gitignore")])
+        });
+        if only_ignore && fs::read(&ignore).is_ok_and(|b| b == BACKUP_GITIGNORE.as_bytes()) {
+            let _ = fs::remove_file(&ignore);
+        }
+        let _ = fs::remove_dir(root);
     }
     gone
 }

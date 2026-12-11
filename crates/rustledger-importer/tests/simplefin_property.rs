@@ -294,6 +294,7 @@ fn apply_in_place(ledger: &str, new: &[Directive], map: &FeedAccountMap) -> Stri
                 to: '*',
             }),
             links: u.links.iter().map(String::as_str).collect(),
+            remove_meta: u.remove_meta.iter().map(String::as_str).collect(),
         })
         .collect();
     edit_headers(ledger, &header_edits)
@@ -301,7 +302,8 @@ fn apply_in_place(ledger: &str, new: &[Directive], map: &FeedAccountMap) -> Stri
         .text
 }
 
-/// Everything of each transaction an in-place update must not touch.
+/// Everything of each transaction an in-place update must not touch: all
+/// but its date, flag, links and the importer's pending marker.
 fn untouchable(text: &str) -> Vec<String> {
     rustledger_parser::parse(text)
         .directives
@@ -313,7 +315,11 @@ fn untouchable(text: &str) -> Vec<String> {
                 t.payee,
                 t.narration,
                 t.tags(),
-                t.meta
+                {
+                    let mut meta = t.meta.clone();
+                    meta.remove("simplefin-pending");
+                    meta
+                }
             )),
             _ => None,
         })
@@ -347,6 +353,16 @@ proptest! {
             prop_assert_ne!(&once, &ledger);
         }
         prop_assert_eq!(untouchable(&once), untouchable(&ledger));
+        // Every entry the update moved to its posting date lost its marker
+        // (decision 24): an updated pending entry carries both feed links.
+        for d in rustledger_parser::parse(&once).directives {
+            if let Directive::Transaction(t) = &d.value
+                && t.links().iter().filter(|l| l.as_str().starts_with("simplefin-")).count() > 1
+                && t.flag == '*'
+            {
+                prop_assert!(t.meta.get("simplefin-pending").is_none(), "{once}");
+            }
+        }
         let twice = apply_in_place(&once, &posted, &map);
         prop_assert_eq!(&twice, &once);
     }

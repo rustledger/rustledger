@@ -329,24 +329,31 @@ dropped silently.
   do): matched by date, amount and text, and skipped. The existing entry gains
   the new feed link next to the old one, and nothing else changes.
 - **A pending charge that posts.** With `--include-pending` a pending charge
-  is imported flagged `!` and dated by its purchase. When it posts, SimpleFIN
-  sends it again under a new id with its posting date. It is matched to the
-  pending entry by account, amount and `transacted:` date, and the pending
-  entry is updated in place:
+  is imported flagged `!`, dated by its purchase, and marked
+  `simplefin-pending: TRUE`. When it posts, SimpleFIN sends it again under a
+  new id with its posting date. It is matched to the pending entry by the
+  marker, the account, the amount and the `transacted:` date (never by the
+  flag, which is yours to change), and the pending entry is updated in place:
   - its date becomes the posting date;
   - its flag goes from `!` to `*`, but only while it is still the importer's
     `!`: a flag you set is kept;
-  - the new feed link is added next to the old one.
+  - the new feed link is added next to the old one;
+  - the `simplefin-pending: TRUE` line is removed.
 
   A hold that never posts stays pending, and `rledger verify` reports it as
   extra once a statement covers its dates. If the amount changed when it
   posted (a tip), it does not match: the posted charge is imported as a new
   entry and the pending one is left for you to remove.
 
-An in-place update changes only those facts, which the bank owns. Your
-categorization and every posting (splits, accounts, amounts), the payee and
-narration, tags, other links, metadata (`transacted:` included), comments and
-formatting are kept byte for byte.
+  Only an entry carrying the marker is ever taken for a pending one. An
+  entry imported already posted has no marker, so it is never updated this
+  way, even beside an identical charge from the same day.
+
+An in-place update changes only those facts, which the bank owns, and
+removes the marker, which the importer owns. Your categorization and every
+posting (splits, accounts, amounts), the payee and narration, tags, other
+links, metadata (`transacted:` included, every key but the marker),
+comments and formatting are kept byte for byte.
 
 Updates are a **dry run by default**: `extract` prints them as a diff on
 stderr, next to its usual output of new entries, and changes nothing.
@@ -360,6 +367,8 @@ nothing.
 -2026-12-07 ! "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ; my note
 +2026-12-09 * "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77 ; my note
    transacted: 2026-12-07
+-  simplefin-pending: TRUE
+   receipt: "scanned"
 ```
 
 ### `importers.toml`

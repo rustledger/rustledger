@@ -2,7 +2,7 @@
 //! decisions 4 and 18).
 //!
 //! Not a general edit API: an edit touches only the header line's own
-//! tokens, and only these ways:
+//! tokens, and one importer-owned metadata line, in only these ways:
 //!
 //! - **replace the date** token (a feed entry moves to its posting date);
 //! - **replace the flag** token, guarded by the flag it must currently be
@@ -13,6 +13,13 @@
 //!   any trailing `;` comment and the line end, `\n` or `\r\n`).
 //! - **remove links** from the header line, each with the blank run before
 //!   it (feed links once a statement settles the entry, decision 55).
+//! - **remove a marker line**: the transaction-level metadata line of a
+//!   given key whose value is `TRUE` (`simplefin-pending: TRUE`, which the
+//!   importer writes on a pending charge and removes when it posts,
+//!   decision 24). The whole line goes, its indentation and line end
+//!   included. Only a line that is exactly `<indent><key>: TRUE` is removed;
+//!   a trailing comment, another value form or the key twice is refused,
+//!   and a `FALSE` value is left alone.
 //!
 //! Every other byte of the source is kept: postings, payee and narration,
 //! tags, other links, metadata, comments, spacing. Each transaction is named
@@ -24,7 +31,8 @@
 //!
 //! Edits are idempotent: a link the transaction already carries (on its
 //! header or on a tag-and-link continuation line) is not added again, a date
-//! already right is not rewritten, and a flag already at its target is left.
+//! already right is not rewritten, and a flag already at its target is left,
+//! and a marker already gone is not looked for again.
 //!
 //! [`add_links`] is the links-only form `rledger settle` uses. File handling
 //! (which file a directive came from, the content-hash check, the
@@ -34,7 +42,7 @@ use std::collections::BTreeMap;
 
 use rustledger_core::NaiveDate;
 
-use crate::cst::ast::{self, AstToken as _};
+use crate::cst::ast::{self, AstNode as _, AstToken as _};
 
 /// A guarded flag change: replace the flag with `to` only while it is
 /// `expect`.
@@ -62,6 +70,9 @@ pub struct HeaderEdit<'a> {
     /// [`HeaderOutcome::links_kept`]): removing it could leave a blank
     /// line, which ends the transaction.
     pub remove_links: Vec<&'a str>,
+    /// Metadata keys whose `<key>: TRUE` line to remove (importer-owned
+    /// markers, e.g. `simplefin-pending`).
+    pub remove_meta: Vec<&'a str>,
 }
 
 /// One replacement made in the source.
@@ -110,6 +121,8 @@ pub struct HeaderOutcome {
     /// Links asked to be removed that are on a tag-and-link continuation
     /// line, and so stay links of the transaction.
     pub links_kept: Vec<String>,
+    /// Marker keys whose line was removed.
+    pub meta_removed: Vec<String>,
 }
 
 /// The result of [`edit_headers`].
@@ -162,6 +175,13 @@ pub enum HeaderEditError {
         /// The transaction's offset.
         at: usize,
     },
+    /// A marker line to remove is not exactly `<key>: TRUE`.
+    MalformedMeta {
+        /// The transaction's offset.
+        at: usize,
+        /// The key.
+        key: String,
+    },
 }
 
 impl std::fmt::Display for HeaderEditError {
@@ -183,6 +203,10 @@ impl std::fmt::Display for HeaderEditError {
                 f,
                 "conflicting edits of the transaction at byte {at} (two dates, two flags, or one link both added and removed)"
             ),
+            Self::MalformedMeta { at, key } => write!(
+                f,
+                "the transaction at byte {at} has a `{key}:` line that is not exactly `{key}: TRUE`; not removing it"
+            ),
         }
     }
 }
@@ -196,6 +220,7 @@ struct Merged<'r> {
     flag: Option<FlagChange>,
     links: Vec<&'r str>,
     remove_links: Vec<&'r str>,
+    remove_meta: Vec<&'r str>,
 }
 
 /// The date written in the style of `old` (`-` or `/` separators).
@@ -261,6 +286,7 @@ pub fn edit_headers(
         if m.links.iter().any(|l| m.remove_links.contains(l)) {
             return Err(HeaderEditError::Conflicting { at: e.at });
         }
+        m.remove_meta.extend(e.remove_meta.iter().copied());
     }
     if merged.is_empty() {
         return Ok(HeaderEditResult {
@@ -300,6 +326,7 @@ pub fn edit_headers(
             links_present: 0,
             links_removed: Vec::new(),
             links_kept: Vec::new(),
+            meta_removed: Vec::new(),
         };
 
         if let Some(date) = m.date {
@@ -397,11 +424,26 @@ pub fn edit_headers(
                 });
             }
         }
+        for key in m.remove_meta {
+            if outcome.meta_removed.iter().any(|k| k == key) {
+                continue;
+            }
+            if let Some(range) = marker_line(source, txn, key, at)? {
+                splices.push(Splice {
+                    offset: range.start,
+                    removed: range.len(),
+                    inserted: String::new(),
+                    at,
+                });
+                outcome.meta_removed.push(key.to_string());
+            }
+        }
         outcomes.push(outcome);
     }
     // Within a header the date, the flag, the removed links and the
     // insertion point come in that order (a removed link ends at or before
-    // the insertion point), so sorting by offset keeps the splices disjoint.
+    // the insertion point), and a marker line follows the header, so sorting
+    // by offset keeps the splices disjoint.
     splices.sort_by_key(|s| s.offset);
 
     let delta: isize = splices
@@ -421,6 +463,61 @@ pub fn edit_headers(
         splices,
         outcomes,
     })
+}
+
+/// The byte range of `txn`'s transaction-level `<key>: TRUE` line, its
+/// indentation and its line end (`\n` or `\r\n`) included, to remove.
+/// `None` when the transaction has no such key, or its value is `FALSE`.
+///
+/// # Errors
+///
+/// [`HeaderEditError::MalformedMeta`] when the key is there but its line is
+/// not exactly `<indent><key>: TRUE` (a trailing comment, another value
+/// form), or the key is there twice: removing it would remove something the
+/// user wrote, or guess which line is meant.
+fn marker_line(
+    source: &str,
+    txn: &ast::Transaction,
+    key: &str,
+    at: usize,
+) -> Result<Option<std::ops::Range<usize>>, HeaderEditError> {
+    let malformed = || HeaderEditError::MalformedMeta {
+        at,
+        key: key.to_string(),
+    };
+    let mut entries = txn
+        .meta_entries()
+        .filter(|m| m.key().is_some_and(|k| k.text_without_colon() == key));
+    let Some(entry) = entries.next() else {
+        return Ok(None);
+    };
+    if entries.next().is_some() {
+        return Err(malformed());
+    }
+    match entry.value_bool() {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        None => return Err(malformed()),
+    }
+    let range = entry.syntax().text_range();
+    let start = usize::from(range.start());
+    let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = source[start..]
+        .find('\n')
+        .map_or(source.len(), |i| start + i + 1);
+    let line = &source[line_start..line_end];
+    let content = line.trim_end_matches(['\n', '\r']);
+    let indent = content.len() - content.trim_start_matches([' ', '\t']).len();
+    let body = &content[indent..];
+    let exact = indent > 0
+        && body
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|value| value.trim_matches([' ', '\t']) == "TRUE");
+    if !exact {
+        return Err(malformed());
+    }
+    Ok(Some(line_start..line_end))
 }
 
 /// One link to add, to the transaction whose directive starts at byte
@@ -730,7 +827,7 @@ mod tests {
                 to: '*',
             }),
             links: vec!["simplefin-c/new"],
-            remove_links: Vec::new(),
+            ..HeaderEdit::default()
         }
     }
 
@@ -753,6 +850,7 @@ mod tests {
                 links_present: 0,
                 links_removed: Vec::new(),
                 links_kept: Vec::new(),
+                meta_removed: Vec::new(),
             }]
         );
         // Applying it again changes nothing.
@@ -938,5 +1036,88 @@ mod tests {
             ),
             Err(HeaderEditError::Conflicting { at: 0 })
         );
+    }
+
+    fn remove_marker(src: &str) -> Result<HeaderEditResult, HeaderEditError> {
+        edit_headers(
+            src,
+            &[HeaderEdit {
+                at: 0,
+                remove_meta: vec!["simplefin-pending"],
+                ..HeaderEdit::default()
+            }],
+        )
+    }
+
+    #[test]
+    fn test_edit_headers_removes_a_marker_line_and_nothing_else() {
+        let src = "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  transacted: 2026-12-07\n  \
+                   simplefin-pending: TRUE\n  receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  \
+                   Expenses:Fuel\n    simplefin-pending: TRUE\n";
+        let r = remove_marker(src).unwrap();
+        // Only the transaction-level line goes; the posting's own metadata
+        // line of the same key is the user's and stays.
+        assert_eq!(
+            r.text,
+            "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  transacted: 2026-12-07\n  \
+             receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  Expenses:Fuel\n    \
+             simplefin-pending: TRUE\n"
+        );
+        assert_eq!(r.outcomes[0].meta_removed, ["simplefin-pending"]);
+        // Twice is once.
+        let again = remove_marker(&r.text).unwrap();
+        assert!(!again.changed());
+        assert_eq!(again.text, r.text);
+    }
+
+    #[test]
+    fn test_edit_headers_marker_with_crlf_and_together_with_a_header_edit() {
+        let src =
+            "2026-12-07 ! \"Fuel\"\r\n  simplefin-pending: TRUE\r\n  A:B  -1 USD\r\n  C:D\r\n";
+        let r = edit_headers(
+            src,
+            &[HeaderEdit {
+                at: 0,
+                date: Some(date("2026-12-09")),
+                flag: Some(FlagChange {
+                    expect: '!',
+                    to: '*',
+                }),
+                links: vec!["simplefin-c/q"],
+                remove_meta: vec!["simplefin-pending"],
+                ..HeaderEdit::default()
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            r.text,
+            "2026-12-09 * \"Fuel\" ^simplefin-c/q\r\n  A:B  -1 USD\r\n  C:D\r\n"
+        );
+    }
+
+    #[test]
+    fn test_edit_headers_marker_refusals_and_false() {
+        // FALSE: not a marker to remove; left as it is.
+        let src = "2026-12-07 * \"x\"\n  simplefin-pending: FALSE\n  A:B  -1 USD\n  C:D\n";
+        let r = remove_marker(src).unwrap();
+        assert_eq!(r.text, src);
+        assert!(r.outcomes[0].meta_removed.is_empty());
+        // No marker: nothing to do.
+        let src = "2026-12-07 * \"x\"\n  A:B  -1 USD\n  C:D\n";
+        assert!(!remove_marker(src).unwrap().changed());
+        // A trailing comment, a string value, or the key twice: refused.
+        for src in [
+            "2026-12-07 * \"x\"\n  simplefin-pending: TRUE ; mine\n  A:B  -1 USD\n  C:D\n",
+            "2026-12-07 * \"x\"\n  simplefin-pending: \"TRUE\"\n  A:B  -1 USD\n  C:D\n",
+            "2026-12-07 * \"x\"\n  simplefin-pending: TRUE\n  simplefin-pending: TRUE\n  A:B  -1 USD\n  C:D\n",
+        ] {
+            assert!(
+                matches!(
+                    remove_marker(src),
+                    Err(HeaderEditError::MalformedMeta { at: 0, .. })
+                ),
+                "{src:?}"
+            );
+        }
     }
 }

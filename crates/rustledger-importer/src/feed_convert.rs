@@ -30,7 +30,9 @@
 //!   account by sign.
 //! - **Pending** transactions are skipped unless
 //!   [`ConvertOptions::include_pending`]; kept, they are flagged `!` and
-//!   dated by their purchase date, since they have not posted.
+//!   dated by their purchase date, since they have not posted, and
+//!   carry `simplefin-pending: TRUE`, the marker that lets the next import
+//!   update them in place once they post (decision 24).
 //! - **Zero amounts** are skipped with a note: a zero posting moves no money.
 //! - **Future dates** are imported with a warning.
 //! - **Order**: by date, then id, whatever order the source listed them in.
@@ -457,6 +459,14 @@ pub fn feed_to_entries(
             if let Some(transacted) = t.transacted {
                 txn.meta
                     .insert(TRANSACTED_KEY, MetaValue::Date(transacted.date_in(tz)));
+            }
+            // Decision 24: a pending charge carries the importer's marker, so the
+            // next import can recognize it when it posts, whatever its flag.
+            if flag == '!' {
+                txn.meta.insert(
+                    rustledger_ops::feed::pending_marker_key(&map.source),
+                    MetaValue::Bool(true),
+                );
             }
             let mut directive = Directive::Transaction(txn);
             let fields = crate::imported_text::neutralize_directive(&mut directive);

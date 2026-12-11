@@ -471,8 +471,15 @@ fn test_scenario_09_pending_lifecycle() {
     run.stderr_has(
         "skipped 2 pending transaction(s) on Liabilities:Card; --include-pending keeps them",
     );
-    // Kept with --include-pending: flagged `!`, dated by the purchase.
+    // Kept with --include-pending: flagged `!`, dated by the purchase, and
+    // marked `simplefin-pending: TRUE` (decision 24).
     let run = dir.extract(&pending, &["--include-pending"]).ok();
+    assert_eq!(
+        run.stdout.matches("  simplefin-pending: TRUE\n").count(),
+        2,
+        "{}",
+        run.stdout
+    );
     assert!(
         run.stdout.starts_with(
             "2026-11-20 ! \"Hotel Example Auth Hold\" \"HOTEL EXAMPLE AUTH HOLD\" ^simplefin-card/TRN-hold-1\n"
@@ -503,6 +510,30 @@ fn test_scenario_09_pending_lifecycle() {
     );
     // Shown as an in-place update, not applied without --update-existing.
     posted.stderr_has("Dry run: ");
+    // Applied: the fuel charge takes its posting date, `*` and the new link,
+    // and loses the importer's pending marker (decision 24); the hotel hold,
+    // which never posted, keeps its marker.
+    dir.extract(
+        &scenario("09-pending-lifecycle").join("snapshot-2-posted.json"),
+        &["--update-existing"],
+    )
+    .ok()
+    .stderr_has("Updated 1 existing entry in place");
+    let ledger = std::fs::read_to_string(dir.ledger_path()).unwrap();
+    let fuel = entries(&ledger)
+        .into_iter()
+        .find(|e| e.contains("TRN-pend-1"))
+        .unwrap();
+    assert!(
+        fuel.starts_with("2026-12-09 * \"Northwind Fuel 42\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77\n"),
+        "{fuel}"
+    );
+    assert!(!fuel.contains("simplefin-pending"), "{fuel}");
+    let hold = entries(&ledger)
+        .into_iter()
+        .find(|e| e.contains("TRN-hold-1"))
+        .unwrap();
+    assert!(hold.contains("simplefin-pending: TRUE"), "{hold}");
 }
 
 #[test]
@@ -860,7 +891,8 @@ fn test_dataset_extract_output_is_pinned() {
 
 /// The scenario 09 card, with the fuel charge imported while pending and
 /// then categorized by the user: the contra split over two accounts, the
-/// payee edited, a tag, user metadata and comments. `flag` is its flag.
+/// payee edited, a tag, user metadata and comments. It still carries the
+/// importer's pending marker (decision 24). `flag` is its flag.
 fn categorized_pending(flag: char) -> String {
     format!(
         "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n\
@@ -869,11 +901,27 @@ fn categorized_pending(flag: char) -> String {
          ; the user's own comment\n\
          2026-12-07 {flag} \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n  \
            transacted: 2026-12-07\n  \
+           simplefin-pending: TRUE\n  \
            receipt: \"scanned\"\n  \
            Liabilities:Card    -88.00 USD\n  \
            Expenses:Auto:Fuel   70.00 USD\n  \
            Expenses:Food        18.00 USD ; snacks\n"
     )
+}
+
+/// `original` after the update: the header's date, flag and new link, and
+/// the marker line gone; every other byte the same.
+fn posted(original: &str, flag: char) -> String {
+    let updated = original.replacen(
+        &format!(
+            "2026-12-07 {flag} \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n"
+        ),
+        &format!("2026-12-09 *{POSTED_HEADER_TAIL}"),
+        1,
+    );
+    let updated = updated.replacen("  simplefin-pending: TRUE\n", "", 1);
+    assert_ne!(updated, original);
+    updated
 }
 
 const POSTED_HEADER_TAIL: &str = " \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip \
@@ -894,17 +942,13 @@ fn test_pending_entry_that_posted_is_updated_in_place_keeping_the_users_work() {
         original
     );
 
-    // Written: only the header's date, flag and the added link change; every
-    // other byte (postings, split, payee, tag, metadata, comments) is kept.
+    // Written: only the header's date, flag and the added link change, and
+    // the importer's marker line goes; every other byte (postings, split,
+    // payee, tag, the user's metadata, comments) is kept.
     dir.extract(&input, &["--update-existing"])
         .ok()
         .stderr_has("Updated 1 existing entry in place");
-    let expected = original.replacen(
-        "2026-12-07 ! \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n",
-        &format!("2026-12-09 *{POSTED_HEADER_TAIL}"),
-        1,
-    );
-    assert_ne!(expected, original);
+    let expected = posted(&original, '!');
     assert_eq!(
         std::fs::read_to_string(dir.ledger_path()).unwrap(),
         expected
@@ -928,8 +972,9 @@ fn test_pending_entry_that_posted_is_updated_in_place_keeping_the_users_work() {
 
 #[test]
 fn test_pending_entry_whose_flag_the_user_set_keeps_it() {
-    // The importer wrote `!`; the user has since marked it `*`. Only the
-    // date and the link change.
+    // The importer wrote `!`; the user has since marked it `*`. The marker,
+    // not the flag, says it is pending (decision 24): the date and the link
+    // change, the marker goes, and the user's flag stays.
     let original = categorized_pending('*');
     let dir = Dir::new(&original);
     dir.extract(
@@ -937,12 +982,7 @@ fn test_pending_entry_whose_flag_the_user_set_keeps_it() {
         &["--update-existing"],
     )
     .ok();
-    let expected = original.replacen(
-        "2026-12-07 * \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n",
-        &format!("2026-12-09 *{POSTED_HEADER_TAIL}"),
-        1,
-    );
-    assert_ne!(expected, original);
+    let expected = posted(&original, '*');
     assert_eq!(
         std::fs::read_to_string(dir.ledger_path()).unwrap(),
         expected
@@ -976,4 +1016,58 @@ fn test_changed_amount_is_not_a_pending_match() {
         std::fs::read_to_string(dir.ledger_path()).unwrap(),
         original
     );
+}
+
+#[test]
+fn test_unmarked_entry_never_matches_as_pending() {
+    // The same entry without the marker (imported already posted, or before
+    // decision 24): it is not taken for the pending charge, whatever its flag
+    // and date. The posted charge imports as a new entry, and the existing
+    // one is left as it is.
+    let original = categorized_pending('!').replacen("  simplefin-pending: TRUE\n", "", 1);
+    let dir = Dir::new(&original);
+    let run = dir
+        .extract(
+            &scenario("09-pending-lifecycle").join("snapshot-2-posted.json"),
+            &["--update-existing"],
+        )
+        .ok();
+    assert!(
+        run.out().contains("^simplefin-card/TRN-post-77"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stderr.contains("In-place updates"), "{}", run.stderr);
+    assert!(
+        !run.stderr.contains("posted form of a pending"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn test_only_the_marked_one_of_two_identical_charges_is_updated() {
+    // Two identical fuel charges bought the same day: one was imported
+    // already posted that day (no marker) and categorized; the other is
+    // still pending (marked). When the pending one posts, the update goes to
+    // the marked entry only.
+    let posted_same_day = "\n2026-12-07 * \"Northwind\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-early\n  \
+         transacted: 2026-12-07\n  \
+         Liabilities:Card    -88.00 USD\n  \
+         Expenses:Auto:Fuel   88.00 USD\n";
+    let original = format!("{}{posted_same_day}", categorized_pending('!'));
+    let dir = Dir::new(&original);
+    dir.extract(
+        &scenario("09-pending-lifecycle").join("snapshot-2-posted.json"),
+        &["--update-existing"],
+    )
+    .ok()
+    .stderr_has("Updated 1 existing entry in place");
+    let written = std::fs::read_to_string(dir.ledger_path()).unwrap();
+    assert_eq!(written, posted(&original, '!'));
+    assert!(written.ends_with(posted_same_day), "{written}");
 }

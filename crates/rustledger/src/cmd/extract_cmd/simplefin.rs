@@ -402,6 +402,7 @@ pub(super) fn run<W: Write>(
                             to: '*',
                         }),
                         links: update.links,
+                        remove_meta: update.remove_meta,
                     });
                 }
             }
@@ -488,10 +489,10 @@ pub(super) fn run<W: Write>(
 /// Show the in-place updates of the `--existing` ledger as a unified diff,
 /// and with `--update-existing` write them (decision 18).
 ///
-/// Before anything is written, each edited file is parsed before and after:
-/// every transaction must keep its postings, payee, narration, tags,
-/// metadata and every link it had, so an update can only have changed the
-/// date, the guarded flag and added links. The write is settle's
+/// Before anything is written, each edited file is parsed before and after
+/// ([`only_headers_changed`]): an edited transaction may only have changed
+/// its date, its guarded flag, added links and lost its pending marker;
+/// every other transaction must be unchanged. The write is settle's
 /// all-or-nothing swap (`swap::replace_files`): every original backed up,
 /// every new file staged and re-checked against the bytes it was planned
 /// from, then renamed into place. Then the ledger is loaded from disk again;
@@ -517,7 +518,7 @@ fn show_or_apply_updates(
     let entries: usize = updates.iter().map(|e| e.edit.outcomes.len()).sum();
     let _ = writeln!(
         err_out,
-        "In-place updates of {entries} existing entr{} (the facts the bank owns: date, `!` -> `*`, the new feed link):",
+        "In-place updates of {entries} existing entr{} (the facts the bank owns: date, `!` -> `*`, the new feed link, the pending marker):",
         if entries == 1 { "y" } else { "ies" }
     );
     for e in updates {
@@ -588,39 +589,62 @@ fn load_errors(path: &Path) -> Result<std::collections::BTreeSet<String>> {
         .collect())
 }
 
-/// Refuse an edit that changed anything of a transaction but its date, its
-/// flag and added links. The header edit cannot, by construction; this
-/// makes the promise checkable where the file is written.
+/// Refuse an edit that changed anything but, on each edited transaction,
+/// its date, its flag, added links and the removal of an importer-owned
+/// `<key>: TRUE` marker line (decision 24). A transaction the edit did not
+/// target must come back exactly as it was. The header edit cannot do
+/// otherwise, by construction; this makes the promise checkable where the
+/// file is written.
 fn only_headers_changed(e: &FileEdit) -> Result<()> {
-    let txns = |text: &str| -> Vec<rustledger_core::Transaction> {
+    let txns = |text: &str| -> Vec<(usize, rustledger_core::Transaction)> {
         rustledger_parser::parse(text)
             .directives
             .into_iter()
             .filter_map(|d| match d.value {
-                Directive::Transaction(t) => Some(t),
+                Directive::Transaction(t) => Some((d.span.start(), t)),
                 _ => None,
             })
             .collect()
     };
     let (before, after) = (txns(&e.original), txns(&e.edit.text));
     let kept = before.len() == after.len()
-        && before.iter().zip(&after).all(|(b, a)| {
+        && before.iter().zip(&after).all(|((at, b), (_, a))| {
             let postings = |t: &rustledger_core::Transaction| -> Vec<rustledger_core::Posting> {
                 t.postings.iter().map(|p| (**p).clone()).collect()
             };
+            let Some(outcome) = e.edit.outcomes.iter().find(|o| o.at == *at) else {
+                // Not edited: the same in every part (spans aside).
+                return b.date == a.date
+                    && b.flag == a.flag
+                    && b.payee == a.payee
+                    && b.narration == a.narration
+                    && b.tags() == a.tags()
+                    && b.links() == a.links()
+                    && b.meta == a.meta
+                    && postings(b) == postings(a);
+            };
+            let mut meta = b.meta.clone();
+            for key in &outcome.meta_removed {
+                if !matches!(
+                    meta.remove(key.as_str()),
+                    Some(rustledger_core::MetaValue::Bool(true))
+                ) {
+                    return false;
+                }
+            }
             postings(b) == postings(a)
                 && b.payee == a.payee
                 && b.narration == a.narration
                 && b.tags() == a.tags()
-                && b.meta == a.meta
+                && meta == a.meta
                 && b.links().iter().all(|l| a.links().contains(l))
         });
     if kept {
         Ok(())
     } else {
         bail!(
-            "{}: the in-place update would change more than a header's date, flag and links; \
-             this should be impossible, please report it",
+            "{}: the in-place update would change more than a header's date, flag and links \
+             and the pending marker; this should be impossible, please report it",
             e.path.display()
         )
     }
@@ -687,6 +711,7 @@ mod tests {
                     to: '*',
                 }),
                 links: vec![format!("simplefin-card/TRN-posted-{index}")],
+                remove_meta: vec!["simplefin-pending".to_string()],
             })
             .collect();
         rustledger_loader::source_edit::plan_edits(&ledger.directives, &ledger.source_map, &edits)

@@ -255,8 +255,9 @@ plus a required `simplefin-key:` on each `open` in the `--existing` (or
 `--ledger`) ledger; `simplefin-invert: TRUE`, `simplefin-currency:` and
 `simplefin-ignore: TRUE` refine that. Entries carry `^simplefin-<key>/<id>` links and `transacted:`
 dates; the feed balance is a warning-only check, never a `balance` directive.
-A pending entry that posted, or whose id rotated, is updated in place (date,
-`!` to `*`, new link) only with `--update-existing`; otherwise the diff is shown.
+A pending entry (marked `simplefin-pending: TRUE`) that posted, or whose id
+rotated, is updated in place (date, `!` to `*`, new link, marker removed)
+only with `--update-existing`; otherwise the diff is shown.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the
 ledger usually has not opened. Review the output, replace those accounts, then

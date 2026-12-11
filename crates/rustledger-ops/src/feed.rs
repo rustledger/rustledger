@@ -370,6 +370,31 @@ pub fn check_soft_balance<'a>(
     }
 }
 
+/// The metadata key marking an entry imported while pending.
+///
+/// `<source>-pending`, e.g. `simplefin-pending` (decision 24). The importer
+/// writes `<key>: TRUE` on every pending charge it imports, and removes the
+/// line when the charge posts. Only an entry carrying it can be matched as
+/// the pending form of a posted charge, whatever its flag.
+#[must_use]
+pub fn pending_marker_key(source: &str) -> String {
+    meta_key(source, "pending")
+}
+
+/// The pending markers `txn` carries with the value `TRUE`, one per feed
+/// source whose link it has (`simplefin-pending` for `^simplefin-…`).
+#[must_use]
+pub fn pending_markers(txn: &Transaction) -> Vec<String> {
+    let mut keys: Vec<String> = crate::settlement::FEED_LINK_PREFIXES
+        .iter()
+        .filter(|p| txn.links().iter().any(|l| l.as_str().starts_with(**p)))
+        .map(|p| format!("{p}pending"))
+        .filter(|k| matches!(txn.meta.get(k.as_str()), Some(MetaValue::Bool(true))))
+        .collect();
+    keys.dedup();
+    keys
+}
+
 /// The in-place update of an existing feed entry that a new one duplicates
 /// (#3397, ingestion decision 18): only the facts the bank owns change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,14 +406,18 @@ pub struct FeedUpdate {
     pub settle_flag: bool,
     /// Feed links to add, without `^`: the new entry's, next to the old.
     pub links: Vec<String>,
+    /// Importer-owned marker keys whose `<key>: TRUE` line to remove: the
+    /// pending marker ([`pending_marker_key`]) once the charge has posted.
+    pub remove_meta: Vec<String>,
 }
 
 /// What to change in `existing` because `new`, from the feed, matched it
 /// for `reason` (decision 18), or `None` when nothing changes.
 ///
 /// - **A pending entry that posted** ([`DuplicateReason::PendingPosted`]):
-///   it takes the posting date, `!` becomes `*`, and the new feed link is
-///   added next to the old one.
+///   it takes the posting date, `!` becomes `*`, the new feed link is added
+///   next to the old one, and its pending marker (`simplefin-pending: TRUE`,
+///   decision 24) is removed.
 /// - **An id that rotated** (any other text match between two different
 ///   feed ids in one namespace, [`crate::dedup::changed_feed_id`]): the new
 ///   link is added, nothing else.
@@ -421,6 +450,7 @@ pub fn feed_update(
             date: (new.date != existing.date).then_some(new.date),
             settle_flag: true,
             links: new_feed_links(),
+            remove_meta: pending_markers(existing),
         },
         _ => {
             let (now, _) = crate::dedup::changed_feed_id(new, existing)?;
@@ -428,6 +458,7 @@ pub fn feed_update(
                 date: None,
                 settle_flag: false,
                 links: vec![now.to_string()],
+                remove_meta: Vec::new(),
             }
         }
     };
@@ -593,5 +624,22 @@ mod tests {
         );
         let link = feed_id_link(SIMPLEFIN_SOURCE, "card", "1").unwrap();
         assert!(crate::settlement::is_feed_link(&link));
+    }
+
+    #[test]
+    fn test_pending_markers() {
+        assert_eq!(pending_marker_key(SIMPLEFIN_SOURCE), "simplefin-pending");
+        let mut t = Transaction::new(date("2026-12-07"), "x").with_link("simplefin-c/1");
+        assert!(pending_markers(&t).is_empty());
+        t.meta.insert("simplefin-pending", MetaValue::Bool(false));
+        assert!(pending_markers(&t).is_empty());
+        t.meta.insert("simplefin-pending", MetaValue::Bool(true));
+        assert_eq!(pending_markers(&t), [pending_marker_key(SIMPLEFIN_SOURCE)]);
+        // Without a feed link it is not a feed entry's marker.
+        let mut plain = Transaction::new(date("2026-12-07"), "x");
+        plain
+            .meta
+            .insert("simplefin-pending", MetaValue::Bool(true));
+        assert!(pending_markers(&plain).is_empty());
     }
 }

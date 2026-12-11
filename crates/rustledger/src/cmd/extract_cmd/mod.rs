@@ -57,6 +57,7 @@
 
 mod config;
 mod duplicate;
+mod existing;
 mod ledger_profile;
 mod ledgers;
 mod simplefin;
@@ -271,14 +272,15 @@ pub struct Args {
     #[arg(long, requires = "existing")]
     pub update_existing: bool,
 
-    /// Days apart a feed transaction may be from an existing entry with the
+    /// Days apart a transaction may be from an existing entry with the
     /// same account and amount and still be taken for it (the rule verify
     /// uses). Such a near-dated match is not imported, and is reported.
     #[arg(long, value_name = "DAYS", default_value_t = rustledger_ops::matching::DEFAULT_DATE_TOLERANCE_DAYS)]
     pub date_tolerance: u32,
 
-    /// Import this feed transaction even though it looks like a duplicate
-    /// of an existing entry dated nearby (its id, e.g. TRN-123). Repeatable.
+    /// Import this transaction even though it looks like a duplicate of an
+    /// existing entry dated nearby: its id as the check line prints it
+    /// (ofx-…, csv-…, TRN-…), or row:N for a row with no id. Repeatable.
     #[arg(long, value_name = "ID")]
     pub force_import: Vec<String>,
 
@@ -383,6 +385,7 @@ const MAX_LISTED_SKIPS: usize = 20;
 /// (#2421). The counts of every skip, and a bounded sample of skipped rows
 /// with their reasons, are written to `report`, so a transaction never
 /// disappears silently.
+#[cfg(test)]
 fn filter_existing_duplicates(
     directives: Vec<Directive>,
     existing: &[rustledger_core::Transaction],
@@ -415,6 +418,7 @@ fn filter_existing_duplicates(
 
 /// Which of `new` the `--existing` ledger already holds (`true` at its
 /// index), with the report [`filter_existing_duplicates`] describes.
+#[cfg(test)]
 fn report_existing_duplicates(
     new: &[&rustledger_core::Transaction],
     existing: &[rustledger_core::Transaction],
@@ -440,6 +444,9 @@ pub(super) struct MatchReport<'a> {
     /// Where each existing transaction is (`file:line`), for the check line
     /// of a near-date match.
     pub(super) locations: Option<&'a [String]>,
+    /// How `--force-import` names each of `new` (decision 28), aligned with
+    /// it; the check line of a near-date match prints it.
+    pub(super) handles: Option<&'a [String]>,
 }
 
 impl Default for MatchReport<'_> {
@@ -450,12 +457,13 @@ impl Default for MatchReport<'_> {
             config: rustledger_ops::dedup::FuzzyDedupConfig::default(),
             list_id_links: true,
             locations: None,
+            handles: None,
         }
     }
 }
 
 /// The matches of `new` against the `--existing` ledger, reported as
-/// [`filter_existing_duplicates`] describes.
+/// `filter_existing_duplicates` describes.
 ///
 /// A match worth a second look is flagged in the report with its own
 /// listing allowance: one resting on the money alone, one whose feed id
@@ -603,10 +611,11 @@ fn report_existing_matches(
                     .and_then(|l| l.get(m.existing_index))
                     .map(|l| format!(" {l}"))
                     .unwrap_or_default();
-                let id = rustledger_ops::feed::feed_ids(new_txn)
-                    .into_iter()
-                    .next()
-                    .map_or_else(|| "<id>".to_string(), str::to_string);
+                let id = options
+                    .handles
+                    .and_then(|h| h.get(m.new_index))
+                    .cloned()
+                    .unwrap_or_else(|| existing::import_handle(new_txn, None, m.new_index));
                 Some(format!(
                     " -- check: possible duplicate of {} \"{}\"{location} (dates {days} day(s) \
                      apart) — not imported; use --force-import {id} to import it",
@@ -2568,7 +2577,29 @@ fn run_with_ledgers<W: Write>(
     // and WASM statement are ordered by the same rule, and before dedup, so
     // the skip report lists rows in the order they are written. The
     // `--balance` assertion is appended after both and so stays last.
-    result.directives = rustledger_importer::order::chronological(result.directives);
+    //
+    // Each transaction's `--force-import` handle is taken first, in the
+    // importer's own order, so `row:<n>` names its input row (decision 28).
+    let handles: Vec<String> = result
+        .directives
+        .iter()
+        .enumerate()
+        .map(|(i, d)| match d {
+            Directive::Transaction(t) => {
+                existing::import_handle(t, result.rows.get(i).copied().flatten(), i)
+            }
+            _ => String::new(),
+        })
+        .collect();
+    let order = rustledger_importer::order::chronological_order(&result.directives);
+    let mut slots: Vec<Option<(Directive, String)>> = std::mem::take(&mut result.directives)
+        .into_iter()
+        .zip(handles)
+        .map(Some)
+        .collect();
+    let (ordered, handles): (Vec<Directive>, Vec<String>) =
+        order.into_iter().filter_map(|i| slots[i].take()).unzip();
+    result.directives = ordered;
 
     // The importer's own warnings: rows it could not read, and whatever a
     // WASM importer reports (already escaped by the importer crate).
@@ -2617,18 +2648,37 @@ fn run_with_ledgers<W: Write>(
     // ML-based account suggestions for transactions the rules engine left
     // pointing at a fallback account.
     let directives = if let Some(ref existing_path) = args.existing {
-        let existing = duplicate::load_existing(ledgers, existing_path)?;
+        let ledger = ledgers.get(existing_path).as_ref().map_err(|e| {
+            anyhow!(
+                "Failed to load existing ledger: {}: {e}",
+                existing_path.display()
+            )
+        })?;
+        let (existing, existing_at) = duplicate::existing_with_indices(ledger, existing_path);
         if let Some(warning) = &existing.warning {
             err_out.warn(warning_codes::EXISTING_LEDGER_INCOMPLETE, warning.as_str());
         }
-        let existing_txns = existing.transactions;
-        let filtered = filter_existing_duplicates(
-            result.directives,
-            &existing_txns,
-            &config.account,
+        let locations = existing::existing_locations(ledger, &existing_at);
+        // One account for a statement; the near-date check and
+        // `--force-import` apply to every importer (decision 28).
+        let accounts = vec![config.account.as_str(); result.directives.len()];
+        let found = existing::existing_matches(
+            args,
+            &result.directives,
+            &accounts,
+            &handles,
+            &existing.transactions,
+            &locations,
+            true,
             err_out,
-        )?;
-        let mut filtered = filtered;
+        );
+        let existing_txns = existing.transactions;
+        let mut filtered: Vec<Directive> = result
+            .directives
+            .into_iter()
+            .zip(found.dropped)
+            .filter_map(|(d, gone)| (!gone).then_some(d))
+            .collect();
         if args.suggest_categories {
             suggest::apply_ml_suggestions_with_summary(
                 &mut filtered,

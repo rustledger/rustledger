@@ -1,16 +1,17 @@
-//! Drift guard for decision 25: `rledger verify` (statement lines against
-//! entries, `settlement::match_lines`) and `rledger extract` (feed rows
-//! against the ledger, `dedup::find_import_duplicates` with a date
-//! tolerance) must agree on which (date, amount) pairs can be the same
-//! transaction. Both call `matching::date_amount_match`; this pins that
-//! neither grows its own copy of the rule.
+//! Drift guard for decisions 25 and 27: `rledger verify` (statement lines
+//! against entries, `settlement::match_lines_dated`) and `rledger extract`
+//! (feed rows against the ledger, `dedup::find_import_duplicates` with a
+//! date tolerance) must agree on which pairs can be the same transaction,
+//! comparing each side's own date and its `transacted:` purchase date. Both
+//! call `matching::date_amount_match`; this pins that neither grows its own
+//! copy of the rule.
 
 use proptest::prelude::*;
 use rust_decimal::Decimal;
-use rustledger_core::{Amount, NaiveDate, Posting, Transaction};
+use rustledger_core::{Amount, MetaValue, NaiveDate, Posting, Transaction};
 use rustledger_ops::dedup::{FuzzyDedupConfig, find_import_duplicates};
 use rustledger_ops::matching::date_amount_match;
-use rustledger_ops::settlement::match_lines;
+use rustledger_ops::settlement::match_lines_dated;
 
 const CARD: &str = "Liabilities:Card";
 
@@ -19,25 +20,31 @@ fn date(day: i64) -> NaiveDate {
     start.checked_add(jiff::Span::new().days(day)).unwrap()
 }
 
-fn txn(day: i64, cents: i64) -> Transaction {
-    Transaction::new(date(day), "SAME TEXT")
+/// One side: its date, its `transacted:` date if any, its cents.
+type Side = (i64, Option<i64>, i64);
+
+fn dates((day, transacted, _): Side) -> Vec<NaiveDate> {
+    std::iter::once(date(day))
+        .chain(transacted.map(date))
+        .collect()
+}
+
+fn txn((day, transacted, cents): Side) -> Transaction {
+    let mut t = Transaction::new(date(day), "SAME TEXT")
         .with_synthesized_posting(Posting::new(
             CARD,
             Amount::new(Decimal::new(cents, 2), "USD"),
         ))
-        .with_synthesized_posting(Posting::auto("Expenses:Unknown"))
+        .with_synthesized_posting(Posting::auto("Expenses:Unknown"));
+    if let Some(d) = transacted {
+        t.meta.insert("transacted", MetaValue::Date(date(d)));
+    }
+    t
 }
 
-/// Whether `extract`'s dedup takes the feed row (`new_day`) for the ledger
-/// entry (`old_day`).
-fn extract_pairs(
-    new_day: i64,
-    new_cents: i64,
-    old_day: i64,
-    old_cents: i64,
-    tolerance: u32,
-) -> bool {
-    let (new, old) = (txn(new_day, new_cents), txn(old_day, old_cents));
+/// Whether `extract`'s dedup takes the feed row for the ledger entry.
+fn extract_pairs(new: Side, old: Side, tolerance: u32) -> bool {
+    let (new, old) = (txn(new), txn(old));
     !find_import_duplicates(
         &[&new],
         &[&old],
@@ -50,20 +57,22 @@ fn extract_pairs(
     .is_empty()
 }
 
-/// Whether `verify` pairs the statement line (`line_day`) with the entry.
-fn verify_pairs(
-    line_day: i64,
-    line_cents: i64,
-    entry_day: i64,
-    entry_cents: i64,
-    tolerance: u32,
-) -> bool {
-    let m = match_lines(
-        &[(date(line_day), Decimal::new(line_cents, 2))],
-        &[(date(entry_day), Decimal::new(entry_cents, 2))],
+/// Whether `verify` pairs the statement line with the entry.
+fn verify_pairs(line: Side, entry: Side, tolerance: u32) -> bool {
+    let m = match_lines_dated(
+        &[(dates(line), Decimal::new(line.2, 2))],
+        &[(dates(entry), Decimal::new(entry.2, 2))],
         tolerance,
     );
     !m.matched.is_empty()
+}
+
+fn side() -> impl Strategy<Value = Side> {
+    (
+        0i64..20,
+        proptest::option::of(0i64..20),
+        prop::sample::select(vec![-6000i64, -4000, 1500]),
+    )
 }
 
 proptest! {
@@ -71,22 +80,20 @@ proptest! {
 
     #[test]
     fn verify_and_extract_agree_on_which_pairs_match(
-        a_day in 0i64..20,
-        b_day in 0i64..20,
-        a_cents in prop::sample::select(vec![-6000i64, -4000, 1500]),
-        b_cents in prop::sample::select(vec![-6000i64, -4000, 1500]),
+        a in side(),
+        b in side(),
         tolerance in 1u32..6,
     ) {
         let canonical = date_amount_match(
-            Decimal::new(a_cents, 2),
-            &[date(a_day)],
-            Decimal::new(b_cents, 2),
-            &[date(b_day)],
+            Decimal::new(a.2, 2),
+            &dates(a),
+            Decimal::new(b.2, 2),
+            &dates(b),
             tolerance,
         )
         .is_some();
-        prop_assert_eq!(verify_pairs(a_day, a_cents, b_day, b_cents, tolerance), canonical);
-        prop_assert_eq!(extract_pairs(a_day, a_cents, b_day, b_cents, tolerance), canonical);
+        prop_assert_eq!(verify_pairs(a, b, tolerance), canonical);
+        prop_assert_eq!(extract_pairs(a, b, tolerance), canonical);
     }
 }
 
@@ -94,8 +101,21 @@ proptest! {
 fn test_repro_shape_both_commands_pair_two_days_apart() {
     // The finding behind decision 25: a hand entry on the 20th, the feed's
     // posting on the 18th, -60.00 on the card.
-    assert!(verify_pairs(19, -6000, 17, -6000, 3));
-    assert!(extract_pairs(17, -6000, 19, -6000, 3));
-    assert!(!verify_pairs(19, -6000, 15, -6000, 3));
-    assert!(!extract_pairs(15, -6000, 19, -6000, 3));
+    assert!(verify_pairs((19, None, -6000), (17, None, -6000), 3));
+    assert!(extract_pairs((17, None, -6000), (19, None, -6000), 3));
+    assert!(!verify_pairs((19, None, -6000), (15, None, -6000), 3));
+    assert!(!extract_pairs((15, None, -6000), (19, None, -6000), 3));
+}
+
+#[test]
+fn test_transacted_dates_count_on_both_sides() {
+    // Decision 27: a receipt entered on the 1st, posted on the 5th with a
+    // purchase date of the 1st. Four days apart by posting date alone.
+    let receipt = (0, None, -2500);
+    let line = (4, Some(0), -2500);
+    assert!(verify_pairs(line, receipt, 3));
+    assert!(extract_pairs(line, receipt, 3));
+    // Without the purchase date, neither pairs them.
+    assert!(!verify_pairs((4, None, -2500), receipt, 3));
+    assert!(!extract_pairs((4, None, -2500), receipt, 3));
 }

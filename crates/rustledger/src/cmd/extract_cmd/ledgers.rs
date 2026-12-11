@@ -59,6 +59,7 @@ impl Ledgers {
 
     /// The ledger at `path`, owned, for the last consumer of a run (dedup),
     /// which keeps its transactions. Loads it if no one has yet.
+    #[cfg(test)]
     pub(super) fn take(&mut self, path: &Path) -> Result<Ledger, ProcessError> {
         let i = self.index(path);
         self.loaded.swap_remove(i).1

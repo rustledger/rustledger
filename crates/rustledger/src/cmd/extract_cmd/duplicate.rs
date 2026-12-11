@@ -1,6 +1,8 @@
 //! Duplicate transaction detection for extract command.
 
+#[cfg(test)]
 use super::ledgers::Ledgers;
+#[cfg(test)]
 use anyhow::{Context, Result};
 use rustledger_core::{Directive, Transaction};
 use std::path::Path;
@@ -44,6 +46,7 @@ pub(super) struct ExistingLedger {
 /// Dedup is the last reader of the run's ledgers, so it takes this one out of
 /// `ledgers` rather than cloning its transactions; the currency lookup may
 /// already have loaded it (#2503).
+#[cfg(test)]
 pub(super) fn load_existing(ledgers: &mut Ledgers, path: &Path) -> Result<ExistingLedger> {
     let ledger = ledgers
         .take(path)
@@ -62,7 +65,7 @@ pub(super) fn load_existing(ledgers: &mut Ledgers, path: &Path) -> Result<Existi
     })
 }
 
-/// [`load_existing`] without taking the ledger out of `ledgers`, for a caller
+/// `load_existing` without taking the ledger out of `ledgers`, for a caller
 /// that edits it afterwards (a `SimpleFIN` import's in-place updates, #3397):
 /// the transactions are cloned, and each one's index in
 /// `ledger.directives` is returned alongside, in the same order.

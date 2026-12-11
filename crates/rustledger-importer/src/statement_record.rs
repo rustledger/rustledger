@@ -42,6 +42,11 @@
 //!   single-commodity statement. Every commodity has exactly one opening and
 //!   one closing balance, and every line's commodity is one of them.
 //! - `lines` may be empty or left out: a balance-only statement.
+//! - A line's `date` is its posting date. A line may also give
+//!   `"transacted": "YYYY-MM-DD"`, the purchase date, when the bank prints
+//!   one (optional; same format version). `verify` compares both dates of a
+//!   line with both dates of an entry (its date and its `transacted:`)
+//!   under the shared matching rule (decision 27).
 //! - `account` names the source's id for the account, checked against the
 //!   ledger's `simplefin-id:` or `rledger-statement-id:` when both sides have one. A
 //!   hand-written statement may leave it out, or leave its `account` empty.
@@ -116,6 +121,10 @@ pub struct RecordLine {
     /// The bank's id for the line, when it gives one.
     #[serde(default)]
     pub id: Option<String>,
+    /// The purchase date (when the customer acted), when the bank gives
+    /// one. Optional; `verify` compares it as well as `date` (decision 27).
+    #[serde(default, deserialize_with = "optional_date_string")]
+    pub transacted: Option<NaiveDate>,
 }
 
 /// A statement record (see the module docs). **Draft format.**
@@ -202,6 +211,7 @@ impl StatementRecord {
                     commodity: l.currency.clone(),
                     description: l.description.clone(),
                     id: l.id.clone(),
+                    transacted: l.transacted,
                 })
                 .collect(),
             source: self.account_id().map(|id| StatementSource {
@@ -376,6 +386,10 @@ fn date_string<'de, D: Deserializer<'de>>(d: D) -> Result<NaiveDate, D::Error> {
     let s = String::deserialize(d)?;
     s.parse::<NaiveDate>()
         .map_err(|e| serde::de::Error::custom(format!("invalid date {s:?}: {e}")))
+}
+
+fn optional_date_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NaiveDate>, D::Error> {
+    date_string(d).map(Some)
 }
 
 fn decimal_string<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {

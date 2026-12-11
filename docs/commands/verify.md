@@ -28,7 +28,7 @@ rledger verify <FILE> [--account ACCOUNT] [--statement FILE] [--feed PATH]
 | `--account ACCOUNT` | Verify only this account's statements |
 | `--statement FILE` | Read this statement-record file instead of the one the statement's `document` names. It is matched to the document by path, else by period (add `--account` when several statements share the period) |
 | `--feed PATH` | A saved SimpleFIN feed, a file or a directory: for each account, report the days between its last statement and the start of its own feed window (see [Feed gap](#feed-gap)) |
-| `--date-tolerance DAYS` | How many days a statement line's date may be from its entry's (default 3) |
+| `--date-tolerance DAYS` | How many days a statement line's date (or purchase date) may be from its entry's date or `transacted:` (default 3) |
 | `-f, --format text\|json` | Output format (default `text`) |
 
 ## In the ledger
@@ -107,7 +107,10 @@ CSV statement is reported as an unsupported statement file type.
 ```
 
 Amounts are decimal strings, positive for money into the account. Leave
-`lines` out, or empty, for a statement that gives only balances.
+`lines` out, or empty, for a statement that gives only balances. A line's
+`date` is its posting date; when the statement prints the purchase date too,
+give it as `"transacted": "YYYY-MM-DD"` (optional).
+
 
 A statement can cover several commodities, currencies and securities alike.
 `opening_balance` and `closing_balance` then hold one balance per commodity,
@@ -172,7 +175,13 @@ For each statement, on its own account:
 - **Nothing is ignored.** A posting on the account in the period in a
   commodity the statement does not cover is reported as **not covered**.
 - **Matching.** Each line matches exactly one candidate with an equal amount
-  and a date at most `--date-tolerance` days away. When lines and candidates
+  and a date at most `--date-tolerance` days away. Both dates of each side
+  count: a line's posting date and its `transacted` purchase date, an
+  entry's date and its `transacted:` metadata. This is the same rule
+  `rledger extract` uses to spot a near-dated duplicate
+  (`rustledger_ops::matching::date_amount_match`), so the two commands agree
+  on what is the same transaction. A receipt entered on its purchase date
+  matches a line posted days later that gives that purchase date. When lines and candidates
   could pair up in more than one way, what matters is which entries would be
   linked:
   - if every possible pairing links the same entries (two identical

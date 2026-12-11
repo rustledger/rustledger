@@ -1150,7 +1150,7 @@ fn test_two_different_charges_two_days_apart_are_flagged_then_forced() {
     // An id the feed does not have is said so.
     dir.extract(&near_date_feed(), &["--force-import", "TRN-nope"])
         .ok()
-        .stderr_has("--force-import TRN-nope: no transaction of this feed has that id");
+        .stderr_has("--force-import TRN-nope: no transaction of this import has that id");
 }
 
 #[test]

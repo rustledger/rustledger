@@ -157,6 +157,13 @@ fn id_namespace(link: &str) -> Option<&str> {
     (slash > 0 && slash + 1 < rest.len()).then(|| &link[..=prefix.len() + slash])
 }
 
+/// Whether `link` is an id link: one in an id namespace (`ofx-…`, `csv-…`,
+/// `wasm-<importer>/…`, a feed's `<source>-<key>/…`).
+#[must_use]
+pub fn is_id_link(link: &str) -> bool {
+    id_namespace(link).is_some()
+}
+
 /// Whether `namespace` (from [`id_namespace`]) is a feed's. A feed's ids are
 /// not stable: `SimpleFIN` institutions reissue them for whole blocks of
 /// dates (bridge-issues #28), so two different feed ids do not prove two

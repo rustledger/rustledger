@@ -122,6 +122,7 @@ impl CsvImporter {
         }
 
         let mut directives = Vec::new();
+        let mut rows = Vec::new();
         let mut warnings = Vec::new();
         let mut row_num = csv_config.skip_rows;
         // Rows per id link, to catch a `transaction_id_column` whose values
@@ -172,6 +173,7 @@ impl CsvImporter {
                         ));
                     }
                     directives.push(directive);
+                    rows.push(Some(row_num));
                 }
                 Ok(None) => {} // Skip empty rows
                 Err(e) => {
@@ -198,6 +200,7 @@ impl CsvImporter {
         }
 
         let mut result = ImportResult::new(directives);
+        result.rows = rows;
         for warning in warnings {
             result = result.with_warning(warning);
         }

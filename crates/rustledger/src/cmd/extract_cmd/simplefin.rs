@@ -23,8 +23,7 @@
 
 use super::{
     Args, ImporterEntry, Messages, find_importers_config, ledger_profile, ledgers::Ledgers,
-    load_importers_config, report_existing_matches, resolve_payee_rules, suggest, warning_codes,
-    write_directives,
+    load_importers_config, resolve_payee_rules, suggest, warning_codes, write_directives,
 };
 use crate::cmd::report_cmd::Diagnostic;
 use anyhow::{Context, Result, anyhow, bail};
@@ -372,135 +371,47 @@ pub(super) fn run<W: Write>(
         if let Some(warning) = &existing.warning {
             err_out.warn(warning_codes::EXISTING_LEDGER_INCOMPLETE, warning.as_str());
         }
-        // Where each existing transaction is, for a near-date check line.
-        let cwd = std::env::current_dir().ok();
-        let locations: Vec<String> = existing_at
+        let locations = super::existing::existing_locations(ledger, &existing_at);
+        // A feed transaction's handle is its feed id (`TRN-…`).
+        let handles: Vec<String> = directives
             .iter()
-            .map(|&i| {
-                let spanned = &ledger.directives[i];
-                if !rustledger_core::is_source_file_id(spanned.file_id) {
-                    return String::new();
-                }
-                ledger
-                    .source_map
-                    .get(spanned.file_id.into())
-                    .map(|file| {
-                        let path = cwd
-                            .as_deref()
-                            .and_then(|c| file.path.strip_prefix(c).ok())
-                            .unwrap_or(&file.path);
-                        format!(
-                            "{}:{}",
-                            path.display(),
-                            file.line_col(spanned.span.start()).0
-                        )
-                    })
-                    .unwrap_or_default()
+            .enumerate()
+            .map(|(i, d)| match d {
+                Directive::Transaction(t) => super::existing::import_handle(t, None, i),
+                _ => String::new(),
             })
             .collect();
-        let report_options = super::MatchReport {
-            config: rustledger_ops::dedup::FuzzyDedupConfig {
-                date_tolerance_days: args.date_tolerance,
-                ..rustledger_ops::dedup::FuzzyDedupConfig::default()
-            },
-            list_id_links: args.verbose,
-            locations: Some(&locations),
-        };
-        // `--force-import`: the named feed transactions skip the duplicate
-        // check, unless the ledger already holds their very link.
-        let forced: Vec<bool> = directives
-            .iter()
-            .map(|d| match d {
-                Directive::Transaction(t) => args
-                    .force_import
-                    .iter()
-                    .any(|id| rustledger_ops::feed::names_feed_transaction(t, id)),
-                _ => false,
-            })
-            .collect();
-        for id in &args.force_import {
-            if !directives.iter().any(|d| {
-                matches!(d, Directive::Transaction(t)
-                    if rustledger_ops::feed::names_feed_transaction(t, id))
-            }) {
-                err_out.warn(
-                    warning_codes::FORCE_IMPORT_UNUSED,
-                    format!("--force-import {id}: no transaction of this feed has that id"),
-                );
-            }
-        }
-        // Per ledger account: each one's entries are compared with what the
-        // ledger holds on that account, as one statement's would be.
-        let mut dropped = vec![false; directives.len()];
-        for (i, d) in directives.iter().enumerate() {
-            let Directive::Transaction(t) = d else {
+        let account_refs: Vec<&str> = accounts.iter().map(String::as_str).collect();
+        let found = super::existing::existing_matches(
+            args,
+            &directives,
+            &account_refs,
+            &handles,
+            &existing.transactions,
+            &locations,
+            args.verbose,
+            err_out,
+        );
+        let mut entry_edits: Vec<rustledger_loader::source_edit::EntryEdit> = Vec::new();
+        for (i, m) in &found.matches {
+            let Directive::Transaction(new) = &directives[*i] else {
                 continue;
             };
-            if !forced[i] {
-                continue;
-            }
-            let held = existing.transactions.iter().any(|e| {
-                e.links().iter().any(|l| {
-                    rustledger_ops::settlement::is_feed_link(l.as_str()) && t.links().contains(l)
-                })
-            });
-            let id = rustledger_ops::feed::feed_ids(t)
-                .first()
-                .copied()
-                .unwrap_or_default()
-                .to_string();
-            if held {
-                dropped[i] = true;
-                err_out.warn(
-                    warning_codes::FORCE_IMPORT_UNUSED,
-                    format!("--force-import {id}: the ledger already holds it (same id link); not imported again"),
-                );
-            } else {
-                let _ = writeln!(
-                    err_out,
-                    "note: importing {id} on {} as asked (--force-import)",
-                    accounts[i]
-                );
+            let old = &existing.transactions[m.existing_index];
+            if let Some(update) = feed_update(new, old, &m.reason) {
+                entry_edits.push(rustledger_loader::source_edit::EntryEdit {
+                    index: existing_at[m.existing_index],
+                    date: update.date,
+                    flag: update.settle_flag.then_some(FlagChange {
+                        expect: '!',
+                        to: '*',
+                    }),
+                    links: update.links,
+                    remove_meta: update.remove_meta,
+                });
             }
         }
-        let mut entry_edits: Vec<rustledger_loader::source_edit::EntryEdit> = Vec::new();
-        let mut names: Vec<&String> = accounts.iter().collect();
-        names.sort();
-        names.dedup();
-        for account in names {
-            let indices: Vec<usize> = (0..directives.len())
-                .filter(|&i| accounts[i] == *account && !forced[i])
-                .collect();
-            let new: Vec<&rustledger_core::Transaction> = indices
-                .iter()
-                .filter_map(|&i| match &directives[i] {
-                    Directive::Transaction(t) => Some(t),
-                    _ => None,
-                })
-                .collect();
-            for m in report_existing_matches(
-                &new,
-                &existing.transactions,
-                account,
-                err_out,
-                &report_options,
-            ) {
-                dropped[indices[m.new_index]] = true;
-                let old = &existing.transactions[m.existing_index];
-                if let Some(update) = feed_update(new[m.new_index], old, &m.reason) {
-                    entry_edits.push(rustledger_loader::source_edit::EntryEdit {
-                        index: existing_at[m.existing_index],
-                        date: update.date,
-                        flag: update.settle_flag.then_some(FlagChange {
-                            expect: '!',
-                            to: '*',
-                        }),
-                        links: update.links,
-                        remove_meta: update.remove_meta,
-                    });
-                }
-            }
-        }
+        let dropped = found.dropped;
         updates = rustledger_loader::source_edit::plan_edits(
             &ledger.directives,
             &ledger.source_map,

@@ -577,6 +577,24 @@ are compared. A new transaction is a duplicate when:
    or a similar payee/narration — unless both carry ids of the same kind and
    those ids differ, which makes them two different transactions.
 
+A transaction with the same amount as an existing one dated **within
+`--date-tolerance` days** (default 3) is not imported either, whatever its
+text: a bank's posting date, a statement's date and a hand entry often differ
+by a day or two, and importing it again would count the purchase twice. Both
+dates of each side count, its date and its `transacted:`. This is the rule
+`rledger verify` matches statement lines with. Such a row is reported with
+the entry it matches and how to import it anyway:
+
+```text
+2024-01-15 "BOOKSTORE 3" -60.00 USD -- check: possible duplicate of 2024-01-17 "Bookstore purchase" ledger.beancount:4 (dates 2 day(s) apart) — not imported; use --force-import row:2 to import it
+```
+
+`--force-import` takes the row's id as printed: its id link (`ofx-…`,
+`csv-…`, `wasm-<importer>/…`, a SimpleFIN `TRN-…`), or `row:<n>` for a row
+with no id, `<n>` being the input row as the importer's warnings count them
+(the data row of a CSV file, the Nth OFX transaction). It is repeatable.
+`--date-tolerance 0` keeps to same-date matching.
+
 A ledger entry that splits the account's leg over several postings is
 compared by its net movement too, and a transfer you already imported from the
 other account's statement counts as a duplicate, since it already records this

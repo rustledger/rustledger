@@ -52,13 +52,24 @@ use rustledger_core::{Directive, booking_sort_key};
 /// direction, so their directives are ordered separately and kept as
 /// separate blocks rather than merged.
 #[must_use]
-pub fn chronological(mut directives: Vec<Directive>) -> Vec<Directive> {
-    if runs_newest_first(&directives) {
-        directives.reverse();
+pub fn chronological(directives: Vec<Directive>) -> Vec<Directive> {
+    let order = chronological_order(&directives);
+    let mut slots: Vec<Option<Directive>> = directives.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// The order [`chronological`] puts `directives` in, as their indices: the
+/// one rule, for a caller that keeps something alongside each directive
+/// (`extract` keeps each row's input row number).
+#[must_use]
+pub fn chronological_order(directives: &[Directive]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..directives.len()).collect();
+    if runs_newest_first(directives) {
+        order.reverse();
     }
     // `sort_by_key` is stable, which is what keeps the within-day sequence.
-    directives.sort_by_key(booking_sort_key);
-    directives
+    order.sort_by_key(|&i| booking_sort_key(&directives[i]));
+    order
 }
 
 /// Whether the statement's dates step down more often than up.

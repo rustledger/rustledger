@@ -1,1 +1,0 @@
-SELECT actnMI(date OVER (PARTITION BY ac                ER )

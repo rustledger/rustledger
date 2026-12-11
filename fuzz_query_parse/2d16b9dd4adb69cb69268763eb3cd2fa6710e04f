@@ -1,0 +1,1 @@
+SELECT	-(ESA OVER (PARTITION BY ant ORDER BY d,nt, n

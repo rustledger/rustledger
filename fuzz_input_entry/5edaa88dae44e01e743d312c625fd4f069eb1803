@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-2-1","postings":[{"account":"ABroker","units":{"number":"44.111111121122885111112128852","currency":"uV"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"62.444444444444444444444446400","total":"1111111.11111111111215110010"},"currency":"","date":""}}]}

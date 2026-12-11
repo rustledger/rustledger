@@ -1,2 +1,0 @@
-SELECT dat ORDER BY d, ber,
-       r

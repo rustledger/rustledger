@@ -1,2 +1,0 @@
-
-{"type":"transaction","date":"2024-2-01","postings":[{"account":"Assets:Br","uns":{"ny":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"600","total":"120.0"},"currency":"U024D"}}]}

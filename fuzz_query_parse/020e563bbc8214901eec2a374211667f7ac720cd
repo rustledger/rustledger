@@ -1,3 +1,0 @@
-
-	SELECTECB OVER (PARTITION BY accout ORDER BY d2,    
-	

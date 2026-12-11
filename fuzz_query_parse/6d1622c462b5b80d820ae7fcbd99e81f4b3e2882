@@ -1,3 +1,0 @@
-SELECT dmbeu  OVER ( ORDER BY  ber,
-  
-	 >

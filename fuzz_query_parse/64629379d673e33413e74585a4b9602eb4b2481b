@@ -1,5 +1,0 @@
-
-SELECT
-(((BIN OVER (ORDER BY d, 
-
-ou

@@ -1,5 +1,0 @@
-SELECT * FROM (SELECT * FROM (SELECT(
-T(
-d
-NOT
-IN

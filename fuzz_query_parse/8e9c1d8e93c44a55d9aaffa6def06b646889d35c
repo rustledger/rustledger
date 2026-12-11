@@ -1,1 +1,0 @@
-SELECT dAX(um) OVER( ORDER BY

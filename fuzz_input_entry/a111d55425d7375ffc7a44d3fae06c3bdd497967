@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"Assets:Brer","units":{"number":"4","currency":"VEA"},"meta":{"nut":"202-1"}},{"account":"ash","units":{"number":"-12","currency":"USD"}}]}

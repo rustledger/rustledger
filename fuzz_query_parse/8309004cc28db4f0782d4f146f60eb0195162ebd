@@ -1,1 +1,0 @@
-SELECT ao2n OVER (PARTITION BY t, int,	*				,	*

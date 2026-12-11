@@ -1,1 +1,0 @@
-SELECT awc(date) OVER (PARTITION BY acco-

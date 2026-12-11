@@ -1,0 +1,19 @@
+SELECT *  FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SEEC+
+
+
+
+B OVER (PARTITION BY acct ORDER BY 1, 
+ 1, 
+""
++*
++
+
+
+*
+
+
+
++
+
+
+~

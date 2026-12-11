@@ -1,9 +1,0 @@
-SELECT NMBUMBER() OVER (ORDER BY dae, a/*-/	
-
-
-
-
-
-/
-
-*/

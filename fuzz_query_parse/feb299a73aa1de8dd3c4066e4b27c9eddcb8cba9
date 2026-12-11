@@ -1,0 +1,1 @@
+SELECT aount, sum((poon)) FROM (SELECT acco5 GROUP BY achoposion) WHERE number(weight(position)) > 22 GROUP BY accoun‡

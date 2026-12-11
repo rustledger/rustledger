@@ -1,1 +1,0 @@
-{"type":"transaction","d":"buy","postings":[{"acco":{"b":"AAPL"},"cost":{"number":{"kind":"per_unit","value":"unit","value":"1.00"},"crry":"USD"}}]}

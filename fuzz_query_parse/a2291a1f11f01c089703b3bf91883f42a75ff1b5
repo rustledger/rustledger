@@ -1,0 +1,1 @@
+SELECT MIN(m) OVER (PARTITION BY account), MAX(payee) OVER (PARTITION BY accote) WHE5E c 0

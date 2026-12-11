@@ -1,0 +1,1 @@
+SELECT dt(p) FROM (SELECT dINSEosition AS p FROM (SELECT dINSEunt,n AS p FROM (SELECT count)))

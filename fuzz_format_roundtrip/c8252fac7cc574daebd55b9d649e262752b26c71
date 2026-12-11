@@ -1,0 +1,5 @@
+# Regression inputs, kept in tree
+
+Each file here once broke a property of `fuzz_format_roundtrip` (the
+formatter round-trip ora rledger keeps bison's recovery after such a comment quiet, so td after a column-0 comment it is an error: formatting borke a clean fil05010229-3-2e. |
+| `eof-error-after-added-newline` | `/2229-2-3custom""+` (no final xewline): t error line and every ite232𝕋4m's lines by rescanning the text, quadratic (/410 s under the fuzzer). Lines are now looked up in an index. |

@@ -1,2 +1,0 @@
-SELECT	(SELCB OVER (PARTITION BY d,   
-		

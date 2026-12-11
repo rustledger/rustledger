@@ -1,0 +1,2 @@
+SELECT	 ELECB OVER (PARTITION BY d, /*W
+---/-?;z/**/

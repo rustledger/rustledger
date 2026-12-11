@@ -1,1 +1,0 @@
-SELECT R OVER (ORDER BY date, e, t, num

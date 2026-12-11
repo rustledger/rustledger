@@ -1,3 +1,0 @@
-
-
-	SELECT	(N) FROM (SELECT accoun0 GROUP BY accoposition) GROUP BY accoun4

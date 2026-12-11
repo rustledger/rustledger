@@ -1,1 +1,0 @@
-SELECT aount, sum(wght(poon)) FROM (SELECT accounstaot(sum(position))> 05 GROUP BY achoposion) WHERE number(weight(position)) > 22 GROUP BY accoun‡

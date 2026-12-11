@@ -1,0 +1,2 @@
+SELECT	(LE OVER (PARTITION BY d, 
+			S

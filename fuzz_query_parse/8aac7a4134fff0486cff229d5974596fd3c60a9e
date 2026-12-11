@@ -1,1 +1,0 @@
-SELECT datco(number) OVER (PARTITION BY aaccount ORDER BY d, ac,   (	mber

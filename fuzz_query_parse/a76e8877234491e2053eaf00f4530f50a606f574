@@ -1,1 +1,0 @@
-SELECT e, tags IS NULL, type, tags IS NULL, lirks IS NULL,L IS NULL, nttis

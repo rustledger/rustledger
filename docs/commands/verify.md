@@ -196,8 +196,10 @@ CLI files do not carry it. The window is therefore inferred from the
 account's own earliest posted transaction, and the report says so
 ("inferred from this account's earliest transaction"). Another account's
 transactions are never used: an account in the feed with no transactions
-is reported as "no transactions in feed; gap cannot be bounded", and fails
-like a gap, since nothing shows that its days are covered.
+is reported as "no transactions in feed; gap cannot be bounded". That is
+only reported: it does not fail `verify`, as a quiet account is normal, and
+the feed's balance check and the next statement catch anything really
+missing. Only a real gap fails.
 
 ## Exit codes
 

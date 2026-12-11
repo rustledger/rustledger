@@ -37,7 +37,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:145",
+                "location": "ledger.beancount:146",
                 "date": "2026-10-18",
                 "transacted": "2026-10-18",
                 "amount": "412.38",
@@ -60,7 +60,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:197",
+                "location": "ledger.beancount:198",
                 "date": "2026-10-31",
                 "transacted": "2026-10-31",
                 "amount": "-37.50",
@@ -118,7 +118,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:382",
+                "location": "ledger.beancount:383",
                 "date": "2026-11-18",
                 "transacted": "2026-11-18",
                 "amount": "412.38",
@@ -140,7 +140,7 @@ expression: "account_json(\"Liabilities:Loan:Auto\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:441",
+                "location": "ledger.beancount:442",
                 "date": "2026-11-30",
                 "transacted": "2026-11-30",
                 "amount": "-36.90",

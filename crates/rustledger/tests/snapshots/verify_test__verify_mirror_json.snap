@@ -37,7 +37,7 @@ expression: "account_json(\"Assets:Business:Savings\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:446",
+                "location": "ledger.beancount:447",
                 "date": "2026-11-30",
                 "transacted": "2026-11-30",
                 "amount": "1.20",
@@ -53,7 +53,7 @@ expression: "account_json(\"Assets:Business:Savings\", &[], 1)"
           "missing": [],
           "extra": [
             {
-              "location": "ledger.beancount:327",
+              "location": "ledger.beancount:328",
               "date": "2026-11-14",
               "transacted": "2026-11-14",
               "amount": "3157.00",

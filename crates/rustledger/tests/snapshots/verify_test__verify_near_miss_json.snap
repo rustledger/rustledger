@@ -37,7 +37,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:396",
+                "location": "ledger.beancount:397",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "-9.00",
@@ -62,7 +62,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
           ],
           "extra": [
             {
-              "location": "ledger.beancount:347",
+              "location": "ledger.beancount:348",
               "date": "2026-11-15",
               "transacted": "2026-11-10",
               "amount": "-64.00",
@@ -86,7 +86,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:347",
+                "location": "ledger.beancount:348",
                 "date": "2026-11-15",
                 "transacted": "2026-11-10",
                 "amount": "-64.00",

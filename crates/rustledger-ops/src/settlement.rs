@@ -613,7 +613,7 @@ pub enum FeedCheck {
     },
     /// The account is in the feed with no transactions, so its window, and
     /// any gap, cannot be bounded. Another account's window is never
-    /// borrowed.
+    /// borrowed. Reported only: it does not fail verification (decision 26).
     NoTransactions,
     /// The account has no `simplefin-id:` naming an account of the feed.
     NotInFeed,
@@ -1533,15 +1533,14 @@ pub fn verify(
                 _ => FeedCheck::Covered { window },
             }
         });
-        // A window that cannot be bounded cannot show the absence of a gap,
-        // so it fails like one (the conservative choice).
+        // Decision 26: an account with no transactions in the feed is
+        // reported but does not fail. A quiet account is normal; the feed's
+        // balance check and the next statement catch anything missing. Only
+        // a real gap fails.
         let ok = !statements.is_empty()
             && statements.iter().all(|s| s.would_settle)
             && chain.is_empty()
-            && !matches!(
-                feed_check,
-                Some(FeedCheck::Gap { .. } | FeedCheck::NoTransactions)
-            );
+            && !matches!(feed_check, Some(FeedCheck::Gap { .. }));
         reports.push(AccountReport {
             account: account.to_string(),
             ok,
@@ -2304,5 +2303,20 @@ mod tests {
             check(&feed(&[("ACT-2", "2026-11-01")])),
             Some(FeedCheck::NoTransactions)
         );
+        // Decision 26: reported, but the account still verifies; a real gap
+        // fails it.
+        let ok = |f: &FeedCoverage| {
+            verify(
+                &refs,
+                &ledger,
+                &index,
+                &ev,
+                Some(f),
+                &VerifyOptions::default(),
+            )
+            .ok
+        };
+        assert!(ok(&feed(&[("ACT-2", "2026-11-01")])));
+        assert!(!ok(&feed(&[("ACT-1", "2026-12-05")])));
     }
 }

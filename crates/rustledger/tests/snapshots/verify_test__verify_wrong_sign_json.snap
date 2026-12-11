@@ -47,7 +47,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
           ],
           "extra": [
             {
-              "location": "ledger.beancount:247",
+              "location": "ledger.beancount:248",
               "date": "2026-11-03",
               "transacted": "2026-11-03",
               "amount": "75.20",
@@ -58,7 +58,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
               ]
             },
             {
-              "location": "ledger.beancount:266",
+              "location": "ledger.beancount:267",
               "date": "2026-11-09",
               "transacted": "2026-11-09",
               "amount": "-200.00",

@@ -9,8 +9,8 @@ Liabilities:Card:Late  DOES NOT VERIFY
   ^stmt-late-2026-11  2026-11-01..2026-11-30  statements/late-2026-11.json  2 lines  would NOT settle
     matched: 1
     missing:   2026-11-10      -64.00 USD  CORNER GROCER (statement line 1)
-    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:347
-    hint: statement line 1 and ledger.beancount:347 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
+    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:348
+    hint: statement line 1 and ledger.beancount:348 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
     balance: -123.00 USD holds
     account id: ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f agrees with `simplefin-id:`
 

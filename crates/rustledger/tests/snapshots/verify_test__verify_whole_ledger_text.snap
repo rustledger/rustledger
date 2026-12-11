@@ -71,13 +71,13 @@ Assets:Broker  ok
     balance: 15 AAPL holds
     balance: 3 VTI holds
     account id: BRK-0042 agrees with `statement-id:`
-  feed: account not in the feed
+  feed: no transactions in feed; gap cannot be bounded
 
 Assets:Business:Savings  DOES NOT VERIFY
   entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
   ^stmt-bizsavings-2026-11  2026-11-01..2026-11-30  statements/bizsavings-2026-11.json  1 line  would NOT settle
     matched: 1
-    extra:     2026-11-14     3157.00 USD  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:327
+    extra:     2026-11-14     3157.00 USD  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:328
     balance: statement 1200.00 USD, ledger 4357.00 USD, difference 3157.00 USD (tolerance 0.010)
     account id: ACT-SAVINGS agrees with `simplefin-id:`
   feed: account not in the feed
@@ -98,7 +98,7 @@ Liabilities:Card:Foreign  DOES NOT VERIFY
   entries: 0 settled, 1 provisional, 1 unaccounted (1 before the first statement)
   ^stmt-foreign-2026-11  2026-11-01..2026-11-30  statements/foreign-2026-11.json  1 line  would NOT settle
     matched: 1
-    not covered: 2026-11-12      -25.00 EUR  Paris Metro  ledger.beancount:291
+    not covered: 2026-11-12      -25.00 EUR  Paris Metro  ledger.beancount:292
     balance: -130.00 USD holds
     account id: ACT-5f1e2d3c-0b9a-4c8d-9e7f-6a5b4c3d2e1f agrees with `simplefin-id:`
   feed: account not in the feed
@@ -108,8 +108,8 @@ Liabilities:Card:Inverted  DOES NOT VERIFY
   ^stmt-inverted-2026-11  2026-11-01..2026-11-30  statements/inverted-2026-11.json  2 lines  would NOT settle
     missing:   2026-11-03      -75.20 USD  ACME HARDWARE #4 (statement line 1)
     missing:   2026-11-09      200.00 USD  PAYMENT THANK YOU (statement line 2)
-    extra:     2026-11-03       75.20 USD  ACME HARDWARE #4  ledger.beancount:247
-    extra:     2026-11-09     -200.00 USD  PAYMENT THANK YOU  ledger.beancount:266
+    extra:     2026-11-03       75.20 USD  ACME HARDWARE #4  ledger.beancount:248
+    extra:     2026-11-09     -200.00 USD  PAYMENT THANK YOU  ledger.beancount:267
     balance: statement -124.80 USD, ledger -374.40 USD, difference -249.60 USD (tolerance 0.010)
     account id: ACT-CC agrees with `simplefin-id:`
   feed: account not in the feed
@@ -119,8 +119,8 @@ Liabilities:Card:Late  DOES NOT VERIFY
   ^stmt-late-2026-11  2026-11-01..2026-11-30  statements/late-2026-11.json  2 lines  would NOT settle
     matched: 1
     missing:   2026-11-10      -64.00 USD  CORNER GROCER (statement line 1)
-    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:347
-    hint: statement line 1 and ledger.beancount:347 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
+    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:348
+    hint: statement line 1 and ledger.beancount:348 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
     balance: -123.00 USD holds
     account id: ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f agrees with `simplefin-id:`
   feed: account not in the feed
@@ -131,8 +131,8 @@ Liabilities:Card:Rewards  DOES NOT VERIFY
     matched: 3
     ambiguous: 1 line(s), 2 entries:
       line   2026-11-18       -2.90 USD  METRO TRANSIT (statement line 3)
-      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:372
-      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:377
+      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:373
+      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:378
     balance: statement -223.32 USD, ledger -226.22 USD, difference -2.90 USD (tolerance 0.010)
     account id: ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91 agrees with `simplefin-id:`
   feed: reaches the last statement (window from 2026-11-12, inferred from this account's earliest transaction)
@@ -142,7 +142,7 @@ Liabilities:Card:Travel  DOES NOT VERIFY
   ^stmt-travel-2026-11  2026-11-01..2026-11-30  statements/travel-2026-11.json  5 lines  would NOT settle
     matched: 4
     missing:   2026-11-24     -312.40 USD  SKYWAY AIRLINES (statement line 5)
-    extra:     2026-11-14     -200.00 USD  Grand Hotel  ledger.beancount:311
+    extra:     2026-11-14     -200.00 USD  Grand Hotel  ledger.beancount:312
     balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD (tolerance 0.010)
     account id: ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3 agrees with `simplefin-id:`
   feed: reaches the last statement (window from 2026-11-13, inferred from this account's earliest transaction)

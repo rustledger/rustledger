@@ -76,6 +76,7 @@ option "operating_currency" "USD"
 ; brokerage: USD cash and two securities, checked by units
 2026-01-01 open Assets:Broker
   statement-id: "BRK-0042"
+  simplefin-id: "ACT-9f4796ba-07b9-494d-a4f4-8ea62275000c"
 
 ; not covered: a EUR posting against a USD-only statement
 2026-01-01 open Liabilities:Card:Foreign

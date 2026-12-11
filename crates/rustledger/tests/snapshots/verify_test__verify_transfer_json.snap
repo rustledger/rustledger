@@ -37,7 +37,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:140",
+                "location": "ledger.beancount:141",
                 "date": "2026-10-15",
                 "transacted": "2026-10-14",
                 "amount": "1800.00",
@@ -60,7 +60,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:151",
+                "location": "ledger.beancount:152",
                 "date": "2026-10-20",
                 "transacted": "2026-10-20",
                 "amount": "-300.00",
@@ -120,7 +120,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:352",
+                "location": "ledger.beancount:353",
                 "date": "2026-11-17",
                 "transacted": "2026-11-16",
                 "amount": "3778.86",
@@ -142,7 +142,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:387",
+                "location": "ledger.beancount:388",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "-250.00",
@@ -165,7 +165,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:416",
+                "location": "ledger.beancount:417",
                 "date": "2026-11-25",
                 "transacted": "2026-11-25",
                 "amount": "-500.00",

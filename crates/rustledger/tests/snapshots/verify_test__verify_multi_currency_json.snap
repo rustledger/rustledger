@@ -37,7 +37,7 @@ expression: "account_json(\"Assets:Bank:Multi\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:257",
+                "location": "ledger.beancount:258",
                 "date": "2026-11-04",
                 "amount": "-45.00",
                 "commodity": "EUR",
@@ -56,7 +56,7 @@ expression: "account_json(\"Assets:Bank:Multi\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:271",
+                "location": "ledger.beancount:272",
                 "date": "2026-11-10",
                 "amount": "2000.00",
                 "commodity": "USD",
@@ -75,7 +75,7 @@ expression: "account_json(\"Assets:Bank:Multi\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:342",
+                "location": "ledger.beancount:343",
                 "date": "2026-11-15",
                 "amount": "-200.00",
                 "commodity": "USD",
@@ -94,7 +94,7 @@ expression: "account_json(\"Assets:Bank:Multi\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:342",
+                "location": "ledger.beancount:343",
                 "date": "2026-11-15",
                 "amount": "185.00",
                 "commodity": "EUR",

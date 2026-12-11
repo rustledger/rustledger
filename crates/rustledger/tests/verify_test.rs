@@ -228,22 +228,42 @@ fn test_verify_feed_window_is_each_accounts_own() {
 }
 
 #[test]
-fn test_verify_feed_account_without_transactions_is_unbounded() {
-    // The holiday club is in the feed with no transactions: its gap cannot
-    // be bounded, and another account's window is not borrowed.
+fn test_verify_feed_account_without_transactions_is_reported_not_failed() {
+    // Decision 26: the brokerage account is mapped to a feed account with no
+    // transactions. Its gap cannot be bounded, which is reported, but with
+    // its statement verifying the run exits 0.
     let feed = fixture_dir().join("simplefin");
     let feed = feed.to_str().expect("utf-8 path");
-    let out = account_json("Assets:Bank:HolidayClub", &["--feed", feed], 1);
+    let out = account_json("Assets:Broker", &["--feed", feed], 0);
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert_eq!(report["accounts"][0]["feed"]["status"], "no-transactions");
-    let text = stdout(
-        &verify(&["--account", "Assets:Bank:HolidayClub", "--feed", feed]),
-        1,
-    );
+    assert_eq!(report["ok"], true);
+    let text = stdout(&verify(&["--account", "Assets:Broker", "--feed", feed]), 0);
     assert!(
         text.contains("feed: no transactions in feed; gap cannot be bounded"),
         "{text}"
     );
+}
+
+#[test]
+fn test_verify_feed_real_gap_still_fails() {
+    // Next to the quiet brokerage account, a real gap on another account
+    // still exits 1: only it fails the run.
+    let feed = fixture_dir().join("simplefin");
+    let feed = feed.to_str().expect("utf-8 path");
+    let out = account_json("Assets:Bank:ShareSavings", &["--feed", feed], 1);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let account = &report["accounts"][0];
+    assert_eq!(account["feed"]["status"], "gap");
+    assert!(
+        account["statements"]
+            .as_array()
+            .expect("statements")
+            .iter()
+            .all(|s| s["would_settle"] == true),
+        "the gap is the only failure: {account}"
+    );
+    assert!(account["chain"].as_array().expect("chain").is_empty());
 }
 
 #[test]

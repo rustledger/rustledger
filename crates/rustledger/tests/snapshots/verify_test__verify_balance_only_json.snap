@@ -33,7 +33,7 @@ expression: "account_json(\"Assets:Bank:Savings\", &[], 0)"
           "extra": [],
           "by_sum": [
             {
-              "location": "ledger.beancount:292",
+              "location": "ledger.beancount:301",
               "date": "2026-11-13",
               "transacted": "2026-11-12",
               "amount": "8.68",
@@ -44,7 +44,7 @@ expression: "account_json(\"Assets:Bank:Savings\", &[], 0)"
               ]
             },
             {
-              "location": "ledger.beancount:397",
+              "location": "ledger.beancount:417",
               "date": "2026-11-25",
               "transacted": "2026-11-25",
               "amount": "500.00",

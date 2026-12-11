@@ -33,7 +33,7 @@ expression: "account_json(\"Assets:Bank:Paper\", &[], 0)"
           "extra": [],
           "by_sum": [
             {
-              "location": "ledger.beancount:378",
+              "location": "ledger.beancount:393",
               "date": "2026-11-20",
               "amount": "10.00",
               "commodity": "USD",

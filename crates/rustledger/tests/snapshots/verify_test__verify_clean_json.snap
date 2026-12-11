@@ -37,7 +37,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:126",
+                "location": "ledger.beancount:130",
                 "date": "2026-10-05",
                 "transacted": "2026-10-05",
                 "amount": "-64.10",
@@ -60,7 +60,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:131",
+                "location": "ledger.beancount:135",
                 "date": "2026-10-12",
                 "transacted": "2026-10-11",
                 "amount": "-41.30",
@@ -83,7 +83,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:147",
+                "location": "ledger.beancount:151",
                 "date": "2026-10-20",
                 "transacted": "2026-10-20",
                 "amount": "300.00",
@@ -108,7 +108,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:152",
+                "location": "ledger.beancount:156",
                 "date": "2026-10-27",
                 "transacted": "2026-10-27",
                 "amount": "-18.25",
@@ -126,6 +126,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",
@@ -165,7 +166,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:233",
+                "location": "ledger.beancount:241",
                 "date": "2026-11-01",
                 "transacted": "2026-10-31",
                 "amount": "-54.99",
@@ -187,7 +188,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:267",
+                "location": "ledger.beancount:275",
                 "date": "2026-11-12",
                 "transacted": "2026-11-10",
                 "amount": "-58.20",
@@ -209,7 +210,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:272",
+                "location": "ledger.beancount:280",
                 "date": "2026-11-12",
                 "transacted": "2026-11-12",
                 "amount": "-92.21",
@@ -231,7 +232,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:324",
+                "location": "ledger.beancount:332",
                 "date": "2026-11-15",
                 "transacted": "2026-11-15",
                 "amount": "-26.60",
@@ -253,7 +254,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L05"
               },
               "entry": {
-                "location": "ledger.beancount:347",
+                "location": "ledger.beancount:361",
                 "date": "2026-11-18",
                 "transacted": "2026-11-17",
                 "amount": "-63.37",
@@ -275,7 +276,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L06"
               },
               "entry": {
-                "location": "ledger.beancount:373",
+                "location": "ledger.beancount:387",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "250.00",
@@ -298,7 +299,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L07"
               },
               "entry": {
-                "location": "ledger.beancount:392",
+                "location": "ledger.beancount:411",
                 "date": "2026-11-23",
                 "transacted": "2026-11-23",
                 "amount": "-8.50",
@@ -320,7 +321,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L08"
               },
               "entry": {
-                "location": "ledger.beancount:403",
+                "location": "ledger.beancount:422",
                 "date": "2026-11-26",
                 "transacted": "2026-11-26",
                 "amount": "-4.50",
@@ -343,7 +344,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L09"
               },
               "entry": {
-                "location": "ledger.beancount:408",
+                "location": "ledger.beancount:427",
                 "date": "2026-11-26",
                 "transacted": "2026-11-26",
                 "amount": "-4.50",
@@ -366,7 +367,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                 "id": "L10"
               },
               "entry": {
-                "location": "ledger.beancount:417",
+                "location": "ledger.beancount:436",
                 "date": "2026-11-30",
                 "transacted": "2026-11-28",
                 "amount": "-29.18",
@@ -383,6 +384,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

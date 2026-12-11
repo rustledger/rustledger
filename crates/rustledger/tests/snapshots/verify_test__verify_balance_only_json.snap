@@ -31,6 +31,7 @@ expression: "account_json(\"Assets:Bank:Savings\", &[], 0)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

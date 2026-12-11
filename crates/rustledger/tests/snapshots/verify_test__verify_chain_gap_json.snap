@@ -31,6 +31,7 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",
@@ -64,6 +65,7 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

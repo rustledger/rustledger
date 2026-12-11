@@ -37,7 +37,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:253",
+                "location": "ledger.beancount:261",
                 "date": "2026-11-06",
                 "transacted": "2026-11-06",
                 "amount": "-30.00",
@@ -55,7 +55,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
           "ambiguous": [],
           "not_covered": [
             {
-              "location": "ledger.beancount:283",
+              "location": "ledger.beancount:291",
               "date": "2026-11-12",
               "amount": "-25.00",
               "commodity": "EUR",
@@ -63,6 +63,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
               "links": []
             }
           ],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

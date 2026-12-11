@@ -17,6 +17,10 @@
 //! returned, never at the request's `start-date`: Bridge filters on
 //! `transacted_at`, at day precision and not consistently (bridge-issues
 //! #19), so a requested start says nothing reliable about what came back.
+//! None of the shapes read here records the request window: the raw
+//! Bridge response and the `simplefin` CLI files carry no `start-date`, so
+//! each account's window is inferred from its own earliest posted date
+//! ([`FeedWindow::accounts`]).
 //! Nothing here is taken as "today" either: a future-dated transaction or
 //! balance date moves no boundary but the posted range itself.
 //!
@@ -24,7 +28,7 @@
 //! so it does not count. A posted timestamp's date is taken in UTC, which
 //! keeps Bridge's `12:00:00Z` "date with no time" convention on its date.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rustledger_core::NaiveDate;
@@ -40,6 +44,21 @@ pub struct FeedWindow {
     /// The latest posted date of a transaction.
     pub latest_posted: Option<NaiveDate>,
     /// Number of posted transactions read.
+    pub transactions: usize,
+    /// Each account's own posted range, by account id. An account's window
+    /// is its own: one account's transactions say nothing about how far
+    /// back the feed reached for another.
+    pub accounts: BTreeMap<String, AccountWindow>,
+}
+
+/// The posted range of one account's transactions in a feed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountWindow {
+    /// The earliest posted date of its transactions (`None` with none).
+    pub earliest_posted: Option<NaiveDate>,
+    /// The latest posted date of its transactions.
+    pub latest_posted: Option<NaiveDate>,
+    /// Number of its posted transactions read.
     pub transactions: usize,
 }
 
@@ -143,6 +162,7 @@ pub fn add_value(value: &Value, window: &mut FeedWindow) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or("an account has no string `id`")?;
         window.account_ids.insert(id.to_string());
+        window.accounts.entry(id.to_string()).or_default();
         let transactions = account
             .get("transactions")
             .and_then(Value::as_array)
@@ -157,6 +177,10 @@ pub fn add_value(value: &Value, window: &mut FeedWindow) -> Result<(), String> {
                 continue;
             };
             window.transactions += 1;
+            let own = window.accounts.entry(id.to_string()).or_default();
+            own.transactions += 1;
+            own.earliest_posted = Some(own.earliest_posted.map_or(date, |d| d.min(date)));
+            own.latest_posted = Some(own.latest_posted.map_or(date, |d| d.max(date)));
             window.earliest_posted = Some(window.earliest_posted.map_or(date, |d| d.min(date)));
             window.latest_posted = Some(window.latest_posted.map_or(date, |d| d.max(date)));
         }
@@ -251,6 +275,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w.earliest_posted, Some(date("2026-11-03")));
+    }
+
+    #[test]
+    fn test_add_value_keeps_each_account_window() {
+        let mut w = FeedWindow::default();
+        add_value(
+            &json!({"accounts": [
+                {"id": "ACT-a", "transactions": [{"posted": "2026-11-12T12:00:00+00:00"}]},
+                {"id": "ACT-b", "transactions": [{"posted": "2026-11-27T12:00:00+00:00"},
+                                                 {"posted": "2026-12-03T12:00:00+00:00"}]},
+                {"id": "ACT-c", "transactions": []}
+            ]}),
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(w.earliest_posted, Some(date("2026-11-12")));
+        assert_eq!(
+            w.accounts["ACT-b"].earliest_posted,
+            Some(date("2026-11-27"))
+        );
+        assert_eq!(w.accounts["ACT-b"].transactions, 2);
+        assert_eq!(w.accounts["ACT-c"], AccountWindow::default());
     }
 
     #[test]

@@ -28,8 +28,9 @@ use rustledger_importer::statement_record::{
 };
 use rustledger_loader::Ledger;
 use rustledger_ops::settlement::{
-    self, AccountIdCheck, AccountReport, ChainIssue, EntryRef, FeedCheck, FeedCoverage, LineRef,
-    StatementDoc, StatementEvidence, StatementReport, VerifyOptions, VerifyReport,
+    self, AccountIdCheck, AccountReport, ChainIssue, EntryRef, FeedCheck, FeedCoverage,
+    FeedWindowStart, LineRef, StatementDoc, StatementEvidence, StatementReport, VerifyOptions,
+    VerifyReport, WindowSource,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,8 +64,8 @@ pub struct Args {
     #[arg(long, value_name = "FILE")]
     pub statement: Option<PathBuf>,
 
-    /// A saved `SimpleFIN` feed (file or directory), to report the days
-    /// between the last statement and the feed's window
+    /// A saved `SimpleFIN` feed (file or directory), to report, for each
+    /// account, the days between its last statement and its own feed window
     #[arg(long, value_name = "PATH")]
     pub feed: Option<PathBuf>,
 
@@ -162,15 +163,28 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         Some(path) => {
             super::InputNotFound::check(path)?;
             let window = read_feed_window(path)?;
-            let Some(start) = window.earliest_posted else {
-                bail!(
-                    "{}: the feed has no posted transaction, so its window is unknown",
-                    path.display()
-                );
-            };
+            // Each account's window is its own earliest posted date. No
+            // shape the reader accepts records the request window
+            // (`start-date`), so none is ever `RequestWindow` yet.
+            let windows = window
+                .accounts
+                .iter()
+                .filter_map(|(id, own)| {
+                    own.earliest_posted.map(|start| {
+                        (
+                            id.clone(),
+                            FeedWindowStart {
+                                start,
+                                source: WindowSource::EarliestTransaction,
+                            },
+                        )
+                    })
+                })
+                .collect();
             Some(FeedCoverage {
-                start,
+                start: window.earliest_posted,
                 account_ids: window.account_ids,
+                windows,
             })
         }
         None => None,
@@ -285,6 +299,9 @@ fn fill_locations(report: &mut VerifyReport, ledger: &Ledger, file: &Path) {
             s.matched.iter_mut().for_each(|m| fill(&mut m.entry));
             s.extra.iter_mut().for_each(fill);
             s.not_covered.iter_mut().for_each(fill);
+            for n in &mut s.near_misses {
+                fill(&mut n.entry);
+            }
             for g in &mut s.ambiguous {
                 g.entries.iter_mut().for_each(fill);
             }
@@ -388,10 +405,21 @@ fn write_account<W: Write>(out: &mut W, a: &AccountReport) -> std::io::Result<()
         }
     }
     match &a.feed {
-        Some(FeedCheck::Covered) => writeln!(out, "  feed: reaches the last statement")?,
-        Some(FeedCheck::Gap { from, to }) => writeln!(
+        Some(FeedCheck::Covered { window }) => writeln!(
             out,
-            "  feed: gap {from}..{to}: neither a statement nor the feed covers these days"
+            "  feed: reaches the last statement (window from {}, {})",
+            window.start,
+            window.source.describe()
+        )?,
+        Some(FeedCheck::Gap { from, to, window }) => writeln!(
+            out,
+            "  feed: gap {from}..{to}: neither a statement nor the feed covers these days (window from {}, {})",
+            window.start,
+            window.source.describe()
+        )?,
+        Some(FeedCheck::NoTransactions) => writeln!(
+            out,
+            "  feed: no transactions in feed; gap cannot be bounded"
         )?,
         Some(FeedCheck::NotInFeed) => writeln!(out, "  feed: account not in the feed")?,
         None => {}
@@ -456,6 +484,15 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
     }
     for e in &s.extra {
         writeln!(out, "    extra:     {}", entry_text(e))?;
+    }
+    for n in &s.near_misses {
+        writeln!(
+            out,
+            "    hint: statement line {} and {} are probably the same transaction, {} days apart \u{2014} raise --date-tolerance or correct the date",
+            n.line.line,
+            n.entry.location.as_deref().unwrap_or("the extra entry"),
+            n.days_apart.abs()
+        )?;
     }
     for e in &s.not_covered {
         writeln!(out, "    not covered: {}", entry_text(e))?;

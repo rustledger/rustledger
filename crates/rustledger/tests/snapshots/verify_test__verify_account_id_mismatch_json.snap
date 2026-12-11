@@ -31,6 +31,7 @@ expression: "account_json(\"Assets:Bank:Wrongid\", &[], 1)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [],
           "account_id": {
             "status": "mismatch",

@@ -37,7 +37,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:277",
+                "location": "ledger.beancount:285",
                 "date": "2026-11-12",
                 "transacted": "2026-11-12",
                 "amount": "-30.83",
@@ -59,7 +59,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:308",
+                "location": "ledger.beancount:316",
                 "date": "2026-11-14",
                 "transacted": "2026-11-13",
                 "amount": "-61.73",
@@ -81,7 +81,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:387",
+                "location": "ledger.beancount:406",
                 "date": "2026-11-22",
                 "transacted": "2026-11-22",
                 "amount": "-32.86",
@@ -110,7 +110,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
               ],
               "entries": [
                 {
-                  "location": "ledger.beancount:358",
+                  "location": "ledger.beancount:372",
                   "date": "2026-11-18",
                   "transacted": "2026-11-18",
                   "amount": "-2.90",
@@ -121,7 +121,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
                   ]
                 },
                 {
-                  "location": "ledger.beancount:363",
+                  "location": "ledger.beancount:377",
                   "date": "2026-11-18",
                   "transacted": "2026-11-18",
                   "amount": "-2.90",
@@ -135,6 +135,7 @@ expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
             }
           ],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

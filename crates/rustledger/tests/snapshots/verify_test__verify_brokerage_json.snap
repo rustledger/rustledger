@@ -37,7 +37,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:245",
+                "location": "ledger.beancount:253",
                 "date": "2026-11-03",
                 "amount": "-1000.00",
                 "commodity": "USD",
@@ -56,7 +56,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:245",
+                "location": "ledger.beancount:253",
                 "date": "2026-11-03",
                 "amount": "5",
                 "commodity": "AAPL",
@@ -75,7 +75,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:343",
+                "location": "ledger.beancount:357",
                 "date": "2026-11-17",
                 "amount": "-750.00",
                 "commodity": "USD",
@@ -94,7 +94,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:343",
+                "location": "ledger.beancount:357",
                 "date": "2026-11-17",
                 "amount": "3",
                 "commodity": "VTI",
@@ -113,7 +113,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L05"
               },
               "entry": {
-                "location": "ledger.beancount:413",
+                "location": "ledger.beancount:432",
                 "date": "2026-11-28",
                 "amount": "12.34",
                 "commodity": "USD",
@@ -127,6 +127,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

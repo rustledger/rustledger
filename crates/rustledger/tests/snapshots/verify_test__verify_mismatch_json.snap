@@ -37,7 +37,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:287",
+                "location": "ledger.beancount:295",
                 "date": "2026-11-13",
                 "transacted": "2026-11-12",
                 "amount": "-65.41",
@@ -59,7 +59,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:297",
+                "location": "ledger.beancount:305",
                 "date": "2026-11-14",
                 "transacted": "2026-11-13",
                 "amount": "-52.93",
@@ -81,7 +81,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:352",
+                "location": "ledger.beancount:366",
                 "date": "2026-11-18",
                 "transacted": "2026-11-18",
                 "amount": "-132.78",
@@ -103,7 +103,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:382",
+                "location": "ledger.beancount:401",
                 "date": "2026-11-22",
                 "transacted": "2026-11-19",
                 "amount": "-81.15",
@@ -128,7 +128,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
           ],
           "extra": [
             {
-              "location": "ledger.beancount:303",
+              "location": "ledger.beancount:311",
               "date": "2026-11-14",
               "transacted": "2026-11-12",
               "amount": "-200.00",
@@ -141,6 +141,7 @@ expression: "account_json(\"Liabilities:Card:Travel\", &[], 1)"
           ],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

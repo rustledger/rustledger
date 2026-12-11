@@ -205,6 +205,60 @@ fn test_verify_feed_gap() {
 }
 
 #[test]
+fn test_verify_feed_window_is_each_accounts_own() {
+    // The feed's earliest transaction anywhere is 2026-11-12, but this
+    // account's own is 2026-12-01: its gap runs to 2026-11-30, not
+    // 2026-11-11 (preview finding 2).
+    let feed = fixture_dir().join("simplefin");
+    let out = account_json(
+        "Assets:Bank:ShareSavings",
+        &["--feed", feed.to_str().expect("utf-8 path")],
+        1,
+    );
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(report["feed_start"], "2026-11-12");
+    let check = &report["accounts"][0]["feed"];
+    assert_eq!(check["status"], "gap");
+    assert_eq!(
+        (&check["from"], &check["to"]),
+        (&"2026-11-01".into(), &"2026-11-30".into())
+    );
+    assert_eq!(check["window"]["start"], "2026-12-01");
+    assert_eq!(check["window"]["source"], "earliest-transaction");
+}
+
+#[test]
+fn test_verify_feed_account_without_transactions_is_unbounded() {
+    // The holiday club is in the feed with no transactions: its gap cannot
+    // be bounded, and another account's window is not borrowed.
+    let feed = fixture_dir().join("simplefin");
+    let feed = feed.to_str().expect("utf-8 path");
+    let out = account_json("Assets:Bank:HolidayClub", &["--feed", feed], 1);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(report["accounts"][0]["feed"]["status"], "no-transactions");
+    let text = stdout(
+        &verify(&["--account", "Assets:Bank:HolidayClub", "--feed", feed]),
+        1,
+    );
+    assert!(
+        text.contains("feed: no transactions in feed; gap cannot be bounded"),
+        "{text}"
+    );
+}
+
+#[test]
+fn test_verify_near_miss_is_hinted_not_matched() {
+    // Preview finding 6: a line 5 days before its entry, past the 3-day
+    // tolerance, stays missing and extra, with a hint pairing them.
+    insta::assert_snapshot!(
+        "verify_near_miss_json",
+        account_json("Liabilities:Card:Late", &[], 1)
+    );
+    let text = stdout(&verify(&["--account", "Liabilities:Card:Late"]), 1);
+    insta::assert_snapshot!("verify_near_miss_text", text);
+}
+
+#[test]
 fn test_verify_feed_reaching_last_statement_is_ok() {
     let feed = fixture_dir().join("simplefin");
     let out = account_json(
@@ -247,12 +301,12 @@ fn test_verify_statement_flag_by_period() {
     let path = dir.path().join("travel.json");
     std::fs::write(&path, src).expect("write record");
     let path = path.to_str().expect("utf-8");
-    // Fourteen statements cover November: the period alone does not say which.
+    // Fifteen statements cover November: the period alone does not say which.
     let output = verify(&["--statement", path]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
-            "14 statement documents cover 2026-11-01 to 2026-11-30; choose one with --account"
+            "15 statement documents cover 2026-11-01 to 2026-11-30; choose one with --account"
         ),
         "{}",
         String::from_utf8_lossy(&output.stderr)

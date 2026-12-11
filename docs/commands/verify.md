@@ -27,7 +27,7 @@ rledger verify <FILE> [--account ACCOUNT] [--statement FILE] [--feed PATH]
 |--------|---------|
 | `--account ACCOUNT` | Verify only this account's statements |
 | `--statement FILE` | Read this statement-record file instead of the one the statement's `document` names. It is matched to the document by path, else by period (add `--account` when several statements share the period) |
-| `--feed PATH` | A saved SimpleFIN feed, a file or a directory: report the days between the last statement and the feed's earliest posted date |
+| `--feed PATH` | A saved SimpleFIN feed, a file or a directory: for each account, report the days between its last statement and the start of its own feed window (see [Feed gap](#feed-gap)) |
 | `--date-tolerance DAYS` | How many days a statement line's date may be from its entry's (default 3) |
 | `-f, --format text\|json` | Output format (default `text`) |
 
@@ -156,7 +156,12 @@ For each statement, on its own account:
     **ambiguous**, never guessed.
 
   A line with no entry is **missing**; an entry with no line is **extra**
-  (for example a pending hold that never posted).
+  (for example a pending hold that never posted). When a missing line and
+  an extra entry have the same amount and commodity, and their dates are
+  more than `--date-tolerance` but at most twice it apart, the report adds
+  a hint (`near_misses` in JSON): they are probably the same transaction,
+  and the tolerance or the date needs changing. The hint changes nothing:
+  they stay missing and extra, and the statement does not settle.
 - **Balance.** The ledger's balance at the end of the period, sub-accounts
   included, must equal the statement's closing balance within the tolerance
   `rledger check` gives the closing `balance` assertion: its explicit
@@ -177,6 +182,22 @@ For each account, `verify` also counts settled, provisional and unaccounted
 entries (entries before the first statement are not judged), and checks the
 chain of statements: each starts the day after the previous one ends, and
 opens, in each commodity, at the previous closing balance.
+
+## Feed gap
+
+With `--feed`, each account mapped to the feed (its `open` has a
+`simplefin-id:` the feed contains) is checked for days that neither its
+statements nor the feed cover: from the day after its last statement to the
+day before its feed window starts.
+
+Each account's window is its own. No feed shape `verify` reads records the
+request window (`start-date`): the raw Bridge response and the `simplefin`
+CLI files do not carry it. The window is therefore inferred from the
+account's own earliest posted transaction, and the report says so
+("inferred from this account's earliest transaction"). Another account's
+transactions are never used: an account in the feed with no transactions
+is reported as "no transactions in feed; gap cannot be bounded", and fails
+like a gap, since nothing shows that its days are covered.
 
 ## Exit codes
 

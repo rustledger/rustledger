@@ -88,6 +88,10 @@ option "operating_currency" "USD"
 ; account id check skipped: neither side names an id
 2026-01-01 open Assets:Bank:Paper USD
 
+; near miss: a line 5 days off its entry, past the date tolerance
+2026-01-01 open Liabilities:Card:Late USD
+  simplefin-id: "ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+
 
 2026-09-15 * "Holiday club deposit"
   Assets:Bank:HolidayClub  25.00 USD
@@ -184,6 +188,10 @@ option "operating_currency" "USD"
 
 2026-10-31 * "Opening balance"
   Assets:Bank:Paper  50.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Late  -50.00 USD
   Equity:Opening-Balances
 
 2026-10-31 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6 ^stmt-loan-2026-10
@@ -335,6 +343,12 @@ option "operating_currency" "USD"
   Assets:Bank:Multi  -200.00 USD
   Assets:Bank:Multi  185.00 EUR @@ 200.00 USD
 
+; Near miss: the statement dates this 2026-11-10, 5 days earlier
+2026-11-15 * "Corner Grocer" "" ^simplefin-late/TRN-28b9bc67-3da7-435d-b15a-c78ff3501685
+  transacted: 2026-11-10
+  Liabilities:Card:Late  -64.00 USD
+  Expenses:Food
+
 2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
   transacted: 2026-11-16
   Assets:Bank:Checking  3778.86 USD
@@ -378,6 +392,11 @@ option "operating_currency" "USD"
 2026-11-20 * "Deposit"
   Assets:Bank:Paper  10.00 USD
   Assets:Cash
+
+2026-11-20 * "Taco Truck" "" ^simplefin-late/TRN-6daeaf85-a211-46ea-8bea-2560576b9ea1
+  transacted: 2026-11-20
+  Liabilities:Card:Late  -9.00 USD
+  Expenses:Food
 
 2026-11-22 * "Harbor Pharmacy" "" ^simplefin-travel/TRN-b34beacc-e126-4f57-bbca-17bfe6c22ed4
   transacted: 2026-11-19
@@ -465,6 +484,9 @@ option "operating_currency" "USD"
 2026-11-30 document Assets:Bank:Paper "statements/paper-2026-11.json" ^stmt-paper-2026-11
   statement-start: 2026-11-01
 
+2026-11-30 document Liabilities:Card:Late "statements/late-2026-11.json" ^stmt-late-2026-11
+  statement-start: 2026-11-01
+
 2026-11-30 document Assets:Business:Savings "statements/bizsavings-2026-11.json" ^stmt-bizsavings-2026-11
   statement-start: 2026-11-01
 
@@ -515,6 +537,9 @@ option "operating_currency" "USD"
 
 2026-12-01 balance Assets:Bank:Paper  60.00 USD
   statement: "stmt-paper-2026-11"
+
+2026-12-01 balance Liabilities:Card:Late  -123.00 USD
+  statement: "stmt-late-2026-11"
 
 2026-12-01 balance Assets:Business:Savings  1200.00 USD
   statement: "stmt-bizsavings-2026-11"

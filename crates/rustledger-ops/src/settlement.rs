@@ -258,12 +258,52 @@ pub struct StatementEvidence {
 }
 
 /// The feed's coverage, for the feed-gap check.
+///
+/// Each account is judged by its own window: how far back the feed reached
+/// for one account says nothing about another, and borrowing it hides gaps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedCoverage {
-    /// First day the feed covers (its earliest posted date).
-    pub start: NaiveDate,
+    /// The earliest posted date of any transaction in the feed, for the
+    /// report only; never used to bound an account's gap.
+    pub start: Option<NaiveDate>,
     /// The feed's account ids (matched against `simplefin-id:` on `open`).
     pub account_ids: BTreeSet<String>,
+    /// Where each account's window starts, by feed account id. An account
+    /// in the feed without an entry here has no transactions, so its
+    /// window, and any gap, cannot be bounded.
+    pub windows: BTreeMap<String, FeedWindowStart>,
+}
+
+/// Where one account's feed window starts, and how that was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct FeedWindowStart {
+    /// The first day the feed covers for the account.
+    pub start: NaiveDate,
+    /// Where `start` comes from.
+    pub source: WindowSource,
+}
+
+/// Where an account's feed window comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum WindowSource {
+    /// The request window the snapshot records.
+    RequestWindow,
+    /// Inferred from the account's own earliest posted transaction.
+    EarliestTransaction,
+}
+
+impl WindowSource {
+    /// How the report describes the source.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::RequestWindow => "from the snapshot's recorded request window",
+            Self::EarliestTransaction => "inferred from this account's earliest transaction",
+        }
+    }
 }
 
 /// Options for [`verify`].
@@ -348,6 +388,22 @@ pub struct MatchedPair {
     pub interchangeable: bool,
 }
 
+/// A missing line and an extra entry that are probably one transaction.
+///
+/// They have the same amount and commodity, and dates further apart than
+/// the date tolerance but within twice it. Only a hint: they stay missing
+/// and extra, and the statement does not settle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct NearMiss {
+    /// The missing statement line.
+    pub line: LineRef,
+    /// The extra entry.
+    pub entry: EntryRef,
+    /// Entry date minus line date, in days.
+    pub days_apart: i64,
+}
+
 /// Lines and entries that could pair up in more than one way, reported
 /// instead of guessed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,6 +468,9 @@ pub struct StatementReport {
     /// Entries posting to the account in the period in a commodity the
     /// statement does not cover. Never ignored: each one stops settlement.
     pub not_covered: Vec<EntryRef>,
+    /// Missing lines and extra entries that are probably the same
+    /// transaction, just outside the date tolerance: a hint only.
+    pub near_misses: Vec<NearMiss>,
     /// The balance check, one per commodity of the statement (empty without
     /// evidence).
     pub balances: Vec<BalanceResult>,
@@ -536,15 +595,26 @@ pub enum ChainIssue {
     )
 )]
 pub enum FeedCheck {
-    /// The feed starts no later than the day after the last statement.
-    Covered,
-    /// Days after the last statement that the feed does not cover.
+    /// The account's feed window starts no later than the day after the
+    /// last statement.
+    Covered {
+        /// The account's feed window.
+        window: FeedWindowStart,
+    },
+    /// Days after the last statement that the account's feed window does
+    /// not cover.
     Gap {
         /// First uncovered day.
         from: NaiveDate,
         /// Last uncovered day.
         to: NaiveDate,
+        /// The account's feed window.
+        window: FeedWindowStart,
     },
+    /// The account is in the feed with no transactions, so its window, and
+    /// any gap, cannot be bounded. Another account's window is never
+    /// borrowed.
+    NoTransactions,
     /// The account has no `simplefin-id:` naming an account of the feed.
     NotInFeed,
 }
@@ -576,7 +646,9 @@ pub struct VerifyReport {
     pub ok: bool,
     /// The date tolerance used, in days.
     pub date_tolerance_days: u32,
-    /// The first day the feed covers, when a feed was given.
+    /// The earliest posted date of any transaction in the feed, when a
+    /// feed with transactions was given (for information: each account is
+    /// judged by its own window, see [`AccountReport::feed`]).
     pub feed_start: Option<NaiveDate>,
     /// Statement documents that could not be used.
     pub problems: Vec<DocumentProblem>,
@@ -1012,6 +1084,7 @@ pub fn verify_statement(
         extra: Vec::new(),
         ambiguous: Vec::new(),
         not_covered: Vec::new(),
+        near_misses: Vec::new(),
         balances: Vec::new(),
         account_id: AccountIdCheck::Skipped {
             reason: "the statement could not be read".into(),
@@ -1239,6 +1312,22 @@ pub fn verify_statement(
                 days_apart: days_between(lines[l].1.date, pool[e].date),
                 interchangeable: m.interchangeable.contains(&(l, e)),
             }));
+        // A missing line and an extra entry of the same amount, just past
+        // the tolerance, are most likely one transaction with a date the
+        // two sides disagree on: say so, but keep matching strict.
+        let reach = 2 * i64::from(options.date_tolerance_days);
+        for &l in &m.missing {
+            for &e in &m.extra {
+                let days = days_between(lines[l].1.date, pool[e].date);
+                if lines[l].1.amount == pool[e].amount && days.abs() <= reach {
+                    report.near_misses.push(NearMiss {
+                        line: line(l),
+                        entry: pool[e].clone(),
+                        days_apart: days,
+                    });
+                }
+            }
+        }
         report.missing.extend(m.missing.iter().map(|&l| line(l)));
         report
             .extra
@@ -1253,6 +1342,9 @@ pub fn verify_statement(
     // In statement-line order, then entry order, whatever the commodity.
     report.matched.sort_by_key(|m| (m.line.line, m.entry.index));
     report.missing.sort_by_key(|l| l.line);
+    report
+        .near_misses
+        .sort_by_key(|n| (n.line.line, n.entry.index));
     report
         .extra
         .sort_by(|a, b| (a.index, &a.commodity).cmp(&(b.index, &b.commodity)));
@@ -1421,23 +1513,35 @@ pub fn verify(
             .collect();
         let chain = chain_issues(&stmts, &openings, &closings);
         let feed_check = feed.zip(feed_ids.as_ref()).map(|(feed, ids)| {
-            let mapped = ids
-                .get(account)
-                .is_some_and(|id| feed.account_ids.contains(id));
-            let last_end = stmts.iter().map(|s| s.end).max();
-            match (mapped, last_end.and_then(|e| e.tomorrow().ok())) {
-                (false, _) => FeedCheck::NotInFeed,
-                (true, Some(next)) if feed.start > next => FeedCheck::Gap {
+            let Some(id) = ids.get(account).filter(|id| feed.account_ids.contains(*id)) else {
+                return FeedCheck::NotInFeed;
+            };
+            let Some(window) = feed.windows.get(id).copied() else {
+                return FeedCheck::NoTransactions;
+            };
+            let next = stmts
+                .iter()
+                .map(|s| s.end)
+                .max()
+                .and_then(|e| e.tomorrow().ok());
+            match next {
+                Some(next) if window.start > next => FeedCheck::Gap {
                     from: next,
-                    to: feed.start.yesterday().unwrap_or(feed.start),
+                    to: window.start.yesterday().unwrap_or(window.start),
+                    window,
                 },
-                (true, _) => FeedCheck::Covered,
+                _ => FeedCheck::Covered { window },
             }
         });
+        // A window that cannot be bounded cannot show the absence of a gap,
+        // so it fails like one (the conservative choice).
         let ok = !statements.is_empty()
             && statements.iter().all(|s| s.would_settle)
             && chain.is_empty()
-            && !matches!(feed_check, Some(FeedCheck::Gap { .. }));
+            && !matches!(
+                feed_check,
+                Some(FeedCheck::Gap { .. } | FeedCheck::NoTransactions)
+            );
         reports.push(AccountReport {
             account: account.to_string(),
             ok,
@@ -1456,7 +1560,7 @@ pub fn verify(
     VerifyReport {
         ok: !reports.is_empty() && reports.iter().all(|a| a.ok) && problems.is_empty(),
         date_tolerance_days: options.date_tolerance_days,
-        feed_start: feed.map(|f| f.start),
+        feed_start: feed.and_then(|f| f.start),
         problems,
         accounts: reports,
     }
@@ -2110,6 +2214,95 @@ mod tests {
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert!(
             matches!(&issues[0], ChainIssue::OpeningMismatch { commodity, .. } if commodity == "AAPL")
+        );
+    }
+
+    #[test]
+    fn test_verify_statement_reports_near_misses() {
+        let a = "Liabilities:Card";
+        let ledger = vec![
+            txn("2026-11-15", a, "-64.00", &[]),
+            txn("2026-11-20", a, "-9.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-73.00", "stmt-11"),
+        ];
+        // The -64.00 line is 5 days before its entry: past a tolerance of 3,
+        // within 6. The -9.00 line is 8 days off: no hint.
+        let r = run(
+            &ledger,
+            &evidence(
+                &[("2026-11-10", "-64.00"), ("2026-11-28", "-9.00")],
+                "0",
+                "-73.00",
+            ),
+        );
+        assert_eq!(r.missing.len(), 2);
+        assert_eq!(r.extra.len(), 2);
+        assert_eq!(r.near_misses.len(), 1, "{:?}", r.near_misses);
+        assert_eq!(r.near_misses[0].days_apart, 5);
+        assert_eq!(r.near_misses[0].line.amount, dec("-64.00"));
+        assert!(!r.would_settle, "a near miss never settles");
+    }
+
+    #[test]
+    fn test_verify_feed_window_is_per_account() {
+        let mut open = rustledger_core::Open::new(date("2026-01-01"), "Liabilities:Card");
+        open.meta.insert(
+            SIMPLEFIN_ID_KEY.to_string(),
+            MetaValue::String("ACT-1".into()),
+        );
+        let ledger = vec![
+            Directive::Open(open),
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-10.00", "stmt-11"),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        let ev = vec![Ok(evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"))];
+        let window = |d: &str| FeedWindowStart {
+            start: date(d),
+            source: WindowSource::EarliestTransaction,
+        };
+        let feed = |windows: &[(&str, &str)]| FeedCoverage {
+            // Another account reaches back further; it is never borrowed.
+            start: Some(date("2026-11-01")),
+            account_ids: ["ACT-1", "ACT-2"].iter().map(ToString::to_string).collect(),
+            windows: windows
+                .iter()
+                .map(|(id, d)| ((*id).to_string(), window(d)))
+                .collect(),
+        };
+        let check = |f: &FeedCoverage| {
+            verify(
+                &refs,
+                &ledger,
+                &index,
+                &ev,
+                Some(f),
+                &VerifyOptions::default(),
+            )
+            .accounts[0]
+                .feed
+                .clone()
+        };
+        assert_eq!(
+            check(&feed(&[("ACT-1", "2026-12-05"), ("ACT-2", "2026-11-01")])),
+            Some(FeedCheck::Gap {
+                from: date("2026-12-01"),
+                to: date("2026-12-04"),
+                window: window("2026-12-05"),
+            })
+        );
+        assert_eq!(
+            check(&feed(&[("ACT-1", "2026-11-20")])),
+            Some(FeedCheck::Covered {
+                window: window("2026-11-20")
+            })
+        );
+        assert_eq!(
+            check(&feed(&[("ACT-2", "2026-11-01")])),
+            Some(FeedCheck::NoTransactions)
         );
     }
 }

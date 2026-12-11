@@ -31,6 +31,7 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",
@@ -56,7 +57,11 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
       "feed": {
         "status": "gap",
         "from": "2026-11-01",
-        "to": "2026-11-11"
+        "to": "2026-11-30",
+        "window": {
+          "start": "2026-12-01",
+          "source": "earliest-transaction"
+        }
       }
     }
   ]

@@ -37,7 +37,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:136",
+                "location": "ledger.beancount:140",
                 "date": "2026-10-15",
                 "transacted": "2026-10-14",
                 "amount": "1800.00",
@@ -60,7 +60,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:147",
+                "location": "ledger.beancount:151",
                 "date": "2026-10-20",
                 "transacted": "2026-10-20",
                 "amount": "-300.00",
@@ -80,6 +80,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",
@@ -119,7 +120,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:338",
+                "location": "ledger.beancount:352",
                 "date": "2026-11-17",
                 "transacted": "2026-11-16",
                 "amount": "3778.86",
@@ -141,7 +142,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:373",
+                "location": "ledger.beancount:387",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "-250.00",
@@ -164,7 +165,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:397",
+                "location": "ledger.beancount:416",
                 "date": "2026-11-25",
                 "transacted": "2026-11-25",
                 "amount": "-500.00",
@@ -182,6 +183,7 @@ expression: "account_json(\"Assets:Bank:Checking\", &[], 0)"
           "extra": [],
           "ambiguous": [],
           "not_covered": [],
+          "near_misses": [],
           "balances": [
             {
               "currency": "USD",

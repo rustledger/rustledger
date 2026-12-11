@@ -263,10 +263,14 @@ ledger is `--ledger`, or `--existing` when there is no `--ledger`.
 | `simplefin-invert: TRUE` | Negate every amount and the balance. For institutions that report the wrong sign (a card's charges as positive). |
 | `simplefin-currency:` | The commodity for an account whose SimpleFIN currency is empty or a custom-currency URL. Without it, such an account is an error naming it: there is no default currency. |
 | `simplefin-ignore: TRUE` | Import nothing for this account. A `close` directive does the same. |
+| `simplefin-default-credit:` | The contra account for money coming in to this account (a positive amount) when no rule categorizes it, e.g. `Income:Interest` on a savings account. The ledger must open it. |
+| `simplefin-default-debit:` | The contra account for money going out (a negative amount) when no rule categorizes it. The ledger must open it. |
 
 Two accounts with the same `simplefin-id:` or the same `simplefin-key:` are an
 error.
-A SimpleFIN account no `open` maps is reported, with the line to add. A mapped
+The SimpleFIN accounts no `open` maps are reported on one line, the same every
+run (`3 simplefin account(s) not mapped: "ACT-…" (Brokerage), …`); `-v` lists
+each with the line to add to import it. A mapped
 account missing from the file is reported as *not refreshed*, not as closed:
 accounts drop out of a feed, and a failed connection leaves its accounts out.
 
@@ -295,11 +299,52 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
   SimpleFIN sends one.
 - **Memo** becomes `memo:` metadata only when it adds something: non-empty and
   different from both the description and the payee (ignoring case).
-- **Contra account**: `Expenses:Unknown` or `Income:Unknown` by sign, or what
-  the `importers.toml` entry's `mappings`, `default_expense`,
-  `default_income` and `use_merchant_dict` say. `--suggest-categories` and
-  `[payees]` work as for any import.
+- **Contra account**, the first that applies:
+  1. a rule: the `importers.toml` entry's `mappings` or `use_merchant_dict`;
+  2. a transfer between two mapped accounts (below): the transfer account;
+  3. the account's `simplefin-default-credit:` (money in) or
+     `simplefin-default-debit:` (money out);
+  4. by the account's type: money coming in to a liability is a payment, so
+     it goes to the transfer account (`Assets:Transfers`); any other money in
+     to `Income:Unknown`, and money out to `Expenses:Unknown` (or the entry's
+     `default_income` / `default_expense`).
+
+  `--suggest-categories` and `[payees]` work as for any import.
 - **Order**: by posting date, then id, whatever order the file lists them in.
+- **Transfers between mapped accounts.** A payment from checking to a card
+  shows up on both accounts, often days apart and in either order. The two
+  legs are paired by the matcher `rledger lint transfers` uses: the same
+  amount with opposite signs, the same currency, dated at most 5 days apart
+  (`--transfer-window`, or `transfer_window_days` in the entry). Each leg
+  stays its own transaction on its own posting date, its contra is the
+  transfer account instead of `Income:Unknown` / `Expenses:Unknown`, and both
+  carry one shared link, `^transfer-<id>`, computed from the two feed ids, so
+  it is the same whichever leg arrives first:
+
+  ```beancount
+  2026-11-26 * "Payment" "ONLINE PAYMENT - THANK YOU" ^simplefin-card/TRN-e1 ^transfer-6ed7cc348f87
+    transacted: 2026-11-26
+    Liabilities:Card       300.00 USD
+    Assets:Transfers
+  2026-11-30 * "Card" "CARD EPAYMENT ACH PMT" ^simplefin-checking/TRN-d1 ^transfer-6ed7cc348f87
+    transacted: 2026-11-30
+    Assets:Bank:Checking  -300.00 USD
+    Assets:Transfers
+  ```
+
+  When the other leg is already in the ledger (an earlier import, with its
+  feed link), it gains the link in place, like any update below: shown as a
+  diff, written only with `--update-existing`. If that entry's contra is not
+  the transfer account, a warning says so; `extract` never rewrites
+  postings. A hand-entered transaction (no feed link) is never taken for a
+  leg. A leg a rule categorized is left alone. `rledger lint linked-transit
+  ledger.beancount --link-prefix transfer- --account Assets:Transfers`
+  checks that the transfer account nets to zero over every pair.
+
+  The transfer account is `Assets:Transfers` unless `--transfer-account` or
+  the entry's `transfer_account` names another. The ledger must open it: an
+  import that would post to an account it does not open stops with the
+  `open` line to add.
 - **Pending** transactions are skipped. `--include-pending` keeps them,
   flagged `!` and dated by the purchase, since they have not posted; when
   they post, the next import updates them in place (see below).
@@ -316,6 +361,18 @@ import, using the tolerance a `balance` assertion would get, and warns on a
 mismatch. A balance dated before the account's newest posted transaction, or
 more than 7 days before the newest date in the file, is stale: noted, not
 checked. Only a bank statement asserts a balance (see `rledger verify`).
+
+A mismatch also says where it arises. The feed's balance less every posted
+transaction it reports is what the account held the day before the feed's
+window (its earliest posted transaction); the ledger's balance that day tells
+the two cases apart:
+
+```text
+warning: Assets:Bank:Checking holds 975.00 USD at the end of 2026-12-09 with this import, but the feed says 1000.00 USD (difference -25.00); a feed balance is only checked, never asserted. The -25.00 USD difference is before the feed window (entries before 2026-11-27 are missing; only a statement can settle this: the ledger holds 1000.00 USD on 2026-11-26, the feed implies 1025.00 USD)
+```
+
+or `The difference arises inside the feed window, from 2026-11-27 (an import
+or matching problem)`, or, when it is both, how much of it is each.
 
 ### Re-importing and in-place updates
 
@@ -347,6 +404,12 @@ one line per account (`Liabilities:Card: 24 already imported (id link)`);
 - **A reissued id** (the same charge under a new id, as some institutions
   do): matched by date, amount and text, and skipped. The existing entry gains
   the new feed link next to the old one, and nothing else changes.
+- **An unlinked entry** (entered by hand, or imported before links existed)
+  matched by date, amount and text gains the feed link, and nothing else
+  changes, so the next run matches it by id and `rledger verify` counts it
+  as provisional. Only when the match is clean: no other entry or new
+  transaction has the same date, account and amount. A near-dated match, a
+  match on the amount alone, or an ambiguous one is never linked.
 - **A pending charge that posts.** With `--include-pending` a pending charge
   is imported flagged `!`, dated by its purchase, and marked
   `simplefin-pending: TRUE`. When it posts, SimpleFIN sends it again under a
@@ -368,7 +431,8 @@ one line per account (`Liabilities:Card: 24 already imported (id link)`);
   entry imported already posted has no marker, so it is never updated this
   way, even beside an identical charge from the same day.
 
-An in-place update changes only those facts, which the bank owns, and
+An in-place update changes only those facts, which the bank owns (and a
+transfer's shared link), and
 removes the marker, which the importer owns. Your categorization and every
 posting (splits, accounts, amounts), the payee and narration, tags, other
 links, metadata (`transacted:` included, every key but the marker),
@@ -400,6 +464,8 @@ the only one, or when named with `-i`:
 name = "simplefin"
 type = "simplefin"
 timezone = "America/New_York"
+transfer_account = "Assets:Transfers"   # the default
+transfer_window_days = 5                # the default
 
 [importers.mappings]
 "GROCER" = "Expenses:Food"

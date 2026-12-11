@@ -248,8 +248,9 @@ rledger extract simplefin.json --existing ledger.beancount --timezone America/Ne
 | `-i, --importer <NAME>`, `--config <FILE>`, `--list-importers` | named importers from `importers.toml` |
 | `--include-pending`, `--timezone <TZ>` | SimpleFIN: keep pending transactions; time zone for timestamps |
 | `--update-existing` | SimpleFIN: write the in-place updates of `--existing` entries (shown as a diff otherwise) |
+| `--transfer-account <ACCOUNT>`, `--transfer-window <DAYS>` | SimpleFIN: contra of paired transfer legs and liability payments (default `Assets:Transfers`, must be opened); days apart the legs may be (default 5) |
 | `--date-tolerance <DAYS>`, `--force-import <ID>` | with `--existing`, any importer: same amount within N days (default 3) of an existing entry is not imported but flagged; import a flagged one anyway (its id, or `row:<n>`) |
-| `-v, --verbose` | list every already-imported transaction, not one count per account |
+| `-v, --verbose` | list every already-imported transaction, not one count per account, and each unmapped SimpleFIN account |
 
 A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
 directory) is detected by its structure. Its accounts map from `simplefin-id:`
@@ -259,7 +260,14 @@ plus a required `simplefin-key:` on each `open` in the `--existing` (or
 dates; the feed balance is a warning-only check, never a `balance` directive.
 A pending entry (marked `simplefin-pending: TRUE`) that posted, or whose id
 rotated, is updated in place (date, `!` to `*`, new link, marker removed)
-only with `--update-existing`; otherwise the diff is shown.
+only with `--update-existing`; otherwise the diff is shown. An unlinked entry
+cleanly matched by date, amount and text gains the feed link the same way.
+Two legs of a transfer between mapped accounts (same amount, opposite signs,
+within 5 days either order) both post to the transfer account and share a
+`^transfer-<id>` link; a leg already in the ledger gains the link in place.
+Unpaired, money into a liability goes to the transfer account;
+`simplefin-default-credit:` / `simplefin-default-debit:` on an `open` set an
+account's own defaults; rules win over all of these.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the
 ledger usually has not opened. Review the output, replace those accounts, then

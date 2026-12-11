@@ -675,7 +675,7 @@ fn extract_command(name: &'static str, description: &'static str) -> Command {
             name,
             "ag-rledger extract [<file>] [--file <file>] [--list-importers] [--importer <name>] [-i <name>] \
              [--config <file>] [--account <account>] [-a <account>] [--currency <currency>] [-c <currency>] [--auto] \
-             [--invert-sign] [--include-zero-amounts] [--include-pending] [--timezone <tz>] [--today <date>] [--update-existing] [--date-tolerance <days>] [--force-import <id>] [--verbose] [-v] [--no-header] \
+             [--invert-sign] [--include-zero-amounts] [--include-pending] [--timezone <tz>] [--today <date>] [--update-existing] [--date-tolerance <days>] [--force-import <id>] [--transfer-account <account>] [--transfer-window <days>] [--verbose] [-v] [--no-header] \
              [--output <file>] [-o <file>] [--existing <file>] [--suggest-categories] [--balance <amount>] \
              [--wasm-importer <path>] [--wasm-importer-dir <dir>] [--delimiter <char>] \
              [--importers-config <file>] [--date-column <col>] [--date-format <fmt>] \
@@ -1973,6 +1973,8 @@ fn build_extract_args(req: &Req<'_>) -> Result<rustledger::cmd::extract_cmd::Arg
         date_tolerance: optional_parse_flag(req, "date-tolerance", None)?
             .unwrap_or(rustledger_ops::matching::DEFAULT_DATE_TOLERANCE_DAYS),
         force_import: flag_values(req, "force-import", None),
+        transfer_account: string_flag(req, "transfer-account", None),
+        transfer_window: optional_parse_flag(req, "transfer-window", None)?,
         verbose: bool_flag(req, "verbose", Some("v")),
         today: optional_parse_flag(req, "today", None)?,
         auto: bool_flag(req, "auto", None),

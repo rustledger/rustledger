@@ -500,14 +500,13 @@ pub(crate) fn write_text<W: Write>(
         .flat_map(|a| &a.statements)
         .filter(|s| s.would_settle)
         .count();
+    // No feed date here: each account's own feed window is on its `feed:`
+    // line, and the earliest date of the whole feed said nothing about any
+    // one account (finding 12). The JSON keeps `feed_start`.
     writeln!(
         out,
-        "{title}: date tolerance {} days{}",
-        report.date_tolerance_days,
-        report
-            .feed_start
-            .map(|d| format!(", feed from {d}"))
-            .unwrap_or_default()
+        "{title}: date tolerance {} days",
+        report.date_tolerance_days
     )?;
     for w in &report.warnings {
         writeln!(

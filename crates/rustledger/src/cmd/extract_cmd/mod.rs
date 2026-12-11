@@ -115,6 +115,9 @@ pub mod warning_codes {
     /// A `--force-import` id that names no transaction of the feed, or one
     /// the ledger already holds by its id link.
     pub const FORCE_IMPORT_UNUSED: &str = "FORCE_IMPORT_UNUSED";
+    /// A transfer leg already in the ledger, paired with a new one, posts its
+    /// contra elsewhere than the transfer account; only its link is added.
+    pub const TRANSFER_EXISTING_CONTRA: &str = "TRANSFER_EXISTING_CONTRA";
     // The feed conversion's own notes carry the codes of
     // `rustledger_importer::feed_convert::NoteKind::code` (`FEED_…`).
 }
@@ -267,8 +270,9 @@ pub struct Args {
     )]
     /// SimpleFIN: write the in-place updates to the --existing ledger (a pending
     /// entry that posted takes its posting date, `*` and the new link; an entry
-    /// whose feed id changed gains the new link). Without it they are only
-    /// shown, as a diff.
+    /// whose feed id changed, or an unlinked one cleanly matched by text, gains
+    /// the feed link; the other leg of a transfer gains the transfer link).
+    /// Without it they are only shown, as a diff.
     #[arg(long, requires = "existing")]
     pub update_existing: bool,
 
@@ -283,6 +287,26 @@ pub struct Args {
     /// (ofx-…, csv-…, TRN-…), or row:N for a row with no id. Repeatable.
     #[arg(long, value_name = "ID")]
     pub force_import: Vec<String>,
+
+    #[allow(
+        clippy::doc_markdown,
+        reason = "clap prints this doc as `--help` text, where backticks would show"
+    )]
+    /// SimpleFIN: the account each leg of a transfer between two mapped
+    /// accounts, and a payment onto a liability, posts its contra to
+    /// (default: Assets:Transfers; also `transfer_account` in importers.toml).
+    /// The ledger must open it.
+    #[arg(long, value_name = "ACCOUNT")]
+    pub transfer_account: Option<String>,
+
+    #[allow(
+        clippy::doc_markdown,
+        reason = "clap prints this doc as `--help` text, where backticks would show"
+    )]
+    /// SimpleFIN: days apart, in either order, the two legs of a transfer may
+    /// be dated (default: 5; also `transfer_window_days` in importers.toml).
+    #[arg(long, value_name = "DAYS")]
+    pub transfer_window: Option<u32>,
 
     /// List every transaction found already in the ledger, rather than one
     /// count per account for those matched by their id link
@@ -3447,6 +3471,8 @@ preprocess = ["cat", "{input}"]
             use_merchant_dict: None,
             preprocess: None,
             timezone: None,
+            transfer_account: None,
+            transfer_window_days: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 
@@ -3494,6 +3520,8 @@ preprocess = ["cat", "{input}"]
             use_merchant_dict: None,
             preprocess: None,
             timezone: None,
+            transfer_account: None,
+            transfer_window_days: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 
@@ -3537,6 +3565,8 @@ preprocess = ["cat", "{input}"]
             use_merchant_dict: None,
             preprocess: None,
             timezone: None,
+            transfer_account: None,
+            transfer_window_days: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 
@@ -3581,6 +3611,8 @@ preprocess = ["cat", "{input}"]
             use_merchant_dict: None,
             preprocess: None,
             timezone: None,
+            transfer_account: None,
+            transfer_window_days: None,
             payees: rustledger_importer::toml_entry::PayeeTable::default(),
         };
 

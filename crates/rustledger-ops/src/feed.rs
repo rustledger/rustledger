@@ -12,6 +12,8 @@
 //!   simplefin-invert: TRUE       ; optional: the source reports the wrong sign
 //!   simplefin-currency: "PTS"    ; optional: the source gives no usable currency
 //!   simplefin-ignore: TRUE       ; optional: never import this account
+//!   simplefin-default-credit: Assets:Transfers  ; optional: contra for money in
+//!   simplefin-default-debit: Expenses:Card:Fees ; optional: contra for money out
 //! ```
 //!
 //! The keys are `<source>-id`, `<source>-key`, and so on, so a future feed
@@ -118,6 +120,23 @@ pub struct FeedAccount {
     /// empty or not a commodity (a custom-currency URL). Not yet checked to
     /// be a valid commodity; the converter checks it.
     pub currency: Option<String>,
+    /// `<source>-default-credit:`: the contra account for money coming in
+    /// (a positive amount on the account) when no rule categorizes it.
+    pub default_credit: Option<String>,
+    /// `<source>-default-debit:`: the contra account for money going out
+    /// (a negative amount on the account) when no rule categorizes it.
+    pub default_debit: Option<String>,
+}
+
+/// What an `open` of a mapped account says, before it is checked.
+struct OpenMapping {
+    source_id: String,
+    link_key: Option<String>,
+    invert: bool,
+    currency: Option<String>,
+    ignored: bool,
+    default_credit: Option<String>,
+    default_debit: Option<String>,
 }
 
 /// Why a mapped account is left out of an import.
@@ -168,12 +187,13 @@ impl FeedAccountMap {
         let invert_key = meta_key(source, "invert");
         let ignore_key = meta_key(source, "ignore");
         let currency_key = meta_key(source, "currency");
+        let credit_key = meta_key(source, "default-credit");
+        let debit_key = meta_key(source, "default-debit");
 
         let mut problems = Vec::new();
         let mut closed: BTreeMap<String, NaiveDate> = BTreeMap::new();
-        // Ledger account -> (source id, key, invert, currency, ignored).
-        let mut opens: BTreeMap<String, (String, Option<String>, bool, Option<String>, bool)> =
-            BTreeMap::new();
+        let mut opens: BTreeMap<String, OpenMapping> = BTreeMap::new();
+        let mut opened: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for d in directives {
             match d {
                 Directive::Close(c) => {
@@ -181,6 +201,7 @@ impl FeedAccountMap {
                 }
                 Directive::Open(o) => {
                     let account = o.account.as_str();
+                    opened.insert(account.to_string());
                     let Some(value) = o.meta.get(id_key.as_str()) else {
                         continue;
                     };
@@ -216,9 +237,31 @@ impl FeedAccountMap {
                     };
                     let invert = flag(&invert_key);
                     let ignored = flag(&ignore_key);
+                    let mut contra = |key: &str| match o.meta.get(key) {
+                        None => None,
+                        Some(MetaValue::Account(a)) => Some(a.as_str().to_string()),
+                        Some(MetaValue::String(a)) => Some(a.clone()),
+                        Some(other) => {
+                            problems.push(format!(
+                                "{account}: `{key}:` must be an account, not {}",
+                                describe(other)
+                            ));
+                            None
+                        }
+                    };
+                    let default_credit = contra(&credit_key);
+                    let default_debit = contra(&debit_key);
                     opens.insert(
                         account.to_string(),
-                        (id, link_key, invert, currency, ignored),
+                        OpenMapping {
+                            source_id: id,
+                            link_key,
+                            invert,
+                            currency,
+                            ignored,
+                            default_credit,
+                            default_debit,
+                        },
                     );
                 }
                 _ => {}
@@ -229,7 +272,16 @@ impl FeedAccountMap {
             source: source.to_string(),
             ..Self::default()
         };
-        for (account, (source_id, link_key, invert, currency, ignored)) in opens {
+        for (account, open) in opens {
+            let OpenMapping {
+                source_id,
+                link_key,
+                invert,
+                currency,
+                ignored,
+                default_credit,
+                default_debit,
+            } = open;
             let why = match (ignored, closed.get(&account)) {
                 (_, Some(date)) => Some(Exclusion::Closed(*date)),
                 (true, None) => Some(Exclusion::Ignored),
@@ -263,12 +315,26 @@ impl FeedAccountMap {
                     continue;
                 }
             };
+            // An override must name an account the ledger opens: a typo would
+            // otherwise land every default entry on an account `check` rejects.
+            for (key, value) in [(&credit_key, &default_credit), (&debit_key, &default_debit)] {
+                if let Some(contra) = value
+                    && !opened.contains(contra)
+                {
+                    problems.push(format!(
+                        "{account}: `{key}: {contra}` names an account the ledger does not \
+                         open; open it, or correct the name"
+                    ));
+                }
+            }
             map.mapped.push(FeedAccount {
                 account,
                 source_id,
                 key,
                 invert,
                 currency,
+                default_credit,
+                default_debit,
             });
         }
 
@@ -452,6 +518,13 @@ pub struct FeedUpdate {
 /// - **An id that rotated** (any other text match between two different
 ///   feed ids in one namespace, [`crate::dedup::changed_feed_id`]): the new
 ///   link is added, nothing else.
+/// - **An unlinked entry matched by date, amount and text** (decision 31):
+///   the new feed link is added, nothing else, when the match is clean:
+///   `sole` (the caller's [`crate::dedup::sole_matches`]: no other entry or
+///   row has the same date, account and amount), the reason is exact or
+///   fuzzy text, and the entry has no feed link in that namespace. A match
+///   on the money alone, a near-dated one or an ambiguous one is never
+///   linked: the link would make the guess permanent.
 ///
 /// Everything else stays as the user has it: postings (categorization,
 /// splits, amounts), payee and narration, tags, other links, metadata
@@ -464,6 +537,7 @@ pub fn feed_update(
     new: &Transaction,
     existing: &Transaction,
     reason: &crate::dedup::DuplicateReason,
+    sole: bool,
 ) -> Option<FeedUpdate> {
     use crate::dedup::DuplicateReason;
     let new_feed_links = || -> Vec<String> {
@@ -487,16 +561,337 @@ pub fn feed_update(
             remove_meta: pending_markers(existing),
         },
         _ => {
-            let (now, _) = crate::dedup::changed_feed_id(new, existing)?;
+            let links = if let Some((now, _)) = crate::dedup::changed_feed_id(new, existing) {
+                vec![now.to_string()]
+            } else if sole
+                && matches!(
+                    reason,
+                    DuplicateReason::ExactText | DuplicateReason::FuzzyText
+                )
+            {
+                // No feed link in a namespace the new one has: an unlinked
+                // entry (an id link in the same namespace would have matched
+                // in pass 1, a different one is `changed_feed_id`'s).
+                let links = new_feed_links();
+                let namespaces = |t: &Transaction| -> Vec<String> {
+                    t.links()
+                        .iter()
+                        .map(rustledger_core::Link::as_str)
+                        .filter(|l| crate::settlement::is_feed_link(l))
+                        .filter_map(|l| l.split_once('/').map(|(ns, _)| ns.to_string()))
+                        .collect()
+                };
+                let theirs = namespaces(existing);
+                if links.is_empty() || namespaces(new).iter().any(|ns| theirs.contains(ns)) {
+                    return None;
+                }
+                links
+            } else {
+                return None;
+            };
             FeedUpdate {
                 date: None,
                 settle_flag: false,
-                links: vec![now.to_string()],
+                links,
                 remove_meta: Vec::new(),
             }
         }
     };
     Some(update)
+}
+
+/// What [`locate_balance_difference`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DifferenceLocation {
+    /// The first day of the feed window: the account's earliest posted
+    /// feed transaction.
+    pub window_start: NaiveDate,
+    /// The balance the feed implies at the end of the day before the
+    /// window: its balance less every posted transaction it reports.
+    pub implied_opening: rust_decimal::Decimal,
+    /// What the ledger holds at the end of that day.
+    pub ledger_opening: rust_decimal::Decimal,
+    /// The part of the difference already there before the window
+    /// (`ledger_opening - implied_opening`).
+    pub before: rust_decimal::Decimal,
+    /// The part that arises inside the window (the whole difference less
+    /// `before`).
+    pub inside: rust_decimal::Decimal,
+    /// Whether `before` is within the tolerance (nothing before the window).
+    pub before_agrees: bool,
+    /// Whether `inside` is within the tolerance (nothing inside it).
+    pub inside_agrees: bool,
+}
+
+/// Where a feed balance mismatch arises (finding 11): before the feed's
+/// window, or inside it.
+///
+/// `posted` is every posted transaction the feed reports for the account
+/// (date and amount, in the ledger's sign), before dedup: the ledger should
+/// hold each, imported now or before. The feed then implies the balance the
+/// day before its window, `balance - sum(posted)`; the ledger's balance that
+/// day, from `directives` as [`check_soft_balance`] reads them, says whether
+/// the difference was already there (entries before the window missing or
+/// wrong: only a statement can settle that) or arises inside the window (an
+/// import or matching problem). Both parts are reported; each is compared
+/// with the same tolerance as the check. `None` when the feed reports no
+/// transaction on or before the balance date, so it has no window.
+#[must_use]
+pub fn locate_balance_difference<'a>(
+    balance: &SoftBalance,
+    check: &SoftBalanceCheck,
+    posted: &[(NaiveDate, rust_decimal::Decimal)],
+    directives: impl IntoIterator<Item = &'a Directive>,
+) -> Option<DifferenceLocation> {
+    let in_window: Vec<&(NaiveDate, rust_decimal::Decimal)> =
+        posted.iter().filter(|(d, _)| *d <= balance.date).collect();
+    let window_start = in_window.iter().map(|(d, _)| *d).min()?;
+    let sum = in_window
+        .iter()
+        .try_fold(rust_decimal::Decimal::ZERO, |acc, (_, n)| {
+            acc.checked_add(*n)
+        })?;
+    let implied_opening = balance.amount.checked_sub(sum)?;
+    let ledger_opening = crate::reconcile::account_tree_total(
+        directives,
+        &balance.account,
+        &balance.currency,
+        |d| d < window_start,
+    );
+    let before = ledger_opening.checked_sub(implied_opening)?;
+    let inside = check.difference.checked_sub(before)?;
+    Some(DifferenceLocation {
+        window_start,
+        implied_opening,
+        ledger_opening,
+        before,
+        inside,
+        before_agrees: before.abs() <= check.tolerance,
+        inside_agrees: inside.abs() <= check.tolerance,
+    })
+}
+
+/// The prefix of the link two legs of a transfer share (decision 29):
+/// `^transfer-<id>`. `rledger lint linked-transit --link-prefix transfer-`
+/// checks that the transfer account nets to zero over each pair.
+pub const TRANSFER_LINK_PREFIX: &str = "transfer-";
+
+/// The account a feed transfer's legs post their contra to by default.
+pub const DEFAULT_TRANSFER_ACCOUNT: &str = "Assets:Transfers";
+
+/// The default number of days apart, in either order, two legs of a
+/// transfer may be dated.
+pub const DEFAULT_TRANSFER_WINDOW_DAYS: u32 = 5;
+
+/// The link two transfer legs share: `transfer-<12 hex digits>`.
+///
+/// It is a hash of the two legs' feed links in sorted order, so it is the
+/// same whichever leg is imported first, in one run or two. `None` when
+/// either leg has no feed link to hash.
+#[must_use]
+pub fn transfer_link(a: &Transaction, b: &Transaction) -> Option<String> {
+    fn first_feed_link(t: &Transaction) -> Option<&str> {
+        let mut links: Vec<&str> = t
+            .links()
+            .iter()
+            .map(rustledger_core::Link::as_str)
+            .filter(|l| crate::settlement::is_feed_link(l))
+            .collect();
+        links.sort_unstable();
+        links.first().copied()
+    }
+    let (x, y) = (first_feed_link(a)?, first_feed_link(b)?);
+    let (lo, hi) = if x <= y { (x, y) } else { (y, x) };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(lo.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(hi.as_bytes());
+    let hex = hasher.finalize().to_hex();
+    Some(format!("{TRANSFER_LINK_PREFIX}{}", &hex.as_str()[..12]))
+}
+
+/// One leg of a feed transfer pair: the index of a new transaction or of an
+/// existing one, in the slices given to [`pair_feed_transfers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TransferLeg {
+    /// A transaction this import writes.
+    New(usize),
+    /// A transaction already in the ledger.
+    Existing(usize),
+}
+
+/// Two legs of one transfer between mapped feed accounts (decision 29).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedTransfer {
+    /// The leg the money leaves (the negative amount).
+    pub from: TransferLeg,
+    /// The leg the money arrives on.
+    pub to: TransferLeg,
+    /// The link both carry, without `^` ([`transfer_link`]).
+    pub link: String,
+}
+
+/// Pair the legs of transfers between mapped feed accounts (decision 29).
+///
+/// A transfer is money leaving one mapped account and arriving on another,
+/// found by the canonical transfer matcher, [`crate::transfer::find_transfers`] (the one
+/// `rledger lint transfers` uses): the same amount with opposite signs, the
+/// same currency, dated at most `window_days` apart in either order.
+///
+/// `new` are the feed transactions this import writes that may be a leg
+/// (the caller leaves out those a rule categorized); each is scoped to its
+/// first posting, the mapped account. New legs are paired with each other
+/// first, then each one left with an **existing** leg: a transaction already
+/// in the ledger whose first posting is another mapped account, that
+/// carries that account's feed link, has two postings, and is not already
+/// part of a transfer (no `^transfer-…` link). A hand-entered transaction is
+/// never a candidate: without a feed link nothing says it is one leg rather
+/// than the whole movement. Each leg is paired at most once; when several
+/// legs could pair, the matcher's order decides (accounts in name order,
+/// legs in the order given).
+#[must_use]
+pub fn pair_feed_transfers(
+    map: &FeedAccountMap,
+    new: &[&Transaction],
+    existing: &[&Transaction],
+    window_days: u32,
+) -> Vec<FeedTransfer> {
+    use crate::transfer::{LocatedDirective, TransferConfig, find_transfers};
+
+    const fn located(d: &Directive) -> LocatedDirective<'_> {
+        LocatedDirective {
+            directive: d,
+            filename: None,
+            lineno: None,
+        }
+    }
+
+    let config = TransferConfig {
+        date_window_days: i64::from(window_days),
+        amount_tolerance: rust_decimal::Decimal::ZERO,
+    };
+    let first_account =
+        |t: &Transaction| t.postings.first().map(|p| p.account.as_str().to_string());
+    let has_feed_link = |t: &Transaction| {
+        t.links()
+            .iter()
+            .any(|l| crate::settlement::is_feed_link(l.as_str()))
+    };
+    let mapped = |account: &str| map.mapped.iter().find(|a| a.account == account);
+
+    // New legs by account; existing candidates by account.
+    let mut new_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, t) in new.iter().enumerate() {
+        if let Some(account) = first_account(t)
+            && mapped(&account).is_some()
+            && has_feed_link(t)
+        {
+            new_by.entry(account).or_default().push(i);
+        }
+    }
+    let mut existing_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, t) in existing.iter().enumerate() {
+        let Some(account) = first_account(t) else {
+            continue;
+        };
+        let Some(feed) = mapped(&account) else {
+            continue;
+        };
+        let namespace = feed_link_namespace(&map.source, &feed.key);
+        let links = t.links();
+        if t.postings.len() == 2
+            && links.iter().any(|l| l.as_str().starts_with(&namespace))
+            && !links
+                .iter()
+                .any(|l| l.as_str().starts_with(TRANSFER_LINK_PREFIX))
+        {
+            existing_by.entry(account).or_default().push(i);
+        }
+    }
+
+    // The matcher reads directives; the legs are wrapped once.
+    let new_d: Vec<Directive> = new
+        .iter()
+        .map(|t| Directive::Transaction((*t).clone()))
+        .collect();
+    let existing_d: BTreeMap<usize, Directive> = existing_by
+        .values()
+        .flatten()
+        .map(|&i| (i, Directive::Transaction(existing[i].clone())))
+        .collect();
+    let txn = |leg: TransferLeg| match leg {
+        TransferLeg::New(i) => new[i],
+        TransferLeg::Existing(i) => existing[i],
+    };
+
+    let mut pairs: Vec<FeedTransfer> = Vec::new();
+    let mut used: std::collections::BTreeSet<TransferLeg> = std::collections::BTreeSet::new();
+    // Run the matcher over `groups` (each an account and its legs) and keep
+    // what it pairs.
+    let run = |groups: Vec<(String, Vec<TransferLeg>)>,
+               pairs: &mut Vec<FeedTransfer>,
+               used: &mut std::collections::BTreeSet<TransferLeg>| {
+        let input: Vec<(String, Vec<LocatedDirective<'_>>)> = groups
+            .iter()
+            .map(|(account, legs)| {
+                let dirs = legs
+                    .iter()
+                    .map(|leg| match leg {
+                        TransferLeg::New(i) => located(&new_d[*i]),
+                        TransferLeg::Existing(i) => located(&existing_d[i]),
+                    })
+                    .collect();
+                (account.clone(), dirs)
+            })
+            .collect();
+        for m in find_transfers(&input, &config) {
+            let from = groups[m.from_group].1[m.from_index];
+            let to = groups[m.to_group].1[m.to_index];
+            let Some(link) = transfer_link(txn(from), txn(to)) else {
+                continue;
+            };
+            used.insert(from);
+            used.insert(to);
+            pairs.push(FeedTransfer { from, to, link });
+        }
+    };
+
+    // New legs with each other, every account against every other.
+    let groups: Vec<(String, Vec<TransferLeg>)> = new_by
+        .iter()
+        .map(|(a, legs)| {
+            (
+                a.clone(),
+                legs.iter().map(|&i| TransferLeg::New(i)).collect(),
+            )
+        })
+        .collect();
+    run(groups, &mut pairs, &mut used);
+
+    // Each new leg left with an existing leg on another account.
+    for (account, legs) in &new_by {
+        for (other, candidates) in existing_by.iter().filter(|(o, _)| *o != account) {
+            let open = |legs: Vec<TransferLeg>| -> Vec<TransferLeg> {
+                legs.into_iter().filter(|l| !used.contains(l)).collect()
+            };
+            let mine = open(legs.iter().map(|&i| TransferLeg::New(i)).collect());
+            let theirs = open(
+                candidates
+                    .iter()
+                    .map(|&i| TransferLeg::Existing(i))
+                    .collect(),
+            );
+            if mine.is_empty() || theirs.is_empty() {
+                continue;
+            }
+            run(
+                vec![(account.clone(), mine), (other.clone(), theirs)],
+                &mut pairs,
+                &mut used,
+            );
+        }
+    }
+    pairs
 }
 
 const fn describe(value: &MetaValue) -> &'static str {
@@ -675,5 +1070,249 @@ mod tests {
             .meta
             .insert("simplefin-pending", MetaValue::Bool(true));
         assert!(pending_markers(&plain).is_empty());
+    }
+
+    #[test]
+    fn test_from_directives_reads_default_contra_overrides() {
+        let directives = [
+            open(
+                "Liabilities:Card",
+                &[
+                    ("simplefin-id", s("ACT-1")),
+                    ("simplefin-key", s("card")),
+                    (
+                        "simplefin-default-credit",
+                        MetaValue::Account("Income:Refunds".into()),
+                    ),
+                    ("simplefin-default-debit", s("Expenses:Card")),
+                ],
+            ),
+            open("Income:Refunds", &[]),
+            open("Expenses:Card", &[]),
+            open(
+                "Assets:Bank",
+                &[
+                    ("simplefin-id", s("ACT-2")),
+                    ("simplefin-key", s("bank")),
+                    ("simplefin-default-credit", s("Income:Nowhere")),
+                    ("simplefin-default-debit", MetaValue::Bool(true)),
+                ],
+            ),
+        ];
+        let map = FeedAccountMap::from_directives(SIMPLEFIN_SOURCE, &directives);
+        let card = map.get("ACT-1").unwrap();
+        assert_eq!(card.default_credit.as_deref(), Some("Income:Refunds"));
+        assert_eq!(card.default_debit.as_deref(), Some("Expenses:Card"));
+        assert_eq!(
+            map.problems,
+            [
+                "Assets:Bank: `simplefin-default-debit:` must be an account, not a boolean",
+                "Assets:Bank: `simplefin-default-credit: Income:Nowhere` names an account the \
+                 ledger does not open; open it, or correct the name",
+            ]
+        );
+    }
+
+    /// A two-posting feed entry: `amount` USD on `account`, the rest elided.
+    fn leg(account: &str, day: &str, amount: i64, link: &str) -> Transaction {
+        Transaction::new(date(day), "x")
+            .with_synthesized_posting(rustledger_core::Posting::new(
+                account,
+                rustledger_core::Amount::new(rust_decimal::Decimal::new(amount, 2), "USD"),
+            ))
+            .with_synthesized_posting(rustledger_core::Posting::auto("Expenses:Unknown"))
+            .with_link(link)
+    }
+
+    fn two_accounts() -> FeedAccountMap {
+        let directives = [
+            open(
+                "Assets:Checking",
+                &[("simplefin-id", s("ACT-1")), ("simplefin-key", s("chk"))],
+            ),
+            open(
+                "Liabilities:Card",
+                &[("simplefin-id", s("ACT-2")), ("simplefin-key", s("card"))],
+            ),
+            open(
+                "Assets:Savings",
+                &[
+                    ("simplefin-id", s("ACT-3")),
+                    ("simplefin-key", s("savings")),
+                ],
+            ),
+        ];
+        FeedAccountMap::from_directives(SIMPLEFIN_SOURCE, &directives)
+    }
+
+    #[test]
+    fn test_pair_feed_transfers_pairs_new_legs_in_either_order_within_the_window() {
+        let map = two_accounts();
+        // The card is credited four days BEFORE the bank is debited.
+        let bank = leg("Assets:Checking", "2026-11-30", -30000, "simplefin-chk/D1");
+        let card = leg("Liabilities:Card", "2026-11-26", 30000, "simplefin-card/E1");
+        let pairs = pair_feed_transfers(&map, &[&bank, &card], &[], 5);
+        let link = transfer_link(&bank, &card).unwrap();
+        assert_eq!(
+            pairs,
+            [FeedTransfer {
+                from: TransferLeg::New(0),
+                to: TransferLeg::New(1),
+                link: link.clone(),
+            }]
+        );
+        assert!(
+            link.starts_with(TRANSFER_LINK_PREFIX) && link.len() == 21,
+            "{link}"
+        );
+        // The link is the same whichever leg comes first.
+        assert_eq!(transfer_link(&card, &bank).unwrap(), link);
+        // Out of the window, or not the same money: no pair.
+        assert!(pair_feed_transfers(&map, &[&bank, &card], &[], 3).is_empty());
+        let other = leg("Liabilities:Card", "2026-11-26", 29999, "simplefin-card/E2");
+        assert!(pair_feed_transfers(&map, &[&bank, &other], &[], 5).is_empty());
+        let same_sign = leg(
+            "Liabilities:Card",
+            "2026-11-26",
+            -30000,
+            "simplefin-card/E3",
+        );
+        assert!(pair_feed_transfers(&map, &[&bank, &same_sign], &[], 5).is_empty());
+        // Two legs on one account are never a transfer.
+        let refund = leg("Assets:Checking", "2026-11-29", 30000, "simplefin-chk/D2");
+        assert!(pair_feed_transfers(&map, &[&bank, &refund], &[], 5).is_empty());
+    }
+
+    #[test]
+    fn test_pair_feed_transfers_pairs_a_new_leg_with_an_imported_existing_one() {
+        let map = two_accounts();
+        let bank = leg("Assets:Checking", "2026-11-30", -30000, "simplefin-chk/D1");
+        let imported = leg("Liabilities:Card", "2026-11-26", 30000, "simplefin-card/E1");
+        // A hand entry has no feed link: nothing says it is one leg.
+        let mut by_hand = leg("Liabilities:Card", "2026-11-28", 30000, "x");
+        by_hand.set_links(rustledger_core::LinkSet::new());
+        // One already part of a transfer is taken.
+        let linked = leg("Liabilities:Card", "2026-11-29", 30000, "simplefin-card/E9")
+            .with_link("transfer-000000000000");
+        let pairs = pair_feed_transfers(&map, &[&bank], &[&by_hand, &linked, &imported], 5);
+        assert_eq!(
+            pairs,
+            [FeedTransfer {
+                from: TransferLeg::New(0),
+                to: TransferLeg::Existing(2),
+                link: transfer_link(&bank, &imported).unwrap(),
+            }]
+        );
+        // New legs pair with each other before an existing one is tried.
+        let card = leg("Liabilities:Card", "2026-11-30", 30000, "simplefin-card/E2");
+        let pairs = pair_feed_transfers(&map, &[&bank, &card], &[&imported], 5);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].to, TransferLeg::New(1));
+    }
+
+    fn balance(amount: i64) -> SoftBalance {
+        SoftBalance {
+            account: "Assets:Checking".into(),
+            currency: "USD".into(),
+            amount: rust_decimal::Decimal::new(amount, 2),
+            date: date("2026-12-09"),
+        }
+    }
+
+    fn located(opening: i64, in_window: &[(&str, i64)], feed: i64) -> DifferenceLocation {
+        let mut ledger = vec![Directive::Transaction(leg(
+            "Assets:Checking",
+            "2026-09-30",
+            opening,
+            "o",
+        ))];
+        for (day, amount) in in_window {
+            ledger.push(Directive::Transaction(leg(
+                "Assets:Checking",
+                day,
+                *amount,
+                "w",
+            )));
+        }
+        let posted = [(date("2026-11-27"), rust_decimal::Decimal::new(-2500, 2))];
+        let b = balance(feed);
+        let check = check_soft_balance(&b, &ledger, rust_decimal::Decimal::ONE);
+        assert!(!check.holds);
+        locate_balance_difference(&b, &check, &posted, &ledger).unwrap()
+    }
+
+    #[test]
+    fn test_locate_balance_difference_before_and_inside_the_window() {
+        // The feed: 1000.00 now, after -25.00 on 2026-11-27, so 1025.00 on
+        // 2026-11-26. The ledger opened with 1000.00: the -25.00 is before.
+        let before = located(100_000, &[("2026-11-27", -2500)], 100_000);
+        assert_eq!(before.window_start, date("2026-11-27"));
+        assert_eq!(
+            before.implied_opening,
+            rust_decimal::Decimal::new(102_500, 2)
+        );
+        assert_eq!(
+            before.ledger_opening,
+            rust_decimal::Decimal::new(100_000, 2)
+        );
+        assert_eq!(before.before, rust_decimal::Decimal::new(-2500, 2));
+        assert!(!before.before_agrees && before.inside_agrees);
+        // The ledger agrees before the window but holds an extra -10.00.
+        let inside = located(
+            102_500,
+            &[("2026-11-27", -2500), ("2026-11-28", -1000)],
+            100_000,
+        );
+        assert!(inside.before_agrees && !inside.inside_agrees);
+        assert_eq!(inside.inside, rust_decimal::Decimal::new(-1000, 2));
+        // Both at once.
+        let both = located(
+            100_000,
+            &[("2026-11-27", -2500), ("2026-11-28", -1000)],
+            100_000,
+        );
+        assert!(!both.before_agrees && !both.inside_agrees);
+        assert_eq!(
+            (both.before, both.inside),
+            (
+                rust_decimal::Decimal::new(-2500, 2),
+                rust_decimal::Decimal::new(-1000, 2)
+            )
+        );
+        // No feed transaction: no window to place it in.
+        let b = balance(100_000);
+        let check = check_soft_balance(&b, &[], rust_decimal::Decimal::ONE);
+        assert_eq!(locate_balance_difference(&b, &check, &[], &[]), None);
+    }
+
+    #[test]
+    fn test_feed_update_links_only_a_sole_text_match() {
+        use crate::dedup::DuplicateReason;
+        let new = leg(
+            "Assets:Checking",
+            "2026-11-27",
+            -2500,
+            "simplefin-chk/TRN-a1",
+        );
+        let mut unlinked = leg("Assets:Checking", "2026-11-27", -2500, "x");
+        unlinked.set_links(rustledger_core::LinkSet::new());
+        for reason in [DuplicateReason::ExactText, DuplicateReason::FuzzyText] {
+            let update = feed_update(&new, &unlinked, &reason, true).unwrap();
+            assert_eq!(update.links, ["simplefin-chk/TRN-a1"]);
+            assert_eq!((update.date, update.settle_flag), (None, false));
+            assert!(update.remove_meta.is_empty());
+            // An ambiguous one is never linked.
+            assert_eq!(feed_update(&new, &unlinked, &reason, false), None);
+        }
+        for reason in [
+            DuplicateReason::AmountOnly,
+            DuplicateReason::NearDate { days: 1 },
+        ] {
+            assert_eq!(
+                feed_update(&new, &unlinked, &reason, true),
+                None,
+                "{reason}"
+            );
+        }
     }
 }

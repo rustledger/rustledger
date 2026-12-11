@@ -177,7 +177,7 @@ expression: run.stdout
 2026-11-18 * "LOAN PAYMENT THANK YOU" "LOAN PAYMENT THANK YOU" ^simplefin-loan/TRN-568bb21d-a14a-460a-b297-2dac20b2998d
   transacted: 2026-11-18
   Liabilities:Loan:Auto       412.38 USD
-  Income:Unknown
+  Assets:Transfers
 2026-11-18 * "Corner Grocer" "CORNER GROCER #3204 SPRINGFIELD ST" ^simplefin-travel/TRN-981b8b5a-71a9-41f4-8a59-27d5ffd047b0
   transacted: 2026-11-18
   Liabilities:Card:Travel    -132.78 USD
@@ -641,7 +641,7 @@ expression: run.stdout
 2026-12-06 * "Loan Payment" "LOAN PAYMENT THANK YOU" ^simplefin-loan/TRN-19b66d0c-e4f6-48b6-bce7-f91871465d7c
   transacted: 2026-12-05
   Liabilities:Loan:Auto       412.38 USD
-  Income:Unknown
+  Assets:Transfers
 2026-12-06 * "Cloudnet" "CLOUDNET INTERNET" ^simplefin-travel/TRN-3079b6b2-3fb5-46a9-a5b2-9c8417d8a0be
   transacted: 2026-12-06
   Liabilities:Card:Travel     -79.16 USD

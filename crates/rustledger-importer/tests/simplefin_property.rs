@@ -264,15 +264,18 @@ fn in_place_edits(
         let existing_on: Vec<(usize, &Transaction)> =
             existing.iter().copied().filter(|(_, t)| on(t)).collect();
         let refs: Vec<&Transaction> = existing_on.iter().map(|(_, t)| *t).collect();
-        for m in find_import_duplicates(
+        let dups = find_import_duplicates(
             &new_on,
             &refs,
             Some(&mapped.account),
             &FuzzyDedupConfig::default(),
-        ) {
+        );
+        let sole =
+            rustledger_ops::dedup::sole_matches(&new_on, &refs, Some(&mapped.account), &dups);
+        for (m, sole) in dups.iter().zip(sole) {
             let (at, old) = existing_on[m.existing_index];
             if let Some(update) =
-                rustledger_ops::feed::feed_update(new_on[m.new_index], old, &m.reason)
+                rustledger_ops::feed::feed_update(new_on[m.new_index], old, &m.reason, sole)
             {
                 out.push((at, update));
             }

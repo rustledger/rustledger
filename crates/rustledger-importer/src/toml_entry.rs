@@ -36,8 +36,9 @@ pub enum EntryFormat {
     Ofx,
     /// A saved `SimpleFIN` response (#3397). Accounts come from `simplefin-id:`
     /// on the ledger's `open` directives, so `account` and `currency` do not
-    /// apply; `timezone`, `mappings`, `default_expense`,
-    /// `default_income`, `use_merchant_dict` and `payees` do.
+    /// apply; `timezone`, `transfer_account`, `transfer_window_days`,
+    /// `mappings`, `default_expense`, `default_income`, `use_merchant_dict`
+    /// and `payees` do.
     Simplefin,
 }
 
@@ -170,6 +171,14 @@ pub struct ImporterEntry {
     /// outranks it; without either, the system's time zone. A timestamp of
     /// exactly `12:00:00` UTC is a date with no time, the same in every zone.
     pub timezone: Option<String>,
+    /// `SimpleFIN` only: the account each leg of a transfer between two
+    /// mapped accounts, and a payment onto a liability, posts its contra to.
+    /// `--transfer-account` outranks it; without either, `Assets:Transfers`.
+    pub transfer_account: Option<String>,
+    /// `SimpleFIN` only: how many days apart, in either order, the two legs
+    /// of a transfer may be dated. `--transfer-window` outranks it; without
+    /// either, 5.
+    pub transfer_window_days: Option<u32>,
 }
 
 /// An `[importers.mappings]` table, kept in file order.

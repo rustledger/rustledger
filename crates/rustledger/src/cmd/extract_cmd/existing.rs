@@ -84,8 +84,10 @@ pub(super) struct ExistingMatches {
     /// Per directive: the ledger already holds it, or it is a near-dated
     /// possible duplicate; either way it is not written.
     pub(super) dropped: Vec<bool>,
-    /// Each match, with the index of its directive.
-    pub(super) matches: Vec<(usize, ImportDuplicate)>,
+    /// Each match, with the index of its directive, and whether it is the
+    /// only pairing possible on the money
+    /// ([`rustledger_ops::dedup::sole_matches`]).
+    pub(super) matches: Vec<(usize, ImportDuplicate, bool)>,
 }
 
 /// Match `directives` (each scoped to its ledger account, `accounts[i]`)
@@ -155,6 +157,7 @@ pub(super) fn existing_matches(
     }
 
     let mut matches = Vec::new();
+    let existing_refs: Vec<&Transaction> = existing.iter().collect();
     let mut names: Vec<&str> = accounts.to_vec();
     names.sort_unstable();
     names.dedup();
@@ -173,10 +176,12 @@ pub(super) fn existing_matches(
             locations: Some(locations),
             handles: Some(&account_handles),
         };
-        for m in report_existing_matches(&new, existing, account, err_out, &options) {
+        let dups = report_existing_matches(&new, existing, account, err_out, &options);
+        let sole = rustledger_ops::dedup::sole_matches(&new, &existing_refs, Some(account), &dups);
+        for (m, sole) in dups.into_iter().zip(sole) {
             let i = indices[m.new_index];
             dropped[i] = true;
-            matches.push((i, m));
+            matches.push((i, m, sole));
         }
     }
     ExistingMatches { dropped, matches }

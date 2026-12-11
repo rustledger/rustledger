@@ -64,10 +64,12 @@ rledger extract [OPTIONS] [FILE]
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `--include-pending` | Keep pending transactions, flagged `!` and dated by their purchase date (skipped by default)                             |
 | `--timezone <TZ>`   | Time zone a timestamp's date is taken in: an IANA name, `UTC`, or an offset such as `-05:00` (default: the system's) |
-| `--update-existing` | Write the in-place updates of `--existing` entries (a pending entry that posted, an id that rotated); by default they are only shown as a diff |
+| `--update-existing` | Write the in-place updates of `--existing` entries (a pending entry that posted, an id that rotated, an unlinked entry cleanly matched by text, the other leg of a transfer); by default they are only shown as a diff |
+| `--transfer-account <ACCOUNT>` | The contra of each leg of a transfer between two mapped accounts, and of a payment onto a liability (default `Assets:Transfers`, or the entry's `transfer_account`); the ledger must open it |
+| `--transfer-window <DAYS>` | Days apart, in either order, the two legs of a transfer may be dated (default 5, or the entry's `transfer_window_days`) |
 | `--date-tolerance <DAYS>` | Days apart a transaction may be from an existing entry with the same account and amount (its date or `transacted:` on either side) and still be taken for it, as `verify` matches (default 3); such a transaction is not imported, and a check line says so. Every importer. `0` keeps same-date matching |
 | `--force-import <ID>` | Import this transaction anyway, though it looks like a near-dated duplicate: its id as the check line prints it (`ofx-…`, `csv-…`, `wasm-…/…`, a SimpleFIN `TRN-…`), or `row:<n>` for a row with no id. Repeatable |
-| `-v, --verbose` | List every transaction already in the ledger, rather than one count per account for the id-link matches |
+| `-v, --verbose` | List every transaction already in the ledger, rather than one count per account for the id-link matches, and each unmapped SimpleFIN account with the line to add |
 
 A SimpleFIN file maps its accounts from `simplefin-id:` and `simplefin-key:` on the `open`
 directives of the `--ledger` (or `--existing`) ledger, so `--account`,

@@ -40,6 +40,7 @@ fn dataset_ledger() -> String {
 fn ledger(opens: &str) -> String {
     format!(
         "2020-01-01 open Expenses:Unknown\n2020-01-01 open Income:Unknown\n\
+         2020-01-01 open Assets:Transfers\n\
          2020-01-01 open Equity:Opening-Balances\n{opens}"
     )
 }
@@ -239,9 +240,7 @@ fn test_scenario_02_account_id_with_spaces() {
         "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"demo savings\"\n  simplefin-key: \"demo\"\n",
     ));
     let run = dir.extract(&input, &[]).ok();
-    run.stderr_has(
-        "account \"Demo Savings\" (Example Savings) with 1 transaction(s) is not mapped",
-    );
+    run.stderr_has("1 simplefin account(s) not mapped: \"Demo Savings\" (Example Savings)");
     assert_eq!(run.stdout, "");
 }
 
@@ -645,22 +644,27 @@ fn test_scenario_14_cli_literal_newline_is_read_and_reported() {
 
 #[test]
 fn test_unmapped_account_is_reported_and_mapped_one_imports() {
-    let run = Dir::new(&ledger(
+    let dir = Dir::new(&ledger(
         "2020-01-01 open Assets:Savings USD\n  simplefin-id: \"ACT-A\"\n  simplefin-key: \"a\"\n",
-    ))
-    .extract(
-        &scenario("03-same-id-two-accounts").join("response.json"),
-        &[],
-    )
-    .ok();
+    ));
+    let input = scenario("03-same-id-two-accounts").join("response.json");
+    let run = dir.extract(&input, &[]).ok();
+    // One summary line, the same every run (finding 12) ...
+    run.stderr_has(
+        "warning: 1 simplefin account(s) not mapped: \"ACT-B\" (Checking); add \
+         `simplefin-ignore: TRUE` to silence; -v lists what to add to import each",
+    );
+    assert!(!run.stderr.contains("to import it, add"), "{}", run.stderr);
+    // ... and `-v` lists each with what to add.
+    let verbose = dir.extract(&input, &["-v"]).ok();
     assert!(
         run.out().contains("Assets:Savings -50.00 USD"),
         "{}",
         run.stdout
     );
     assert!(!run.out().contains("-12.00"), "{}", run.stdout);
-    run.stderr_has(
-        "warning: simplefin account \"ACT-B\" (Checking) with 1 transaction(s) is not mapped to a \
+    verbose.stderr_has(
+        "note: simplefin account \"ACT-B\" (Checking) with 1 transaction(s) is not mapped to a \
          ledger account; to import it, add `simplefin-id: \"ACT-B\"` to its `open`",
     );
 }
@@ -1226,4 +1230,333 @@ fn test_verify_feed_gives_each_account_its_own_window_on_a_cli_layout_feed() {
         run.stdout,
         run.stderr
     );
+}
+
+// ---------------------------------------------------------------------------
+// Transfers between mapped accounts (decision 29), default contras
+// (decision 30), linking a clean text match (decision 31), and where a
+// balance mismatch arises (finding 11)
+// ---------------------------------------------------------------------------
+
+/// A $300 payment from a mapped checking account to a mapped card, the card
+/// credited on the 26th, four days BEFORE the bank debit on the 30th.
+fn transfer_feed() -> PathBuf {
+    common::test_fixtures_dir().join("simplefin/transfer")
+}
+
+const TRANSFER_OPENS: &str = "2020-01-01 open Assets:Bank:Checking USD\n  simplefin-id: \"ACT-dddd\"\n  simplefin-key: \"bank-d-chk\"\n\
+     2020-01-01 open Liabilities:CardE USD\n  simplefin-id: \"ACT-eeee\"\n  simplefin-key: \"bank-e-card\"\n";
+
+/// Both accounts mapped, with opening balances the feed's balances agree
+/// with; `extra` appended.
+fn transfer_ledger(extra: &str) -> String {
+    ledger(&format!(
+        "{TRANSFER_OPENS}2026-10-01 * \"Opening\"\n  Assets:Bank:Checking  800.00 USD\n  \
+         Liabilities:CardE  -300.00 USD\n  Equity:Opening-Balances\n{extra}"
+    ))
+}
+
+/// The `^transfer-…` links in `text`.
+fn transfer_links(text: &str) -> Vec<&str> {
+    text.split_whitespace()
+        .filter(|w| w.starts_with("^transfer-"))
+        .collect()
+}
+
+#[test]
+fn test_transfer_between_mapped_accounts_is_paired_with_a_shared_link() {
+    let dir = Dir::new(&transfer_ledger(""));
+    let run = dir.extract(&transfer_feed(), &[]).ok();
+    let out = run.out();
+    // Two transactions, each on its own date, both against the transfer
+    // account, sharing one link; no Income/Expenses:Unknown.
+    let links = transfer_links(&out);
+    assert_eq!(links.len(), 2, "{out}");
+    assert_eq!(links[0], links[1]);
+    assert_eq!(
+        entries(&out),
+        [
+            format!(
+                "2026-11-26 * \"Payment\" \"ONLINE PAYMENT - THANK YOU\" ^simplefin-bank-e-card/TRN-e1 {}\n \
+                 transacted: 2026-11-26\n Liabilities:CardE 300.00 USD\n Assets:Transfers\n",
+                links[0]
+            ),
+            format!(
+                "2026-11-30 * \"Card E\" \"CARD E EPAYMENT ACH PMT\" ^simplefin-bank-d-chk/TRN-d1 {}\n \
+                 transacted: 2026-11-30\n Assets:Bank:Checking -300.00 USD\n Assets:Transfers\n",
+                links[0]
+            ),
+        ]
+    );
+    run.stderr_has(
+        "note: transfer of 300.00 USD from Assets:Bank:Checking on 2026-11-30 to \
+         Liabilities:CardE on 2026-11-26: both post to Assets:Transfers",
+    );
+    // The ledger with the import checks, and the linked-transit lint finds
+    // the transfer account netting to zero over the pair.
+    dir.append(&run.stdout);
+    assert_eq!(dir.check_with("").code, 0, "{}", dir.check_with("").stderr);
+    let lint = dir.run(&[
+        "lint".into(),
+        "linked-transit".into(),
+        dir.ledger_path().display().to_string(),
+        "--link-prefix".into(),
+        "transfer-".into(),
+        "--account".into(),
+        "Assets:Transfers".into(),
+    ]);
+    assert_eq!(lint.code, 0, "{}", lint.stderr);
+    assert!(
+        lint.stdout
+            .contains("1 matched, 0 mismatch, 0 missing, 0 ambiguous"),
+        "{}",
+        lint.stdout
+    );
+    // A re-run imports nothing and links nothing.
+    let again = dir.extract(&transfer_feed(), &[]).ok();
+    assert!(!again.stderr.contains("note: transfer"), "{}", again.stderr);
+    assert!(!again.stderr.contains("In-place"), "{}", again.stderr);
+}
+
+#[test]
+fn test_transfer_window_and_account_are_configurable() {
+    // Four days apart: outside a 3-day window, so not paired. Unpaired, the
+    // card payment still lands in the transfer account (decision 30) and
+    // the bank debit in Expenses:Unknown.
+    let dir = Dir::new(&transfer_ledger("2020-01-01 open Assets:Clearing\n"));
+    let run = dir
+        .extract(&transfer_feed(), &["--transfer-window", "3"])
+        .ok();
+    let out = run.out();
+    assert!(transfer_links(&out).is_empty(), "{out}");
+    assert!(
+        out.contains(" Liabilities:CardE 300.00 USD\n Assets:Transfers\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(" Assets:Bank:Checking -300.00 USD\n Expenses:Unknown\n"),
+        "{out}"
+    );
+    // Another transfer account, by flag ...
+    let run = dir
+        .extract(&transfer_feed(), &["--transfer-account", "Assets:Clearing"])
+        .ok();
+    assert_eq!(
+        run.out().matches(" Assets:Clearing\n").count(),
+        2,
+        "{}",
+        run.stdout
+    );
+    // ... or by the importers.toml entry, with its window.
+    std::fs::write(
+        dir.dir.path().join("importers.toml"),
+        "[[importers]]\nname = \"bridge\"\ntype = \"simplefin\"\n\
+         transfer_account = \"Assets:Clearing\"\ntransfer_window_days = 3\n",
+    )
+    .unwrap();
+    let run = dir.extract(&transfer_feed(), &[]).ok();
+    let out = run.out();
+    assert!(transfer_links(&out).is_empty(), "{out}");
+    assert!(
+        out.contains(" Liabilities:CardE 300.00 USD\n Assets:Clearing\n"),
+        "{out}"
+    );
+    // The flag outranks the entry.
+    let run = dir
+        .extract(&transfer_feed(), &["--transfer-window", "5"])
+        .ok();
+    assert_eq!(transfer_links(&run.out()).len(), 2, "{}", run.stdout);
+}
+
+#[test]
+fn test_transfer_account_not_opened_is_an_error_naming_the_fix() {
+    let dir = Dir::new(&format!(
+        "2020-01-01 open Expenses:Unknown\n2020-01-01 open Income:Unknown\n{TRANSFER_OPENS}"
+    ));
+    let run = dir.extract(&transfer_feed(), &[]).failed();
+    run.stderr_has(
+        "2 entries post to the transfer account Assets:Transfers (a payment onto a liability, \
+         or a leg of a transfer between two mapped accounts), but ",
+    );
+    run.stderr_has(
+        "does not open it; add `2026-11-26 open Assets:Transfers` (or any earlier date) to the \
+         ledger, or name another account with --transfer-account or `transfer_account` in \
+         importers.toml",
+    );
+    assert_eq!(run.stdout, "");
+}
+
+#[test]
+fn test_transfer_leg_already_in_the_ledger_gains_the_link_in_place() {
+    // The card leg was imported by an earlier run, before the bank leg
+    // posted: the bank leg now pairs with it.
+    let card = "2026-11-26 * \"Payment\" \"ONLINE PAYMENT - THANK YOU\" ^simplefin-bank-e-card/TRN-e1\n  \
+                transacted: 2026-11-26\n  Liabilities:CardE  300.00 USD\n  Assets:Transfers\n";
+    let original = transfer_ledger(card);
+    let dir = Dir::new(&original);
+    let dry = dir.extract(&transfer_feed(), &[]).ok();
+    let links = transfer_links(&dry.stdout);
+    assert_eq!(links.len(), 1, "{}", dry.stdout);
+    let link = links[0];
+    dry.stderr_has(&format!(
+        "+2026-11-26 * \"Payment\" \"ONLINE PAYMENT - THANK YOU\" ^simplefin-bank-e-card/TRN-e1 {link}\n"
+    ));
+    dry.stderr_has("Dry run: ");
+    assert!(
+        !dry.stderr.contains("TRANSFER_EXISTING_CONTRA"),
+        "{}",
+        dry.stderr
+    );
+    assert!(
+        !dry.stderr.contains("posts its contra to"),
+        "{}",
+        dry.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original
+    );
+
+    let run = dir.extract(&transfer_feed(), &["--update-existing"]).ok();
+    run.stderr_has("Updated 1 existing entry in place");
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original.replace(
+            "^simplefin-bank-e-card/TRN-e1\n",
+            &format!("^simplefin-bank-e-card/TRN-e1 {link}\n")
+        )
+    );
+    // The same link a one-run import gives: it depends only on the two ids.
+    let fresh = Dir::new(&transfer_ledger(""))
+        .extract(&transfer_feed(), &[])
+        .ok();
+    assert_eq!(transfer_links(&fresh.stdout), [link, link]);
+    dir.append(&run.stdout);
+    assert_eq!(dir.check_with("").code, 0, "{}", dir.check_with("").stderr);
+
+    // An existing leg whose contra is elsewhere still gains the link, with a
+    // warning: extract never rewrites postings.
+    let dir = Dir::new(&transfer_ledger(
+        &card.replace("  Assets:Transfers", "  Income:Unknown"),
+    ));
+    dir.extract(&transfer_feed(), &[]).ok().stderr_has(
+        "posts its contra to Income:Unknown, not Assets:Transfers; change it to \
+         Assets:Transfers so the transfer nets to zero (extract adds only the link)",
+    );
+}
+
+#[test]
+fn test_default_contra_by_account_type_and_its_override() {
+    // Only the card is mapped: its payment has no partner, and still goes to
+    // the transfer account, not Income:Unknown (decision 30).
+    let card_only = "2020-01-01 open Liabilities:CardE USD\n  simplefin-id: \"ACT-eeee\"\n  \
+                     simplefin-key: \"bank-e-card\"\n";
+    let run = Dir::new(&ledger(card_only))
+        .extract(&transfer_feed(), &[])
+        .ok();
+    assert!(
+        run.out()
+            .contains(" Liabilities:CardE 300.00 USD\n Assets:Transfers\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(transfer_links(&run.stdout).is_empty(), "{}", run.stdout);
+    // The account's own override wins over the default.
+    let run = Dir::new(&ledger(&format!(
+        "{card_only}  simplefin-default-credit: Income:Refunds\n2020-01-01 open Income:Refunds\n"
+    )))
+    .extract(&transfer_feed(), &[])
+    .ok();
+    assert!(
+        run.out()
+            .contains(" Liabilities:CardE 300.00 USD\n Income:Refunds\n"),
+        "{}",
+        run.stdout
+    );
+    // An override naming an account the ledger does not open is refused.
+    let run = Dir::new(&ledger(&format!(
+        "{card_only}  simplefin-default-debit: Expenses:Nowhere\n"
+    )))
+    .extract(&transfer_feed(), &[])
+    .failed();
+    run.stderr_has(
+        "Liabilities:CardE: `simplefin-default-debit: Expenses:Nowhere` names an account the \
+         ledger does not open",
+    );
+}
+
+#[test]
+fn test_sole_text_match_gains_the_feed_link_with_update_existing() {
+    // Finding 10: an unlinked same-day entry for TRN-a1, matched by date,
+    // amount and text.
+    let grocer = "2026-11-27 * \"Grocer\" \"GROCER 12\"\n  Assets:Bank:Checking  -25.00 USD\n  \
+                  Expenses:Unknown\n";
+    let original = near_date_ledger(grocer);
+    let dir = Dir::new(&original);
+    let dry = dir.extract(&near_date_feed(), &[]).ok();
+    dry.stderr_has("+2026-11-27 * \"Grocer\" \"GROCER 12\" ^simplefin-bank-a-chk/TRN-a1\n");
+    dry.stderr_has("In-place updates of 1 existing entry");
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original
+    );
+    dir.extract(&near_date_feed(), &["--update-existing"])
+        .ok()
+        .stderr_has("Updated 1 existing entry in place");
+    // Only the link changed; the next run matches it by id.
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        original.replace(
+            "\"GROCER 12\"\n",
+            "\"GROCER 12\" ^simplefin-bank-a-chk/TRN-a1\n"
+        )
+    );
+    dir.extract(&near_date_feed(), &[])
+        .ok()
+        .stderr_has("Assets:Bank:Checking: 1 already imported (id link)");
+
+    // Two entries of that money that day: which one is TRN-a1 is a guess,
+    // so neither is linked. The near-dated one is never linked either.
+    let ambiguous = near_date_ledger(&format!(
+        "{grocer}2026-11-27 * \"Bakery\"\n  Assets:Bank:Checking  -25.00 USD\n  Expenses:Unknown\n"
+    ));
+    let dir = Dir::new(&ambiguous);
+    let run = dir.extract(&near_date_feed(), &["--update-existing"]).ok();
+    assert!(!run.stderr.contains("In-place"), "{}", run.stderr);
+    assert_eq!(
+        std::fs::read_to_string(dir.ledger_path()).unwrap(),
+        ambiguous
+    );
+}
+
+#[test]
+fn test_balance_mismatch_says_whether_it_is_before_or_inside_the_window() {
+    // The checking feed: 1000.00 on 2026-12-09 after -25.00 on 2026-11-27,
+    // so it implies 1025.00 on 2026-11-26. Opened with 1000.00 instead, the
+    // ledger is off before the window.
+    let before = near_date_ledger("").replace(
+        "Assets:Bank:Checking  1025.00 USD",
+        "Assets:Bank:Checking  1000.00 USD",
+    );
+    Dir::new(&before)
+        .extract(&near_date_feed(), &[])
+        .ok()
+        .stderr_has(
+            "(difference -25.00); a feed balance is only checked, never asserted. The -25.00 \
+             USD difference is before the feed window (entries before 2026-11-27 are missing; \
+             only a statement can settle this: the ledger holds 1000.00 USD on 2026-11-26, the \
+             feed implies 1025.00 USD)\n",
+        );
+    // Right before the window, but an extra entry inside it.
+    let inside = near_date_ledger(
+        "2026-11-28 * \"ATM\"\n  Assets:Bank:Checking  -10.00 USD\n  Expenses:Unknown\n",
+    );
+    Dir::new(&inside)
+        .extract(&near_date_feed(), &[])
+        .ok()
+        .stderr_has(
+            "(difference -10.00); a feed balance is only checked, never asserted. The \
+             difference arises inside the feed window, from 2026-11-27 (an import or matching \
+             problem): on 2026-11-26 the ledger agrees with the 1025.00 USD the feed implies\n",
+        );
 }

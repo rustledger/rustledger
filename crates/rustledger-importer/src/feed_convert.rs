@@ -25,9 +25,15 @@
 //! - **Memo** as `memo:` metadata, only when it adds something: non-empty
 //!   and different from both the description and the payee
 //!   ([`memo_worth_keeping`]).
-//! - **Contra account**: the first rule that matches (`importers.toml`
-//!   mappings, the merchant dictionary), else the default expense or income
-//!   account by sign.
+//! - **Contra account** ([`ContraSource`]): the first rule that matches
+//!   (`importers.toml` mappings, the merchant dictionary); else the
+//!   account's own `simplefin-default-credit:` (money in) or
+//!   `simplefin-default-debit:` (money out); else by the account's type
+//!   (decision 30): money coming in to a liability is a payment, so it goes
+//!   to the transfer account ([`ConvertOptions::transfer_account`]); every
+//!   other amount to the default income (in) or expense (out) account. A
+//!   caller that pairs the two legs of a transfer replaces any contra but a
+//!   rule's with the transfer account.
 //! - **Pending** transactions are skipped unless
 //!   [`ConvertOptions::include_pending`]; kept, they are flagged `!` and
 //!   dated by their purchase date, since they have not posted, and
@@ -91,11 +97,20 @@ pub struct ConvertOptions {
     pub default_expense: String,
     /// The contra account for money in when no rule matches.
     pub default_income: String,
+    /// The contra account for a payment onto a liability (money in) when no
+    /// rule or override says otherwise, and for each leg of a transfer.
+    pub transfer_account: String,
+    /// The ledger's account roots, to tell a liability by
+    /// (`option "name_liabilities"`).
+    pub account_types: rustledger_core::AccountTypes,
 }
 
 impl ConvertOptions {
     /// Options with the defaults: pending skipped, a stale threshold of
-    /// [`DEFAULT_STALE_AFTER_DAYS`], `Expenses:Unknown` / `Income:Unknown`.
+    /// [`DEFAULT_STALE_AFTER_DAYS`], `Expenses:Unknown` / `Income:Unknown`,
+    /// the transfer account
+    /// [`DEFAULT_TRANSFER_ACCOUNT`](rustledger_ops::feed::DEFAULT_TRANSFER_ACCOUNT)
+    /// and the default account roots.
     #[must_use]
     pub fn new(time_zone: jiff::tz::TimeZone, today: NaiveDate) -> Self {
         Self {
@@ -105,6 +120,8 @@ impl ConvertOptions {
             stale_after_days: DEFAULT_STALE_AFTER_DAYS,
             default_expense: "Expenses:Unknown".to_string(),
             default_income: "Income:Unknown".to_string(),
+            transfer_account: rustledger_ops::feed::DEFAULT_TRANSFER_ACCOUNT.to_string(),
+            account_types: rustledger_core::AccountTypes::default(),
         }
     }
 }
@@ -116,8 +133,12 @@ pub enum NoteKind {
     SourceError,
     /// A message the source sent for the user.
     SourceMessage,
-    /// A source account no ledger account maps.
+    /// The source accounts no ledger account maps: one note naming them
+    /// all, the same every run until they are mapped or ignored.
     Unmapped,
+    /// One source account no ledger account maps, with what to add to its
+    /// `open` (a caller lists these on request, e.g. under `-v`).
+    UnmappedAccount,
     /// A mapped account the snapshot does not include.
     NotRefreshed,
     /// A source account mapped to an ignored or closed ledger account.
@@ -148,6 +169,7 @@ impl NoteKind {
             Self::SourceError => "FEED_SOURCE_ERROR",
             Self::SourceMessage => "FEED_SOURCE_MESSAGE",
             Self::Unmapped => "FEED_ACCOUNT_UNMAPPED",
+            Self::UnmappedAccount => "FEED_ACCOUNT_UNMAPPED_DETAIL",
             Self::NotRefreshed => "FEED_ACCOUNT_NOT_REFRESHED",
             Self::Excluded => "FEED_ACCOUNT_EXCLUDED",
             Self::PendingSkipped => "FEED_PENDING_SKIPPED",
@@ -168,6 +190,7 @@ impl NoteKind {
         !matches!(
             self,
             Self::Excluded
+                | Self::UnmappedAccount
                 | Self::PendingSkipped
                 | Self::ZeroSkipped
                 | Self::InformationSkipped
@@ -189,6 +212,17 @@ pub struct FeedNote {
     pub message: String,
 }
 
+/// Where a converted entry's contra account came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContraSource {
+    /// A rule (`importers.toml` mappings, the merchant dictionary).
+    Rule,
+    /// The account's `simplefin-default-credit:` / `simplefin-default-debit:`.
+    Override,
+    /// The default by the account's type and the amount's sign.
+    Default,
+}
+
 /// One converted entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedEntry {
@@ -196,6 +230,10 @@ pub struct FeedEntry {
     pub account: String,
     /// The entry (a transaction).
     pub directive: Directive,
+    /// Where its contra account came from: anything but a rule's may be
+    /// replaced by the transfer account when the entry is one leg of a
+    /// transfer.
+    pub contra: ContraSource,
 }
 
 /// The result of [`feed_to_entries`].
@@ -210,6 +248,39 @@ pub struct FeedConversion {
     /// Errors: an account that cannot be converted (no currency). The
     /// caller must not write a partial import while there are any.
     pub errors: Vec<String>,
+}
+
+/// The contra account of a feed transaction of `amount` on `mapped` (see
+/// the module docs): a rule's match, else the account's override, else the
+/// default by type (decision 30).
+fn contra_for(
+    rule: Option<rustledger_ops::categorize::RuleMatch>,
+    mapped: &rustledger_ops::feed::FeedAccount,
+    amount: Decimal,
+    options: &ConvertOptions,
+) -> (String, ContraSource) {
+    if let Some(m) = rule {
+        return (m.account, ContraSource::Rule);
+    }
+    let money_in = amount > Decimal::ZERO;
+    let own = if money_in {
+        &mapped.default_credit
+    } else {
+        &mapped.default_debit
+    };
+    if let Some(account) = own {
+        return (account.clone(), ContraSource::Override);
+    }
+    let liability = options.account_types.kind(&mapped.account)
+        == Some(rustledger_core::AccountTypeKind::Liabilities);
+    let account = if money_in && liability {
+        &options.transfer_account
+    } else if money_in {
+        &options.default_income
+    } else {
+        &options.default_expense
+    };
+    (account.clone(), ContraSource::Default)
 }
 
 /// Convert a feed snapshot to entries for the accounts `map` maps (see the
@@ -271,6 +342,7 @@ pub fn feed_to_entries(
     let mut accounts: Vec<&crate::feed_record::FeedAccountRecord> =
         snapshot.accounts.iter().collect();
     accounts.sort_by(|a, b| a.key.account.cmp(&b.key.account));
+    let mut unmapped: Vec<String> = Vec::new();
     for record in accounts {
         let id = &record.key.account;
         let named = match &record.name {
@@ -293,8 +365,9 @@ pub fn feed_to_entries(
                     ),
                 ));
             } else {
+                unmapped.push(named.clone());
                 out.notes.push(note(
-                    NoteKind::Unmapped,
+                    NoteKind::UnmappedAccount,
                     None,
                     None,
                     format!(
@@ -420,18 +493,12 @@ pub fn feed_to_entries(
                 ));
             }
             let amount = t.amount * sign;
-            let contra = rules
-                .and_then(|r| r.categorize(t.payee.as_deref(), &t.description))
-                .map_or_else(
-                    || {
-                        if amount < Decimal::ZERO {
-                            options.default_expense.clone()
-                        } else {
-                            options.default_income.clone()
-                        }
-                    },
-                    |m| m.account,
-                );
+            let (contra, contra_source) = contra_for(
+                rules.and_then(|r| r.categorize(t.payee.as_deref(), &t.description)),
+                mapped,
+                amount,
+                options,
+            );
             let mut txn = Transaction::new(date, t.description.as_str())
                 .with_flag(flag)
                 .with_synthesized_posting(Posting::new(account, Amount::new(amount, &currency)))
@@ -492,6 +559,7 @@ pub fn feed_to_entries(
                 FeedEntry {
                     account: account.to_string(),
                     directive,
+                    contra: contra_source,
                 },
             ));
         }
@@ -559,6 +627,20 @@ pub fn feed_to_entries(
                 date,
             });
         }
+    }
+    if !unmapped.is_empty() {
+        out.notes.push(note(
+            NoteKind::Unmapped,
+            None,
+            None,
+            format!(
+                "{} {} account(s) not mapped: {}; add `{}-ignore: TRUE` to silence",
+                unmapped.len(),
+                map.source,
+                unmapped.join(", "),
+                map.source,
+            ),
+        ));
     }
 
     // Mapped accounts the snapshot left out: not refreshed, which says
@@ -724,6 +806,64 @@ mod tests {
             unreachable!()
         };
         t.meta.get(MEMO_KEY).cloned()
+    }
+
+    #[test]
+    fn test_contra_for_defaults_by_type_overrides_and_rules() {
+        let options = ConvertOptions::new(jiff::tz::TimeZone::UTC, "2026-12-10".parse().unwrap());
+        let account = |name: &str| rustledger_ops::feed::FeedAccount {
+            account: name.to_string(),
+            source_id: "ACT-1".into(),
+            key: "k".into(),
+            invert: false,
+            currency: None,
+            default_credit: None,
+            default_debit: None,
+        };
+        let (card, bank) = (account("Liabilities:Card"), account("Assets:Bank"));
+        let contra = |a: &rustledger_ops::feed::FeedAccount, cents: i64| {
+            contra_for(None, a, Decimal::new(cents, 2), &options)
+        };
+        // Decision 30: a payment onto a liability is a transfer; a charge an
+        // expense; on an asset, money in is income and out an expense.
+        assert_eq!(
+            contra(&card, 30000),
+            ("Assets:Transfers".to_string(), ContraSource::Default)
+        );
+        assert_eq!(contra(&card, -500).0, "Expenses:Unknown");
+        assert_eq!(contra(&bank, 30000).0, "Income:Unknown");
+        assert_eq!(contra(&bank, -500).0, "Expenses:Unknown");
+        // `option "name_liabilities"` decides what a liability is.
+        let mut renamed = options.clone();
+        renamed.account_types.liabilities = "Schulden".into();
+        assert_eq!(
+            contra_for(None, &account("Schulden:Karte"), Decimal::ONE, &renamed).0,
+            "Assets:Transfers"
+        );
+        assert_eq!(
+            contra_for(None, &card, Decimal::ONE, &renamed).0,
+            "Income:Unknown"
+        );
+        // The account's own overrides come next ...
+        let mut own = card;
+        own.default_credit = Some("Income:Refunds".into());
+        own.default_debit = Some("Expenses:Card".into());
+        assert_eq!(
+            contra(&own, 30000),
+            ("Income:Refunds".to_string(), ContraSource::Override)
+        );
+        assert_eq!(contra(&own, -500).0, "Expenses:Card");
+        // ... and a rule wins over both.
+        let rule = rustledger_ops::categorize::RuleMatch {
+            account: "Expenses:Fees".into(),
+            rule_name: None,
+            method: rustledger_ops::enrichment::CategorizationMethod::Rule,
+            confidence: 1.0,
+        };
+        assert_eq!(
+            contra_for(Some(rule), &own, Decimal::ONE, &options),
+            ("Expenses:Fees".to_string(), ContraSource::Rule)
+        );
     }
 
     #[test]

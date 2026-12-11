@@ -666,6 +666,50 @@ pub fn find_import_duplicates(
         .collect()
 }
 
+/// For each of `dups`, whether its pairing is the only one possible on the
+/// money.
+///
+/// `dups` are as [`find_import_duplicates`] returned them for the same
+/// `new`, `existing` and `account`. A pairing is sole when no other existing
+/// transaction has the new
+/// one's date, account, commodity and amount, and no other new transaction
+/// has the existing one's. Text plays no part, so two same-day charges of
+/// one amount are never sole, however different their text: which entry is
+/// which is then a guess, and a caller must not make the guess permanent
+/// (decision 31: only a sole text match gains the feed link).
+#[must_use]
+pub fn sole_matches(
+    new: &[&Transaction],
+    existing: &[&Transaction],
+    account: Option<&str>,
+    dups: &[ImportDuplicate],
+) -> Vec<bool> {
+    let scoped = Index::build(existing, account);
+    let new_keys = new_keys(new, account);
+    let mut new_by_amount: HashMap<&AmountKey<'_>, Vec<usize>> = HashMap::default();
+    for (i, key) in new_keys.iter().enumerate() {
+        for a in key.iter().flat_map(|(k, _)| &k.amounts) {
+            new_by_amount.entry(a).or_default().push(i);
+        }
+    }
+    let others = |buckets: &mut dyn Iterator<Item = &Vec<usize>>, me: usize| {
+        buckets.flatten().any(|&i| i != me)
+    };
+    dups.iter()
+        .map(|d| {
+            let Some(Some((key, true))) = new_keys.get(d.new_index) else {
+                return false;
+            };
+            let Some(Some(ek)) = scoped.keys.get(d.existing_index) else {
+                return false;
+            };
+            let mut existing_rivals = key.amounts.iter().filter_map(|a| scoped.by_amount.get(a));
+            let mut new_rivals = ek.amounts.iter().filter_map(|a| new_by_amount.get(a));
+            !others(&mut existing_rivals, d.existing_index) && !others(&mut new_rivals, d.new_index)
+        })
+        .collect()
+}
+
 /// Each new transaction's key, and whether it is in the importer's scope:
 /// one that never touches `account` (a WASM importer may post elsewhere) is
 /// keyed unscoped, by its first posting, instead of escaping dedup.
@@ -2155,5 +2199,38 @@ mod tests {
         let near = txn("2026-11-19", "B", BANK, "-60.00", "USD", &[]);
         let dups = import_with_tolerance(std::slice::from_ref(&feed), &[far, near], 3);
         assert_eq!(dups[0].existing_index, 1);
+    }
+
+    #[test]
+    fn test_sole_matches_flags_a_bucket_shared_by_two() {
+        let txn = |date: &str, text: &str, cents: i64| {
+            Transaction::new(date.parse().unwrap(), text)
+                .with_synthesized_posting(rustledger_core::Posting::new(
+                    "Assets:Bank",
+                    rustledger_core::Amount::new(Decimal::new(cents, 2), "USD"),
+                ))
+                .with_synthesized_posting(rustledger_core::Posting::auto("Expenses:Food"))
+        };
+        let grocer = txn("2026-11-27", "Grocer", -2500);
+        let booked = txn("2026-11-27", "Grocer", -2500);
+        let config = FuzzyDedupConfig::default();
+        let account = Some("Assets:Bank");
+        let dups = find_import_duplicates(&[&grocer], &[&booked], account, &config);
+        assert_eq!(sole_matches(&[&grocer], &[&booked], account, &dups), [true]);
+        // A second entry of the same money that day: which is which is a guess.
+        let other = txn("2026-11-27", "Bakery", -2500);
+        let dups = find_import_duplicates(&[&grocer], &[&booked, &other], account, &config);
+        assert_eq!(dups.len(), 1);
+        assert_eq!(
+            sole_matches(&[&grocer], &[&booked, &other], account, &dups),
+            [false]
+        );
+        // Likewise two new rows of that money.
+        let bakery = txn("2026-11-27", "Bakery", -2500);
+        let dups = find_import_duplicates(&[&grocer, &bakery], &[&booked], account, &config);
+        assert_eq!(
+            sole_matches(&[&grocer, &bakery], &[&booked], account, &dups),
+            [false]
+        );
     }
 }

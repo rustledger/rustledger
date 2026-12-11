@@ -16,10 +16,14 @@
 //! 3. convert the snapshot to provisional entries
 //!    ([`rustledger_importer::feed_convert::feed_to_entries`]);
 //! 4. apply payee rewrites, drop what `--existing` already holds (per ledger
-//!    account), and suggest categories, as for any statement;
+//!    account), pair the legs of transfers between mapped accounts
+//!    ([`rustledger_ops::feed::pair_feed_transfers`], decision 29), and
+//!    suggest categories, as for any statement;
 //! 5. check each fresh feed balance against the ledger with this import, as a
 //!    warning only ([`rustledger_ops::feed::check_soft_balance`]): a feed
-//!    never writes a `balance` assertion.
+//!    never writes a `balance` assertion. A mismatch says whether it arises
+//!    before the feed's window or inside it
+//!    ([`rustledger_ops::feed::locate_balance_difference`]).
 
 use super::{
     Args, ImporterEntry, Messages, find_importers_config, ledger_profile, ledgers::Ledgers,
@@ -27,13 +31,17 @@ use super::{
 };
 use crate::cmd::report_cmd::Diagnostic;
 use anyhow::{Context, Result, anyhow, bail};
-use rustledger_core::Directive;
-use rustledger_importer::feed_convert::{ConvertOptions, feed_to_entries};
+use rustledger_core::{Directive, Transaction};
+use rustledger_importer::feed_convert::{ContraSource, ConvertOptions, NoteKind, feed_to_entries};
 use rustledger_importer::simplefin::{self, Detected};
 use rustledger_importer::toml_entry::EntryFormat;
 use rustledger_loader::source_edit::FileEdit;
-use rustledger_ops::feed::{FeedAccountMap, SIMPLEFIN_SOURCE, check_soft_balance, feed_update};
+use rustledger_ops::feed::{
+    FeedAccountMap, SIMPLEFIN_SOURCE, TransferLeg, check_soft_balance, feed_update,
+    locate_balance_difference, pair_feed_transfers,
+};
 use rustledger_parser::header_edit::FlagChange;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -243,7 +251,7 @@ pub(super) fn run<W: Write>(
              `open` directives; pass the ledger with --existing (or --ledger)"
             )
         })?;
-    let map = {
+    let (map, account_types, opened) = {
         let ledger = ledgers
             .get(map_path)
             .as_ref()
@@ -261,9 +269,21 @@ pub(super) fn run<W: Write>(
                 first.message
             );
         }
-        FeedAccountMap::from_directives(
-            SIMPLEFIN_SOURCE,
-            ledger.directives.iter().map(|s| &s.value),
+        let opened: BTreeSet<String> = ledger
+            .directives
+            .iter()
+            .filter_map(|s| match &s.value {
+                Directive::Open(o) => Some(o.account.as_str().to_string()),
+                _ => None,
+            })
+            .collect();
+        (
+            FeedAccountMap::from_directives(
+                SIMPLEFIN_SOURCE,
+                ledger.directives.iter().map(|s| &s.value),
+            ),
+            ledger.options.to_account_types(),
+            opened,
         )
     };
     if !map.problems.is_empty() {
@@ -309,18 +329,40 @@ pub(super) fn run<W: Write>(
     if let Some(account) = &csv.default_income {
         options.default_income.clone_from(account);
     }
+    if let Some(account) = args
+        .transfer_account
+        .as_ref()
+        .or_else(|| entry.and_then(|e| e.transfer_account.as_ref()))
+    {
+        options.transfer_account.clone_from(account);
+    }
+    options.account_types = account_types;
+    let transfer_window = args
+        .transfer_window
+        .or_else(|| entry.and_then(|e| e.transfer_window_days))
+        .unwrap_or(rustledger_ops::feed::DEFAULT_TRANSFER_WINDOW_DAYS);
 
     let conversion = feed_to_entries(&snapshot, &map, &options, Some(&rules));
     for note in &conversion.notes {
+        // The unmapped accounts are one line, the same every run; `-v` lists
+        // each with what to add to import it (finding 12).
+        if note.kind == NoteKind::UnmappedAccount && !args.verbose {
+            continue;
+        }
         if note.kind.is_warning() {
+            let message = if note.kind == NoteKind::Unmapped && !args.verbose {
+                format!("{}; -v lists what to add to import each", note.message)
+            } else {
+                note.message.clone()
+            };
             err_out.emit_as(
                 Diagnostic {
                     code: Some(note.kind.code().to_string()),
                     date: note.date,
                     account: note.account.clone(),
-                    ..Diagnostic::message(note.message.clone())
+                    ..Diagnostic::message(message.clone())
                 },
-                format_args!("warning: {}", note.message),
+                format_args!("warning: {message}"),
             );
         } else {
             let _ = writeln!(err_out, "note: {}", note.message);
@@ -333,12 +375,35 @@ pub(super) fn run<W: Write>(
         );
     }
 
+    // Every posted transaction the feed reports, per account, before dedup:
+    // what the feed's balance implies the ledger held before its window.
+    let mut posted: BTreeMap<String, Vec<(rustledger_core::NaiveDate, rust_decimal::Decimal)>> =
+        BTreeMap::new();
+    for e in &conversion.entries {
+        if let Directive::Transaction(t) = &e.directive
+            && t.flag == '*'
+            && let Some(number) = t
+                .postings
+                .first()
+                .and_then(|p| p.units.as_ref())
+                .and_then(rustledger_core::IncompleteAmount::number)
+        {
+            posted
+                .entry(e.account.clone())
+                .or_default()
+                .push((t.date, number));
+        }
+    }
+
     let payee_rules = resolve_payee_rules(args, entry.map(|e| e.name.as_str()), err_out)?;
-    let (accounts, mut directives): (Vec<String>, Vec<Directive>) = conversion
-        .entries
-        .into_iter()
-        .map(|e| (e.account, e.directive))
-        .unzip();
+    let mut accounts: Vec<String> = Vec::with_capacity(conversion.entries.len());
+    let mut directives: Vec<Directive> = Vec::with_capacity(conversion.entries.len());
+    let mut contras: Vec<ContraSource> = Vec::with_capacity(conversion.entries.len());
+    for e in conversion.entries {
+        accounts.push(e.account);
+        directives.push(e.directive);
+        contras.push(e.contra);
+    }
     payee_rules.apply(&mut directives);
 
     // The ledger the balances are checked against: the one dedup reads, else
@@ -393,12 +458,12 @@ pub(super) fn run<W: Write>(
             err_out,
         );
         let mut entry_edits: Vec<rustledger_loader::source_edit::EntryEdit> = Vec::new();
-        for (i, m) in &found.matches {
+        for (i, m, sole) in &found.matches {
             let Directive::Transaction(new) = &directives[*i] else {
                 continue;
             };
             let old = &existing.transactions[m.existing_index];
-            if let Some(update) = feed_update(new, old, &m.reason) {
+            if let Some(update) = feed_update(new, old, &m.reason, *sole) {
                 entry_edits.push(rustledger_loader::source_edit::EntryEdit {
                     index: existing_at[m.existing_index],
                     date: update.date,
@@ -412,17 +477,47 @@ pub(super) fn run<W: Write>(
             }
         }
         let dropped = found.dropped;
+        let kept_contras: Vec<ContraSource> = contras
+            .iter()
+            .zip(&dropped)
+            .filter_map(|(c, gone)| (!gone).then_some(*c))
+            .collect();
+        let mut kept: Vec<Directive> = directives
+            .into_iter()
+            .zip(dropped)
+            .filter_map(|(d, gone)| (!gone).then_some(d))
+            .collect();
+        // Decision 29: the other leg of a transfer may already be in the
+        // ledger; it gains the shared link in place, like any update.
+        for (at, link) in pair_transfers(
+            &map,
+            &mut kept,
+            &kept_contras,
+            &existing.transactions,
+            &locations,
+            &options.transfer_account,
+            transfer_window,
+            err_out,
+        ) {
+            let index = existing_at[at];
+            match entry_edits.iter_mut().find(|e| e.index == index) {
+                Some(e) if !e.links.contains(&link) => e.links.push(link),
+                Some(_) => {}
+                None => entry_edits.push(rustledger_loader::source_edit::EntryEdit {
+                    index,
+                    date: None,
+                    flag: None,
+                    links: vec![link],
+                    remove_meta: Vec::new(),
+                }),
+            }
+        }
         updates = rustledger_loader::source_edit::plan_edits(
             &ledger.directives,
             &ledger.source_map,
             &entry_edits,
         )
         .context("cannot plan the in-place updates of the --existing ledger")?;
-        let mut kept: Vec<Directive> = directives
-            .into_iter()
-            .zip(dropped)
-            .filter_map(|(d, gone)| (!gone).then_some(d))
-            .collect();
         if args.suggest_categories {
             suggest::apply_ml_suggestions_with_summary(
                 &mut kept,
@@ -436,8 +531,47 @@ pub(super) fn run<W: Write>(
         }
         kept
     } else {
+        let mut directives = directives;
+        let _ = pair_transfers(
+            &map,
+            &mut directives,
+            &contras,
+            &[],
+            &[],
+            &options.transfer_account,
+            transfer_window,
+            err_out,
+        );
         directives
     };
+
+    // The transfer account must be one the ledger opens, or every entry
+    // written to it fails `check`.
+    let transfer = options.transfer_account.as_str();
+    let on_transfer: Vec<rustledger_core::NaiveDate> = directives
+        .iter()
+        .filter_map(|d| match d {
+            Directive::Transaction(t)
+                if t.postings.iter().any(|p| p.account.as_str() == transfer) =>
+            {
+                Some(t.date)
+            }
+            _ => None,
+        })
+        .collect();
+    if let Some(first) = on_transfer.iter().min()
+        && !opened.contains(transfer)
+    {
+        bail!(
+            "{} entr{} post to the transfer account {transfer} (a payment onto a liability, or \
+             a leg of a transfer between two mapped accounts), but {} does not open it; add \
+             `{first} open {transfer}` (or any earlier date) to the ledger, or name another \
+             account with --transfer-account or `transfer_account` in importers.toml",
+            on_transfer.len(),
+            if on_transfer.len() == 1 { "y" } else { "ies" },
+            map_path.display()
+        );
+    }
 
     // The soft balance checks, against the ledger with this import. When
     // nothing new is written, it is the ledger as it stands.
@@ -468,10 +602,23 @@ pub(super) fn run<W: Write>(
                     check.ledger, balance.currency, balance.account, balance.date
                 )
             };
+            let located = posted.get(&balance.account).and_then(|p| {
+                locate_balance_difference(
+                    balance,
+                    &check,
+                    p,
+                    balance_view.iter().chain(directives.iter()),
+                )
+            });
             let message = format!(
                 "{holds}, but the feed says {} {} (difference {}); a feed balance is only \
-                 checked, never asserted",
-                balance.amount, balance.currency, check.difference
+                 checked, never asserted{}",
+                balance.amount,
+                balance.currency,
+                check.difference,
+                located
+                    .map(|l| where_the_difference_arises(&l, &balance.currency))
+                    .unwrap_or_default()
             );
             err_out.emit_as(
                 Diagnostic {
@@ -498,6 +645,168 @@ pub(super) fn run<W: Write>(
     }
     write_directives(args, &directives, file, out, err_out)
         .with_context(|| format!("writing the entries from {}", file.display()))
+}
+
+/// Where a balance mismatch arises (finding 11), as a clause to append to
+/// the warning: before the feed's window, inside it, or partly each.
+fn where_the_difference_arises(
+    l: &rustledger_ops::feed::DifferenceLocation,
+    currency: &str,
+) -> String {
+    let start = l.window_start;
+    let eve = start
+        .yesterday()
+        .map_or_else(|_| format!("before {start}"), |d| d.to_string());
+    let before_text = format!(
+        "entries before {start} are missing; only a statement can settle this: the ledger \
+         holds {} {currency} on {eve}, the feed implies {} {currency}",
+        l.ledger_opening, l.implied_opening
+    );
+    match (l.before_agrees, l.inside_agrees) {
+        (false, true) => format!(
+            ". The {} {currency} difference is before the feed window ({before_text})",
+            l.before
+        ),
+        (true, _) => format!(
+            ". The difference arises inside the feed window, from {start} (an import or \
+             matching problem): on {eve} the ledger agrees with the {} {currency} the feed \
+             implies",
+            l.implied_opening
+        ),
+        (false, false) => format!(
+            ". {} {currency} of it is before the feed window ({before_text}), and {} \
+             {currency} arises inside it (an import or matching problem)",
+            l.before, l.inside
+        ),
+    }
+}
+
+/// Pair the legs of transfers between mapped accounts in `directives` (and
+/// with `existing`), decision 29: each new leg's contra becomes the transfer
+/// account and both legs get the shared `^transfer-…` link. A leg a rule
+/// categorized is left alone. Returns the existing legs to link in place
+/// (index into `existing`, link), for the caller's header edits.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "both callers pass the same pieces of the run"
+)]
+fn pair_transfers(
+    map: &FeedAccountMap,
+    directives: &mut [Directive],
+    contras: &[ContraSource],
+    existing: &[Transaction],
+    locations: &[String],
+    transfer_account: &str,
+    window_days: u32,
+    err_out: &mut Messages<'_>,
+) -> Vec<(usize, String)> {
+    let candidates: Vec<usize> = (0..directives.len())
+        .filter(|&i| {
+            contras.get(i).is_some_and(|c| *c != ContraSource::Rule)
+                && matches!(directives[i], Directive::Transaction(_))
+        })
+        .collect();
+    let new: Vec<&Transaction> = candidates
+        .iter()
+        .filter_map(|&i| match &directives[i] {
+            Directive::Transaction(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let existing_refs: Vec<&Transaction> = existing.iter().collect();
+    let pairs = pair_feed_transfers(map, &new, &existing_refs, window_days);
+
+    let mut new_links: Vec<(usize, String)> = Vec::new();
+    let mut existing_links: Vec<(usize, String)> = Vec::new();
+    for p in &pairs {
+        let txn = |leg: TransferLeg| match leg {
+            TransferLeg::New(k) => new[k],
+            TransferLeg::Existing(e) => &existing[e],
+        };
+        let describe = |leg: TransferLeg| {
+            let t = txn(leg);
+            let account = t.postings.first().map_or("", |p| p.account.as_str());
+            match leg {
+                TransferLeg::New(_) => format!("{account} on {}", t.date),
+                TransferLeg::Existing(e) => format!(
+                    "{account} on {} (existing entry{})",
+                    t.date,
+                    locations
+                        .get(e)
+                        .filter(|l| !l.is_empty())
+                        .map(|l| format!(" at {l}"))
+                        .unwrap_or_default()
+                ),
+            }
+        };
+        let amount = txn(p.to)
+            .postings
+            .first()
+            .and_then(|q| q.units.as_ref())
+            .map(|u| {
+                format!(
+                    "{} {}",
+                    u.number().unwrap_or_default(),
+                    u.currency().unwrap_or_default()
+                )
+            })
+            .unwrap_or_default();
+        let _ = writeln!(
+            err_out,
+            "note: transfer of {amount} from {} to {}: both post to {transfer_account}, \
+             linked ^{}",
+            describe(p.from),
+            describe(p.to),
+            p.link
+        );
+        for leg in [p.from, p.to] {
+            match leg {
+                TransferLeg::New(k) => new_links.push((candidates[k], p.link.clone())),
+                TransferLeg::Existing(e) => {
+                    existing_links.push((e, p.link.clone()));
+                    // The existing leg keeps its postings; if its contra is not
+                    // the transfer account, the account cannot net to zero.
+                    let t = &existing[e];
+                    if let Some(other) = t
+                        .postings
+                        .iter()
+                        .skip(1)
+                        .map(|q| q.account.as_str())
+                        .find(|a| *a != transfer_account)
+                    {
+                        let message = format!(
+                            "the existing leg {} posts its contra to {other}, not \
+                             {transfer_account}; change it to {transfer_account} so the \
+                             transfer nets to zero (extract adds only the link)",
+                            describe(leg)
+                        );
+                        err_out.emit_as(
+                            Diagnostic {
+                                code: Some(warning_codes::TRANSFER_EXISTING_CONTRA.to_string()),
+                                date: Some(t.date),
+                                account: t.postings.first().map(|q| q.account.as_str().to_string()),
+                                ..Diagnostic::message(message.clone())
+                            },
+                            format_args!("warning: {message}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    drop(new);
+    for (i, link) in new_links {
+        if let Directive::Transaction(t) = &mut directives[i] {
+            t.links_mut()
+                .insert(rustledger_core::Link::from(link.as_str()));
+            if let Some(contra) = t.postings.get_mut(1) {
+                *contra = rustledger_core::Spanned::synthesized(rustledger_core::Posting::auto(
+                    transfer_account,
+                ));
+            }
+        }
+    }
+    existing_links
 }
 
 /// Show the in-place updates of the `--existing` ledger as a unified diff,
@@ -532,7 +841,7 @@ fn show_or_apply_updates(
     let entries: usize = updates.iter().map(|e| e.edit.outcomes.len()).sum();
     let _ = writeln!(
         err_out,
-        "In-place updates of {entries} existing entr{} (the facts the bank owns: date, `!` -> `*`, the new feed link, the pending marker):",
+        "In-place updates of {entries} existing entr{} (the facts the bank owns: date, `!` -> `*`, the new feed or transfer link, the pending marker):",
         if entries == 1 { "y" } else { "ies" }
     );
     for e in updates {

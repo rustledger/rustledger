@@ -7,6 +7,7 @@ option "operating_currency" "USD"
 2026-01-01 open Equity:Opening-Balances
 2026-01-01 open Expenses:Unknown
 2026-01-01 open Income:Unknown
+2026-01-01 open Assets:Transfers
 
 2026-01-01 open Assets:Bank:Checking USD
   simplefin-id: "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"

@@ -372,16 +372,104 @@ pub(super) fn run<W: Write>(
         if let Some(warning) = &existing.warning {
             err_out.warn(warning_codes::EXISTING_LEDGER_INCOMPLETE, warning.as_str());
         }
+        // Where each existing transaction is, for a near-date check line.
+        let cwd = std::env::current_dir().ok();
+        let locations: Vec<String> = existing_at
+            .iter()
+            .map(|&i| {
+                let spanned = &ledger.directives[i];
+                if !rustledger_core::is_source_file_id(spanned.file_id) {
+                    return String::new();
+                }
+                ledger
+                    .source_map
+                    .get(spanned.file_id.into())
+                    .map(|file| {
+                        let path = cwd
+                            .as_deref()
+                            .and_then(|c| file.path.strip_prefix(c).ok())
+                            .unwrap_or(&file.path);
+                        format!(
+                            "{}:{}",
+                            path.display(),
+                            file.line_col(spanned.span.start()).0
+                        )
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        let report_options = super::MatchReport {
+            config: rustledger_ops::dedup::FuzzyDedupConfig {
+                date_tolerance_days: args.date_tolerance,
+                ..rustledger_ops::dedup::FuzzyDedupConfig::default()
+            },
+            list_id_links: args.verbose,
+            locations: Some(&locations),
+        };
+        // `--force-import`: the named feed transactions skip the duplicate
+        // check, unless the ledger already holds their very link.
+        let forced: Vec<bool> = directives
+            .iter()
+            .map(|d| match d {
+                Directive::Transaction(t) => args
+                    .force_import
+                    .iter()
+                    .any(|id| rustledger_ops::feed::names_feed_transaction(t, id)),
+                _ => false,
+            })
+            .collect();
+        for id in &args.force_import {
+            if !directives.iter().any(|d| {
+                matches!(d, Directive::Transaction(t)
+                    if rustledger_ops::feed::names_feed_transaction(t, id))
+            }) {
+                err_out.warn(
+                    warning_codes::FORCE_IMPORT_UNUSED,
+                    format!("--force-import {id}: no transaction of this feed has that id"),
+                );
+            }
+        }
         // Per ledger account: each one's entries are compared with what the
         // ledger holds on that account, as one statement's would be.
         let mut dropped = vec![false; directives.len()];
+        for (i, d) in directives.iter().enumerate() {
+            let Directive::Transaction(t) = d else {
+                continue;
+            };
+            if !forced[i] {
+                continue;
+            }
+            let held = existing.transactions.iter().any(|e| {
+                e.links().iter().any(|l| {
+                    rustledger_ops::settlement::is_feed_link(l.as_str()) && t.links().contains(l)
+                })
+            });
+            let id = rustledger_ops::feed::feed_ids(t)
+                .first()
+                .copied()
+                .unwrap_or_default()
+                .to_string();
+            if held {
+                dropped[i] = true;
+                err_out.warn(
+                    warning_codes::FORCE_IMPORT_UNUSED,
+                    format!("--force-import {id}: the ledger already holds it (same id link); not imported again"),
+                );
+            } else {
+                let _ = writeln!(
+                    err_out,
+                    "note: importing {id} on {} as asked (--force-import)",
+                    accounts[i]
+                );
+            }
+        }
         let mut entry_edits: Vec<rustledger_loader::source_edit::EntryEdit> = Vec::new();
         let mut names: Vec<&String> = accounts.iter().collect();
         names.sort();
         names.dedup();
         for account in names {
             let indices: Vec<usize> = (0..directives.len())
-                .filter(|&i| accounts[i] == *account)
+                .filter(|&i| accounts[i] == *account && !forced[i])
                 .collect();
             let new: Vec<&rustledger_core::Transaction> = indices
                 .iter()
@@ -390,7 +478,13 @@ pub(super) fn run<W: Write>(
                     _ => None,
                 })
                 .collect();
-            for m in report_existing_matches(&new, &existing.transactions, account, err_out) {
+            for m in report_existing_matches(
+                &new,
+                &existing.transactions,
+                account,
+                err_out,
+                &report_options,
+            ) {
                 dropped[indices[m.new_index]] = true;
                 let old = &existing.transactions[m.existing_index];
                 if let Some(update) = feed_update(new[m.new_index], old, &m.reason) {
@@ -434,7 +528,11 @@ pub(super) fn run<W: Write>(
         directives
     };
 
-    // The soft balance checks, against the ledger with this import.
+    // The soft balance checks, against the ledger with this import. When
+    // nothing new is written, it is the ledger as it stands.
+    let importing = directives
+        .iter()
+        .any(|d| matches!(d, Directive::Transaction(_)));
     for balance in &conversion.balances {
         let check = check_soft_balance(
             balance,
@@ -448,16 +546,21 @@ pub(super) fn run<W: Write>(
                 balance.account, balance.amount, balance.currency, balance.date
             );
         } else {
+            let holds = if importing {
+                format!(
+                    "{} holds {} {} at the end of {} with this import",
+                    balance.account, check.ledger, balance.currency, balance.date
+                )
+            } else {
+                format!(
+                    "the ledger holds {} {} on {} at the end of {}",
+                    check.ledger, balance.currency, balance.account, balance.date
+                )
+            };
             let message = format!(
-                "{} holds {} {} at the end of {} with this import, but the feed says {} {} \
-                 (difference {}); a feed balance is only checked, never asserted",
-                balance.account,
-                check.ledger,
-                balance.currency,
-                balance.date,
-                balance.amount,
-                balance.currency,
-                check.difference
+                "{holds}, but the feed says {} {} (difference {}); a feed balance is only \
+                 checked, never asserted",
+                balance.amount, balance.currency, check.difference
             );
             err_out.emit_as(
                 Diagnostic {

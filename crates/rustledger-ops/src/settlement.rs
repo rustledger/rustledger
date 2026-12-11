@@ -917,7 +917,8 @@ const fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Days from `a` to `b` (`b - a`).
+/// Signed days from `a` to `b`, for reports (which side is later); the
+/// matching itself measures with [`crate::matching::days_apart`].
 fn days_between(a: NaiveDate, b: NaiveDate) -> i64 {
     // Civil dates span at most ~20 000 years, far inside i64 even in days.
     i64::from((b - a).get_days())
@@ -948,14 +949,19 @@ pub fn match_lines(
     entries: &[(NaiveDate, Decimal)],
     tolerance_days: u32,
 ) -> LineMatching {
-    let tolerance = i64::from(tolerance_days);
+    // The canonical date-and-amount rule extract's near-date dedup uses too
+    // (decision 25), so verify and extract agree on what is the same
+    // transaction.
     let edges: Vec<Vec<usize>> = lines
         .iter()
         .map(|(ld, la)| {
             entries
                 .iter()
                 .enumerate()
-                .filter(|(_, (ed, ea))| ea == la && days_between(*ld, *ed).abs() <= tolerance)
+                .filter(|(_, (ed, ea))| {
+                    crate::matching::date_amount_match(*la, &[*ld], *ea, &[*ed], tolerance_days)
+                        .is_some()
+                })
                 .map(|(j, _)| j)
                 .collect()
         })
@@ -1572,16 +1578,27 @@ pub fn verify_statement(
             }));
         // A missing line and an extra entry of the same amount, just past
         // the tolerance, are most likely one transaction with a date the
-        // two sides disagree on: say so, but keep matching strict.
-        let reach = 2 * i64::from(options.date_tolerance_days);
+        // two sides disagree on: say so, but keep matching strict. The same
+        // rule as the matching (and extract's near-date dedup), at twice the
+        // tolerance: `matching::date_amount_match` (decision 25).
+        let reach = 2 * options.date_tolerance_days;
         for &l in &m.missing {
             for &e in &m.extra {
-                let days = days_between(lines[l].1.date, pool[e].date);
-                if lines[l].1.amount == pool[e].amount && days.abs() <= reach {
+                let (ld, le) = (lines[l].1, &pool[e]);
+                if crate::matching::date_amount_match(
+                    ld.amount,
+                    &[ld.date],
+                    le.amount,
+                    &[le.date],
+                    reach,
+                )
+                .is_some()
+                {
                     report.near_misses.push(NearMiss {
                         line: line(l),
-                        entry: pool[e].clone(),
-                        days_apart: days,
+                        entry: le.clone(),
+                        // Signed, to say which side is later.
+                        days_apart: days_between(ld.date, le.date),
                     });
                 }
             }

@@ -29,6 +29,7 @@ pub mod dedup;
 pub mod enrichment;
 pub mod feed;
 pub mod fingerprint;
+pub mod matching;
 pub mod merchants;
 pub mod ml;
 pub mod reconcile;

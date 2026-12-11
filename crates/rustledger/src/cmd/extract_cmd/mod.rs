@@ -111,6 +111,9 @@ pub mod warning_codes {
     pub const FEED_BALANCE_MISMATCH: &str = "FEED_BALANCE_MISMATCH";
     /// `--update-existing` was given for an import that is not a `SimpleFIN` feed.
     pub const UPDATE_EXISTING_NOT_APPLIED: &str = "UPDATE_EXISTING_NOT_APPLIED";
+    /// A `--force-import` id that names no transaction of the feed, or one
+    /// the ledger already holds by its id link.
+    pub const FORCE_IMPORT_UNUSED: &str = "FORCE_IMPORT_UNUSED";
     // The feed conversion's own notes carry the codes of
     // `rustledger_importer::feed_convert::NoteKind::code` (`FEED_…`).
 }
@@ -268,6 +271,22 @@ pub struct Args {
     #[arg(long, requires = "existing")]
     pub update_existing: bool,
 
+    /// Days apart a feed transaction may be from an existing entry with the
+    /// same account and amount and still be taken for it (the rule verify
+    /// uses). Such a near-dated match is not imported, and is reported.
+    #[arg(long, value_name = "DAYS", default_value_t = rustledger_ops::matching::DEFAULT_DATE_TOLERANCE_DAYS)]
+    pub date_tolerance: u32,
+
+    /// Import this feed transaction even though it looks like a duplicate
+    /// of an existing entry dated nearby (its id, e.g. TRN-123). Repeatable.
+    #[arg(long, value_name = "ID")]
+    pub force_import: Vec<String>,
+
+    /// List every transaction found already in the ledger, rather than one
+    /// count per account for those matched by their id link
+    #[arg(short, long)]
+    pub verbose: bool,
+
     /// Hidden: the date a `SimpleFIN` import's future-date warning takes as
     /// today, so a test does not depend on the clock.
     #[arg(long, value_name = "DATE", hide = true)]
@@ -403,10 +422,36 @@ fn report_existing_duplicates(
     report: &mut Messages<'_>,
 ) -> Vec<bool> {
     let mut dropped = vec![false; new.len()];
-    for m in report_existing_matches(new, existing, account, report) {
+    for m in report_existing_matches(new, existing, account, report, &MatchReport::default()) {
         dropped[m.new_index] = true;
     }
     dropped
+}
+
+/// How [`report_existing_matches`] matches and reports.
+pub(super) struct MatchReport<'a> {
+    /// The matching rules; a `date_tolerance_days` above 0 turns on the
+    /// near-date pass (decision 25).
+    pub(super) config: rustledger_ops::dedup::FuzzyDedupConfig,
+    /// List each id-link match (`-v`), rather than one count line for the
+    /// account. Id-link matches are certain, so a routine re-run has
+    /// nothing in them to review.
+    pub(super) list_id_links: bool,
+    /// Where each existing transaction is (`file:line`), for the check line
+    /// of a near-date match.
+    pub(super) locations: Option<&'a [String]>,
+}
+
+impl Default for MatchReport<'_> {
+    /// The statement path's reporting: the same-date rules, every match
+    /// listed.
+    fn default() -> Self {
+        Self {
+            config: rustledger_ops::dedup::FuzzyDedupConfig::default(),
+            list_id_links: true,
+            locations: None,
+        }
+    }
 }
 
 /// The matches of `new` against the `--existing` ledger, reported as
@@ -415,14 +460,17 @@ fn report_existing_duplicates(
 /// A match worth a second look is flagged in the report with its own
 /// listing allowance: one resting on the money alone, one whose feed id
 /// changed (a `SimpleFIN` institution reissued it, or two look-alike
-/// transactions; bridge-issues #28), and a posted feed entry whose pending
-/// entry the ledger holds (#3397). The last two are updated in place by a
-/// `SimpleFIN` import (decision 18), which says so.
+/// transactions; bridge-issues #28), a posted feed entry whose pending
+/// entry the ledger holds (#3397), and a near-date match (decision 25),
+/// which is not imported. A feed id change and a pending entry that posted
+/// are updated in place by a `SimpleFIN` import (decision 18), which says
+/// so.
 fn report_existing_matches(
     new: &[&rustledger_core::Transaction],
     existing: &[rustledger_core::Transaction],
     account: &str,
     report: &mut Messages<'_>,
+    options: &MatchReport<'_>,
 ) -> Vec<rustledger_ops::dedup::ImportDuplicate> {
     use rustledger_ops::dedup::DuplicateReason;
 
@@ -431,37 +479,76 @@ fn report_existing_matches(
         new,
         &existing_refs,
         Some(account),
-        &rustledger_ops::dedup::FuzzyDedupConfig::default(),
+        &options.config,
     );
     if matches.is_empty() {
         return matches;
     }
 
-    let (mut by_id, mut amount_only, mut pending_posted) = (0, 0, 0);
+    let (mut by_id, mut amount_only, mut pending_posted, mut near_date) = (0, 0, 0, 0);
     for m in &matches {
         match m.reason {
             DuplicateReason::IdLink(_) => by_id += 1,
             DuplicateReason::AmountOnly => amount_only += 1,
             DuplicateReason::PendingPosted => pending_posted += 1,
+            DuplicateReason::NearDate { .. } => near_date += 1,
             _ => {}
         }
     }
-    let summary = format!(
-        "Filtered {} duplicate transaction(s) already in the existing ledger \
-         ({by_id} by id link, {} by date, amount and text{}{}):",
-        matches.len(),
-        matches.len() - by_id - amount_only - pending_posted,
-        if amount_only > 0 {
-            format!(", {amount_only} by date and amount alone")
-        } else {
-            String::new()
-        },
-        if pending_posted > 0 {
-            format!(", {pending_posted} as the posted form of a pending entry")
-        } else {
-            String::new()
-        },
-    );
+    // Certain matches, counted on one line per account unless `-v`.
+    if !options.list_id_links && by_id > 0 {
+        let line = format!("{account}: {by_id} already imported (id link)");
+        report.emit_as(
+            Diagnostic {
+                code: Some(warning_codes::DUPLICATES_SKIPPED.to_string()),
+                account: Some(account.to_string()),
+                ..Diagnostic::message(line.clone())
+            },
+            &line,
+        );
+    }
+    let counted = if options.list_id_links { 0 } else { by_id };
+    let listed_total = matches.len() - counted;
+    if listed_total == 0 {
+        return matches;
+    }
+    let summary = if listed_total == near_date {
+        format!(
+            "{account}: {near_date} possible duplicate(s) dated within {} day(s) of an \
+             existing entry, not imported:",
+            options.config.date_tolerance_days
+        )
+    } else {
+        format!(
+            "Filtered {} duplicate transaction(s) already in the existing ledger \
+         ({}{} by date, amount and text{}{}){}:",
+            listed_total - near_date,
+            if options.list_id_links {
+                format!("{by_id} by id link, ")
+            } else {
+                String::new()
+            },
+            listed_total - near_date - (by_id - counted) - amount_only - pending_posted,
+            if amount_only > 0 {
+                format!(", {amount_only} by date and amount alone")
+            } else {
+                String::new()
+            },
+            if pending_posted > 0 {
+                format!(", {pending_posted} as the posted form of a pending entry")
+            } else {
+                String::new()
+            },
+            if near_date > 0 {
+                format!(
+                    "; {near_date} possible duplicate(s) dated within {} day(s) not imported",
+                    options.config.date_tolerance_days
+                )
+            } else {
+                String::new()
+            },
+        )
+    };
     report.emit_as(
         Diagnostic {
             code: Some(warning_codes::DUPLICATES_SKIPPED.to_string()),
@@ -493,6 +580,9 @@ fn report_existing_matches(
     // ordinary ones. The summary line above always has the full counts.
     let (mut listed, mut listed_flagged, mut unlisted) = (0usize, 0usize, 0usize);
     for m in &matches {
+        if !options.list_id_links && matches!(m.reason, DuplicateReason::IdLink(_)) {
+            continue;
+        }
         let (new_txn, old_txn) = (new[m.new_index], &existing[m.existing_index]);
         let check = match &m.reason {
             // A match with no text on either side rests on the money alone;
@@ -507,6 +597,23 @@ fn report_existing_matches(
                  flag is still the importer's `!`",
                 new_txn.date
             )),
+            DuplicateReason::NearDate { days } => {
+                let location = options
+                    .locations
+                    .and_then(|l| l.get(m.existing_index))
+                    .map(|l| format!(" {l}"))
+                    .unwrap_or_default();
+                let id = rustledger_ops::feed::feed_ids(new_txn)
+                    .into_iter()
+                    .next()
+                    .map_or_else(|| "<id>".to_string(), str::to_string);
+                Some(format!(
+                    " -- check: possible duplicate of {} \"{}\"{location} (dates {days} day(s) \
+                     apart) — not imported; use --force-import {id} to import it",
+                    old_txn.date,
+                    old_txn.description(),
+                ))
+            }
             _ => rustledger_ops::dedup::changed_feed_id(new_txn, old_txn).map(|(now, before)| {
                 format!(
                     " -- check: the feed id changed from ^{before} to ^{now}; the bank \
@@ -525,13 +632,18 @@ fn report_existing_matches(
             continue;
         }
         *shown += 1;
-        let skipped = format!(
-            "skipped {} ({}; existing: {}){}",
-            describe(new_txn),
-            m.reason,
-            describe(old_txn),
-            check.unwrap_or_default(),
-        );
+        let skipped = match &m.reason {
+            DuplicateReason::NearDate { .. } => {
+                format!("{}{}", describe(new_txn), check.unwrap_or_default())
+            }
+            _ => format!(
+                "skipped {} ({}; existing: {}){}",
+                describe(new_txn),
+                m.reason,
+                describe(old_txn),
+                check.unwrap_or_default(),
+            ),
+        };
         report.emit_as(
             Diagnostic {
                 code: Some(warning_codes::DUPLICATE_SKIPPED.to_string()),

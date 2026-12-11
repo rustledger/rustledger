@@ -277,7 +277,7 @@ fn test_scenario_03_same_id_in_two_accounts_is_not_a_duplicate() {
         again.stdout
     );
     assert!(!again.out().contains("^simplefin-a/"), "{}", again.stdout);
-    again.stderr_has("1 by id link");
+    again.stderr_has("Assets:Savings: 1 already imported (id link)");
 }
 
 #[test]
@@ -963,7 +963,7 @@ fn test_pending_entry_that_posted_is_updated_in_place_keeping_the_users_work() {
         "{}",
         again.stderr
     );
-    again.stderr_has("1 by id link");
+    again.stderr_has("Liabilities:Card: 1 already imported (id link)");
     assert_eq!(
         std::fs::read_to_string(dir.ledger_path()).unwrap(),
         expected
@@ -1022,8 +1022,9 @@ fn test_changed_amount_is_not_a_pending_match() {
 fn test_unmarked_entry_never_matches_as_pending() {
     // The same entry without the marker (imported already posted, or before
     // decision 24): it is not taken for the pending charge, whatever its flag
-    // and date. The posted charge imports as a new entry, and the existing
-    // one is left as it is.
+    // and date, so it is never updated in place. It falls through to the
+    // ordinary duplicate check: the same card and amount two days apart is a
+    // near-date possible duplicate (decision 25), not imported and flagged.
     let original = categorized_pending('!').replacen("  simplefin-pending: TRUE\n", "", 1);
     let dir = Dir::new(&original);
     let run = dir
@@ -1032,11 +1033,8 @@ fn test_unmarked_entry_never_matches_as_pending() {
             &["--update-existing"],
         )
         .ok();
-    assert!(
-        run.out().contains("^simplefin-card/TRN-post-77"),
-        "{}",
-        run.stdout
-    );
+    assert_eq!(run.stdout, "");
+    run.stderr_has("-- check: possible duplicate of 2026-12-07 \"Northwind | NORTHWIND FUEL 42\"");
     assert!(!run.stderr.contains("In-place updates"), "{}", run.stderr);
     assert!(
         !run.stderr.contains("posted form of a pending"),
@@ -1070,4 +1068,162 @@ fn test_only_the_marked_one_of_two_identical_charges_is_updated() {
     let written = std::fs::read_to_string(dir.ledger_path()).unwrap();
     assert_eq!(written, posted(&original, '!'));
     assert!(written.ends_with(posted_same_day), "{written}");
+}
+
+// ---------------------------------------------------------------------------
+// Decision 25 and the re-run report (preview findings 1, 3 and 4)
+// ---------------------------------------------------------------------------
+
+/// The near-date fixture: a card bought from on the 17th, posted the 18th
+/// (`TRN-b2`, -60.00), and a checking account.
+fn near_date_feed() -> PathBuf {
+    common::test_fixtures_dir().join("simplefin/near-date")
+}
+
+/// Both accounts mapped, and the card purchase entered by hand two days
+/// after the feed's posting date, with no link. `extra` is appended.
+fn near_date_ledger(extra: &str) -> String {
+    format!(
+        "2020-01-01 open Assets:Bank:Checking USD\n  simplefin-id: \"ACT-aaaa\"\n  simplefin-key: \"bank-a-chk\"\n\
+         2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-bbbb\"\n  simplefin-key: \"bank-b-card\"\n\
+         2020-01-01 open Equity:Opening\n2020-01-01 open Expenses:Unknown\n\
+         2026-09-30 * \"Opening\"\n  Assets:Bank:Checking  1025.00 USD\n  Equity:Opening\n\
+         2026-11-20 * \"Bookstore purchase\"\n  Liabilities:Card  -60.00 USD\n  Expenses:Unknown\n{extra}"
+    )
+}
+
+#[test]
+fn test_near_dated_duplicate_is_not_imported_and_is_flagged() {
+    let dir = Dir::new(&near_date_ledger(""));
+    let run = dir.extract(&near_date_feed(), &[]).ok();
+    // TRN-b2 is the hand entry, two days off: not imported, and said so.
+    assert!(!run.stdout.contains("TRN-b2"), "{}", run.stdout);
+    assert!(
+        run.out().contains("^simplefin-bank-b-card/TRN-b1"),
+        "{}",
+        run.stdout
+    );
+    run.stderr_has(
+        "2026-11-18 \"Bookstore\" \"BOOKSTORE 3\" -60.00 USD -- check: possible duplicate of \
+         2026-11-20 \"Bookstore purchase\" ledger.beancount:12 (dates 2 day(s) apart) — not \
+         imported; use --force-import TRN-b2 to import it",
+    );
+    // With it left out, the ledger agrees with the feed's card balance.
+    run.stderr_has("note: Liabilities:Card agrees with the feed's balance of -100.00 USD");
+    assert!(!run.stderr.contains("but the feed says"), "{}", run.stderr);
+
+    // --date-tolerance 0 is the old same-date rule: imported, and the
+    // balance check shows the double count.
+    let lax = dir
+        .extract(&near_date_feed(), &["--date-tolerance", "0"])
+        .ok();
+    assert!(lax.stdout.contains("TRN-b2"), "{}", lax.stdout);
+    lax.stderr_has("Liabilities:Card holds -160.00 USD at the end of 2026-12-09 with this import");
+}
+
+#[test]
+fn test_two_different_charges_two_days_apart_are_flagged_then_forced() {
+    // A charge imported from an earlier feed (its own id), and a genuinely
+    // different one of the same amount two days later: flagged, not
+    // imported, until --force-import brings it in.
+    let earlier = "2026-11-16 * \"Bookstore\" \"BOOKSTORE 3\" ^simplefin-bank-b-card/TRN-b0\n  \
+                   transacted: 2026-11-16\n  Liabilities:Card  -60.00 USD\n  Expenses:Unknown\n";
+    let ledger = near_date_ledger(earlier).replace(
+        "2026-11-20 * \"Bookstore purchase\"\n  Liabilities:Card  -60.00 USD\n  Expenses:Unknown\n",
+        "",
+    );
+    let dir = Dir::new(&ledger);
+    let flagged = dir.extract(&near_date_feed(), &[]).ok();
+    assert!(!flagged.stdout.contains("TRN-b2"), "{}", flagged.stdout);
+    flagged.stderr_has("possible duplicate of 2026-11-16 \"Bookstore | BOOKSTORE 3\"");
+    flagged.stderr_has("use --force-import TRN-b2 to import it");
+
+    let forced = dir
+        .extract(&near_date_feed(), &["--force-import", "TRN-b2"])
+        .ok();
+    assert!(
+        forced.out().contains("^simplefin-bank-b-card/TRN-b2"),
+        "{}",
+        forced.stdout
+    );
+    forced.stderr_has("note: importing TRN-b2 on Liabilities:Card as asked (--force-import)");
+    // An id the feed does not have is said so.
+    dir.extract(&near_date_feed(), &["--force-import", "TRN-nope"])
+        .ok()
+        .stderr_has("--force-import TRN-nope: no transaction of this feed has that id");
+}
+
+#[test]
+fn test_rerun_reports_id_link_matches_as_one_line_per_account() {
+    let dir = Dir::new(&near_date_ledger(""));
+    let first = dir.extract(&near_date_feed(), &[]).ok();
+    dir.append(&first.stdout);
+    let again = dir.extract(&near_date_feed(), &[]).ok();
+    again.stderr_has("Assets:Bank:Checking: 1 already imported (id link)\n");
+    again.stderr_has("Liabilities:Card: 1 already imported (id link)\n");
+    assert!(!again.stderr.contains("skipped "), "{}", again.stderr);
+    // The near-date one is still listed: it is the one worth reviewing.
+    again.stderr_has("use --force-import TRN-b2 to import it");
+    // -v lists every id-link match, as before.
+    let verbose = dir.extract(&near_date_feed(), &["-v"]).ok();
+    verbose.stderr_has(
+        "  skipped 2026-11-09 \"Coffee Shop\" \"COFFEE SHOP 7\" -40.00 USD (same id link \
+         ^simplefin-bank-b-card/TRN-b1;",
+    );
+}
+
+#[test]
+fn test_balance_wording_when_nothing_new_is_imported() {
+    // Nothing new to write, and the ledger is 5.00 off the feed: the warning
+    // speaks of the ledger, not of an import that did not happen.
+    let dir = Dir::new(&near_date_ledger(""));
+    let first = dir.extract(&near_date_feed(), &[]).ok();
+    dir.append(&first.stdout);
+    dir.append("2026-11-25 * \"Snack\"\n  Liabilities:Card  -5.00 USD\n  Expenses:Unknown\n");
+    let run = dir.extract(&near_date_feed(), &[]).ok();
+    run.stderr_has("Nothing to write");
+    run.stderr_has(
+        "warning: the ledger holds -105.00 USD on Liabilities:Card at the end of 2026-12-09, \
+         but the feed says -100.00 USD (difference -5.00)",
+    );
+    assert!(!run.stderr.contains("with this import"), "{}", run.stderr);
+}
+
+#[test]
+fn test_verify_feed_gives_each_account_its_own_window_on_a_cli_layout_feed() {
+    // `verify --feed` reads the feed through the converter's parser
+    // (`simplefin_window::window_of`): on a CLI-layout directory, the
+    // checking account's window starts at its own earliest posting (the
+    // 27th), not at the card's (the 9th).
+    let ledger = near_date_ledger(
+        "2026-10-30 document Assets:Bank:Checking \"stmt.json\" ^stmt-chk-2026-10\n  \
+           statement-start: 2026-10-01\n\
+         2026-10-31 balance Assets:Bank:Checking  1025.00 USD\n  \
+           statement: \"stmt-chk-2026-10\"\n",
+    );
+    let dir = Dir::new(&ledger);
+    std::fs::write(
+        dir.dir.path().join("stmt.json"),
+        r#"{"version":"rustledger-record/0.1-draft","kind":"statement",
+            "account":{"source":"pdf","account":"CHK-0001"},
+            "period":{"start":"2026-10-01","end":"2026-10-30"},
+            "opening_balance":{"amount":"1025.00","currency":"USD"},
+            "closing_balance":{"amount":"1025.00","currency":"USD"},"lines":[]}"#,
+    )
+    .unwrap();
+    let run = dir.run(&[
+        "verify".into(),
+        dir.ledger_path().display().to_string(),
+        "--account".into(),
+        "Assets:Bank:Checking".into(),
+        "--feed".into(),
+        near_date_feed().display().to_string(),
+    ]);
+    assert!(
+        run.stdout
+            .contains("feed: gap 2026-10-31..2026-11-26: neither a statement nor the feed covers these days (window from 2026-11-27, inferred from this account's earliest transaction)"),
+        "{}\n{}",
+        run.stdout,
+        run.stderr
+    );
 }

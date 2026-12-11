@@ -395,6 +395,37 @@ pub fn pending_markers(txn: &Transaction) -> Vec<String> {
     keys
 }
 
+/// The feed transaction ids `txn`'s feed links carry: the part of each
+/// `^<source>-<key>/<id>` after the account key, as `--force-import` takes
+/// them.
+#[must_use]
+pub fn feed_ids(txn: &Transaction) -> Vec<&str> {
+    txn.links()
+        .iter()
+        .map(rustledger_core::Link::as_str)
+        .filter(|l| crate::settlement::is_feed_link(l))
+        .filter_map(|l| l.split_once('/').map(|(_, id)| id))
+        .collect()
+}
+
+/// Whether `id`, as given to `--force-import`, names one of `txn`'s feed
+/// transactions: the id as the feed gives it (sanitized as links are) or
+/// the whole link, with or without `^`.
+#[must_use]
+pub fn names_feed_transaction(txn: &Transaction, id: &str) -> bool {
+    let id = id.trim().trim_start_matches('^');
+    let sanitized = crate::dedup::id_link("", id);
+    txn.links()
+        .iter()
+        .map(rustledger_core::Link::as_str)
+        .filter(|l| crate::settlement::is_feed_link(l))
+        .any(|l| {
+            l == id
+                || l.split_once('/')
+                    .is_some_and(|(_, own)| Some(own) == sanitized.as_deref())
+        })
+}
+
 /// The in-place update of an existing feed entry that a new one duplicates
 /// (#3397, ingestion decision 18): only the facts the bank owns change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,7 +476,10 @@ pub fn feed_update(
             .collect()
     };
     let update = match reason {
-        DuplicateReason::IdLink(_) => return None,
+        // An id-link match already carries the link; a near-date match is
+        // not taken for the same transaction until the user says so
+        // (decision 25), so neither changes the existing entry.
+        DuplicateReason::IdLink(_) | DuplicateReason::NearDate { .. } => return None,
         DuplicateReason::PendingPosted => FeedUpdate {
             date: (new.date != existing.date).then_some(new.date),
             settle_flag: true,

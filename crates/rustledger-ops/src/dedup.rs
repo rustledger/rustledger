@@ -219,12 +219,19 @@ pub struct FuzzyDedupConfig {
     /// Minimum word overlap ratio to consider text a match (0.0 to 1.0).
     /// Default: 0.5 (50% of the shorter text's words must appear in the longer).
     pub text_similarity_threshold: f64,
+    /// Days apart a transaction may be from an existing one with the same
+    /// account, commodity and amount and still be its likely duplicate
+    /// (pass 5, [`DuplicateReason::NearDate`]), under the date-and-amount
+    /// rule `rledger verify` uses ([`crate::matching::date_amount_match`],
+    /// decision 25). `0` (the default) turns the near-date pass off.
+    pub date_tolerance_days: u32,
 }
 
 impl Default for FuzzyDedupConfig {
     fn default() -> Self {
         Self {
             text_similarity_threshold: 0.5,
+            date_tolerance_days: 0,
         }
     }
 }
@@ -255,6 +262,15 @@ pub enum DuplicateReason {
     /// purchase date, so this is the fallback rule (#3398). The date and the
     /// id differ, so a report should flag it.
     PendingPosted,
+    /// Same account, commodity and amount, and dates (each side's own date
+    /// and its `transacted:`) at most the tolerance apart, but not the same
+    /// date: the canonical rule `rledger verify` pairs by (decision 25). The
+    /// text plays no part. A caller should not import such a transaction
+    /// unless the user says so; it is the likeliest double import.
+    NearDate {
+        /// Days between the closest dates of the two.
+        days: u32,
+    },
 }
 
 impl std::fmt::Display for DuplicateReason {
@@ -269,6 +285,7 @@ impl std::fmt::Display for DuplicateReason {
             Self::PendingPosted => {
                 f.write_str("the posted form of a pending entry: same amount and transacted date")
             }
+            Self::NearDate { days } => write!(f, "same amount, dates {days} day(s) apart"),
         }
     }
 }
@@ -433,7 +450,10 @@ pub fn find_import_duplicates(
         }
     }
 
-    // Passes 2 and 3: same amount bucket, text decides.
+    // Passes 2 and 3: same amount bucket, text decides. The bucket (date,
+    // account, commodity, amount) is the canonical date-and-amount rule at
+    // no tolerance (`crate::matching::date_amount_match`, decision 25; the
+    // drift guard `matching_drift` pins that).
     for exact in [true, false] {
         for &new_i in &order {
             if matched[new_i].is_some() {
@@ -541,6 +561,91 @@ pub fn find_import_duplicates(
         }
     }
 
+    // Pass 5: the same money on the same account, a few days apart. A
+    // statement's date, a hand entry and a feed's posting date often differ
+    // by a day or two; `verify` pairs them within its tolerance, so dedup
+    // does too, through the same function (decision 25). Each side offers
+    // its own date and its `transacted:` date. Text plays no part, and two
+    // ids in one non-feed namespace still prove two transactions distinct.
+    // Of several candidates, the closest in days wins (then content order).
+    let tolerance = config.date_tolerance_days;
+    if tolerance > 0 {
+        let dates = |t: &Transaction| -> Vec<rustledger_core::NaiveDate> {
+            std::iter::once(t.date).chain(transacted_date(t)).collect()
+        };
+        let ex_dates: Vec<Vec<rustledger_core::NaiveDate>> =
+            existing.iter().map(|t| dates(t)).collect();
+        // Existing transactions by account, commodity and amount (any date),
+        // per index, so each row looks only at its own money's candidates.
+        let scoped_money = scoped.money_buckets();
+        let unscoped_money = unscoped.as_ref().map(Index::money_buckets);
+        for &new_i in &order {
+            if matched[new_i].is_some() {
+                continue;
+            }
+            let Some((key, in_scope)) = &new_keys[new_i] else {
+                continue;
+            };
+            let index = index_for(*in_scope);
+            let money = if *in_scope {
+                &scoped_money
+            } else {
+                unscoped_money.as_ref().unwrap_or(&scoped_money)
+            };
+            let new_dates = dates(new[new_i]);
+            let mut candidates: Vec<usize> = key
+                .amounts
+                .iter()
+                .flat_map(|a| {
+                    money
+                        .get(&(a.account, a.currency, a.number))
+                        .map_or(&[][..], Vec::as_slice)
+                })
+                .copied()
+                .collect();
+            candidates.sort_unstable();
+            candidates.dedup();
+            let mut best: Option<(u32, usize)> = None;
+            for ex in candidates {
+                if consumed[ex] {
+                    continue;
+                }
+                let Some(ek) = &index.keys[ex] else { continue };
+                if ids_conflict(&key.ids, &ek.ids) {
+                    continue;
+                }
+                let days = key
+                    .amounts
+                    .iter()
+                    .flat_map(|a| {
+                        ek.amounts
+                            .iter()
+                            .filter(move |b| a.account == b.account && a.currency == b.currency)
+                            .map(move |b| (a, b))
+                    })
+                    .filter_map(|(a, b)| {
+                        crate::matching::date_amount_match(
+                            a.number,
+                            &new_dates,
+                            b.number,
+                            &ex_dates[ex],
+                            tolerance,
+                        )
+                    })
+                    .min();
+                if let Some(days) = days
+                    && best.is_none_or(|(d, _)| days < d)
+                {
+                    best = Some((days, ex));
+                }
+            }
+            if let Some((days, ex)) = best {
+                consumed[ex] = true;
+                matched[new_i] = Some((ex, DuplicateReason::NearDate { days }));
+            }
+        }
+    }
+
     matched
         .into_iter()
         .enumerate()
@@ -575,6 +680,21 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
+    /// Existing transactions by account, commodity and amount on any date,
+    /// so the near-date pass looks only at a row's own money.
+    fn money_buckets(&self) -> HashMap<(&'a str, &'a str, Decimal), Vec<usize>> {
+        let mut by_money: HashMap<(&'a str, &'a str, Decimal), Vec<usize>> = HashMap::default();
+        for (i, key) in self.keys.iter().enumerate() {
+            for a in key.iter().flat_map(|k| &k.amounts) {
+                by_money
+                    .entry((a.account, a.currency, a.number))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        by_money
+    }
+
     fn build(existing: &[&'a Transaction], account: Option<&str>) -> Self {
         let keys: Vec<Option<TxnKey<'a>>> =
             existing.iter().map(|t| TxnKey::of(t, account)).collect();
@@ -1345,6 +1465,7 @@ mod tests {
         // "whole foods" are both in longer text, so 2/2 = 100% → still passes
         let config = FuzzyDedupConfig {
             text_similarity_threshold: 0.9,
+            ..FuzzyDedupConfig::default()
         };
         let matches = find_fuzzy_duplicates(&new, &existing, &config);
         assert_eq!(matches.len(), 1);
@@ -1948,5 +2069,84 @@ mod tests {
             "2026-12-08",
         );
         assert!(import(&[other_account], &[pending]).is_empty());
+    }
+
+    fn import_with_tolerance(
+        new: &[Transaction],
+        existing: &[Transaction],
+        days: u32,
+    ) -> Vec<ImportDuplicate> {
+        let new: Vec<&Transaction> = new.iter().collect();
+        let existing: Vec<&Transaction> = existing.iter().collect();
+        find_import_duplicates(
+            &new,
+            &existing,
+            Some(BANK),
+            &FuzzyDedupConfig {
+                date_tolerance_days: days,
+                ..FuzzyDedupConfig::default()
+            },
+        )
+    }
+
+    #[test]
+    fn test_find_import_duplicates_near_date_pass() {
+        // Decision 25: a hand entry on the 20th, the feed's posting on the
+        // 18th (bought the 17th), different text: a near-date duplicate.
+        let hand = txn(
+            "2026-11-20",
+            "Bookstore purchase",
+            BANK,
+            "-60.00",
+            "USD",
+            &[],
+        );
+        let feed = transacted(
+            txn(
+                "2026-11-18",
+                "BOOKSTORE 3",
+                BANK,
+                "-60.00",
+                "USD",
+                &["simplefin-c/TRN-b2"],
+            ),
+            "2026-11-17",
+        );
+        // Off by default: the text passes need the same date.
+        assert!(import(std::slice::from_ref(&feed), std::slice::from_ref(&hand)).is_empty());
+        let dups =
+            import_with_tolerance(std::slice::from_ref(&feed), std::slice::from_ref(&hand), 3);
+        assert_eq!(dups[0].reason, DuplicateReason::NearDate { days: 2 });
+        // Out of tolerance, a different amount: no.
+        assert!(
+            import_with_tolerance(std::slice::from_ref(&feed), std::slice::from_ref(&hand), 1)
+                .is_empty()
+        );
+        let other = txn(
+            "2026-11-20",
+            "Bookstore purchase",
+            BANK,
+            "-61.00",
+            "USD",
+            &[],
+        );
+        assert!(import_with_tolerance(std::slice::from_ref(&feed), &[other], 3).is_empty());
+        // The ledger entry's own `transacted:` counts too: entered on the
+        // 23rd, bought on the 17th.
+        let late = transacted(
+            txn("2026-11-23", "Bookstore", BANK, "-60.00", "USD", &[]),
+            "2026-11-17",
+        );
+        let dups = import_with_tolerance(std::slice::from_ref(&feed), &[late], 3);
+        assert_eq!(dups[0].reason, DuplicateReason::NearDate { days: 0 });
+        // Two bank ids in one non-feed namespace are two transactions.
+        let a = txn("2026-11-18", "X", BANK, "-60.00", "USD", &["ofx-1"]);
+        let b = txn("2026-11-19", "X", BANK, "-60.00", "USD", &["ofx-2"]);
+        assert!(import_with_tolerance(&[a], &[b], 3).is_empty());
+        // Of two candidates the closer one is taken.
+        let far = txn("2026-11-21", "A", BANK, "-60.00", "USD", &[]);
+        let near = txn("2026-11-19", "B", BANK, "-60.00", "USD", &[]);
+        let dups = import_with_tolerance(std::slice::from_ref(&feed), &[far, near], 3);
+        assert_eq!(dups[0].existing_index, 1);
     }
 }

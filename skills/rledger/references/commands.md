@@ -248,6 +248,8 @@ rledger extract simplefin.json --existing ledger.beancount --timezone America/Ne
 | `-i, --importer <NAME>`, `--config <FILE>`, `--list-importers` | named importers from `importers.toml` |
 | `--include-pending`, `--timezone <TZ>` | SimpleFIN: keep pending transactions; time zone for timestamps |
 | `--update-existing` | SimpleFIN: write the in-place updates of `--existing` entries (shown as a diff otherwise) |
+| `--date-tolerance <DAYS>`, `--force-import <ID>` | SimpleFIN: same amount within N days of an existing entry is not imported (flagged); import a flagged one anyway |
+| `-v, --verbose` | list every already-imported transaction, not one count per account |
 
 A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
 directory) is detected by its structure. Its accounts map from `simplefin-id:`

@@ -322,7 +322,26 @@ checked. Only a bank statement asserts a balance (see `rledger verify`).
 SimpleFIN returns a rolling window, so consecutive downloads overlap. With
 `--existing`, each transaction is matched first by its link, then by date,
 amount and text, per ledger account. Every skip is reported; nothing is
-dropped silently.
+dropped silently. A re-run reports the certain matches, those by id link, as
+one line per account (`Liabilities:Card: 24 already imported (id link)`);
+`-v` / `--verbose` lists each one. Every other match is listed.
+
+- **A near-dated entry.** A transaction with the same account and amount as
+  an existing entry whose date is within `--date-tolerance` days (default 3)
+  of it is taken for the same purchase, by the same rule `rledger verify`
+  pairs statement lines with: each side's own date and its `transacted:`
+  date are compared, and the text plays no part. It is **not imported**, and
+  a check line says where the existing entry is:
+
+  ```text
+  2026-11-18 "Bookstore" "BOOKSTORE 3" -60.00 USD -- check: possible duplicate of 2026-11-20 "Bookstore purchase" ledger.beancount:12 (dates 2 day(s) apart) — not imported; use --force-import TRN-b2 to import it
+  ```
+
+  A hand entry or a statement-derived entry is often dated a day or two from
+  the feed's posting date; importing the feed's copy would count the purchase
+  twice, which the totals hide. If it really is a second charge, import it
+  with `--force-import <id>` (repeatable). `--date-tolerance 0` keeps to
+  same-date matching.
 
 - **The same id on another account** is a different transaction.
 - **A reissued id** (the same charge under a new id, as some institutions

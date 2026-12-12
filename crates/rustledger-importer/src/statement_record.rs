@@ -45,7 +45,7 @@
 //! - A line's `date` is its posting date. A line may also give
 //!   `"transacted": "YYYY-MM-DD"`, the purchase date, when the bank prints
 //!   one (optional; same format version). `verify` compares both dates of a
-//!   line with both dates of an entry (its date and its `transacted:`)
+//!   line with both dates of an entry (its date and its `rledger-transacted:`)
 //!   under the shared matching rule (decision 27).
 //! - `account` names the source's id for the account, checked against the
 //!   ledger's `simplefin-id:` or `rledger-statement-id:` when both sides have one. A

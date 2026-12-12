@@ -1051,7 +1051,7 @@ mod tests {
 
     #[test]
     fn test_edit_headers_removes_a_marker_line_and_nothing_else() {
-        let src = "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  transacted: 2026-12-07\n  \
+        let src = "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  rledger-transacted: 2026-12-07\n  \
                    rledger-pending: TRUE\n  receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  \
                    Expenses:Fuel\n    rledger-pending: TRUE\n";
         let r = remove_marker(src).unwrap();
@@ -1059,7 +1059,7 @@ mod tests {
         // line of the same key is the user's and stays.
         assert_eq!(
             r.text,
-            "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  transacted: 2026-12-07\n  \
+            "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  rledger-transacted: 2026-12-07\n  \
              receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  Expenses:Fuel\n    \
              rledger-pending: TRUE\n"
         );
@@ -1072,8 +1072,7 @@ mod tests {
 
     #[test]
     fn test_edit_headers_marker_with_crlf_and_together_with_a_header_edit() {
-        let src =
-            "2026-12-07 ! \"Fuel\"\r\n  rledger-pending: TRUE\r\n  A:B  -1 USD\r\n  C:D\r\n";
+        let src = "2026-12-07 ! \"Fuel\"\r\n  rledger-pending: TRUE\r\n  A:B  -1 USD\r\n  C:D\r\n";
         let r = edit_headers(
             src,
             &[HeaderEdit {

@@ -2,7 +2,7 @@
 //! against entries, `settlement::match_lines_dated`) and `rledger extract`
 //! (feed rows against the ledger, `dedup::find_import_duplicates` with a
 //! date tolerance) must agree on which pairs can be the same transaction,
-//! comparing each side's own date and its `transacted:` purchase date. Both
+//! comparing each side's own date and its `rledger-transacted:` purchase date. Both
 //! call `matching::date_amount_match`; this pins that neither grows its own
 //! copy of the rule.
 
@@ -20,7 +20,7 @@ fn date(day: i64) -> NaiveDate {
     start.checked_add(jiff::Span::new().days(day)).unwrap()
 }
 
-/// One side: its date, its `transacted:` date if any, its cents.
+/// One side: its date, its `rledger-transacted:` date if any, its cents.
 type Side = (i64, Option<i64>, i64);
 
 fn dates((day, transacted, _): Side) -> Vec<NaiveDate> {

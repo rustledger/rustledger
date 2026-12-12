@@ -473,6 +473,7 @@ pub(super) fn run<W: Write>(
                     }),
                     links: update.links,
                     remove_meta: update.remove_meta,
+                    ..Default::default()
                 });
             }
         }
@@ -508,7 +509,7 @@ pub(super) fn run<W: Write>(
                     date: None,
                     flag: None,
                     links: vec![link],
-                    remove_meta: Vec::new(),
+                    ..Default::default()
                 }),
             }
         }
@@ -1003,7 +1004,7 @@ mod tests {
         std::fs::write(
             dir.join("sub.beancount"),
             "2026-12-07 ! \"In the include\" ^simplefin-card/TRN-a ; keep\r\n  \
-             transacted: 2026-12-07\r\n  Liabilities:Card  -5.00 USD\r\n  Expenses:Unknown\r\n",
+             rledger-transacted: 2026-12-07\r\n  Liabilities:Card  -5.00 USD\r\n  Expenses:Unknown\r\n",
         )
         .unwrap();
         let main = dir.join("main.beancount");
@@ -1011,7 +1012,7 @@ mod tests {
             &main,
             "include \"sub.beancount\"\n\
              2020-01-01 open Liabilities:Card USD\n2020-01-01 open Expenses:Unknown\n\n\
-             2026-12-07 ! \"In main\" ^simplefin-card/TRN-b\n  transacted: 2026-12-07\n  \
+             2026-12-07 ! \"In main\" ^simplefin-card/TRN-b\n  rledger-transacted: 2026-12-07\n  \
              Liabilities:Card  -7.00 USD\n  Expenses:Unknown\n",
         )
         .unwrap();
@@ -1035,6 +1036,7 @@ mod tests {
                 }),
                 links: vec![format!("simplefin-card/TRN-posted-{index}")],
                 remove_meta: vec!["rledger-pending".to_string()],
+                ..Default::default()
             })
             .collect();
         rustledger_loader::source_edit::plan_edits(&ledger.directives, &ledger.source_map, &edits)
@@ -1101,7 +1103,7 @@ mod tests {
             "{sub}"
         );
         assert!(
-            sub.contains(" ; keep\r\n  transacted: 2026-12-07\r\n"),
+            sub.contains(" ; keep\r\n  rledger-transacted: 2026-12-07\r\n"),
             "{sub}"
         );
         // Planned again on the written files, there is nothing left to do.

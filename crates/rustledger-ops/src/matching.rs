@@ -11,7 +11,7 @@
 //!   commodity);
 //! - some date of one side is at most the tolerance away from some date of
 //!   the other. Each side gives its dates: its own date and, for a feed
-//!   entry, its `transacted:` purchase date.
+//!   entry, its `rledger-transacted:` purchase date.
 //!
 //! The tolerance defaults to [`DEFAULT_DATE_TOLERANCE_DAYS`] in both
 //! commands (`--date-tolerance`).

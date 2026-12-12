@@ -264,13 +264,13 @@ pub enum DuplicateReason {
     /// existing entry carries the importer's pending marker
     /// (`rledger-pending: TRUE`, whatever its flag), carries a link in the same feed
     /// namespace, and has the same account, commodity, amount and
-    /// `transacted:` date. A feed gives a pending transaction no link to its
+    /// `rledger-transacted:` date. A feed gives a pending transaction no link to its
     /// posted one (`SimpleFIN` has none), and dates a pending entry by its
     /// purchase date, so this is the fallback rule (#3398). The date and the
     /// id differ, so a report should flag it.
     PendingPosted,
     /// Same account, commodity and amount, and dates (each side's own date
-    /// and its `transacted:`) at most the tolerance apart, but not the same
+    /// and its `rledger-transacted:`) at most the tolerance apart, but not the same
     /// date: the canonical rule `rledger verify` pairs by (decision 25). The
     /// text plays no part. A caller should not import such a transaction
     /// unless the user says so; it is the likeliest double import.
@@ -341,7 +341,7 @@ pub struct ImportDuplicate {
 ///    narration (see [`FuzzyDedupConfig`]).
 /// 4. **Pending posted.** A feed entry against an existing entry of the same
 ///    feed account carrying the pending marker (`rledger-pending: TRUE`),
-///    with the same commodity, amount and `transacted:` date ([`DuplicateReason::PendingPosted`]).
+///    with the same commodity, amount and `rledger-transacted:` date ([`DuplicateReason::PendingPosted`]).
 ///
 /// Passes 2 and 3 never pair two transactions that both carry ids in the same
 /// namespace: equal ids were matched in pass 1, so different ids mean two
@@ -508,7 +508,7 @@ pub fn find_import_duplicates(
     // Pass 4: a feed entry that posted while the ledger holds it as pending.
     // The pending entry is dated by its purchase date and the posted one by
     // its posting date, under a new id, so only the purchase date
-    // (`transacted:`), the feed account and the money tie them (#3398's
+    // (`rledger-transacted:`), the feed account and the money tie them (#3398's
     // fallback rule). Only an existing entry carrying the pending marker the
     // importer wrote (`rledger-pending: TRUE`, decision 24) qualifies,
     // whatever its flag: an entry imported already posted can never be taken
@@ -572,7 +572,7 @@ pub fn find_import_duplicates(
     // statement's date, a hand entry and a feed's posting date often differ
     // by a day or two; `verify` pairs them within its tolerance, so dedup
     // does too, through the same function (decision 25). Each side offers
-    // its own date and its `transacted:` date. Text plays no part, and two
+    // its own date and its `rledger-transacted:` date. Text plays no part, and two
     // ids in one non-feed namespace still prove two transactions distinct.
     // Of several candidates, the closest in days wins (then content order).
     let tolerance = config.date_tolerance_days;
@@ -957,7 +957,7 @@ fn ids_conflict(a: &[&str], b: &[&str]) -> bool {
         })
 }
 
-/// A feed entry's purchase date, its `transacted:` metadata.
+/// A feed entry's purchase date, its `rledger-transacted:` metadata.
 fn transacted_date(txn: &Transaction) -> Option<rustledger_core::NaiveDate> {
     match txn.meta.get(TRANSACTED_KEY) {
         Some(rustledger_core::MetaValue::Date(d)) => Some(*d),
@@ -2059,7 +2059,7 @@ mod tests {
     fn test_find_import_duplicates_pending_posted() {
         // A pending entry, dated by its purchase date, then posted two days
         // later under a new id: matched by feed account, money and
-        // `transacted:`.
+        // `rledger-transacted:`.
         let mut pending = transacted(
             txn(
                 "2026-12-08",
@@ -2182,7 +2182,7 @@ mod tests {
             &[],
         );
         assert!(import_with_tolerance(std::slice::from_ref(&feed), &[other], 3).is_empty());
-        // The ledger entry's own `transacted:` counts too: entered on the
+        // The ledger entry's own `rledger-transacted:` counts too: entered on the
         // 23rd, bought on the 17th.
         let late = transacted(
             txn("2026-11-23", "Bookstore", BANK, "-60.00", "USD", &[]),

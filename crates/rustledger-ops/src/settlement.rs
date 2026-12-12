@@ -524,7 +524,7 @@ pub struct EntryRef {
     pub location: Option<String>,
     /// The transaction's date.
     pub date: NaiveDate,
-    /// Its `transacted:` date, when it has one.
+    /// Its `rledger-transacted:` date, when it has one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub transacted: Option<NaiveDate>,
     /// Net amount (units, for a security) it posts to the statement's
@@ -943,7 +943,7 @@ pub fn match_lines(
 /// Match statement lines to candidate entries by their dates and amounts.
 ///
 /// Each is given as its dates and its amount: a line's posting date and its `transacted` purchase date when
-/// the record gives one; an entry's date and its `transacted:`.
+/// the record gives one; an entry's date and its `rledger-transacted:`.
 ///
 /// A line and an entry can pair under the shared rule
 /// ([`crate::matching::date_amount_match`], decision 27): their amounts are
@@ -1584,7 +1584,7 @@ pub fn verify_statement(
             continue;
         }
         // Both dates of each side (decision 27): a line's posting date and
-        // its purchase date, an entry's date and its `transacted:`.
+        // its purchase date, an entry's date and its `rledger-transacted:`.
         let line_dates: Vec<Vec<NaiveDate>> = lines
             .iter()
             .map(|(_, l)| std::iter::once(l.date).chain(l.transacted).collect())
@@ -2777,7 +2777,7 @@ mod tests {
 
     #[test]
     fn test_match_lines_dated_uses_purchase_dates_on_both_sides() {
-        // Decision 27: a receipt entered on Dec 1 (no `transacted:`), the
+        // Decision 27: a receipt entered on Dec 1 (no `rledger-transacted:`), the
         // statement line posted Dec 5 with a purchase date of Dec 1. By
         // posting date alone they were missing + extra; with both dates they
         // match.
@@ -2796,7 +2796,7 @@ mod tests {
             3,
         );
         assert_eq!(m.matched, vec![(0, 0)]);
-        // An entry's own `transacted:` counts the same way.
+        // An entry's own `rledger-transacted:` counts the same way.
         let entry = (vec![date("2026-12-09"), date("2026-12-01")], dec("-25.00"));
         let line = (vec![date("2026-12-02")], dec("-25.00"));
         assert_eq!(

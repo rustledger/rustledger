@@ -10,12 +10,12 @@
 //!
 //! ```beancount
 //! 2026-11-14 * "Corner Grocer" "CORNER GROCER #12" ^simplefin-card/TRN-0001
-//!   transacted: 2026-11-12
+//!   rledger-transacted: 2026-11-12
 //!   Liabilities:Card  -42.10 USD
 //!   Expenses:Unknown
 //! ```
 //!
-//! - **Date**: the posting date; the purchase date goes in `transacted:`. A
+//! - **Date**: the posting date; the purchase date goes in `rledger-transacted:`. A
 //!   [`Moment::Date`](crate::feed_record::Moment::Date) is taken as is; an instant is converted in the
 //!   declared time zone ([`ConvertOptions::time_zone`]).
 //! - **Link**: `^<source>-<key>/<id>`, scoped to the account

@@ -298,6 +298,7 @@ fn apply_in_place(ledger: &str, new: &[Directive], map: &FeedAccountMap) -> Stri
             }),
             links: u.links.iter().map(String::as_str).collect(),
             remove_meta: u.remove_meta.iter().map(String::as_str).collect(),
+            ..HeaderEdit::default()
         })
         .collect();
     edit_headers(ledger, &header_edits)

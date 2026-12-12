@@ -12,8 +12,8 @@ const LEDGER: &str = "2026-01-01 open Assets:Checking USD\n\
 2026-01-01 open Equity:Opening\n\
 2026-11-30 * \"Opening\"\n  Assets:Checking  100.00 USD\n  Equity:Opening\n\
 2026-12-01 * \"Corner Grocer\" \"receipt\"\n  Assets:Checking  -25.00 USD\n  Expenses:Food\n\
-2026-12-31 document Assets:Checking \"stmt.json\" ^stmt-chk-2026-12\n  statement-start: 2026-12-01\n\
-2027-01-01 balance Assets:Checking  75.00 USD\n  statement: \"stmt-chk-2026-12\"\n";
+2026-12-31 document Assets:Checking \"stmt.json\" ^stmt-chk-2026-12\n  rledger-statement-start: 2026-12-01\n\
+2027-01-01 balance Assets:Checking  75.00 USD\n  rledger-statement: \"stmt-chk-2026-12\"\n";
 
 fn statement(transacted: bool) -> String {
     format!(

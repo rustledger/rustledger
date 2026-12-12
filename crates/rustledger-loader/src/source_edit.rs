@@ -447,7 +447,7 @@ mod tests {
         let (_dir, main) = ledger(&[(
             "main.beancount",
             "2026-01-01 open Assets:Card\n2026-01-01 open Expenses:Fuel\n\n\
-             2026-11-04 ! \"Fuel\" ^feed-1\n  transacted: 2026-11-04\n  \
+             2026-11-04 ! \"Fuel\" ^feed-1\n  rledger-transacted: 2026-11-04\n  \
              rledger-pending: TRUE\n  Assets:Card  -5 USD\n  Expenses:Fuel\n",
         )]);
         let l = load(&main, &options()).unwrap();
@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&main).unwrap(),
             "2026-01-01 open Assets:Card\n2026-01-01 open Expenses:Fuel\n\n\
-             2026-11-06 * \"Fuel\" ^feed-1 ^feed-2\n  transacted: 2026-11-04\n  \
+             2026-11-06 * \"Fuel\" ^feed-1 ^feed-2\n  rledger-transacted: 2026-11-04\n  \
              Assets:Card  -5 USD\n  Expenses:Fuel\n"
         );
     }

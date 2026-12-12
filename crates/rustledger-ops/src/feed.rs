@@ -535,7 +535,7 @@ pub struct FeedUpdate {
 ///
 /// Everything else stays as the user has it: postings (categorization,
 /// splits, amounts), payee and narration, tags, other links, metadata
-/// including `transacted:`, comments and formatting. An id-link match
+/// including `rledger-transacted:`, comments and formatting. An id-link match
 /// changes nothing: the entry already carries the link.
 ///
 /// [`DuplicateReason::PendingPosted`]: crate::dedup::DuplicateReason::PendingPosted

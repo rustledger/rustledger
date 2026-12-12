@@ -202,9 +202,9 @@ fn test_scenario_01_v1_and_v2_give_identical_entries() {
     assert_eq!(
         v1.stdout,
         "2026-11-20 * \"Corner Grocer\" \"CORNER GROCER #12\" ^simplefin-acct/TRN-0001\n  \
-         transacted: 2026-11-19\n  Assets:Account   -42.10 USD\n  Expenses:Unknown\n\
+         rledger-transacted: 2026-11-19\n  Assets:Account   -42.10 USD\n  Expenses:Unknown\n\
          2026-11-22 * \"Example Corp\" \"PAYROLL EXAMPLE CORP\" ^simplefin-acct/TRN-0002\n  \
-         transacted: 2026-11-22\n  Assets:Account  2500.00 USD\n  Income:Unknown\n"
+         rledger-transacted: 2026-11-22\n  Assets:Account  2500.00 USD\n  Income:Unknown\n"
     );
 }
 
@@ -488,7 +488,7 @@ fn test_scenario_09_pending_lifecycle() {
     );
     assert!(
         run.out().contains(
-            "2026-12-07 ! \"Northwind Fuel 42\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-pend-1\n transacted: 2026-12-07\n"
+            "2026-12-07 ! \"Northwind Fuel 42\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-pend-1\n rledger-transacted: 2026-12-07\n"
         ),
         "{}",
         run.stdout
@@ -576,7 +576,7 @@ fn test_scenario_11_window_uses_posted_dates() {
         .ok();
     assert!(
         run.stdout.starts_with(
-            "2026-11-03 * \"Bean There Coffee\" \"BEAN THERE COFFEE\" ^simplefin-acct/TRN-w1\n  transacted: 2026-10-31\n"
+            "2026-11-03 * \"Bean There Coffee\" \"BEAN THERE COFFEE\" ^simplefin-acct/TRN-w1\n  rledger-transacted: 2026-10-31\n"
         ),
         "{}",
         run.stdout
@@ -904,7 +904,7 @@ fn categorized_pending(flag: char) -> String {
          2020-01-01 open Expenses:Unknown\n\n\
          ; the user's own comment\n\
          2026-12-07 {flag} \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n  \
-           transacted: 2026-12-07\n  \
+           rledger-transacted: 2026-12-07\n  \
            rledger-pending: TRUE\n  \
            receipt: \"scanned\"\n  \
            Liabilities:Card    -88.00 USD\n  \
@@ -1058,7 +1058,7 @@ fn test_only_the_marked_one_of_two_identical_charges_is_updated() {
     // still pending (marked). When the pending one posts, the update goes to
     // the marked entry only.
     let posted_same_day = "\n2026-12-07 * \"Northwind\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-early\n  \
-         transacted: 2026-12-07\n  \
+         rledger-transacted: 2026-12-07\n  \
          Liabilities:Card    -88.00 USD\n  \
          Expenses:Auto:Fuel   88.00 USD\n";
     let original = format!("{}{posted_same_day}", categorized_pending('!'));
@@ -1131,7 +1131,7 @@ fn test_two_different_charges_two_days_apart_are_flagged_then_forced() {
     // different one of the same amount two days later: flagged, not
     // imported, until --force-import brings it in.
     let earlier = "2026-11-16 * \"Bookstore\" \"BOOKSTORE 3\" ^simplefin-bank-b-card/TRN-b0\n  \
-                   transacted: 2026-11-16\n  Liabilities:Card  -60.00 USD\n  Expenses:Unknown\n";
+                   rledger-transacted: 2026-11-16\n  Liabilities:Card  -60.00 USD\n  Expenses:Unknown\n";
     let ledger = near_date_ledger(earlier).replace(
         "2026-11-20 * \"Bookstore purchase\"\n  Liabilities:Card  -60.00 USD\n  Expenses:Unknown\n",
         "",
@@ -1201,9 +1201,9 @@ fn test_verify_feed_gives_each_account_its_own_window_on_a_cli_layout_feed() {
     // 27th), not at the card's (the 9th).
     let ledger = near_date_ledger(
         "2026-10-30 document Assets:Bank:Checking \"stmt.json\" ^stmt-chk-2026-10\n  \
-           statement-start: 2026-10-01\n\
+           rledger-statement-start: 2026-10-01\n\
          2026-10-31 balance Assets:Bank:Checking  1025.00 USD\n  \
-           statement: \"stmt-chk-2026-10\"\n",
+           rledger-statement: \"stmt-chk-2026-10\"\n",
     );
     let dir = Dir::new(&ledger);
     std::fs::write(
@@ -1278,12 +1278,12 @@ fn test_transfer_between_mapped_accounts_is_paired_with_a_shared_link() {
         [
             format!(
                 "2026-11-26 * \"Payment\" \"ONLINE PAYMENT - THANK YOU\" ^simplefin-bank-e-card/TRN-e1 {}\n \
-                 transacted: 2026-11-26\n Liabilities:CardE 300.00 USD\n Assets:Transfers\n",
+                 rledger-transacted: 2026-11-26\n Liabilities:CardE 300.00 USD\n Assets:Transfers\n",
                 links[0]
             ),
             format!(
                 "2026-11-30 * \"Card E\" \"CARD E EPAYMENT ACH PMT\" ^simplefin-bank-d-chk/TRN-d1 {}\n \
-                 transacted: 2026-11-30\n Assets:Bank:Checking -300.00 USD\n Assets:Transfers\n",
+                 rledger-transacted: 2026-11-30\n Assets:Bank:Checking -300.00 USD\n Assets:Transfers\n",
                 links[0]
             ),
         ]
@@ -1391,7 +1391,7 @@ fn test_transfer_leg_already_in_the_ledger_gains_the_link_in_place() {
     // The card leg was imported by an earlier run, before the bank leg
     // posted: the bank leg now pairs with it.
     let card = "2026-11-26 * \"Payment\" \"ONLINE PAYMENT - THANK YOU\" ^simplefin-bank-e-card/TRN-e1\n  \
-                transacted: 2026-11-26\n  Liabilities:CardE  300.00 USD\n  Assets:Transfers\n";
+                rledger-transacted: 2026-11-26\n  Liabilities:CardE  300.00 USD\n  Assets:Transfers\n";
     let original = transfer_ledger(card);
     let dir = Dir::new(&original);
     let dry = dir.extract(&transfer_feed(), &[]).ok();

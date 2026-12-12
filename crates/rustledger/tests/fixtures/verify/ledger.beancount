@@ -1,0 +1,599 @@
+;; FAKE data for `rledger verify` tests: invented accounts, merchants and amounts,
+;; built on the fake SimpleFIN dataset in tests/fixtures/verify/simplefin/.
+;; Each account shows one scenario; see the comments on its `open`.
+;;
+;; `rledger check` passes except for closing balances broken on purpose:
+;; Liabilities:Card:Travel (a missing and an extra entry),
+;; Liabilities:Card:Rewards (a fare imported twice),
+;; Liabilities:Loan:Auto (the bank's November statement opens 25.00 away from
+;; October's close), Assets:Business:Savings (a mirrored wire) and
+;; Liabilities:Card:Inverted (amounts imported with the wrong sign).
+
+option "operating_currency" "USD"
+
+2026-01-01 open Assets:Cash
+2026-01-01 open Equity:Opening-Balances
+2026-01-01 open Expenses:Food
+2026-01-01 open Expenses:Utilities
+2026-01-01 open Expenses:Transport
+2026-01-01 open Expenses:Shopping
+2026-01-01 open Expenses:Health
+2026-01-01 open Expenses:Travel
+2026-01-01 open Expenses:Interest
+2026-01-01 open Income:Salary
+2026-01-01 open Income:Interest
+2026-01-01 open Income:Clients
+2026-01-01 open Income:Dividends
+
+; clean: October settled, November settles (boundary purchase, transfer)
+2026-01-01 open Liabilities:Card:Cashback USD
+  simplefin-id: "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136"
+
+; mismatch: one missing statement line, one extra (a hold that never posted)
+2026-01-01 open Liabilities:Card:Travel USD
+  simplefin-id: "ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3"
+
+; ambiguous: one statement line, two same-day entries of its amount
+2026-01-01 open Liabilities:Card:Rewards USD
+  simplefin-id: "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"
+
+; transfer legs: October settled, November settles
+2026-01-01 open Assets:Bank:Checking USD
+  simplefin-id: "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"
+
+; balance-only statement (no lines)
+2026-01-01 open Assets:Bank:Savings USD
+  simplefin-id: "ACT-921fac7f-8715-4130-8fa1-27c14b1da136"
+
+; chain gap: no October statement
+2026-01-01 open Assets:Bank:HolidayClub USD
+  simplefin-id: "ACT-aa6ae605-8709-420a-ad67-732025c7136f"
+
+; opening-balance mismatch between October and November
+2026-01-01 open Liabilities:Loan:Auto USD
+  simplefin-id: "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060"
+
+; feed gap: last statement ends 2026-10-31
+2026-01-01 open Assets:Bank:ShareSavings USD
+  simplefin-id: "ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6"
+
+; no statements: not judged
+2026-01-01 open Assets:Business:Checking USD
+  simplefin-id: "ACT-CHECKING"
+
+; mirror transaction: the feed copies a checking wire here (scenario 05)
+2026-01-01 open Assets:Business:Savings USD
+  simplefin-id: "ACT-SAVINGS"
+
+; wrong sign: imported without inverting (scenario 06)
+2026-01-01 open Liabilities:Card:Inverted USD
+  simplefin-id: "ACT-CC"
+
+; multi-currency: one statement in USD and EUR
+2026-01-01 open Assets:Bank:Multi USD,EUR
+  rledger-statement-id: "MC-77"
+
+; brokerage: USD cash and two securities, checked by units
+2026-01-01 open Assets:Broker
+  rledger-statement-id: "BRK-0042"
+  simplefin-id: "ACT-9f4796ba-07b9-494d-a4f4-8ea62275000c"
+
+; not covered: a EUR posting against a USD-only statement
+2026-01-01 open Liabilities:Card:Foreign
+  simplefin-id: "ACT-5f1e2d3c-0b9a-4c8d-9e7f-6a5b4c3d2e1f"
+
+; account id mismatch: the statement names another account
+2026-01-01 open Assets:Bank:Wrongid USD
+  simplefin-id: "ACT-0000-LEDGER"
+
+; account id check skipped: neither side names an id
+2026-01-01 open Assets:Bank:Paper USD
+
+; near miss: a line 5 days off its entry, past the date tolerance
+2026-01-01 open Liabilities:Card:Late USD
+  simplefin-id: "ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+
+; statements declared by custom "rledger-statement", without a document
+2026-01-01 open Liabilities:Card:Generated USD
+
+
+2026-09-15 * "Holiday club deposit"
+  Assets:Bank:HolidayClub  25.00 USD
+  Assets:Cash
+
+2026-09-30 * "Opening balance"
+  Liabilities:Card:Cashback  -300.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 * "Opening balance"
+  Assets:Bank:Checking  2500.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 * "Opening balance"
+  Assets:Bank:Savings  5000.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 * "Opening balance"
+  Liabilities:Loan:Auto  -9000.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 * "Opening balance"
+  Assets:Bank:ShareSavings  500.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 * "Opening balance"
+  Assets:Cash  2000.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 * "Opening balance"
+  Liabilities:Card:Generated  -20.00 USD
+  Equity:Opening-Balances
+
+2026-09-30 document Assets:Bank:HolidayClub "statements/holiday-2026-09.json" ^stmt-holiday-2026-09
+  rledger-statement-start: 2026-09-01
+
+2026-10-01 balance Assets:Bank:HolidayClub  25.00 USD
+  rledger-statement: "stmt-holiday-2026-09"
+
+2026-10-05 * "Corner Grocer" "" ^simplefin-cashback/TRN-978c212b-a8c0-437f-bfd1-287832b50589 ^stmt-cashback-2026-10
+  rledger-transacted: 2026-10-05
+  Liabilities:Card:Cashback  -64.10 USD
+  Expenses:Food
+
+2026-10-08 * "Corner Grocer" "" ^stmt-generated-2026-10
+  Liabilities:Card:Generated  -31.40 USD
+  Expenses:Food
+
+2026-10-12 * "Northwind Fuel" "" ^simplefin-cashback/TRN-53fe85a5-55a0-46bf-b08e-c6f9bb6fe2b8 ^stmt-cashback-2026-10
+  rledger-transacted: 2026-10-11
+  Liabilities:Card:Cashback  -41.30 USD
+  Expenses:Transport
+
+2026-10-15 * "Example Corp" "Payroll" ^simplefin-checking/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a ^stmt-checking-2026-10
+  rledger-transacted: 2026-10-14
+  Assets:Bank:Checking  1800.00 USD
+  Income:Salary
+
+2026-10-18 * "Mock Lending Co" "Loan payment" ^simplefin-loan/TRN-2c0d6fdd-c965-4ec7-827a-4e35e70aac96 ^stmt-loan-2026-10
+  rledger-transacted: 2026-10-18
+  Liabilities:Loan:Auto  412.38 USD
+  Assets:Cash
+
+; Transfer: settled by each account's own statement
+2026-10-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-3b850798-3e34-42c7-ab64-2ab23f565417 ^simplefin-checking/TRN-d689dfeb-ca7a-4e6e-ac53-7cd2d69747d8 ^stmt-cashback-2026-10 ^stmt-checking-2026-10
+  rledger-transacted: 2026-10-20
+  Liabilities:Card:Cashback  300.00 USD
+  Assets:Bank:Checking  -300.00 USD
+
+2026-10-22 * "Northwind Fuel" "" ^stmt-generated-2026-10
+  Liabilities:Card:Generated  -44.00 USD
+  Expenses:Transport
+
+2026-10-27 * "Taco Truck" "" ^simplefin-cashback/TRN-0a980616-36ff-4615-96bb-bed1487eb6e4 ^stmt-cashback-2026-10
+  rledger-transacted: 2026-10-27
+  Liabilities:Card:Cashback  -18.25 USD
+  Expenses:Food
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Travel  -410.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Rewards  -95.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Business:Checking  5000.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Business:Savings  1198.80 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Inverted  -249.60 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Foreign  -100.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Bank:Wrongid  100.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Bank:Paper  50.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card:Late  -50.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-901c12ae-fb7c-4827-91d1-6bd7b20dd2e6 ^stmt-loan-2026-10
+  rledger-transacted: 2026-10-31
+  Liabilities:Loan:Auto  -37.50 USD
+  Expenses:Interest
+
+2026-10-31 * "Sample Credit Union" "Dividend"
+  Assets:Bank:ShareSavings  0.60 USD
+  Income:Interest
+
+2026-10-31 * "Opening balance"
+  Assets:Bank:Multi  1000.00 USD
+  Assets:Bank:Multi  500.00 EUR @@ 540.00 USD
+  Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Assets:Broker  5000.00 USD
+  Assets:Broker  10 AAPL {180.00 USD}
+  Equity:Opening-Balances
+
+2026-10-31 document Liabilities:Card:Cashback "statements/cashback-2026-10.json" ^stmt-cashback-2026-10
+  rledger-statement-start: 2026-10-01
+
+2026-10-31 document Assets:Bank:Checking "statements/checking-2026-10.json" ^stmt-checking-2026-10
+  rledger-statement-start: 2026-10-01
+
+2026-10-31 document Liabilities:Loan:Auto "statements/loan-2026-10.json" ^stmt-loan-2026-10
+  rledger-statement-start: 2026-10-01
+
+2026-10-31 document Assets:Bank:ShareSavings "statements/share-2026-10.json" ^stmt-share-2026-10
+  rledger-statement-start: 2026-10-01
+
+2026-10-31 custom "rledger-statement" "stmt-generated-2026-10" Liabilities:Card:Generated
+  rledger-statement-start: 2026-10-01
+  rledger-statement-record: "statements/generated-2026-10.json"
+  rledger-statement-pdf: "statements/generated-2026-10.pdf"
+
+2026-11-01 balance Liabilities:Card:Cashback  -123.65 USD
+  rledger-statement: "stmt-cashback-2026-10"
+
+2026-11-01 balance Assets:Bank:Checking  4000.00 USD
+  rledger-statement: "stmt-checking-2026-10"
+
+2026-11-01 balance Liabilities:Loan:Auto  -8625.12 USD
+  rledger-statement: "stmt-loan-2026-10"
+
+2026-11-01 balance Assets:Bank:ShareSavings  500.60 USD
+  rledger-statement: "stmt-share-2026-10"
+
+2026-11-01 balance Liabilities:Card:Generated  -95.40 USD
+  rledger-statement: "stmt-generated-2026-10"
+
+; Boundary: bought on October's last day, posted November 1, so it is November's
+2026-11-01 * "Online Marketplace" "" ^simplefin-cashback/TRN-9c210035-32c2-4ba0-8282-10a97d9d0111
+  rledger-transacted: 2026-10-31
+  Liabilities:Card:Cashback  -54.99 USD
+  Expenses:Shopping
+
+; Wrong sign: the feed reports charges as positive (scenario 06)
+2026-11-03 * "ACME HARDWARE #4" ^simplefin-inverted/TRN-c1
+  rledger-transacted: 2026-11-03
+  Liabilities:Card:Inverted  75.20 USD
+  Expenses:Shopping
+
+; A buy: the cash leg and the security leg are both on the statement
+2026-11-03 * "Buy 5 AAPL"
+  Assets:Broker  5 AAPL {200.00 USD}
+  Assets:Broker  -1000.00 USD
+
+2026-11-04 * "Cafe Lumiere" ""
+  Assets:Bank:Multi  -45.00 EUR
+  Expenses:Food
+
+2026-11-06 * "Taco Truck" "" ^simplefin-foreign/TRN-298ca233-020f-44e1-81fe-056cb4146347
+  rledger-transacted: 2026-11-06
+  Liabilities:Card:Foreign  -30.00 USD
+  Expenses:Food
+
+2026-11-09 * "PAYMENT THANK YOU" ^simplefin-inverted/TRN-c2
+  rledger-transacted: 2026-11-09
+  Liabilities:Card:Inverted  -200.00 USD
+  Assets:Business:Checking
+
+2026-11-09 * "Taco Truck" ""
+  Liabilities:Card:Generated  -12.75 USD
+  Expenses:Food
+
+2026-11-10 * "Example Corp" "Payroll"
+  Assets:Bank:Multi  2000.00 USD
+  Income:Salary
+
+2026-11-12 * "City Utilities" "" ^simplefin-cashback/TRN-0586ee7e-ad68-40d6-842e-394227afee00
+  rledger-transacted: 2026-11-10
+  Liabilities:Card:Cashback  -58.20 USD
+  Expenses:Utilities
+
+2026-11-12 * "Corner Grocer" "" ^simplefin-cashback/TRN-f17646c3-a162-4a4d-9ac5-74254714dcd9
+  rledger-transacted: 2026-11-12
+  Liabilities:Card:Cashback  -92.21 USD
+  Expenses:Food
+
+2026-11-12 * "Taco Truck" "" ^simplefin-rewards/TRN-4beeb030-ad9b-46ad-9a64-7474a21ad27f
+  rledger-transacted: 2026-11-12
+  Liabilities:Card:Rewards  -30.83 USD
+  Expenses:Food
+
+; Not covered: a EUR posting on an account whose statement is USD only
+2026-11-12 * "Paris Metro" ""
+  Liabilities:Card:Foreign  -25.00 EUR
+  Expenses:Transport
+
+2026-11-13 * "Northwind Fuel" "" ^simplefin-travel/TRN-66a2d82f-0f5d-4c74-8985-8c9f472d492c
+  rledger-transacted: 2026-11-12
+  Liabilities:Card:Travel  -65.41 USD
+  Expenses:Transport
+
+2026-11-13 * "Rainy Day Savings" "Interest" ^simplefin-savings/TRN-e517cfb5-a0c0-4401-b920-8aa0ac8a0c19
+  rledger-transacted: 2026-11-12
+  Assets:Bank:Savings  8.68 USD
+  Income:Interest
+
+2026-11-14 * "Online Marketplace" "" ^simplefin-travel/TRN-242e2cd2-f202-4593-9752-d1fdd991eca7
+  rledger-transacted: 2026-11-13
+  Liabilities:Card:Travel  -52.93 USD
+  Expenses:Shopping
+
+; Extra: a pending hold that never posted; the statement does not list it
+2026-11-14 * "Grand Hotel" "" ^simplefin-travel/TRN-e8b33b1e-cc7a-43e4-8600-c0bb8b177a9e
+  rledger-transacted: 2026-11-12
+  Liabilities:Card:Travel  -200.00 USD
+  Expenses:Travel
+
+2026-11-14 * "Cloudnet" "" ^simplefin-rewards/TRN-3a8f15bc-c019-4be1-b502-9e6a228a7dfc
+  rledger-transacted: 2026-11-13
+  Liabilities:Card:Rewards  -61.73 USD
+  Expenses:Utilities
+
+2026-11-14 * "WIRE IN CLIENT EXAMPLE LLC" ^simplefin-bizchecking/TRN-w-1
+  rledger-transacted: 2026-11-14
+  Assets:Business:Checking  3157.00 USD
+  Income:Clients
+
+; Extra: the feed mirrors the checking wire onto savings (scenario 05)
+2026-11-14 * "WIRE IN CLIENT EXAMPLE LLC" ^simplefin-bizsavings/TRN-w-1-mirror
+  rledger-transacted: 2026-11-14
+  Assets:Business:Savings  3157.00 USD
+  Income:Clients
+
+2026-11-15 * "Taco Truck" "" ^simplefin-cashback/TRN-13a8c34f-472a-44c7-b81f-e20915b542a6
+  rledger-transacted: 2026-11-15
+  Liabilities:Card:Cashback  -26.60 USD
+  Expenses:Food
+
+2026-11-15 * "Holiday club deposit"
+  Assets:Bank:HolidayClub  25.00 USD
+  Assets:Cash
+
+; Both legs of the conversion are statement lines, one per currency
+2026-11-15 * "Convert USD to EUR"
+  Assets:Bank:Multi  -200.00 USD
+  Assets:Bank:Multi  185.00 EUR @@ 200.00 USD
+
+; Near miss: the statement dates this 2026-11-10, 5 days earlier
+2026-11-15 * "Corner Grocer" "" ^simplefin-late/TRN-28b9bc67-3da7-435d-b15a-c78ff3501685
+  rledger-transacted: 2026-11-10
+  Liabilities:Card:Late  -64.00 USD
+  Expenses:Food
+
+2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
+  rledger-transacted: 2026-11-16
+  Assets:Bank:Checking  3778.86 USD
+  Income:Salary
+
+2026-11-17 * "Buy 3 VTI"
+  Assets:Broker  3 VTI {250.00 USD}
+  Assets:Broker  -750.00 USD
+
+2026-11-18 * "Cloudnet" "" ^simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0
+  rledger-transacted: 2026-11-17
+  Liabilities:Card:Cashback  -63.37 USD
+  Expenses:Utilities
+
+2026-11-18 * "Corner Grocer" "" ^simplefin-travel/TRN-981b8b5a-71a9-41f4-8a59-27d5ffd047b0
+  rledger-transacted: 2026-11-18
+  Liabilities:Card:Travel  -132.78 USD
+  Expenses:Food
+
+; Ambiguous: one statement line, two same-day entries of the same amount
+2026-11-18 * "Metro Transit" "" ^simplefin-rewards/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852
+  rledger-transacted: 2026-11-18
+  Liabilities:Card:Rewards  -2.90 USD
+  Expenses:Transport
+
+2026-11-18 * "Metro Transit" "" ^simplefin-rewards/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9
+  rledger-transacted: 2026-11-18
+  Liabilities:Card:Rewards  -2.90 USD
+  Expenses:Transport
+
+2026-11-18 * "Mock Lending Co" "Loan payment" ^simplefin-loan/TRN-568bb21d-a14a-460a-b297-2dac20b2998d
+  rledger-transacted: 2026-11-18
+  Liabilities:Loan:Auto  412.38 USD
+  Assets:Cash
+
+2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9
+  rledger-transacted: 2026-11-20
+  Liabilities:Card:Cashback  250.00 USD
+  Assets:Bank:Checking  -250.00 USD
+
+2026-11-20 * "Deposit"
+  Assets:Bank:Paper  10.00 USD
+  Assets:Cash
+
+2026-11-20 * "Taco Truck" "" ^simplefin-late/TRN-6daeaf85-a211-46ea-8bea-2560576b9ea1
+  rledger-transacted: 2026-11-20
+  Liabilities:Card:Late  -9.00 USD
+  Expenses:Food
+
+2026-11-21 * "Cloudnet" ""
+  Liabilities:Card:Generated  -63.37 USD
+  Expenses:Utilities
+
+2026-11-22 * "Harbor Pharmacy" "" ^simplefin-travel/TRN-b34beacc-e126-4f57-bbca-17bfe6c22ed4
+  rledger-transacted: 2026-11-19
+  Liabilities:Card:Travel  -81.15 USD
+  Expenses:Health
+
+2026-11-22 * "Northwind Fuel" "" ^simplefin-rewards/TRN-099ec1a0-953a-49cb-806c-4e505618982f
+  rledger-transacted: 2026-11-22
+  Liabilities:Card:Rewards  -32.86 USD
+  Expenses:Transport
+
+2026-11-23 * "Bean There Coffee" "" ^simplefin-cashback/TRN-a50f2c53-3e1f-49da-9029-dea60cdfe6d3
+  rledger-transacted: 2026-11-23
+  Liabilities:Card:Cashback  -8.50 USD
+  Expenses:Food
+
+2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e
+  rledger-transacted: 2026-11-25
+  Assets:Bank:Checking  -500.00 USD
+  Assets:Bank:Savings  500.00 USD
+
+; Identical pair: two same-day coffees of the same amount, both on the statement
+2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8
+  rledger-transacted: 2026-11-26
+  Liabilities:Card:Cashback  -4.50 USD
+  Expenses:Food
+
+2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-09471921-7c35-4d83-a063-6e5955ca25ed
+  rledger-transacted: 2026-11-26
+  Liabilities:Card:Cashback  -4.50 USD
+  Expenses:Food
+
+2026-11-28 * "Demo Brokerage" "Dividend AAPL"
+  Assets:Broker  12.34 USD
+  Income:Dividends
+
+2026-11-30 * "Taco Truck" "" ^simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c
+  rledger-transacted: 2026-11-28
+  Liabilities:Card:Cashback  -29.18 USD
+  Expenses:Food
+
+2026-11-30 * "Mock Lending Co" "Interest" ^simplefin-loan/TRN-70e604fa-8c95-4b9e-a6f3-01d38e74145f
+  rledger-transacted: 2026-11-30
+  Liabilities:Loan:Auto  -36.90 USD
+  Expenses:Interest
+
+2026-11-30 * "Interest" ^simplefin-bizsavings/TRN-64db56a8-f4da-4341-9371-848e37d6c519
+  rledger-transacted: 2026-11-30
+  Assets:Business:Savings  1.20 USD
+  Income:Interest
+
+2026-11-30 document Liabilities:Card:Cashback "statements/cashback-2026-11.json" ^stmt-cashback-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Liabilities:Card:Travel "statements/travel-2026-11.json" ^stmt-travel-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Liabilities:Card:Rewards "statements/rewards-2026-11.json" ^stmt-rewards-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Checking "statements/checking-2026-11.json" ^stmt-checking-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Savings "statements/savings-2026-11.json" ^stmt-savings-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:HolidayClub "statements/holiday-2026-11.json" ^stmt-holiday-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Liabilities:Loan:Auto "statements/loan-2026-11.json" ^stmt-loan-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Multi "statements/multi-2026-11.json" ^stmt-multi-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Broker "statements/broker-2026-11.json" ^stmt-broker-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Liabilities:Card:Foreign "statements/foreign-2026-11.json" ^stmt-foreign-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Wrongid "statements/wrongid-2026-11.json" ^stmt-wrongid-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Bank:Paper "statements/paper-2026-11.json" ^stmt-paper-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 custom "rledger-statement" "stmt-generated-2026-11" Liabilities:Card:Generated
+  rledger-statement-start: 2026-11-01
+  rledger-statement-record: "statements/generated-2026-11.json"
+  rledger-statement-pdf: "private/generated-2026-11.pdf"
+
+2026-11-30 document Liabilities:Card:Late "statements/late-2026-11.json" ^stmt-late-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Assets:Business:Savings "statements/bizsavings-2026-11.json" ^stmt-bizsavings-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-11-30 document Liabilities:Card:Inverted "statements/inverted-2026-11.json" ^stmt-inverted-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-12-01 balance Liabilities:Card:Cashback  -215.70 USD
+  rledger-statement: "stmt-cashback-2026-11"
+
+2026-12-01 balance Liabilities:Card:Travel  -1054.67 USD
+  rledger-statement: "stmt-travel-2026-11"
+
+2026-12-01 balance Liabilities:Card:Rewards  -223.32 USD
+  rledger-statement: "stmt-rewards-2026-11"
+
+2026-12-01 balance Assets:Bank:Checking  7028.86 USD
+  rledger-statement: "stmt-checking-2026-11"
+
+2026-12-01 balance Assets:Bank:Savings  5508.68 USD
+  rledger-statement: "stmt-savings-2026-11"
+
+2026-12-01 balance Assets:Bank:HolidayClub  50.00 USD
+  rledger-statement: "stmt-holiday-2026-11"
+
+2026-12-01 balance Liabilities:Loan:Auto  -8224.64 USD
+  rledger-statement: "stmt-loan-2026-11"
+
+2026-12-01 balance Assets:Bank:Multi  2800.00 USD
+  rledger-statement: "stmt-multi-2026-11"
+
+2026-12-01 balance Assets:Bank:Multi  640.00 EUR
+  rledger-statement: "stmt-multi-2026-11"
+
+2026-12-01 balance Assets:Broker  3262.34 USD
+  rledger-statement: "stmt-broker-2026-11"
+
+2026-12-01 balance Assets:Broker  15 AAPL
+  rledger-statement: "stmt-broker-2026-11"
+
+2026-12-01 balance Assets:Broker  3 VTI
+  rledger-statement: "stmt-broker-2026-11"
+
+2026-12-01 balance Liabilities:Card:Foreign  -130.00 USD
+  rledger-statement: "stmt-foreign-2026-11"
+
+2026-12-01 balance Assets:Bank:Wrongid  100.00 USD
+  rledger-statement: "stmt-wrongid-2026-11"
+
+2026-12-01 balance Assets:Bank:Paper  60.00 USD
+  rledger-statement: "stmt-paper-2026-11"
+
+2026-12-01 balance Liabilities:Card:Generated  -171.52 USD
+  rledger-statement: "stmt-generated-2026-11"
+
+2026-12-01 balance Liabilities:Card:Late  -123.00 USD
+  rledger-statement: "stmt-late-2026-11"
+
+2026-12-01 balance Assets:Business:Savings  1200.00 USD
+  rledger-statement: "stmt-bizsavings-2026-11"
+
+2026-12-01 balance Liabilities:Card:Inverted  -124.80 USD
+  rledger-statement: "stmt-inverted-2026-11"
+
+; Open part: after the last statement, provisional
+2026-12-01 * "Acme Hardware" "" ^simplefin-cashback/TRN-7fe7e775-ff06-404a-b774-f8b3a34958dc
+  rledger-transacted: 2026-11-30
+  Liabilities:Card:Cashback  -57.34 USD
+  Expenses:Shopping
+
+2026-12-01 * "Sample Credit Union" "Interest" ^simplefin-share/TRN-03b712ce-609c-4aab-940d-349ad11991e9
+  rledger-transacted: 2026-12-01
+  Assets:Bank:ShareSavings  10.27 USD
+  Income:Interest

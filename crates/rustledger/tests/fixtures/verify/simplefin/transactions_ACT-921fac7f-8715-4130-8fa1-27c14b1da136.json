@@ -1,0 +1,36 @@
+{
+  "id": "ACT-921fac7f-8715-4130-8fa1-27c14b1da136",
+  "name": "Rainy Day Savings",
+  "org": {
+    "domain": "firstexample.test",
+    "name": "First Example Bank",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://firstexample.test",
+    "id": "www.firstexample.test"
+  },
+  "currency": "USD",
+  "balance": "12869.99",
+  "balance-date": 1796626762,
+  "transactions": [
+    {
+      "id": "TRN-e517cfb5-a0c0-4401-b920-8aa0ac8a0c19",
+      "posted": "2026-11-13T12:00:00+00:00",
+      "amount": "8.68",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-12T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-d87bae04-f40f-4f46-abc3-0756215d8f51",
+      "posted": "2026-12-03T12:00:00+00:00",
+      "amount": "11.31",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-30T18:39:01+00:00",
+      "mcc": null
+    }
+  ]
+}

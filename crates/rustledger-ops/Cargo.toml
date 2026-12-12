@@ -26,6 +26,9 @@ blake3.workspace = true
 regex.workspace = true
 # NFC folding of transaction text before dedup compares it (#2507).
 unicode-normalization.workspace = true
+# Serialize the statement-verification report (`settlement`); the CLI's
+# `rledger verify --format json` turns it on.
+serde = { workspace = true, optional = true }
 
 # Note: the ML categorizer (`ml` module) implements its own Multinomial
 # Naive Bayes in pure Rust (std only) — no external ML/array crates. It
@@ -34,6 +37,10 @@ unicode-normalization.workspace = true
 # OpenBLAS via `ferray` in ferrolearn 0.5) that broke `wasm32` and
 # ballooned the tree for a textbook classifier. The in-house version
 # works on every target.
+
+[features]
+# `serde::Serialize` on the `settlement` report types.
+serde = ["dep:serde"]
 
 [dev-dependencies]
 proptest.workspace = true

@@ -1,0 +1,129 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Card:Late",
+      "ok": false,
+      "status": {
+        "settled": 0,
+        "provisional": 2,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-late-2026-11",
+          "document": "statements/late-2026-11.json",
+          "declared_by": "document",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 2,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-20",
+                "amount": "-9.00",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:424",
+                "date": "2026-11-20",
+                "transacted": "2026-11-20",
+                "amount": "-9.00",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": [
+                  "simplefin-late/TRN-6daeaf85-a211-46ea-8bea-2560576b9ea1"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [
+            {
+              "line": 1,
+              "date": "2026-11-10",
+              "amount": "-64.00",
+              "commodity": "USD",
+              "description": "CORNER GROCER",
+              "id": "L01"
+            }
+          ],
+          "extra": [
+            {
+              "location": "ledger.beancount:375",
+              "date": "2026-11-15",
+              "transacted": "2026-11-10",
+              "amount": "-64.00",
+              "commodity": "USD",
+              "description": "Corner Grocer",
+              "links": [
+                "simplefin-late/TRN-28b9bc67-3da7-435d-b15a-c78ff3501685"
+              ]
+            }
+          ],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-10",
+                "amount": "-64.00",
+                "commodity": "USD",
+                "description": "CORNER GROCER",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:375",
+                "date": "2026-11-15",
+                "transacted": "2026-11-10",
+                "amount": "-64.00",
+                "commodity": "USD",
+                "description": "Corner Grocer",
+                "links": [
+                  "simplefin-late/TRN-28b9bc67-3da7-435d-b15a-c78ff3501685"
+                ]
+              },
+              "days_apart": 5
+            }
+          ],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-50.00",
+              "ledger_opening": "-50.00",
+              "expected": "-123.00",
+              "actual": "-123.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+          },
+          "issues": [],
+          "would_settle": false
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

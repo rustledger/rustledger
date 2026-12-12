@@ -1,0 +1,36 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1"
+  },
+  "period": {
+    "start": "2026-10-01",
+    "end": "2026-10-31"
+  },
+  "opening_balance": {
+    "amount": "2500.00",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "4000.00",
+    "currency": "USD"
+  },
+  "lines": [
+    {
+      "date": "2026-10-15",
+      "amount": "1800.00",
+      "currency": "USD",
+      "description": "EXAMPLE CORP",
+      "id": "L01"
+    },
+    {
+      "date": "2026-10-20",
+      "amount": "-300.00",
+      "currency": "USD",
+      "description": "PLACEHOLDER CARD SERVICES",
+      "id": "L02"
+    }
+  ]
+}

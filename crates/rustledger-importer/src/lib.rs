@@ -40,6 +40,10 @@ pub mod ofx_importer;
 pub mod order;
 pub mod payees;
 pub mod registry;
+#[cfg(feature = "record")]
+pub mod simplefin_window;
+#[cfg(feature = "record")]
+pub mod statement_record;
 pub mod test_fixtures;
 #[cfg(feature = "toml-config")]
 pub mod toml_entry;

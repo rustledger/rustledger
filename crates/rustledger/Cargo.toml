@@ -103,8 +103,11 @@ rustledger-budget.workspace = true
 # wasmtime-free APIs (`convert`/`types`) and gates the plugin-runtime + WASM
 # importer paths behind that feature. See #1427.
 rustledger-plugin.workspace = true
-rustledger-ops.workspace = true
-rustledger-importer = { workspace = true, features = ["toml-config"] }
+# `serde`: `rledger verify --format json` serializes the settlement report.
+rustledger-ops = { workspace = true, features = ["serde"] }
+# `record`: draft statement records and the SimpleFIN feed window, for the
+# experimental `rledger verify`.
+rustledger-importer = { workspace = true, features = ["toml-config", "record"] }
 # External `preprocess` hook: capture a command's stdout into a temp
 # file the normal extract pipeline consumes (PDF-via-pdftotext etc.).
 tempfile.workspace = true

@@ -1,0 +1,50 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": {
+    "amount": "-95.00",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "-223.32",
+    "currency": "USD"
+  },
+  "lines": [
+    {
+      "date": "2026-11-12",
+      "amount": "-30.83",
+      "currency": "USD",
+      "description": "TACO TRUCK",
+      "id": "L01"
+    },
+    {
+      "date": "2026-11-14",
+      "amount": "-61.73",
+      "currency": "USD",
+      "description": "CLOUDNET",
+      "id": "L02"
+    },
+    {
+      "date": "2026-11-18",
+      "amount": "-2.90",
+      "currency": "USD",
+      "description": "METRO TRANSIT",
+      "id": "L03"
+    },
+    {
+      "date": "2026-11-22",
+      "amount": "-32.86",
+      "currency": "USD",
+      "description": "NORTHWIND FUEL",
+      "id": "L04"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Card:Foreign",
+      "ok": false,
+      "status": {
+        "settled": 0,
+        "provisional": 1,
+        "unaccounted": 1,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-foreign-2026-11",
+          "document": "statements/foreign-2026-11.json",
+          "declared_by": "document",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 1,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-06",
+                "amount": "-30.00",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:285",
+                "date": "2026-11-06",
+                "transacted": "2026-11-06",
+                "amount": "-30.00",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": [
+                  "simplefin-foreign/TRN-298ca233-020f-44e1-81fe-056cb4146347"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [
+            {
+              "location": "ledger.beancount:319",
+              "date": "2026-11-12",
+              "amount": "-25.00",
+              "commodity": "EUR",
+              "description": "Paris Metro",
+              "links": []
+            }
+          ],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-100.00",
+              "ledger_opening": "-100.00",
+              "expected": "-130.00",
+              "actual": "-130.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-5f1e2d3c-0b9a-4c8d-9e7f-6a5b4c3d2e1f"
+          },
+          "issues": [],
+          "would_settle": false
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

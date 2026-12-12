@@ -1,0 +1,416 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
+---
+{
+  "ok": true,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Card:Cashback",
+      "ok": true,
+      "status": {
+        "settled": 4,
+        "provisional": 11,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-cashback-2026-10",
+          "document": "statements/cashback-2026-10.json",
+          "declared_by": "document",
+          "start": "2026-10-01",
+          "end": "2026-10-31",
+          "error": null,
+          "lines": 4,
+          "already_linked": 4,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-10-05",
+                "amount": "-64.10",
+                "commodity": "USD",
+                "description": "CORNER GROCER",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:138",
+                "date": "2026-10-05",
+                "transacted": "2026-10-05",
+                "amount": "-64.10",
+                "commodity": "USD",
+                "description": "Corner Grocer",
+                "links": [
+                  "simplefin-cashback/TRN-978c212b-a8c0-437f-bfd1-287832b50589",
+                  "stmt-cashback-2026-10"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-10-12",
+                "amount": "-41.30",
+                "commodity": "USD",
+                "description": "NORTHWIND FUEL",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:147",
+                "date": "2026-10-12",
+                "transacted": "2026-10-11",
+                "amount": "-41.30",
+                "commodity": "USD",
+                "description": "Northwind Fuel",
+                "links": [
+                  "simplefin-cashback/TRN-53fe85a5-55a0-46bf-b08e-c6f9bb6fe2b8",
+                  "stmt-cashback-2026-10"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 3,
+                "date": "2026-10-20",
+                "amount": "300.00",
+                "commodity": "USD",
+                "description": "PLACEHOLDER CARD SERVICES",
+                "id": "L03"
+              },
+              "entry": {
+                "location": "ledger.beancount:163",
+                "date": "2026-10-20",
+                "transacted": "2026-10-20",
+                "amount": "300.00",
+                "commodity": "USD",
+                "description": "Placeholder Card Services | Card payment",
+                "links": [
+                  "simplefin-cashback/TRN-3b850798-3e34-42c7-ab64-2ab23f565417",
+                  "simplefin-checking/TRN-d689dfeb-ca7a-4e6e-ac53-7cd2d69747d8",
+                  "stmt-cashback-2026-10",
+                  "stmt-checking-2026-10"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 4,
+                "date": "2026-10-27",
+                "amount": "-18.25",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L04"
+              },
+              "entry": {
+                "location": "ledger.beancount:172",
+                "date": "2026-10-27",
+                "transacted": "2026-10-27",
+                "amount": "-18.25",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": [
+                  "simplefin-cashback/TRN-0a980616-36ff-4615-96bb-bed1487eb6e4",
+                  "stmt-cashback-2026-10"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-300.00",
+              "ledger_opening": "-300.00",
+              "expected": "-123.65",
+              "actual": "-123.65",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136"
+          },
+          "issues": [],
+          "would_settle": true
+        },
+        {
+          "link": "stmt-cashback-2026-11",
+          "document": "statements/cashback-2026-11.json",
+          "declared_by": "document",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 10,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-01",
+                "amount": "-54.99",
+                "commodity": "USD",
+                "description": "ONLINE MARKETPLACE",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:265",
+                "date": "2026-11-01",
+                "transacted": "2026-10-31",
+                "amount": "-54.99",
+                "commodity": "USD",
+                "description": "Online Marketplace",
+                "links": [
+                  "simplefin-cashback/TRN-9c210035-32c2-4ba0-8282-10a97d9d0111"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-12",
+                "amount": "-58.20",
+                "commodity": "USD",
+                "description": "CITY UTILITIES",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:303",
+                "date": "2026-11-12",
+                "transacted": "2026-11-10",
+                "amount": "-58.20",
+                "commodity": "USD",
+                "description": "City Utilities",
+                "links": [
+                  "simplefin-cashback/TRN-0586ee7e-ad68-40d6-842e-394227afee00"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 3,
+                "date": "2026-11-12",
+                "amount": "-92.21",
+                "commodity": "USD",
+                "description": "CORNER GROCER",
+                "id": "L03"
+              },
+              "entry": {
+                "location": "ledger.beancount:308",
+                "date": "2026-11-12",
+                "transacted": "2026-11-12",
+                "amount": "-92.21",
+                "commodity": "USD",
+                "description": "Corner Grocer",
+                "links": [
+                  "simplefin-cashback/TRN-f17646c3-a162-4a4d-9ac5-74254714dcd9"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 4,
+                "date": "2026-11-15",
+                "amount": "-26.60",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L04"
+              },
+              "entry": {
+                "location": "ledger.beancount:360",
+                "date": "2026-11-15",
+                "transacted": "2026-11-15",
+                "amount": "-26.60",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": [
+                  "simplefin-cashback/TRN-13a8c34f-472a-44c7-b81f-e20915b542a6"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 5,
+                "date": "2026-11-17",
+                "amount": "-63.37",
+                "commodity": "USD",
+                "description": "CLOUDNET",
+                "id": "L05"
+              },
+              "entry": {
+                "location": "ledger.beancount:389",
+                "date": "2026-11-18",
+                "transacted": "2026-11-17",
+                "amount": "-63.37",
+                "commodity": "USD",
+                "description": "Cloudnet",
+                "links": [
+                  "simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0"
+                ]
+              },
+              "days_apart": 1
+            },
+            {
+              "line": {
+                "line": 6,
+                "date": "2026-11-20",
+                "amount": "250.00",
+                "commodity": "USD",
+                "description": "PLACEHOLDER CARD SERVICES",
+                "id": "L06"
+              },
+              "entry": {
+                "location": "ledger.beancount:415",
+                "date": "2026-11-20",
+                "transacted": "2026-11-20",
+                "amount": "250.00",
+                "commodity": "USD",
+                "description": "Placeholder Card Services | Card payment",
+                "links": [
+                  "simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566",
+                  "simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 7,
+                "date": "2026-11-23",
+                "amount": "-8.50",
+                "commodity": "USD",
+                "description": "BEAN THERE COFFEE",
+                "id": "L07"
+              },
+              "entry": {
+                "location": "ledger.beancount:443",
+                "date": "2026-11-23",
+                "transacted": "2026-11-23",
+                "amount": "-8.50",
+                "commodity": "USD",
+                "description": "Bean There Coffee",
+                "links": [
+                  "simplefin-cashback/TRN-a50f2c53-3e1f-49da-9029-dea60cdfe6d3"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 8,
+                "date": "2026-11-26",
+                "amount": "-4.50",
+                "commodity": "USD",
+                "description": "BEAN THERE COFFEE",
+                "id": "L08"
+              },
+              "entry": {
+                "location": "ledger.beancount:454",
+                "date": "2026-11-26",
+                "transacted": "2026-11-26",
+                "amount": "-4.50",
+                "commodity": "USD",
+                "description": "Bean There Coffee",
+                "links": [
+                  "simplefin-cashback/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8"
+                ]
+              },
+              "days_apart": 0,
+              "interchangeable": true
+            },
+            {
+              "line": {
+                "line": 9,
+                "date": "2026-11-26",
+                "amount": "-4.50",
+                "commodity": "USD",
+                "description": "BEAN THERE COFFEE",
+                "id": "L09"
+              },
+              "entry": {
+                "location": "ledger.beancount:459",
+                "date": "2026-11-26",
+                "transacted": "2026-11-26",
+                "amount": "-4.50",
+                "commodity": "USD",
+                "description": "Bean There Coffee",
+                "links": [
+                  "simplefin-cashback/TRN-09471921-7c35-4d83-a063-6e5955ca25ed"
+                ]
+              },
+              "days_apart": 0,
+              "interchangeable": true
+            },
+            {
+              "line": {
+                "line": 10,
+                "date": "2026-11-30",
+                "amount": "-29.18",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L10"
+              },
+              "entry": {
+                "location": "ledger.beancount:468",
+                "date": "2026-11-30",
+                "transacted": "2026-11-28",
+                "amount": "-29.18",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": [
+                  "simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-123.65",
+              "ledger_opening": "-123.65",
+              "expected": "-215.70",
+              "actual": "-215.70",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136"
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

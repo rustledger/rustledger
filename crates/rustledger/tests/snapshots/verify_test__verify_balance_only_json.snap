@@ -1,0 +1,62 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Assets:Bank:Savings\", &[], 0)"
+---
+{
+  "ok": true,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [],
+  "accounts": [
+    {
+      "account": "Assets:Bank:Savings",
+      "ok": true,
+      "status": {
+        "settled": 0,
+        "provisional": 2,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-savings-2026-11",
+          "document": "statements/savings-2026-11.json",
+          "declared_by": "document",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 0,
+          "already_linked": 0,
+          "matched": [],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "5000.00",
+              "ledger_opening": "5000.00",
+              "expected": "5508.68",
+              "actual": "5508.68",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-921fac7f-8715-4130-8fa1-27c14b1da136"
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

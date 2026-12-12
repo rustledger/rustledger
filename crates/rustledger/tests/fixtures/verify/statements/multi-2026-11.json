@@ -1,0 +1,62 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "pdf",
+    "account": "MC-77"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": [
+    {
+      "amount": "1000.00",
+      "currency": "USD"
+    },
+    {
+      "amount": "500.00",
+      "currency": "EUR"
+    }
+  ],
+  "closing_balance": [
+    {
+      "amount": "2800.00",
+      "currency": "USD"
+    },
+    {
+      "amount": "640.00",
+      "currency": "EUR"
+    }
+  ],
+  "lines": [
+    {
+      "date": "2026-11-04",
+      "amount": "-45.00",
+      "currency": "EUR",
+      "description": "CAFE LUMIERE",
+      "id": "L01"
+    },
+    {
+      "date": "2026-11-10",
+      "amount": "2000.00",
+      "currency": "USD",
+      "description": "PAYROLL EXAMPLE CORP",
+      "id": "L02"
+    },
+    {
+      "date": "2026-11-15",
+      "amount": "-200.00",
+      "currency": "USD",
+      "description": "FX TO EUR",
+      "id": "L03"
+    },
+    {
+      "date": "2026-11-15",
+      "amount": "185.00",
+      "currency": "EUR",
+      "description": "FX FROM USD",
+      "id": "L04"
+    }
+  ]
+}

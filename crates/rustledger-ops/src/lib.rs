@@ -16,6 +16,8 @@
 //! - [`reconcile`] — balance reconciliation against statement ending balances
 //! - [`ml`] — ML-based categorization (TF-IDF + an in-house Multinomial
 //!   Naive Bayes classifier, pure `std`, available on every target)
+//! - [`settlement`] — verifying ledger periods against bank statements
+//!   (experimental, #3399)
 //! - [`transfer`] — inter-account transfer detection and linking
 
 #![forbid(unsafe_code)]
@@ -29,4 +31,5 @@ pub mod fingerprint;
 pub mod merchants;
 pub mod ml;
 pub mod reconcile;
+pub mod settlement;
 pub mod transfer;

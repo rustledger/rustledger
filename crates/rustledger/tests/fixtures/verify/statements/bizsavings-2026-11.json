@@ -1,0 +1,29 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-SAVINGS"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": {
+    "amount": "1198.80",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "1200.00",
+    "currency": "USD"
+  },
+  "lines": [
+    {
+      "date": "2026-11-30",
+      "amount": "1.20",
+      "currency": "USD",
+      "description": "INTEREST",
+      "id": "L01"
+    }
+  ]
+}

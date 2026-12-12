@@ -1,0 +1,15 @@
+{
+  "id": "ACT-9f4796ba-07b9-494d-a4f4-8ea62275000c",
+  "name": "Individual Brokerage",
+  "org": {
+    "domain": "demobrokerage.test",
+    "name": "Demo Brokerage",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://demobrokerage.test",
+    "id": "www.demobrokerage.test"
+  },
+  "currency": "",
+  "balance": "48211.07",
+  "balance-date": 1796618002,
+  "transactions": []
+}

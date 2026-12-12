@@ -1,0 +1,15 @@
+{
+  "id": "ACT-b3007f6c-7d6b-4395-88b1-60fa81f30991",
+  "name": "Roth IRA",
+  "org": {
+    "domain": "demobrokerage.test",
+    "name": "Demo Brokerage",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://demobrokerage.test",
+    "id": "www.demobrokerage.test"
+  },
+  "currency": "",
+  "balance": "23904.55",
+  "balance-date": 1796582662,
+  "transactions": []
+}

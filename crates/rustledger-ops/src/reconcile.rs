@@ -5,7 +5,7 @@
 //! balance assertion directives for the ledger.
 
 use rust_decimal::Decimal;
-use rustledger_core::{Amount, Balance, Directive, MetaValue, Metadata, NaiveDate};
+use rustledger_core::{Amount, Balance, Directive, MetaValue, Metadata, NaiveDate, Transaction};
 
 /// A balance point extracted from a bank statement.
 #[derive(Debug, Clone)]
@@ -49,20 +49,13 @@ pub fn reconcile(
     ending_balance: &StatementBalance,
     opening_balance: Option<Decimal>,
 ) -> ReconciliationResult {
-    let mut total = opening_balance.unwrap_or(Decimal::ZERO);
-
-    for d in directives {
-        if let Directive::Transaction(txn) = d {
-            for posting in &txn.postings {
-                if posting.account.as_str() == ending_balance.account
-                    && let Some(units) = posting.amount()
-                    && units.currency.as_str() == ending_balance.currency
-                {
-                    total += units.number;
-                }
-            }
-        }
-    }
+    let total = opening_balance.unwrap_or(Decimal::ZERO)
+        + account_total(
+            directives,
+            &ending_balance.account,
+            &ending_balance.currency,
+            |_| true,
+        );
 
     let difference = ending_balance.number - total;
     let matches = difference.abs() < Decimal::new(1, 2); // Within 0.01
@@ -76,6 +69,71 @@ pub fn reconcile(
         difference,
         balance_directive,
     }
+}
+
+/// The sum of `account`'s postings in `currency` over the transactions of
+/// `directives` whose date `include` accepts.
+///
+/// Postings in another currency, and postings without a complete amount,
+/// are skipped. This is the one posting-sum both [`reconcile`] and
+/// statement verification ([`crate::settlement`]) use, so the two cannot
+/// disagree on what an account's total is.
+#[must_use]
+pub fn account_total<'a>(
+    directives: impl IntoIterator<Item = &'a Directive>,
+    account: &str,
+    currency: &str,
+    include: impl Fn(NaiveDate) -> bool,
+) -> Decimal {
+    let mut total = Decimal::ZERO;
+    for d in directives {
+        if let Directive::Transaction(txn) = d
+            && include(txn.date)
+        {
+            total += transaction_total(txn, account, currency);
+        }
+    }
+    total
+}
+
+/// [`account_total`] over `account` and its sub-accounts, the balance a
+/// `balance` assertion on `account` checks.
+#[must_use]
+pub fn account_tree_total<'a>(
+    directives: impl IntoIterator<Item = &'a Directive>,
+    account: &str,
+    currency: &str,
+    include: impl Fn(NaiveDate) -> bool,
+) -> Decimal {
+    let mut total = Decimal::ZERO;
+    for d in directives {
+        if let Directive::Transaction(txn) = d
+            && include(txn.date)
+        {
+            total += txn
+                .postings
+                .iter()
+                .filter(|p| rustledger_core::is_subaccount_or_equal(p.account.as_str(), account))
+                .filter_map(|p| p.amount())
+                .filter(|units| units.currency.as_str() == currency)
+                .map(|units| units.number)
+                .sum::<Decimal>();
+        }
+    }
+    total
+}
+
+/// The net amount `txn` posts to `account` in `currency` (zero when it
+/// posts nothing there).
+#[must_use]
+pub fn transaction_total(txn: &Transaction, account: &str, currency: &str) -> Decimal {
+    txn.postings
+        .iter()
+        .filter(|posting| posting.account.as_str() == account)
+        .filter_map(|posting| posting.amount())
+        .filter(|units| units.currency.as_str() == currency)
+        .map(|units| units.number)
+        .sum()
 }
 
 /// Create a core balance-assertion [`Directive`] from a statement balance.
@@ -94,7 +152,7 @@ pub fn create_balance_directive(balance: &StatementBalance) -> Directive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustledger_core::{Posting, Transaction};
+    use rustledger_core::Posting;
 
     fn make_txn(date: &str, account: &str, amount: &str, currency: &str) -> Directive {
         let txn = Transaction::new(date.parse::<NaiveDate>().unwrap(), "Test")

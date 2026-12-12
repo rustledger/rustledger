@@ -1,1 +1,0 @@
-SELECT ao2nh OVER (PARTITION BY t,nt,	*				,	*

@@ -1,0 +1,1 @@
+SELECT d OVER (ORDER BY tY 																																ber

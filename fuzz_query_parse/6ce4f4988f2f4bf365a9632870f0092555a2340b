@@ -1,0 +1,1 @@
+SELECT daEMIN(nr) OVER (ORDER BY datY 																																																																																																																																daer

@@ -1,0 +1,1 @@
+SELECT dat, units(poon), RNK() OVER (ORDER BY date), MIN(number) OVER (ORDER BY date), MAX(number) OVER (ORDER BY daten), RNz() OVER (ORDER BY date), MAX( WHEte,ber

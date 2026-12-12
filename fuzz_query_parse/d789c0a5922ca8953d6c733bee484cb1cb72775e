@@ -1,1 +1,0 @@
-SELECT year AS ar,h(date) AS month, m(cost9()) AS incASth

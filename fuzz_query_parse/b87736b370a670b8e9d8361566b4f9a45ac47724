@@ -1,0 +1,1 @@
+			SELECT nt() OVER (ORDER BY *																	 CT

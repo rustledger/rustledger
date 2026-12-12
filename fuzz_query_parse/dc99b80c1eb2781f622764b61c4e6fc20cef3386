@@ -1,0 +1,1 @@
+SELECT d, RNK() OVER (ORDER BY ate), MIN(number) OVER (ORDER BY date), MAX(number) OVER (ORDER BY date) WHERE n = 'Expenses:Food' ORDER BY date,ber

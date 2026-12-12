@@ -1,1 +1,0 @@
-SELECT unt, co(sum(posin)) FROM (SELECT an FROM (SELECT sitount ORDER BY accs)) GROUP BY acount ORDER BY acco.unt

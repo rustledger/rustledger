@@ -1,1 +1,0 @@
-SELECT das FROM (SELECT os AS p FROM (SELECT date, acnt, po FROM 4 ORDER BY date,unt))

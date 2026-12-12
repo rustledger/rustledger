@@ -1,0 +1,1 @@
+SELECT e IS NULL, a IS NULL,s IS NULL,

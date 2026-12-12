@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"Assets:Broker","units":{"number":"4","currency":"VEA"},"meta":{"ne":"","type":"custo-1"}},{"account":"AeCash","un":{"currency":"USD"}}]}

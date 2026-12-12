@@ -1,1 +1,0 @@
-SELECT dateI(payee) OVER (ORDER BY d0le),AX(payee) OVER (ORDER BY dax,t)nbe@

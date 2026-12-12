@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"Ass","units":{"number":"6","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"-0.00","total":".222222222222222210999"},"currency":"US"}},{"account":"ts:Cash","units":{"number":"-020.00","currency":"SD"}}]}

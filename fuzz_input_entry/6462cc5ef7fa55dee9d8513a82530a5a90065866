@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"rker","units":{"number":"1","currency":"uV+EA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"23.4444444444444444446400","total":"0000000000022311912.000"},"currency":"","date":""}}]}

@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"ABroke","units":{"number":"1","currency":"uV"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"62.44444444","total":"00000000"},"currency":"","date":""}}]}

@@ -1,1 +1,0 @@
-SELECT we(osLon) FROM (SELECT * FROM (SELECT a))'

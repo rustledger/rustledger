@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-01-15","fn":"buy","postings":[{"account":"ADts:Broker","t":":h","uts":{}},{"account":"As:Cash","siWn":{"unrncy":"USD"}},{"account":"A:Cash","unis":{"umby":""}}]}

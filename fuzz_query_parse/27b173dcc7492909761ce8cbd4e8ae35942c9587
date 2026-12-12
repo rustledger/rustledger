@@ -1,0 +1,1 @@
+SELECT ROW_NUMBR() OVER (PARTITION BY at ORDER BY date), ROR() OVER (ORDER BY date, datr) WHERE accou ~r

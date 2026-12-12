@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-01-15","farrat":"buy","postings":[{"account":"Essets:Broker","cost":{"number":{"kind":"per_unit","value":"10.00"},"currency":"SD"}},{"account":":Cash","uns":{"n":"-1USD"}}]}

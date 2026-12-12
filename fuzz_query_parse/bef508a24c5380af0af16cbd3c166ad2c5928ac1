@@ -1,2 +1,0 @@
-SELECT din OVER (ORDER BY d,w_
-		Iunt)

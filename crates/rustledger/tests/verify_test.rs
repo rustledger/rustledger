@@ -160,6 +160,33 @@ fn test_verify_account_id_check_skipped_without_ids() {
 }
 
 #[test]
+fn test_verify_custom_form_statements() {
+    // Decision 51: statements declared by `custom "rledger-statement"`, no
+    // `document`. October is settled, November verifies, and the chain runs
+    // across both. October's PDF is present; November's is absent, which is
+    // reported, not failed.
+    insta::assert_snapshot!(
+        "verify_custom_form_json",
+        account_json("Liabilities:Card:Generated", &[], 0)
+    );
+}
+
+#[test]
+fn test_verify_warns_about_a_statement_beancount_may_discover_twice() {
+    // Decision 57: a statement `document` whose file lies inside the
+    // `option "documents"` folder. A warning, not a failure.
+    let dir = common::test_fixtures_dir().join("verify-documents-option");
+    let out = stdout(&verify_in(&dir, &["-f", "json"]), 0);
+    insta::assert_snapshot!("verify_documents_option_json", out);
+    let text = stdout(&verify_in(&dir, &[]), 0);
+    assert!(
+        text.contains("lies inside an `option \"documents\"` folder")
+            && text.contains("move the file out of that folder"),
+        "{text}"
+    );
+}
+
+#[test]
 fn test_verify_balance_only_statement() {
     insta::assert_snapshot!(
         "verify_balance_only_json",
@@ -321,13 +348,12 @@ fn test_verify_statement_flag_by_period() {
     let path = dir.path().join("travel.json");
     std::fs::write(&path, src).expect("write record");
     let path = path.to_str().expect("utf-8");
-    // Fifteen statements cover November: the period alone does not say which.
+    // Sixteen statements cover November: the period alone does not say which.
     let output = verify(&["--statement", path]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains(
-            "15 statement documents cover 2026-11-01 to 2026-11-30; choose one with --account"
-        ),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("16 statements cover 2026-11-01 to 2026-11-30; choose one with --account"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -490,9 +516,9 @@ fn tolerance_ledger(dir: &Path, posted: &str) -> PathBuf {
                Assets:Wise  {posted} USD\n  \
                Income:Transfers\n\n\
              2026-11-30 document Assets:Wise \"statements/wise-2026-11.json\" ^stmt-wise-2026-11\n  \
-               statement-start: 2026-11-01\n\n\
+               rledger-statement-start: 2026-11-01\n\n\
              2026-12-01 balance Assets:Wise  100.00 USD\n  \
-               statement: \"stmt-wise-2026-11\"\n"
+               rledger-statement: \"stmt-wise-2026-11\"\n"
         ),
     )
     .expect("write ledger");

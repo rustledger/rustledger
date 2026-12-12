@@ -33,24 +33,51 @@ rledger verify <FILE> [--account ACCOUNT] [--statement FILE] [--feed PATH]
 
 ## In the ledger
 
-A statement is a `document` with `statement-start:`. Its period runs from
-`statement-start` to the document's date, both inclusive, and it carries
+A statement is a `document` with `rledger-statement-start:`. Its period runs from
+`rledger-statement-start` to the document's date, both inclusive, and it carries
 exactly one link. Its closing balance is a `balance` assertion dated the day
 after the period. Beancount does not allow links on `balance`, so the
 assertion names its statement in metadata:
 
 ```beancount
 2026-11-30 document Liabilities:Card "statements/card-2026-11.json" ^stmt-card-2026-11
-  statement-start: 2026-11-01
+  rledger-statement-start: 2026-11-01
 
 2026-12-01 balance Liabilities:Card  -1234.56 USD
-  statement: "stmt-card-2026-11"
+  rledger-statement: "stmt-card-2026-11"
 
 2026-11-14 * "Grocer" "" ^simplefin-card/TRN-0001
-  transacted: 2026-11-12
+  rledger-transacted: 2026-11-12
   Liabilities:Card  -42.10 USD
   Expenses:Food
 ```
+
+A statement can also be declared without a `document`, with a
+`custom "rledger-statement"` directive. Beancount checks no file for it, so a
+private, git-ignored PDF cannot break `bean-check` or Fava:
+
+```beancount
+2026-11-30 custom "rledger-statement" "stmt-card-2026-11" Liabilities:Card
+  rledger-statement-start: 2026-11-01
+  rledger-statement-record: "statements/card-2026-11.json"
+  rledger-statement-pdf: "private/card-2026-11.pdf"
+```
+
+- **Values:** the link (a string, without `^`) and the account, in that
+  order. The directive's date is the period's last day.
+- **`rledger-statement-start:`** is required.
+- **`rledger-statement-record:`** names the statement-record file, resolved
+  like a `document` path.
+- **`rledger-statement-pdf:`** optionally names the PDF. `verify` reports
+  whether it exists, and a missing PDF does not fail the run (whether PDFs
+  are required is not configurable yet).
+
+Settlement, matching and the chain work the same for both forms.
+
+Every metadata key rledger defines starts with `rledger-`, so your own
+`statement:` or `transacted:` notes are never read as rledger's. Keys whose
+meaning comes from the source, such as `simplefin-id:`, keep the source's
+name.
 
 An entry is **settled** on an account when one of its links is the link of a
 statement of that account, **provisional** when it has a feed link
@@ -109,22 +136,22 @@ amount is its units: lots and cost basis are not part of the record.
 ```
 
 Each closing balance has its own `balance` assertion in the ledger, every
-one with the statement's `statement:` metadata:
+one with the statement's `rledger-statement:` metadata:
 
 ```beancount
 2026-12-01 balance Assets:Broker  4000.00 USD
-  statement: "stmt-broker-2026-11"
+  rledger-statement: "stmt-broker-2026-11"
 2026-12-01 balance Assets:Broker  15 AAPL
-  statement: "stmt-broker-2026-11"
+  rledger-statement: "stmt-broker-2026-11"
 ```
 
 `account` names the source's id for the account. It is compared with the
 account's `simplefin-id:` for a `simplefin` statement, and with its
-`statement-id:` for any other source:
+`rledger-statement-id:` for any other source:
 
 ```beancount
 2026-01-01 open Assets:Broker
-  statement-id: "BRK-0042"
+  rledger-statement-id: "BRK-0042"
 ```
 
 A hand-written statement may leave `account` out.
@@ -182,6 +209,27 @@ For each account, `verify` also counts settled, provisional and unaccounted
 entries (entries before the first statement are not judged), and checks the
 chain of statements: each starts the day after the previous one ends, and
 opens, in each commodity, at the previous closing balance.
+
+## Warnings
+
+A warning is printed, and listed under `warnings` in JSON, without failing
+the run:
+
+- **A statement Beancount may discover twice.** When a statement
+  `document`'s file lies inside an `option "documents"` folder, Beancount's
+  document discovery may add it as a second `document`. Move the file out of
+  that folder, or drop the `document` and declare the statement with
+  `custom "rledger-statement"` instead.
+
+## `rledger check` and statements
+
+`rledger check` stays Beancount's check: it never reads statement files or
+PDFs, and its output and exit code do not depend on them. When the ledger
+declares statements, it adds one line on stderr (not with `--quiet`):
+
+```text
+note: 3 statement(s) present — run 'rledger verify' to check them against their sources
+```
 
 ## Feed gap
 

@@ -3,13 +3,34 @@
 //!
 //! The model (#3399, and the ingestion decisions behind it):
 //!
-//! - A **statement** is a `document` directive with a `statement-start:`
-//!   date. Its period runs from `statement-start` to the document's date,
-//!   both inclusive, and it carries exactly one link, the statement's link.
+//! - A **statement** is declared in one of two forms, which verify alike:
+//!   - a `document` directive with a `rledger-statement-start:` date
+//!     ([`STATEMENT_START_KEY`]), carrying exactly one link, the statement's
+//!     link (decision 6);
+//!   - a `custom "rledger-statement"` directive (decision 51), which
+//!     Beancount does not check against the filesystem:
+//!
+//!     ```text
+//!     2026-11-30 custom "rledger-statement" "stmt-card-2026-11" Liabilities:Card
+//!       rledger-statement-start: 2026-11-01
+//!       rledger-statement-record: "statements/card-2026-11.json"
+//!       rledger-statement-pdf: "private/card-2026-11.pdf"
+//!     ```
+//!
+//!     Its two values are the link (a string, without `^`) and the account,
+//!     in that order. `rledger-statement-start:` is required,
+//!     `rledger-statement-record:` names the statement-record file (the
+//!     evidence, resolved like a `document` path), and
+//!     `rledger-statement-pdf:` optionally names the PDF.
+//!
+//!   Either way the period runs from the start date to the directive's
+//!   date, both inclusive.
 //! - The statement's **closing balance** is a `balance` assertion dated the
 //!   day after the period ends. Beancount does not allow links on `balance`,
-//!   so the assertion names its statement with `statement: "<link>"`
+//!   so the assertion names its statement with `rledger-statement: "<link>"`
 //!   metadata ([`STATEMENT_BALANCE_KEY`]).
+//! - Every key rledger itself defines is prefixed `rledger-` (decision 54),
+//!   so a user's own `statement:` or `transacted:` notes are never misread.
 //! - An entry is **settled** for an account when one of its links names a
 //!   statement document of that account, **provisional** when it carries a
 //!   feed link ([`FEED_LINK_PREFIXES`]) and no such statement link, and
@@ -35,15 +56,26 @@ use crate::reconcile::{account_tree_total, transaction_total};
 pub const DEFAULT_DATE_TOLERANCE_DAYS: u32 = 3;
 
 /// The metadata key that marks a `document` as a statement, holding the
-/// first day of its period.
-pub const STATEMENT_START_KEY: &str = "statement-start";
+/// first day of its period (also required on a `custom "rledger-statement"`).
+pub const STATEMENT_START_KEY: &str = "rledger-statement-start";
 
 /// The metadata key on a closing `balance` assertion naming the statement it
 /// belongs to (the statement's link, with or without the leading `^`).
-pub const STATEMENT_BALANCE_KEY: &str = "statement";
+pub const STATEMENT_BALANCE_KEY: &str = "rledger-statement";
+
+/// The `custom` directive type declaring a statement without a `document`
+/// (decision 51).
+pub const CUSTOM_STATEMENT_TYPE: &str = "rledger-statement";
+
+/// The metadata key on a `custom "rledger-statement"` naming its
+/// statement-record file.
+pub const STATEMENT_RECORD_KEY: &str = "rledger-statement-record";
+
+/// The metadata key on a `custom "rledger-statement"` naming its PDF.
+pub const STATEMENT_PDF_KEY: &str = "rledger-statement-pdf";
 
 /// The metadata key holding a feed entry's customer-action (purchase) date.
-pub const TRANSACTED_KEY: &str = "transacted";
+pub const TRANSACTED_KEY: &str = "rledger-transacted";
 
 /// The `open` metadata key that maps a ledger account to a `SimpleFIN`
 /// account id (#3397).
@@ -51,7 +83,7 @@ pub const SIMPLEFIN_ID_KEY: &str = "simplefin-id";
 
 /// The `open` metadata key naming the account's id on its statements, for
 /// sources other than `SimpleFIN` (decision 22).
-pub const STATEMENT_ID_KEY: &str = "statement-id";
+pub const STATEMENT_ID_KEY: &str = "rledger-statement-id";
 
 /// Link prefixes that mark a feed link. A link with one of these prefixes
 /// makes an entry provisional unless a statement link settles it.
@@ -61,25 +93,39 @@ pub const FEED_LINK_PREFIXES: &[&str] = &["simplefin-"];
 /// are reported as ambiguous without trying every matching.
 const MAX_COMPONENT_LINES: usize = 12;
 
-/// A statement `document` found in the ledger.
+/// A statement found in the ledger, declared by a `document` or a
+/// `custom "rledger-statement"` directive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementDoc {
-    /// Index of the `document` directive in the entries given to
+    /// Index of the declaring directive in the entries given to
     /// [`find_statements`].
     pub index: usize,
     /// The account the statement is for.
     pub account: String,
     /// The statement's link (without `^`).
     pub link: String,
-    /// First day of the period (`statement-start:`).
+    /// First day of the period (`rledger-statement-start:`).
     pub start: NaiveDate,
-    /// Last day of the period (the document's date).
+    /// Last day of the period (the directive's date).
     pub end: NaiveDate,
-    /// The document's path, as written in the ledger.
+    /// The evidence file's path, as written in the ledger: the `document`'s
+    /// path, or a custom statement's `rledger-statement-record:` (empty when
+    /// it has none).
     pub path: String,
 }
 
-/// A `document` with `statement-start:` that is not a usable statement.
+/// How a statement is declared in the ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum StatementForm {
+    /// A `document` with `rledger-statement-start:`.
+    Document,
+    /// A `custom "rledger-statement"` directive.
+    Custom,
+}
+
+/// A statement declaration (`rledger-statement-start:` or `custom "rledger-statement"`) that is not a usable statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct DocumentProblem {
@@ -102,6 +148,8 @@ pub struct StatementIndex {
     /// Statement documents that could not be used.
     pub problems: Vec<DocumentProblem>,
     by_link: BTreeMap<String, usize>,
+    /// Custom-form statements, by link, with their PDF path if any.
+    custom: BTreeMap<String, Option<String>>,
 }
 
 impl StatementIndex {
@@ -109,6 +157,22 @@ impl StatementIndex {
     #[must_use]
     pub fn by_link(&self, link: &str) -> Option<&StatementDoc> {
         self.by_link.get(link).map(|&i| &self.statements[i])
+    }
+
+    /// How `stmt` is declared.
+    #[must_use]
+    pub fn form(&self, stmt: &StatementDoc) -> StatementForm {
+        if self.custom.contains_key(&stmt.link) {
+            StatementForm::Custom
+        } else {
+            StatementForm::Document
+        }
+    }
+
+    /// The PDF a custom statement names (`rledger-statement-pdf:`), if any.
+    #[must_use]
+    pub fn pdf(&self, stmt: &StatementDoc) -> Option<&str> {
+        self.custom.get(&stmt.link).and_then(|p| p.as_deref())
     }
 
     /// The statement of `account` that one of `links` names, if any.
@@ -124,71 +188,169 @@ impl StatementIndex {
     }
 }
 
-/// Find the statement documents among `entries`.
+/// How many statements `entries` declare: `document`s carrying
+/// `rledger-statement-start:` and `custom "rledger-statement"` directives,
+/// usable or not. One cheap pass, for `rledger check`'s hint (decision 50).
+#[must_use]
+pub fn count_statement_declarations<'a>(entries: impl IntoIterator<Item = &'a Directive>) -> usize {
+    entries
+        .into_iter()
+        .filter(|d| match d {
+            Directive::Document(doc) => doc.meta.contains_key(STATEMENT_START_KEY),
+            Directive::Custom(c) => c.custom_type == CUSTOM_STATEMENT_TYPE,
+            _ => false,
+        })
+        .count()
+}
+
+/// A statement as declared, before the checks every form shares.
+struct Declared {
+    account: String,
+    link: Option<String>,
+    links_found: usize,
+    start: Option<Result<NaiveDate, String>>,
+    end: NaiveDate,
+    path: String,
+    pdf: Option<String>,
+    form: StatementForm,
+}
+
+/// The statement `d` declares, if it declares one.
+fn declared(d: &Directive) -> Option<Result<Declared, (String, String)>> {
+    let start_of = |meta: &rustledger_core::MetaMap| match meta.get(STATEMENT_START_KEY) {
+        None => None,
+        Some(MetaValue::Date(date)) => Some(Ok(*date)),
+        Some(other) => Some(Err(other.to_string())),
+    };
+    match d {
+        Directive::Document(doc) => {
+            let start = start_of(&doc.meta)?;
+            let links: Vec<&str> = doc
+                .links
+                .iter()
+                .map(rustledger_core::Link::as_str)
+                .collect();
+            Some(Ok(Declared {
+                account: doc.account.as_str().to_string(),
+                link: (links.len() == 1).then(|| links[0].to_string()),
+                links_found: links.len(),
+                start: Some(start),
+                end: doc.date,
+                path: doc.path.clone(),
+                pdf: None,
+                form: StatementForm::Document,
+            }))
+        }
+        Directive::Custom(c) if c.custom_type == CUSTOM_STATEMENT_TYPE => {
+            let (link, account) = match c.values.as_slice() {
+                [MetaValue::String(link), MetaValue::Account(account)] => {
+                    (link.strip_prefix('^').unwrap_or(link).to_string(), account)
+                }
+                _ => {
+                    return Some(Err((
+                        String::new(),
+                        format!(
+                            "`custom \"{CUSTOM_STATEMENT_TYPE}\"` takes two values, the link as a string and the account: `custom \"{CUSTOM_STATEMENT_TYPE}\" \"<link>\" <Account>`"
+                        ),
+                    )));
+                }
+            };
+            let string = |key: &str| match c.meta.get(key) {
+                Some(MetaValue::String(s)) => Some(s.clone()),
+                _ => None,
+            };
+            Some(Ok(Declared {
+                account: account.as_str().to_string(),
+                link: Some(link),
+                links_found: 1,
+                start: start_of(&c.meta),
+                end: c.date,
+                path: string(STATEMENT_RECORD_KEY).unwrap_or_default(),
+                pdf: string(STATEMENT_PDF_KEY),
+                form: StatementForm::Custom,
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Find the statements among `entries`, in either form (see the module
+/// docs).
 ///
-/// A `document` with `statement-start:` is a statement when the value is a
-/// date no later than the document's date and the document carries exactly
-/// one link that no earlier statement document already uses. Any other is
-/// reported in [`StatementIndex::problems`].
+/// A declaration is a statement when its start date is a date no later
+/// than the directive's date and it has exactly one link that no earlier
+/// statement already uses. Any other is reported in
+/// [`StatementIndex::problems`].
 #[must_use]
 pub fn find_statements(entries: &[&Directive]) -> StatementIndex {
     let mut index = StatementIndex::default();
     let mut found = Vec::new();
     let mut seen_links = BTreeSet::new();
     for (i, d) in entries.iter().enumerate() {
-        let Directive::Document(doc) = d else {
-            continue;
+        let decl = match declared(d) {
+            None => continue,
+            Some(Ok(decl)) => decl,
+            Some(Err((account, message))) => {
+                index.problems.push(DocumentProblem {
+                    index: i,
+                    location: None,
+                    account,
+                    message,
+                });
+                continue;
+            }
         };
-        let Some(start) = doc.meta.get(STATEMENT_START_KEY) else {
-            continue;
-        };
-        let account = doc.account.as_str().to_string();
         let mut problem = |message: String| {
             index.problems.push(DocumentProblem {
                 index: i,
                 location: None,
-                account: account.clone(),
+                account: decl.account.clone(),
                 message,
             });
         };
-        let MetaValue::Date(start) = start else {
-            problem(format!(
-                "`{STATEMENT_START_KEY}:` must be a date, found {start}"
-            ));
-            continue;
+        let start = match decl.start {
+            Some(Ok(start)) => start,
+            Some(Err(found)) => {
+                problem(format!(
+                    "`{STATEMENT_START_KEY}:` must be a date, found {found}"
+                ));
+                continue;
+            }
+            None => {
+                problem(format!(
+                    "a `custom \"{CUSTOM_STATEMENT_TYPE}\"` needs `{STATEMENT_START_KEY}:`"
+                ));
+                continue;
+            }
         };
-        if *start > doc.date {
+        if start > decl.end {
             problem(format!(
-                "`{STATEMENT_START_KEY}: {start}` is after the document's date {}",
-                doc.date
+                "`{STATEMENT_START_KEY}: {start}` is after the statement's date {}",
+                decl.end
             ));
             continue;
         }
-        let links: Vec<&str> = doc
-            .links
-            .iter()
-            .map(rustledger_core::Link::as_str)
-            .collect();
-        let [link] = links.as_slice() else {
+        let Some(link) = decl.link else {
             problem(format!(
                 "a statement document carries exactly one link, found {}",
-                links.len()
+                decl.links_found
             ));
             continue;
         };
-        if !seen_links.insert((*link).to_string()) {
-            problem(format!(
-                "^{link} is already the link of another statement document"
-            ));
+        if !seen_links.insert(link.clone()) {
+            problem(format!("^{link} is already the link of another statement"));
             continue;
+        }
+        if decl.form == StatementForm::Custom {
+            index.custom.insert(link.clone(), decl.pdf);
         }
         found.push(StatementDoc {
             index: i,
-            account: account.clone(),
-            link: (*link).to_string(),
-            start: *start,
-            end: doc.date,
-            path: doc.path.clone(),
+            account: decl.account,
+            link,
+            start,
+            end: decl.end,
+            path: decl.path,
         });
     }
     found.sort_by(|a, b| (&a.account, a.start, a.end).cmp(&(&b.account, b.start, b.end)));
@@ -444,8 +606,20 @@ pub struct BalanceResult {
 pub struct StatementReport {
     /// The statement's link.
     pub link: String,
-    /// The document's path, as written in the ledger.
+    /// The evidence file's path, as written in the ledger (see
+    /// [`StatementDoc::path`]).
     pub document: String,
+    /// How the statement is declared.
+    pub declared_by: StatementForm,
+    /// The PDF a custom statement names, if any.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub pdf: Option<String>,
+    /// Whether that PDF exists, filled in by the caller (`None` when there
+    /// is no PDF or it was not looked for). A missing PDF is reported, not
+    /// failed: the required-or-optional policy (decision 46) is not
+    /// implemented yet.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub pdf_present: Option<bool>,
     /// First day of the period.
     pub start: NaiveDate,
     /// Last day of the period.
@@ -652,6 +826,10 @@ pub struct VerifyReport {
     pub feed_start: Option<NaiveDate>,
     /// Statement documents that could not be used.
     pub problems: Vec<DocumentProblem>,
+    /// Advice that does not fail verification, filled in by the caller
+    /// (e.g. a statement document Beancount would also discover, decision
+    /// 57).
+    pub warnings: Vec<DocumentProblem>,
     /// One report per account with statements.
     pub accounts: Vec<AccountReport>,
 }
@@ -1005,7 +1183,7 @@ fn open_of<'a>(entries: &[&'a Directive], account: &str) -> Option<&'a rustledge
 
 /// Decision 22: compare the statement's account id with the ledger
 /// account's. A `SimpleFIN` statement is compared with `simplefin-id:`, any
-/// other with `statement-id:`.
+/// other with `rledger-statement-id:`.
 fn check_account_id(
     entries: &[&Directive],
     account: &str,
@@ -1074,6 +1252,9 @@ pub fn verify_statement(
     let mut report = StatementReport {
         link: stmt.link.clone(),
         document: stmt.path.clone(),
+        declared_by: index.form(stmt),
+        pdf: index.pdf(stmt).map(str::to_string),
+        pdf_present: None,
         start: stmt.start,
         end: stmt.end,
         error: None,
@@ -1561,6 +1742,7 @@ pub fn verify(
         date_tolerance_days: options.date_tolerance_days,
         feed_start: feed.and_then(|f| f.start),
         problems,
+        warnings: Vec::new(),
         accounts: reports,
     }
 }
@@ -2172,7 +2354,7 @@ mod tests {
         );
         assert!(r.matched.is_empty() && !r.would_settle);
 
-        // A non-SimpleFIN statement is compared with `statement-id:`, which
+        // A non-SimpleFIN statement is compared with `rledger-statement-id:`, which
         // this account lacks: skipped, and the statement still verifies.
         let r = run(&ledger, &with("pdf", "4421"));
         assert!(matches!(r.account_id, AccountIdCheck::Skipped { .. }));
@@ -2318,5 +2500,111 @@ mod tests {
         };
         assert!(ok(&feed(&[("ACT-2", "2026-11-01")])));
         assert!(!ok(&feed(&[("ACT-1", "2026-12-05")])));
+    }
+
+    fn custom_statement(d: &str, values: Vec<MetaValue>, start: Option<&str>) -> Directive {
+        let mut c = rustledger_core::Custom::new(date(d), CUSTOM_STATEMENT_TYPE);
+        c.values = values;
+        if let Some(start) = start {
+            c.meta.insert(
+                STATEMENT_START_KEY.to_string(),
+                MetaValue::Date(date(start)),
+            );
+        }
+        c.meta.insert(
+            STATEMENT_RECORD_KEY.to_string(),
+            MetaValue::String("s.json".into()),
+        );
+        c.meta.insert(
+            STATEMENT_PDF_KEY.to_string(),
+            MetaValue::String("s.pdf".into()),
+        );
+        Directive::Custom(c)
+    }
+
+    fn link_and_account(link: &str) -> Vec<MetaValue> {
+        vec![
+            MetaValue::String(link.into()),
+            MetaValue::Account("Liabilities:Card".into()),
+        ]
+    }
+
+    #[test]
+    fn test_find_statements_custom_form() {
+        let ledger = [custom_statement(
+            "2026-11-30",
+            link_and_account("^stmt-11"),
+            Some("2026-11-01"),
+        )];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        assert!(index.problems.is_empty(), "{:?}", index.problems);
+        let stmt = &index.statements[0];
+        assert_eq!(
+            (
+                stmt.link.as_str(),
+                stmt.account.as_str(),
+                stmt.path.as_str()
+            ),
+            ("stmt-11", "Liabilities:Card", "s.json")
+        );
+        assert_eq!(index.form(stmt), StatementForm::Custom);
+        assert_eq!(index.pdf(stmt), Some("s.pdf"));
+    }
+
+    #[test]
+    fn test_find_statements_custom_form_problems() {
+        let ledger = [
+            custom_statement("2026-11-30", link_and_account("a"), None),
+            custom_statement(
+                "2026-11-30",
+                vec![MetaValue::String("b".into())],
+                Some("2026-11-01"),
+            ),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        assert!(index.statements.is_empty());
+        assert_eq!(index.problems.len(), 2, "{:?}", index.problems);
+    }
+
+    #[test]
+    fn test_verify_statement_custom_form_settles_like_a_document() {
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &["stmt-11"]),
+            custom_statement(
+                "2026-11-30",
+                link_and_account("stmt-11"),
+                Some("2026-11-01"),
+            ),
+            closing("2026-12-01", "-10.00", "stmt-11"),
+        ];
+        let r = run(
+            &ledger,
+            &evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"),
+        );
+        assert_eq!(r.declared_by, StatementForm::Custom);
+        assert_eq!(r.already_linked, 1);
+        assert!(r.would_settle, "{r:?}");
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        let counts = status_counts(&refs, &index, "Liabilities:Card", None);
+        assert_eq!(counts.settled, 1);
+    }
+
+    #[test]
+    fn test_count_statement_declarations() {
+        let ledger = [
+            statement_doc("2026-11-30", "2026-11-01", "a"),
+            custom_statement("2026-11-30", link_and_account("b"), None),
+            Directive::Document(Document::new(
+                date("2026-11-30"),
+                "Liabilities:Card",
+                "x.pdf",
+            )),
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &[]),
+        ];
+        assert_eq!(count_statement_declarations(&ledger), 2);
+        assert_eq!(count_statement_declarations(&ledger[2..]), 0);
     }
 }

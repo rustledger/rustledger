@@ -161,6 +161,7 @@ const ALLOWED: &[Allowed] = &[
         surface: &[
             (DOC_EXPLICIT, "E8001", 9),
             (VERIFY_STATEMENTS, "E8001", ANY_LINE),
+            (VERIFY_DOCUMENTS_OPTION, "E8001", ANY_LINE),
         ],
         reason: "No disk: a relative `document` path resolves next to the ledger's \
                  file, and these surfaces are given no file on disk to resolve it \
@@ -280,6 +281,10 @@ const DOC_EXPLICIT: &str =
 /// The `rledger verify` fixture: every statement is a `document` whose
 /// relative path names a statement-record file beside the ledger.
 const VERIFY_STATEMENTS: &str = "crates/rustledger/tests/fixtures/verify/ledger.beancount";
+/// The `rledger verify` duplicate-document fixture: its statement
+/// `document` names a file inside its `option "documents"` folder.
+const VERIFY_DOCUMENTS_OPTION: &str =
+    "crates/rustledger/tests/fixtures/verify-documents-option/ledger.beancount";
 const OPTION_LIST: &str = "tests/fixtures/lima-tests/ParserOptions.OptionListValue.beancount";
 const PATH_TRAVERSAL: &str = "crates/rustledger-loader/tests/fixtures/path_traversal.beancount";
 const CYCLE_A: &str = "crates/rustledger-loader/tests/fixtures/cycle_a.beancount";

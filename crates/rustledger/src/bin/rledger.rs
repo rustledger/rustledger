@@ -202,7 +202,7 @@ enum Commands {
 
     /// EXPERIMENTAL: verify ledger periods against bank statements (read-only)
     ///
-    /// A statement is a `document` with `statement-start:`; its lines come
+    /// A statement is a `document` with `rledger-statement-start:` (or a `custom "rledger-statement"`); its lines come
     /// from its file, a draft statement-record JSON file. Reports, per
     /// statement, matched, missing, extra and ambiguous entries, the balance
     /// check, and whether the statement would settle; per account, settled,

@@ -33,7 +33,7 @@ Assets:Bank:Multi  ok
     matched: 4
     balance: 2800.00 USD holds
     balance: 640.00 EUR holds
-    account id: MC-77 agrees with `statement-id:`
+    account id: MC-77 agrees with `rledger-statement-id:`
   feed: account not in the feed
 
 Assets:Bank:Paper  ok
@@ -70,14 +70,14 @@ Assets:Broker  ok
     balance: 3262.34 USD holds
     balance: 15 AAPL holds
     balance: 3 VTI holds
-    account id: BRK-0042 agrees with `statement-id:`
+    account id: BRK-0042 agrees with `rledger-statement-id:`
   feed: no transactions in feed; gap cannot be bounded
 
 Assets:Business:Savings  DOES NOT VERIFY
   entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
   ^stmt-bizsavings-2026-11  2026-11-01..2026-11-30  statements/bizsavings-2026-11.json  1 line  would NOT settle
     matched: 1
-    extra:     2026-11-14     3157.00 USD  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:328
+    extra:     2026-11-14     3157.00 USD  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:355
     balance: statement 1200.00 USD, ledger 4357.00 USD, difference 3157.00 USD (tolerance 0.010)
     account id: ACT-SAVINGS agrees with `simplefin-id:`
   feed: account not in the feed
@@ -98,9 +98,23 @@ Liabilities:Card:Foreign  DOES NOT VERIFY
   entries: 0 settled, 1 provisional, 1 unaccounted (1 before the first statement)
   ^stmt-foreign-2026-11  2026-11-01..2026-11-30  statements/foreign-2026-11.json  1 line  would NOT settle
     matched: 1
-    not covered: 2026-11-12      -25.00 EUR  Paris Metro  ledger.beancount:292
+    not covered: 2026-11-12      -25.00 EUR  Paris Metro  ledger.beancount:319
     balance: -130.00 USD holds
     account id: ACT-5f1e2d3c-0b9a-4c8d-9e7f-6a5b4c3d2e1f agrees with `simplefin-id:`
+  feed: account not in the feed
+
+Liabilities:Card:Generated  ok
+  entries: 2 settled, 0 provisional, 2 unaccounted (1 before the first statement)
+  ^stmt-generated-2026-10 [custom]  2026-10-01..2026-10-31  statements/generated-2026-10.json  2 lines  would settle (2 entries already linked)
+    pdf: statements/generated-2026-10.pdf
+    matched: 2
+    balance: -95.40 USD holds
+    account id: not checked, the statement names no account id
+  ^stmt-generated-2026-11 [custom]  2026-11-01..2026-11-30  statements/generated-2026-11.json  2 lines  would settle
+    pdf: private/generated-2026-11.pdf absent (pin not verifiable)
+    matched: 2
+    balance: -171.52 USD holds
+    account id: not checked, the statement names no account id
   feed: account not in the feed
 
 Liabilities:Card:Inverted  DOES NOT VERIFY
@@ -108,8 +122,8 @@ Liabilities:Card:Inverted  DOES NOT VERIFY
   ^stmt-inverted-2026-11  2026-11-01..2026-11-30  statements/inverted-2026-11.json  2 lines  would NOT settle
     missing:   2026-11-03      -75.20 USD  ACME HARDWARE #4 (statement line 1)
     missing:   2026-11-09      200.00 USD  PAYMENT THANK YOU (statement line 2)
-    extra:     2026-11-03       75.20 USD  ACME HARDWARE #4  ledger.beancount:248
-    extra:     2026-11-09     -200.00 USD  PAYMENT THANK YOU  ledger.beancount:267
+    extra:     2026-11-03       75.20 USD  ACME HARDWARE #4  ledger.beancount:271
+    extra:     2026-11-09     -200.00 USD  PAYMENT THANK YOU  ledger.beancount:290
     balance: statement -124.80 USD, ledger -374.40 USD, difference -249.60 USD (tolerance 0.010)
     account id: ACT-CC agrees with `simplefin-id:`
   feed: account not in the feed
@@ -119,8 +133,8 @@ Liabilities:Card:Late  DOES NOT VERIFY
   ^stmt-late-2026-11  2026-11-01..2026-11-30  statements/late-2026-11.json  2 lines  would NOT settle
     matched: 1
     missing:   2026-11-10      -64.00 USD  CORNER GROCER (statement line 1)
-    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:348
-    hint: statement line 1 and ledger.beancount:348 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
+    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:375
+    hint: statement line 1 and ledger.beancount:375 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
     balance: -123.00 USD holds
     account id: ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f agrees with `simplefin-id:`
   feed: account not in the feed
@@ -131,8 +145,8 @@ Liabilities:Card:Rewards  DOES NOT VERIFY
     matched: 3
     ambiguous: 1 line(s), 2 entries:
       line   2026-11-18       -2.90 USD  METRO TRANSIT (statement line 3)
-      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:373
-      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:378
+      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:400
+      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:405
     balance: statement -223.32 USD, ledger -226.22 USD, difference -2.90 USD (tolerance 0.010)
     account id: ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91 agrees with `simplefin-id:`
   feed: reaches the last statement (window from 2026-11-12, inferred from this account's earliest transaction)
@@ -142,7 +156,7 @@ Liabilities:Card:Travel  DOES NOT VERIFY
   ^stmt-travel-2026-11  2026-11-01..2026-11-30  statements/travel-2026-11.json  5 lines  would NOT settle
     matched: 4
     missing:   2026-11-24     -312.40 USD  SKYWAY AIRLINES (statement line 5)
-    extra:     2026-11-14     -200.00 USD  Grand Hotel  ledger.beancount:312
+    extra:     2026-11-14     -200.00 USD  Grand Hotel  ledger.beancount:339
     balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD (tolerance 0.010)
     account id: ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3 agrees with `simplefin-id:`
   feed: reaches the last statement (window from 2026-11-13, inferred from this account's earliest transaction)
@@ -160,4 +174,4 @@ Liabilities:Loan:Auto  DOES NOT VERIFY
   chain: ^stmt-loan-2026-11 opens at -8600.12 USD, ^stmt-loan-2026-10 closed at -8625.12 USD (difference 25.00)
   feed: reaches the last statement (window from 2026-11-18, inferred from this account's earliest transaction)
 
-12 of 20 statement(s) would settle; 10 account(s) do not verify.
+14 of 22 statement(s) would settle; 10 account(s) do not verify.

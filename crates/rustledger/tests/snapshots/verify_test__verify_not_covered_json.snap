@@ -7,6 +7,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
   "date_tolerance_days": 3,
   "feed_start": null,
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Liabilities:Card:Foreign",
@@ -21,6 +22,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
         {
           "link": "stmt-foreign-2026-11",
           "document": "statements/foreign-2026-11.json",
+          "declared_by": "document",
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,
@@ -37,7 +39,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:262",
+                "location": "ledger.beancount:285",
                 "date": "2026-11-06",
                 "transacted": "2026-11-06",
                 "amount": "-30.00",
@@ -55,7 +57,7 @@ expression: "account_json(\"Liabilities:Card:Foreign\", &[], 1)"
           "ambiguous": [],
           "not_covered": [
             {
-              "location": "ledger.beancount:292",
+              "location": "ledger.beancount:319",
               "date": "2026-11-12",
               "amount": "-25.00",
               "commodity": "EUR",

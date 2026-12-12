@@ -1,7 +1,7 @@
 //! `rledger verify` — check ledger periods against bank statements.
 //! **Experimental** (the read-only first step of #3399).
 //!
-//! A statement is a `document` with `statement-start:`. For each one, verify
+//! A statement is a `document` with `rledger-statement-start:` (or a `custom "rledger-statement"`). For each one, verify
 //! reads the statement's lines from its file (a draft statement-record JSON
 //! file, #3398), matches them one to one against the period's entries on
 //! the statement's account, checks the closing balance, and reports what
@@ -138,6 +138,10 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         .statements
         .iter()
         .map(|stmt| match resolve(stmt) {
+            _ if stmt.path.is_empty() => Err(format!(
+                "the statement names no statement-record file (`{}:`)",
+                settlement::STATEMENT_RECORD_KEY
+            )),
             Some(path) => read_statement_record(&path)
                 .map(|r| r.to_evidence())
                 .map_err(|e| describe_record_error(&e)),
@@ -199,6 +203,13 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         &options,
     );
     fill_locations(&mut report, &ledger, file);
+    check_pdfs(&mut report, &index, &ledger, &validation_options);
+    report
+        .warnings
+        .extend(discovered_twice(&index, &ledger, file, &resolve));
+    for w in &mut report.warnings {
+        w.location = location(&ledger, &ledger_base(&ledger, file), w.index);
+    }
 
     match args.format {
         OutputFormat::Json => writeln!(out, "{}", super::to_json_pretty(&report)?)?,
@@ -243,13 +254,13 @@ fn statement_for_file(
     match by_period.as_slice() {
         [i] => Ok(*i),
         [] => bail!(
-            "no statement document{} covers {} to {}; add the statement's `document` (with `statement-start:`) first",
+            "no statement{} covers {} to {}; declare the statement first (a `document` with `rledger-statement-start:`, or `custom \"rledger-statement\"`)",
             account.map(|a| format!(" of {a}")).unwrap_or_default(),
             record.period.start,
             record.period.end
         ),
         _ => bail!(
-            "{} statement documents cover {} to {}; choose one with --account",
+            "{} statements cover {} to {}; choose one with --account",
             by_period.len(),
             record.period.start,
             record.period.end
@@ -271,6 +282,80 @@ fn describe_record_error(e: &StatementRecordError) -> String {
             format!("not a valid statement record: {message}")
         }
     }
+}
+
+/// Whether each custom statement's PDF exists (`rledger-statement-pdf:`,
+/// resolved like a `document` path). Reported, not failed: decision 46's
+/// required-or-optional policy is not implemented yet.
+fn check_pdfs(
+    report: &mut VerifyReport,
+    index: &settlement::StatementIndex,
+    ledger: &Ledger,
+    options: &rustledger_validate::ValidationOptions,
+) {
+    for s in report
+        .accounts
+        .iter_mut()
+        .flat_map(|a| a.statements.iter_mut())
+    {
+        let (Some(pdf), Some(stmt)) = (s.pdf.as_deref(), index.by_link(&s.link)) else {
+            continue;
+        };
+        let resolved = rustledger_validate::resolve_document_path(
+            pdf,
+            Some(ledger.directives[stmt.index].file_id),
+            options,
+        );
+        s.pdf_present = Some(resolved.is_some_and(|p| p.exists()));
+    }
+}
+
+/// Decision 57: a statement `document` whose file lies inside an
+/// `option "documents"` folder may be discovered by Beancount as a second
+/// `document`. Warn, and say how to fix it.
+fn discovered_twice(
+    index: &settlement::StatementIndex,
+    ledger: &Ledger,
+    file: &Path,
+    resolve: &dyn Fn(&StatementDoc) -> Option<PathBuf>,
+) -> Vec<settlement::DocumentProblem> {
+    let base = ledger_base(ledger, file);
+    let roots: Vec<PathBuf> =
+        rustledger_loader::resolve_document_dirs(&ledger.options.documents, Some(&base))
+            .into_iter()
+            .filter_map(|r| std::fs::canonicalize(r).ok())
+            .collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    index
+        .statements
+        .iter()
+        .filter(|s| index.form(s) == settlement::StatementForm::Document)
+        .filter_map(|s| {
+            let path = std::fs::canonicalize(resolve(s)?).ok()?;
+            roots.iter().any(|r| path.starts_with(r)).then(|| settlement::DocumentProblem {
+                index: s.index,
+                location: None,
+                account: s.account.clone(),
+                message: format!(
+                    "the statement file {} is referenced by this `document` and also lies inside an `option \"documents\"` folder, so Beancount may discover it as a second `document`; move the file out of that folder, or drop this `document` and declare the statement with `custom \"{}\"` instead",
+                    s.path,
+                    settlement::CUSTOM_STATEMENT_TYPE
+                ),
+            })
+        })
+        .collect()
+}
+
+/// The directory of the main ledger file.
+fn ledger_base(ledger: &Ledger, file: &Path) -> PathBuf {
+    let main = ledger
+        .source_map
+        .files()
+        .first()
+        .map_or_else(|| file.to_path_buf(), |f| f.path.clone());
+    main.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 /// `file:line` of directive `index`, the file relative to the ledger's
@@ -326,6 +411,15 @@ fn write_text<W: Write>(out: &mut W, report: &VerifyReport) -> std::io::Result<(
             .map(|d| format!(", feed from {d}"))
             .unwrap_or_default()
     )?;
+    for w in &report.warnings {
+        writeln!(
+            out,
+            "\nwarning: {}: {}: {}",
+            w.location.as_deref().unwrap_or("?"),
+            w.account,
+            w.message
+        )?;
+    }
     for p in &report.problems {
         writeln!(
             out,
@@ -443,13 +537,23 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
     } else {
         "would NOT settle".to_string()
     };
+    let form = match s.declared_by {
+        settlement::StatementForm::Document => "",
+        settlement::StatementForm::Custom => " [custom]",
+    };
     writeln!(
         out,
-        "  ^{}  {}..{}  {}  {lines}  {verdict}",
+        "  ^{}{form}  {}..{}  {}  {lines}  {verdict}",
         s.link, s.start, s.end, s.document
     )?;
     if let Some(e) = &s.error {
         writeln!(out, "    error: {e}")?;
+    }
+    if let Some(pdf) = &s.pdf {
+        match s.pdf_present {
+            Some(false) => writeln!(out, "    pdf: {pdf} absent (pin not verifiable)")?,
+            _ => writeln!(out, "    pdf: {pdf}")?,
+        }
     }
     if !s.matched.is_empty() {
         let identical = s.matched.iter().filter(|m| m.interchangeable).count();

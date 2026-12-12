@@ -7,6 +7,7 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
   "date_tolerance_days": 3,
   "feed_start": null,
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Assets:Bank:HolidayClub",
@@ -21,6 +22,7 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
         {
           "link": "stmt-holiday-2026-09",
           "document": "statements/holiday-2026-09.json",
+          "declared_by": "document",
           "start": "2026-09-01",
           "end": "2026-09-30",
           "error": null,
@@ -55,6 +57,7 @@ expression: "account_json(\"Assets:Bank:HolidayClub\", &[], 1)"
         {
           "link": "stmt-holiday-2026-11",
           "document": "statements/holiday-2026-11.json",
+          "declared_by": "document",
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,

@@ -927,6 +927,23 @@ fn check<W: Write>(
         }
     }
 
+    // Decision 50: `check` stays Beancount's check and never runs evidence
+    // checks, but a ledger that declares statements gets one line on stderr
+    // pointing at `rledger verify`. Stdout and the exit code are untouched,
+    // and a ledger without statements sees nothing. One pass over the
+    // directives, already in memory.
+    if !args.quiet {
+        let statements = rustledger_ops::settlement::count_statement_declarations(
+            spanned_directives.iter().map(|s| &s.value),
+        );
+        if statements > 0 {
+            writeln!(
+                err,
+                "note: {statements} statement(s) present \u{2014} run 'rledger verify' to check them against their sources"
+            )?;
+        }
+    }
+
     if at_exit {
         // Every line is written; flush before the ledger is forgotten, so
         // the process exit has nothing left to do but release memory.

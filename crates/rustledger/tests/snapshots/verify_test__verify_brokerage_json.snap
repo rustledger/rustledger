@@ -7,6 +7,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
   "date_tolerance_days": 3,
   "feed_start": null,
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Assets:Broker",
@@ -21,6 +22,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
         {
           "link": "stmt-broker-2026-11",
           "document": "statements/broker-2026-11.json",
+          "declared_by": "document",
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,
@@ -37,7 +39,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:254",
+                "location": "ledger.beancount:277",
                 "date": "2026-11-03",
                 "amount": "-1000.00",
                 "commodity": "USD",
@@ -56,7 +58,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:254",
+                "location": "ledger.beancount:277",
                 "date": "2026-11-03",
                 "amount": "5",
                 "commodity": "AAPL",
@@ -75,7 +77,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L03"
               },
               "entry": {
-                "location": "ledger.beancount:358",
+                "location": "ledger.beancount:385",
                 "date": "2026-11-17",
                 "amount": "-750.00",
                 "commodity": "USD",
@@ -94,7 +96,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L04"
               },
               "entry": {
-                "location": "ledger.beancount:358",
+                "location": "ledger.beancount:385",
                 "date": "2026-11-17",
                 "amount": "3",
                 "commodity": "VTI",
@@ -113,7 +115,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
                 "id": "L05"
               },
               "entry": {
-                "location": "ledger.beancount:433",
+                "location": "ledger.beancount:464",
                 "date": "2026-11-28",
                 "amount": "12.34",
                 "commodity": "USD",
@@ -162,7 +164,7 @@ expression: "account_json(\"Assets:Broker\", &[], 0)"
           ],
           "account_id": {
             "status": "agrees",
-            "key": "statement-id",
+            "key": "rledger-statement-id",
             "id": "BRK-0042"
           },
           "issues": [],

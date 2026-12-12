@@ -7,6 +7,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
   "date_tolerance_days": 3,
   "feed_start": null,
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Liabilities:Card:Inverted",
@@ -21,6 +22,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
         {
           "link": "stmt-inverted-2026-11",
           "document": "statements/inverted-2026-11.json",
+          "declared_by": "document",
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,
@@ -47,7 +49,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
           ],
           "extra": [
             {
-              "location": "ledger.beancount:248",
+              "location": "ledger.beancount:271",
               "date": "2026-11-03",
               "transacted": "2026-11-03",
               "amount": "75.20",
@@ -58,7 +60,7 @@ expression: "account_json(\"Liabilities:Card:Inverted\", &[], 1)"
               ]
             },
             {
-              "location": "ledger.beancount:267",
+              "location": "ledger.beancount:290",
               "date": "2026-11-09",
               "transacted": "2026-11-09",
               "amount": "-200.00",

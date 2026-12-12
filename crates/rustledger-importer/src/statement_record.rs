@@ -43,7 +43,7 @@
 //!   one closing balance, and every line's commodity is one of them.
 //! - `lines` may be empty or left out: a balance-only statement.
 //! - `account` names the source's id for the account, checked against the
-//!   ledger's `simplefin-id:` or `statement-id:` when both sides have one. A
+//!   ledger's `simplefin-id:` or `rledger-statement-id:` when both sides have one. A
 //!   hand-written statement may leave it out, or leave its `account` empty.
 //! - Unknown fields are refused, so a misspelt field is not silently
 //!   ignored.

@@ -296,7 +296,7 @@ rledger verify ledger.beancount --account Liabilities:Card -f json
 ```
 
 Read-only and experimental: checks each statement (a `document` with
-`statement-start:` whose file is a draft statement-record JSON file) against
+`rledger-statement-start:` whose file is a draft statement-record JSON file) against
 the period's entries on its account, per commodity, and reports matched,
 missing, extra, ambiguous and not-covered entries, the balance difference,
 the account-id check, and whether the statement would settle. Also checks the statement chain, and with `--feed <simplefin file or

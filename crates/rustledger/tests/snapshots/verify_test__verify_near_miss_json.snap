@@ -7,6 +7,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
   "date_tolerance_days": 3,
   "feed_start": null,
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Liabilities:Card:Late",
@@ -21,6 +22,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
         {
           "link": "stmt-late-2026-11",
           "document": "statements/late-2026-11.json",
+          "declared_by": "document",
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,
@@ -37,7 +39,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
                 "id": "L02"
               },
               "entry": {
-                "location": "ledger.beancount:397",
+                "location": "ledger.beancount:424",
                 "date": "2026-11-20",
                 "transacted": "2026-11-20",
                 "amount": "-9.00",
@@ -62,7 +64,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
           ],
           "extra": [
             {
-              "location": "ledger.beancount:348",
+              "location": "ledger.beancount:375",
               "date": "2026-11-15",
               "transacted": "2026-11-10",
               "amount": "-64.00",
@@ -86,7 +88,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
                 "id": "L01"
               },
               "entry": {
-                "location": "ledger.beancount:348",
+                "location": "ledger.beancount:375",
                 "date": "2026-11-15",
                 "transacted": "2026-11-10",
                 "amount": "-64.00",

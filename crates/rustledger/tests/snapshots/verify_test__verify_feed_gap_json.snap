@@ -7,6 +7,7 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
   "date_tolerance_days": 3,
   "feed_start": "2026-11-12",
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Assets:Bank:ShareSavings",
@@ -21,6 +22,7 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
         {
           "link": "stmt-share-2026-10",
           "document": "statements/share-2026-10.json",
+          "declared_by": "document",
           "start": "2026-10-01",
           "end": "2026-10-31",
           "error": null,

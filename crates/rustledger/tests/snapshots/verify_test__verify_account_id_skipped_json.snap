@@ -7,6 +7,7 @@ expression: "account_json(\"Assets:Bank:Paper\", &[], 0)"
   "date_tolerance_days": 3,
   "feed_start": null,
   "problems": [],
+  "warnings": [],
   "accounts": [
     {
       "account": "Assets:Bank:Paper",
@@ -21,6 +22,7 @@ expression: "account_json(\"Assets:Bank:Paper\", &[], 0)"
         {
           "link": "stmt-paper-2026-11",
           "document": "statements/paper-2026-11.json",
+          "declared_by": "document",
           "start": "2026-11-01",
           "end": "2026-11-30",
           "error": null,

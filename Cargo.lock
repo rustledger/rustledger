@@ -3309,6 +3309,7 @@ dependencies = [
 name = "rustledger-proptest"
 version = "0.25.0"
 dependencies = [
+ "parking_lot 0.13.0",
  "proptest",
  "tempfile",
 ]

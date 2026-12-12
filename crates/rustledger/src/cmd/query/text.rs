@@ -42,7 +42,7 @@
 //!
 //! A column is as wide as its widest rendered value and at least 1; the
 //! header never widens it (bean-query's default `narrow` setting): it is cut
-//! to the column width and centred in it. Columns are joined by two spaces,
+//! to the column width and centered in it. Columns are joined by two spaces,
 //! the header is underlined with dashes, every cell is padded (so lines end
 //! in spaces), a NULL is an empty cell, there is no row-count footer, and a
 //! query that returns no rows prints nothing at all.
@@ -71,7 +71,6 @@ use rustledger_core::{AmountNumberFormat, DisplayContext, Position};
 use rustledger_plugin::escape_untrusted_line;
 use rustledger_query::{QueryResult, Value};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::Write;
 
 /// bean-query's text `listsep`: what separates the positions of an
@@ -113,7 +112,7 @@ pub(super) fn write_text<W: Write>(
     let widths: Vec<usize> = columns.iter_mut().map(|c| c.prepare().max(1)).collect();
 
     let mut line = String::new();
-    // Header: each name cut to its column's width and centred in it.
+    // Header: each name cut to its column's width and centered in it.
     for (i, (name, &width)) in result.columns.iter().zip(&widths).enumerate() {
         if i > 0 {
             line.push_str(COLUMN_SEP);
@@ -160,7 +159,7 @@ pub(super) fn write_text<W: Write>(
     Ok(())
 }
 
-/// Append `text` centred in `width` characters, as Python's `str.center`
+/// Append `text` centered in `width` characters, as Python's `str.center`
 /// places it: when the padding is odd, the extra space goes on the left
 /// only if the width is odd too (`CPython`'s `marg / 2 + (marg & width & 1)`).
 fn push_centered(out: &mut String, text: &str, width: usize) {
@@ -171,9 +170,29 @@ fn push_centered(out: &mut String, text: &str, width: usize) {
     push_fill(out, ' ', marg - left);
 }
 
+/// A run of spaces [`push_fill`] copies from.
+const SPACES: &str = match std::str::from_utf8(&[b' '; 256]) {
+    Ok(spaces) => spaces,
+    Err(_) => panic!("spaces are UTF-8"),
+};
+
 /// Append `count` copies of `fill`.
+///
+/// Spaces, nearly all of the padding a table holds (a wide inventory
+/// column pads every row by thousands), are copied in runs from [`SPACES`]:
+/// extending by a `char` iterator encodes and pushes them one at a time.
 fn push_fill(out: &mut String, fill: char, count: usize) {
-    out.extend(std::iter::repeat_n(fill, count));
+    if fill != ' ' {
+        out.extend(std::iter::repeat_n(fill, count));
+        return;
+    }
+    out.reserve(count);
+    let mut left = count;
+    while left > 0 {
+        let run = left.min(SPACES.len());
+        out.push_str(&SPACES[..run]);
+        left -= run;
+    }
 }
 
 /// Append `count` spaces.
@@ -501,6 +520,75 @@ impl NumberColumn {
     }
 }
 
+/// A column's per-currency state, in the order each currency was first
+/// seen, found by name.
+///
+/// A column's values mostly run in one currency (an inventory column keeps
+/// one renderer per units currency, so each of those sees one currency, and
+/// their cost columns one more), so the currency last found is checked
+/// first, by address before by content, ahead of the hash lookup; every
+/// number of the table goes through here, twice.
+struct Slots<'k, T> {
+    entries: Vec<(&'k str, T)>,
+    /// Where each currency's entry is in `entries`.
+    index: FxHashMap<&'k str, usize>,
+    /// The entry last found; past the end only while there are none.
+    last: usize,
+}
+
+impl<T> Default for Slots<'_, T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            index: FxHashMap::default(),
+            last: 0,
+        }
+    }
+}
+
+impl<'k, T> Slots<'k, T> {
+    /// Where `currency`'s entry is, if it has one.
+    fn position(&mut self, currency: &str) -> Option<usize> {
+        if let Some((last, _)) = self.entries.get(self.last)
+            && (std::ptr::eq(*last, currency) || *last == currency)
+        {
+            return Some(self.last);
+        }
+        let at = *self.index.get(currency)?;
+        self.last = at;
+        Some(at)
+    }
+
+    /// `currency`'s entry, if it has one.
+    fn get_mut(&mut self, currency: &str) -> Option<&mut T> {
+        let at = self.position(currency)?;
+        Some(&mut self.entries[at].1)
+    }
+
+    /// Put the entries in alphabetical order of their currencies.
+    fn sort(&mut self) {
+        self.entries.sort_unstable_by_key(|(currency, _)| *currency);
+        for (at, (currency, _)) in self.entries.iter().enumerate() {
+            self.index.insert(currency, at);
+        }
+        self.last = 0;
+    }
+
+    /// `currency`'s entry, made by `new` if it has none yet.
+    fn get_or_insert_with(&mut self, currency: &'k str, new: impl FnOnce() -> T) -> &mut T {
+        let at = if let Some(at) = self.position(currency) {
+            at
+        } else {
+            let at = self.entries.len();
+            self.entries.push((currency, new()));
+            self.index.insert(currency, at);
+            self.last = at;
+            at
+        };
+        &mut self.entries[at].1
+    }
+}
+
 /// bean-query's `AmountRenderer`: a column of amounts, every currency's
 /// numbers dot-aligned with every other's, the currencies padded to the
 /// widest.
@@ -509,16 +597,27 @@ struct AmountColumn<'k> {
     /// currency's (ledger-quantized) numbers, and the ledger's grouping
     /// policy.
     ctx: DisplayContext,
-    /// Each currency's most integer digits (beancount's `integer_max`,
-    /// which starts at 1), in the order first seen.
-    integer_max: FxHashMap<&'k str, usize>,
+    /// Each currency of the column, in the order first seen.
+    currencies: Slots<'k, AmountCurrency>,
     /// The widest currency.
     currency_width: usize,
-    /// Each currency's number format, fixed by `prepare`.
-    formats: FxHashMap<&'k str, CurrencyFormat>,
     width: usize,
     /// A number before it is padded.
     scratch: String,
+}
+
+/// What an [`AmountColumn`] knows of one of its currencies.
+struct AmountCurrency {
+    /// The currency's width in characters.
+    chars: usize,
+    /// How the ledger quantizes the currency's numbers (bean-query's
+    /// `dcontext.quantize`), resolved once.
+    ledger: AmountNumberFormat,
+    /// The most integer digits of its numbers (beancount's `integer_max`,
+    /// which starts at 1).
+    integer_max: usize,
+    /// How its numbers are shown, fixed by `prepare`.
+    format: Option<CurrencyFormat>,
 }
 
 /// How one currency's numbers are shown in an [`AmountColumn`]: beancount's
@@ -537,9 +636,8 @@ impl<'k> AmountColumn<'k> {
         ctx.adopt_grouping_from(ledger);
         Self {
             ctx,
-            integer_max: FxHashMap::default(),
+            currencies: Slots::default(),
             currency_width: 0,
-            formats: FxHashMap::default(),
             width: 0,
             scratch: String::new(),
         }
@@ -549,24 +647,36 @@ impl<'k> AmountColumn<'k> {
     /// (bean-query's `dcontext.quantize`), then counted towards the
     /// column's precision and integer width.
     fn update(&mut self, number: Decimal, currency: &'k str, ledger: &mut NumberFormats<'_, 'k>) {
-        let quantized = ledger.get(currency).quantize(number);
-        self.ctx.update(quantized, currency);
+        let mut added = None;
+        let slot = self.currencies.get_or_insert_with(currency, || {
+            let chars = currency.chars().count();
+            added = Some(chars);
+            AmountCurrency {
+                chars,
+                ledger: ledger.get(currency),
+                integer_max: 1,
+                format: None,
+            }
+        });
+        let quantized = slot.ledger.quantize(number);
         let digits = quantized
             .mantissa()
             .unsigned_abs()
             .checked_ilog10()
             .map_or(1, |d| i64::from(d) + 1);
         let integer = usize::try_from(digits - i64::from(quantized.scale())).unwrap_or(0);
-        let max = self.integer_max.entry(currency).or_insert(1);
-        *max = (*max).max(integer);
-        self.currency_width = self.currency_width.max(currency.chars().count());
+        slot.integer_max = slot.integer_max.max(integer);
+        if let Some(chars) = added {
+            self.currency_width = self.currency_width.max(chars);
+        }
+        self.ctx.update(quantized, currency);
     }
 
     /// beancount's `DisplayContext._build_dot`: one width for the column,
     /// the sign always reserved, every currency padded to the widest
     /// fraction (and the point) after its own.
     fn prepare(&mut self) -> usize {
-        if self.integer_max.is_empty() {
+        if self.currencies.entries.is_empty() {
             return 0;
         }
         // The `__default__` context every beancount DisplayContext holds has
@@ -574,32 +684,29 @@ impl<'k> AmountColumn<'k> {
         let mut max_integer = 1;
         let mut max_fractional = 0;
         let mut any_fraction = false;
-        for (&currency, &integer) in &self.integer_max {
+        for (currency, slot) in &self.currencies.entries {
             let integer = if self.ctx.render_commas_for(currency) {
-                integer + integer / 3
+                slot.integer_max + slot.integer_max / 3
             } else {
-                integer
+                slot.integer_max
             };
             max_integer = max_integer.max(integer);
-            let fractional = self.precision(currency);
+            let fractional = Self::precision(&self.ctx, currency);
             any_fraction |= fractional > 0;
             max_fractional = max_fractional.max(fractional);
         }
         let max_width = 1 + max_integer + usize::from(any_fraction) + max_fractional;
-        for &currency in self.integer_max.keys() {
-            let fractional = self.precision(currency);
+        for (currency, slot) in &mut self.currencies.entries {
+            let fractional = Self::precision(&self.ctx, currency);
             let mut padding = max_fractional - fractional;
             if max_fractional > 0 && fractional == 0 {
                 padding += 1;
             }
-            self.formats.insert(
-                currency,
-                CurrencyFormat {
-                    number: self.ctx.amount_number_format(currency),
-                    width: max_width - padding,
-                    padding,
-                },
-            );
+            slot.format = Some(CurrencyFormat {
+                number: self.ctx.amount_number_format(currency),
+                width: max_width - padding,
+                padding,
+            });
         }
         self.width = max_width + 1 + self.currency_width;
         self.width
@@ -607,13 +714,17 @@ impl<'k> AmountColumn<'k> {
 
     /// The column's precision for `currency`: the most common among its
     /// (quantized) numbers.
-    fn precision(&self, currency: &str) -> usize {
-        self.ctx.get_precision(currency).unwrap_or(0) as usize
+    fn precision(ctx: &DisplayContext, currency: &str) -> usize {
+        ctx.get_precision(currency).unwrap_or(0) as usize
     }
 
     /// Append `number currency`, aligned.
     fn format(&mut self, number: Decimal, currency: &str, out: &mut String) {
-        let Some(format) = self.formats.get(currency).copied() else {
+        let Some((format, chars)) = self
+            .currencies
+            .get_mut(currency)
+            .and_then(|slot| Some((slot.format?, slot.chars)))
+        else {
             // Not observed in pass 1, so not part of the layout: shown as
             // the ledger would show it.
             out.push_str(&self.ctx.format_amount(number, currency));
@@ -631,10 +742,7 @@ impl<'k> AmountColumn<'k> {
         push_spaces(out, format.padding);
         out.push(' ');
         out.push_str(currency);
-        push_spaces(
-            out,
-            self.currency_width.saturating_sub(currency.chars().count()),
-        );
+        push_spaces(out, self.currency_width.saturating_sub(chars));
     }
 }
 
@@ -691,14 +799,21 @@ impl<'k> PositionColumn<'k> {
 /// per units currency.
 #[derive(Default)]
 struct InventoryColumn<'k> {
-    /// Per units currency, in alphabetical order: its renderer, and the
-    /// most positions in it any one row holds.
-    currencies: BTreeMap<&'k str, (PositionColumn<'k>, usize)>,
-    /// The positions per row the table form needs: the sum of those counts.
+    /// Per units currency (in alphabetical order once `prepare` has sorted
+    /// them): its renderer and counts.
+    currencies: Slots<'k, InventoryCurrency<'k>>,
+    /// The positions per row the table form needs: the sum of the counts.
     distinct: usize,
     width: usize,
-    /// One row's count per currency, reused.
-    row_counts: FxHashMap<&'k str, usize>,
+}
+
+/// One units currency of an [`InventoryColumn`].
+struct InventoryCurrency<'k> {
+    column: PositionColumn<'k>,
+    /// The most positions in it any one row holds.
+    most: usize,
+    /// The positions in it of the row being observed.
+    in_row: usize,
 }
 
 impl<'k> InventoryColumn<'k> {
@@ -709,29 +824,31 @@ impl<'k> InventoryColumn<'k> {
         ctx: &DisplayContext,
         ledger: &mut NumberFormats<'_, 'k>,
     ) {
-        self.row_counts.clear();
         for pos in rustledger_query::netted_positions(inv) {
-            let currency = pos.lot.units.currency.as_str();
-            let (column, _) = self
+            let units = pos.lot.units.currency.as_str();
+            let currency = self
                 .currencies
-                .entry(currency)
-                .or_insert_with(|| (PositionColumn::new(ctx), 0));
-            column.update(pos.number, pos.lot, ledger);
-            *self.row_counts.entry(currency).or_insert(0) += 1;
+                .get_or_insert_with(units, || InventoryCurrency {
+                    column: PositionColumn::new(ctx),
+                    most: 0,
+                    in_row: 0,
+                });
+            currency.column.update(pos.number, pos.lot, ledger);
+            currency.in_row += 1;
         }
-        for (currency, &count) in &self.row_counts {
-            if let Some((_, most)) = self.currencies.get_mut(currency) {
-                *most = (*most).max(count);
-            }
+        for (_, currency) in &mut self.currencies.entries {
+            currency.most = currency.most.max(currency.in_row);
+            currency.in_row = 0;
         }
     }
 
     fn prepare(&mut self) -> usize {
+        self.currencies.sort();
         let mut width = 0;
-        for (column, count) in self.currencies.values_mut() {
-            let w = column.prepare();
-            self.distinct += *count;
-            width += *count * (w + LIST_SEP.len());
+        for (_, currency) in &mut self.currencies.entries {
+            let w = currency.column.prepare();
+            self.distinct += currency.most;
+            width += currency.most * (w + LIST_SEP.len());
         }
         // Python's `maxwidth -= len(listsep)`, which leaves an empty column
         // at -2: no wider than nothing.
@@ -747,8 +864,8 @@ impl<'k> InventoryColumn<'k> {
                 if i > 0 {
                     out.push_str(LIST_SEP);
                 }
-                if let Some((column, _)) = self.currencies.get_mut(pos.currency()) {
-                    column.format(pos.number, pos.lot, out);
+                if let Some(currency) = self.currencies.get_mut(pos.currency()) {
+                    currency.column.format(pos.number, pos.lot, out);
                 }
             }
             pad_from(out, start, self.width);
@@ -759,10 +876,10 @@ impl<'k> InventoryColumn<'k> {
         // so each currency's positions are a run of it.
         let mut next = 0;
         let mut first = true;
-        for (&currency, (column, count)) in &mut self.currencies {
+        for (name, InventoryCurrency { column, most, .. }) in &mut self.currencies.entries {
             let mut shown = 0;
             while let Some(pos) = positions.get(next)
-                && pos.currency() == currency
+                && pos.currency() == *name
             {
                 if !first {
                     out.push_str(LIST_SEP);
@@ -772,7 +889,7 @@ impl<'k> InventoryColumn<'k> {
                 shown += 1;
                 next += 1;
             }
-            for _ in shown..*count {
+            for _ in shown..*most {
                 if !first {
                     out.push_str(LIST_SEP);
                 }
@@ -815,7 +932,41 @@ mod tests {
         ] {
             let mut out = String::new();
             push_centered(&mut out, text, width);
-            assert_eq!(out, python, "{text:?} centred in {width}");
+            assert_eq!(out, python, "{text:?} centered in {width}");
+        }
+    }
+
+    /// `push_fill` writes exactly `count` fill characters, spaces copied in
+    /// runs of [`SPACES`] included, at and across a run's boundary.
+    #[test]
+    fn test_push_fill_writes_exact_count() {
+        for count in [0, 1, SPACES.len() - 1, SPACES.len(), SPACES.len() + 1, 1000] {
+            let mut out = String::from("x");
+            push_fill(&mut out, ' ', count);
+            assert_eq!(out, format!("x{}", " ".repeat(count)), "{count} spaces");
+            let mut out = String::new();
+            push_fill(&mut out, '-', count);
+            assert_eq!(out, "-".repeat(count), "{count} dashes");
+        }
+    }
+
+    /// `Slots` finds each currency's own entry whichever was found last,
+    /// whether the name is the same `&str` or an equal one elsewhere, and
+    /// still after `sort` has reordered the entries.
+    #[test]
+    fn test_slots_find_each_currency_across_sort() {
+        let mut slots: Slots<'_, u32> = Slots::default();
+        for currency in ["USD", "EUR", "USD", "CHF", "EUR"] {
+            *slots.get_or_insert_with(currency, || 0) += 1;
+        }
+        let other_usd = String::from("USD");
+        assert_eq!(slots.get_mut(&other_usd).copied(), Some(2));
+        assert_eq!(slots.get_mut("JPY"), None);
+        slots.sort();
+        let order: Vec<&str> = slots.entries.iter().map(|(c, _)| *c).collect();
+        assert_eq!(order, ["CHF", "EUR", "USD"]);
+        for (currency, count) in [("EUR", 2), ("USD", 2), ("CHF", 1), ("USD", 2)] {
+            assert_eq!(slots.get_mut(currency).copied(), Some(count), "{currency}");
         }
     }
 
@@ -845,7 +996,7 @@ mod tests {
 
     /// The table bean-query prints for positions at cost, every rule at
     /// once: dot-aligned units in three precisions, currencies padded, the
-    /// cost aligned inside its braces, the header centred and the cell
+    /// cost aligned inside its braces, the header centered and the cell
     /// padded to the column (trailing spaces included), no footer.
     #[test]
     fn test_positions_render_as_bean_query() {

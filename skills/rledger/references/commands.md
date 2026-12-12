@@ -256,9 +256,9 @@ A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
 directory) is detected by its structure. Its accounts map from `simplefin-id:`
 plus a required `simplefin-key:` on each `open` in the `--existing` (or
 `--ledger`) ledger; `simplefin-invert: TRUE`, `simplefin-currency:` and
-`simplefin-ignore: TRUE` refine that. Entries carry `^simplefin-<key>/<id>` links and `transacted:`
+`simplefin-ignore: TRUE` refine that. Entries carry `^simplefin-<key>/<id>` links and `rledger-transacted:`
 dates; the feed balance is a warning-only check, never a `balance` directive.
-A pending entry (marked `simplefin-pending: TRUE`) that posted, or whose id
+A pending entry (marked `rledger-pending: TRUE`) that posted, or whose id
 rotated, is updated in place (date, `!` to `*`, new link, marker removed)
 only with `--update-existing`; otherwise the diff is shown. An unlinked entry
 cleanly matched by date, amount and text gains the feed link the same way.

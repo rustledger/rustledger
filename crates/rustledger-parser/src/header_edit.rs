@@ -14,7 +14,7 @@
 //! - **remove links** from the header line, each with the blank run before
 //!   it (feed links once a statement settles the entry, decision 55).
 //! - **remove a marker line**: the transaction-level metadata line of a
-//!   given key whose value is `TRUE` (`simplefin-pending: TRUE`, which the
+//!   given key whose value is `TRUE` (`rledger-pending: TRUE`, which the
 //!   importer writes on a pending charge and removes when it posts,
 //!   decision 24). The whole line goes, its indentation and line end
 //!   included. Only a line that is exactly `<indent><key>: TRUE` is removed;
@@ -71,7 +71,7 @@ pub struct HeaderEdit<'a> {
     /// line, which ends the transaction.
     pub remove_links: Vec<&'a str>,
     /// Metadata keys whose `<key>: TRUE` line to remove (importer-owned
-    /// markers, e.g. `simplefin-pending`).
+    /// markers, e.g. `rledger-pending`).
     pub remove_meta: Vec<&'a str>,
 }
 
@@ -1043,7 +1043,7 @@ mod tests {
             src,
             &[HeaderEdit {
                 at: 0,
-                remove_meta: vec!["simplefin-pending"],
+                remove_meta: vec!["rledger-pending"],
                 ..HeaderEdit::default()
             }],
         )
@@ -1052,8 +1052,8 @@ mod tests {
     #[test]
     fn test_edit_headers_removes_a_marker_line_and_nothing_else() {
         let src = "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  transacted: 2026-12-07\n  \
-                   simplefin-pending: TRUE\n  receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  \
-                   Expenses:Fuel\n    simplefin-pending: TRUE\n";
+                   rledger-pending: TRUE\n  receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  \
+                   Expenses:Fuel\n    rledger-pending: TRUE\n";
         let r = remove_marker(src).unwrap();
         // Only the transaction-level line goes; the posting's own metadata
         // line of the same key is the user's and stays.
@@ -1061,9 +1061,9 @@ mod tests {
             r.text,
             "2026-12-07 ! \"Fuel\" ^simplefin-c/p ; note\n  transacted: 2026-12-07\n  \
              receipt: \"x\"\n  Liabilities:Card  -88.00 USD\n  Expenses:Fuel\n    \
-             simplefin-pending: TRUE\n"
+             rledger-pending: TRUE\n"
         );
-        assert_eq!(r.outcomes[0].meta_removed, ["simplefin-pending"]);
+        assert_eq!(r.outcomes[0].meta_removed, ["rledger-pending"]);
         // Twice is once.
         let again = remove_marker(&r.text).unwrap();
         assert!(!again.changed());
@@ -1073,7 +1073,7 @@ mod tests {
     #[test]
     fn test_edit_headers_marker_with_crlf_and_together_with_a_header_edit() {
         let src =
-            "2026-12-07 ! \"Fuel\"\r\n  simplefin-pending: TRUE\r\n  A:B  -1 USD\r\n  C:D\r\n";
+            "2026-12-07 ! \"Fuel\"\r\n  rledger-pending: TRUE\r\n  A:B  -1 USD\r\n  C:D\r\n";
         let r = edit_headers(
             src,
             &[HeaderEdit {
@@ -1084,7 +1084,7 @@ mod tests {
                     to: '*',
                 }),
                 links: vec!["simplefin-c/q"],
-                remove_meta: vec!["simplefin-pending"],
+                remove_meta: vec!["rledger-pending"],
                 ..HeaderEdit::default()
             }],
         )
@@ -1098,7 +1098,7 @@ mod tests {
     #[test]
     fn test_edit_headers_marker_refusals_and_false() {
         // FALSE: not a marker to remove; left as it is.
-        let src = "2026-12-07 * \"x\"\n  simplefin-pending: FALSE\n  A:B  -1 USD\n  C:D\n";
+        let src = "2026-12-07 * \"x\"\n  rledger-pending: FALSE\n  A:B  -1 USD\n  C:D\n";
         let r = remove_marker(src).unwrap();
         assert_eq!(r.text, src);
         assert!(r.outcomes[0].meta_removed.is_empty());
@@ -1107,9 +1107,9 @@ mod tests {
         assert!(!remove_marker(src).unwrap().changed());
         // A trailing comment, a string value, or the key twice: refused.
         for src in [
-            "2026-12-07 * \"x\"\n  simplefin-pending: TRUE ; mine\n  A:B  -1 USD\n  C:D\n",
-            "2026-12-07 * \"x\"\n  simplefin-pending: \"TRUE\"\n  A:B  -1 USD\n  C:D\n",
-            "2026-12-07 * \"x\"\n  simplefin-pending: TRUE\n  simplefin-pending: TRUE\n  A:B  -1 USD\n  C:D\n",
+            "2026-12-07 * \"x\"\n  rledger-pending: TRUE ; mine\n  A:B  -1 USD\n  C:D\n",
+            "2026-12-07 * \"x\"\n  rledger-pending: \"TRUE\"\n  A:B  -1 USD\n  C:D\n",
+            "2026-12-07 * \"x\"\n  rledger-pending: TRUE\n  rledger-pending: TRUE\n  A:B  -1 USD\n  C:D\n",
         ] {
             assert!(
                 matches!(

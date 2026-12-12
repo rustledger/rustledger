@@ -300,7 +300,7 @@ fn test_edit_headers_on_generated_ledgers() {
     );
 }
 
-/// `src` with a `simplefin-pending: TRUE` marker line after the header of
+/// `src` with a `rledger-pending: TRUE` marker line after the header of
 /// each masked transaction where the parser reads it back as that
 /// transaction's own metadata, and those transactions' offsets in the
 /// result (decision 24).
@@ -325,13 +325,13 @@ fn with_markers(src: &str, mask: u64) -> (String, Vec<usize>) {
             "\n"
         };
         let mut candidate = text.clone();
-        candidate.insert_str(at + nl + 1, &format!("  simplefin-pending: TRUE{eol}"));
+        candidate.insert_str(at + nl + 1, &format!("  rledger-pending: TRUE{eol}"));
         let parsed = parse(&candidate);
         let attached = parsed.errors.is_empty()
             && parsed.directives.iter().any(|d| {
                 d.span.start() == at
                     && matches!(&d.value, Directive::Transaction(t)
-                        if matches!(t.meta.get("simplefin-pending"), Some(rustledger_core::MetaValue::Bool(true))))
+                        if matches!(t.meta.get("rledger-pending"), Some(rustledger_core::MetaValue::Bool(true))))
             });
         if attached {
             text = candidate;
@@ -342,7 +342,7 @@ fn with_markers(src: &str, mask: u64) -> (String, Vec<usize>) {
         .iter()
         .filter(|d| {
             matches!(&d.value, Directive::Transaction(t)
-                if t.meta.get("simplefin-pending").is_some())
+                if t.meta.get("rledger-pending").is_some())
         })
         .map(|d| d.span.start())
         .collect();
@@ -361,7 +361,7 @@ fn test_remove_marker_on_generated_ledgers() {
                 .iter()
                 .map(|&at| HeaderEdit {
                     at,
-                    remove_meta: vec!["simplefin-pending"],
+                    remove_meta: vec!["rledger-pending"],
                     ..HeaderEdit::default()
                 })
                 .collect();
@@ -387,7 +387,7 @@ fn test_remove_marker_on_generated_ledgers() {
                 .filter(|d| matches!(d.value, Directive::Transaction(_)))
                 .map(|d| HeaderEdit {
                     at: d.span.start(),
-                    remove_meta: vec!["simplefin-pending"],
+                    remove_meta: vec!["rledger-pending"],
                     ..HeaderEdit::default()
                 })
                 .collect();

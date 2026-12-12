@@ -320,7 +320,7 @@ fn untouchable(text: &str) -> Vec<String> {
                 t.tags(),
                 {
                     let mut meta = t.meta.clone();
-                    meta.remove("simplefin-pending");
+                    meta.remove("rledger-pending");
                     meta
                 }
             )),
@@ -363,7 +363,7 @@ proptest! {
                 && t.links().iter().filter(|l| l.as_str().starts_with("simplefin-")).count() > 1
                 && t.flag == '*'
             {
-                prop_assert!(t.meta.get("simplefin-pending").is_none(), "{once}");
+                prop_assert!(t.meta.get("rledger-pending").is_none(), "{once}");
             }
         }
         let twice = apply_in_place(&once, &posted, &map);

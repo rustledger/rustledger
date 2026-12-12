@@ -436,29 +436,36 @@ pub fn check_soft_balance<'a>(
     }
 }
 
-/// The metadata key marking an entry imported while pending.
+/// The metadata key marking an entry imported while pending: one key for
+/// every feed source (decision 53; it renamed decision 24's
+/// `simplefin-pending`).
 ///
-/// `<source>-pending`, e.g. `simplefin-pending` (decision 24). The importer
-/// writes `<key>: TRUE` on every pending charge it imports, and removes the
-/// line when the charge posts. Only an entry carrying it can be matched as
-/// the pending form of a posted charge, whatever its flag.
-#[must_use]
-pub fn pending_marker_key(source: &str) -> String {
-    meta_key(source, "pending")
-}
+/// The importer writes `rledger-pending: TRUE` on every pending charge it
+/// imports, and removes the line when the charge posts. Only an entry
+/// carrying it can be matched as the pending form of a posted charge,
+/// whatever its flag. It is rledger's own bookkeeping, so it takes the
+/// `rledger-` prefix; keys whose meaning is the source's own (`simplefin-id`,
+/// `simplefin-key`, ...) keep the source's name.
+pub const PENDING_MARKER_KEY: &str = "rledger-pending";
 
-/// The pending markers `txn` carries with the value `TRUE`, one per feed
-/// source whose link it has (`simplefin-pending` for `^simplefin-…`).
+/// The pending marker `txn` carries (`[PENDING_MARKER_KEY]`), or none: the
+/// key must have the value `TRUE`, and the entry a feed link, since only a
+/// feed entry can have been imported pending.
 #[must_use]
 pub fn pending_markers(txn: &Transaction) -> Vec<String> {
-    let mut keys: Vec<String> = crate::settlement::FEED_LINK_PREFIXES
+    let feed_entry = txn
+        .links()
         .iter()
-        .filter(|p| txn.links().iter().any(|l| l.as_str().starts_with(**p)))
-        .map(|p| format!("{p}pending"))
-        .filter(|k| matches!(txn.meta.get(k.as_str()), Some(MetaValue::Bool(true))))
-        .collect();
-    keys.dedup();
-    keys
+        .any(|l| crate::settlement::is_feed_link(l.as_str()));
+    let marked = matches!(
+        txn.meta.get(PENDING_MARKER_KEY),
+        Some(MetaValue::Bool(true))
+    );
+    if feed_entry && marked {
+        vec![PENDING_MARKER_KEY.to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The feed transaction ids `txn`'s feed links carry: the part of each
@@ -504,7 +511,7 @@ pub struct FeedUpdate {
     /// Feed links to add, without `^`: the new entry's, next to the old.
     pub links: Vec<String>,
     /// Importer-owned marker keys whose `<key>: TRUE` line to remove: the
-    /// pending marker ([`pending_marker_key`]) once the charge has posted.
+    /// pending marker ([`PENDING_MARKER_KEY`]) once the charge has posted.
     pub remove_meta: Vec<String>,
 }
 
@@ -513,7 +520,7 @@ pub struct FeedUpdate {
 ///
 /// - **A pending entry that posted** ([`DuplicateReason::PendingPosted`]):
 ///   it takes the posting date, `!` becomes `*`, the new feed link is added
-///   next to the old one, and its pending marker (`simplefin-pending: TRUE`,
+///   next to the old one, and its pending marker (`rledger-pending: TRUE`,
 ///   decision 24) is removed.
 /// - **An id that rotated** (any other text match between two different
 ///   feed ids in one namespace, [`crate::dedup::changed_feed_id`]): the new
@@ -1057,18 +1064,16 @@ mod tests {
 
     #[test]
     fn test_pending_markers() {
-        assert_eq!(pending_marker_key(SIMPLEFIN_SOURCE), "simplefin-pending");
+        assert_eq!(PENDING_MARKER_KEY, "rledger-pending");
         let mut t = Transaction::new(date("2026-12-07"), "x").with_link("simplefin-c/1");
         assert!(pending_markers(&t).is_empty());
-        t.meta.insert("simplefin-pending", MetaValue::Bool(false));
+        t.meta.insert("rledger-pending", MetaValue::Bool(false));
         assert!(pending_markers(&t).is_empty());
-        t.meta.insert("simplefin-pending", MetaValue::Bool(true));
-        assert_eq!(pending_markers(&t), [pending_marker_key(SIMPLEFIN_SOURCE)]);
+        t.meta.insert("rledger-pending", MetaValue::Bool(true));
+        assert_eq!(pending_markers(&t), [PENDING_MARKER_KEY]);
         // Without a feed link it is not a feed entry's marker.
         let mut plain = Transaction::new(date("2026-12-07"), "x");
-        plain
-            .meta
-            .insert("simplefin-pending", MetaValue::Bool(true));
+        plain.meta.insert("rledger-pending", MetaValue::Bool(true));
         assert!(pending_markers(&plain).is_empty());
     }
 

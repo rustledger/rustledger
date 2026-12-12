@@ -471,10 +471,10 @@ fn test_scenario_09_pending_lifecycle() {
         "skipped 2 pending transaction(s) on Liabilities:Card; --include-pending keeps them",
     );
     // Kept with --include-pending: flagged `!`, dated by the purchase, and
-    // marked `simplefin-pending: TRUE` (decision 24).
+    // marked `rledger-pending: TRUE` (decision 24).
     let run = dir.extract(&pending, &["--include-pending"]).ok();
     assert_eq!(
-        run.stdout.matches("  simplefin-pending: TRUE\n").count(),
+        run.stdout.matches("  rledger-pending: TRUE\n").count(),
         2,
         "{}",
         run.stdout
@@ -527,12 +527,12 @@ fn test_scenario_09_pending_lifecycle() {
         fuel.starts_with("2026-12-09 * \"Northwind Fuel 42\" \"NORTHWIND FUEL 42\" ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77\n"),
         "{fuel}"
     );
-    assert!(!fuel.contains("simplefin-pending"), "{fuel}");
+    assert!(!fuel.contains("rledger-pending"), "{fuel}");
     let hold = entries(&ledger)
         .into_iter()
         .find(|e| e.contains("TRN-hold-1"))
         .unwrap();
-    assert!(hold.contains("simplefin-pending: TRUE"), "{hold}");
+    assert!(hold.contains("rledger-pending: TRUE"), "{hold}");
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn categorized_pending(flag: char) -> String {
          ; the user's own comment\n\
          2026-12-07 {flag} \"Northwind\" \"NORTHWIND FUEL 42\" #roadtrip ^simplefin-card/TRN-pend-1 ; my note\n  \
            transacted: 2026-12-07\n  \
-           simplefin-pending: TRUE\n  \
+           rledger-pending: TRUE\n  \
            receipt: \"scanned\"\n  \
            Liabilities:Card    -88.00 USD\n  \
            Expenses:Auto:Fuel   70.00 USD\n  \
@@ -923,7 +923,7 @@ fn posted(original: &str, flag: char) -> String {
         &format!("2026-12-09 *{POSTED_HEADER_TAIL}"),
         1,
     );
-    let updated = updated.replacen("  simplefin-pending: TRUE\n", "", 1);
+    let updated = updated.replacen("  rledger-pending: TRUE\n", "", 1);
     assert_ne!(updated, original);
     updated
 }
@@ -1029,7 +1029,7 @@ fn test_unmarked_entry_never_matches_as_pending() {
     // and date, so it is never updated in place. It falls through to the
     // ordinary duplicate check: the same card and amount two days apart is a
     // near-date possible duplicate (decision 25), not imported and flagged.
-    let original = categorized_pending('!').replacen("  simplefin-pending: TRUE\n", "", 1);
+    let original = categorized_pending('!').replacen("  rledger-pending: TRUE\n", "", 1);
     let dir = Dir::new(&original);
     let run = dir
         .extract(

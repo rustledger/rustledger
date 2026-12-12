@@ -37,7 +37,7 @@
 //! - **Pending** transactions are skipped unless
 //!   [`ConvertOptions::include_pending`]; kept, they are flagged `!` and
 //!   dated by their purchase date, since they have not posted, and
-//!   carry `simplefin-pending: TRUE`, the marker that lets the next import
+//!   carry `rledger-pending: TRUE`, the marker that lets the next import
 //!   update them in place once they post (decision 24).
 //! - **Zero amounts** are skipped with a note: a zero posting moves no money.
 //! - **Future dates** are imported with a warning.
@@ -531,7 +531,7 @@ pub fn feed_to_entries(
             // next import can recognize it when it posts, whatever its flag.
             if flag == '!' {
                 txn.meta.insert(
-                    rustledger_ops::feed::pending_marker_key(&map.source),
+                    rustledger_ops::feed::PENDING_MARKER_KEY,
                     MetaValue::Bool(true),
                 );
             }

@@ -268,6 +268,14 @@ ledger is `--ledger`, or `--existing` when there is no `--ledger`.
 
 Two accounts with the same `simplefin-id:` or the same `simplefin-key:` are an
 error.
+
+**How the keys are named.** A key whose meaning is the source's own keeps
+the source's name: `simplefin-id:` is the id SimpleFIN gives the account, so
+it is spelled as SimpleFIN tools spell it, and the other `simplefin-…` keys
+above describe how to read that source. A key that is rledger's own
+bookkeeping takes the `rledger-` prefix, so it is never mistaken for a note
+of yours: `rledger-transacted:` (the purchase date) and `rledger-pending:`
+(the pending marker) on the entries `extract` writes.
 The SimpleFIN accounts no `open` maps are reported on one line, the same every
 run (`3 simplefin account(s) not mapped: "ACT-…" (Brokerage), …`); `-v` lists
 each with the line to add to import it. A mapped
@@ -278,12 +286,12 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
 
 ```beancount
 2026-11-14 * "Corner Grocer" "CORNER GROCER #12" ^simplefin-card/TRN-0001
-  transacted: 2026-11-12
+  rledger-transacted: 2026-11-12
   Liabilities:Card  -42.10 USD
   Expenses:Unknown
 ```
 
-- **Date**: the bank's posting date; the purchase date goes in `transacted:`.
+- **Date**: the bank's posting date; the purchase date goes in `rledger-transacted:`.
   A statement's closing balance counts posting dates, so this is what keeps
   boundary purchases in the right period when the statement arrives
   (`rledger verify`).
@@ -323,11 +331,11 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
 
   ```beancount
   2026-11-26 * "Payment" "ONLINE PAYMENT - THANK YOU" ^simplefin-card/TRN-e1 ^transfer-6ed7cc348f87
-    transacted: 2026-11-26
+    rledger-transacted: 2026-11-26
     Liabilities:Card       300.00 USD
     Assets:Transfers
   2026-11-30 * "Card" "CARD EPAYMENT ACH PMT" ^simplefin-checking/TRN-d1 ^transfer-6ed7cc348f87
-    transacted: 2026-11-30
+    rledger-transacted: 2026-11-30
     Assets:Bank:Checking  -300.00 USD
     Assets:Transfers
   ```
@@ -374,6 +382,47 @@ warning: Assets:Bank:Checking holds 975.00 USD at the end of 2026-12-09 with thi
 or `The difference arises inside the feed window, from 2026-11-27 (an import
 or matching problem)`, or, when it is both, how much of it is each.
 
+### Reporting by purchase date
+
+Entries are dated by the bank's **posting** date, always: that is the date a
+bank statement counts, so an account stays verifiable against its statements
+(`rledger verify`), and a purchase on the 30th that posts on the 2nd lands in
+the statement period that shows it. The purchase date is kept in
+`rledger-transacted:`. There is deliberately no per-account switch to date
+entries by purchase: it would make that account permanently unverifiable.
+
+To report by purchase date, read the metadata in BQL and fall back to the
+entry's date where there is none (a hand entry, or a bank that sends no
+purchase date). The key is on the transaction, so use `entry_meta()`;
+`meta()` reads a posting's metadata, as in beancount:
+
+```sql
+SELECT date,
+       COALESCE(entry_meta('rledger-transacted'), date) AS purchased,
+       narration, position
+WHERE account ~ '^Expenses:'
+```
+
+Monthly spending by purchase date:
+
+```sql
+SELECT year(COALESCE(entry_meta('rledger-transacted'), date)) AS year,
+       month(COALESCE(entry_meta('rledger-transacted'), date)) AS month,
+       account, sum(position) AS total
+WHERE account ~ '^Expenses:'
+GROUP BY year, month, account
+ORDER BY year, month, account
+```
+
+```text
+year  mo     account       total
+----  --  -------------  ----------
+2026  10  Expenses:Food   40.00 USD
+2026  11  Expenses:Food   10.00 USD
+```
+
+Here a purchase on 2026-10-30 that posted on 2026-11-02 counts in October.
+
 ### Re-importing and in-place updates
 
 SimpleFIN returns a rolling window, so consecutive downloads overlap. With
@@ -386,7 +435,7 @@ one line per account (`Liabilities:Card: 24 already imported (id link)`);
 - **A near-dated entry.** A transaction with the same account and amount as
   an existing entry whose date is within `--date-tolerance` days (default 3)
   of it is taken for the same purchase, by the same rule `rledger verify`
-  pairs statement lines with: each side's own date and its `transacted:`
+  pairs statement lines with: each side's own date and its `rledger-transacted:`
   date are compared, and the text plays no part. It is **not imported**, and
   a check line says where the existing entry is:
 
@@ -412,15 +461,15 @@ one line per account (`Liabilities:Card: 24 already imported (id link)`);
   match on the amount alone, or an ambiguous one is never linked.
 - **A pending charge that posts.** With `--include-pending` a pending charge
   is imported flagged `!`, dated by its purchase, and marked
-  `simplefin-pending: TRUE`. When it posts, SimpleFIN sends it again under a
+  `rledger-pending: TRUE`. When it posts, SimpleFIN sends it again under a
   new id with its posting date. It is matched to the pending entry by the
-  marker, the account, the amount and the `transacted:` date (never by the
+  marker, the account, the amount and the `rledger-transacted:` date (never by the
   flag, which is yours to change), and the pending entry is updated in place:
   - its date becomes the posting date;
   - its flag goes from `!` to `*`, but only while it is still the importer's
     `!`: a flag you set is kept;
   - the new feed link is added next to the old one;
-  - the `simplefin-pending: TRUE` line is removed.
+  - the `rledger-pending: TRUE` line is removed.
 
   A hold that never posts stays pending, and `rledger verify` reports it as
   extra once a statement covers its dates. If the amount changed when it
@@ -435,7 +484,7 @@ An in-place update changes only those facts, which the bank owns (and a
 transfer's shared link), and
 removes the marker, which the importer owns. Your categorization and every
 posting (splits, accounts, amounts), the payee and narration, tags, other
-links, metadata (`transacted:` included, every key but the marker),
+links, metadata (`rledger-transacted:` included, every key but the marker),
 comments and formatting are kept byte for byte.
 
 Updates are a **dry run by default**: `extract` prints them as a diff on
@@ -449,8 +498,8 @@ nothing.
 ```diff
 -2026-12-07 ! "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ; my note
 +2026-12-09 * "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77 ; my note
-   transacted: 2026-12-07
--  simplefin-pending: TRUE
+   rledger-transacted: 2026-12-07
+-  rledger-pending: TRUE
    receipt: "scanned"
 ```
 
@@ -647,7 +696,7 @@ A transaction with the same amount as an existing one dated **within
 `--date-tolerance` days** (default 3) is not imported either, whatever its
 text: a bank's posting date, a statement's date and a hand entry often differ
 by a day or two, and importing it again would count the purchase twice. Both
-dates of each side count, its date and its `transacted:`. This is the rule
+dates of each side count, its date and its `rledger-transacted:`. This is the rule
 `rledger verify` matches statement lines with. Such a row is reported with
 the entry it matches and how to import it anyway:
 

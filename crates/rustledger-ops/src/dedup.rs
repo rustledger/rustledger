@@ -262,7 +262,7 @@ pub enum DuplicateReason {
     AmountOnly,
     /// A posted feed entry whose pending entry the ledger already holds: the
     /// existing entry carries the importer's pending marker
-    /// (`simplefin-pending: TRUE`, whatever its flag), carries a link in the same feed
+    /// (`rledger-pending: TRUE`, whatever its flag), carries a link in the same feed
     /// namespace, and has the same account, commodity, amount and
     /// `transacted:` date. A feed gives a pending transaction no link to its
     /// posted one (`SimpleFIN` has none), and dates a pending entry by its
@@ -340,7 +340,7 @@ pub struct ImportDuplicate {
 /// 3. **Fuzzy text.** Same date, commodity and amount, similar payee +
 ///    narration (see [`FuzzyDedupConfig`]).
 /// 4. **Pending posted.** A feed entry against an existing entry of the same
-///    feed account carrying the pending marker (`simplefin-pending: TRUE`),
+///    feed account carrying the pending marker (`rledger-pending: TRUE`),
 ///    with the same commodity, amount and `transacted:` date ([`DuplicateReason::PendingPosted`]).
 ///
 /// Passes 2 and 3 never pair two transactions that both carry ids in the same
@@ -510,7 +510,7 @@ pub fn find_import_duplicates(
     // its posting date, under a new id, so only the purchase date
     // (`transacted:`), the feed account and the money tie them (#3398's
     // fallback rule). Only an existing entry carrying the pending marker the
-    // importer wrote (`simplefin-pending: TRUE`, decision 24) qualifies,
+    // importer wrote (`rledger-pending: TRUE`, decision 24) qualifies,
     // whatever its flag: an entry imported already posted can never be taken
     // for a pending one, even next to an identical charge on the same day.
     let pending: Vec<usize> = {
@@ -2074,7 +2074,7 @@ mod tests {
         pending.flag = '!';
         pending
             .meta
-            .insert("simplefin-pending", rustledger_core::MetaValue::Bool(true));
+            .insert("rledger-pending", rustledger_core::MetaValue::Bool(true));
         let posted = transacted(
             txn(
                 "2026-12-10",
@@ -2104,7 +2104,7 @@ mod tests {
         // (an entry imported already posted), nor when the purchase date or
         // the feed account differs.
         let mut settled = pending.clone();
-        settled.meta.remove("simplefin-pending");
+        settled.meta.remove("rledger-pending");
         assert!(import(std::slice::from_ref(&posted), &[settled]).is_empty());
         let other_day = transacted(posted, "2026-12-07");
         assert!(import(&[other_day], std::slice::from_ref(&pending)).is_empty());

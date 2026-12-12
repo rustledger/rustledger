@@ -1034,7 +1034,7 @@ mod tests {
                     to: '*',
                 }),
                 links: vec![format!("simplefin-card/TRN-posted-{index}")],
-                remove_meta: vec!["simplefin-pending".to_string()],
+                remove_meta: vec!["rledger-pending".to_string()],
             })
             .collect();
         rustledger_loader::source_edit::plan_edits(&ledger.directives, &ledger.source_map, &edits)

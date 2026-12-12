@@ -17,7 +17,7 @@
 //!   directive a plugin made or replaced, an encrypted file, and a load that
 //!   no longer holds the text.
 //!   An edit can also remove an importer-owned `<key>: TRUE` marker line
-//!   (`simplefin-pending`, decision 24).
+//!   (`rledger-pending`, decision 24).
 //! - Each [`FileEdit`] keeps the BLAKE3 hash of the text it was planned
 //!   from ([`FileEdit::unchanged_on_disk`]).
 //!
@@ -448,7 +448,7 @@ mod tests {
             "main.beancount",
             "2026-01-01 open Assets:Card\n2026-01-01 open Expenses:Fuel\n\n\
              2026-11-04 ! \"Fuel\" ^feed-1\n  transacted: 2026-11-04\n  \
-             simplefin-pending: TRUE\n  Assets:Card  -5 USD\n  Expenses:Fuel\n",
+             rledger-pending: TRUE\n  Assets:Card  -5 USD\n  Expenses:Fuel\n",
         )]);
         let l = load(&main, &options()).unwrap();
         let edit = EntryEdit {
@@ -459,7 +459,7 @@ mod tests {
                 to: '*',
             }),
             links: vec!["feed-2".into()],
-            remove_meta: vec!["simplefin-pending".into()],
+            remove_meta: vec!["rledger-pending".into()],
             ..EntryEdit::default()
         };
         let edits = plan_edits(&l.directives, &l.source_map, &[edit]).unwrap();
@@ -471,7 +471,7 @@ mod tests {
                     "2026-11-04 ! \"Fuel\" ^feed-1",
                     "2026-11-06 * \"Fuel\" ^feed-1 ^feed-2"
                 ),
-                (6, "  simplefin-pending: TRUE", ""),
+                (6, "  rledger-pending: TRUE", ""),
             ]
         );
         write(&edits);

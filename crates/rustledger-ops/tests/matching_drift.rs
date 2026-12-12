@@ -37,7 +37,10 @@ fn txn((day, transacted, cents): Side) -> Transaction {
         ))
         .with_synthesized_posting(Posting::auto("Expenses:Unknown"));
     if let Some(d) = transacted {
-        t.meta.insert("transacted", MetaValue::Date(date(d)));
+        t.meta.insert(
+            rustledger_ops::settlement::TRANSACTED_KEY,
+            MetaValue::Date(date(d)),
+        );
     }
     t
 }

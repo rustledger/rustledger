@@ -299,3 +299,103 @@ fn test_edit_headers_on_generated_ledgers() {
         },
     );
 }
+
+/// `src` with a `rledger-pending: TRUE` marker line after the header of
+/// each masked transaction where the parser reads it back as that
+/// transaction's own metadata, and those transactions' offsets in the
+/// result (decision 24).
+fn with_markers(src: &str, mask: u64) -> (String, Vec<usize>) {
+    let mut text = src.to_string();
+    // From the last transaction back, so earlier offsets stay valid.
+    let starts: Vec<usize> = parse(src)
+        .directives
+        .iter()
+        .filter(|d| matches!(d.value, Directive::Transaction(_)))
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << (i % 64)) != 0)
+        .map(|(_, d)| d.span.start())
+        .collect();
+    for &at in starts.iter().rev() {
+        let Some(nl) = text[at..].find('\n') else {
+            continue;
+        };
+        let eol = if text[..at + nl].ends_with('\r') {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut candidate = text.clone();
+        candidate.insert_str(at + nl + 1, &format!("  rledger-pending: TRUE{eol}"));
+        let parsed = parse(&candidate);
+        let attached = parsed.errors.is_empty()
+            && parsed.directives.iter().any(|d| {
+                d.span.start() == at
+                    && matches!(&d.value, Directive::Transaction(t)
+                        if matches!(t.meta.get("rledger-pending"), Some(rustledger_core::MetaValue::Bool(true))))
+            });
+        if attached {
+            text = candidate;
+        }
+    }
+    let marked: Vec<usize> = parse(&text)
+        .directives
+        .iter()
+        .filter(|d| {
+            matches!(&d.value, Directive::Transaction(t)
+                if t.meta.get("rledger-pending").is_some())
+        })
+        .map(|d| d.span.start())
+        .collect();
+    (text, marked)
+}
+
+#[test]
+fn test_remove_marker_on_generated_ledgers() {
+    ledger_gen::run_property(
+        rustledger_proptest::config!(256),
+        ledger_and_mask,
+        |(src, mask)| {
+            prop_assume!(parse(&src).errors.is_empty());
+            let (marked, offsets) = with_markers(&src, mask);
+            let edits: Vec<HeaderEdit<'static>> = offsets
+                .iter()
+                .map(|&at| HeaderEdit {
+                    at,
+                    remove_meta: vec!["rledger-pending"],
+                    ..HeaderEdit::default()
+                })
+                .collect();
+            let result = edit_headers(&marked, &edits).map_err(|e| {
+                TestCaseError::fail(format!("edit_headers refused: {e}\n{marked:?}"))
+            })?;
+            // Removing the markers gives back exactly the ledger without
+            // them: nothing else changed, every other byte is the same.
+            prop_assert_eq!(&result.text, &src);
+            prop_assert_eq!(
+                result
+                    .outcomes
+                    .iter()
+                    .filter(|o| !o.meta_removed.is_empty())
+                    .count(),
+                offsets.len()
+            );
+            // Twice is once: at the transactions' offsets in the result, the
+            // same edits change nothing.
+            let again: Vec<HeaderEdit<'static>> = parse(&result.text)
+                .directives
+                .iter()
+                .filter(|d| matches!(d.value, Directive::Transaction(_)))
+                .map(|d| HeaderEdit {
+                    at: d.span.start(),
+                    remove_meta: vec!["rledger-pending"],
+                    ..HeaderEdit::default()
+                })
+                .collect();
+            let twice = edit_headers(&result.text, &again)
+                .map_err(|e| TestCaseError::fail(format!("second edit refused: {e}")))?;
+            prop_assert!(!twice.changed());
+            prop_assert_eq!(&twice.text, &result.text);
+            Ok(())
+        },
+    );
+}

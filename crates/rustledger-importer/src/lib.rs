@@ -35,11 +35,17 @@
 pub mod config;
 pub mod csv_importer;
 pub mod csv_inference;
+#[cfg(feature = "record")]
+pub mod feed_convert;
+#[cfg(feature = "record")]
+pub mod feed_record;
 mod imported_text;
 pub mod ofx_importer;
 pub mod order;
 pub mod payees;
 pub mod registry;
+#[cfg(feature = "record")]
+pub mod simplefin;
 #[cfg(feature = "record")]
 pub mod simplefin_window;
 #[cfg(feature = "record")]
@@ -98,6 +104,11 @@ pub struct ImportResult {
     pub directives: Vec<Directive>,
     /// Warnings encountered during import.
     pub warnings: Vec<String>,
+    /// The input row each directive came from, 1-based, where the importer
+    /// knows it (a CSV data row, the Nth OFX transaction); parallel to
+    /// `directives`, or empty when unknown. `extract` names a transaction
+    /// with no id link by it (`--force-import row:<n>`, decision 28).
+    pub rows: Vec<Option<usize>>,
 }
 
 impl ImportResult {
@@ -106,6 +117,7 @@ impl ImportResult {
         Self {
             directives,
             warnings: Vec::new(),
+            rows: Vec::new(),
         }
     }
 
@@ -114,6 +126,7 @@ impl ImportResult {
         Self {
             directives: Vec::new(),
             warnings: Vec::new(),
+            rows: Vec::new(),
         }
     }
 
@@ -166,6 +179,7 @@ impl EnrichedImportResult {
         ImportResult {
             directives: self.entries.into_iter().map(|(d, _)| d).collect(),
             warnings: self.warnings,
+            rows: Vec::new(),
         }
     }
 }

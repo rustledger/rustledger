@@ -3147,6 +3147,7 @@ dependencies = [
  "rust_decimal",
  "rustc-hash 2.1.4",
  "rustledger-core",
+ "rustledger-loader",
  "rustledger-ops",
  "rustledger-parser",
  "rustledger-plugin",

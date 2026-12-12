@@ -61,6 +61,7 @@ impl OfxImporter {
         let transactions = parse_ofx(content).with_context(|| "Failed to parse OFX content")?;
 
         let mut directives = Vec::new();
+        let mut rows = Vec::new();
         let mut warnings = Vec::new();
 
         // Statement-level sanity check before any transaction is built: the
@@ -99,6 +100,7 @@ impl OfxImporter {
                         warnings.push(crate::imported_text::warning(&row, &fields));
                     }
                     directives.push(directive);
+                    rows.push(Some(index + 1));
                 }
                 Err(e) => warnings.push(format!("Skipped transaction: {e}")),
             }
@@ -142,9 +144,11 @@ impl OfxImporter {
                 config.account.as_str(),
                 Amount::new(balance.amount, currency),
             )));
+            rows.push(None);
         }
 
         let mut result = ImportResult::new(directives);
+        result.rows = rows;
         for warning in warnings {
             result = result.with_warning(warning);
         }

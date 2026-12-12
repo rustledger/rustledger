@@ -1,0 +1,4 @@
+{"id":"ACT-bbbb","name":"Card (0002)","org":{"name":"Bank B"},"currency":"USD","balance":"-100.00","balance-date":1796839374,"transactions":[
+ {"id":"TRN-b1","posted":"2026-11-09T12:00:00+00:00","amount":"-40.00","description":"COFFEE SHOP 7","payee":"Coffee Shop","memo":"","transacted_at":"2026-11-09T12:00:00+00:00","mcc":null},
+ {"id":"TRN-b2","posted":"2026-11-18T12:00:00+00:00","amount":"-60.00","description":"BOOKSTORE 3","payee":"Bookstore","memo":"","transacted_at":"2026-11-17T12:00:00+00:00","mcc":null}
+]}

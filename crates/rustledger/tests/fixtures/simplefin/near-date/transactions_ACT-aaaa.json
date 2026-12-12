@@ -1,0 +1,3 @@
+{"id":"ACT-aaaa","name":"Checking (0001)","org":{"name":"Bank A"},"currency":"USD","balance":"1000.00","balance-date":1796839374,"transactions":[
+ {"id":"TRN-a1","posted":"2026-11-27T12:00:00+00:00","amount":"-25.00","description":"GROCER 12","payee":"Grocer","memo":"","transacted_at":"2026-11-26T12:00:00+00:00","mcc":null}
+]}

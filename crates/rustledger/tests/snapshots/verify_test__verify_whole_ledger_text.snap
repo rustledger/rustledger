@@ -2,7 +2,7 @@
 source: crates/rustledger/tests/verify_test.rs
 expression: out
 ---
-rledger verify (experimental, read-only): date tolerance 3 days, feed from 2026-11-12
+rledger verify (experimental, read-only): date tolerance 3 days
 
 Assets:Bank:Checking  ok
   entries: 2 settled, 3 provisional, 0 unaccounted (1 before the first statement)

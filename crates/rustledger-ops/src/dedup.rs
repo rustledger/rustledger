@@ -8,7 +8,7 @@
 //!
 //! - **Import** — [`find_import_duplicates`] matches imported transactions
 //!   against an existing ledger: shared id links (`^ofx-…`, `^csv-…`,
-//!   `^wasm-<importer>/…`) with
+//!   `^wasm-<importer>/…`, `^simplefin-<key>/…`) with
 //!   the same account, commodity and amount first, then the same date,
 //!   account, commodity and amount with identical or similar payee/narration
 //!   text. Existing transactions are a multiset, so each
@@ -26,6 +26,7 @@ use rustledger_core::{Directive, Transaction};
 use rustledger_plugin_types::{DirectiveData, DirectiveWrapper, PluginError};
 
 use crate::fingerprint::structural_key;
+use crate::settlement::{FEED_LINK_PREFIXES, TRANSACTED_KEY};
 
 /// Result of finding a structural duplicate.
 #[derive(Debug)]
@@ -136,6 +137,11 @@ const FIXED_ID_LINK_PREFIXES: &[&str] = &[OFX_ID_LINK_PREFIX, CSV_ID_LINK_PREFIX
 /// WASM importer, `wasm-<importer>/` (up to the first `/`), so two WASM
 /// importers' ids never contradict each other either. A `wasm-` link with no
 /// `/`, or nothing on either side of it, is not an id link.
+///
+/// A feed's links ([`FEED_LINK_PREFIXES`], e.g. `^simplefin-<key>/<id>`,
+/// built by [`crate::feed::feed_id_link`]) are namespaced the same way, one
+/// namespace per feed account, so the same id in two accounts is two ids
+/// (#3397).
 fn id_namespace(link: &str) -> Option<&str> {
     if let Some(prefix) = FIXED_ID_LINK_PREFIXES
         .iter()
@@ -143,9 +149,54 @@ fn id_namespace(link: &str) -> Option<&str> {
     {
         return Some(prefix);
     }
-    let rest = link.strip_prefix(WASM_ID_LINK_PREFIX)?;
+    let prefix = std::iter::once(WASM_ID_LINK_PREFIX)
+        .chain(FEED_LINK_PREFIXES.iter().copied())
+        .find(|p| link.starts_with(*p))?;
+    let rest = &link[prefix.len()..];
     let slash = rest.find('/')?;
-    (slash > 0 && slash + 1 < rest.len()).then(|| &link[..=WASM_ID_LINK_PREFIX.len() + slash])
+    (slash > 0 && slash + 1 < rest.len()).then(|| &link[..=prefix.len() + slash])
+}
+
+/// Whether `link` is an id link: one in an id namespace (`ofx-…`, `csv-…`,
+/// `wasm-<importer>/…`, a feed's `<source>-<key>/…`).
+#[must_use]
+pub fn is_id_link(link: &str) -> bool {
+    id_namespace(link).is_some()
+}
+
+/// Whether `namespace` (from [`id_namespace`]) is a feed's. A feed's ids are
+/// not stable: `SimpleFIN` institutions reissue them for whole blocks of
+/// dates (bridge-issues #28), so two different feed ids do not prove two
+/// transactions distinct. A shared one still proves them the same.
+fn is_feed_namespace(namespace: &str) -> bool {
+    FEED_LINK_PREFIXES.iter().any(|p| namespace.starts_with(p))
+}
+
+/// The differing feed links of two transactions in one feed namespace.
+///
+/// `(a's, b's)`: a feed reissued the id (bridge-issues #28), or the
+/// two are different transactions that look alike; a report says which ids
+/// to check. `None` when they share a feed link or have none in common
+/// namespaces.
+#[must_use]
+pub fn changed_feed_id<'a>(a: &'a Transaction, b: &'a Transaction) -> Option<(&'a str, &'a str)> {
+    let feed = |t: &'a Transaction| {
+        t.links()
+            .iter()
+            .map(rustledger_core::Link::as_str)
+            .filter(|l| id_namespace(l).is_some_and(is_feed_namespace))
+            .collect::<Vec<&'a str>>()
+    };
+    let (a_ids, b_ids) = (feed(a), feed(b));
+    if a_ids.iter().any(|l| b_ids.contains(l)) {
+        return None;
+    }
+    a_ids.iter().find_map(|x| {
+        b_ids
+            .iter()
+            .find(|y| id_namespace(x) == id_namespace(y))
+            .map(|y| (*x, *y))
+    })
 }
 
 /// Render a source transaction id as a beancount link under `prefix`, or
@@ -175,12 +226,19 @@ pub struct FuzzyDedupConfig {
     /// Minimum word overlap ratio to consider text a match (0.0 to 1.0).
     /// Default: 0.5 (50% of the shorter text's words must appear in the longer).
     pub text_similarity_threshold: f64,
+    /// Days apart a transaction may be from an existing one with the same
+    /// account, commodity and amount and still be its likely duplicate
+    /// (pass 5, [`DuplicateReason::NearDate`]), under the date-and-amount
+    /// rule `rledger verify` uses ([`crate::matching::date_amount_match`],
+    /// decision 25). `0` (the default) turns the near-date pass off.
+    pub date_tolerance_days: u32,
 }
 
 impl Default for FuzzyDedupConfig {
     fn default() -> Self {
         Self {
             text_similarity_threshold: 0.5,
+            date_tolerance_days: 0,
         }
     }
 }
@@ -202,6 +260,24 @@ pub enum DuplicateReason {
     /// apart from [`Self::ExactText`] so a report can flag these: two distinct
     /// description-less rows on one day for one amount are indistinguishable.
     AmountOnly,
+    /// A posted feed entry whose pending entry the ledger already holds: the
+    /// existing entry carries the importer's pending marker
+    /// (`rledger-pending: TRUE`, whatever its flag), carries a link in the same feed
+    /// namespace, and has the same account, commodity, amount and
+    /// `rledger-transacted:` date. A feed gives a pending transaction no link to its
+    /// posted one (`SimpleFIN` has none), and dates a pending entry by its
+    /// purchase date, so this is the fallback rule (#3398). The date and the
+    /// id differ, so a report should flag it.
+    PendingPosted,
+    /// Same account, commodity and amount, and dates (each side's own date
+    /// and its `rledger-transacted:`) at most the tolerance apart, but not the same
+    /// date: the canonical rule `rledger verify` pairs by (decision 25). The
+    /// text plays no part. A caller should not import such a transaction
+    /// unless the user says so; it is the likeliest double import.
+    NearDate {
+        /// Days between the closest dates of the two.
+        days: u32,
+    },
 }
 
 impl std::fmt::Display for DuplicateReason {
@@ -213,6 +289,10 @@ impl std::fmt::Display for DuplicateReason {
             Self::AmountOnly => {
                 f.write_str("same date and amount, and neither has a payee or narration to compare")
             }
+            Self::PendingPosted => {
+                f.write_str("the posted form of a pending entry: same amount and transacted date")
+            }
+            Self::NearDate { days } => write!(f, "same amount, dates {days} day(s) apart"),
         }
     }
 }
@@ -245,11 +325,11 @@ pub struct ImportDuplicate {
 /// account, such as the component's `session.dedup`), each transaction's first
 /// posting — its account, commodity and amount — is compared instead.
 ///
-/// Matching runs in three passes, strongest evidence first, so a weak match
+/// Matching runs in four passes, strongest evidence first, so a weak match
 /// can never claim an existing transaction a stronger one needed:
 ///
-/// 1. **Id links.** A shared `^ofx-…` / `^csv-…` / `^wasm-<importer>/…` link
-///    is a duplicate whatever
+/// 1. **Id links.** A shared `^ofx-…` / `^csv-…` / `^wasm-<importer>/…` /
+///    `^simplefin-<key>/…` link is a duplicate whatever
 ///    the date or text say, provided the account, commodity and amount agree
 ///    (so two different ids that sanitize to the same link cannot drop a
 ///    different transaction).
@@ -259,11 +339,17 @@ pub struct ImportDuplicate {
 ///    [`DuplicateReason::AmountOnly`].
 /// 3. **Fuzzy text.** Same date, commodity and amount, similar payee +
 ///    narration (see [`FuzzyDedupConfig`]).
+/// 4. **Pending posted.** A feed entry against an existing entry of the same
+///    feed account carrying the pending marker (`rledger-pending: TRUE`),
+///    with the same commodity, amount and `rledger-transacted:` date ([`DuplicateReason::PendingPosted`]).
 ///
 /// Passes 2 and 3 never pair two transactions that both carry ids in the same
 /// namespace: equal ids were matched in pass 1, so different ids mean two
 /// distinct transactions however alike they look. When only one side has an
 /// id (a ledger imported before ids were emitted), the text passes decide.
+/// A feed's namespace is the exception: its ids rotate (bridge-issues #28),
+/// so two different feed ids prove nothing and the text passes decide; a
+/// caller reporting such a match can name both ids ([`changed_feed_id`]).
 ///
 /// Rows are visited, and candidates offered, in a canonical content order, so
 /// which transactions survive depends only on the contents of the statement
@@ -371,7 +457,10 @@ pub fn find_import_duplicates(
         }
     }
 
-    // Passes 2 and 3: same amount bucket, text decides.
+    // Passes 2 and 3: same amount bucket, text decides. The bucket (date,
+    // account, commodity, amount) is the canonical date-and-amount rule at
+    // no tolerance (`crate::matching::date_amount_match`, decision 25; the
+    // drift guard `matching_drift` pins that).
     for exact in [true, false] {
         for &new_i in &order {
             if matched[new_i].is_some() {
@@ -416,6 +505,154 @@ pub fn find_import_duplicates(
         }
     }
 
+    // Pass 4: a feed entry that posted while the ledger holds it as pending.
+    // The pending entry is dated by its purchase date and the posted one by
+    // its posting date, under a new id, so only the purchase date
+    // (`rledger-transacted:`), the feed account and the money tie them (#3398's
+    // fallback rule). Only an existing entry carrying the pending marker the
+    // importer wrote (`rledger-pending: TRUE`, decision 24) qualifies,
+    // whatever its flag: an entry imported already posted can never be taken
+    // for a pending one, even next to an identical charge on the same day.
+    let pending: Vec<usize> = {
+        let mut pending: Vec<usize> = (0..existing.len())
+            .filter(|&ex| {
+                let t = existing[ex];
+                transacted_date(t).is_some() && !crate::feed::pending_markers(t).is_empty()
+            })
+            .collect();
+        let ranks: Vec<_> = scoped
+            .keys
+            .iter()
+            .map(|k| k.as_ref().map(TxnKey::rank))
+            .collect();
+        pending.sort_by(|&a, &b| ranks[a].cmp(&ranks[b]));
+        pending
+    };
+    if !pending.is_empty() {
+        for &new_i in &order {
+            if matched[new_i].is_some() {
+                continue;
+            }
+            let Some((key, in_scope)) = &new_keys[new_i] else {
+                continue;
+            };
+            let Some(transacted) = transacted_date(new[new_i]) else {
+                continue;
+            };
+            let feed_namespaces: Vec<&str> = key
+                .ids
+                .iter()
+                .filter_map(|l| id_namespace(l))
+                .filter(|ns| is_feed_namespace(ns))
+                .collect();
+            if feed_namespaces.is_empty() {
+                continue;
+            }
+            let index = index_for(*in_scope);
+            for &ex in &pending {
+                if consumed[ex] || transacted_date(existing[ex]) != Some(transacted) {
+                    continue;
+                }
+                let Some(ek) = &index.keys[ex] else { continue };
+                let same_feed_account = ek
+                    .ids
+                    .iter()
+                    .filter_map(|l| id_namespace(l))
+                    .any(|ns| feed_namespaces.contains(&ns));
+                if same_feed_account && same_money(&key.amounts, &ek.amounts) {
+                    consumed[ex] = true;
+                    matched[new_i] = Some((ex, DuplicateReason::PendingPosted));
+                    break;
+                }
+            }
+        }
+    }
+
+    // Pass 5: the same money on the same account, a few days apart. A
+    // statement's date, a hand entry and a feed's posting date often differ
+    // by a day or two; `verify` pairs them within its tolerance, so dedup
+    // does too, through the same function (decision 25). Each side offers
+    // its own date and its `rledger-transacted:` date. Text plays no part, and two
+    // ids in one non-feed namespace still prove two transactions distinct.
+    // Of several candidates, the closest in days wins (then content order).
+    let tolerance = config.date_tolerance_days;
+    if tolerance > 0 {
+        let dates = |t: &Transaction| -> Vec<rustledger_core::NaiveDate> {
+            std::iter::once(t.date).chain(transacted_date(t)).collect()
+        };
+        let ex_dates: Vec<Vec<rustledger_core::NaiveDate>> =
+            existing.iter().map(|t| dates(t)).collect();
+        // Existing transactions by account, commodity and amount (any date),
+        // per index, so each row looks only at its own money's candidates.
+        let scoped_money = scoped.money_buckets();
+        let unscoped_money = unscoped.as_ref().map(Index::money_buckets);
+        for &new_i in &order {
+            if matched[new_i].is_some() {
+                continue;
+            }
+            let Some((key, in_scope)) = &new_keys[new_i] else {
+                continue;
+            };
+            let index = index_for(*in_scope);
+            let money = if *in_scope {
+                &scoped_money
+            } else {
+                unscoped_money.as_ref().unwrap_or(&scoped_money)
+            };
+            let new_dates = dates(new[new_i]);
+            let mut candidates: Vec<usize> = key
+                .amounts
+                .iter()
+                .flat_map(|a| {
+                    money
+                        .get(&(a.account, a.currency, a.number))
+                        .map_or(&[][..], Vec::as_slice)
+                })
+                .copied()
+                .collect();
+            candidates.sort_unstable();
+            candidates.dedup();
+            let mut best: Option<(u32, usize)> = None;
+            for ex in candidates {
+                if consumed[ex] {
+                    continue;
+                }
+                let Some(ek) = &index.keys[ex] else { continue };
+                if ids_conflict(&key.ids, &ek.ids) {
+                    continue;
+                }
+                let days = key
+                    .amounts
+                    .iter()
+                    .flat_map(|a| {
+                        ek.amounts
+                            .iter()
+                            .filter(move |b| a.account == b.account && a.currency == b.currency)
+                            .map(move |b| (a, b))
+                    })
+                    .filter_map(|(a, b)| {
+                        crate::matching::date_amount_match(
+                            a.number,
+                            &new_dates,
+                            b.number,
+                            &ex_dates[ex],
+                            tolerance,
+                        )
+                    })
+                    .min();
+                if let Some(days) = days
+                    && best.is_none_or(|(d, _)| days < d)
+                {
+                    best = Some((days, ex));
+                }
+            }
+            if let Some((days, ex)) = best {
+                consumed[ex] = true;
+                matched[new_i] = Some((ex, DuplicateReason::NearDate { days }));
+            }
+        }
+    }
+
     matched
         .into_iter()
         .enumerate()
@@ -425,6 +662,50 @@ pub fn find_import_duplicates(
                 existing_index,
                 reason,
             })
+        })
+        .collect()
+}
+
+/// For each of `dups`, whether its pairing is the only one possible on the
+/// money.
+///
+/// `dups` are as [`find_import_duplicates`] returned them for the same
+/// `new`, `existing` and `account`. A pairing is sole when no other existing
+/// transaction has the new
+/// one's date, account, commodity and amount, and no other new transaction
+/// has the existing one's. Text plays no part, so two same-day charges of
+/// one amount are never sole, however different their text: which entry is
+/// which is then a guess, and a caller must not make the guess permanent
+/// (decision 31: only a sole text match gains the feed link).
+#[must_use]
+pub fn sole_matches(
+    new: &[&Transaction],
+    existing: &[&Transaction],
+    account: Option<&str>,
+    dups: &[ImportDuplicate],
+) -> Vec<bool> {
+    let scoped = Index::build(existing, account);
+    let new_keys = new_keys(new, account);
+    let mut new_by_amount: HashMap<&AmountKey<'_>, Vec<usize>> = HashMap::default();
+    for (i, key) in new_keys.iter().enumerate() {
+        for a in key.iter().flat_map(|(k, _)| &k.amounts) {
+            new_by_amount.entry(a).or_default().push(i);
+        }
+    }
+    let others = |buckets: &mut dyn Iterator<Item = &Vec<usize>>, me: usize| {
+        buckets.flatten().any(|&i| i != me)
+    };
+    dups.iter()
+        .map(|d| {
+            let Some(Some((key, true))) = new_keys.get(d.new_index) else {
+                return false;
+            };
+            let Some(Some(ek)) = scoped.keys.get(d.existing_index) else {
+                return false;
+            };
+            let mut existing_rivals = key.amounts.iter().filter_map(|a| scoped.by_amount.get(a));
+            let mut new_rivals = ek.amounts.iter().filter_map(|a| new_by_amount.get(a));
+            !others(&mut existing_rivals, d.existing_index) && !others(&mut new_rivals, d.new_index)
         })
         .collect()
 }
@@ -450,6 +731,21 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
+    /// Existing transactions by account, commodity and amount on any date,
+    /// so the near-date pass looks only at a row's own money.
+    fn money_buckets(&self) -> HashMap<(&'a str, &'a str, Decimal), Vec<usize>> {
+        let mut by_money: HashMap<(&'a str, &'a str, Decimal), Vec<usize>> = HashMap::default();
+        for (i, key) in self.keys.iter().enumerate() {
+            for a in key.iter().flat_map(|k| &k.amounts) {
+                by_money
+                    .entry((a.account, a.currency, a.number))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        by_money
+    }
+
     fn build(existing: &[&'a Transaction], account: Option<&str>) -> Self {
         let keys: Vec<Option<TxnKey<'a>>> =
             existing.iter().map(|t| TxnKey::of(t, account)).collect();
@@ -649,11 +945,24 @@ impl<'a> TxnKey<'a> {
 /// Whether two id sets prove two transactions distinct: both carry ids in some
 /// shared namespace and no id is common to both.
 fn ids_conflict(a: &[&str], b: &[&str]) -> bool {
-    a.iter().filter_map(|l| id_namespace(l)).any(|ns| {
-        let in_ns = |l: &&str| id_namespace(l) == Some(ns);
-        let b_ns: Vec<&str> = b.iter().copied().filter(in_ns).collect();
-        !b_ns.is_empty() && !a.iter().copied().filter(in_ns).any(|l| b_ns.contains(&l))
-    })
+    // A feed namespace never proves two transactions distinct: its ids
+    // rotate (see `is_feed_namespace`).
+    a.iter()
+        .filter_map(|l| id_namespace(l))
+        .filter(|ns| !is_feed_namespace(ns))
+        .any(|ns| {
+            let in_ns = |l: &&str| id_namespace(l) == Some(ns);
+            let b_ns: Vec<&str> = b.iter().copied().filter(in_ns).collect();
+            !b_ns.is_empty() && !a.iter().copied().filter(in_ns).any(|l| b_ns.contains(&l))
+        })
+}
+
+/// A feed entry's purchase date, its `rledger-transacted:` metadata.
+fn transacted_date(txn: &Transaction) -> Option<rustledger_core::NaiveDate> {
+    match txn.meta.get(TRANSACTED_KEY) {
+        Some(rustledger_core::MetaValue::Date(d)) => Some(*d),
+        _ => None,
+    }
 }
 
 /// Build a lowercase string combining payee and narration for fuzzy matching.
@@ -1207,6 +1516,7 @@ mod tests {
         // "whole foods" are both in longer text, so 2/2 = 100% → still passes
         let config = FuzzyDedupConfig {
             text_similarity_threshold: 0.9,
+            ..FuzzyDedupConfig::default()
         };
         let matches = find_fuzzy_duplicates(&new, &existing, &config);
         assert_eq!(matches.len(), 1);
@@ -1657,5 +1967,270 @@ mod tests {
         );
         let new = txn("2024-01-15", "Shop", BANK, "-10.00", "EUR", &[]);
         assert!(import(&[new], &[existing]).is_empty());
+    }
+
+    fn transacted(mut t: Transaction, date: &str) -> Transaction {
+        t.meta.insert(
+            TRANSACTED_KEY,
+            rustledger_core::MetaValue::Date(date.parse().unwrap()),
+        );
+        t
+    }
+
+    #[test]
+    fn test_find_import_duplicates_feed_links_are_scoped_per_account() {
+        // #3397: the same SimpleFIN id in two accounts is two ids; in one
+        // account it is a duplicate whatever the date says.
+        assert_eq!(
+            id_namespace("simplefin-card/TRN-1"),
+            Some("simplefin-card/")
+        );
+        assert_eq!(id_namespace("simplefin-card/"), None);
+        let existing = txn(
+            "2024-01-15",
+            "Coffee",
+            BANK,
+            "-4.00",
+            "USD",
+            &["simplefin-a/1"],
+        );
+        let same = txn(
+            "2024-01-17",
+            "COFFEE SHOP",
+            BANK,
+            "-4.00",
+            "USD",
+            &["simplefin-a/1"],
+        );
+        let dups = import(&[same], std::slice::from_ref(&existing));
+        assert_eq!(
+            dups[0].reason,
+            DuplicateReason::IdLink("simplefin-a/1".into())
+        );
+        // Another account's id 1 is a different namespace and a different date:
+        // no match.
+        let other = txn(
+            "2024-01-17",
+            "Coffee",
+            BANK,
+            "-4.00",
+            "USD",
+            &["simplefin-b/1"],
+        );
+        assert!(import(&[other], &[existing]).is_empty());
+    }
+
+    #[test]
+    fn test_find_import_duplicates_rotated_feed_id_matches_by_text() {
+        // bridge-issues #28: the same charge re-served under a new id. A feed
+        // id is no proof of a different transaction, so the text decides, and
+        // `changed_feed_id` names both ids for the report.
+        let old = txn(
+            "2026-11-12",
+            "PIXEL",
+            BANK,
+            "-19.99",
+            "USD",
+            &["simplefin-c/TRN-aaaa"],
+        );
+        let new = txn(
+            "2026-11-12",
+            "PIXEL",
+            BANK,
+            "-19.99",
+            "USD",
+            &["simplefin-c/TRN-bbbb"],
+        );
+        let dups = import(std::slice::from_ref(&new), std::slice::from_ref(&old));
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].reason, DuplicateReason::ExactText);
+        assert_eq!(
+            changed_feed_id(&new, &old),
+            Some(("simplefin-c/TRN-bbbb", "simplefin-c/TRN-aaaa"))
+        );
+        assert_eq!(changed_feed_id(&old, &old), None);
+        // Other namespaces still prove distinctness.
+        let a = txn("2026-11-12", "PIXEL", BANK, "-19.99", "USD", &["ofx-1"]);
+        let b = txn("2026-11-12", "PIXEL", BANK, "-19.99", "USD", &["ofx-2"]);
+        assert!(import(&[a], &[b]).is_empty());
+    }
+
+    #[test]
+    fn test_find_import_duplicates_pending_posted() {
+        // A pending entry, dated by its purchase date, then posted two days
+        // later under a new id: matched by feed account, money and
+        // `rledger-transacted:`.
+        let mut pending = transacted(
+            txn(
+                "2026-12-08",
+                "FUEL",
+                BANK,
+                "-88.00",
+                "USD",
+                &["simplefin-c/TRN-p"],
+            ),
+            "2026-12-08",
+        );
+        pending.flag = '!';
+        pending
+            .meta
+            .insert("rledger-pending", rustledger_core::MetaValue::Bool(true));
+        let posted = transacted(
+            txn(
+                "2026-12-10",
+                "FUEL",
+                BANK,
+                "-88.00",
+                "USD",
+                &["simplefin-c/TRN-q"],
+            ),
+            "2026-12-08",
+        );
+        let dups = import(
+            std::slice::from_ref(&posted),
+            std::slice::from_ref(&pending),
+        );
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].reason, DuplicateReason::PendingPosted);
+
+        // Still matched when the user changed the pending entry's flag: the
+        // marker, not the flag, says it is pending (decision 24).
+        let mut user_flagged = pending.clone();
+        user_flagged.flag = '*';
+        let dups = import(std::slice::from_ref(&posted), &[user_flagged]);
+        assert_eq!(dups[0].reason, DuplicateReason::PendingPosted);
+
+        // Not without the marker, even flagged `!` and dated by its purchase
+        // (an entry imported already posted), nor when the purchase date or
+        // the feed account differs.
+        let mut settled = pending.clone();
+        settled.meta.remove("rledger-pending");
+        assert!(import(std::slice::from_ref(&posted), &[settled]).is_empty());
+        let other_day = transacted(posted, "2026-12-07");
+        assert!(import(&[other_day], std::slice::from_ref(&pending)).is_empty());
+        let other_account = transacted(
+            txn(
+                "2026-12-10",
+                "FUEL",
+                BANK,
+                "-88.00",
+                "USD",
+                &["simplefin-d/TRN-q"],
+            ),
+            "2026-12-08",
+        );
+        assert!(import(&[other_account], &[pending]).is_empty());
+    }
+
+    fn import_with_tolerance(
+        new: &[Transaction],
+        existing: &[Transaction],
+        days: u32,
+    ) -> Vec<ImportDuplicate> {
+        let new: Vec<&Transaction> = new.iter().collect();
+        let existing: Vec<&Transaction> = existing.iter().collect();
+        find_import_duplicates(
+            &new,
+            &existing,
+            Some(BANK),
+            &FuzzyDedupConfig {
+                date_tolerance_days: days,
+                ..FuzzyDedupConfig::default()
+            },
+        )
+    }
+
+    #[test]
+    fn test_find_import_duplicates_near_date_pass() {
+        // Decision 25: a hand entry on the 20th, the feed's posting on the
+        // 18th (bought the 17th), different text: a near-date duplicate.
+        let hand = txn(
+            "2026-11-20",
+            "Bookstore purchase",
+            BANK,
+            "-60.00",
+            "USD",
+            &[],
+        );
+        let feed = transacted(
+            txn(
+                "2026-11-18",
+                "BOOKSTORE 3",
+                BANK,
+                "-60.00",
+                "USD",
+                &["simplefin-c/TRN-b2"],
+            ),
+            "2026-11-17",
+        );
+        // Off by default: the text passes need the same date.
+        assert!(import(std::slice::from_ref(&feed), std::slice::from_ref(&hand)).is_empty());
+        let dups =
+            import_with_tolerance(std::slice::from_ref(&feed), std::slice::from_ref(&hand), 3);
+        assert_eq!(dups[0].reason, DuplicateReason::NearDate { days: 2 });
+        // Out of tolerance, a different amount: no.
+        assert!(
+            import_with_tolerance(std::slice::from_ref(&feed), std::slice::from_ref(&hand), 1)
+                .is_empty()
+        );
+        let other = txn(
+            "2026-11-20",
+            "Bookstore purchase",
+            BANK,
+            "-61.00",
+            "USD",
+            &[],
+        );
+        assert!(import_with_tolerance(std::slice::from_ref(&feed), &[other], 3).is_empty());
+        // The ledger entry's own `rledger-transacted:` counts too: entered on the
+        // 23rd, bought on the 17th.
+        let late = transacted(
+            txn("2026-11-23", "Bookstore", BANK, "-60.00", "USD", &[]),
+            "2026-11-17",
+        );
+        let dups = import_with_tolerance(std::slice::from_ref(&feed), &[late], 3);
+        assert_eq!(dups[0].reason, DuplicateReason::NearDate { days: 0 });
+        // Two bank ids in one non-feed namespace are two transactions.
+        let a = txn("2026-11-18", "X", BANK, "-60.00", "USD", &["ofx-1"]);
+        let b = txn("2026-11-19", "X", BANK, "-60.00", "USD", &["ofx-2"]);
+        assert!(import_with_tolerance(&[a], &[b], 3).is_empty());
+        // Of two candidates the closer one is taken.
+        let far = txn("2026-11-21", "A", BANK, "-60.00", "USD", &[]);
+        let near = txn("2026-11-19", "B", BANK, "-60.00", "USD", &[]);
+        let dups = import_with_tolerance(std::slice::from_ref(&feed), &[far, near], 3);
+        assert_eq!(dups[0].existing_index, 1);
+    }
+
+    #[test]
+    fn test_sole_matches_flags_a_bucket_shared_by_two() {
+        let txn = |date: &str, text: &str, cents: i64| {
+            Transaction::new(date.parse().unwrap(), text)
+                .with_synthesized_posting(rustledger_core::Posting::new(
+                    "Assets:Bank",
+                    rustledger_core::Amount::new(Decimal::new(cents, 2), "USD"),
+                ))
+                .with_synthesized_posting(rustledger_core::Posting::auto("Expenses:Food"))
+        };
+        let grocer = txn("2026-11-27", "Grocer", -2500);
+        let booked = txn("2026-11-27", "Grocer", -2500);
+        let config = FuzzyDedupConfig::default();
+        let account = Some("Assets:Bank");
+        let dups = find_import_duplicates(&[&grocer], &[&booked], account, &config);
+        assert_eq!(sole_matches(&[&grocer], &[&booked], account, &dups), [true]);
+        // A second entry of the same money that day: which is which is a guess.
+        let other = txn("2026-11-27", "Bakery", -2500);
+        let dups = find_import_duplicates(&[&grocer], &[&booked, &other], account, &config);
+        assert_eq!(dups.len(), 1);
+        assert_eq!(
+            sole_matches(&[&grocer], &[&booked, &other], account, &dups),
+            [false]
+        );
+        // Likewise two new rows of that money.
+        let bakery = txn("2026-11-27", "Bakery", -2500);
+        let dups = find_import_duplicates(&[&grocer, &bakery], &[&booked], account, &config);
+        assert_eq!(
+            sole_matches(&[&grocer, &bakery], &[&booked], account, &dups),
+            [false]
+        );
     }
 }

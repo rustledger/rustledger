@@ -327,14 +327,22 @@ fn test_verify_whole_ledger_text() {
 
 #[test]
 fn test_verify_date_tolerance_flag() {
-    // The Cloudnet line is dated one day before its entry: with no
-    // tolerance it is missing and the entry extra.
-    let out = account_json("Liabilities:Card:Cashback", &["--date-tolerance", "0"], 1);
+    // The Cloudnet line is dated one day before its entry, on the entry's
+    // purchase date: it matches even with no tolerance, by the purchase
+    // date (decision 27).
+    let out = account_json("Liabilities:Card:Cashback", &["--date-tolerance", "0"], 0);
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
-    let november = &report["accounts"][0]["statements"][1];
-    assert_eq!(november["missing"][0]["description"], "CLOUDNET");
-    assert_eq!(november["extra"][0]["description"], "Cloudnet");
     assert_eq!(report["date_tolerance_days"], 0);
+    // The near-miss line is 5 days from both dates of its entry: missing
+    // and extra at the default tolerance, matched at 5.
+    let out = account_json("Liabilities:Card:Late", &[], 1);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let november = &report["accounts"][0]["statements"][0];
+    assert_eq!(november["missing"][0]["description"], "CORNER GROCER");
+    assert_eq!(november["extra"][0]["description"], "Corner Grocer");
+    let out = account_json("Liabilities:Card:Late", &["--date-tolerance", "5"], 0);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(report["accounts"][0]["statements"][0]["would_settle"], true);
 }
 
 #[test]

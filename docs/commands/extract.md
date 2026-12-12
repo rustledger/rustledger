@@ -17,7 +17,7 @@ rledger extract [OPTIONS] [FILE]
 
 | Argument | Description                                                          |
 | -------- | -------------------------------------------------------------------- |
-| `FILE`   | CSV or OFX file to import (required unless using `--list-importers`) |
+| `FILE`   | CSV, OFX or SimpleFIN file (or SimpleFIN CLI directory) to import (required unless using `--list-importers`) |
 
 ## Options
 
@@ -57,6 +57,24 @@ rledger extract [OPTIONS] [FILE]
 | `--no-header`               | CSV has no header row                                                                      |
 | `--include-zero-amounts`    | Preserve rows whose amount is exactly zero (default drops them; bank "status filler" rows) |
 | `--use-merchant-dict`       | Categorize unmatched rows with the built-in merchant dictionary (also `use_merchant_dict`) |
+
+### SimpleFIN
+
+| Option              | Description                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--include-pending` | Keep pending transactions, flagged `!` and dated by their purchase date (skipped by default)                             |
+| `--timezone <TZ>`   | Time zone a timestamp's date is taken in: an IANA name, `UTC`, or an offset such as `-05:00` (default: the system's) |
+| `--update-existing` | Write the in-place updates of `--existing` entries (a pending entry that posted, an id that rotated, an unlinked entry cleanly matched by text, the other leg of a transfer); by default they are only shown as a diff |
+| `--transfer-account <ACCOUNT>` | The contra of each leg of a transfer between two mapped accounts, and of a payment onto a liability (default `Assets:Transfers`, or the entry's `transfer_account`); the ledger must open it |
+| `--transfer-window <DAYS>` | Days apart, in either order, the two legs of a transfer may be dated (default 5, or the entry's `transfer_window_days`) |
+| `--date-tolerance <DAYS>` | Days apart a transaction may be from an existing entry with the same account and amount (its date or `rledger-transacted:` on either side) and still be taken for it, as `verify` matches (default 3); such a transaction is not imported, and a check line says so. Every importer. `0` keeps same-date matching |
+| `--force-import <ID>` | Import this transaction anyway, though it looks like a near-dated duplicate: its id as the check line prints it (`ofx-…`, `csv-…`, `wasm-…/…`, a SimpleFIN `TRN-…`), or `row:<n>` for a row with no id. Repeatable |
+| `-v, --verbose` | List every transaction already in the ledger, rather than one count per account for the id-link matches, and each unmapped SimpleFIN account with the line to add |
+
+A SimpleFIN file maps its accounts from `simplefin-id:` and `simplefin-key:` on the `open`
+directives of the `--ledger` (or `--existing`) ledger, so `--account`,
+`--currency` and `--invert-sign` do not apply, and `--balance` is refused. See
+[SimpleFIN Import](../guides/importing.md#simplefin-import).
 
 If you name no account at all, `extract` refuses an OFX statement that
 describes a **liability** (a credit card or line of credit) rather than posting
@@ -175,6 +193,21 @@ No assertion is emitted when the statement does not state a balance, when the
 `LEDGERBAL` is missing either its amount or its date, or when one file holds
 several statements — their balances cannot be attributed to a single account,
 and a warning says so.
+
+### SimpleFIN Import
+
+```bash
+rledger extract simplefin.json --existing ledger.beancount -o new.beancount
+rledger extract ~/simplefin/ --existing ledger.beancount --timezone America/New_York
+```
+
+A saved SimpleFIN `/accounts` response, or a `simplefin` CLI directory, is
+recognized by its structure; every account mapped with `simplefin-id:` and `simplefin-key:` on its
+`open` imports at once, as provisional entries with `^simplefin-<key>/<id>`
+links and `rledger-transacted:` dates. The feed's balance is checked against the
+ledger as a warning, never written as a `balance` assertion. See
+[SimpleFIN Import](../guides/importing.md#simplefin-import) for the `open`
+keys and the rules.
 
 ### Append to Ledger
 

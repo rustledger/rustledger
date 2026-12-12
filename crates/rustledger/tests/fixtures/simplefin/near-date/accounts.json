@@ -1,0 +1,4 @@
+[
+ {"id":"ACT-aaaa","name":"Checking (0001)","currency":"USD","balance":"1000.00","available-balance":"1000.00","balance-date":1796839374,"transactions":[],"holdings":[],"org":{"domain":"bank-a.example","name":"Bank A","sfin-url":"https://example.invalid","url":"https://bank-a.example","id":"bank-a"}},
+ {"id":"ACT-bbbb","name":"Card (0002)","currency":"USD","balance":"-100.00","available-balance":"0","balance-date":1796839374,"transactions":[],"holdings":[],"org":{"domain":"bank-b.example","name":"Bank B","sfin-url":"https://example.invalid","url":"https://bank-b.example","id":"bank-b"}}
+]

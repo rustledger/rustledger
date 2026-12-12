@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// The options every consumer loads with. Plugins and validation change
 /// neither which accounts are opened nor which transactions exist, and both
 /// cost time on every import.
-fn load_options() -> LoadOptions {
+pub(super) fn load_options() -> LoadOptions {
     LoadOptions {
         run_plugins: false,
         validate: false,
@@ -59,6 +59,7 @@ impl Ledgers {
 
     /// The ledger at `path`, owned, for the last consumer of a run (dedup),
     /// which keeps its transactions. Loads it if no one has yet.
+    #[cfg(test)]
     pub(super) fn take(&mut self, path: &Path) -> Result<Ledger, ProcessError> {
         let i = self.index(path);
         self.loaded.swap_remove(i).1

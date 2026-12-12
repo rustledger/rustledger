@@ -16,6 +16,8 @@
 //!   loaded**, so only the files that change are planned. It refuses a
 //!   directive a plugin made or replaced, an encrypted file, and a load that
 //!   no longer holds the text.
+//!   An edit can also remove an importer-owned `<key>: TRUE` marker line
+//!   (`rledger-pending`, decision 24).
 //! - Each [`FileEdit`] keeps the BLAKE3 hash of the text it was planned
 //!   from ([`FileEdit::unchanged_on_disk`]).
 //!
@@ -47,6 +49,9 @@ pub struct EntryEdit {
     pub links: Vec<String>,
     /// Links to remove from the header line, without their `^`.
     pub remove_links: Vec<String>,
+    /// Importer-owned marker keys whose `<key>: TRUE` metadata line to
+    /// remove ([`HeaderEdit::remove_meta`]).
+    pub remove_meta: Vec<String>,
 }
 
 /// The planned edit of one source file.
@@ -64,16 +69,35 @@ pub struct FileEdit {
 
 impl FileEdit {
     /// The lines the edit changes, as `(1-based line number, old line, new
-    /// line)`, line ends excluded. Header edits never add or remove a line.
+    /// line)`, line ends excluded. A header edit never adds a line; a marker
+    /// removal removes its whole line, reported with an empty new line.
     #[must_use]
     pub fn changed_lines(&self) -> Vec<(usize, &str, &str)> {
-        self.original
-            .lines()
-            .zip(self.edit.text.lines())
-            .enumerate()
-            .filter(|(_, (o, n))| o != n)
-            .map(|(i, (o, n))| (i + 1, o, n))
-            .collect()
+        // Original byte offsets of the lines a marker removal deleted whole.
+        let removed: Vec<usize> = self
+            .edit
+            .splices
+            .iter()
+            .filter(|s| s.inserted.is_empty() && s.removed > 0)
+            .map(|s| s.offset)
+            .collect();
+        let mut new = self.edit.text.lines();
+        let mut out = Vec::new();
+        let mut offset = 0;
+        for (i, old) in self.original.split_inclusive('\n').enumerate() {
+            let start = offset;
+            offset += old.len();
+            let old = old.trim_end_matches(['\n', '\r']);
+            if removed.contains(&start) {
+                out.push((i + 1, old, ""));
+                continue;
+            }
+            let n = new.next().unwrap_or_default();
+            if n != old {
+                out.push((i + 1, old, n));
+            }
+        }
+        out
     }
 
     /// Whether the file on disk still holds exactly the text it was loaded
@@ -208,6 +232,7 @@ pub fn plan_edits(
                 flag: e.flag,
                 links: e.links.iter().map(String::as_str).collect(),
                 remove_links: e.remove_links.iter().map(String::as_str).collect(),
+                remove_meta: e.remove_meta.iter().map(String::as_str).collect(),
             })
             .collect();
         let edit = edit_headers(source, &header_edits).map_err(|source| SourceEditError::Edit {
@@ -340,7 +365,7 @@ mod tests {
                 to: '*',
             }),
             links: vec!["feed-2".into()],
-            remove_links: Vec::new(),
+            ..EntryEdit::default()
         };
         let edits = plan_edits(&l.directives, &l.source_map, std::slice::from_ref(&edit)).unwrap();
         write(&edits);
@@ -414,6 +439,47 @@ mod tests {
         assert!(
             matches!(err, SourceEditError::NotTheTransaction { .. }),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn test_plan_edits_removes_the_pending_marker_line() {
+        let (_dir, main) = ledger(&[(
+            "main.beancount",
+            "2026-01-01 open Assets:Card\n2026-01-01 open Expenses:Fuel\n\n\
+             2026-11-04 ! \"Fuel\" ^feed-1\n  rledger-transacted: 2026-11-04\n  \
+             rledger-pending: TRUE\n  Assets:Card  -5 USD\n  Expenses:Fuel\n",
+        )]);
+        let l = load(&main, &options()).unwrap();
+        let edit = EntryEdit {
+            index: txn(&l, "2026-11-04"),
+            date: Some("2026-11-06".parse().unwrap()),
+            flag: Some(FlagChange {
+                expect: '!',
+                to: '*',
+            }),
+            links: vec!["feed-2".into()],
+            remove_meta: vec!["rledger-pending".into()],
+            ..EntryEdit::default()
+        };
+        let edits = plan_edits(&l.directives, &l.source_map, &[edit]).unwrap();
+        assert_eq!(
+            edits[0].changed_lines(),
+            vec![
+                (
+                    4,
+                    "2026-11-04 ! \"Fuel\" ^feed-1",
+                    "2026-11-06 * \"Fuel\" ^feed-1 ^feed-2"
+                ),
+                (6, "  rledger-pending: TRUE", ""),
+            ]
+        );
+        write(&edits);
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            "2026-01-01 open Assets:Card\n2026-01-01 open Expenses:Fuel\n\n\
+             2026-11-06 * \"Fuel\" ^feed-1 ^feed-2\n  rledger-transacted: 2026-11-04\n  \
+             Assets:Card  -5 USD\n  Expenses:Fuel\n"
         );
     }
 }

@@ -377,6 +377,9 @@ pub struct StatementLine {
     pub description: String,
     /// The bank's id for the line, when it gives one.
     pub id: Option<String>,
+    /// Its purchase date, when the statement gives one: matched as well as
+    /// `date` (decision 27).
+    pub transacted: Option<NaiveDate>,
 }
 
 /// A statement's opening and closing balance in one commodity.
@@ -521,7 +524,7 @@ pub struct EntryRef {
     pub location: Option<String>,
     /// The transaction's date.
     pub date: NaiveDate,
-    /// Its `transacted:` date, when it has one.
+    /// Its `rledger-transacted:` date, when it has one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub transacted: Option<NaiveDate>,
     /// Net amount (units, for a security) it posts to the statement's
@@ -917,18 +920,36 @@ const fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Days from `a` to `b` (`b - a`).
+/// Signed days from `a` to `b`, for reports (which side is later); the
+/// matching itself measures with [`crate::matching::days_apart`].
 fn days_between(a: NaiveDate, b: NaiveDate) -> i64 {
     // Civil dates span at most ~20 000 years, far inside i64 even in days.
     i64::from((b - a).get_days())
 }
 
-/// Match statement lines to candidate entries, each given as
-/// `(date, amount)`.
+/// [`match_lines_dated`] with one date per line and per entry.
+#[must_use]
+pub fn match_lines(
+    lines: &[(NaiveDate, Decimal)],
+    entries: &[(NaiveDate, Decimal)],
+    tolerance_days: u32,
+) -> LineMatching {
+    let one = |keys: &[(NaiveDate, Decimal)]| -> Vec<(Vec<NaiveDate>, Decimal)> {
+        keys.iter().map(|(d, a)| (vec![*d], *a)).collect()
+    };
+    match_lines_dated(&one(lines), &one(entries), tolerance_days)
+}
+
+/// Match statement lines to candidate entries by their dates and amounts.
 ///
-/// A line and an entry can pair when their amounts are equal and their
-/// dates at most `tolerance_days` apart. The possible pairs split into
-/// independent groups; within each group:
+/// Each is given as its dates and its amount: a line's posting date and its `transacted` purchase date when
+/// the record gives one; an entry's date and its `rledger-transacted:`.
+///
+/// A line and an entry can pair under the shared rule
+/// ([`crate::matching::date_amount_match`], decision 27): their amounts are
+/// equal and some date of the one is at most `tolerance_days` from some
+/// date of the other. The possible pairs split into independent groups;
+/// within each group:
 ///
 /// - if every largest set of pairs links the same entries, the group
 ///   matches: its lines pair with those entries (in order when several
@@ -943,19 +964,23 @@ fn days_between(a: NaiveDate, b: NaiveDate) -> i64 {
 /// A line with no possible entry is missing; an entry with no possible line
 /// is extra.
 #[must_use]
-pub fn match_lines(
-    lines: &[(NaiveDate, Decimal)],
-    entries: &[(NaiveDate, Decimal)],
+pub fn match_lines_dated(
+    lines: &[(Vec<NaiveDate>, Decimal)],
+    entries: &[(Vec<NaiveDate>, Decimal)],
     tolerance_days: u32,
 ) -> LineMatching {
-    let tolerance = i64::from(tolerance_days);
+    // The canonical date-and-amount rule extract's near-date dedup uses too
+    // (decisions 25 and 27), so verify and extract agree on what is the
+    // same transaction.
     let edges: Vec<Vec<usize>> = lines
         .iter()
         .map(|(ld, la)| {
             entries
                 .iter()
                 .enumerate()
-                .filter(|(_, (ed, ea))| ea == la && days_between(*ld, *ed).abs() <= tolerance)
+                .filter(|(_, (ed, ea))| {
+                    crate::matching::date_amount_match(*la, ld, *ea, ed, tolerance_days).is_some()
+                })
                 .map(|(j, _)| j)
                 .collect()
         })
@@ -1558,30 +1583,67 @@ pub fn verify_statement(
             report.by_sum.extend(pool);
             continue;
         }
-        let line_keys: Vec<_> = lines.iter().map(|(_, l)| (l.date, l.amount)).collect();
-        let entry_keys: Vec<_> = pool.iter().map(|e| (e.date, e.amount)).collect();
-        let m = match_lines(&line_keys, &entry_keys, options.date_tolerance_days);
+        // Both dates of each side (decision 27): a line's posting date and
+        // its purchase date, an entry's date and its `rledger-transacted:`.
+        let line_dates: Vec<Vec<NaiveDate>> = lines
+            .iter()
+            .map(|(_, l)| std::iter::once(l.date).chain(l.transacted).collect())
+            .collect();
+        let entry_dates: Vec<Vec<NaiveDate>> = pool
+            .iter()
+            .map(|e| std::iter::once(e.date).chain(e.transacted).collect())
+            .collect();
+        let line_keys: Vec<_> = lines
+            .iter()
+            .zip(&line_dates)
+            .map(|((_, l), d)| (d.clone(), l.amount))
+            .collect();
+        let entry_keys: Vec<_> = pool
+            .iter()
+            .zip(&entry_dates)
+            .map(|(e, d)| (d.clone(), e.amount))
+            .collect();
+        let m = match_lines_dated(&line_keys, &entry_keys, options.date_tolerance_days);
+        // Signed days between the closest dates of a line and an entry.
+        let closest = |l: usize, e: usize| -> i64 {
+            line_dates[l]
+                .iter()
+                .flat_map(|a| entry_dates[e].iter().map(move |b| days_between(*a, *b)))
+                .min_by_key(|d| d.unsigned_abs())
+                .unwrap_or_default()
+        };
         let line = |k: usize| line_ref(lines[k].0, lines[k].1);
         report
             .matched
             .extend(m.matched.iter().map(|&(l, e)| MatchedPair {
                 line: line(l),
                 entry: pool[e].clone(),
-                days_apart: days_between(lines[l].1.date, pool[e].date),
+                days_apart: closest(l, e),
                 interchangeable: m.interchangeable.contains(&(l, e)),
             }));
         // A missing line and an extra entry of the same amount, just past
         // the tolerance, are most likely one transaction with a date the
-        // two sides disagree on: say so, but keep matching strict.
-        let reach = 2 * i64::from(options.date_tolerance_days);
+        // two sides disagree on: say so, but keep matching strict. The same
+        // rule as the matching (and extract's near-date dedup), at twice the
+        // tolerance: `matching::date_amount_match` (decisions 25 and 27).
+        let reach = 2 * options.date_tolerance_days;
         for &l in &m.missing {
             for &e in &m.extra {
-                let days = days_between(lines[l].1.date, pool[e].date);
-                if lines[l].1.amount == pool[e].amount && days.abs() <= reach {
+                let (ld, le) = (lines[l].1, &pool[e]);
+                if crate::matching::date_amount_match(
+                    ld.amount,
+                    &line_dates[l],
+                    le.amount,
+                    &entry_dates[e],
+                    reach,
+                )
+                .is_some()
+                {
                     report.near_misses.push(NearMiss {
                         line: line(l),
-                        entry: pool[e].clone(),
-                        days_apart: days,
+                        entry: le.clone(),
+                        // Signed, to say which side is later.
+                        days_apart: closest(l, e),
                     });
                 }
             }
@@ -1825,6 +1887,11 @@ pub fn verify(
 }
 
 /// Each account's `simplefin-id:` from its `open` directive.
+///
+/// Only the ids, for feed coverage: the importer's full mapping (ignored and
+/// closed accounts, link keys, collisions) is
+/// [`crate::feed::FeedAccountMap`], which reads the same key
+/// (`feed::tests::test_meta_key_matches_settlement` pins that).
 fn simplefin_ids(entries: &[&Directive]) -> BTreeMap<String, String> {
     entries
         .iter()
@@ -2002,6 +2069,7 @@ mod tests {
                     commodity: "USD".into(),
                     description: String::new(),
                     id: None,
+                    transacted: None,
                 })
                 .collect(),
             source: None,
@@ -2341,6 +2409,7 @@ mod tests {
                     commodity: (*c).into(),
                     description: String::new(),
                     id: None,
+                    transacted: None,
                 })
                 .collect(),
             ..evidence(&[], "0", "0")
@@ -2704,5 +2773,49 @@ mod tests {
         ];
         assert_eq!(count_statement_declarations(&ledger), 2);
         assert_eq!(count_statement_declarations(&ledger[2..]), 0);
+    }
+
+    #[test]
+    fn test_match_lines_dated_uses_purchase_dates_on_both_sides() {
+        // Decision 27: a receipt entered on Dec 1 (no `rledger-transacted:`), the
+        // statement line posted Dec 5 with a purchase date of Dec 1. By
+        // posting date alone they were missing + extra; with both dates they
+        // match.
+        let receipt = (vec![date("2026-12-01")], dec("-25.00"));
+        let posted_only = (vec![date("2026-12-05")], dec("-25.00"));
+        let m = match_lines_dated(
+            std::slice::from_ref(&posted_only),
+            std::slice::from_ref(&receipt),
+            3,
+        );
+        assert_eq!((m.missing, m.extra), (vec![0], vec![0]));
+        let with_purchase = (vec![date("2026-12-05"), date("2026-12-01")], dec("-25.00"));
+        let m = match_lines_dated(
+            std::slice::from_ref(&with_purchase),
+            std::slice::from_ref(&receipt),
+            3,
+        );
+        assert_eq!(m.matched, vec![(0, 0)]);
+        // An entry's own `rledger-transacted:` counts the same way.
+        let entry = (vec![date("2026-12-09"), date("2026-12-01")], dec("-25.00"));
+        let line = (vec![date("2026-12-02")], dec("-25.00"));
+        assert_eq!(
+            match_lines_dated(&[line], &[entry], 3).matched,
+            vec![(0, 0)]
+        );
+    }
+
+    #[test]
+    fn test_match_lines_dated_extra_dates_making_two_candidates_is_ambiguous() {
+        // The line's posting date reaches one entry and its purchase date
+        // another: two different pairings, so nothing is guessed.
+        let line = (vec![date("2026-12-10"), date("2026-12-01")], dec("-25.00"));
+        let entries = [
+            (vec![date("2026-12-01")], dec("-25.00")),
+            (vec![date("2026-12-10")], dec("-25.00")),
+        ];
+        let m = match_lines_dated(&[line], &entries, 3);
+        assert!(m.matched.is_empty(), "{m:?}");
+        assert_eq!(m.ambiguous, vec![(vec![0], vec![0, 1])]);
     }
 }

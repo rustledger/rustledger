@@ -17,6 +17,23 @@ build:
 build-release:
     cargo build --release --all-targets
 
+# `rledger --version` prints `<crate version>+<short sha>` (`.dirty` added
+# when the tree has uncommitted changes), so a bug report can quote it: the
+# nightlies' mechanism (RLEDGER_BUILD_VERSION, see `rustledger::VERSION`)
+# without their date. A release build is unchanged.
+# Build preview binaries whose --version names the commit (0.25.0+f98d152)
+build-preview:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    id=$(cargo pkgid -p rustledger)
+    version=${id##*[#@]}
+    sha=$(git rev-parse --short=7 HEAD)
+    dirty=$(git diff --quiet HEAD -- && echo "" || echo ".dirty")
+    export RLEDGER_BUILD_VERSION="${version}+${sha}${dirty}"
+    cargo build --release -p rustledger -p rustledger-lsp
+    echo "Built ${RLEDGER_BUILD_VERSION}:"
+    "${CARGO_TARGET_DIR:-target}/release/rledger" --version
+
 # Build WASM target
 build-wasm:
     cargo build --target wasm32-unknown-unknown --release -p rustledger-wasm

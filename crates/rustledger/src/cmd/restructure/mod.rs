@@ -66,7 +66,7 @@ pub mod merge;
 mod overlay;
 mod segment;
 pub mod split;
-mod swap;
+use super::swap;
 
 use anyhow::{Context, Result, bail};
 use std::fmt;
@@ -626,6 +626,9 @@ fn write_plan(
     });
     if let Some(dir) = &applied.backup_dir {
         writeln!(out, "Backup of the original files: {}", show(dir))?;
+    }
+    if let Some(undo) = &applied.git_undo {
+        writeln!(out, "No backup written: {undo}")?;
     }
     writeln!(out, "Done; the ledger was reloaded from disk and matches.")?;
     Ok(())

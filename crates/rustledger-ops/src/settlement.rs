@@ -42,7 +42,8 @@
 //!
 //! Everything here is pure: the caller loads the ledger and reads each
 //! statement's evidence file, and gets a typed [`VerifyReport`] back. Nothing
-//! is written; adding statement links (`settle`) is a later step.
+//! is written here: `rledger settle` adds the statement links, for the entries
+//! [`StatementReport::settles`] names, through the parser's `header_edit`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -637,6 +638,12 @@ pub struct StatementReport {
     pub missing: Vec<LineRef>,
     /// Entries with no line.
     pub extra: Vec<EntryRef>,
+    /// For a statement without lines (balance only): the period's entries,
+    /// per commodity, whose sum is checked against the statement's movement
+    /// in that commodity. They are what the statement settles, as the
+    /// matched entries are for one with lines.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub by_sum: Vec<EntryRef>,
     /// Lines and entries that could not be paired without guessing.
     pub ambiguous: Vec<AmbiguousGroup>,
     /// Entries posting to the account in the period in a commodity the
@@ -652,6 +659,10 @@ pub struct StatementReport {
     pub account_id: AccountIdCheck,
     /// Anything else that stops the statement from settling.
     pub issues: Vec<String>,
+    /// The closing `balance` assertions the ledger lacks, one per commodity
+    /// that lacks one (also described in [`Self::issues`]): what to add.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub missing_closing: Vec<MissingClosing>,
     /// Whether settling would link the statement now: every line matched
     /// exactly one entry, no entry is left over or not covered, the balance
     /// holds in every commodity, and nothing in `issues`.
@@ -693,6 +704,52 @@ pub enum AccountIdCheck {
         /// Which side had none.
         reason: String,
     },
+}
+
+impl StatementReport {
+    /// The entries settling this statement links: when it
+    /// [would settle](Self::would_settle), its matched entries (or, for a
+    /// balance-only statement, [`Self::by_sum`]), including those that
+    /// already carry its link; otherwise none, as settling is all or
+    /// nothing.
+    ///
+    /// Each entry once, in report order: an entry with postings in several
+    /// of the statement's commodities is matched (or summed) once per
+    /// commodity, and is settled only when every commodity passes, which
+    /// [`Self::would_settle`] requires.
+    #[must_use]
+    pub fn settles(&self) -> Vec<&EntryRef> {
+        if !self.would_settle {
+            return Vec::new();
+        }
+        let mut seen = BTreeSet::new();
+        self.matched
+            .iter()
+            .map(|m| &m.entry)
+            .chain(&self.by_sum)
+            .filter(|e| seen.insert(e.index))
+            .collect()
+    }
+}
+
+/// A statement's closing `balance` assertion that the ledger lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct MissingClosing {
+    /// The assertion's date: the day after the period ends.
+    pub date: NaiveDate,
+    /// The statement's account.
+    pub account: String,
+    /// The statement's link, for the assertion's
+    /// [`STATEMENT_BALANCE_KEY`] metadata.
+    pub link: String,
+    /// The closing balance, when the statement's file was read.
+    pub amount: Option<Decimal>,
+    /// Its currency, when the statement's file was read.
+    pub currency: Option<String>,
+    /// A `balance` on that date and account exists but does not name the
+    /// statement: only its `statement:` metadata is missing.
+    pub unnamed: bool,
 }
 
 /// Settlement status counts for one account.
@@ -1096,19 +1153,20 @@ fn names_statement(value: Option<&MetaValue>, link: &str) -> bool {
 }
 
 /// The statement's closing `balance` assertion, as `(amount, currency,
-/// explicit tolerance)`, plus an issue when it is missing or does not name
-/// the statement.
+/// explicit tolerance)`, plus an issue and what to add when it is missing or
+/// does not name the statement.
 type Assertion = (Decimal, String, Option<Decimal>);
 
 fn closing_assertion(
     entries: &[&Directive],
     stmt: &StatementDoc,
     currency: Option<&str>,
-) -> (Option<Assertion>, Option<String>) {
+) -> (Option<Assertion>, Option<String>, Option<MissingClosing>) {
     let Ok(day_after) = stmt.end.tomorrow() else {
         return (
             None,
             Some("the period ends on the last representable day".into()),
+            None,
         );
     };
     let candidates: Vec<_> = entries
@@ -1135,6 +1193,7 @@ fn closing_assertion(
                 b.tolerance(),
             )),
             None,
+            None,
         );
     }
     let issue = if candidates.is_empty() {
@@ -1148,7 +1207,15 @@ fn closing_assertion(
             stmt.link
         )
     };
-    (None, Some(issue))
+    let missing = MissingClosing {
+        date: day_after,
+        account: stmt.account.clone(),
+        link: stmt.link.clone(),
+        amount: None,
+        currency: currency.map(str::to_string),
+        unnamed: !candidates.is_empty(),
+    };
+    (None, Some(issue), Some(missing))
 }
 
 /// Every closing `balance` assertion naming the statement, in any
@@ -1263,6 +1330,7 @@ pub fn verify_statement(
         matched: Vec::new(),
         missing: Vec::new(),
         extra: Vec::new(),
+        by_sum: Vec::new(),
         ambiguous: Vec::new(),
         not_covered: Vec::new(),
         near_misses: Vec::new(),
@@ -1271,14 +1339,16 @@ pub fn verify_statement(
             reason: "the statement could not be read".into(),
         },
         issues: Vec::new(),
+        missing_closing: Vec::new(),
         would_settle: false,
     };
     let evidence = match evidence {
         Ok(e) => e,
         Err(reason) => {
             report.error = Some(reason.to_string());
-            let (_, issue) = closing_assertion(entries, stmt, None);
+            let (_, issue, missing) = closing_assertion(entries, stmt, None);
             report.issues.extend(issue);
+            report.missing_closing.extend(missing);
             return report;
         }
     };
@@ -1408,8 +1478,14 @@ pub fn verify_statement(
             }
         }
 
-        let (assertion, issue) = closing_assertion(entries, stmt, Some(commodity));
+        let (assertion, issue, missing) = closing_assertion(entries, stmt, Some(commodity));
         report.issues.extend(issue);
+        report
+            .missing_closing
+            .extend(missing.map(|m| MissingClosing {
+                amount: Some(balance.closing),
+                ..m
+            }));
         if let Some((amount, _, _)) = &assertion
             && *amount != balance.closing
         {
@@ -1479,6 +1555,7 @@ pub fn verify_statement(
                     "the period's entries move the balance by {pool_sum} {commodity}, the statement by {movement} {commodity}"
                 ));
             }
+            report.by_sum.extend(pool);
             continue;
         }
         let line_keys: Vec<_> = lines.iter().map(|(_, l)| (l.date, l.amount)).collect();
@@ -1973,6 +2050,8 @@ mod tests {
         );
         assert_eq!(r.matched.len(), 2);
         assert!(r.would_settle, "{r:?}");
+        let settles: Vec<usize> = r.settles().iter().map(|e| e.index).collect();
+        assert_eq!(settles, vec![0, 1]);
     }
 
     #[test]
@@ -1995,6 +2074,9 @@ mod tests {
         assert_eq!(r.extra.len(), 1);
         assert_eq!(r.balances[0].difference, dec("-200.00"));
         assert!(!r.would_settle);
+        // All or nothing: the matched entry is not linked either.
+        assert_eq!(r.matched.len(), 1);
+        assert!(r.settles().is_empty());
     }
 
     #[test]
@@ -2004,7 +2086,11 @@ mod tests {
             statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
             closing("2026-12-01", "-10.00", "stmt-11"),
         ];
-        assert!(run(&ledger, &evidence(&[], "0", "-10.00")).would_settle);
+        let r = run(&ledger, &evidence(&[], "0", "-10.00"));
+        assert!(r.would_settle);
+        // What it settles is the entries summed.
+        let settles: Vec<usize> = r.settles().iter().map(|e| e.index).collect();
+        assert_eq!(settles, vec![0]);
         // A wrong statement movement is caught even with no lines.
         let r = run(&ledger, &evidence(&[], "5.00", "-10.00"));
         assert!(!r.would_settle);
@@ -2027,6 +2113,17 @@ mod tests {
             "{:?}",
             r.issues
         );
+        assert_eq!(
+            r.missing_closing,
+            vec![MissingClosing {
+                date: date("2026-12-01"),
+                account: "Liabilities:Card".into(),
+                link: "stmt-11".into(),
+                amount: Some(dec("-10.00")),
+                currency: Some("USD".into()),
+                unnamed: false,
+            }]
+        );
         ledger.push(Directive::Balance(Balance::new(
             date("2026-12-01"),
             "Liabilities:Card",
@@ -2037,6 +2134,7 @@ mod tests {
             &evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"),
         );
         assert!(r.issues[0].contains("does not carry"), "{:?}", r.issues);
+        assert!(!r.missing_closing.is_empty() && r.missing_closing.iter().all(|m| m.unnamed));
     }
 
     #[test]

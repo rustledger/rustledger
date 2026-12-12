@@ -29,8 +29,8 @@ use rustledger_importer::statement_record::{
 use rustledger_loader::Ledger;
 use rustledger_ops::settlement::{
     self, AccountIdCheck, AccountReport, ChainIssue, EntryRef, FeedCheck, FeedCoverage,
-    FeedWindowStart, LineRef, StatementDoc, StatementEvidence, StatementReport, VerifyOptions,
-    VerifyReport, WindowSource,
+    FeedWindowStart, LineRef, MissingClosing, StatementDoc, StatementEvidence, StatementReport,
+    VerifyOptions, VerifyReport, WindowSource,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -98,6 +98,35 @@ pub fn run(args: &Args) -> Result<ExitCode> {
 ///
 /// As [`run`].
 pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
+    let Verified { report, .. } = verify_file(args)?;
+    match args.format {
+        OutputFormat::Json => writeln!(out, "{}", super::to_json_pretty(&report)?)?,
+        OutputFormat::Text => write_text(out, &report, "rledger verify (experimental, read-only)")?,
+    }
+    Ok(if report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(NOT_VERIFIED)
+    })
+}
+
+/// A verified ledger: what `verify` prints, and what `settle` acts on.
+pub(crate) struct Verified {
+    /// The ledger, as loaded (booked, plugins and validation run).
+    pub(crate) ledger: Ledger,
+    /// The report, its entry locations filled in.
+    pub(crate) report: VerifyReport,
+    /// The link of the statement `--statement` stands for, when given.
+    pub(crate) statement: Option<String>,
+}
+
+/// Load `args.file`, read each statement's evidence (or `--statement`'s),
+/// and verify: [`run`] without the printing. `args.format` is not read.
+///
+/// # Errors
+///
+/// As [`run`].
+pub(crate) fn verify_file(args: &Args) -> Result<Verified> {
     let Some(file) = args.file.as_deref() else {
         bail!("FILE is required (or set default.file in config)");
     };
@@ -149,7 +178,7 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         })
         .collect();
 
-    if let Some(path) = &args.statement {
+    let statement = if let Some(path) = &args.statement {
         super::InputNotFound::check(path)?;
         let record = read_statement_record(path)?;
         let i = statement_for_file(
@@ -158,10 +187,23 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
             &record,
             args.account.as_deref(),
             resolve,
-        )?;
+        )
+        .map_err(|e| match e {
+            NoStatement::Error(e) => e,
+            NoStatement::Uncovered => anyhow::anyhow!(missing_document(
+                &entries,
+                file,
+                path,
+                &record,
+                args.account.as_deref()
+            )),
+        })?;
         evidence[i] = Ok(record.to_evidence());
         options.account = Some(index.statements[i].account.clone());
-    }
+        Some(index.statements[i].link.clone())
+    } else {
+        None
+    };
 
     let feed = match &args.feed {
         Some(path) => {
@@ -211,15 +253,69 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         w.location = location(&ledger, &ledger_base(&ledger, file), w.index);
     }
 
-    match args.format {
-        OutputFormat::Json => writeln!(out, "{}", super::to_json_pretty(&report)?)?,
-        OutputFormat::Text => write_text(out, &report)?,
-    }
-    Ok(if report.ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(NOT_VERIFIED)
+    Ok(Verified {
+        ledger,
+        report,
+        statement,
     })
+}
+
+/// Why no statement document stands for a `--statement` file.
+enum NoStatement {
+    /// No document covers the record's period: the user must add one.
+    Uncovered,
+    /// Anything else.
+    Error(anyhow::Error),
+}
+
+/// The refusal for a `--statement` record no `document` covers, naming the
+/// directive to add: the record's period, its file, and the account
+/// (`--account`, else the one whose `open` maps the record's `SimpleFIN`
+/// account id). The link is a suggestion; any unique link will do.
+fn missing_document(
+    entries: &[&Directive],
+    ledger: &Path,
+    path: &Path,
+    record: &StatementRecord,
+    account: Option<&str>,
+) -> String {
+    let account = account.map(str::to_string).or_else(|| {
+        entries.iter().find_map(|d| match d {
+            Directive::Open(o)
+                if record.account.source == "simplefin"
+                    && matches!(
+                        o.meta.get(settlement::SIMPLEFIN_ID_KEY),
+                        Some(rustledger_core::MetaValue::String(id)) if *id == record.account.account
+                    ) =>
+            {
+                Some(o.account.as_str().to_string())
+            }
+            _ => None,
+        })
+    });
+    let base = ledger.parent().unwrap_or_else(|| Path::new(""));
+    let shown = path.strip_prefix(base).unwrap_or(path);
+    let leaf = account
+        .as_deref()
+        .and_then(|a| a.rsplit(':').next())
+        .unwrap_or("account")
+        .to_lowercase();
+    format!(
+        "no statement{} covers {} to {}; declare it first, for example with a `document` (a `custom \"{}\"` works too):\n\n  {} document {} \"{}\" ^stmt-{leaf}-{}\n    {}: {}\n",
+        account
+            .as_deref()
+            .map(|a| format!(" of {a}"))
+            .unwrap_or_default(),
+        record.period.start,
+        record.period.end,
+        settlement::CUSTOM_STATEMENT_TYPE,
+        record.period.end,
+        account.as_deref().unwrap_or("<ACCOUNT>"),
+        shown.display(),
+        record.period.end.strftime("%Y-%m"),
+        settlement::STATEMENT_START_KEY,
+        record.period.start,
+    )
 }
 
 /// The statement `--statement <path>` stands for: the document whose file
@@ -231,9 +327,10 @@ fn statement_for_file(
     record: &StatementRecord,
     account: Option<&str>,
     resolve: impl Fn(&StatementDoc) -> Option<PathBuf>,
-) -> Result<usize> {
+) -> Result<usize, NoStatement> {
     let wanted = std::fs::canonicalize(path)
-        .with_context(|| format!("cannot resolve {}", path.display()))?;
+        .with_context(|| format!("cannot resolve {}", path.display()))
+        .map_err(NoStatement::Error)?;
     let in_scope = |s: &StatementDoc| account.is_none_or(|a| s.account == a);
     if let Some(i) = statements.iter().position(|s| {
         in_scope(s)
@@ -253,18 +350,13 @@ fn statement_for_file(
         .collect();
     match by_period.as_slice() {
         [i] => Ok(*i),
-        [] => bail!(
-            "no statement{} covers {} to {}; declare the statement first (a `document` with `rledger-statement-start:`, or `custom \"rledger-statement\"`)",
-            account.map(|a| format!(" of {a}")).unwrap_or_default(),
-            record.period.start,
-            record.period.end
-        ),
-        _ => bail!(
+        [] => Err(NoStatement::Uncovered),
+        _ => Err(NoStatement::Error(anyhow::anyhow!(
             "{} statements cover {} to {}; choose one with --account",
             by_period.len(),
             record.period.start,
             record.period.end
-        ),
+        ))),
     }
 }
 
@@ -387,6 +479,7 @@ fn fill_locations(report: &mut VerifyReport, ledger: &Ledger, file: &Path) {
             for n in &mut s.near_misses {
                 fill(&mut n.entry);
             }
+            s.by_sum.iter_mut().for_each(fill);
             for g in &mut s.ambiguous {
                 g.entries.iter_mut().for_each(fill);
             }
@@ -394,7 +487,12 @@ fn fill_locations(report: &mut VerifyReport, ledger: &Ledger, file: &Path) {
     }
 }
 
-fn write_text<W: Write>(out: &mut W, report: &VerifyReport) -> std::io::Result<()> {
+/// The text report, headed `title`.
+pub(crate) fn write_text<W: Write>(
+    out: &mut W,
+    report: &VerifyReport,
+    title: &str,
+) -> std::io::Result<()> {
     let statements: usize = report.accounts.iter().map(|a| a.statements.len()).sum();
     let settle: usize = report
         .accounts
@@ -404,7 +502,7 @@ fn write_text<W: Write>(out: &mut W, report: &VerifyReport) -> std::io::Result<(
         .count();
     writeln!(
         out,
-        "rledger verify (experimental, read-only): date tolerance {} days{}",
+        "{title}: date tolerance {} days{}",
         report.date_tolerance_days,
         report
             .feed_start
@@ -643,5 +741,27 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
     for issue in &s.issues {
         writeln!(out, "    issue: {issue}")?;
     }
+    for m in &s.missing_closing {
+        write_missing_closing(out, m)?;
+    }
     Ok(())
+}
+
+/// What to add for a missing closing assertion, ready to paste.
+fn write_missing_closing<W: Write>(out: &mut W, m: &MissingClosing) -> std::io::Result<()> {
+    let key = settlement::STATEMENT_BALANCE_KEY;
+    if m.unnamed {
+        return writeln!(
+            out,
+            "    to add: `{key}: \"{}\"` on the {} balance assertion of {}",
+            m.link, m.date, m.account
+        );
+    }
+    let amount = match (&m.amount, &m.currency) {
+        (Some(a), Some(c)) => format!("{a} {c}"),
+        _ => "<closing balance> <currency>".to_string(),
+    };
+    writeln!(out, "    to add:")?;
+    writeln!(out, "      {} balance {}  {amount}", m.date, m.account)?;
+    writeln!(out, "        {key}: \"{}\"", m.link)
 }

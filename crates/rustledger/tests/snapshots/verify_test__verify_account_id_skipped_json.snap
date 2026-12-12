@@ -31,6 +31,16 @@ expression: "account_json(\"Assets:Bank:Paper\", &[], 0)"
           "matched": [],
           "missing": [],
           "extra": [],
+          "by_sum": [
+            {
+              "location": "ledger.beancount:420",
+              "date": "2026-11-20",
+              "amount": "10.00",
+              "commodity": "USD",
+              "description": "Deposit",
+              "links": []
+            }
+          ],
           "ambiguous": [],
           "not_covered": [],
           "near_misses": [],

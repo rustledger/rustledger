@@ -43,6 +43,7 @@ pub mod bom;
 pub mod cst;
 mod diagnostics;
 mod error;
+pub mod header_edit;
 #[cfg(test)]
 mod linear_time;
 pub mod logos_lexer;
@@ -117,7 +118,8 @@ pub use error::{
     COST_PRICE_CURRENCY_MISMATCH, EntryCheck, NumberError, ParseError, ParseErrorKind,
 };
 pub use logos_lexer::{
-    is_valid_account_name, is_valid_account_name_strict, is_valid_currency, leading_date_len,
+    is_valid_account_name, is_valid_account_name_strict, is_valid_currency, is_valid_link,
+    leading_date_len,
 };
 pub use rowan::{Direction, NodeOrToken, TextRange, TextSize, TokenAtOffset, WalkEvent};
 pub use rustledger_core::{

@@ -2,7 +2,7 @@
 //! decisions 4 and 18).
 //!
 //! Not a general edit API: an edit touches only the header line's own
-//! tokens, and only these three ways:
+//! tokens, and only these ways:
 //!
 //! - **replace the date** token (a feed entry moves to its posting date);
 //! - **replace the flag** token, guarded by the flag it must currently be
@@ -11,6 +11,8 @@
 //! - **add links** (` ^link` after the header's last token: the narration,
 //!   the last tag or link, or the flag when nothing follows it; so before
 //!   any trailing `;` comment and the line end, `\n` or `\r\n`).
+//! - **remove links** from the header line, each with the blank run before
+//!   it (feed links once a statement settles the entry, decision 55).
 //!
 //! Every other byte of the source is kept: postings, payee and narration,
 //! tags, other links, metadata, comments, spacing. Each transaction is named
@@ -55,6 +57,11 @@ pub struct HeaderEdit<'a> {
     pub flag: Option<FlagChange>,
     /// Links to add, without their `^`.
     pub links: Vec<&'a str>,
+    /// Links to remove from the header line, without their `^`. A link
+    /// only on a tag-and-link continuation line is kept (and reported in
+    /// [`HeaderOutcome::links_kept`]): removing it could leave a blank
+    /// line, which ends the transaction.
+    pub remove_links: Vec<&'a str>,
 }
 
 /// One replacement made in the source.
@@ -98,6 +105,11 @@ pub struct HeaderOutcome {
     /// Links asked for that the transaction already had (or that were asked
     /// for twice).
     pub links_present: usize,
+    /// Links removed from the header line, in order.
+    pub links_removed: Vec<String>,
+    /// Links asked to be removed that are on a tag-and-link continuation
+    /// line, and so stay links of the transaction.
+    pub links_kept: Vec<String>,
 }
 
 /// The result of [`edit_headers`].
@@ -144,7 +156,8 @@ pub enum HeaderEditError {
         /// The transaction's offset.
         at: usize,
     },
-    /// Two edits of one transaction ask for different dates or flags.
+    /// Two edits of one transaction ask for different dates or flags, or to
+    /// add and remove the same link.
     Conflicting {
         /// The transaction's offset.
         at: usize,
@@ -168,7 +181,7 @@ impl std::fmt::Display for HeaderEditError {
             ),
             Self::Conflicting { at } => write!(
                 f,
-                "conflicting edits of the transaction at byte {at} (two dates or two flags)"
+                "conflicting edits of the transaction at byte {at} (two dates, two flags, or one link both added and removed)"
             ),
         }
     }
@@ -182,6 +195,7 @@ struct Merged<'r> {
     date: Option<NaiveDate>,
     flag: Option<FlagChange>,
     links: Vec<&'r str>,
+    remove_links: Vec<&'r str>,
 }
 
 /// The date written in the style of `old` (`-` or `/` separators).
@@ -222,7 +236,7 @@ pub fn edit_headers(
 ) -> Result<HeaderEditResult, HeaderEditError> {
     let mut merged: BTreeMap<usize, Merged<'_>> = BTreeMap::new();
     for e in edits {
-        for link in &e.links {
+        for link in e.links.iter().chain(&e.remove_links) {
             if !crate::is_valid_link(link) {
                 return Err(HeaderEditError::InvalidLink {
                     link: (*link).to_string(),
@@ -243,6 +257,10 @@ pub fn edit_headers(
         m.date = m.date.or(e.date);
         m.flag = m.flag.or(e.flag);
         m.links.extend(e.links.iter().copied());
+        m.remove_links.extend(e.remove_links.iter().copied());
+        if m.links.iter().any(|l| m.remove_links.contains(l)) {
+            return Err(HeaderEditError::Conflicting { at: e.at });
+        }
     }
     if merged.is_empty() {
         return Ok(HeaderEditResult {
@@ -280,6 +298,8 @@ pub fn edit_headers(
             flag: None,
             links_added: Vec::new(),
             links_present: 0,
+            links_removed: Vec::new(),
+            links_kept: Vec::new(),
         };
 
         if let Some(date) = m.date {
@@ -319,6 +339,37 @@ pub fn edit_headers(
             });
         }
 
+        if !m.remove_links.is_empty() {
+            let mut seen: Vec<&str> = Vec::new();
+            for link in m.remove_links {
+                if seen.contains(&link) {
+                    continue;
+                }
+                seen.push(link);
+                let ranges = txn.header_link_ranges(link);
+                for range in &ranges {
+                    splices.push(Splice {
+                        offset: usize::from(range.start()),
+                        removed: usize::from(range.len()),
+                        inserted: String::new(),
+                        at,
+                    });
+                }
+                if !ranges.is_empty() {
+                    outcome.links_removed.push(link.to_string());
+                }
+                // Still a link of the transaction (on a continuation line).
+                let on_header = ranges.len();
+                let total = txn
+                    .all_links()
+                    .filter(|l| l.syntax().text().strip_prefix('^') == Some(link))
+                    .count();
+                if total > on_header {
+                    outcome.links_kept.push(link.to_string());
+                }
+            }
+        }
+
         if !m.links.is_empty() {
             let present: Vec<String> = txn
                 .all_links()
@@ -348,8 +399,9 @@ pub fn edit_headers(
         }
         outcomes.push(outcome);
     }
-    // Within a header the date, the flag and the insertion point come in
-    // that order, so sorting by offset keeps the splices disjoint.
+    // Within a header the date, the flag, the removed links and the
+    // insertion point come in that order (a removed link ends at or before
+    // the insertion point), so sorting by offset keeps the splices disjoint.
     splices.sort_by_key(|s| s.offset);
 
     let delta: isize = splices
@@ -678,6 +730,7 @@ mod tests {
                 to: '*',
             }),
             links: vec!["simplefin-c/new"],
+            remove_links: Vec::new(),
         }
     }
 
@@ -698,6 +751,8 @@ mod tests {
                 flag: Some(FlagOutcome::Changed),
                 links_added: vec!["simplefin-c/new".into()],
                 links_present: 0,
+                links_removed: Vec::new(),
+                links_kept: Vec::new(),
             }]
         );
         // Applying it again changes nothing.
@@ -800,6 +855,88 @@ mod tests {
         assert_eq!(
             edit_headers(bad, &[d("2026-11-13")]),
             Err(HeaderEditError::MalformedHeader { at: 0 })
+        );
+    }
+
+    fn remove(at: usize, links: Vec<&'static str>) -> HeaderEdit<'static> {
+        HeaderEdit {
+            at,
+            remove_links: links,
+            ..HeaderEdit::default()
+        }
+    }
+
+    #[test]
+    fn test_edit_headers_remove_links_keeps_every_other_byte() {
+        let src = "2026-11-14 * \"Grocer\" #food ^simplefin-c/1\t^stmt-11  ^simplefin-c/2 ; note\r\n  Assets:Cash  -1 USD\r\n  Expenses:Food\r\n";
+        let r =
+            edit_headers(src, &[remove(0, vec!["simplefin-c/1", "simplefin-c/2"])]).expect("edit");
+        assert_eq!(
+            r.text,
+            "2026-11-14 * \"Grocer\" #food\t^stmt-11 ; note\r\n  Assets:Cash  -1 USD\r\n  Expenses:Food\r\n"
+        );
+        assert_eq!(
+            r.outcomes[0].links_removed,
+            vec!["simplefin-c/1", "simplefin-c/2"]
+        );
+        assert_eq!(parsed_links(&r.text), vec![vec!["stmt-11"]]);
+        // Twice is once.
+        let again = edit_headers(
+            &r.text,
+            &[remove(0, vec!["simplefin-c/1", "simplefin-c/2"])],
+        )
+        .expect("edit");
+        assert!(!again.changed());
+        assert!(again.outcomes[0].links_removed.is_empty());
+    }
+
+    #[test]
+    fn test_edit_headers_remove_and_add_in_one_edit() {
+        // The removed link is the header's last token, right where the new
+        // one goes.
+        let src =
+            "2026-11-14 * \"Grocer\" ^simplefin-c/1\n  Assets:Cash  -1 USD\n  Expenses:Food\n";
+        let r = edit_headers(
+            src,
+            &[HeaderEdit {
+                at: 0,
+                links: vec!["stmt-11"],
+                remove_links: vec!["simplefin-c/1"],
+                ..HeaderEdit::default()
+            }],
+        )
+        .expect("edit");
+        assert_eq!(
+            r.text,
+            "2026-11-14 * \"Grocer\" ^stmt-11\n  Assets:Cash  -1 USD\n  Expenses:Food\n"
+        );
+        // Removing the only token after the flag.
+        let src = "2026-11-14 * ^simplefin-c/1\n  Assets:Cash  -1 USD\n  Expenses:Food\n";
+        let r = edit_headers(src, &[remove(0, vec!["simplefin-c/1"])]).expect("edit");
+        assert_eq!(
+            r.text,
+            "2026-11-14 *\n  Assets:Cash  -1 USD\n  Expenses:Food\n"
+        );
+    }
+
+    #[test]
+    fn test_edit_headers_remove_link_on_continuation_line_is_kept() {
+        let src = "2026-11-14 * \"Grocer\"\n  ^simplefin-c/1 #t\n  Assets:Cash  -1 USD\n  Expenses:Food\n";
+        let r = edit_headers(src, &[remove(0, vec!["simplefin-c/1"])]).expect("edit");
+        assert_eq!(r.text, src);
+        assert_eq!(r.outcomes[0].links_kept, vec!["simplefin-c/1"]);
+        // Adding and removing the same link conflicts.
+        assert_eq!(
+            edit_headers(
+                src,
+                &[HeaderEdit {
+                    at: 0,
+                    links: vec!["x"],
+                    remove_links: vec!["x"],
+                    ..HeaderEdit::default()
+                }]
+            ),
+            Err(HeaderEditError::Conflicting { at: 0 })
         );
     }
 }

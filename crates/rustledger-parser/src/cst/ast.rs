@@ -1290,6 +1290,25 @@ impl Transaction {
         ends_header.then_some(end)
     }
 
+    /// The byte ranges that removing link `^name` from the header line takes
+    /// out: each occurrence of the link token on the header, with the blank
+    /// run right before it (so `"x" ^a ^b` loses ` ^a` and keeps `"x" ^b`).
+    /// Links on tag-and-link continuation lines are not included: removing
+    /// one could leave a blank line, which ends the transaction.
+    #[must_use]
+    pub fn header_link_ranges(&self, name: &str) -> Vec<rowan::TextRange> {
+        let mut out = Vec::new();
+        let mut blank: Option<rowan::TextRange> = None;
+        for (kind, range, text) in self.header_kinds() {
+            if kind == SyntaxKind::LINK && text.strip_prefix('^') == Some(name) {
+                let start = blank.map_or(range.start(), rowan::TextRange::start);
+                out.push(rowan::TextRange::new(start, range.end()));
+            }
+            blank = (kind == SyntaxKind::WHITESPACE).then_some(range);
+        }
+        out
+    }
+
     /// Every `^LINK` of the transaction itself: on its header line and on
     /// its tag-and-link continuation lines, but not a link-valued metadata
     /// entry (`key: ^x`), which is a value, not one of its links.

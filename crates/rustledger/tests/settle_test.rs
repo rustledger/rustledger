@@ -320,6 +320,7 @@ fn test_settle_refuses_a_file_changed_since_it_was_loaded() {
         statement: None,
         date_tolerance: 3,
         write: true,
+        prune_feed_links: false,
     };
     let plan = rustledger::cmd::settle::plan(&args).expect("plan");
     assert!(plan.changes_files());
@@ -399,4 +400,90 @@ fn test_settle_reports_a_missing_document_to_add() {
         ),
         "{stderr}"
     );
+}
+
+#[test]
+fn test_settle_prune_feed_links_dry_run() {
+    let (dir, ledger) = fixture_copy();
+    let before = tree_state(dir.path());
+    let out = stdout(
+        &run(
+            "settle",
+            &ledger,
+            &["--account", "Assets:Bank:Checking", "--prune-feed-links"],
+        ),
+        0,
+    );
+    insta::assert_snapshot!("settle_prune_dry_run_checking", out);
+    assert_eq!(tree_state(dir.path()), before, "the dry run wrote");
+}
+
+#[test]
+fn test_settle_prune_feed_links_write() {
+    let (dir, ledger) = fixture_copy();
+    let check_before = run("check", &ledger, &["--no-cache"]);
+    let out = stdout(
+        &run("settle", &ledger, &["--prune-feed-links", "--write"]),
+        1,
+    );
+    assert!(out.contains("Removed "), "{out}");
+    let written = std::fs::read_to_string(&ledger).expect("read");
+
+    // Every statement that settles still does, with every entry linked.
+    let after = verify_json(&ledger);
+    assert!(to_link(&after).is_empty());
+    for account in after["accounts"].as_array().expect("accounts") {
+        for s in account["statements"].as_array().expect("statements") {
+            if s["would_settle"] != true {
+                continue;
+            }
+            for e in s["matched"]
+                .as_array()
+                .expect("matched")
+                .iter()
+                .map(|m| &m["entry"])
+                .chain(s["by_sum"].as_array().into_iter().flatten())
+            {
+                // Every settled entry still carries its statement link.
+                let link = s["link"].as_str().expect("link");
+                assert!(
+                    e["links"]
+                        .as_array()
+                        .expect("links")
+                        .iter()
+                        .any(|l| l.as_str() == Some(link)),
+                    "{e}"
+                );
+            }
+        }
+    }
+    // An entry of a statement that does not settle keeps its feed link.
+    assert!(
+        written.contains("\"Grand Hotel\" \"\" ^simplefin-"),
+        "an unsettled entry lost its feed link"
+    );
+    // A settled card entry lost its feed link and kept its statement link.
+    assert!(
+        written.contains("2026-11-12 * \"Corner Grocer\" \"\" ^stmt-cashback-2026-11\n"),
+        "{written}"
+    );
+    // A transfer settled on both sides lost both feed links.
+    assert!(
+        written.contains("\"Transfer to savings\" ^stmt-checking-2026-11 ^stmt-savings-2026-11\n"),
+        "{written}"
+    );
+    // `check` reports exactly what it reported before.
+    let check_after = run("check", &ledger, &["--no-cache"]);
+    assert_eq!(
+        String::from_utf8_lossy(&check_after.stdout),
+        String::from_utf8_lossy(&check_before.stdout)
+    );
+    // Twice is once.
+    let state = tree_state(dir.path());
+    let out = stdout(
+        &run("settle", &ledger, &["--prune-feed-links", "--write"]),
+        1,
+    );
+    assert!(out.contains("Nothing to change"), "{out}");
+    assert_eq!(tree_state(dir.path()), state);
 }

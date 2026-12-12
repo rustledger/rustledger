@@ -45,6 +45,8 @@ pub struct EntryEdit {
     pub flag: Option<FlagChange>,
     /// Links to add, without their `^`.
     pub links: Vec<String>,
+    /// Links to remove from the header line, without their `^`.
+    pub remove_links: Vec<String>,
 }
 
 /// The planned edit of one source file.
@@ -205,6 +207,7 @@ pub fn plan_edits(
                 date: e.date,
                 flag: e.flag,
                 links: e.links.iter().map(String::as_str).collect(),
+                remove_links: e.remove_links.iter().map(String::as_str).collect(),
             })
             .collect();
         let edit = edit_headers(source, &header_edits).map_err(|source| SourceEditError::Edit {
@@ -337,6 +340,7 @@ mod tests {
                 to: '*',
             }),
             links: vec!["feed-2".into()],
+            remove_links: Vec::new(),
         };
         let edits = plan_edits(&l.directives, &l.source_map, std::slice::from_ref(&edit)).unwrap();
         write(&edits);

@@ -30,9 +30,10 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use rustledger_loader::source_edit::{self, FileEdit};
+use rustledger_core::Directive;
+use rustledger_loader::source_edit::{self, EntryEdit, FileEdit};
 use rustledger_ops::settlement::{self, StatementReport, VerifyReport};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -66,10 +67,32 @@ pub struct Args {
     /// writes nothing
     #[arg(long)]
     pub write: bool,
+
+    /// Also remove the feed links (`^simplefin-…`) from the entries the
+    /// statements settle (decision 55): only from an entry settled for every
+    /// feed account it posts to, and only on its header line
+    #[arg(long)]
+    pub prune_feed_links: bool,
 }
 
 /// Exit code when something in scope does not verify.
 const NOT_SETTLED: u8 = 1;
+
+/// What `--prune-feed-links` would remove, and what it keeps.
+#[derive(Debug, Default)]
+struct PruneSummary {
+    /// Whether `--prune-feed-links` was given.
+    asked: bool,
+    /// Feed links removed.
+    links: usize,
+    /// Entries they are removed from.
+    entries: usize,
+    /// Settled entries whose feed links stay: not yet settled for every feed
+    /// account they post to.
+    held_back: usize,
+    /// Feed links that stay because they are on a continuation line.
+    kept_on_continuation: usize,
+}
 
 /// What settling would do: the verified ledger, and the edit per file.
 pub struct Plan {
@@ -79,6 +102,8 @@ pub struct Plan {
     /// Per statement that settles: its link and how many of its entries get
     /// it now.
     linking: Vec<(String, usize)>,
+    /// What `--prune-feed-links` removes.
+    pruning: PruneSummary,
     /// The ledger's directory, which paths are shown relative to.
     base: PathBuf,
     args: verify::Args,
@@ -136,7 +161,12 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         let links: usize = plan.linking.iter().map(|(_, n)| n).sum();
         writeln!(
             out,
-            "\nWrote {links} link(s) to {files} file(s). Checked again: {}, every entry linked; no new error.",
+            "\nWrote {links} link(s) to {files} file(s).{} Checked again: {}, every entry linked; no new error.",
+            if plan.pruning.links > 0 {
+                format!(" Removed {} feed link(s).", plan.pruning.links)
+            } else {
+                String::new()
+            },
             plan.linking
                 .iter()
                 .map(|(l, _)| format!("^{l} settled"))
@@ -156,9 +186,14 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
         settled.report.ok
     } else {
         if plan.changes_files() {
+            let what = if plan.pruning.links > 0 {
+                "make these changes"
+            } else {
+                "add these links"
+            };
             writeln!(
                 out,
-                "\nDry run: nothing written. Run with --write to add these links."
+                "\nDry run: nothing written. Run with --write to {what}."
             )?;
         }
         plan.report().ok
@@ -205,23 +240,46 @@ pub fn plan(args: &Args) -> Result<Plan> {
     let vargs = verify_args(args);
     let verified = verify::verify_file(&vargs)?;
     let only = verified.statement.as_deref();
-    let mut targets: Vec<(usize, &str)> = Vec::new();
+    // Per entry: the statement links to add (in statement order).
+    let mut adding: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut settled: BTreeSet<usize> = BTreeSet::new();
     let mut linking = Vec::new();
     for s in in_scope(&verified.report, only) {
-        let missing: Vec<usize> = s
-            .settles()
-            .iter()
-            .filter(|e| !e.links.contains(&s.link))
-            .map(|e| e.index)
-            .collect();
-        if !missing.is_empty() {
-            linking.push((s.link.clone(), missing.len()));
-            targets.extend(missing.into_iter().map(|i| (i, s.link.as_str())));
+        let mut added = 0;
+        for e in s.settles() {
+            settled.insert(e.index);
+            if !e.links.contains(&s.link) {
+                adding.entry(e.index).or_default().push(s.link.clone());
+                added += 1;
+            }
+        }
+        if added > 0 {
+            linking.push((s.link.clone(), added));
         }
     }
     let ledger = &verified.ledger;
-    let edits = source_edit::plan_links(&ledger.directives, &ledger.source_map, &targets)
+    let pruning = if args.prune_feed_links {
+        prune_plan(ledger, &settled, &adding)
+    } else {
+        Pruning::default()
+    };
+    let edits: Vec<EntryEdit> = settled
+        .iter()
+        .map(|&index| EntryEdit {
+            index,
+            links: adding.get(&index).cloned().unwrap_or_default(),
+            remove_links: pruning.remove.get(&index).cloned().unwrap_or_default(),
+            ..EntryEdit::default()
+        })
+        .filter(|e| !e.links.is_empty() || !e.remove_links.is_empty())
+        .collect();
+    let edits = source_edit::plan_edits(&ledger.directives, &ledger.source_map, &edits)
         .context("cannot add the statement links")?;
+    let kept_on_continuation: usize = edits
+        .iter()
+        .flat_map(|e| &e.edit.outcomes)
+        .map(|o| o.links_kept.len())
+        .sum();
     let base = ledger
         .source_map
         .files()
@@ -232,9 +290,88 @@ pub fn plan(args: &Args) -> Result<Plan> {
         verified,
         edits,
         linking,
+        pruning: PruneSummary {
+            asked: args.prune_feed_links,
+            links: pruning.remove.values().map(Vec::len).sum(),
+            entries: pruning.remove.len(),
+            held_back: pruning.held_back,
+            kept_on_continuation,
+        },
         base,
         args: vargs,
     })
+}
+
+/// The feed links `--prune-feed-links` removes.
+#[derive(Default)]
+struct Pruning {
+    /// Per entry, its feed links to remove.
+    remove: BTreeMap<usize, Vec<String>>,
+    /// Settled entries whose feed links stay because the entry is not yet
+    /// settled for every feed account it posts to.
+    held_back: usize,
+}
+
+/// Decision 55, workflow C: the feed links to remove from the settled
+/// entries.
+///
+/// A feed link does not say which account it is for, so an entry loses its
+/// feed links only when, with this run's links, it is settled for every
+/// feed account it posts to (an account whose `open` maps a `SimpleFIN` id):
+/// a transfer settled on one side keeps the other side's provisional link.
+fn prune_plan(
+    ledger: &rustledger_loader::Ledger,
+    settled: &BTreeSet<usize>,
+    adding: &BTreeMap<usize, Vec<String>>,
+) -> Pruning {
+    let entries: Vec<&Directive> = ledger.directives.iter().map(|s| &s.value).collect();
+    let index = settlement::find_statements(&entries);
+    let feed_accounts: BTreeSet<&str> = entries
+        .iter()
+        .filter_map(|d| match d {
+            Directive::Open(o) if o.meta.contains_key(settlement::SIMPLEFIN_ID_KEY) => {
+                Some(o.account.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut out = Pruning::default();
+    for &i in settled {
+        let Some(Directive::Transaction(txn)) = entries.get(i) else {
+            continue;
+        };
+        let feed_links: Vec<String> = txn
+            .links()
+            .iter()
+            .map(|l| l.as_str().to_string())
+            .filter(|l| settlement::is_feed_link(l))
+            .collect();
+        if feed_links.is_empty() {
+            continue;
+        }
+        let links_after: Vec<&str> = txn
+            .links()
+            .iter()
+            .map(rustledger_core::Link::as_str)
+            .chain(adding.get(&i).into_iter().flatten().map(String::as_str))
+            .collect();
+        let settled_everywhere = txn
+            .postings
+            .iter()
+            .map(|p| p.account.as_str())
+            .filter(|a| feed_accounts.contains(a))
+            .all(|account| {
+                links_after
+                    .iter()
+                    .any(|l| index.by_link(l).is_some_and(|s| s.account == account))
+            });
+        if settled_everywhere {
+            out.remove.insert(i, feed_links);
+        } else {
+            out.held_back += 1;
+        }
+    }
+    out
 }
 
 /// What `--write` did.
@@ -346,13 +483,15 @@ fn write_plan<W: Write>(out: &mut W, plan: &Plan) -> std::io::Result<()> {
             .count();
         writeln!(
             out,
-            "\nNothing to link: {}.",
+            "\nNothing to {}: {}.",
+            if plan.pruning.asked { "change" } else { "link" },
             if settling == 0 {
                 "no statement in scope would settle"
             } else {
                 "every entry of each settling statement already carries its link"
             }
         )?;
+        write_pruning(out, &plan.pruning)?;
         return Ok(());
     }
     writeln!(out)?;
@@ -363,10 +502,42 @@ fn write_plan<W: Write>(out: &mut W, plan: &Plan) -> std::io::Result<()> {
             if *n == 1 { "y" } else { "ies" }
         )?;
     }
+    write_pruning(out, &plan.pruning)?;
     for e in &plan.edits {
         writeln!(out)?;
         let name = e.path.strip_prefix(&plan.base).unwrap_or(&e.path);
         write_diff(out, &name.display().to_string(), e)?;
+    }
+    Ok(())
+}
+
+/// What `--prune-feed-links` removes and keeps.
+fn write_pruning<W: Write>(out: &mut W, p: &PruneSummary) -> std::io::Result<()> {
+    let entries = |n: usize| format!("{n} entr{}", if n == 1 { "y" } else { "ies" });
+    if !p.asked {
+        return Ok(());
+    }
+    if p.links > 0 {
+        writeln!(
+            out,
+            "feed links: remove {} from {}",
+            p.links,
+            entries(p.entries)
+        )?;
+    }
+    if p.held_back > 0 {
+        writeln!(
+            out,
+            "feed links: kept on {}, not yet settled for every feed account they post to",
+            entries(p.held_back)
+        )?;
+    }
+    if p.kept_on_continuation > 0 {
+        writeln!(
+            out,
+            "feed links: {} kept, on a tag-and-link continuation line",
+            p.kept_on_continuation
+        )?;
     }
     Ok(())
 }
@@ -431,6 +602,7 @@ mod tests {
             statement: None,
             date_tolerance: 3,
             write: true,
+            prune_feed_links: false,
         }
     }
 

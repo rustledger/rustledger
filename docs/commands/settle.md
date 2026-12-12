@@ -23,7 +23,7 @@ a unified diff per file.
 
 ```bash
 rledger settle <FILE> [--account ACCOUNT] [--statement FILE]
-               [--date-tolerance DAYS] [--write]
+               [--date-tolerance DAYS] [--prune-feed-links] [--write]
 ```
 
 | Option | Meaning |
@@ -31,6 +31,7 @@ rledger settle <FILE> [--account ACCOUNT] [--statement FILE]
 | `--account ACCOUNT` | Settle only this account's statements |
 | `--statement FILE` | Settle only the statement this statement-record file stands for, reading its lines from it. It is matched to the document by path, else by period (add `--account` when several statements share the period) |
 | `--date-tolerance DAYS` | How many days a statement line's date may be from its entry's (default 3) |
+| `--prune-feed-links` | Also remove the feed links (`^simplefin-…`) from the entries the statements settle (see below) |
 | `--write` | Add the links. Without it, `settle` prints the diff and writes nothing |
 
 See [`rledger verify`](verify.md) for how statements are written in the
@@ -105,6 +106,28 @@ assertion. If one is missing, the report shows what to add:
       2026-12-01 balance Assets:Bank:Savings  5508.68 USD
         statement: "stmt-savings-2026-11"
 ```
+
+## Removing feed links (`--prune-feed-links`)
+
+Feed entries keep their feed links (`^simplefin-…`) after they are settled,
+so a later import still recognizes them. If you do not want them once a
+statement settles the entry, `--prune-feed-links` removes them, in the same
+run and with the same dry run, diff and `--write` as the statement links:
+
+```diff
+-2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0
++2026-11-17 * "Example Corp" "Payroll" ^stmt-checking-2026-11
+```
+
+- Only entries of statements that settle lose their feed links.
+- A feed link does not say which account it belongs to, so an entry loses
+  its feed links only when it is settled for every feed account it posts to
+  (every account whose `open` has `simplefin-id:`). A transfer settled on
+  one side only keeps both feed links until the other side settles too; the
+  report says how many entries were held back.
+- Only links on the header line are removed. A feed link on a tag-and-link
+  continuation line stays, and is reported.
+- Each link goes with the blank before it; every other byte is kept.
 
 ## Exit codes
 

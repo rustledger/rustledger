@@ -5,9 +5,10 @@
 //!
 //! - `add_links`: the edited ledger parses clean, to the same directives as
 //!   before except that each requested transaction gained the link;
-//! - `edit_headers` (date, guarded flag, links): the same, except for exactly
-//!   the date, flag and links asked for, and each replacement covers only
-//!   the date or flag token;
+//! - `edit_headers` (date, guarded flag, links added and removed): the same,
+//!   except for exactly the date, flag and links asked for, and each
+//!   replacement covers only the date or flag token, or a removed link with
+//!   the blank before it;
 //! - every byte outside the replacements is unchanged;
 //! - applying an edit twice gives what applying it once gives.
 
@@ -132,7 +133,9 @@ fn test_add_links_on_generated_ledgers() {
 
 /// The header edits for `src`: on the masked transactions, a date moved
 /// forward by 0 to 7 days, a guarded flag change (`!` → `*` on even ones,
-/// `*` → `!` on odd ones) and a link; every third one only gets the link.
+/// `*` → `!` on odd ones) and a link; every third one only gets the link,
+/// and every other one also has all its own links removed (those on the
+/// header go; those on continuation lines stay).
 fn header_edits(src: &str, mask: u64) -> Vec<HeaderEdit<'static>> {
     let parsed = parse(src);
     let mut out = Vec::new();
@@ -148,6 +151,15 @@ fn header_edits(src: &str, mask: u64) -> Vec<HeaderEdit<'static>> {
             links: vec!["simplefin-x/new"],
             ..HeaderEdit::default()
         };
+        if i % 2 == 1 {
+            // Leaked: the edit borrows its links, and this test outlives
+            // every case anyway.
+            edit.remove_links = t
+                .links()
+                .iter()
+                .map(|l| &*Box::leak(l.as_str().to_string().into_boxed_str()))
+                .collect();
+        }
         if i % 3 != 0 {
             let mut date = t.date;
             for _ in 0..(mask >> (i % 61)) % 8 {
@@ -197,6 +209,9 @@ fn test_edit_headers_on_generated_ledgers() {
                 let removed = &src[s.offset..s.offset + s.removed];
                 let ok = if s.removed == 0 {
                     s.inserted.starts_with(" ^")
+                } else if s.inserted.is_empty() {
+                    let link = removed.trim_start_matches([' ', '\t']);
+                    link.starts_with('^') && !link.contains(char::is_whitespace)
                 } else if s.offset == s.at {
                     rustledger_parser::parse_date(removed).is_ok()
                 } else {
@@ -239,6 +254,17 @@ fn test_edit_headers_on_generated_ledgers() {
                     }
                     for link in &e.links {
                         t.links_mut().insert((*link).into());
+                    }
+                    for link in &outcome.links_removed {
+                        if !outcome.links_kept.contains(link) {
+                            let kept: rustledger_core::LinkSet = t
+                                .links()
+                                .iter()
+                                .filter(|l| l.as_str() != link)
+                                .cloned()
+                                .collect();
+                            t.set_links(kept);
+                        }
                     }
                 }
                 prop_assert!(

@@ -334,6 +334,7 @@ Exit codes as `verify`'s (2 also when a write is refused or fails).
 | `--account A` | only this account's statements |
 | `--statement FILE` | only the statement this statement-record file stands for |
 | `--date-tolerance N` | days a line may be from its entry (default 3) |
+| `--prune-feed-links` | also remove `^simplefin-…` links from the settled entries (only where settled for every feed account) |
 | `--write` | add the links (default: dry run) |
 
 ## config, compat, completions

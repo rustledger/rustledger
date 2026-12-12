@@ -891,7 +891,7 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq]]
-version = "3.5.2"
+version = "3.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq-proto]]

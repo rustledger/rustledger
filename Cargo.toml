@@ -223,8 +223,28 @@ pprof = { version = "0.15", features = ["flamegraph"] }
 # Data formats
 csv = "1"
 
-# HTTP
-ureq = { version = "3", features = ["json"] }
+# HTTP. Since 3.6, ureq's `rustls` feature forces aws-lc-rs as the rustls
+# crypto provider, which adds aws-lc-sys (a C build, cmake on some targets)
+# to every release target. We keep ring, the provider ureq 3.5 used: ureq
+# is built without that feature (`rustls-no-provider` + webpki roots, plus
+# the `gzip` it had by default), and each request is handed rustls' ring
+# provider explicitly: `ring_tls_config` in rustledger's
+# `cmd/price/sources/mod.rs` and in rustledger-plugin's `python/download.rs`.
+# Without it, an https request panics ("No CryptoProvider for Rustls").
+ureq = { version = "3.6", default-features = false, features = [
+  "json",
+  "gzip",
+  "rustls-no-provider",
+  "rustls-webpki-roots",
+] }
+# Only for the ring provider handed to ureq (above); the features are the
+# ones ureq itself enables on rustls, plus `ring`.
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+  "std",
+  "tls12",
+  "logging",
+] }
 
 # Compression/Archive (for Python WASI download)
 flate2 = "1"

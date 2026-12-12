@@ -21,20 +21,20 @@ Assets:Bank:Checking  ok
 
 --- ledger.beancount
 +++ ledger.beancount
-@@ -352,3 +352,3 @@
+@@ -379,3 +379,3 @@
  
 -2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
 +2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350 ^stmt-checking-2026-11
-   transacted: 2026-11-16
-@@ -387,3 +387,3 @@
+   rledger-transacted: 2026-11-16
+@@ -414,3 +414,3 @@
  
 -2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9
 +2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9 ^stmt-checking-2026-11
-   transacted: 2026-11-20
-@@ -416,3 +416,3 @@
+   rledger-transacted: 2026-11-20
+@@ -447,3 +447,3 @@
  
 -2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e
 +2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e ^stmt-checking-2026-11
-   transacted: 2026-11-25
+   rledger-transacted: 2026-11-25
 
 Dry run: nothing written. Run with --write to add these links.

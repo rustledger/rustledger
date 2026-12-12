@@ -301,13 +301,14 @@ fn missing_document(
         .unwrap_or("account")
         .to_lowercase();
     format!(
-        "no statement document{} covers {} to {}; add one first, for example:\n\n  {} document {} \"{}\" ^stmt-{leaf}-{}\n    {}: {}\n",
+        "no statement{} covers {} to {}; declare it first, for example with a `document` (a `custom \"{}\"` works too):\n\n  {} document {} \"{}\" ^stmt-{leaf}-{}\n    {}: {}\n",
         account
             .as_deref()
             .map(|a| format!(" of {a}"))
             .unwrap_or_default(),
         record.period.start,
         record.period.end,
+        settlement::CUSTOM_STATEMENT_TYPE,
         record.period.end,
         account.as_deref().unwrap_or("<ACCOUNT>"),
         shown.display(),

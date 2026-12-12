@@ -719,7 +719,7 @@ mod tests {
         s.parse().expect("date")
     }
 
-    const PENDING: &str = "; before\r\n2026-11-12 ! \"Grocer\" \"\" #food ^simplefin-c/old  ; was pending\r\n  transacted: 2026-11-12\r\n  Liabilities:Card  -42.10 USD ; card\r\n  Expenses:Food\r\n; after\r\n";
+    const PENDING: &str = "; before\r\n2026-11-12 ! \"Grocer\" \"\" #food ^simplefin-c/old  ; was pending\r\n  rledger-transacted: 2026-11-12\r\n  Liabilities:Card  -42.10 USD ; card\r\n  Expenses:Food\r\n; after\r\n";
 
     fn posted_edit(at: usize) -> HeaderEdit<'static> {
         HeaderEdit {
@@ -740,7 +740,7 @@ mod tests {
         let r = edit_headers(PENDING, &[posted_edit(at)]).expect("edit");
         assert_eq!(
             r.text,
-            "; before\r\n2026-11-14 * \"Grocer\" \"\" #food ^simplefin-c/old ^simplefin-c/new  ; was pending\r\n  transacted: 2026-11-12\r\n  Liabilities:Card  -42.10 USD ; card\r\n  Expenses:Food\r\n; after\r\n"
+            "; before\r\n2026-11-14 * \"Grocer\" \"\" #food ^simplefin-c/old ^simplefin-c/new  ; was pending\r\n  rledger-transacted: 2026-11-12\r\n  Liabilities:Card  -42.10 USD ; card\r\n  Expenses:Food\r\n; after\r\n"
         );
         assert_eq!(r.splices.len(), 3);
         assert_eq!(

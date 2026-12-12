@@ -101,10 +101,10 @@ assertion. If one is missing, the report shows what to add:
 ```text
   ^stmt-savings-2026-11  2026-11-01..2026-11-30  statements/savings-2026-11.json  balance only  would NOT settle
     balance: 5508.68 USD holds
-    issue: no closing `balance` assertion on 2026-12-01 with `statement: "stmt-savings-2026-11"`
+    issue: no closing `balance` assertion on 2026-12-01 with `rledger-statement: "stmt-savings-2026-11"`
     to add:
       2026-12-01 balance Assets:Bank:Savings  5508.68 USD
-        statement: "stmt-savings-2026-11"
+        rledger-statement: "stmt-savings-2026-11"
 ```
 
 ## Removing feed links (`--prune-feed-links`)
@@ -160,11 +160,11 @@ Assets:Bank:Checking  ok
 
 --- ledger.beancount
 +++ ledger.beancount
-@@ -337,3 +337,3 @@
+@@ -379,3 +379,3 @@
  
 -2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
 +2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350 ^stmt-checking-2026-11
-   transacted: 2026-11-16
+   rledger-transacted: 2026-11-16
 …
 
 Dry run: nothing written. Run with --write to add these links.

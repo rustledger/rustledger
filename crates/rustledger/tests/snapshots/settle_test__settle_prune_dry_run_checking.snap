@@ -23,30 +23,30 @@ feed links: kept on 2 entries, not yet settled for every feed account they post 
 
 --- ledger.beancount
 +++ ledger.beancount
-@@ -140,3 +140,3 @@
+@@ -151,3 +151,3 @@
  
 -2026-10-15 * "Example Corp" "Payroll" ^simplefin-checking/TRN-9738fff6-1b0e-4686-bae5-c9a789f5075a ^stmt-checking-2026-10
 +2026-10-15 * "Example Corp" "Payroll" ^stmt-checking-2026-10
-   transacted: 2026-10-14
-@@ -151,3 +151,3 @@
+   rledger-transacted: 2026-10-14
+@@ -162,3 +162,3 @@
  ; Transfer: settled by each account's own statement
 -2026-10-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-3b850798-3e34-42c7-ab64-2ab23f565417 ^simplefin-checking/TRN-d689dfeb-ca7a-4e6e-ac53-7cd2d69747d8 ^stmt-cashback-2026-10 ^stmt-checking-2026-10
 +2026-10-20 * "Placeholder Card Services" "Card payment" ^stmt-cashback-2026-10 ^stmt-checking-2026-10
-   transacted: 2026-10-20
-@@ -352,3 +352,3 @@
+   rledger-transacted: 2026-10-20
+@@ -379,3 +379,3 @@
  
 -2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
 +2026-11-17 * "Example Corp" "Payroll" ^stmt-checking-2026-11
-   transacted: 2026-11-16
-@@ -387,3 +387,3 @@
+   rledger-transacted: 2026-11-16
+@@ -414,3 +414,3 @@
  
 -2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9
 +2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9 ^stmt-checking-2026-11
-   transacted: 2026-11-20
-@@ -416,3 +416,3 @@
+   rledger-transacted: 2026-11-20
+@@ -447,3 +447,3 @@
  
 -2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e
 +2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e ^stmt-checking-2026-11
-   transacted: 2026-11-25
+   rledger-transacted: 2026-11-25
 
 Dry run: nothing written. Run with --write to make these changes.

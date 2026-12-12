@@ -31,7 +31,7 @@ Assets:Bank:Multi  ok
     matched: 4
     balance: 2800.00 USD holds
     balance: 640.00 EUR holds
-    account id: MC-77 agrees with `statement-id:`
+    account id: MC-77 agrees with `rledger-statement-id:`
 
 Assets:Bank:Paper  ok
   entries: 0 settled, 0 provisional, 1 unaccounted (1 before the first statement)
@@ -63,13 +63,13 @@ Assets:Broker  ok
     balance: 3262.34 USD holds
     balance: 15 AAPL holds
     balance: 3 VTI holds
-    account id: BRK-0042 agrees with `statement-id:`
+    account id: BRK-0042 agrees with `rledger-statement-id:`
 
 Assets:Business:Savings  DOES NOT VERIFY
   entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
   ^stmt-bizsavings-2026-11  2026-11-01..2026-11-30  statements/bizsavings-2026-11.json  1 line  would NOT settle
     matched: 1
-    extra:     2026-11-14     3157.00 USD  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:328
+    extra:     2026-11-14     3157.00 USD  WIRE IN CLIENT EXAMPLE LLC  ledger.beancount:355
     balance: statement 1200.00 USD, ledger 4357.00 USD, difference 3157.00 USD (tolerance 0.010)
     account id: ACT-SAVINGS agrees with `simplefin-id:`
 
@@ -88,17 +88,30 @@ Liabilities:Card:Foreign  DOES NOT VERIFY
   entries: 0 settled, 1 provisional, 1 unaccounted (1 before the first statement)
   ^stmt-foreign-2026-11  2026-11-01..2026-11-30  statements/foreign-2026-11.json  1 line  would NOT settle
     matched: 1
-    not covered: 2026-11-12      -25.00 EUR  Paris Metro  ledger.beancount:292
+    not covered: 2026-11-12      -25.00 EUR  Paris Metro  ledger.beancount:319
     balance: -130.00 USD holds
     account id: ACT-5f1e2d3c-0b9a-4c8d-9e7f-6a5b4c3d2e1f agrees with `simplefin-id:`
+
+Liabilities:Card:Generated  ok
+  entries: 2 settled, 0 provisional, 2 unaccounted (1 before the first statement)
+  ^stmt-generated-2026-10 [custom]  2026-10-01..2026-10-31  statements/generated-2026-10.json  2 lines  would settle (2 entries already linked)
+    pdf: statements/generated-2026-10.pdf
+    matched: 2
+    balance: -95.40 USD holds
+    account id: not checked, the statement names no account id
+  ^stmt-generated-2026-11 [custom]  2026-11-01..2026-11-30  statements/generated-2026-11.json  2 lines  would settle
+    pdf: private/generated-2026-11.pdf absent (pin not verifiable)
+    matched: 2
+    balance: -171.52 USD holds
+    account id: not checked, the statement names no account id
 
 Liabilities:Card:Inverted  DOES NOT VERIFY
   entries: 0 settled, 2 provisional, 0 unaccounted (1 before the first statement)
   ^stmt-inverted-2026-11  2026-11-01..2026-11-30  statements/inverted-2026-11.json  2 lines  would NOT settle
     missing:   2026-11-03      -75.20 USD  ACME HARDWARE #4 (statement line 1)
     missing:   2026-11-09      200.00 USD  PAYMENT THANK YOU (statement line 2)
-    extra:     2026-11-03       75.20 USD  ACME HARDWARE #4  ledger.beancount:248
-    extra:     2026-11-09     -200.00 USD  PAYMENT THANK YOU  ledger.beancount:267
+    extra:     2026-11-03       75.20 USD  ACME HARDWARE #4  ledger.beancount:271
+    extra:     2026-11-09     -200.00 USD  PAYMENT THANK YOU  ledger.beancount:290
     balance: statement -124.80 USD, ledger -374.40 USD, difference -249.60 USD (tolerance 0.010)
     account id: ACT-CC agrees with `simplefin-id:`
 
@@ -107,8 +120,8 @@ Liabilities:Card:Late  DOES NOT VERIFY
   ^stmt-late-2026-11  2026-11-01..2026-11-30  statements/late-2026-11.json  2 lines  would NOT settle
     matched: 1
     missing:   2026-11-10      -64.00 USD  CORNER GROCER (statement line 1)
-    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:348
-    hint: statement line 1 and ledger.beancount:348 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
+    extra:     2026-11-15      -64.00 USD  Corner Grocer  ledger.beancount:375
+    hint: statement line 1 and ledger.beancount:375 are probably the same transaction, 5 days apart — raise --date-tolerance or correct the date
     balance: -123.00 USD holds
     account id: ACT-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f agrees with `simplefin-id:`
 
@@ -118,8 +131,8 @@ Liabilities:Card:Rewards  DOES NOT VERIFY
     matched: 3
     ambiguous: 1 line(s), 2 entries:
       line   2026-11-18       -2.90 USD  METRO TRANSIT (statement line 3)
-      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:373
-      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:378
+      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:400
+      entry  2026-11-18       -2.90 USD  Metro Transit  ledger.beancount:405
     balance: statement -223.32 USD, ledger -226.22 USD, difference -2.90 USD (tolerance 0.010)
     account id: ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91 agrees with `simplefin-id:`
 
@@ -128,7 +141,7 @@ Liabilities:Card:Travel  DOES NOT VERIFY
   ^stmt-travel-2026-11  2026-11-01..2026-11-30  statements/travel-2026-11.json  5 lines  would NOT settle
     matched: 4
     missing:   2026-11-24     -312.40 USD  SKYWAY AIRLINES (statement line 5)
-    extra:     2026-11-14     -200.00 USD  Grand Hotel  ledger.beancount:312
+    extra:     2026-11-14     -200.00 USD  Grand Hotel  ledger.beancount:339
     balance: statement -1054.67 USD, ledger -942.27 USD, difference 112.40 USD (tolerance 0.010)
     account id: ACT-33353f1f-dabf-4ac0-a445-c9175b11f9c3 agrees with `simplefin-id:`
 
@@ -144,7 +157,7 @@ Liabilities:Loan:Auto  DOES NOT VERIFY
     account id: ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060 agrees with `simplefin-id:`
   chain: ^stmt-loan-2026-11 opens at -8600.12 USD, ^stmt-loan-2026-10 closed at -8625.12 USD (difference 25.00)
 
-12 of 20 statement(s) would settle; 9 account(s) do not verify.
+14 of 22 statement(s) would settle; 9 account(s) do not verify.
 
 ^stmt-checking-2026-11: link 3 entries
 ^stmt-holiday-2026-09: link 1 entry
@@ -155,123 +168,134 @@ Liabilities:Loan:Auto  DOES NOT VERIFY
 ^stmt-share-2026-10: link 1 entry
 ^stmt-broker-2026-11: link 3 entries
 ^stmt-cashback-2026-11: link 10 entries
+^stmt-generated-2026-11: link 2 entries
 
 --- ledger.beancount
 +++ ledger.beancount
-@@ -96,3 +96,3 @@
+@@ -99,3 +99,3 @@
  
 -2026-09-15 * "Holiday club deposit"
 +2026-09-15 * "Holiday club deposit" ^stmt-holiday-2026-09
    Assets:Bank:HolidayClub  25.00 USD
-@@ -202,3 +202,3 @@
+@@ -217,3 +217,3 @@
  
 -2026-10-31 * "Sample Credit Union" "Dividend"
 +2026-10-31 * "Sample Credit Union" "Dividend" ^stmt-share-2026-10
    Assets:Bank:ShareSavings  0.60 USD
-@@ -241,3 +241,3 @@
+@@ -264,3 +264,3 @@
  ; Boundary: bought on October's last day, posted November 1, so it is November's
 -2026-11-01 * "Online Marketplace" "" ^simplefin-cashback/TRN-9c210035-32c2-4ba0-8282-10a97d9d0111
 +2026-11-01 * "Online Marketplace" "" ^simplefin-cashback/TRN-9c210035-32c2-4ba0-8282-10a97d9d0111 ^stmt-cashback-2026-11
-   transacted: 2026-10-31
-@@ -253,3 +253,3 @@
+   rledger-transacted: 2026-10-31
+@@ -276,3 +276,3 @@
  ; A buy: the cash leg and the security leg are both on the statement
 -2026-11-03 * "Buy 5 AAPL"
 +2026-11-03 * "Buy 5 AAPL" ^stmt-broker-2026-11
    Assets:Broker  5 AAPL {200.00 USD}
-@@ -257,3 +257,3 @@
+@@ -280,3 +280,3 @@
  
 -2026-11-04 * "Cafe Lumiere" ""
 +2026-11-04 * "Cafe Lumiere" "" ^stmt-multi-2026-11
    Assets:Bank:Multi  -45.00 EUR
-@@ -271,3 +271,3 @@
+@@ -294,3 +294,3 @@
+ 
+-2026-11-09 * "Taco Truck" ""
++2026-11-09 * "Taco Truck" "" ^stmt-generated-2026-11
+   Liabilities:Card:Generated  -12.75 USD
+@@ -298,3 +298,3 @@
  
 -2026-11-10 * "Example Corp" "Payroll"
 +2026-11-10 * "Example Corp" "Payroll" ^stmt-multi-2026-11
    Assets:Bank:Multi  2000.00 USD
-@@ -275,3 +275,3 @@
+@@ -302,3 +302,3 @@
  
 -2026-11-12 * "City Utilities" "" ^simplefin-cashback/TRN-0586ee7e-ad68-40d6-842e-394227afee00
 +2026-11-12 * "City Utilities" "" ^simplefin-cashback/TRN-0586ee7e-ad68-40d6-842e-394227afee00 ^stmt-cashback-2026-11
-   transacted: 2026-11-10
-@@ -280,3 +280,3 @@
+   rledger-transacted: 2026-11-10
+@@ -307,3 +307,3 @@
  
 -2026-11-12 * "Corner Grocer" "" ^simplefin-cashback/TRN-f17646c3-a162-4a4d-9ac5-74254714dcd9
 +2026-11-12 * "Corner Grocer" "" ^simplefin-cashback/TRN-f17646c3-a162-4a4d-9ac5-74254714dcd9 ^stmt-cashback-2026-11
-   transacted: 2026-11-12
-@@ -300,3 +300,3 @@
+   rledger-transacted: 2026-11-12
+@@ -327,3 +327,3 @@
  
 -2026-11-13 * "Rainy Day Savings" "Interest" ^simplefin-savings/TRN-e517cfb5-a0c0-4401-b920-8aa0ac8a0c19
 +2026-11-13 * "Rainy Day Savings" "Interest" ^simplefin-savings/TRN-e517cfb5-a0c0-4401-b920-8aa0ac8a0c19 ^stmt-savings-2026-11
-   transacted: 2026-11-12
-@@ -332,3 +332,3 @@
+   rledger-transacted: 2026-11-12
+@@ -359,3 +359,3 @@
  
 -2026-11-15 * "Taco Truck" "" ^simplefin-cashback/TRN-13a8c34f-472a-44c7-b81f-e20915b542a6
 +2026-11-15 * "Taco Truck" "" ^simplefin-cashback/TRN-13a8c34f-472a-44c7-b81f-e20915b542a6 ^stmt-cashback-2026-11
-   transacted: 2026-11-15
-@@ -337,3 +337,3 @@
+   rledger-transacted: 2026-11-15
+@@ -364,3 +364,3 @@
  
 -2026-11-15 * "Holiday club deposit"
 +2026-11-15 * "Holiday club deposit" ^stmt-holiday-2026-11
    Assets:Bank:HolidayClub  25.00 USD
-@@ -342,3 +342,3 @@
+@@ -369,3 +369,3 @@
  ; Both legs of the conversion are statement lines, one per currency
 -2026-11-15 * "Convert USD to EUR"
 +2026-11-15 * "Convert USD to EUR" ^stmt-multi-2026-11
    Assets:Bank:Multi  -200.00 USD
-@@ -352,3 +352,3 @@
+@@ -379,3 +379,3 @@
  
 -2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
 +2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350 ^stmt-checking-2026-11
-   transacted: 2026-11-16
-@@ -357,3 +357,3 @@
+   rledger-transacted: 2026-11-16
+@@ -384,3 +384,3 @@
  
 -2026-11-17 * "Buy 3 VTI"
 +2026-11-17 * "Buy 3 VTI" ^stmt-broker-2026-11
    Assets:Broker  3 VTI {250.00 USD}
-@@ -361,3 +361,3 @@
+@@ -388,3 +388,3 @@
  
 -2026-11-18 * "Cloudnet" "" ^simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0
 +2026-11-18 * "Cloudnet" "" ^simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0 ^stmt-cashback-2026-11
-   transacted: 2026-11-17
-@@ -387,3 +387,3 @@
+   rledger-transacted: 2026-11-17
+@@ -414,3 +414,3 @@
  
 -2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9
 +2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9 ^stmt-checking-2026-11 ^stmt-cashback-2026-11
-   transacted: 2026-11-20
-@@ -392,3 +392,3 @@
+   rledger-transacted: 2026-11-20
+@@ -419,3 +419,3 @@
  
 -2026-11-20 * "Deposit"
 +2026-11-20 * "Deposit" ^stmt-paper-2026-11
    Assets:Bank:Paper  10.00 USD
-@@ -411,3 +411,3 @@
+@@ -428,3 +428,3 @@
+ 
+-2026-11-21 * "Cloudnet" ""
++2026-11-21 * "Cloudnet" "" ^stmt-generated-2026-11
+   Liabilities:Card:Generated  -63.37 USD
+@@ -442,3 +442,3 @@
  
 -2026-11-23 * "Bean There Coffee" "" ^simplefin-cashback/TRN-a50f2c53-3e1f-49da-9029-dea60cdfe6d3
 +2026-11-23 * "Bean There Coffee" "" ^simplefin-cashback/TRN-a50f2c53-3e1f-49da-9029-dea60cdfe6d3 ^stmt-cashback-2026-11
-   transacted: 2026-11-23
-@@ -416,3 +416,3 @@
+   rledger-transacted: 2026-11-23
+@@ -447,3 +447,3 @@
  
 -2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e
 +2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e ^stmt-checking-2026-11 ^stmt-savings-2026-11
-   transacted: 2026-11-25
-@@ -422,3 +422,3 @@
+   rledger-transacted: 2026-11-25
+@@ -453,3 +453,3 @@
  ; Identical pair: two same-day coffees of the same amount, both on the statement
 -2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8
 +2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-4a14f81f-091d-4a7e-921c-0f4001d447a8 ^stmt-cashback-2026-11
-   transacted: 2026-11-26
-@@ -427,3 +427,3 @@
+   rledger-transacted: 2026-11-26
+@@ -458,3 +458,3 @@
  
 -2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-09471921-7c35-4d83-a063-6e5955ca25ed
 +2026-11-26 * "Bean There Coffee" "" ^simplefin-cashback/TRN-09471921-7c35-4d83-a063-6e5955ca25ed ^stmt-cashback-2026-11
-   transacted: 2026-11-26
-@@ -432,3 +432,3 @@
+   rledger-transacted: 2026-11-26
+@@ -463,3 +463,3 @@
  
 -2026-11-28 * "Demo Brokerage" "Dividend AAPL"
 +2026-11-28 * "Demo Brokerage" "Dividend AAPL" ^stmt-broker-2026-11
    Assets:Broker  12.34 USD
-@@ -436,3 +436,3 @@
+@@ -467,3 +467,3 @@
  
 -2026-11-30 * "Taco Truck" "" ^simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c
 +2026-11-30 * "Taco Truck" "" ^simplefin-cashback/TRN-0547353f-9c8c-4226-877c-7f0e0989604c ^stmt-cashback-2026-11
-   transacted: 2026-11-28
+   rledger-transacted: 2026-11-28
 
 Dry run: nothing written. Run with --write to add these links.

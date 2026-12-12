@@ -33,7 +33,7 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
           "extra": [],
           "by_sum": [
             {
-              "location": "ledger.beancount:203",
+              "location": "ledger.beancount:218",
               "date": "2026-10-31",
               "amount": "0.60",
               "commodity": "USD",

@@ -182,7 +182,7 @@ fn test_settle_write_links_exactly_the_settled_entries() {
     assert!(expected.len() > 10, "{expected:?}");
 
     let out = stdout(&run("settle", &ledger, &["--write"]), 1);
-    assert!(out.contains("Wrote 25 link(s) to 1 file(s)"), "{out}");
+    assert!(out.contains("Wrote 27 link(s) to 1 file(s)"), "{out}");
     assert!(out.contains("every entry linked; no new error"), "{out}");
 
     // Exactly the expected header lines changed, each by its links only.
@@ -348,7 +348,7 @@ fn test_settle_reports_a_missing_closing_balance_to_add() {
     let (dir, ledger) = fixture_copy();
     let text = std::fs::read_to_string(&ledger).expect("read");
     let without = text.replace(
-        "2026-12-01 balance Assets:Bank:Savings  5508.68 USD\n  statement: \"stmt-savings-2026-11\"\n",
+        "2026-12-01 balance Assets:Bank:Savings  5508.68 USD\n  rledger-statement: \"stmt-savings-2026-11\"\n",
         "",
     );
     assert_ne!(without, text);
@@ -364,7 +364,7 @@ fn test_settle_reports_a_missing_closing_balance_to_add() {
     );
     assert!(
         out.contains(
-            "    to add:\n      2026-12-01 balance Assets:Bank:Savings  5508.68 USD\n        statement: \"stmt-savings-2026-11\"\n"
+            "    to add:\n      2026-12-01 balance Assets:Bank:Savings  5508.68 USD\n        rledger-statement: \"stmt-savings-2026-11\"\n"
         ),
         "{out}"
     );
@@ -376,7 +376,7 @@ fn test_settle_reports_a_missing_document_to_add() {
     let (dir, ledger) = fixture_copy();
     let text = std::fs::read_to_string(&ledger).expect("read");
     let without = text.replace(
-        "2026-11-30 document Assets:Bank:Savings \"statements/savings-2026-11.json\" ^stmt-savings-2026-11\n  statement-start: 2026-11-01\n",
+        "2026-11-30 document Assets:Bank:Savings \"statements/savings-2026-11.json\" ^stmt-savings-2026-11\n  rledger-statement-start: 2026-11-01\n",
         "",
     );
     assert_ne!(without, text);
@@ -396,7 +396,7 @@ fn test_settle_reports_a_missing_document_to_add() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "  2026-11-30 document Assets:Bank:Savings \"statements/savings-2026-11.json\" ^stmt-savings-2026-11\n    statement-start: 2026-11-01"
+            "  2026-11-30 document Assets:Bank:Savings \"statements/savings-2026-11.json\" ^stmt-savings-2026-11\n    rledger-statement-start: 2026-11-01"
         ),
         "{stderr}"
     );

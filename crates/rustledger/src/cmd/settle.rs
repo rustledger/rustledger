@@ -587,9 +587,9 @@ mod tests {
              2026-01-01 open Income:Other\n\n\
              2026-11-10 * \"In main\"\n  Assets:Bank  10.00 USD\n  Income:Other\n\n\
              2026-11-30 document Assets:Bank \"statements/bank-2026-11.json\" ^stmt-bank-2026-11\n  \
-               statement-start: 2026-11-01\n\n\
+               rledger-statement-start: 2026-11-01\n\n\
              2026-12-01 balance Assets:Bank  30.00 USD\n  \
-               statement: \"stmt-bank-2026-11\"\n",
+               rledger-statement: \"stmt-bank-2026-11\"\n",
         )
         .unwrap();
         main

@@ -28,10 +28,10 @@
 //! A malformed value, or one that asks for zero cases, panics rather than
 //! running a property zero times and passing.
 
+use parking_lot::Mutex;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 pub use proptest::test_runner::Config as ProptestConfig;
 use proptest::test_runner::FileFailurePersistence;
@@ -175,7 +175,7 @@ pub fn config_with(
 /// property test failed Miri's leak check at exit.
 fn leak_path(path: String) -> &'static str {
     static PATHS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut paths = PATHS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut paths = PATHS.lock();
     if let Some(&leaked) = paths.iter().find(|p| **p == path) {
         return leaked;
     }

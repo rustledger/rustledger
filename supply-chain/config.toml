@@ -98,10 +98,6 @@ criteria = "safe-to-deploy"
 version = "0.2.22"
 criteria = "safe-to-deploy"
 
-[[exemptions.arbitrary]]
-version = "1.5.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.archery]]
 version = "1.2.3"
 criteria = "safe-to-deploy"
@@ -116,10 +112,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.backtrace-ext]]
 version = "0.2.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.base64]]
-version = "0.23.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.bigdecimal]]
@@ -276,10 +268,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.equivalent]]
 version = "1.0.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.errno]]
-version = "0.3.15"
 criteria = "safe-to-deploy"
 
 [[exemptions.error-code]]
@@ -642,10 +630,6 @@ criteria = "safe-to-deploy"
 version = "0.10.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.rand_xorshift]]
-version = "0.5.0"
-criteria = "safe-to-run"
-
 [[exemptions.rand_xoshiro]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
@@ -891,7 +875,7 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq]]
-version = "3.5.2"
+version = "3.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq-proto]]

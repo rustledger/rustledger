@@ -132,6 +132,7 @@ glob.workspace = true
 # deep review of #1801).
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 ureq.workspace = true
+rustls.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

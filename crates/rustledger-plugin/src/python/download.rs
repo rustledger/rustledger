@@ -74,6 +74,29 @@ pub fn ensure_runtime() -> Result<PathBuf, PythonError> {
     Ok(wasm_path)
 }
 
+/// The TLS settings for the download: ureq's defaults, with rustls' ring
+/// crypto provider. ureq is built without its `rustls` feature, which since
+/// 3.6 forces aws-lc-rs (a C build) on every target (see the `ureq` entry in
+/// the workspace `Cargo.toml`), so it has no provider of its own and an
+/// https request without this one panics.
+///
+/// Deliberate copy of `ring_tls_config` in rustledger's
+/// `cmd/price/sources/mod.rs`, which this crate cannot call. Change both
+/// together, until the two share an HTTP helper.
+///
+/// rustls 0.23.48 deprecated its ring provider ("no support for
+/// post-quantum algorithms"): ring has no hybrid post-quantum key exchange.
+/// It is the provider every release so far has shipped (ureq 3.5 chose it
+/// internally); moving to aws-lc-rs, which has it, is a separate decision.
+#[allow(deprecated)]
+fn ring_tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .build()
+}
+
 /// Download and extract the Python WASI runtime.
 fn download_and_extract() -> Result<(), PythonError> {
     let cache = cache_dir()?;
@@ -86,6 +109,9 @@ fn download_and_extract() -> Result<(), PythonError> {
     // `python.wasm` while it was still being written (#2500 review).
     let zip_path = cache.join(format!("download.zip.tmp.{}", std::process::id()));
     let mut response = ureq::get(DOWNLOAD_URL)
+        .config()
+        .tls_config(ring_tls_config())
+        .build()
         .call()
         .map_err(|e| PythonError::Download(format!("HTTP request failed: {e}")))?;
 

@@ -610,6 +610,7 @@ pub(crate) fn http_get(
 ) -> Result<HttpReply> {
     let mut request = ureq::get(url)
         .config()
+        .tls_config(ring_tls_config())
         .timeout_global(request_limit(timeout))
         .http_status_as_error(false)
         .build()
@@ -624,6 +625,30 @@ pub(crate) fn http_get(
         .read_to_string()
         .map_err(|e| request_error(e, timeout))?;
     Ok(HttpReply { status, body })
+}
+
+/// The TLS settings [`http_get`] gives ureq: its defaults, with rustls'
+/// ring crypto provider. ureq is built without its `rustls` feature, which
+/// since 3.6 forces aws-lc-rs (a C build) on every target (see the `ureq`
+/// entry in the workspace `Cargo.toml`), so it has no provider of its own
+/// and an https request without this one panics.
+///
+/// Deliberate copy: rustledger-plugin's `python/download.rs` builds the
+/// same settings for its one download, because this crate's `http_get` is
+/// out of its reach. Change both together, until the two share an HTTP
+/// helper.
+///
+/// rustls 0.23.48 deprecated its ring provider ("no support for
+/// post-quantum algorithms"): ring has no hybrid post-quantum key exchange.
+/// It is the provider every release so far has shipped (ureq 3.5 chose it
+/// internally); moving to aws-lc-rs, which has it, is a separate decision.
+#[allow(deprecated)]
+fn ring_tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .build()
 }
 
 /// The longest timeout [`http_get`] applies: 100 years. ureq adds the

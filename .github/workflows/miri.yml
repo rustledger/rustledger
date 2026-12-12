@@ -6,7 +6,8 @@
 # are miri-compatible; WASM/FFI crates and fs/wasmtime-heavy crates are
 # excluded because miri can't run their targets.
 #
-# Memory model: Stacked Borrows (miri's default). Scoped to the rowan-free
+# Memory model: Stacked Borrows (miri's default; rkyv archive tests run under
+# Tree Borrows, see the step after the main run). Scoped to the rowan-free
 # crates because rowan's `ThinArc` green tree trips miri under BOTH Stacked
 # Borrows AND Tree Borrows (a known, open aliasing-model question, not a rowan
 # bug), so no memory-model flag fixes it. See the run step below for the full
@@ -99,7 +100,7 @@ jobs:
       #   `PROPTEST_CASES` was ignored when this skip was written: every
       #   binary called `ProptestConfig::with_cases(N)`, whose literal
       #   overwrites the env-derived default. Property tests now take their
-      #   config from `rustledger_proptest::config!`, which honours it, so a
+      #   config from `rustledger_proptest::config!`, which honors it, so a
       #   low count under Miri is possible; that switch has not been made.
       #
       #   Filtering by test NAME misses four properties that are not `prop_*`
@@ -169,12 +170,60 @@ jobs:
           # permits host clock/entropy access and does not weaken miri's
           # UB/aliasing checks, which is what this job is for.
           MIRIFLAGS: -Zmiri-symbolic-alignment-check -Zmiri-strict-provenance -Zmiri-disable-isolation
+      # rkyv archives cannot run under Stacked Borrows. A relative pointer is
+      # followed from a reference to the 4-byte offset field alone
+      # (`ArchivedVec::verify` calls `self.ptr.as_ptr_wrapping()`), so the
+      # pointer it yields carries a tag covering only those 4 bytes, and the
+      # first read of the pointee (elsewhere in the same buffer) is reported
+      # as UB. Every archive holding a `Vec`, an out-of-line string or a `Box`
+      # does this, which is the whole load cache. rkyv treats it as a known
+      # limitation of Stacked Borrows rather than a bug
+      # (https://github.com/rkyv/rkyv/issues/436, closed: "rkyv can't
+      # feasibly support stacked borrows"), and runs its own Miri CI under
+      # `-Zmiri-tree-borrows` only. No rkyv release changes it (0.8.18).
+      #
+      # So the tests that access an rkyv archive carry
+      # `#[cfg_attr(miri, ignore = "rkyv#436: ...")]`, which the step above
+      # skips, and this step runs exactly those under Tree Borrows, the model
+      # rkyv supports. Every other test stays on Stacked Borrows. The list is
+      # derived from the marker, so a newly marked test is picked up without
+      # editing this file. Marked tests also run natively in ci.yml.
+      #
+      # Revisit when rkyv supports Stacked Borrows, or Miri makes Tree
+      # Borrows its default: then drop the markers and this step.
+      - name: Run Miri (Tree Borrows) on ${{ matrix.crate }}'s rkyv archive tests
+        run: |
+          set -euo pipefail
+          crate="${{ matrix.crate }}"
+          # The first fn after each `ignore = "rkyv#436` marker, however
+          # rustfmt wraps the attribute. libtest filters match by substring;
+          # the names are unique in the crate.
+          mapfile -t tests < <(find "crates/$crate/src" -name '*.rs' -exec awk '
+            /ignore = "rkyv#436/ { marked = 1; next }
+            marked && match($0, /^ *fn [A-Za-z0-9_]+/) {
+              name = substr($0, RSTART, RLENGTH); sub(/^ *fn /, "", name)
+              print name; marked = 0
+            }' {} + | sort -u)
+          if [ "${#tests[@]}" -eq 0 ]; then
+            echo "no rkyv#436-marked tests in $crate"
+            exit 0
+          fi
+          echo "running under Tree Borrows: ${tests[*]}"
+          rc=0
+          timeout --signal=INT 600 cargo +nightly miri test \
+            --package "$crate" --all-features --lib -- --ignored "${tests[@]}" || rc=$?
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 130 ]; then
+            echo "::error::Miri (Tree Borrows) exceeded 10 minutes on $crate's rkyv tests."
+          fi
+          exit "$rc"
+        env:
+          MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check -Zmiri-strict-provenance -Zmiri-disable-isolation
       - name: Summary
         run: |
           {
             echo "## Miri: ${{ matrix.crate }}"
             echo ""
-            echo "Memory model: Stacked Borrows (miri default)."
+            echo "Memory model: Stacked Borrows (miri default), except the tests that access an rkyv archive, which run under Tree Borrows (rkyv#436: relative pointers are incompatible with Stacked Borrows)."
             echo ""
             echo "Excluded crates — rowan's ThinArc is miri-incompatible under Stacked AND Tree Borrows: rustledger-parser, rustledger-query."
             echo ""

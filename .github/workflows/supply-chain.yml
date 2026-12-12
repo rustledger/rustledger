@@ -77,7 +77,7 @@ jobs:
         with:
           toolchain: 1.100.1 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-cyclonedx@0.5.10 # same pin as release-build.yml
       - name: Generate SBOM (CycloneDX)

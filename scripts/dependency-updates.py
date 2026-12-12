@@ -63,6 +63,8 @@ USER_AGENT = "rustledger-dependency-updates (+https://github.com/rustledger/rust
 # one pin that drifted apart, is reported as an error rather than skipped.
 PINS: list[tuple[str, str, str, str, str]] = [
     ("Rust toolchain", "rust-toolchain.toml", r'channel\s*=\s*"([0-9.]+)"', "rust", ""),
+    ("rustup-init (rust-toolchain action)", ".github/actions/rust-toolchain/install.sh",
+     r"^RUSTUP_VERSION=([0-9.]+)", "rustup", ""),
     ("Node (.nvmrc)", ".nvmrc", r"^v?([0-9][0-9.]*)\s*$", "node", ""),
     ("hledger (bench)", ".github/bench/install-tools.sh", r"^HLEDGER_VERSION=([0-9.]+)", "github", "simonmichael/hledger"),
     ("ledger (bench)", ".github/bench/install-tools.sh", r"^LEDGER_VERSION=([0-9.]+)", "github", "ledger/ledger"),
@@ -396,6 +398,12 @@ def latest_for(kind: str, ident: str) -> str:
         if not m:
             raise CheckError("no [pkg.rust] version in channel-rust-stable.toml")
         return m.group(1)
+    if kind == "rustup":
+        text = http_text("https://static.rust-lang.org/rustup/release-stable.toml")
+        m = re.search(r"^version\s*=\s*['\"]([0-9.]+)", text, flags=re.M)
+        if not m:
+            raise CheckError("no version in rustup/release-stable.toml")
+        return m.group(1)
     raise CheckError(f"unknown source kind {kind}")
 
 
@@ -424,9 +432,10 @@ def check_pins() -> Section:
             continue
         if is_newer(latest, cur):
             sec.rows.append([label, f"`{rel}`", cur, latest, bump_kind(cur, latest)])
-    sec.notes.append("Bumped by hand, never automatically: the Rust toolchain in lockstep with every "
-                     "workflow `toolchain:` pin (AGENTS.md \"Toolchain Bumps\"), the benchmark tools "
-                     "with their SHA-256 (`.github/bench/install-tools.sh`).")
+    sec.notes.append("Bumped by hand, never automatically: the Rust toolchain in lockstep with "
+                     "`flake.nix`'s `toolchainHash` (AGENTS.md \"Toolchain Bumps\"), rustup-init with "
+                     "its SHA-256 digests (`.github/actions/rust-toolchain/install.sh`), the benchmark "
+                     "tools with theirs (`.github/bench/install-tools.sh`).")
     return sec
 
 
@@ -575,13 +584,13 @@ def self_test() -> int:
     yml = {"a.yml": "\n".join([
         "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
         "        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5 — MUST match",
-        "      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable",
+        "      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2",
         "      - uses: ./.github/actions/local",
         "      - uses: docker://alpine:3",
         "      - uses: actions/checkout@v4",
     ])}
     pins = parse_action_pins(yml)
-    check(set(pins) == {"actions/checkout", "github/codeql-action", "dtolnay/rust-toolchain"},
+    check(set(pins) == {"actions/checkout", "github/codeql-action", "Swatinem/rust-cache"},
           "actions: SHA pins found, sub-path actions folded into their repo, local/docker/tag refs ignored")
     check(pins["github/codeql-action"] == {"915412ff23e8b7659517e607487dbeae018f2934": {"v4.39.5"}},
           "actions: the comment's first token is the tag")

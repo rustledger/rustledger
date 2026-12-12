@@ -89,6 +89,7 @@ jobs:
               - '**/Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
+              - '.github/actions/rust-toolchain/**'
               - 'crates/**'
               - 'tests/**'
               - 'spec/**'
@@ -121,9 +122,7 @@ jobs:
       pull-requests: write # the PR comment (pull_request only)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.1 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: ./.github/actions/rust-toolchain
       # Note: rust-cache intentionally omitted to avoid LGPL-3.0 license check failure.
       # The dependency-review workflow runs from the base branch, so adding LGPL-3.0 to
       # allow-licenses in this PR won't take effect until merged. Nightly builds don't
@@ -1667,9 +1666,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: 1.100.1 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
           # plugin_conformance builds its WASM plugin and importer guests.
           targets: wasm32-unknown-unknown
       # rust-cache intentionally omitted — see the note on the
@@ -1860,9 +1858,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.1 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: ./.github/actions/rust-toolchain
       # rust-cache intentionally omitted; see the note on the
       # compatibility-test job (LGPL-3.0 license-check interaction).
       - name: Set up Python
@@ -2011,9 +2007,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.1 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: ./.github/actions/rust-toolchain
       # rust-cache intentionally omitted; see the note on the
       # compatibility-test job (LGPL-3.0 license-check interaction).
       - name: Set up Python
@@ -2108,9 +2102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.1 # pinned stable; bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+      - uses: ./.github/actions/rust-toolchain
       # rust-cache intentionally omitted; see the note on the
       # compatibility-test job (LGPL-3.0 license-check interaction).
       # Same cache, key and fetch as the compatibility-test job.

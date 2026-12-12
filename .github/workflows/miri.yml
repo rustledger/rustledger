@@ -50,17 +50,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # nightly
+      - uses: ./.github/actions/rust-toolchain
         with:
           toolchain: nightly
           components: miri
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: miri
-      # `+nightly` is required: the repo's rust-toolchain.toml pins `stable`,
-      # which otherwise overrides the nightly installed above, and miri only
-      # exists on nightly (bare `cargo miri` resolves to stable and fails with
-      # "the 'miri' component ... is not available for the 'stable' toolchain").
+      # The repo's rust-toolchain.toml pins stable, which would override the
+      # nightly installed above, and miri only exists on nightly (bare `cargo
+      # miri` on stable fails with "the 'miri' component ... is not available
+      # for the 'stable' toolchain"). The toolchain action exports
+      # RUSTUP_TOOLCHAIN=nightly, which beats the file; `+nightly` says so again
+      # at each call.
       - name: Setup Miri
         run: cargo +nightly miri setup
       # Scoped to the rowan-free crates. rustledger-parser and rustledger-query

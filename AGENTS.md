@@ -612,30 +612,40 @@ Two supporting rules from the same review:
 
 ## Toolchain Bumps
 
-CI pins an explicit stable version instead of floating (`toolchain: 1.100.1`
-at every site that previously said `stable`; the MSRV job and the
-nightly-based jobs keep their own separate pins), after a floating-`stable`
-release broke every open PR overnight (#1745: new lints plus a
-debug-frame-size change that overflowed the BQL parser's test-thread
-stack). To bump:
+CI pins an explicit stable version instead of floating, after a
+floating-`stable` release broke every open PR overnight (#1745: new lints
+plus a debug-frame-size change that overflowed the BQL parser's test-thread
+stack). The pin lives in **one** CI place, `rust-toolchain.toml`: every
+workflow installs Rust with the in-repo composite action
+`.github/actions/rust-toolchain`, which with no `toolchain:` input installs
+the channel that file names. Only jobs that deliberately run something else
+pass `toolchain:` (the MSRV job, `"1.97"` in `quality.yml`; the nightly
+miri and fuzz jobs), and the action exports `RUSTUP_TOOLCHAIN` for them so
+it beats the file. Never add `toolchain: <stable version>` to a workflow:
+a second copy of the version is what once let the two drift apart and
+strand wasm targets on the wrong install (#1751: every wasip2 job failed
+with "can't find crate for `std`"). To bump:
 
-1. Update the version in **all three places in lockstep**: every
-   stable-channel `toolchain:` pin in `.github/workflows/*.yml` (grep for the
-   `pinned stable` comment; leave MSRV/nightly pins alone),
-   `rust-toolchain.toml`'s `channel`, and `toolchainHash` in `flake.nix`.
-   The flake reads its channel from `rust-toolchain.toml`; the hash is that
-   channel's manifest hash, and a stale one fails evaluation with the right
-   value in the error. (An MSRV bump likewise updates `msrvHash`.)
-   rustup's file-based override beats the workflow-installed toolchain, so
-   splitting them silently strands wasm targets on the wrong install (#1751 — every wasip2 job failed with "can't find crate for
-   `std`").
+1. Update `rust-toolchain.toml`'s `channel` and `toolchainHash` in
+   `flake.nix` together. The flake reads its channel from
+   `rust-toolchain.toml`; the hash is that channel's manifest hash, and a
+   stale one fails evaluation with the right value in the error. (An MSRV
+   bump updates the `toolchain:` of the MSRV job in `quality.yml`, its job
+   name, and `msrvHash`.)
 1. Before pushing, run clippy + the full test suite under the NEW version
    (`rustup toolchain install <ver>`, `RUSTUP_TOOLCHAIN=<ver> cargo clippy
    --all-features --all-targets -- -D warnings`) and under the nix-pinned
    MSRV (`nix develop .#msrv`). New-lint fixes and behavioral breakage land in the bump PR itself.
-1. Note that workflow-only PRs skip the component-build jobs via the
-   `should_build` path gate — a toolchain bump PR should touch a Rust file
-   (or dispatch the jobs manually) so the gated jobs actually validate it.
+1. `rust-toolchain.toml` and `.github/actions/rust-toolchain/` are in the
+   `should_build` path gate (and the other workflows' gates that list the
+   toolchain file), so a bump PR runs the gated build jobs. A PR that
+   changes only other workflow files still skips them: touch a Rust file
+   or dispatch the jobs manually so they actually validate it.
+
+The action also installs rustup itself where it is missing (a bare
+container), from `rustup-init` checked against SHA-256 digests pinned in
+`.github/actions/rust-toolchain/install.sh`; the comment there says how to
+bump them, and the nightly dependency report flags a newer rustup.
 
 ## Common Patterns
 

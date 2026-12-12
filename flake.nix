@@ -171,7 +171,7 @@
             # and `actions/setup-node` reads the same file, so a Node bump stays
             # the one-line `.nvmrc` edit instead of a second pin to keep in step.
             nodejs = pkgs."nodejs_${lib.strings.trim (builtins.readFile ./.nvmrc)}";
-            npmDepsHash = "sha256-12Pi+fq/nVvedVZfKt+0ms5IOWt4VPYvF6kLho+lgIU=";
+            npmDepsHash = "sha256-rNRGkXZmTfEJ9c6TzP7uqLXQ5Mf8KpHsosfb9XIdkBA=";
 
             # esbuild's npm postinstall downloads a prebuilt binary for the host
             # platform, and the build sandbox has no network. Skip install scripts

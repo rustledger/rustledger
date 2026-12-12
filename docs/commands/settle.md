@@ -69,11 +69,16 @@ an included file only when one of its entries needs a link.
 `--write` changes every file or none, the way `rledger split` and `merge`
 do:
 
-- It copies each file it will change into a backup directory,
-  `.rledger-backup/<time>-settle/` next to the ledger, and says where. The
-  `.rledger-backup/` folder ignores itself in git (it holds a `.gitignore`
-  with `*`, written whenever it is missing; an existing one is kept), so
-  backups never show up as untracked files in a ledger kept in git.
+- If git can restore every file it will change (each one is tracked and
+  identical to `HEAD` in both the index and the worktree), it writes no
+  backup and says how to undo instead:
+  `originals are in git (HEAD <sha>); undo with: git checkout -- <files>`.
+  Otherwise (a file is untracked or modified, there is no git repository,
+  or git cannot run) it copies each file it will change into a backup
+  directory, `.rledger-backup/<time>-settle/` next to the ledger, and says
+  where. The `.rledger-backup/` folder ignores itself in git (it holds a
+  `.gitignore` with `*`, written whenever it is missing; an existing one is
+  kept), so backups never show up as untracked files.
 - It writes each new file to a temporary file next to the original, with
   the original's permissions.
 - It checks that no file changed on disk since `settle` loaded it (by

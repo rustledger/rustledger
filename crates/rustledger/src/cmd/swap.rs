@@ -2,8 +2,15 @@
 //! one commit point. Shared by `rledger split` / `merge` (`restructure`) and
 //! `rledger settle`, which replaces existing files only (every write is one
 //! of the plan's originals): a rename that fails part way restores the
-//! originals already replaced from the backup, so no run leaves a ledger half
+//! originals already replaced, so no run leaves a ledger half
 //! written.
+//!
+//! Backups only when git cannot restore the originals (decision 60): when
+//! every original is tracked and identical to `HEAD` in the index and the
+//! worktree, no backup is written and [`Applied::git_undo`] says how to undo
+//! with `git checkout`; otherwise the originals are copied into the
+//! self-ignoring `.rledger-backup/` first. Either way the write's own rollback
+//! restores the originals from the plan's bytes.
 //!
 //! The originals that will change are copied into a backup directory first.
 //! Then every new file is written to a temporary name next to its target.
@@ -80,8 +87,13 @@ pub fn occupied(path: &Path) -> bool {
 /// Where the backup went.
 #[derive(Debug)]
 pub struct Applied {
-    /// `None` when the plan replaced and removed nothing.
+    /// Where the originals were backed up: `None` when the plan replaced and
+    /// removed nothing, or when git can restore every original.
     pub backup_dir: Option<PathBuf>,
+    /// When git can restore every original (so no backup was written): how
+    /// to undo the write, `originals are in git (HEAD <sha>); undo with: git
+    /// checkout -- <files>`.
+    pub git_undo: Option<String>,
     /// Files the plan should have removed and could not, with why.
     pub not_removed: Vec<(PathBuf, std::io::Error)>,
 }
@@ -179,6 +191,7 @@ pub fn replace_files(
     let Some(commit) = files.last().map(|(p, _, _)| p.clone()) else {
         return Ok(Applied {
             backup_dir: None,
+            git_undo: None,
             not_removed: Vec::new(),
         });
     };
@@ -210,7 +223,19 @@ pub fn apply_recording(
     mut verify: impl FnMut(Phase) -> Result<()>,
 ) -> Result<Applied> {
     preflight(plan)?;
-    let backup_dir = if plan.originals.is_empty() {
+    // Each original's permissions, for a rollback with or without a backup.
+    let metas: Metas = plan
+        .originals
+        .iter()
+        .filter_map(|(p, _)| fs::metadata(p).ok().map(|m| (p.clone(), m)))
+        .collect();
+    // Decision 60: no backup when git can restore every original.
+    let git_undo = if plan.originals.is_empty() {
+        None
+    } else {
+        git_undo(plan)
+    };
+    let backup_dir = if plan.originals.is_empty() || git_undo.is_some() {
         None
     } else {
         Some(make_backup(plan).context("nothing was changed")?)
@@ -265,7 +290,7 @@ pub fn apply_recording(
             if !committed {
                 // Undo the renames already done: an original that was
                 // replaced comes back from the backup, a new file goes.
-                let undone = undo_placed(plan, backup_dir.as_deref(), &placed);
+                let undone = undo_placed(plan, &metas, &placed);
                 cleanup(&temps, &[], &created_dirs);
                 touched.written.clear();
                 let e = e.context(format!(
@@ -298,7 +323,7 @@ pub fn apply_recording(
     }
 
     if let Err(e) = verify(Phase::Swapped) {
-        let restored = restore(plan, backup_dir.as_deref(), &placed, &created_dirs);
+        let restored = restore(plan, &metas, &placed, &created_dirs);
         let (code, how) = match restored {
             Ok(()) => (
                 code::WRITE_ROLLED_BACK,
@@ -338,6 +363,7 @@ pub fn apply_recording(
     }
     Ok(Applied {
         backup_dir,
+        git_undo,
         not_removed: std::mem::take(&mut touched.not_removed),
     })
 }
@@ -415,16 +441,13 @@ fn cleanup(temps: &[(PathBuf, PathBuf)], placed: &[PathBuf], created_dirs: &[Pat
     }
 }
 
-fn restore(
-    plan: &Plan,
-    backup_dir: Option<&Path>,
-    placed: &[PathBuf],
-    created: &[PathBuf],
-) -> Result<()> {
-    if let Some(backup_dir) = backup_dir {
-        for (path, _) in &plan.originals {
-            restore_one(plan, backup_dir, path)?;
-        }
+/// Each original's metadata as it was before anything was written, so a
+/// rollback restores its permissions whether or not there is a backup.
+type Metas = Vec<(PathBuf, fs::Metadata)>;
+
+fn restore(plan: &Plan, metas: &Metas, placed: &[PathBuf], created: &[PathBuf]) -> Result<()> {
+    for (path, _) in &plan.originals {
+        restore_one(plan, metas, path)?;
     }
     let originals: Vec<&PathBuf> = plan.originals.iter().map(|(p, _)| p).collect();
     for p in placed {
@@ -438,17 +461,14 @@ fn restore(
     Ok(())
 }
 
-/// Undo the renames done before one failed: each placed original is restored
-/// from the backup, each placed new file removed. Created directories are
-/// left to `cleanup`.
-fn undo_placed(plan: &Plan, backup_dir: Option<&Path>, placed: &[PathBuf]) -> Result<()> {
+/// Undo the renames done before one failed: each placed original is
+/// restored, each placed new file removed. Created directories are left to
+/// `cleanup`.
+fn undo_placed(plan: &Plan, metas: &Metas, placed: &[PathBuf]) -> Result<()> {
     let mut first_error = None;
     for p in placed.iter().rev() {
         if is_original(plan, p) {
-            let restored = backup_dir
-                .context("no backup to restore from")
-                .and_then(|dir| restore_one(plan, dir, p));
-            if let Err(e) = restored {
+            if let Err(e) = restore_one(plan, metas, p) {
                 first_error.get_or_insert(e);
             }
         } else {
@@ -458,25 +478,134 @@ fn undo_placed(plan: &Plan, backup_dir: Option<&Path>, placed: &[PathBuf]) -> Re
     first_error.map_or(Ok(()), Err)
 }
 
-/// Put the backup copy of original `path` back in place, atomically, with
-/// the original's permissions.
-fn restore_one(plan: &Plan, backup_dir: &Path, path: &Path) -> Result<()> {
-    let saved = backup_dir.join(backup_rel(&plan.backup_base, path));
+/// Put original `path` back in place, atomically, with its permissions: its
+/// bytes from the plan (the ones every original was checked against, and
+/// the ones any backup holds), its metadata from before the write.
+fn restore_one(plan: &Plan, metas: &Metas, path: &Path) -> Result<()> {
+    let bytes = plan
+        .originals
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, b)| b)
+        .with_context(|| format!("failed to restore {}: not an original", path.display()))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.rledger-restore-{}", unique_suffix()));
-    let bytes =
-        fs::read(&saved).with_context(|| format!("failed to restore {}", path.display()))?;
     let mut f = create_private(&tmp)?;
-    f.write_all(&bytes)
+    f.write_all(bytes)
         .and_then(|()| f.sync_all())
         .with_context(|| format!("failed to restore {}", path.display()))?;
-    // The backup copy carries the original's group and mode; so must the
-    // restored file (a plain copy would take the process's group).
-    let meta =
-        fs::metadata(&saved).with_context(|| format!("failed to restore {}", path.display()))?;
-    copy_access(&tmp, &meta, None)?;
+    // The original's group and mode; a plain copy would take the process's
+    // group.
+    if let Some((_, meta)) = metas.iter().find(|(p, _)| p == path) {
+        copy_access(&tmp, meta, None)?;
+    }
     fault(&Fault::Restore(path))?;
     fs::rename(&tmp, path).with_context(|| format!("failed to restore {}", path.display()))
+}
+
+/// The git program [`git_undo`] runs: `git`, or what a test installed.
+fn git_program() -> std::ffi::OsString {
+    #[cfg(test)]
+    if let Some(program) = GIT_PROGRAM.with(|g| g.borrow().clone()) {
+        return program;
+    }
+    "git".into()
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_PROGRAM: std::cell::RefCell<Option<std::ffi::OsString>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run the swaps on this thread with `program` as git (a path that does not
+/// exist stands for git missing from `PATH`) until the guard drops.
+#[cfg(test)]
+pub fn use_git(program: impl Into<std::ffi::OsString>) -> impl Drop {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            GIT_PROGRAM.with(|g| g.borrow_mut().take());
+        }
+    }
+    GIT_PROGRAM.with(|g| *g.borrow_mut() = Some(program.into()));
+    Guard
+}
+
+/// A path as a shell word: quoted when it holds anything but plain path
+/// characters.
+fn shell_word(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@,".contains(c))
+    {
+        s.into_owned()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+/// When git can restore every original (decision 60): each one is tracked
+/// in one repository and identical to `HEAD` in both the index and the
+/// worktree. Returns the line telling how to undo the write, or `None` when
+/// any file is untracked or modified, there is no repository, or git cannot
+/// run; a backup is needed then.
+fn git_undo(plan: &Plan) -> Option<String> {
+    let program = git_program();
+    let run = |args: &[&std::ffi::OsStr]| {
+        std::process::Command::new(&program)
+            .arg("-C")
+            .arg(&plan.backup_base)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let os = std::ffi::OsStr::new;
+    run(&[os("rev-parse"), os("--show-toplevel")])?;
+    for (path, _) in &plan.originals {
+        // Tracked: listed in the index (an untracked or ignored file fails).
+        run(&[
+            os("ls-files"),
+            os("--error-unmatch"),
+            os("--"),
+            path.as_os_str(),
+        ])?;
+        // Unmodified: no difference between HEAD and the index, nor between
+        // the index and the worktree.
+        let status = run(&[
+            os("status"),
+            os("--porcelain=v1"),
+            os("--untracked-files=no"),
+            os("--"),
+            path.as_os_str(),
+        ])?;
+        if !status.is_empty() {
+            return None;
+        }
+    }
+    let head = run(&[os("rev-parse"), os("--short"), os("HEAD")])?;
+    let shown = |p: &PathBuf| shell_word(p.strip_prefix(&plan.backup_base).unwrap_or(p));
+    let files: Vec<String> = plan.originals.iter().map(|(p, _)| shown(p)).collect();
+    let created: Vec<String> = plan
+        .writes
+        .iter()
+        .map(|(p, _)| p)
+        .filter(|p| !is_original(plan, p))
+        .map(shown)
+        .collect();
+    let mut undo = format!(
+        "originals are in git (HEAD {head}); undo with: git checkout -- {}",
+        files.join(" ")
+    );
+    if !created.is_empty() {
+        undo.push_str(&format!(" && rm -- {}", created.join(" ")));
+    }
+    Some(undo)
 }
 
 /// Copy every file the plan replaces or removes into a fresh backup

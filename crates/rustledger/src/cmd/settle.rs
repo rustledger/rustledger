@@ -150,6 +150,9 @@ pub fn run_with_writer<W: Write>(args: &Args, out: &mut W) -> Result<ExitCode> {
                 dir.display()
             )?;
         }
+        if let Some(undo) = &settled.git_undo {
+            writeln!(out, "No backup written: {undo}")?;
+        }
         settled.report.ok
     } else {
         if plan.changes_files() {
@@ -239,8 +242,11 @@ pub fn plan(args: &Args) -> Result<Plan> {
 pub struct Settled {
     /// The verify report of the ledger as written.
     pub report: VerifyReport,
-    /// Where the originals were backed up.
+    /// Where the originals were backed up, when they were (decision 60:
+    /// not when git can restore them all).
     pub backup_dir: Option<PathBuf>,
+    /// How to undo the write with git, when git holds every original.
+    pub git_undo: Option<String>,
 }
 
 /// Write the plan's edits all or nothing, then confirm the result.
@@ -282,6 +288,7 @@ pub fn apply(plan: &Plan) -> Result<Settled> {
     Ok(Settled {
         report,
         backup_dir: applied.backup_dir,
+        git_undo: applied.git_undo,
     })
 }
 
@@ -580,5 +587,128 @@ mod tests {
             fs::read_to_string(root.join(".gitignore")).unwrap(),
             "# mine\n*.bak\n"
         );
+    }
+
+    /// `git init` and commit everything in `dir`; `false` when git cannot
+    /// run here.
+    fn commit_all(dir: &Path) -> bool {
+        git(dir, &["init", "-q"]).is_some()
+            && git(dir, &["add", "-A"]).is_some()
+            && git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "ledger",
+                ],
+            )
+            .is_some()
+    }
+
+    #[test]
+    fn test_apply_clean_git_repo_writes_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        assert!(commit_all(dir.path()), "git must run for this test");
+        let head = git(dir.path(), &["rev-parse", "--short", "HEAD"]).unwrap();
+        let settled = apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        assert_eq!(settled.backup_dir, None);
+        assert_eq!(
+            settled.git_undo.as_deref(),
+            Some(
+                format!(
+                    "originals are in git (HEAD {}); undo with: git checkout -- main.beancount sub.beancount",
+                    head.trim()
+                )
+                .as_str()
+            )
+        );
+        assert!(!dir.path().join(swap::BACKUP_ROOT).exists());
+        // The undo works.
+        git(
+            dir.path(),
+            &["checkout", "--", "main.beancount", "sub.beancount"],
+        )
+        .unwrap();
+        assert_eq!(
+            git(dir.path(), &["status", "--porcelain"]).unwrap(),
+            "",
+            "checkout restored the originals"
+        );
+    }
+
+    #[test]
+    fn test_apply_modified_file_in_git_is_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        assert!(commit_all(dir.path()), "git must run for this test");
+        // An uncommitted change: git cannot restore what is on disk now.
+        let sub = dir.path().join("sub.beancount");
+        let text = fs::read_to_string(&sub).unwrap();
+        fs::write(&sub, format!("; my note\r\n{text}")).unwrap();
+        let settled = apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        assert_eq!(settled.git_undo, None);
+        let backup = settled.backup_dir.expect("a backup");
+        assert!(backup.starts_with(dir.path().join(swap::BACKUP_ROOT)));
+    }
+
+    #[test]
+    fn test_apply_staged_change_in_git_is_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        assert!(commit_all(dir.path()), "git must run for this test");
+        // Staged but not committed: the index differs from HEAD.
+        let sub = dir.path().join("sub.beancount");
+        let text = fs::read_to_string(&sub).unwrap();
+        fs::write(&sub, format!("; staged\r\n{text}")).unwrap();
+        git(dir.path(), &["add", "sub.beancount"]).unwrap();
+        let settled = apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        assert!(settled.backup_dir.is_some() && settled.git_undo.is_none());
+    }
+
+    #[test]
+    fn test_apply_without_git_is_backed_up() {
+        // Not a repository (the temporary directory is outside any).
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let settled = apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        assert!(settled.backup_dir.is_some() && settled.git_undo.is_none());
+
+        // A clean repository, but git missing from PATH.
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        assert!(commit_all(dir.path()), "git must run for this test");
+        let _git = swap::use_git(dir.path().join("no-such-git"));
+        let settled = apply(&plan(&write_args(&main)).unwrap()).unwrap();
+        assert!(settled.backup_dir.is_some() && settled.git_undo.is_none());
+    }
+
+    #[test]
+    fn test_apply_rolls_back_without_a_backup() {
+        // No backup (clean git repo): a rename failing part way still
+        // restores every original, from the plan's bytes.
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        assert!(commit_all(dir.path()), "git must run for this test");
+        let before = contents(dir.path());
+        let plan = plan(&write_args(&main)).unwrap();
+        let mut renames = 0;
+        let _hook = swap::inject(move |point| {
+            if let swap::Fault::Rename(_) = point {
+                renames += 1;
+                if renames == 2 {
+                    anyhow::bail!("injected rename failure");
+                }
+            }
+            Ok(())
+        });
+        apply(&plan).unwrap_err();
+        assert_eq!(contents(dir.path()), before);
+        assert!(!dir.path().join(swap::BACKUP_ROOT).exists());
     }
 }

@@ -627,6 +627,9 @@ fn write_plan(
     if let Some(dir) = &applied.backup_dir {
         writeln!(out, "Backup of the original files: {}", show(dir))?;
     }
+    if let Some(undo) = &applied.git_undo {
+        writeln!(out, "No backup written: {undo}")?;
+    }
     writeln!(out, "Done; the ledger was reloaded from disk and matches.")?;
     Ok(())
 }

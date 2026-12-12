@@ -1822,3 +1822,89 @@ fn backup_dirs(root: &Path) -> Vec<PathBuf> {
     dirs.sort();
     dirs
 }
+
+/// `git` with `args` in `dir`, isolated from the user's git configuration;
+/// `None` when it fails.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `git init` and commit everything in `dir`.
+fn commit_all(dir: &Path) {
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "ledger",
+        ],
+    ] {
+        assert!(
+            git(dir, args).is_some(),
+            "git {args:?} must run for this test"
+        );
+    }
+}
+
+#[test]
+fn split_in_a_clean_git_repo_writes_no_backup() {
+    // Decision 60: git holds the original, so no backup; the output says how
+    // to undo with git (and which new files to delete).
+    let dir = tmp();
+    let file = write(dir.path(), "ledger.beancount", LEDGER);
+    commit_all(dir.path());
+    let (code, out, _) = run_split(&split_args(&file, Period::Year));
+    assert_eq!(code, ExitCode::SUCCESS, "{out}");
+    assert!(!out.contains("Backup of the original files"), "{out}");
+    assert!(
+        out.contains("No backup written: originals are in git (HEAD "),
+        "{out}"
+    );
+    assert!(
+        out.contains("undo with: git checkout -- ledger.beancount && rm -- "),
+        "{out}"
+    );
+    assert!(!dir.path().join(".rledger-backup").exists());
+}
+
+#[test]
+fn split_of_a_modified_file_in_git_is_backed_up() {
+    let dir = tmp();
+    let file = write(dir.path(), "ledger.beancount", LEDGER);
+    commit_all(dir.path());
+    write(
+        dir.path(),
+        "ledger.beancount",
+        &format!("; edited\n{LEDGER}"),
+    );
+    let (code, out, _) = run_split(&split_args(&file, Period::Year));
+    assert_eq!(code, ExitCode::SUCCESS, "{out}");
+    assert!(out.contains("Backup of the original files"), "{out}");
+    assert!(!out.contains("No backup written"), "{out}");
+}
+
+#[test]
+fn split_with_git_missing_is_backed_up() {
+    let dir = tmp();
+    let file = write(dir.path(), "ledger.beancount", LEDGER);
+    commit_all(dir.path());
+    let _git = swap::use_git(dir.path().join("no-such-git"));
+    let (code, out, _) = run_split(&split_args(&file, Period::Year));
+    assert_eq!(code, ExitCode::SUCCESS, "{out}");
+    assert!(out.contains("Backup of the original files"), "{out}");
+}

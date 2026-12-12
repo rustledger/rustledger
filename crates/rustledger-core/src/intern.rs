@@ -994,6 +994,10 @@ mod tests {
 
     #[cfg(feature = "rkyv")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rkyv#436: Stacked Borrows rejects rkyv relative pointers; miri.yml runs this under Tree Borrows"
+    )]
     fn test_string_table_roundtrip_shares_one_arc_per_text() {
         let original = names();
         let bytes = to_bytes_with_string_table(&original).unwrap();
@@ -1019,6 +1023,10 @@ mod tests {
     /// right text: the same `Arc` on two fields gets one index.
     #[cfg(feature = "rkyv")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rkyv#436: Stacked Borrows rejects rkyv relative pointers; miri.yml runs this under Tree Borrows"
+    )]
     fn test_string_table_indexes_a_shared_arc_once() {
         let usd = InternedStr::new("USD");
         let value = Names {
@@ -1041,6 +1049,10 @@ mod tests {
     /// read: both must fail rather than produce something.
     #[cfg(feature = "rkyv")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rkyv#436: Stacked Borrows rejects rkyv relative pointers; miri.yml runs this under Tree Borrows"
+    )]
     fn test_string_table_is_required_both_ways() {
         let err = rkyv::to_bytes::<rkyv::rancor::Error>(&names()).unwrap_err();
         assert!(
@@ -1064,6 +1076,10 @@ mod tests {
     /// restore is what catches it.
     #[cfg(feature = "rkyv")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rkyv#436: Stacked Borrows rejects rkyv relative pointers; miri.yml runs this under Tree Borrows"
+    )]
     fn test_string_table_rejects_an_index_past_the_table() {
         let value = Names {
             first: InternedStr::new("only"),
@@ -1088,6 +1104,10 @@ mod tests {
     /// crate read a restored tolerance back).
     #[cfg(feature = "rkyv")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rkyv#436: Stacked Borrows rejects rkyv relative pointers; miri.yml runs this under Tree Borrows"
+    )]
     fn test_boxed_decimal_tolerance_roundtrips_through_the_archive() {
         use crate::{Amount, Balance, Decimal, NaiveDate};
         let tol = Decimal::new(15, 3);
@@ -1115,6 +1135,10 @@ mod tests {
     /// host does not accumulate every string it ever restored.
     #[cfg(feature = "rkyv")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "rkyv#436: Stacked Borrows rejects rkyv relative pointers; miri.yml runs this under Tree Borrows"
+    )]
     fn test_string_table_scopes_nest_and_end() {
         let outer = Names {
             first: InternedStr::new("outer"),

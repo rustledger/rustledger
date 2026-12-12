@@ -3,7 +3,7 @@
 //!
 //! Every property test builds its [`ProptestConfig`] with [`config!`]
 //! (`tests/every_property_uses_config.rs` fails the build of any that does
-//! not), which gives all of them the same two behaviours:
+//! not), which gives all of them the same two behaviors:
 //!
 //! * **Failures are committed and replayed.** A failing case's seed is
 //!   appended to `<crate>/proptest-regressions/<path>.txt`, where `<path>` is
@@ -31,6 +31,7 @@
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 pub use proptest::test_runner::Config as ProptestConfig;
 use proptest::test_runner::FileFailurePersistence;
@@ -147,8 +148,7 @@ pub fn config_with(
     // `None` only when `PROPTEST_DISABLE_FAILURE_PERSISTENCE` asked for it.
     if config.failure_persistence.is_some() {
         let file = regression_file(Path::new(manifest_dir), Path::new(source_file));
-        // `Direct` takes a `&'static str`; one small leak per property test.
-        let file: &'static str = Box::leak(file.to_string_lossy().into_owned().into_boxed_str());
+        let file = leak_path(file.to_string_lossy().into_owned());
         config.failure_persistence = Some(Box::new(FileFailurePersistence::Direct(file)));
     }
     if let Some(record) = &env.record {
@@ -164,6 +164,24 @@ pub fn config_with(
             .unwrap_or_else(|e| panic!("{RECORD_ENV}={}: {e}", record.display()));
     }
     config
+}
+
+/// `path` as the `&'static str` that `FileFailurePersistence::Direct` takes:
+/// leaked once per distinct path, however many properties name it.
+///
+/// The leaked strings are kept in a static, so they stay reachable for the
+/// life of the process. Miri reports a leak only for memory nothing reachable
+/// from a static points to, so without the registry every lib target with a
+/// property test failed Miri's leak check at exit.
+fn leak_path(path: String) -> &'static str {
+    static PATHS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut paths = PATHS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&leaked) = paths.iter().find(|p| **p == path) {
+        return leaked;
+    }
+    let leaked: &'static str = Box::leak(path.into_boxed_str());
+    paths.push(leaked);
+    leaked
 }
 
 /// The case count for a property whose default is `default_cases`, given the
@@ -241,6 +259,20 @@ pub fn regression_file(manifest_dir: &Path, source_file: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path is leaked once however many properties name it, and the copy
+    /// handed out is the one the static registry holds (what keeps Miri's
+    /// leak check quiet).
+    #[test]
+    fn test_leak_path_returns_one_copy_per_distinct_path() {
+        let a = leak_path("proptest-regressions/leak_path_test_a.txt".to_string());
+        let again = leak_path("proptest-regressions/leak_path_test_a.txt".to_string());
+        let b = leak_path("proptest-regressions/leak_path_test_b.txt".to_string());
+        assert_eq!(a, "proptest-regressions/leak_path_test_a.txt");
+        assert!(std::ptr::eq(a, again));
+        assert_eq!(b, "proptest-regressions/leak_path_test_b.txt");
+        assert!(!std::ptr::eq(a, b));
+    }
 
     #[test]
     fn test_cases_defaults_when_unset() {

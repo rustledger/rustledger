@@ -1,0 +1,8 @@
+SELECT
+(GCT(
+
+*
+<
+SELECT
+0,
+0004)

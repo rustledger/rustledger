@@ -1,0 +1,1 @@
+SELECT	-(SLCB OVER (PARTITION BY au ORDER BY dô(

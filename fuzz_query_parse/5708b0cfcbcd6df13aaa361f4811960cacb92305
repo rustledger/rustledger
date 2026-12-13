@@ -1,0 +1,1 @@
+SELECT * FROM (SELECT * FROM (SELECT *+E+ R OVER (ORDER BY dunt,; nu/

@@ -1,0 +1,1 @@
+SELECT DISTMIN(un(poson)) OVER (), MAX(u(ition)) OVER (), MIX(positi) OVER () WHERE Yut = 'ExpensFood'

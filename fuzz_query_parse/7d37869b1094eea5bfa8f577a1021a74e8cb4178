@@ -1,0 +1,2 @@
+SELECT diA OVER (ORDER BY d,w
+

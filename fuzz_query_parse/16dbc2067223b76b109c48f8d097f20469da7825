@@ -1,0 +1,2 @@
+SELECT	 E OVER (PARTITION BY d, /*W
+--Ö/-?/**/0

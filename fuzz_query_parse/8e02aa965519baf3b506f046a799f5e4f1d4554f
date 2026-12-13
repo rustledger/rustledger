@@ -1,0 +1,1 @@
+SELECT actnMI OVER (PARTITION BY ac                ER )

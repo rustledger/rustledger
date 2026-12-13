@@ -19,10 +19,12 @@ The plugin is instructions only: a `SKILL.md` and reference pages. It has no hoo
 
 Claude runs the `rledger` binary already installed on your machine, on the ledger files you point it at. `rledger` works locally, with two exceptions that use the network:
 
-- `rledger price` fetches commodity prices from the online sources named in your commodities' `price:` metadata. The skill names only its `--dry-run` form, which shows what would be fetched.
-- The first time a ledger loads a Python plugin, `rledger` downloads a sandboxed CPython-WASI runtime from GitHub (checksum-verified) and caches it.
+- `rledger price` fetches commodity prices from the online sources named in your commodities' `price:` metadata. The skill names only its `--dry-run` form, which lists what would be fetched without using the network, and tells Claude to run a real fetch only when you explicitly ask for one.
+- The first time a ledger loads a Python plugin, `rledger` downloads a sandboxed CPython-WASI runtime from GitHub (checksum-verified) and caches it. The skill tells Claude to warn you before the first check of such a ledger.
 
-Neither sends your ledger anywhere. If `rledger` is not installed, the skill lists the install commands (Homebrew, Scoop, Cargo, release binaries) for you to choose from.
+Neither sends your ledger anywhere. The only other command the skill names that changes anything outside your ledger files, `rledger compat install` (which writes `bean-*` wrapper scripts), is likewise run only when you ask.
+
+The skill never installs or downloads anything itself, and never fetches documentation from the web: its references are bundled. If `rledger` is not installed, Claude stops and asks you to install it; see [Installing rledger](#installing-rledger).
 
 ## Privacy
 
@@ -33,7 +35,22 @@ The plugin and the rustledger project collect nothing: no analytics, no accounts
 
 ## Requirements
 
-`rledger` from rustledger, ideally the release matching this plugin's version. See the [installation guide](https://github.com/rustledger/rustledger/blob/main/docs/getting-started/installation.md).
+`rledger` from rustledger, ideally the release matching this plugin's version.
+
+## Installing rledger
+
+Install `rledger` yourself before using the skill; Claude will not install it for you.
+
+| Platform | Command |
+|----------|---------|
+| macOS, Linux | `brew install rustledger` |
+| Arch Linux | `yay -S rustledger-bin` |
+| Windows | `scoop bucket add rustledger https://github.com/rustledger/scoop-rustledger && scoop install rustledger` |
+| Cargo | `cargo binstall rustledger` or `cargo install rustledger` |
+| Nix | `nix run github:rustledger/rustledger` |
+| Binaries | [GitHub Releases](https://github.com/rustledger/rustledger/releases) |
+
+More (Fedora, Docker): the [installation guide](https://github.com/rustledger/rustledger/blob/main/docs/getting-started/installation.md). Release binaries (Homebrew, Scoop, GitHub Releases, `cargo binstall`) leave out the Python and WASM plugin runtimes; `cargo install rustledger` includes them.
 
 ## License
 

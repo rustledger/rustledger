@@ -1,8 +1,8 @@
 # Beancount syntax for agents
 
-Enough Beancount to write entries `rledger check` accepts. The full grammar is
-in the [syntax reference](https://github.com/rustledger/rustledger/blob/main/docs/reference/syntax.md)
-and the [Beancount language docs](https://beancount.github.io/docs/beancount_language_syntax.html).
+Enough Beancount to write entries `rledger check` accepts; `rledger check`
+reports anything else it does not accept, with a `P` code that
+`rledger explain` describes.
 
 Contents: [a complete ledger](#a-complete-ledger) ·
 [rules that matter](#rules-that-matter) · [costs and prices](#costs-and-prices) ·
@@ -142,18 +142,15 @@ judges beancount wrong. The differences an agent can hit:
 - **A `{*}` cost (average-cost merge)** is an rledger extension; beancount
   refuses it.
 - **BQL**: text after a query's final `;` is an error (beancount drops it), and
-  a few aggregate and comparison results differ; see section "BQL Query
-  Compatibility" of the
-  [compatibility notes](https://github.com/rustledger/rustledger/blob/main/docs/reference/compatibility.md).
+  a few aggregate and comparison results differ.
 - **Python plugins** run in a WASM sandbox, and only when referenced by file
   path (`plugin "/path/to/plugin.py"`); a module name is `E8004`. The
   common `beancount.plugins.*` plugins have native equivalents and work as
-  written. Release binaries (Homebrew, Scoop, GitHub Releases,
-  `cargo binstall`) leave the Python and WASM plugin runtimes out (`E8005`);
-  `cargo install rustledger` includes them.
-
-The [migration guide](https://github.com/rustledger/rustledger/blob/main/docs/migration/from-beancount.md)
-lists the rest.
+  written. Some builds of rledger leave the Python and WASM plugin runtimes
+  out (`E8005`): tell the user, and do not install another build. Loading a
+  Python plugin downloads a checksum-verified CPython-WASI runtime (about
+  50 MB) the first time and caches it; nothing from the ledger is sent. Tell
+  the user before the first `rledger check` of a ledger that loads one.
 
 ## Mistakes agents make
 

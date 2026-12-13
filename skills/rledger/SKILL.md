@@ -2,18 +2,19 @@
 name: rledger
 description: Validates, queries, formats, reports on, and imports into Beancount plain-text accounting ledgers with the rledger CLI (rustledger, a fast Rust implementation of Beancount). Use when working with .beancount or .bean files, double-entry bookkeeping, BQL queries, balance assertions, Beancount errors such as "Transaction does not balance" or "Account was never opened", importing bank CSV/OFX statements, or when a user mentions beancount, bean-check, bean-query, bean-format, Fava, or rustledger.
 license: GPL-3.0-only
-compatibility: Requires the rledger CLI from rustledger (https://github.com/rustledger/rustledger). Each rustledger release ships the copy of this skill that matches it, as the rledger-skill.tar.gz release asset; the copy on the main branch tracks unreleased changes and can name flags a released rledger lacks.
+compatibility: Requires the rledger CLI from rustledger, installed by the user beforehand; the skill never installs it. Each rustledger release ships the copy of this skill that matches it; the copy on the main branch tracks unreleased changes and can name flags a released rledger lacks.
 ---
 
 # rledger
 
 `rledger` is the command-line interface of rustledger, a pure-Rust
-implementation of [Beancount](https://beancount.github.io/). It reads the same
+implementation of Beancount. It reads the same
 `.beancount` files as Python beancount (`bean-check`, `bean-query`,
 `bean-format`) and is much faster, so it is cheap to re-run after every edit.
 
-Run `rledger --version` to confirm it is installed. If it is not, see
-[Install](#install).
+Run `rledger --version` to confirm it is installed. If that fails, stop and
+ask the user to install rledger. Never install it yourself: do not download
+it, fetch a release, or run a package manager or installer for it.
 
 ## Ground rules
 
@@ -32,6 +33,12 @@ Run `rledger --version` to confirm it is installed. If it is not, see
    rewrites lines you did not touch. Running it twice changes nothing.
 1. **Do not invent amounts.** If a transaction does not balance, find out which
    posting is wrong; do not add a plug posting to make the error go away.
+1. **The bundled references are complete.** Learn rledger's behavior from this
+   file, the `references/` pages and `rledger <command> --help`; do not fetch
+   external documentation to learn it.
+1. **Use the network only when the user asks.** Fetch prices (`rledger price`
+   without `--dry-run`) or install the `bean-*` wrapper scripts
+   (`rledger compat install`) only when the user explicitly asks for it.
 
 ## Validate: `rledger check`
 
@@ -172,17 +179,3 @@ Beancount syntax essentials and the mistakes agents make most:
   (`ok`, `exit_code`, `result`, `next_actions`); with `-f json` the command's
   own JSON is parsed into `result.data`. `ok` is true whenever the command
   ran: read `exit_code` for the verdict.
-
-## Install
-
-| Platform | Command |
-|----------|---------|
-| macOS, Linux | `brew install rustledger` |
-| Arch Linux | `yay -S rustledger-bin` |
-| Windows | `scoop bucket add rustledger https://github.com/rustledger/scoop-rustledger && scoop install rustledger` |
-| Cargo | `cargo binstall rustledger` or `cargo install rustledger` |
-| Nix | `nix run github:rustledger/rustledger` |
-| Binaries | [GitHub Releases](https://github.com/rustledger/rustledger/releases) |
-
-More (Fedora, Docker): the
-[installation guide](https://github.com/rustledger/rustledger/blob/main/docs/getting-started/installation.md).

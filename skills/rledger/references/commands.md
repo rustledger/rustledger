@@ -2,9 +2,7 @@
 
 Every command and flag below exists in the current `rledger` (a test in the
 rustledger repository checks this file against the CLI). For anything not
-covered here, `rledger <command> --help` is authoritative, and the
-[command docs](https://github.com/rustledger/rustledger/tree/main/docs/commands)
-go deeper.
+covered here, `rledger <command> --help` is authoritative.
 
 Contents: [global flags](#global-flags) · [check](#check) · [query](#query) ·
 [format](#format) · [report](#report) · [doctor](#doctor) · [lint](#lint) ·
@@ -271,24 +269,24 @@ account's own defaults; rules win over all of these.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the
 ledger usually has not opened. Review the output, replace those accounts, then
-append it and run `rledger check`. See the
-[importing guide](https://github.com/rustledger/rustledger/blob/main/docs/guides/importing.md).
+append it and run `rledger check`.
 
 ## price
 
 Fetches commodity prices from online sources. **`-f` is the ledger file here,
-not the format.**
+not the format.** Use the `--dry-run` form, which uses no network:
 
 ```bash
 rledger price -f ledger.beancount --dry-run      # what would be fetched, no network
-rledger price -f ledger.beancount -b             # fetch, print price directives
-rledger price AAPL MSFT -b
 rledger price --list-sources
 ```
 
-Only commodities with `price:` or `quote_currency:` metadata that are
-currently held are fetched by default; `--undeclared` and `--inactive` widen
-that. `-b, --beancount` prints `price` directives to append to the ledger.
+Run a real fetch (the same command without `--dry-run`) only when the user
+explicitly asks for one: it sends the commodity symbols (never ledger
+contents) to the price sources their commodities name. Only commodities with
+`price:` or `quote_currency:` metadata that are currently held are fetched by
+default; `--undeclared` and `--inactive` widen that. `-b, --beancount` prints
+`price` directives to append to the ledger.
 
 ## split and merge
 
@@ -366,7 +364,7 @@ Exit codes as `verify`'s (2 also when a write is refused or fails).
 - `rledger config path` shows where config files are looked for;
   `rledger config show` prints the merged config; `rledger config init` writes
   a default config.
-- `rledger compat install` installs `bean-check`, `bean-query`, ... wrapper
-  scripts that call rledger.
+- `rledger compat install` writes `bean-check`, `bean-query`, ... wrapper
+  scripts that call rledger. Run it only when the user asks for it.
 - `rledger completions bash` (or `zsh`, `fish`, `elvish`, `powershell`) prints a
   shell completion script.

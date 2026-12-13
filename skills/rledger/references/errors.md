@@ -14,8 +14,8 @@ A diagnostic's `line` is where the directive starts. For a transaction-level
 error (`E3001`), the span covers the whole transaction; for a posting-level one
 (`E3002`), the posting.
 
-The full catalogue is the
-[error reference](https://github.com/rustledger/rustledger/blob/main/docs/reference/errors.md).
+For a code not covered here, `rledger explain CODE` describes it and how to
+fix it, and `rledger explain` lists every code.
 
 ## Parse errors (`P` codes, `phase: "parse"`)
 

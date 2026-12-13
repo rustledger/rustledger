@@ -158,6 +158,24 @@ pub struct RecordError {
     pub account: Option<String>,
 }
 
+/// `[code] message (connection c, account a)`, each part when given: the
+/// one rendering of a source's error, which `SimpleFIN`'s own error type
+/// shares (`crate::simplefin::SimplefinError`).
+impl std::fmt::Display for RecordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(code) = &self.code {
+            write!(f, "[{code}] ")?;
+        }
+        f.write_str(&self.message)?;
+        match (&self.connection, &self.account) {
+            (Some(c), Some(a)) => write!(f, " (connection {c}, account {a})"),
+            (Some(c), None) => write!(f, " (connection {c})"),
+            (None, Some(a)) => write!(f, " (account {a})"),
+            (None, None) => Ok(()),
+        }
+    }
+}
+
 /// Which balance a [`FeedBalance`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

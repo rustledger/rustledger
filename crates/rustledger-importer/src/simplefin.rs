@@ -135,17 +135,21 @@ pub struct SimplefinError {
     pub account_id: Option<String>,
 }
 
+/// As the feed record's error ([`RecordError`]'s `Display`), so the two
+/// cannot drift.
 impl std::fmt::Display for SimplefinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(code) = &self.code {
-            write!(f, "[{code}] ")?;
-        }
-        f.write_str(&self.message)?;
-        match (&self.conn_id, &self.account_id) {
-            (Some(c), Some(a)) => write!(f, " (connection {c}, account {a})"),
-            (Some(c), None) => write!(f, " (connection {c})"),
-            (None, Some(a)) => write!(f, " (account {a})"),
-            (None, None) => Ok(()),
+        RecordError::from(self).fmt(f)
+    }
+}
+
+impl From<&SimplefinError> for RecordError {
+    fn from(e: &SimplefinError) -> Self {
+        Self {
+            code: e.code.clone(),
+            message: e.message.clone(),
+            connection: e.conn_id.clone(),
+            account: e.account_id.clone(),
         }
     }
 }
@@ -212,7 +216,7 @@ pub struct SimplefinDocument {
     pub messages: Vec<String>,
     /// v2 connections.
     pub connections: Vec<Connection>,
-    /// The accounts, ordered by id.
+    /// The accounts, ordered by id, then connection.
     pub accounts: Vec<SimplefinAccount>,
     /// Where the input was invalid JSON that was read anyway: a line break
     /// inside a string, read as a space. One `file:line: …` note each.
@@ -292,7 +296,11 @@ pub fn detect_value(value: &Value) -> Option<Detected> {
             if accounts.is_empty() && !marked {
                 return None;
             }
-            if !accounts.iter().all(is_account_object) {
+            // Inside an `accounts` array an account's `transactions` is
+            // optional, as the spec has it (a balances-only response omits
+            // it): the top-level key and each account's id and balances are
+            // signal enough.
+            if !accounts.iter().all(is_listed_account_object) {
                 return None;
             }
             let v2 = o.contains_key("errlist")
@@ -322,15 +330,23 @@ pub fn detect_value(value: &Value) -> Option<Detected> {
 }
 
 /// An account object: `id`, `balance`, `balance-date` and a
-/// `transactions` array.
+/// `transactions` array. A bare object or array (the CLI shapes) must have
+/// the array, which guards against taking other JSON for `SimpleFIN`.
 fn is_account_object(value: &Value) -> bool {
+    is_listed_account_object(value) && value.get("transactions").is_some_and(Value::is_array)
+}
+
+/// An account object in a raw response's `accounts` array: `id`, `balance`
+/// and `balance-date`; `transactions`, optional in the spec, must be an
+/// array when given.
+fn is_listed_account_object(value: &Value) -> bool {
     let Some(o) = value.as_object() else {
         return false;
     };
     o.get("id").is_some_and(Value::is_string)
         && o.contains_key("balance")
         && o.contains_key("balance-date")
-        && o.get("transactions").is_some_and(Value::is_array)
+        && o.get("transactions").is_none_or(Value::is_array)
 }
 
 /// Whether `path` is a `SimpleFIN` input, and in which shape.
@@ -499,8 +515,9 @@ pub fn parse_str(text: &str, origin: &str) -> Result<SimplefinDocument, Simplefi
     })?;
     let detected = detect_value(&value).ok_or_else(|| SimplefinReadError::NotSimplefin {
         path: origin.to_string(),
-        message: "expected an `accounts` response, an account object, or an array of accounts \
-                  (each with `id`, `balance`, `balance-date` and `transactions`)"
+        message: "expected an `accounts` response (each account with `id`, `balance` and \
+                  `balance-date`), or an account object or an array of accounts (each also with \
+                  `transactions`)"
             .into(),
     })?;
     let invalid = |message: String| SimplefinReadError::Invalid {
@@ -539,27 +556,47 @@ pub fn parse_str(text: &str, origin: &str) -> Result<SimplefinDocument, Simplefi
     for account in account_values {
         doc.accounts.push(read_account(account).map_err(invalid)?);
     }
-    doc.accounts.sort_by(|a, b| a.id.cmp(&b.id));
-    if let Some(w) = doc.accounts.windows(2).find(|w| w[0].id == w[1].id) {
-        return Err(invalid(format!("account {:?} is listed twice", w[0].id)));
+    // An account id is unique only within its connection (v2), so the same
+    // id under two connections is two accounts.
+    doc.accounts
+        .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.conn_id.cmp(&b.conn_id)));
+    if let Some(w) = doc
+        .accounts
+        .windows(2)
+        .find(|w| w[0].id == w[1].id && w[0].conn_id == w[1].conn_id)
+    {
+        return Err(invalid(match &w[0].conn_id {
+            Some(c) => format!("account {:?} is listed twice in connection {c:?}", w[0].id),
+            None => format!("account {:?} is listed twice", w[0].id),
+        }));
     }
     Ok(doc)
 }
 
-/// `errlist` (v2) and `errors` (v1): objects or plain strings.
+/// `errlist` (v2), else `errors` (v1): objects or plain strings. v2
+/// deprecates `errors`, and a server that still fills it alongside
+/// `errlist` repeats the same errors there, so it is read only when
+/// `errlist` is absent.
 fn read_errors(o: &Map<String, Value>) -> Result<Vec<SimplefinError>, String> {
-    let mut errors = Vec::new();
-    for key in ["errlist", "errors"] {
-        let Some(list) = o.get(key) else { continue };
-        let Some(list) = list.as_array() else {
-            return Err(format!("`{key}` is not a list"));
-        };
-        for item in list {
-            let text = |k: &str| item.get(k).and_then(Value::as_str).map(str::to_string);
-            errors.push(match item {
+    let key = if o.contains_key("errlist") {
+        "errlist"
+    } else {
+        "errors"
+    };
+    let Some(list) = o.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = list.as_array() else {
+        return Err(format!("`{key}` is not a list"));
+    };
+    Ok(list
+        .iter()
+        .map(|item| {
+            let text = |k: &str| item.get(k).and_then(Value::as_str).map(clean_text);
+            match item {
                 Value::String(s) => SimplefinError {
                     code: None,
-                    message: s.clone(),
+                    message: clean_text(s),
                     conn_id: None,
                     account_id: None,
                 },
@@ -567,30 +604,51 @@ fn read_errors(o: &Map<String, Value>) -> Result<Vec<SimplefinError>, String> {
                     code: text("code"),
                     message: text("msg")
                         .or_else(|| text("message"))
-                        .unwrap_or_else(|| item.to_string()),
+                        .unwrap_or_else(|| clean_text(&item.to_string())),
                     conn_id: text("conn_id"),
                     account_id: text("account_id"),
                 },
                 other => SimplefinError {
                     code: None,
-                    message: other.to_string(),
+                    message: clean_text(&other.to_string()),
                     conn_id: None,
                     account_id: None,
                 },
-            });
-        }
+            }
+        })
+        .collect())
+}
+
+/// Text from the feed with every character that can change how a terminal
+/// shows the text around it ([`rustledger_core::format::is_display_unsafe`]:
+/// controls, bidirectional overrides, line separators) taken out, a
+/// whitespace one as a space. Names, descriptions, payees, memos and the
+/// response's error and API messages reach the terminal and the ledger, and
+/// a bridge's text is untrusted.
+fn clean_text(s: &str) -> String {
+    if !s.chars().any(rustledger_core::format::is_display_unsafe) {
+        return s.to_string();
     }
-    Ok(errors)
+    s.chars()
+        .filter_map(|c| match c {
+            c if !rustledger_core::format::is_display_unsafe(c) => Some(c),
+            c if c.is_whitespace() => Some(' '),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `x-api-message`: a string or a list of strings.
 fn read_messages(value: Option<&Value>) -> Result<Vec<String>, String> {
     match value {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::String(s)) => Ok(vec![s.clone()]),
+        Some(Value::String(s)) => Ok(vec![clean_text(s)]),
         Some(Value::Array(items)) => Ok(items
             .iter()
-            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+            .map(|v| {
+                v.as_str()
+                    .map_or_else(|| clean_text(&v.to_string()), clean_text)
+            })
             .collect()),
         Some(other) => Err(format!("`x-api-message` is {other}, not text")),
     }
@@ -606,7 +664,7 @@ fn read_account(value: &Value) -> Result<SimplefinAccount, String> {
     let text = |key: &str| -> Result<Option<String>, String> {
         match value.get(key) {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(Value::String(s)) => Ok(Some(clean_text(s))),
             Some(other) => Err(format!("`{key}` is {other}, not a string")),
         }
     };
@@ -654,8 +712,8 @@ fn read_transaction(value: &Value) -> Result<SimplefinTransaction, String> {
     let text = |key: &str| -> Result<Option<String>, String> {
         match value.get(key) {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(Value::String(s)) if clean_text(s).trim().is_empty() => Ok(None),
+            Some(Value::String(s)) => Ok(Some(clean_text(s))),
             Some(other) => Err(format!("`{key}` is {other}, not a string")),
         }
     };
@@ -861,16 +919,7 @@ pub fn to_feed_snapshot(doc: &SimplefinDocument) -> FeedSnapshot {
             .map(|a| a.balance_date)
             .max()
             .map(moment),
-        errors: doc
-            .errors
-            .iter()
-            .map(|e| RecordError {
-                code: e.code.clone(),
-                message: e.message.clone(),
-                connection: e.conn_id.clone(),
-                account: e.account_id.clone(),
-            })
-            .collect(),
+        errors: doc.errors.iter().map(RecordError::from).collect(),
         messages: doc.messages.clone(),
         accounts,
     }
@@ -974,5 +1023,88 @@ mod tests {
         assert_eq!(snap.messages, ["hello"]);
         let window = snap.window.unwrap();
         assert_eq!(window.first_posted.to_string(), "2026-11-30");
+    }
+
+    #[test]
+    fn test_parse_str_same_account_id_under_two_connections() {
+        // An account id is unique only within its connection (v2).
+        let text = r#"{"errlist": [], "connections": [{"conn_id": "CON-A"}, {"conn_id": "CON-B"}],
+            "accounts": [
+              {"id": "1", "conn_id": "CON-B", "currency": "USD", "balance": "2.00",
+               "balance-date": 1796947200, "transactions": []},
+              {"id": "1", "conn_id": "CON-A", "currency": "USD", "balance": "1.00",
+               "balance-date": 1796947200, "transactions": []}]}"#;
+        let doc = parse_str(text, "r.json").unwrap();
+        let keys: Vec<(&str, Option<&str>)> = doc
+            .accounts
+            .iter()
+            .map(|a| (a.id.as_str(), a.conn_id.as_deref()))
+            .collect();
+        assert_eq!(keys, [("1", Some("CON-A")), ("1", Some("CON-B"))]);
+        // Twice in one connection is still refused, naming it.
+        let twice = text.replace(
+            "\"conn_id\": \"CON-B\", \"currency\"",
+            "\"conn_id\": \"CON-A\", \"currency\"",
+        );
+        let err = parse_str(&twice, "r.json").unwrap_err().to_string();
+        assert!(
+            err.contains("account \"1\" is listed twice in connection \"CON-A\""),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_detect_value_account_without_transactions() {
+        // `transactions` is optional on an account in a response.
+        let balances_only = json!({"errors": [], "accounts": [
+            {"id": "ACT-1", "currency": "USD", "balance": "1.00", "balance-date": 1_796_947_200}]});
+        assert_eq!(detect_value(&balances_only).unwrap().shape, Shape::Raw);
+        let doc = parse_str(&balances_only.to_string(), "r.json").unwrap();
+        assert!(doc.accounts[0].transactions.is_empty());
+        // A bare account object still needs it: other JSON is not taken.
+        assert_eq!(
+            detect_value(&json!({"id": "x", "balance": "1", "balance-date": 1})),
+            None
+        );
+        // A `transactions` that is not a list is not an account.
+        let bad = json!({"accounts": [{"id": "A", "balance": "1", "balance-date": 1,
+            "transactions": 3}]});
+        assert_eq!(detect_value(&bad), None);
+    }
+
+    #[test]
+    fn test_read_errors_reads_errlist_and_not_the_deprecated_errors_too() {
+        let both = json!({"errlist": [{"code": "con.auth", "msg": "Bank B needs reauth",
+            "conn_id": "CON-B"}], "errors": ["Bank B needs reauth"]});
+        let errors = read_errors(both.as_object().unwrap()).unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].to_string(),
+            "[con.auth] Bank B needs reauth (connection CON-B)"
+        );
+        // v1: only `errors`.
+        let v1 = json!({"errors": ["down"]});
+        assert_eq!(
+            read_errors(v1.as_object().unwrap()).unwrap()[0].message,
+            "down"
+        );
+    }
+
+    #[test]
+    fn test_parse_str_strips_control_characters_from_feed_text() {
+        let text = r#"{"errlist": [{"code": "x", "msg": "\u001b]0;pwned\u0007cleared"}],
+            "x-api-message": "\u001b[31mRED",
+            "accounts": [{"id": "Z", "name": "\u001b[5mblink\u202e", "currency": "USD",
+            "balance": "1.00", "balance-date": 1796947200, "transactions": [
+              {"id": "T", "posted": 1796040000, "amount": "-1.00",
+               "description": "A\tB\u009bC", "payee": "\u001b[2J", "memo": "m\u2028n"}]}]}"#;
+        let doc = parse_str(text, "r.json").unwrap();
+        assert_eq!(doc.accounts[0].name.as_deref(), Some("[5mblink"));
+        let t = &doc.accounts[0].transactions[0];
+        assert_eq!(t.description, "A BC");
+        assert_eq!(t.payee.as_deref(), Some("[2J"));
+        assert_eq!(t.memo.as_deref(), Some("m n"));
+        assert_eq!(doc.errors[0].message, "]0;pwnedcleared");
+        assert_eq!(doc.messages, ["[31mRED"]);
     }
 }

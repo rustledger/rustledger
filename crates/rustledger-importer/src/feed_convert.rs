@@ -48,9 +48,16 @@
 //! never a `balance` assertion: only a statement asserts a balance (#3399).
 //! A balance dated before the account's newest posted transaction, or more
 //! than [`ConvertOptions::stale_after_days`] before the snapshot's newest
-//! moment, is stale: noted, not checked.
+//! moment that is not after [`ConvertOptions::today`], is stale: noted, not
+//! checked. A future-dated moment is never taken for today.
+//!
+//! An account is looked up by its connection and its id
+//! ([`FeedAccountMap::get`]): an id is unique only within its connection,
+//! so an id the snapshot lists under several connections needs
+//! `<source>-connection:` on its `open`, or it is an error.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
 use rustledger_core::{Amount, Directive, MetaValue, NaiveDate, Posting, Transaction};
@@ -296,22 +303,11 @@ pub fn feed_to_entries(
     let mut out = FeedConversion::default();
 
     for e in &snapshot.errors {
-        let mut message = String::new();
-        if let Some(code) = &e.code {
-            message.push_str(&format!("[{code}] "));
-        }
-        message.push_str(&e.message);
-        match (&e.connection, &e.account) {
-            (Some(c), Some(a)) => message.push_str(&format!(" (connection {c}, account {a})")),
-            (Some(c), None) => message.push_str(&format!(" (connection {c})")),
-            (None, Some(a)) => message.push_str(&format!(" (account {a})")),
-            (None, None) => {}
-        }
         out.notes.push(note(
             NoteKind::SourceError,
             None,
             None,
-            format!("{} reported an error: {message}", map.source),
+            format!("{} reported an error: {e}", map.source),
         ));
     }
     for m in &snapshot.messages {
@@ -324,7 +320,9 @@ pub fn feed_to_entries(
     }
 
     // The newest moment the snapshot speaks for, the reference for stale
-    // balances: a future-dated one included, as the snapshot says so.
+    // balances. A future-dated one is warned about and never taken for
+    // today: one bogus `balance-date` would otherwise make every other
+    // account's balance stale.
     let newest = snapshot
         .accounts
         .iter()
@@ -335,22 +333,68 @@ pub fn feed_to_entries(
                 .chain(a.transactions.iter().filter_map(|t| t.posted))
         })
         .map(|m| m.date_in(tz))
+        .filter(|d| *d <= options.today)
         .max();
+
+    // Account ids listed under more than one connection: an id is unique
+    // only within its connection, so an `open` naming no connection cannot
+    // say which of them it means.
+    let mut connections_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for a in &snapshot.accounts {
+        let shown = match (&a.key.connection, &a.name) {
+            (Some(c), Some(name)) => format!("{c:?} ({name})"),
+            (Some(c), None) => format!("{c:?}"),
+            (None, _) => "no connection".to_string(),
+        };
+        connections_of
+            .entry(&a.key.account)
+            .or_default()
+            .push(shown);
+    }
+    let mut ambiguous_reported: Vec<&str> = Vec::new();
 
     // (date, id, account, amount, narration) sorts the entries.
     let mut keyed: Vec<((NaiveDate, String, String, Decimal, String), FeedEntry)> = Vec::new();
     let mut accounts: Vec<&crate::feed_record::FeedAccountRecord> =
         snapshot.accounts.iter().collect();
-    accounts.sort_by(|a, b| a.key.account.cmp(&b.key.account));
+    accounts.sort_by(|a, b| {
+        a.key
+            .account
+            .cmp(&b.key.account)
+            .then_with(|| a.key.connection.cmp(&b.key.connection))
+    });
     let mut unmapped: Vec<String> = Vec::new();
     for record in accounts {
         let id = &record.key.account;
-        let named = match &record.name {
-            Some(name) => format!("{id:?} ({name})"),
-            None => format!("{id:?}"),
+        let connection = record.key.connection.as_deref();
+        let shared = connections_of.get(id.as_str()).filter(|c| c.len() > 1);
+        let named = match (&record.name, shared.and(connection)) {
+            (Some(name), Some(c)) => format!("{id:?} ({name}, connection {c:?})"),
+            (Some(name), None) => format!("{id:?} ({name})"),
+            (None, Some(c)) => format!("{id:?} (connection {c:?})"),
+            (None, None) => format!("{id:?}"),
         };
-        let Some(mapped) = map.get(id) else {
-            if let Some(excluded) = map.excluded(id) {
+        if let (Some(mapped), Some(listed)) = (map.get(connection, id), shared)
+            && mapped.connection.is_none()
+        {
+            if !ambiguous_reported.contains(&mapped.account.as_str()) {
+                ambiguous_reported.push(&mapped.account);
+                out.errors.push(format!(
+                    "{}: `{}-id: {id:?}` is listed under {} connections in this snapshot: \
+                     {}; add `{}-connection: \"<connection id>\"` to the `open` of {} to say \
+                     which one it is",
+                    mapped.account,
+                    map.source,
+                    listed.len(),
+                    listed.join(" and "),
+                    map.source,
+                    mapped.account,
+                ));
+            }
+            continue;
+        }
+        let Some(mapped) = map.get(connection, id) else {
+            if let Some(excluded) = map.excluded(connection, id) {
                 let why = match excluded.why {
                     Exclusion::Ignored => format!("`{}-ignore: TRUE`", map.source),
                     Exclusion::Closed(date) => format!("closed on {date}"),
@@ -366,14 +410,18 @@ pub fn feed_to_entries(
                 ));
             } else {
                 unmapped.push(named.clone());
+                let with_connection = match shared.and(connection) {
+                    Some(c) => format!(" and `{}-connection: {c:?}`", map.source),
+                    None => String::new(),
+                };
                 out.notes.push(note(
                     NoteKind::UnmappedAccount,
                     None,
                     None,
                     format!(
                         "{} account {named} with {} transaction(s) is not mapped to a ledger \
-                         account; to import it, add `{}-id: {id:?}` to its `open`, or \
-                         `{}-ignore: TRUE` to silence this",
+                         account; to import it, add `{}-id: {id:?}`{with_connection} to its \
+                         `open`, or `{}-ignore: TRUE` to silence this",
                         map.source,
                         record.transactions.len(),
                         map.source,
@@ -426,6 +474,14 @@ pub fn feed_to_entries(
 
         let mut newest_posted: Option<NaiveDate> = None;
         let mut pending_skipped = 0usize;
+        // Every pending amount, imported or not, for the soft balance
+        // check: the institution's balance may count them or not.
+        let pending: Vec<Decimal> = record
+            .transactions
+            .iter()
+            .filter(|t| t.status == TransactionStatus::Pending && !t.amount.is_zero())
+            .map(|t| t.amount * sign)
+            .collect();
         let mut txns: Vec<&crate::feed_record::FeedTransaction> =
             record.transactions.iter().collect();
         txns.sort_by(|a, b| a.id.cmp(&b.id));
@@ -625,6 +681,7 @@ pub fn feed_to_entries(
                 currency: currency.clone(),
                 amount,
                 date,
+                pending: pending.clone(),
             });
         }
     }
@@ -645,28 +702,54 @@ pub fn feed_to_entries(
 
     // Mapped accounts the snapshot left out: not refreshed, which says
     // nothing about whether they are closed (accounts drop out of a feed).
-    let failed: Vec<&str> = snapshot
+    let mut failed: Vec<&str> = snapshot
         .errors
         .iter()
         .filter_map(|e| e.connection.as_deref())
         .collect();
+    failed.sort_unstable();
+    failed.dedup();
     for mapped in &map.mapped {
-        if snapshot
-            .accounts
-            .iter()
-            .any(|a| a.key.account == mapped.source_id)
-        {
+        if snapshot.accounts.iter().any(|a| {
+            map.get(a.key.connection.as_deref(), &a.key.account)
+                .is_some_and(|m| m.account == mapped.account)
+        }) {
             continue;
         }
         let mut message = format!(
             "{} ({}-id: {:?}) is not in this snapshot, so it was not refreshed",
             mapped.account, map.source, mapped.source_id
         );
-        if !failed.is_empty() {
+        // Name only the failed connection the account is on: the one its
+        // `open` names, or one an error names it under. Without either,
+        // the account may or may not be on one.
+        let mut own: Vec<&str> = snapshot
+            .errors
+            .iter()
+            .filter(|e| e.account.as_deref() == Some(mapped.source_id.as_str()))
+            .filter_map(|e| e.connection.as_deref())
+            .filter(|c| mapped.connection.as_deref().is_none_or(|m| m == *c))
+            .collect();
+        if let Some(c) = mapped.connection.as_deref()
+            && failed.contains(&c)
+        {
+            own.push(c);
+        }
+        own.sort_unstable();
+        own.dedup();
+        if !own.is_empty() {
             message.push_str(&format!(
-                "; {} reported errors for connection(s) {}",
+                "; {} reported errors for its connection {}",
                 map.source,
-                failed.join(", ")
+                own.join(", ")
+            ));
+        } else if mapped.connection.is_none() && !failed.is_empty() {
+            message.push_str(&format!(
+                "; {} reported errors for connection(s) {}, and it may be on one \
+                 (`{}-connection:` on its `open` says which)",
+                map.source,
+                failed.join(", "),
+                map.source
             ));
         }
         out.notes.push(note(
@@ -814,6 +897,7 @@ mod tests {
         let account = |name: &str| rustledger_ops::feed::FeedAccount {
             account: name.to_string(),
             source_id: "ACT-1".into(),
+            connection: None,
             key: "k".into(),
             invert: false,
             currency: None,
@@ -888,6 +972,192 @@ mod tests {
         assert_eq!(
             memo_of("CORNER GROCER", Some("Corner Grocer"), "Store 12, aisle 4"),
             Some(MetaValue::String("Store 12, aisle 4".into()))
+        );
+    }
+
+    /// Two connections each with an account `"1"`, of 1.00 and 2.00.
+    const TWO_CONNECTIONS: &str = r#"{"errlist": [], "accounts": [
+        {"id": "1", "name": "Bank A", "conn_id": "CON-A", "currency": "USD", "balance": "-1.00",
+         "balance-date": 1796040000, "transactions": [
+           {"id": "T", "posted": 1796040000, "amount": "-1.00", "description": "a"}]},
+        {"id": "1", "name": "Bank B", "conn_id": "CON-B", "currency": "USD", "balance": "-2.00",
+         "balance-date": 1796040000, "transactions": [
+           {"id": "T", "posted": 1796040000, "amount": "-2.00", "description": "b"}]}]}"#;
+
+    #[test]
+    fn test_feed_to_entries_same_id_under_two_connections_needs_the_connection() {
+        // No connection on the `open`: which account is meant is a guess.
+        let out = convert(
+            TWO_CONNECTIONS,
+            &map(&[("simplefin-id", "1"), ("simplefin-key", "one")]),
+        );
+        assert_eq!(
+            out.errors,
+            [
+                "Assets:Bank: `simplefin-id: \"1\"` is listed under 2 connections in this \
+              snapshot: \"CON-A\" (Bank A) and \"CON-B\" (Bank B); add \
+              `simplefin-connection: \"<connection id>\"` to the `open` of Assets:Bank to \
+              say which one it is"
+            ]
+        );
+        // With it, only that connection's account imports.
+        let out = convert(
+            TWO_CONNECTIONS,
+            &map(&[
+                ("simplefin-id", "1"),
+                ("simplefin-key", "one"),
+                ("simplefin-connection", "CON-B"),
+            ]),
+        );
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(out.entries.len(), 1);
+        let Directive::Transaction(t) = &out.entries[0].directive else {
+            unreachable!()
+        };
+        assert_eq!(t.narration.as_str(), "b");
+        assert_eq!(out.balances[0].amount, Decimal::new(-200, 2));
+        // The other connection's account is unmapped, and the note says how
+        // to map it.
+        assert!(
+            out.notes.iter().any(|n| n.kind == NoteKind::UnmappedAccount
+                && n.message.contains("\"1\" (Bank A, connection \"CON-A\")")
+                && n.message.contains("`simplefin-connection: \"CON-A\"`")),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    #[test]
+    fn test_feed_to_entries_future_balance_is_never_today() {
+        // Account A's balance (2026-12-09) agrees; B's is dated 2027-01-15,
+        // after today (2026-12-10). A's must still be checked.
+        let json = r#"{"errors": [], "accounts": [
+            {"id": "A", "currency": "USD", "balance": "-5.00", "balance-date": 1796817600,
+             "transactions": [
+               {"id": "T", "posted": 1796817600, "amount": "-5.00", "description": "x"}]},
+            {"id": "B", "currency": "USD", "balance": "0", "balance-date": 1800014400,
+             "transactions": []}]}"#;
+        let mut a = Open::new("2020-01-01".parse().unwrap(), "Assets:A");
+        a.meta.insert("simplefin-id", MetaValue::String("A".into()));
+        a.meta
+            .insert("simplefin-key", MetaValue::String("a".into()));
+        let mut b = Open::new("2020-01-01".parse().unwrap(), "Assets:B");
+        b.meta.insert("simplefin-id", MetaValue::String("B".into()));
+        b.meta
+            .insert("simplefin-key", MetaValue::String("b".into()));
+        let m =
+            FeedAccountMap::from_directives("simplefin", &[Directive::Open(a), Directive::Open(b)]);
+        let out = convert(json, &m);
+        assert!(
+            !out.notes.iter().any(|n| n.kind == NoteKind::StaleBalance),
+            "{:?}",
+            out.notes
+        );
+        let checked: Vec<&str> = out.balances.iter().map(|b| b.account.as_str()).collect();
+        assert_eq!(checked, ["Assets:A", "Assets:B"]);
+        assert!(
+            out.notes.iter().any(|n| n.kind == NoteKind::FutureDate
+                && n.message.contains("dated 2027-01-15, after today")),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    #[test]
+    fn test_feed_to_entries_not_refreshed_names_only_its_own_connection() {
+        let json = r#"{"errlist": [
+              {"code": "con.auth", "msg": "reauth", "conn_id": "CON-2"},
+              {"code": "act.x", "msg": "gone", "conn_id": "CON-3", "account_id": "ACT-9"}],
+            "accounts": []}"#;
+        let open = |account: &str, meta: &[(&str, &str)]| {
+            let mut o = Open::new("2020-01-01".parse().unwrap(), account);
+            for (k, v) in meta {
+                o.meta.insert(*k, MetaValue::String((*v).to_string()));
+            }
+            Directive::Open(o)
+        };
+        let m = FeedAccountMap::from_directives(
+            "simplefin",
+            &[
+                // Its `open` names a connection that did not fail.
+                open(
+                    "Assets:A",
+                    &[
+                        ("simplefin-id", "ACT-1"),
+                        ("simplefin-key", "a"),
+                        ("simplefin-connection", "CON-1"),
+                    ],
+                ),
+                // Its `open` names the failed connection.
+                open(
+                    "Assets:B",
+                    &[
+                        ("simplefin-id", "ACT-2"),
+                        ("simplefin-key", "b"),
+                        ("simplefin-connection", "CON-2"),
+                    ],
+                ),
+                // An error names the account itself.
+                open(
+                    "Assets:C",
+                    &[("simplefin-id", "ACT-9"), ("simplefin-key", "c")],
+                ),
+                // Nothing says which connection it is on.
+                open(
+                    "Assets:D",
+                    &[("simplefin-id", "ACT-4"), ("simplefin-key", "d")],
+                ),
+            ],
+        );
+        let out = convert(json, &m);
+        let message = |account: &str| -> String {
+            out.notes
+                .iter()
+                .find(|n| n.kind == NoteKind::NotRefreshed && n.account.as_deref() == Some(account))
+                .map(|n| n.message.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            message("Assets:A"),
+            "Assets:A (simplefin-id: \"ACT-1\") is not in this snapshot, so it was not refreshed"
+        );
+        assert!(
+            message("Assets:B").ends_with("; simplefin reported errors for its connection CON-2"),
+            "{}",
+            message("Assets:B")
+        );
+        assert!(
+            message("Assets:C").ends_with("; simplefin reported errors for its connection CON-3"),
+            "{}",
+            message("Assets:C")
+        );
+        assert!(
+            message("Assets:D").ends_with(
+                "; simplefin reported errors for connection(s) CON-2, CON-3, and it may be on \
+                 one (`simplefin-connection:` on its `open` says which)"
+            ),
+            "{}",
+            message("Assets:D")
+        );
+    }
+
+    #[test]
+    fn test_feed_to_entries_soft_balance_carries_every_pending_amount() {
+        let json = r#"{"errors": [], "accounts": [{"id": "ACT-1", "currency": "USD",
+            "balance": "-89.00", "balance-date": 1796817600, "transactions": [
+              {"id": "P1", "posted": 0, "amount": "-88.00", "description": "fuel",
+               "transacted_at": 1796680800, "pending": true},
+              {"id": "P2", "posted": 0, "amount": "-1.00", "description": "hold",
+               "transacted_at": 1796680800, "pending": true}]}]}"#;
+        let mut m = map(&[("simplefin-id", "ACT-1"), ("simplefin-key", "one")]);
+        m.mapped[0].invert = true;
+        // Skipped (no --include-pending), yet still carried, in the
+        // ledger's sign.
+        let out = convert(json, &m);
+        assert!(out.entries.is_empty());
+        assert_eq!(
+            out.balances[0].pending,
+            [Decimal::new(8800, 2), Decimal::new(100, 2)]
         );
     }
 }

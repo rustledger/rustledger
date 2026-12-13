@@ -520,6 +520,17 @@ fn report_existing_matches(
     let (mut by_id, mut amount_only, mut pending_posted, mut near_date) = (0, 0, 0, 0);
     for m in &matches {
         match m.reason {
+            // A pending charge that posted under its own id updates its
+            // entry: counted and listed with those that posted under a new id.
+            DuplicateReason::IdLink(_)
+                if rustledger_ops::feed::posted_under_same_id(
+                    new[m.new_index],
+                    &existing[m.existing_index],
+                    &m.reason,
+                ) =>
+            {
+                pending_posted += 1;
+            }
             DuplicateReason::IdLink(_) => by_id += 1,
             DuplicateReason::AmountOnly => amount_only += 1,
             DuplicateReason::PendingPosted => pending_posted += 1,
@@ -612,11 +623,25 @@ fn report_existing_matches(
     // ordinary ones. The summary line above always has the full counts.
     let (mut listed, mut listed_flagged, mut unlisted) = (0usize, 0usize, 0usize);
     for m in &matches {
-        if !options.list_id_links && matches!(m.reason, DuplicateReason::IdLink(_)) {
+        let (new_txn, old_txn) = (new[m.new_index], &existing[m.existing_index]);
+        // A pending charge that posted under its own id is an id-link match
+        // that still updates the entry, so it is listed like one that
+        // posted under a new id.
+        let posted_same_id =
+            rustledger_ops::feed::posted_under_same_id(new_txn, old_txn, &m.reason);
+        if !options.list_id_links
+            && !posted_same_id
+            && matches!(m.reason, DuplicateReason::IdLink(_))
+        {
             continue;
         }
-        let (new_txn, old_txn) = (new[m.new_index], &existing[m.existing_index]);
         let check = match &m.reason {
+            DuplicateReason::IdLink(_) if posted_same_id => Some(format!(
+                " -- the existing entry is still pending, dated by its purchase; it posted on {} \
+                 under the same id: the in-place update gives it that date, removes its \
+                 pending marker, and `*` if its flag is still the importer's `!`",
+                new_txn.date
+            )),
             // A match with no text on either side rests on the money alone;
             // two different description-less rows on one day for one amount
             // look the same, so say so where the user will see it.

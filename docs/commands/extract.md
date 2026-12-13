@@ -68,7 +68,7 @@ rledger extract [OPTIONS] [FILE]
 | `--transfer-account <ACCOUNT>` | The contra of each leg of a transfer between two mapped accounts, and of a payment onto a liability (default `Assets:Transfers`, or the entry's `transfer_account`); the ledger must open it |
 | `--transfer-window <DAYS>` | Days apart, in either order, the two legs of a transfer may be dated (default 5, or the entry's `transfer_window_days`) |
 | `--date-tolerance <DAYS>` | Days apart a transaction may be from an existing entry with the same account and amount (its date or `rledger-transacted:` on either side) and still be taken for it, as `verify` matches (default 3); such a transaction is not imported, and a check line says so. Every importer. `0` keeps same-date matching |
-| `--force-import <ID>` | Import this transaction anyway, though it looks like a near-dated duplicate: its id as the check line prints it (`ofx-…`, `csv-…`, `wasm-…/…`, a SimpleFIN `TRN-…`), or `row:<n>` for a row with no id. Repeatable |
+| `--force-import <ID>` | Import this transaction anyway, though it looks like a near-dated duplicate: its id as the check line prints it (`ofx-…`, `csv-…`, `wasm-…/…`, a SimpleFIN `TRN-…`, or its whole `simplefin-<key>/TRN-…` link when the file has that id on more than one account), or `row:<n>` for a row with no id. Repeatable |
 | `-v, --verbose` | List every transaction already in the ledger, rather than one count per account for the id-link matches, and each unmapped SimpleFIN account with the line to add |
 
 A SimpleFIN file maps its accounts from `simplefin-id:` and `simplefin-key:` on the `open`

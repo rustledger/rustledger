@@ -11,6 +11,12 @@
 //! them; for an importer that does not say, its position in what it
 //! returned). The `-- check:` line of a near-date match prints the handle, so
 //! the user can copy it.
+//!
+//! A feed id is unique only within its account, so when one run has the same
+//! feed id on more than one account, each of those transactions' handle is
+//! its whole feed link (`simplefin-<key>/<id>`), and a bare id that names
+//! transactions on more than one account forces none of them: the warning
+//! lists the links to use instead.
 
 use super::{Args, MatchReport, Messages, report_existing_matches, warning_codes};
 use rustledger_core::{Directive, Transaction};
@@ -43,6 +49,32 @@ fn names(txn: &Transaction, handle: &str, given: &str) -> bool {
     given == handle
         || txn.links().iter().any(|l| l.as_str() == given)
         || rustledger_ops::feed::names_feed_transaction(txn, given)
+}
+
+/// `handles`, with each feed id that more than one transaction of the run
+/// has (on different accounts: a feed id is unique only within its account)
+/// replaced by that transaction's whole feed link, which names one account.
+fn scoped_handles(directives: &[Directive], handles: &[String]) -> Vec<String> {
+    let mut count: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for h in handles {
+        *count.entry(h.as_str()).or_default() += 1;
+    }
+    directives
+        .iter()
+        .zip(handles)
+        .map(|(d, h)| {
+            let feed_link = match d {
+                Directive::Transaction(t) if count.get(h.as_str()).copied().unwrap_or(0) > 1 => t
+                    .links()
+                    .iter()
+                    .map(rustledger_core::Link::as_str)
+                    .find(|l| rustledger_ops::settlement::is_feed_link(l))
+                    .map(str::to_string),
+                _ => None,
+            };
+            feed_link.unwrap_or_else(|| h.clone())
+        })
+        .collect()
 }
 
 /// Each existing transaction's place, `file:line`, relative to the current
@@ -114,6 +146,7 @@ pub(super) fn existing_matches(
         Directive::Transaction(t) => Some(t),
         _ => None,
     };
+    let handles = &scoped_handles(directives, handles);
     let mut dropped = vec![false; directives.len()];
     let mut forced = vec![false; directives.len()];
     for given in &args.force_import {
@@ -125,6 +158,27 @@ pub(super) fn existing_matches(
                 warning_codes::FORCE_IMPORT_UNUSED,
                 format!("--force-import {given}: no transaction of this import has that id"),
             );
+        }
+        let mut distinct: Vec<&str> = named.iter().map(|&i| handles[i].as_str()).collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.len() > 1 {
+            // The same feed id on several accounts: which one is meant is a
+            // guess, so none is forced.
+            err_out.warn(
+                warning_codes::FORCE_IMPORT_UNUSED,
+                format!(
+                    "--force-import {given}: transactions on {} accounts have that id; \
+                     nothing forced. Name one by its link: {}",
+                    distinct.len(),
+                    distinct
+                        .iter()
+                        .map(|h| format!("--force-import {h}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+            continue;
         }
         for i in named {
             forced[i] = true;

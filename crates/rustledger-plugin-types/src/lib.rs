@@ -1467,20 +1467,45 @@ pub fn id_link(prefix: &str, raw: &str) -> Option<String> {
 /// transaction on any date.
 #[must_use]
 pub fn wasm_id_link(importer: &str, raw: &str) -> Option<String> {
-    use std::fmt::Write as _;
     if importer.is_empty() {
         return None;
     }
-    let mut name = String::with_capacity(importer.len());
-    for byte in importer.bytes() {
+    let name = escape_link_component(importer);
+    id_link(&format!("{WASM_ID_LINK_PREFIX}{name}/"), raw)
+}
+
+/// `raw` encoded **injectively** in the link charset.
+///
+/// ASCII letters (case kept), digits, `-` and `.` are kept, and every other
+/// byte (of its UTF-8), `_` and `/` included, becomes `_` and two uppercase
+/// hex digits. Two different strings never encode the same, and the usual
+/// ids and names (letters, digits, `-`) read unchanged.
+///
+/// It names a [`wasm_id_link`] namespace, and the id part of a feed link
+/// (`rustledger_ops::feed::feed_id_link`), where two ids that a lossy
+/// sanitizer would map to one link would be taken for one transaction.
+///
+/// ```
+/// use rustledger_plugin_types::escape_link_component;
+///
+/// assert_eq!(escape_link_component("TRN-1.a"), "TRN-1.a");
+/// assert_eq!(escape_link_component("TRN 1"), "TRN_201");
+/// assert_eq!(escape_link_component("TRN:1"), "TRN_3A1");
+/// assert_eq!(escape_link_component("a_b/c"), "a_5Fb_2Fc");
+/// ```
+#[must_use]
+pub fn escape_link_component(raw: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
-            name.push(char::from(byte));
+            out.push(char::from(byte));
         } else {
             // Infallible: writing to a String.
-            let _ = write!(name, "_{byte:02X}");
+            let _ = write!(out, "_{byte:02X}");
         }
     }
-    id_link(&format!("{WASM_ID_LINK_PREFIX}{name}/"), raw)
+    out
 }
 
 /// Wire-format output returned from a WASM importer's

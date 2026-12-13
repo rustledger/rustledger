@@ -184,7 +184,7 @@ fn one_account(id: &str, extra: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Scenarios 01-14 (fixtures/simplefin/scenarios/*/expect.md)
+// Scenarios 01-15 (fixtures/simplefin/scenarios/*/expect.md)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1559,4 +1559,302 @@ fn test_balance_mismatch_says_whether_it_is_before_or_inside_the_window() {
              difference arises inside the feed window, from 2026-11-27 (an import or matching \
              problem): on 2026-11-26 the ledger agrees with the 1025.00 USD the feed implies\n",
         );
+}
+
+// ---------------------------------------------------------------------------
+// Review findings on #3402: same-id pending, per-connection ids, future
+// balances, categorized transfer legs, optional `transactions`, `errlist`,
+// pending in the balance check, terminal escapes, and scoped
+// `--force-import`.
+// ---------------------------------------------------------------------------
+
+impl Dir {
+    /// Write `text` to `name` in the working directory.
+    fn file(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, text).expect("write feed");
+        path
+    }
+}
+
+#[test]
+fn test_scenario_15_pending_posted_under_same_id_is_updated() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n",
+    ));
+    let pending = scenario("15-pending-same-id").join("snapshot-1-pending.json");
+    let run = dir.extract(&pending, &["--include-pending"]).ok();
+    assert!(
+        run.out().starts_with(
+            "2026-12-06 ! \"Northwind Fuel 7\" \"NORTHWIND FUEL 7\" ^simplefin-card/TRN-fuel-9\n rledger-transacted: 2026-12-06\n rledger-pending: TRUE\n"
+        ),
+        "{}",
+        run.stdout
+    );
+    // The balance counts the pending charge: no warning either way.
+    assert!(
+        !run.stderr.contains("warning: Liabilities:Card holds"),
+        "{}",
+        run.stderr
+    );
+    dir.append(&run.stdout);
+    let posted = scenario("15-pending-same-id").join("snapshot-2-posted.json");
+    let dry = dir.extract(&posted, &[]).ok();
+    assert_eq!(dry.stdout, "");
+    dry.stderr_has(
+        "-- the existing entry is still pending, dated by its purchase; it posted on 2026-12-08 \
+         under the same id",
+    );
+    dry.stderr_has(
+        "+2026-12-08 * \"Northwind Fuel 7\" \"NORTHWIND FUEL 7\" ^simplefin-card/TRN-fuel-9\n",
+    );
+    dry.stderr_has("-  rledger-pending: TRUE");
+    dry.stderr_has("Dry run: ");
+    dir.extract(&posted, &["--update-existing"])
+        .ok()
+        .stderr_has("Updated 1 existing entry in place.");
+    let ledger = std::fs::read_to_string(dir.ledger_path()).unwrap();
+    let fuel = entries(&ledger)
+        .into_iter()
+        .find(|e| e.contains("TRN-fuel-9"))
+        .unwrap();
+    assert!(
+        fuel.starts_with(
+            "2026-12-08 * \"Northwind Fuel 7\" \"NORTHWIND FUEL 7\" ^simplefin-card/TRN-fuel-9\n  rledger-transacted: 2026-12-06\n"
+        ),
+        "{fuel}"
+    );
+    assert!(!fuel.contains("rledger-pending"), "{fuel}");
+    // Run again: nothing left to change, nothing imported.
+    let again = dir.extract(&posted, &[]).ok();
+    assert_eq!(again.stdout, "");
+    assert!(
+        !again.stderr.contains("In-place updates"),
+        "{}",
+        again.stderr
+    );
+}
+
+/// Two connections, each with an account `"1"`.
+const TWO_CONNECTIONS: &str = r#"{"errlist": [], "connections": [
+    {"conn_id": "CON-A", "name": "Bank A"}, {"conn_id": "CON-B", "name": "Bank B"}],
+  "accounts": [
+    {"id": "1", "name": "Checking", "conn_id": "CON-A", "currency": "USD", "balance": "-1.00",
+     "balance-date": 1796040000, "transactions": [
+       {"id": "T-1", "posted": 1796040000, "amount": "-1.00", "description": "AT BANK A"}]},
+    {"id": "1", "name": "Card", "conn_id": "CON-B", "currency": "USD", "balance": "-2.00",
+     "balance-date": 1796040000, "transactions": [
+       {"id": "T-1", "posted": 1796040000, "amount": "-2.00", "description": "AT BANK B"}]}]}"#;
+
+#[test]
+fn test_extract_same_account_id_under_two_connections() {
+    let ambiguous = Dir::new(&ledger(
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"1\"\n  simplefin-key: \"card\"\n",
+    ));
+    let input = ambiguous.file("resp.json", TWO_CONNECTIONS);
+    let run = ambiguous.extract(&input, &[]);
+    assert_ne!(run.code, 0);
+    run.stderr_has(
+        "Liabilities:Card: `simplefin-id: \"1\"` is listed under 2 connections in this snapshot: \
+         \"CON-A\" (Checking) and \"CON-B\" (Card); add `simplefin-connection: \"<connection id>\"`",
+    );
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:Checking USD\n  simplefin-id: \"1\"\n  simplefin-key: \"chk\"\n  \
+           simplefin-connection: \"CON-A\"\n\
+         2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"1\"\n  simplefin-key: \"card\"\n  \
+           simplefin-connection: \"CON-B\"\n",
+    ));
+    let input = dir.file("resp.json", TWO_CONNECTIONS);
+    let run = dir.extract(&input, &[]).ok();
+    let out = run.out();
+    assert!(
+        out.contains("\"AT BANK A\" ^simplefin-chk/T-1\n Assets:Checking -1.00 USD\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"AT BANK B\" ^simplefin-card/T-1\n Liabilities:Card -2.00 USD\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn test_extract_future_balance_does_not_make_others_stale() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:A USD\n  simplefin-id: \"A\"\n  simplefin-key: \"a\"\n\
+         2020-01-01 open Assets:B USD\n  simplefin-id: \"B\"\n  simplefin-key: \"b\"\n",
+    ));
+    let input = dir.file(
+        "r.json",
+        r#"{"errors": [], "accounts": [
+            {"id": "A", "currency": "USD", "balance": "-5.00", "balance-date": 1796817600,
+             "transactions": [{"id": "T", "posted": 1796817600, "amount": "-5.00",
+               "description": "x"}]},
+            {"id": "B", "currency": "USD", "balance": "0", "balance-date": 1800014400,
+             "transactions": []}]}"#,
+    );
+    let run = dir.extract(&input, &[]).ok();
+    assert!(!run.stderr.contains("stale"), "{}", run.stderr);
+    run.stderr_has("note: Assets:A agrees with the feed's balance of -5.00 USD on 2026-12-09");
+    run.stderr_has("is dated 2027-01-15, after today (2026-12-10)");
+}
+
+#[test]
+fn test_extract_transfer_leaves_a_categorized_existing_entry_alone() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Expenses:Rent\n\
+         2020-01-01 open Assets:Checking USD\n  simplefin-id: \"CHK\"\n  simplefin-key: \"chk\"\n\
+         2020-01-01 open Assets:Savings USD\n  simplefin-id: \"SAVINGS\"\n  simplefin-key: \"savings\"\n\
+         2026-12-01 * \"Landlord\" \"RENT DEC\" ^simplefin-chk/T-rent\n  \
+           Assets:Checking  -1500.00 USD\n  Expenses:Rent\n",
+    ));
+    let input = dir.file(
+        "r.json",
+        r#"{"errors": [], "accounts": [{"id": "SAVINGS", "currency": "USD", "balance": "1500.00",
+            "balance-date": 1796817600, "transactions": [
+              {"id": "D-1", "posted": 1796299200, "amount": "1500.00",
+               "description": "MOBILE DEPOSIT"}]}]}"#,
+    );
+    let run = dir.extract(&input, &[]).ok();
+    assert!(!run.stderr.contains("transfer of"), "{}", run.stderr);
+    assert!(!run.stderr.contains("In-place updates"), "{}", run.stderr);
+    let out = run.out();
+    assert!(
+        out.contains(" Assets:Savings 1500.00 USD\n Income:Unknown\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn test_extract_account_without_transactions_is_detected() {
+    let dir = Dir::new(&one_account("ACT-1", ""));
+    let input = dir.file(
+        "notx.json",
+        r#"{"errors": [], "accounts": [{"id": "ACT-1", "currency": "USD", "balance": "0",
+            "balance-date": 1796817600}]}"#,
+    );
+    let run = dir.extract(&input, &[]).ok();
+    run.stderr_has("Detected SimpleFIN (raw Bridge response, v1): 1 account(s), 0 transaction(s)");
+    run.stderr_has("No transactions to import");
+}
+
+#[test]
+fn test_extract_errlist_errors_reported_once() {
+    let dir = Dir::new(&one_account("ACT-1", ""));
+    let input = dir.file(
+        "resp.json",
+        r#"{"errlist": [{"code": "con.auth", "msg": "Bank B needs reauth", "conn_id": "CON-B"}],
+            "errors": ["Bank B needs reauth"],
+            "accounts": [{"id": "ACT-1", "conn_id": "CON-A", "currency": "USD", "balance": "0",
+            "balance-date": 1796817600, "transactions": []}]}"#,
+    );
+    let run = dir.extract(&input, &[]).ok();
+    assert_eq!(
+        run.stderr.matches("Bank B needs reauth").count(),
+        1,
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn test_extract_soft_balance_pending_included_or_excluded() {
+    // The bank's -50.00 leaves the $20 hold out: with --include-pending the
+    // ledger holds -70.00, which agrees once the hold is left out.
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"C\"\n  simplefin-key: \"card\"\n",
+    ));
+    let input = dir.file(
+        "resp.json",
+        r#"{"errors": [], "accounts": [{"id": "C", "currency": "USD", "balance": "-50.00",
+            "balance-date": 1796385600, "transactions": [
+              {"id": "P", "posted": 1796299200, "amount": "-50.00", "description": "posted"},
+              {"id": "H", "posted": 0, "pending": true, "amount": "-20.00",
+               "description": "hold", "transacted_at": 1796299200}]}]}"#,
+    );
+    let run = dir.extract(&input, &["--include-pending"]).ok();
+    run.stderr_has(
+        "note: Liabilities:Card agrees with the feed's balance of -50.00 USD on 2026-12-04, \
+         leaving out the ledger's 1 pending entry: the feed's balance excludes pending transactions",
+    );
+    assert!(
+        !run.stderr.contains("import or matching problem"),
+        "{}",
+        run.stderr
+    );
+    // Scenario 09: the bank's -89.00 counts both holds, which a default run
+    // skips; it agrees once the feed's pending are counted.
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n",
+    ));
+    let run = dir
+        .extract(
+            &scenario("09-pending-lifecycle").join("snapshot-1-pending.json"),
+            &[],
+        )
+        .ok();
+    run.stderr_has(
+        "agrees with the feed's balance of -89.00 USD on 2026-12-08, counting the feed's 2 \
+         pending transaction(s) (-89.00 USD): the feed's balance includes pending transactions",
+    );
+}
+
+#[test]
+fn test_extract_feed_text_never_reaches_the_terminal_raw() {
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:A USD\n  simplefin-id: \"A\"\n  simplefin-key: \"a\"\n",
+    ));
+    let input = dir.file(
+        "esc.json",
+        "{\"errlist\": [{\"code\": \"x\", \"msg\": \"\\u001b]0;pwned\\u0007\"}], \
+          \"x-api-message\": \"\\u001b[31mRED\", \"accounts\": [\
+          {\"id\": \"A\", \"currency\": \"USD\", \"balance\": \"-1.00\", \"balance-date\": 1796040000, \
+           \"transactions\": [{\"id\": \"T\", \"posted\": 1796040000, \"amount\": \"-1.00\", \
+           \"description\": \"\\u001b[2Jcleared\"}]}, \
+          {\"id\": \"Z\", \"name\": \"\\u001b[5mblink\", \"currency\": \"USD\", \"balance\": \"0\", \
+           \"balance-date\": 1796040000, \"transactions\": []}]}",
+    );
+    let run = dir.extract(&input, &["-v"]).ok();
+    assert!(!run.stderr.contains('\u{1b}'), "{:?}", run.stderr);
+    assert!(!run.stdout.contains('\u{1b}'), "{:?}", run.stdout);
+    run.stderr_has("note: simplefin account \"Z\" ([5mblink)");
+    assert!(run.stdout.contains("\"[2Jcleared\""), "{}", run.stdout);
+}
+
+#[test]
+fn test_extract_force_import_is_scoped_to_one_account() {
+    // The same feed id on two accounts, each a near-dated duplicate of an
+    // entry already in the ledger.
+    let dir = Dir::new(&ledger(
+        "2020-01-01 open Assets:A USD\n  simplefin-id: \"A\"\n  simplefin-key: \"a\"\n\
+         2020-01-01 open Assets:B USD\n  simplefin-id: \"B\"\n  simplefin-key: \"b\"\n\
+         2026-12-01 * \"by hand\"\n  Assets:A  -9.00 USD\n  Expenses:Unknown\n\
+         2026-12-01 * \"by hand\"\n  Assets:B  -9.00 USD\n  Expenses:Unknown\n",
+    ));
+    let input = dir.file(
+        "r.json",
+        r#"{"errors": [], "accounts": [
+            {"id": "A", "currency": "USD", "balance": "-9.00", "balance-date": 1796299200,
+             "transactions": [{"id": "1", "posted": 1796299200, "amount": "-9.00",
+               "description": "SHOP"}]},
+            {"id": "B", "currency": "USD", "balance": "-9.00", "balance-date": 1796299200,
+             "transactions": [{"id": "1", "posted": 1796299200, "amount": "-9.00",
+               "description": "SHOP"}]}]}"#,
+    );
+    let flagged = dir.extract(&input, &[]).ok();
+    flagged.stderr_has("use --force-import simplefin-a/1 to import it");
+    flagged.stderr_has("use --force-import simplefin-b/1 to import it");
+    // A bare id names both: nothing is forced.
+    let bare = dir.extract(&input, &["--force-import", "1"]).ok();
+    bare.stderr_has(
+        "--force-import 1: transactions on 2 accounts have that id; nothing forced. Name one by \
+         its link: --force-import simplefin-a/1, --force-import simplefin-b/1",
+    );
+    assert_eq!(bare.stdout, "");
+    // The link names one.
+    let one = dir
+        .extract(&input, &["--force-import", "simplefin-b/1"])
+        .ok();
+    one.stderr_has("note: importing simplefin-b/1 on Assets:B as asked (--force-import)");
+    assert!(one.stdout.contains("^simplefin-b/1"), "{}", one.stdout);
+    assert!(!one.stdout.contains("^simplefin-a/1"), "{}", one.stdout);
 }

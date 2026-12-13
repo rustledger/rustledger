@@ -37,7 +37,7 @@ use rustledger_importer::simplefin::{self, Detected};
 use rustledger_importer::toml_entry::EntryFormat;
 use rustledger_loader::source_edit::FileEdit;
 use rustledger_ops::feed::{
-    FeedAccountMap, SIMPLEFIN_SOURCE, TransferLeg, check_soft_balance, feed_update,
+    FeedAccountMap, PendingReading, SIMPLEFIN_SOURCE, TransferLeg, check_soft_balance, feed_update,
     locate_balance_difference, pair_feed_transfers,
 };
 use rustledger_parser::header_edit::FlagChange;
@@ -496,7 +496,7 @@ pub(super) fn run<W: Write>(
             &kept_contras,
             &existing.transactions,
             &locations,
-            &options.transfer_account,
+            &options,
             transfer_window,
             err_out,
         ) {
@@ -539,7 +539,7 @@ pub(super) fn run<W: Write>(
             &contras,
             &[],
             &[],
-            &options.transfer_account,
+            &options,
             transfer_window,
             err_out,
         );
@@ -585,10 +585,26 @@ pub(super) fn run<W: Write>(
             balance_view.iter().chain(directives.iter()),
             tolerance_multiplier,
         );
+        let entries = |n: usize| if n == 1 { "entry" } else { "entries" };
         if check.holds {
+            // Whether the feed's balance counts pending transactions is the
+            // institution's choice (finding 6): say which reading agreed.
+            let reading = match check.reading {
+                Some(PendingReading::WithoutPending { count }) => format!(
+                    ", leaving out the ledger's {count} pending {}: the feed's balance \
+                     excludes pending transactions",
+                    entries(count)
+                ),
+                Some(PendingReading::WithFeedPending { count, total }) => format!(
+                    ", counting the feed's {count} pending transaction(s) ({total} {}): the \
+                     feed's balance includes pending transactions",
+                    balance.currency
+                ),
+                Some(PendingReading::AsIs) | None => String::new(),
+            };
             let _ = writeln!(
                 err_out,
-                "note: {} agrees with the feed's balance of {} {} on {}",
+                "note: {} agrees with the feed's balance of {} {} on {}{reading}",
                 balance.account, balance.amount, balance.currency, balance.date
             );
         } else {
@@ -611,9 +627,22 @@ pub(super) fn run<W: Write>(
                     balance_view.iter().chain(directives.iter()),
                 )
             });
+            // Pending transactions were counted both ways and neither
+            // agrees: say so, so they are not suspected.
+            let (ledger_pending, _) = check.ledger_pending;
+            let pending = if ledger_pending > 0 || !balance.pending.is_empty() {
+                format!(
+                    " (checked with and without pending transactions: the ledger holds \
+                     {ledger_pending} pending {}, the feed reports {})",
+                    entries(ledger_pending),
+                    balance.pending.len()
+                )
+            } else {
+                String::new()
+            };
             let message = format!(
-                "{holds}, but the feed says {} {} (difference {}); a feed balance is only \
-                 checked, never asserted{}",
+                "{holds}, but the feed says {} {} (difference {}){pending}; a feed balance is \
+                 only checked, never asserted{}",
                 balance.amount,
                 balance.currency,
                 check.difference,
@@ -697,10 +726,11 @@ fn pair_transfers(
     contras: &[ContraSource],
     existing: &[Transaction],
     locations: &[String],
-    transfer_account: &str,
+    options: &ConvertOptions,
     window_days: u32,
     err_out: &mut Messages<'_>,
 ) -> Vec<(usize, String)> {
+    let transfer_account = options.transfer_account.as_str();
     let candidates: Vec<usize> = (0..directives.len())
         .filter(|&i| {
             contras.get(i).is_some_and(|c| *c != ContraSource::Rule)
@@ -715,7 +745,14 @@ fn pair_transfers(
         })
         .collect();
     let existing_refs: Vec<&Transaction> = existing.iter().collect();
-    let pairs = pair_feed_transfers(map, &new, &existing_refs, window_days);
+    // An existing leg qualifies only while its contra is uncategorized
+    // (finding 4): a contra the user chose says it is not a transfer leg.
+    let uncategorized = [
+        transfer_account,
+        options.default_expense.as_str(),
+        options.default_income.as_str(),
+    ];
+    let pairs = pair_feed_transfers(map, &new, &existing_refs, &uncategorized, window_days);
 
     let mut new_links: Vec<(usize, String)> = Vec::new();
     let mut existing_links: Vec<(usize, String)> = Vec::new();
@@ -1122,6 +1159,73 @@ mod tests {
         );
         // Planned again on the written files, there is nothing left to do.
         assert!(plan_all(&main).is_empty());
+        // Not in git: the originals are backed up, and the run says where.
+        let err = String::from_utf8(err).unwrap();
+        assert!(
+            err.contains("The original files are backed up in "),
+            "{err}"
+        );
+        assert!(!err.contains("No backup written"), "{err}");
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[test]
+    fn test_show_or_apply_updates_clean_git_repo_prints_the_undo() {
+        // Decision 60, as `rledger settle` does it: git holds the originals,
+        // so no backup is written and the undo command is printed.
+        let dir = tempfile::tempdir().unwrap();
+        let main = two_file_ledger(dir.path());
+        let committed = git(dir.path(), &["init", "-q"]).is_some()
+            && git(dir.path(), &["add", "-A"]).is_some()
+            && git(
+                dir.path(),
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "ledger",
+                ],
+            )
+            .is_some();
+        assert!(committed, "git must run for this test");
+        let head = git(dir.path(), &["rev-parse", "--short", "HEAD"]).unwrap();
+        let updates = plan_all(&main);
+        let mut err = Vec::new();
+        show_or_apply_updates(
+            &args(&main, true),
+            &main,
+            &updates,
+            &mut Messages::new(&mut err, None),
+        )
+        .unwrap();
+        let err = String::from_utf8(err).unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        assert!(
+            err.contains(&format!(
+                "No backup written: originals are in git (HEAD {}); undo with: git -C {} \
+                 checkout -- main.beancount sub.beancount",
+                head.trim(),
+                root.display()
+            )),
+            "{err}"
+        );
+        assert!(!dir.path().join(crate::cmd::swap::BACKUP_ROOT).exists());
     }
 
     #[test]

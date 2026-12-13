@@ -259,6 +259,7 @@ ledger is `--ledger`, or `--existing` when there is no `--ledger`.
 | Key | Meaning |
 |---|---|
 | `simplefin-id:` | The SimpleFIN account id, matched exactly. Ids can contain spaces (`"Demo Savings"`). |
+| `simplefin-connection:` | The SimpleFIN connection (`conn_id`, protocol v2) the account is on. Optional: needed only when the file lists the account's id under more than one connection, since an account id is unique only within its connection. Then an `open` without it is an error naming the connections, and the account is imported only from the connection it names. |
 | `simplefin-key:` | **Required.** The account's short key in its links, `^simplefin-<key>/<id>`: letters, digits, `-`, `_` and `.`. A link is permanent once written, so the key is never derived: an account mapped without one is refused, and the error suggests one from the account's last component. Two accounts with the same key are an error. |
 | `simplefin-invert: TRUE` | Negate every amount and the balance. For institutions that report the wrong sign (a card's charges as positive). |
 | `simplefin-currency:` | The commodity for an account whose SimpleFIN currency is empty or a custom-currency URL. Without it, such an account is an error naming it: there is no default currency. |
@@ -266,8 +267,8 @@ ledger is `--ledger`, or `--existing` when there is no `--ledger`.
 | `simplefin-default-credit:` | The contra account for money coming in to this account (a positive amount) when no rule categorizes it, e.g. `Income:Interest` on a savings account. The ledger must open it. |
 | `simplefin-default-debit:` | The contra account for money going out (a negative amount) when no rule categorizes it. The ledger must open it. |
 
-Two accounts with the same `simplefin-id:` or the same `simplefin-key:` are an
-error.
+Two accounts with the same `simplefin-key:` are an error, and so are two with
+the same `simplefin-id:`, unless each names a different `simplefin-connection:`.
 
 **How the keys are named.** A key whose meaning is the source's own keeps
 the source's name: `simplefin-id:` is the id SimpleFIN gives the account, so
@@ -281,6 +282,9 @@ run (`3 simplefin account(s) not mapped: "ACT-…" (Brokerage), …`); `-v` list
 each with the line to add to import it. A mapped
 account missing from the file is reported as *not refreshed*, not as closed:
 accounts drop out of a feed, and a failed connection leaves its accounts out.
+The note names the failed connection the account is on, when its
+`simplefin-connection:` or the error says which; otherwise it lists the
+failed connections the account may be on.
 
 ### What it produces
 
@@ -291,6 +295,10 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
   Expenses:Unknown
 ```
 
+- **Link**: `^simplefin-<key>/<id>`, the bank's whole transaction id.
+  Letters, digits, `-` and `.` are kept as they are; any other character is
+  written as `_` and its two hex digits (`TRN 1` is `TRN_201`, `TRN:1` is
+  `TRN_3A1`), so two different ids never share a link.
 - **Date**: the bank's posting date; the purchase date goes in `rledger-transacted:`.
   A statement's closing balance counts posting dates, so this is what keeps
   boundary purchases in the right period when the statement arrives
@@ -358,17 +366,31 @@ accounts drop out of a feed, and a failed connection leaves its accounts out.
   they post, the next import updates them in place (see below).
 - **Zero-amount** transactions are skipped with a note.
 - **Future dates** are imported with a warning.
-- **Errors** in `errlist` / `errors`, and the undocumented `x-api-message`,
-  are shown with their connection and account; the accounts that did come
-  back are still imported.
+- **Errors** in `errlist` (or, in a v1 response with no `errlist`, `errors`),
+  and the undocumented `x-api-message`, are shown with their connection and
+  account; the accounts that did come back are still imported.
+- **Text from the feed** (names, descriptions, payees, memos, error and API
+  messages) loses any control character, bidirectional override or line
+  separator on reading, so a bridge cannot write terminal escapes to your
+  screen or ledger.
 
 **The balance is checked, never asserted.** SimpleFIN's balance was true at one
 moment and the feed is provisional, so `extract` writes no `balance`
 directive. Instead it compares the feed's balance with the ledger plus this
 import, using the tolerance a `balance` assertion would get, and warns on a
 mismatch. A balance dated before the account's newest posted transaction, or
-more than 7 days before the newest date in the file, is stale: noted, not
-checked. Only a bank statement asserts a balance (see `rledger verify`).
+more than 7 days before the newest date in the file that is not after today,
+is stale: noted, not checked. A future-dated balance is warned about and never
+taken for today, so it cannot make the other accounts' balances stale. Only a
+bank statement asserts a balance (see `rledger verify`).
+
+Whether a bank's balance counts pending transactions varies, and the feed
+does not say. The balance therefore agrees when it matches the ledger as it
+is, the ledger without its pending entries (those marked
+`rledger-pending: TRUE`), or the ledger without them plus every pending
+transaction the feed reports, with or without `--include-pending`. The note
+says which reading agreed; a mismatch says that pending transactions were
+counted both ways.
 
 A mismatch also says where it arises. The feed's balance less every posted
 transaction it reports is what the account held the day before the feed's
@@ -461,14 +483,16 @@ one line per account (`Liabilities:Card: 24 already imported (id link)`);
   match on the amount alone, or an ambiguous one is never linked.
 - **A pending charge that posts.** With `--include-pending` a pending charge
   is imported flagged `!`, dated by its purchase, and marked
-  `rledger-pending: TRUE`. When it posts, SimpleFIN sends it again under a
-  new id with its posting date. It is matched to the pending entry by the
-  marker, the account, the amount and the `rledger-transacted:` date (never by the
-  flag, which is yours to change), and the pending entry is updated in place:
+  `rledger-pending: TRUE`. When it posts, SimpleFIN sends it again with its
+  posting date, under the same id or a new one, depending on the
+  institution. Under the same id it is matched by its feed link; under a new
+  id, by the marker, the account, the amount and the `rledger-transacted:`
+  date. Either way it is never matched by the flag, which is yours to change,
+  and the pending entry is updated in place:
   - its date becomes the posting date;
   - its flag goes from `!` to `*`, but only while it is still the importer's
     `!`: a flag you set is kept;
-  - the new feed link is added next to the old one;
+  - under a new id, the new feed link is added next to the old one;
   - the `rledger-pending: TRUE` line is removed.
 
   A hold that never posts stays pending, and `rledger verify` reports it as
@@ -490,9 +514,12 @@ comments and formatting are kept byte for byte.
 Updates are a **dry run by default**: `extract` prints them as a diff on
 stderr, next to its usual output of new entries, and changes nothing.
 `--update-existing` writes them, all or nothing across every file of the
-ledger: the originals are backed up under `.rledger-backup/`, each file is
-re-checked against the bytes it was read from, and the ledger is loaded again
-afterwards; any failure restores every original. Running it again changes
+ledger: each file is re-checked against the bytes it was read from, and the
+ledger is loaded again afterwards; any failure restores every original. When
+every file is tracked and unmodified in git, no backup is written and
+`extract` prints the `git -C <repository> checkout -- <files>` command that
+undoes the update; otherwise the originals are backed up under
+`.rledger-backup/` and `extract` prints where. Running it again changes
 nothing.
 
 ```diff
@@ -707,7 +734,11 @@ the entry it matches and how to import it anyway:
 `--force-import` takes the row's id as printed: its id link (`ofx-…`,
 `csv-…`, `wasm-<importer>/…`, a SimpleFIN `TRN-…`), or `row:<n>` for a row
 with no id, `<n>` being the input row as the importer's warnings count them
-(the data row of a CSV file, the Nth OFX transaction). It is repeatable.
+(the data row of a CSV file, the Nth OFX transaction). It is repeatable. A
+SimpleFIN transaction id is unique only within its account: when one file has
+the same id on two accounts, each is printed, and must be given, as its whole
+link (`simplefin-<key>/<id>`); a bare id that names transactions on more than
+one account forces none of them, and the warning lists the links to use.
 `--date-tolerance 0` keeps to same-date matching.
 
 A ledger entry that splits the account's leg over several postings is

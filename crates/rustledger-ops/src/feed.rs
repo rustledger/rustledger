@@ -52,9 +52,12 @@ pub fn feed_link_namespace(source: &str, key: &str) -> String {
     format!("{source}-{key}/")
 }
 
-/// The link a feed entry carries: `<source>-<key>/<id>`, the id sanitized
-/// by the canonical id-link sanitizer ([`crate::dedup::id_link`]). `None`
-/// when the id has no letter or digit, so no link is worth adding.
+/// The link a feed entry carries: `<source>-<key>/<id>`.
+///
+/// The id is encoded injectively ([`feed_link_id`]), so two different feed
+/// ids never share a link (decision 56: the link carries the bank's full
+/// id). `None` when the id has no letter or digit, so no link is worth
+/// adding.
 ///
 /// ```
 /// use rustledger_ops::feed::feed_id_link;
@@ -64,14 +67,35 @@ pub fn feed_link_namespace(source: &str, key: &str) -> String {
 ///     Some("simplefin-card/TRN-1")
 /// );
 /// assert_eq!(
-///     feed_id_link("simplefin", "card", "a b").as_deref(),
-///     Some("simplefin-card/a-b")
+///     feed_id_link("simplefin", "card", "TRN 1").as_deref(),
+///     Some("simplefin-card/TRN_201")
+/// );
+/// assert_ne!(
+///     feed_id_link("simplefin", "card", "TRN 1"),
+///     feed_id_link("simplefin", "card", "TRN:1")
 /// );
 /// assert_eq!(feed_id_link("simplefin", "card", " -- "), None);
 /// ```
 #[must_use]
 pub fn feed_id_link(source: &str, key: &str, id: &str) -> Option<String> {
-    crate::dedup::id_link(&feed_link_namespace(source, key), id)
+    let encoded = feed_link_id(id)?;
+    Some(format!("{}{encoded}", feed_link_namespace(source, key)))
+}
+
+/// A feed id as its link writes it.
+///
+/// Letters, digits, `-` and `.` stay as they are, every other byte becomes
+/// `_` and two hex digits
+/// ([`rustledger_plugin_types::escape_link_component`], the encoding of a
+/// WASM importer's namespace). Unlike the lossy id-link sanitizer
+/// ([`crate::dedup::id_link`]), it maps two different ids to two different
+/// links, so dedup's id pass cannot take one transaction for another.
+/// `None` when the id has no letter or digit.
+#[must_use]
+pub fn feed_link_id(id: &str) -> Option<String> {
+    id.chars()
+        .any(char::is_alphanumeric)
+        .then(|| rustledger_plugin_types::escape_link_component(id))
 }
 
 /// A `<source>-key:` to suggest for a ledger account that has none.
@@ -112,6 +136,11 @@ pub struct FeedAccount {
     pub account: String,
     /// The source's id for the account (`<source>-id:`), matched exactly.
     pub source_id: String,
+    /// `<source>-connection:`: the source's connection the account is on.
+    /// An account id is unique only within a connection (`SimpleFIN` v2), so
+    /// this is needed when a snapshot has the id under two connections;
+    /// `None` matches the id under any connection.
+    pub connection: Option<String>,
     /// The account's part of its links, its `<source>-key:`.
     pub key: String,
     /// `<source>-invert: TRUE`: negate every amount and the balance.
@@ -131,6 +160,7 @@ pub struct FeedAccount {
 /// What an `open` of a mapped account says, before it is checked.
 struct OpenMapping {
     source_id: String,
+    connection: Option<String>,
     link_key: Option<String>,
     invert: bool,
     currency: Option<String>,
@@ -155,6 +185,8 @@ pub struct ExcludedFeedAccount {
     pub account: String,
     /// The source's id for it.
     pub source_id: String,
+    /// Its `<source>-connection:`, as [`FeedAccount::connection`].
+    pub connection: Option<String>,
     /// Why it is left out.
     pub why: Exclusion,
 }
@@ -183,6 +215,7 @@ impl FeedAccountMap {
         directives: impl IntoIterator<Item = &'a Directive>,
     ) -> Self {
         let id_key = meta_key(source, "id");
+        let connection_key = meta_key(source, "connection");
         let key_key = meta_key(source, "key");
         let invert_key = meta_key(source, "invert");
         let ignore_key = meta_key(source, "ignore");
@@ -220,6 +253,10 @@ impl FeedAccountMap {
                         continue;
                     };
                     let link_key = o.meta.get(key_key.as_str()).and_then(|v| text(&key_key, v));
+                    let connection = o
+                        .meta
+                        .get(connection_key.as_str())
+                        .and_then(|v| text(&connection_key, v));
                     let currency = o
                         .meta
                         .get(currency_key.as_str())
@@ -255,6 +292,7 @@ impl FeedAccountMap {
                         account.to_string(),
                         OpenMapping {
                             source_id: id,
+                            connection,
                             link_key,
                             invert,
                             currency,
@@ -275,6 +313,7 @@ impl FeedAccountMap {
         for (account, open) in opens {
             let OpenMapping {
                 source_id,
+                connection,
                 link_key,
                 invert,
                 currency,
@@ -291,6 +330,7 @@ impl FeedAccountMap {
                 map.excluded.push(ExcludedFeedAccount {
                     account,
                     source_id,
+                    connection,
                     why,
                 });
                 continue;
@@ -330,6 +370,7 @@ impl FeedAccountMap {
             map.mapped.push(FeedAccount {
                 account,
                 source_id,
+                connection,
                 key,
                 invert,
                 currency,
@@ -338,17 +379,29 @@ impl FeedAccountMap {
             });
         }
 
-        // One source id on two accounts: which one the feed means is a guess.
-        let mut by_id: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        // One source id on two accounts: which one the feed means is a
+        // guess, unless each names a different connection (an account id is
+        // unique only within its connection).
+        let mut by_id: BTreeMap<&str, Vec<(&str, Option<&str>)>> = BTreeMap::new();
         let mut by_key: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for a in &map.mapped {
-            by_id.entry(&a.source_id).or_default().push(&a.account);
+            by_id
+                .entry(&a.source_id)
+                .or_default()
+                .push((&a.account, a.connection.as_deref()));
             by_key.entry(&a.key).or_default().push(&a.account);
         }
         for (id, accounts) in by_id.iter().filter(|(_, a)| a.len() > 1) {
+            let connections: std::collections::BTreeSet<Option<&str>> =
+                accounts.iter().map(|(_, c)| *c).collect();
+            if connections.len() == accounts.len() && !connections.contains(&None) {
+                continue;
+            }
+            let names: Vec<&str> = accounts.iter().map(|(a, _)| *a).collect();
             problems.push(format!(
-                "`{id_key}: \"{id}\"` is on more than one account: {}",
-                accounts.join(", ")
+                "`{id_key}: \"{id}\"` is on more than one account: {}; if they are on \
+                 different connections, give each its `{connection_key}:`",
+                names.join(", ")
             ));
         }
         // Two accounts whose links would share a namespace: dedup would
@@ -364,18 +417,35 @@ impl FeedAccountMap {
         map
     }
 
-    /// The ledger account mapped to the source id `source_id` (an exact
-    /// match: ids can contain spaces and case matters).
+    /// The ledger account mapped to the source id `source_id` on
+    /// `connection` (an exact match: ids can contain spaces and case
+    /// matters). An account whose `open` names no connection matches the id
+    /// on any; one that names a connection matches only that one.
     #[must_use]
-    pub fn get(&self, source_id: &str) -> Option<&FeedAccount> {
-        self.mapped.iter().find(|a| a.source_id == source_id)
+    pub fn get(&self, connection: Option<&str>, source_id: &str) -> Option<&FeedAccount> {
+        self.mapped.iter().find(|a| {
+            a.source_id == source_id && connection_matches(a.connection.as_deref(), connection)
+        })
     }
 
-    /// The opted-out account whose `open` names `source_id`, if any.
+    /// The opted-out account whose `open` names `source_id` on
+    /// `connection` (as [`Self::get`]), if any.
     #[must_use]
-    pub fn excluded(&self, source_id: &str) -> Option<&ExcludedFeedAccount> {
-        self.excluded.iter().find(|a| a.source_id == source_id)
+    pub fn excluded(
+        &self,
+        connection: Option<&str>,
+        source_id: &str,
+    ) -> Option<&ExcludedFeedAccount> {
+        self.excluded.iter().find(|a| {
+            a.source_id == source_id && connection_matches(a.connection.as_deref(), connection)
+        })
     }
+}
+
+/// Whether an `open`'s `<source>-connection:` (`wanted`) accepts an account
+/// the snapshot lists under `actual`: no connection named accepts any.
+fn connection_matches(wanted: Option<&str>, actual: Option<&str>) -> bool {
+    wanted.is_none() || wanted == actual
 }
 
 /// A feed balance to check, softly, against the ledger: the account (its
@@ -391,19 +461,53 @@ pub struct SoftBalance {
     pub amount: rust_decimal::Decimal,
     /// The day it was true on, in the declared time zone.
     pub date: NaiveDate,
+    /// Every pending amount the feed reports on the account (in the
+    /// ledger's sign), imported or not: whether `amount` counts them is the
+    /// institution's choice, which the feed does not say.
+    pub pending: Vec<rust_decimal::Decimal>,
+}
+
+/// Which reading of pending transactions a feed balance agreed under
+/// ([`check_soft_balance`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingReading {
+    /// The ledger as it is, its pending entries included.
+    AsIs,
+    /// The ledger without its pending entries (those carrying
+    /// [`PENDING_MARKER_KEY`]): the institution's balance leaves pending
+    /// transactions out.
+    WithoutPending {
+        /// How many pending entries were left out.
+        count: usize,
+    },
+    /// The ledger without its pending entries, plus every pending amount
+    /// the feed reports ([`SoftBalance::pending`]): the institution's
+    /// balance counts pending transactions.
+    WithFeedPending {
+        /// How many pending amounts were counted.
+        count: usize,
+        /// Their sum.
+        total: rust_decimal::Decimal,
+    },
 }
 
 /// The outcome of [`check_soft_balance`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoftBalanceCheck {
-    /// What the ledger holds at the end of the day.
+    /// What the ledger holds at the end of the day, as it is.
     pub ledger: rust_decimal::Decimal,
     /// `ledger - amount`.
     pub difference: rust_decimal::Decimal,
     /// The largest difference that still agrees.
     pub tolerance: rust_decimal::Decimal,
-    /// Whether the ledger agrees with the feed.
+    /// Whether the ledger agrees with the feed, under some reading of
+    /// pending transactions.
     pub holds: bool,
+    /// The reading it agrees under, when it does.
+    pub reading: Option<PendingReading>,
+    /// The pending entries the ledger holds on the account by then, and
+    /// their total there.
+    pub ledger_pending: (usize, rust_decimal::Decimal),
 }
 
 /// Check a feed balance against `directives`.
@@ -413,26 +517,61 @@ pub struct SoftBalanceCheck {
 /// `balance` assertion and `rledger verify` use, so a soft check and a hard
 /// one can never disagree about the same numbers. A mismatch is a warning
 /// for the caller to show: a feed balance is never an assertion (#3397).
+///
+/// Some institutions count pending transactions in their balance and some
+/// do not, and the feed does not say which, so the balance agrees when it
+/// matches any of three readings ([`PendingReading`]): the ledger as it is;
+/// the ledger without its pending entries; or that plus every pending
+/// amount the feed reports. Neither kind of institution then warns falsely,
+/// whether or not the pending transactions were imported.
 #[must_use]
 pub fn check_soft_balance<'a>(
     balance: &SoftBalance,
     directives: impl IntoIterator<Item = &'a Directive>,
     tolerance_multiplier: rust_decimal::Decimal,
 ) -> SoftBalanceCheck {
-    let ledger = crate::reconcile::account_tree_total(
-        directives,
-        &balance.account,
-        &balance.currency,
-        |d| d <= balance.date,
-    );
+    let mut ledger = rust_decimal::Decimal::ZERO;
+    let mut marked = rust_decimal::Decimal::ZERO;
+    let mut marked_count = 0usize;
+    for d in directives {
+        if let Directive::Transaction(t) = d
+            && t.date <= balance.date
+        {
+            let moved =
+                crate::reconcile::transaction_tree_total(t, &balance.account, &balance.currency);
+            ledger += moved;
+            if !moved.is_zero() && !pending_markers(t).is_empty() {
+                marked += moved;
+                marked_count += 1;
+            }
+        }
+    }
     let tolerance =
         rustledger_booking::balance_tolerance(balance.amount, None, tolerance_multiplier);
-    let difference = ledger - balance.amount;
+    let agrees = |total: rust_decimal::Decimal| (total - balance.amount).abs() <= tolerance;
+    let posted = ledger - marked;
+    let feed_pending: rust_decimal::Decimal = balance.pending.iter().copied().sum();
+    let reading = if agrees(ledger) {
+        Some(PendingReading::AsIs)
+    } else if marked_count > 0 && agrees(posted) {
+        Some(PendingReading::WithoutPending {
+            count: marked_count,
+        })
+    } else if !balance.pending.is_empty() && agrees(posted + feed_pending) {
+        Some(PendingReading::WithFeedPending {
+            count: balance.pending.len(),
+            total: feed_pending,
+        })
+    } else {
+        None
+    };
     SoftBalanceCheck {
         ledger,
-        difference,
+        difference: ledger - balance.amount,
         tolerance,
-        holds: difference.abs() <= tolerance,
+        holds: reading.is_some(),
+        reading,
+        ledger_pending: (marked_count, marked),
     }
 }
 
@@ -482,12 +621,12 @@ pub fn feed_ids(txn: &Transaction) -> Vec<&str> {
 }
 
 /// Whether `id`, as given to `--force-import`, names one of `txn`'s feed
-/// transactions: the id as the feed gives it (sanitized as links are) or
-/// the whole link, with or without `^`.
+/// transactions: the id as the feed gives it, as its link writes it
+/// ([`feed_link_id`]), or the whole link, with or without `^`.
 #[must_use]
 pub fn names_feed_transaction(txn: &Transaction, id: &str) -> bool {
     let id = id.trim().trim_start_matches('^');
-    let sanitized = crate::dedup::id_link("", id);
+    let encoded = feed_link_id(id);
     txn.links()
         .iter()
         .map(rustledger_core::Link::as_str)
@@ -495,7 +634,7 @@ pub fn names_feed_transaction(txn: &Transaction, id: &str) -> bool {
         .any(|l| {
             l == id
                 || l.split_once('/')
-                    .is_some_and(|(_, own)| Some(own) == sanitized.as_deref())
+                    .is_some_and(|(_, own)| own == id || Some(own) == encoded.as_deref())
         })
 }
 
@@ -513,6 +652,30 @@ pub struct FeedUpdate {
     /// Importer-owned marker keys whose `<key>: TRUE` line to remove: the
     /// pending marker ([`PENDING_MARKER_KEY`]) once the charge has posted.
     pub remove_meta: Vec<String>,
+}
+
+/// Whether `new` is the posted form of a pending charge the ledger holds
+/// under the same feed id.
+///
+/// That is: it matched `existing` by id link (`reason`), `existing`
+/// carries the pending marker ([`pending_markers`]), and `new` is posted
+/// (`*`).
+///
+/// The `SimpleFIN` spec never lets an institution reuse a transaction id
+/// within an account, so many keep a charge's id when it posts; dedup's id
+/// pass then claims the match before its pending-to-posted pass
+/// ([`DuplicateReason::PendingPosted`]) can see it.
+///
+/// [`DuplicateReason::PendingPosted`]: crate::dedup::DuplicateReason::PendingPosted
+#[must_use]
+pub fn posted_under_same_id(
+    new: &Transaction,
+    existing: &Transaction,
+    reason: &crate::dedup::DuplicateReason,
+) -> bool {
+    matches!(reason, crate::dedup::DuplicateReason::IdLink(_))
+        && new.flag == '*'
+        && !pending_markers(existing).is_empty()
 }
 
 /// What to change in `existing` because `new`, from the feed, matched it
@@ -533,10 +696,16 @@ pub struct FeedUpdate {
 ///   on the money alone, a near-dated one or an ambiguous one is never
 ///   linked: the link would make the guess permanent.
 ///
+/// - **A pending entry that posted under the same id**
+///   ([`posted_under_same_id`]): as a pending entry that posted, but no
+///   link is added, as the entry already carries it. Institutions that keep
+///   the id when a charge posts match this way, by id link, rather than as
+///   [`DuplicateReason::PendingPosted`].
+///
 /// Everything else stays as the user has it: postings (categorization,
 /// splits, amounts), payee and narration, tags, other links, metadata
-/// including `rledger-transacted:`, comments and formatting. An id-link match
-/// changes nothing: the entry already carries the link.
+/// including `rledger-transacted:`, comments and formatting. Any other
+/// id-link match changes nothing: the entry already carries the link.
 ///
 /// [`DuplicateReason::PendingPosted`]: crate::dedup::DuplicateReason::PendingPosted
 #[must_use]
@@ -557,9 +726,17 @@ pub fn feed_update(
             .collect()
     };
     let update = match reason {
-        // An id-link match already carries the link; a near-date match is
-        // not taken for the same transaction until the user says so
-        // (decision 25), so neither changes the existing entry.
+        // The pending entry of a charge that posted under the same id: the
+        // posting date, `*` and no marker, but no new link (it has it).
+        DuplicateReason::IdLink(_) if posted_under_same_id(new, existing, reason) => FeedUpdate {
+            date: (new.date != existing.date).then_some(new.date),
+            settle_flag: true,
+            links: Vec::new(),
+            remove_meta: pending_markers(existing),
+        },
+        // Any other id-link match already carries the link; a near-date
+        // match is not taken for the same transaction until the user says
+        // so (decision 25), so neither changes the existing entry.
         DuplicateReason::IdLink(_) | DuplicateReason::NearDate { .. } => return None,
         DuplicateReason::PendingPosted => FeedUpdate {
             date: (new.date != existing.date).then_some(new.date),
@@ -750,10 +927,15 @@ pub struct FeedTransfer {
 /// first posting, the mapped account. New legs are paired with each other
 /// first, then each one left with an **existing** leg: a transaction already
 /// in the ledger whose first posting is another mapped account, that
-/// carries that account's feed link, has two postings, and is not already
-/// part of a transfer (no `^transfer-…` link). A hand-entered transaction is
-/// never a candidate: without a feed link nothing says it is one leg rather
-/// than the whole movement. Each leg is paired at most once; when several
+/// carries that account's feed link, has two postings, is not already
+/// part of a transfer (no `^transfer-…` link), and whose other posting is
+/// still uncategorized: on one of `uncategorized` (the caller passes the
+/// transfer account and the default contra accounts) or on that account's
+/// own `<source>-default-credit:` / `<source>-default-debit:`. A contra the
+/// user chose (rent to `Expenses:Rent`) says the entry is not a transfer
+/// leg, so it is left alone. A hand-entered transaction is never a
+/// candidate: without a feed link nothing says it is one leg rather than
+/// the whole movement. Each leg is paired at most once; when several
 /// legs could pair, the matcher's order decides (accounts in name order,
 /// legs in the order given).
 #[must_use]
@@ -761,6 +943,7 @@ pub fn pair_feed_transfers(
     map: &FeedAccountMap,
     new: &[&Transaction],
     existing: &[&Transaction],
+    uncategorized: &[&str],
     window_days: u32,
 ) -> Vec<FeedTransfer> {
     use crate::transfer::{LocatedDirective, TransferConfig, find_transfers};
@@ -806,7 +989,14 @@ pub fn pair_feed_transfers(
         };
         let namespace = feed_link_namespace(&map.source, &feed.key);
         let links = t.links();
+        let contra_open = t.postings.get(1).is_some_and(|p| {
+            let contra = p.account.as_str();
+            uncategorized.contains(&contra)
+                || feed.default_credit.as_deref() == Some(contra)
+                || feed.default_debit.as_deref() == Some(contra)
+        });
         if t.postings.len() == 2
+            && contra_open
             && links.iter().any(|l| l.as_str().starts_with(&namespace))
             && !links
                 .iter()
@@ -968,15 +1158,15 @@ mod tests {
         ];
         let map = FeedAccountMap::from_directives(SIMPLEFIN_SOURCE, &directives);
         assert!(map.problems.is_empty(), "{:?}", map.problems);
-        let card = map.get("ACT-1").unwrap();
+        let card = map.get(None, "ACT-1").unwrap();
         assert_eq!(card.account, "Liabilities:Card");
         assert_eq!(card.key, "card");
         assert!(card.invert);
-        assert_eq!(map.get("Demo Savings").unwrap().key, "demo");
-        assert!(map.get("demo savings").is_none(), "ids match exactly");
-        assert_eq!(map.excluded("ACT-2").unwrap().why, Exclusion::Ignored);
+        assert_eq!(map.get(None, "Demo Savings").unwrap().key, "demo");
+        assert!(map.get(None, "demo savings").is_none(), "ids match exactly");
+        assert_eq!(map.excluded(None, "ACT-2").unwrap().why, Exclusion::Ignored);
         assert_eq!(
-            map.excluded("ACT-3").unwrap().why,
+            map.excluded(None, "ACT-3").unwrap().why,
             Exclusion::Closed(date("2025-01-01"))
         );
         assert_eq!(map.mapped.len(), 2);
@@ -1105,7 +1295,7 @@ mod tests {
             ),
         ];
         let map = FeedAccountMap::from_directives(SIMPLEFIN_SOURCE, &directives);
-        let card = map.get("ACT-1").unwrap();
+        let card = map.get(None, "ACT-1").unwrap();
         assert_eq!(card.default_credit.as_deref(), Some("Income:Refunds"));
         assert_eq!(card.default_debit.as_deref(), Some("Expenses:Card"));
         assert_eq!(
@@ -1128,6 +1318,9 @@ mod tests {
             .with_synthesized_posting(rustledger_core::Posting::auto("Expenses:Unknown"))
             .with_link(link)
     }
+
+    /// The transfer account and the default contras, as extract passes them.
+    const UNCATEGORIZED: [&str; 3] = ["Assets:Transfers", "Expenses:Unknown", "Income:Unknown"];
 
     fn two_accounts() -> FeedAccountMap {
         let directives = [
@@ -1156,7 +1349,7 @@ mod tests {
         // The card is credited four days BEFORE the bank is debited.
         let bank = leg("Assets:Checking", "2026-11-30", -30000, "simplefin-chk/D1");
         let card = leg("Liabilities:Card", "2026-11-26", 30000, "simplefin-card/E1");
-        let pairs = pair_feed_transfers(&map, &[&bank, &card], &[], 5);
+        let pairs = pair_feed_transfers(&map, &[&bank, &card], &[], &UNCATEGORIZED, 5);
         let link = transfer_link(&bank, &card).unwrap();
         assert_eq!(
             pairs,
@@ -1173,19 +1366,19 @@ mod tests {
         // The link is the same whichever leg comes first.
         assert_eq!(transfer_link(&card, &bank).unwrap(), link);
         // Out of the window, or not the same money: no pair.
-        assert!(pair_feed_transfers(&map, &[&bank, &card], &[], 3).is_empty());
+        assert!(pair_feed_transfers(&map, &[&bank, &card], &[], &UNCATEGORIZED, 3).is_empty());
         let other = leg("Liabilities:Card", "2026-11-26", 29999, "simplefin-card/E2");
-        assert!(pair_feed_transfers(&map, &[&bank, &other], &[], 5).is_empty());
+        assert!(pair_feed_transfers(&map, &[&bank, &other], &[], &UNCATEGORIZED, 5).is_empty());
         let same_sign = leg(
             "Liabilities:Card",
             "2026-11-26",
             -30000,
             "simplefin-card/E3",
         );
-        assert!(pair_feed_transfers(&map, &[&bank, &same_sign], &[], 5).is_empty());
+        assert!(pair_feed_transfers(&map, &[&bank, &same_sign], &[], &UNCATEGORIZED, 5).is_empty());
         // Two legs on one account are never a transfer.
         let refund = leg("Assets:Checking", "2026-11-29", 30000, "simplefin-chk/D2");
-        assert!(pair_feed_transfers(&map, &[&bank, &refund], &[], 5).is_empty());
+        assert!(pair_feed_transfers(&map, &[&bank, &refund], &[], &UNCATEGORIZED, 5).is_empty());
     }
 
     #[test]
@@ -1199,7 +1392,13 @@ mod tests {
         // One already part of a transfer is taken.
         let linked = leg("Liabilities:Card", "2026-11-29", 30000, "simplefin-card/E9")
             .with_link("transfer-000000000000");
-        let pairs = pair_feed_transfers(&map, &[&bank], &[&by_hand, &linked, &imported], 5);
+        let pairs = pair_feed_transfers(
+            &map,
+            &[&bank],
+            &[&by_hand, &linked, &imported],
+            &UNCATEGORIZED,
+            5,
+        );
         assert_eq!(
             pairs,
             [FeedTransfer {
@@ -1210,7 +1409,7 @@ mod tests {
         );
         // New legs pair with each other before an existing one is tried.
         let card = leg("Liabilities:Card", "2026-11-30", 30000, "simplefin-card/E2");
-        let pairs = pair_feed_transfers(&map, &[&bank, &card], &[&imported], 5);
+        let pairs = pair_feed_transfers(&map, &[&bank, &card], &[&imported], &UNCATEGORIZED, 5);
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].to, TransferLeg::New(1));
     }
@@ -1221,6 +1420,7 @@ mod tests {
             currency: "USD".into(),
             amount: rust_decimal::Decimal::new(amount, 2),
             date: date("2026-12-09"),
+            pending: Vec::new(),
         }
     }
 
@@ -1319,5 +1519,220 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn test_feed_update_pending_posted_under_same_id() {
+        use crate::dedup::DuplicateReason;
+        // Imported pending on its purchase date, then posted two days later
+        // under the same id: dedup's id pass matches it.
+        let mut pending = leg(
+            "Liabilities:Card",
+            "2026-12-01",
+            -5000,
+            "simplefin-card/TRN-1",
+        )
+        .with_flag('!');
+        pending
+            .meta
+            .insert(PENDING_MARKER_KEY, MetaValue::Bool(true));
+        let posted = leg(
+            "Liabilities:Card",
+            "2026-12-03",
+            -5000,
+            "simplefin-card/TRN-1",
+        );
+        let id = DuplicateReason::IdLink("simplefin-card/TRN-1".into());
+        assert!(posted_under_same_id(&posted, &pending, &id));
+        assert_eq!(
+            feed_update(&posted, &pending, &id, true),
+            Some(FeedUpdate {
+                date: Some(date("2026-12-03")),
+                settle_flag: true,
+                links: Vec::new(),
+                remove_meta: vec![PENDING_MARKER_KEY.to_string()],
+            })
+        );
+        // Posted on its purchase date: no new date, still settled.
+        let same_day = leg(
+            "Liabilities:Card",
+            "2026-12-01",
+            -5000,
+            "simplefin-card/TRN-1",
+        );
+        let update = feed_update(&same_day, &pending, &id, true).unwrap();
+        assert_eq!((update.date, update.settle_flag), (None, true));
+        // Still pending in the feed: nothing to change.
+        let still = posted.clone().with_flag('!');
+        assert!(!posted_under_same_id(&still, &pending, &id));
+        assert_eq!(feed_update(&still, &pending, &id, true), None);
+        // An entry imported posted (no marker) is never updated this way.
+        let imported = leg(
+            "Liabilities:Card",
+            "2026-12-01",
+            -5000,
+            "simplefin-card/TRN-1",
+        );
+        assert_eq!(feed_update(&posted, &imported, &id, true), None);
+    }
+
+    #[test]
+    fn test_from_directives_same_id_on_two_connections() {
+        let on = |account: &str, key: &str, connection: Option<&str>| {
+            let mut meta = vec![("simplefin-id", s("1")), ("simplefin-key", s(key))];
+            if let Some(c) = connection {
+                meta.push(("simplefin-connection", s(c)));
+            }
+            open(account, &meta)
+        };
+        // Each names its connection: both map, each to its own.
+        let map = FeedAccountMap::from_directives(
+            SIMPLEFIN_SOURCE,
+            &[
+                on("Assets:A", "a", Some("CON-A")),
+                on("Assets:B", "b", Some("CON-B")),
+            ],
+        );
+        assert!(map.problems.is_empty(), "{:?}", map.problems);
+        assert_eq!(map.get(Some("CON-B"), "1").unwrap().account, "Assets:B");
+        assert_eq!(map.get(Some("CON-A"), "1").unwrap().account, "Assets:A");
+        assert_eq!(map.get(Some("CON-C"), "1"), None);
+        assert_eq!(map.get(None, "1"), None);
+        // One without a connection beside one with: ambiguous.
+        let map = FeedAccountMap::from_directives(
+            SIMPLEFIN_SOURCE,
+            &[
+                on("Assets:A", "a", None),
+                on("Assets:B", "b", Some("CON-B")),
+            ],
+        );
+        assert_eq!(
+            map.problems,
+            [
+                "`simplefin-id: \"1\"` is on more than one account: Assets:A, Assets:B; if they \
+              are on different connections, give each its `simplefin-connection:`"
+            ]
+        );
+        // No connection on the `open` matches the id under any.
+        let map = FeedAccountMap::from_directives(SIMPLEFIN_SOURCE, &[on("Assets:A", "a", None)]);
+        assert_eq!(map.get(Some("CON-Z"), "1").unwrap().account, "Assets:A");
+        assert_eq!(map.get(None, "1").unwrap().account, "Assets:A");
+    }
+
+    #[test]
+    fn test_pair_feed_transfers_skips_a_categorized_existing_leg() {
+        let map = two_accounts();
+        let deposit = leg(
+            "Assets:Savings",
+            "2026-12-03",
+            150_000,
+            "simplefin-savings/D1",
+        );
+        // The rent the user categorized is not a transfer leg.
+        let mut rent = leg(
+            "Assets:Checking",
+            "2026-12-01",
+            -150_000,
+            "simplefin-chk/T-rent",
+        );
+        *rent.postings[1] = rustledger_core::Posting::auto("Expenses:Rent");
+        assert!(pair_feed_transfers(&map, &[&deposit], &[&rent], &UNCATEGORIZED, 5).is_empty());
+        // Still on a default contra (or the transfer account): a leg.
+        for contra in UNCATEGORIZED {
+            let mut open_leg = rent.clone();
+            *open_leg.postings[1] = rustledger_core::Posting::auto(contra);
+            assert_eq!(
+                pair_feed_transfers(&map, &[&deposit], &[&open_leg], &UNCATEGORIZED, 5).len(),
+                1,
+                "{contra}"
+            );
+        }
+        // On the account's own `simplefin-default-debit:`: a leg too.
+        let mut map = two_accounts();
+        map.mapped
+            .iter_mut()
+            .find(|a| a.account == "Assets:Checking")
+            .unwrap()
+            .default_debit = Some("Expenses:Bank".into());
+        let mut own_default = rent.clone();
+        *own_default.postings[1] = rustledger_core::Posting::auto("Expenses:Bank");
+        assert_eq!(
+            pair_feed_transfers(&map, &[&deposit], &[&own_default], &UNCATEGORIZED, 5).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_check_soft_balance_pending_readings() {
+        let posted = Directive::Transaction(leg(
+            "Assets:Checking",
+            "2026-12-01",
+            -5000,
+            "simplefin-chk/P",
+        ));
+        let mut hold = leg("Assets:Checking", "2026-12-02", -2000, "simplefin-chk/H");
+        hold.meta.insert(PENDING_MARKER_KEY, MetaValue::Bool(true));
+        let hold = Directive::Transaction(hold.with_flag('!'));
+        let one = rust_decimal::Decimal::ONE;
+        // The bank's -50.00 leaves the imported -20.00 hold out.
+        let mut b = balance(-5000);
+        b.pending = vec![rust_decimal::Decimal::new(-2000, 2)];
+        let check = check_soft_balance(&b, [&posted, &hold], one);
+        assert!(check.holds);
+        assert_eq!(
+            check.reading,
+            Some(PendingReading::WithoutPending { count: 1 })
+        );
+        assert_eq!(check.ledger, rust_decimal::Decimal::new(-7000, 2));
+        // The bank's -70.00 counts a hold that was not imported.
+        let b = SoftBalance {
+            amount: rust_decimal::Decimal::new(-7000, 2),
+            ..b
+        };
+        let check = check_soft_balance(&b, [&posted], one);
+        assert_eq!(
+            check.reading,
+            Some(PendingReading::WithFeedPending {
+                count: 1,
+                total: rust_decimal::Decimal::new(-2000, 2)
+            })
+        );
+        // As it is.
+        assert_eq!(
+            check_soft_balance(&b, [&posted, &hold], one).reading,
+            Some(PendingReading::AsIs)
+        );
+        // Neither reading: a real difference.
+        let b = SoftBalance {
+            amount: rust_decimal::Decimal::new(-6000, 2),
+            ..b
+        };
+        let check = check_soft_balance(&b, [&posted, &hold], one);
+        assert!(!check.holds && check.reading.is_none());
+        assert_eq!(
+            check.ledger_pending,
+            (1, rust_decimal::Decimal::new(-2000, 2))
+        );
+    }
+
+    #[test]
+    fn test_feed_id_link_is_injective() {
+        let link = |id: &str| feed_id_link(SIMPLEFIN_SOURCE, "k", id).unwrap();
+        let ids = [
+            "TRN 1", "TRN:1", "TRN-1", "TRN_1", "TRN/1", " TRN-1", "TRN-1 ", "支付1",
+        ];
+        let links: std::collections::BTreeSet<String> = ids.iter().map(|id| link(id)).collect();
+        assert_eq!(links.len(), ids.len(), "{links:?}");
+        // The usual ids read unchanged.
+        assert_eq!(link("TRN-2c17.a"), "simplefin-k/TRN-2c17.a");
+        assert_eq!(link("1796889600"), "simplefin-k/1796889600");
+        // `--force-import` takes the id as the feed gives it, or as the
+        // link writes it.
+        let t = leg("Assets:Checking", "2026-12-01", -100, &link("TRN 1"));
+        assert!(names_feed_transaction(&t, "TRN 1"));
+        assert!(names_feed_transaction(&t, "TRN_201"));
+        assert!(names_feed_transaction(&t, "^simplefin-k/TRN_201"));
+        assert!(!names_feed_transaction(&t, "TRN:1"));
+        assert!(!names_feed_transaction(&t, "TRN-1"));
     }
 }

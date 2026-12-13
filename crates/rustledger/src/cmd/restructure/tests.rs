@@ -341,6 +341,7 @@ fn failed_verification_restores_the_backup() {
         operation: "split",
         template: file.clone(),
         mode_mask: None,
+        check: swap::RELOAD_DIFFERS,
     };
     let mut touched = swap::Touched::default();
     let e = swap::apply_recording(&plan, &mut touched, after_swap_fails).unwrap_err();
@@ -1005,6 +1006,7 @@ fn restore_keeps_the_group() {
         operation: "split",
         template: file.clone(),
         mode_mask: None,
+        check: swap::RELOAD_DIFFERS,
     };
     swap::apply(&plan, after_swap_fails).unwrap_err();
     assert_eq!(fs::read_to_string(&file).unwrap(), "; original\n");
@@ -1058,6 +1060,7 @@ fn split_plan(dir: &Path) -> (swap::Plan, PathBuf) {
         operation: "split",
         template: file.clone(),
         mode_mask: None,
+        check: swap::RELOAD_DIFFERS,
     };
     (plan, file)
 }
@@ -1542,6 +1545,7 @@ fn a_rolled_back_write_is_coded() {
         operation: "split",
         template: file.clone(),
         mode_mask: None,
+        check: swap::RELOAD_DIFFERS,
     };
     let mut touched = swap::Touched::default();
     let e = swap::apply_recording(&plan, &mut touched, after_swap_fails).unwrap_err();
@@ -1581,6 +1585,7 @@ fn a_rolled_back_output_file_says_nothing_was_replaced() {
         operation: "merge",
         template,
         mode_mask: None,
+        check: swap::RELOAD_DIFFERS,
     };
     let mut touched = swap::Touched::default();
     let e = swap::apply_recording(&plan, &mut touched, after_swap_fails).unwrap_err();
@@ -1875,11 +1880,35 @@ fn split_in_a_clean_git_repo_writes_no_backup() {
         out.contains("No backup written: originals are in git (HEAD "),
         "{out}"
     );
+    let root = fs::canonicalize(dir.path()).unwrap();
     assert!(
-        out.contains("undo with: git checkout -- ledger.beancount && rm -- "),
+        out.contains(&format!(
+            "undo with: git -C {} checkout -- ledger.beancount && rm -- ",
+            root.display()
+        )),
         "{out}"
     );
     assert!(!dir.path().join(".rledger-backup").exists());
+    // The printed undo, pasted verbatim from another directory, restores
+    // the original and removes the period files.
+    #[cfg(unix)]
+    {
+        let undo = out
+            .lines()
+            .find_map(|l| l.split_once("undo with: ").map(|(_, cmd)| cmd))
+            .expect("an undo command");
+        let elsewhere = tmp();
+        let status = std::process::Command::new("sh")
+            .args(["-c", undo])
+            .current_dir(elsewhere.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{undo}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), LEDGER);
+        assert_eq!(git(dir.path(), &["status", "--porcelain"]).unwrap(), "");
+    }
 }
 
 #[test]

@@ -204,6 +204,15 @@ For each statement, on its own account:
   a hint (`near_misses` in JSON): they are probably the same transaction,
   and the tolerance or the date needs changing. The hint changes nothing:
   they stay missing and extra, and the statement does not settle.
+- **Entries just outside the period.** A line that no candidate matches is
+  then matched, by the same rule, against the entries dated outside the
+  period but within `--date-tolerance` of it (either of their dates) that
+  no statement settles: a line on the 29th whose entry is booked on the 1st
+  of the next month. A pair found is shown as matched, with an issue saying
+  to date the entry within the period, and the statement does not settle:
+  the closing balance cannot count an entry outside the period. An entry in
+  the period always wins over one outside it, and an entry outside it that
+  no line matches is not extra.
 - **Balance.** The ledger's balance at the end of the period, sub-accounts
   included, must equal the statement's closing balance within the tolerance
   `rledger check` gives the closing `balance` assertion: its explicit
@@ -219,6 +228,13 @@ For each statement, on its own account:
 A statement **would settle** only when all of that holds for every
 commodity: every line matched, nothing extra, ambiguous or not covered, and
 every closing balance holds.
+
+Two statements of one account that would both settle the same entry settle
+neither: each gets an issue naming the other (`resolve the overlap`). An
+entry carries one statement link per account, so this happens only when
+periods overlap (a mistyped `rledger-statement-start:`) or the same statement
+is declared twice, and it keeps `settle` from planning links its own check
+would reject.
 
 For each account, `verify` also counts settled, provisional and unaccounted
 entries (entries before the first statement are not judged), and checks the

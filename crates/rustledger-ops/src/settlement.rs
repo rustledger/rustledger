@@ -172,8 +172,14 @@ impl StatementIndex {
         self.custom.get(&stmt.link).and_then(|p| p.as_deref())
     }
 
-    /// The statement of `account` that one of `links` names, if any.
-    fn settling<'a>(
+    /// The statement of `account` that one of `links` names, if any: the
+    /// statement that settles an entry carrying `links` on `account`.
+    ///
+    /// The one rule for it: `verify` judges each entry by it, and `rledger
+    /// settle --prune-feed-links` asks it whether an entry is settled for
+    /// every feed account it posts to.
+    #[must_use]
+    pub fn settling<'a>(
         &self,
         links: impl IntoIterator<Item = &'a str>,
         account: &str,
@@ -955,6 +961,15 @@ fn days_between(a: NaiveDate, b: NaiveDate) -> i64 {
     i64::from((b - a).get_days())
 }
 
+/// Signed days between the closest of a line's dates and an entry's (entry
+/// minus line), for reports.
+fn closest_days(line: &[NaiveDate], entry: &[NaiveDate]) -> i64 {
+    line.iter()
+        .flat_map(|a| entry.iter().map(move |b| days_between(*a, *b)))
+        .min_by_key(|d| d.unsigned_abs())
+        .unwrap_or_default()
+}
+
 /// [`match_lines_dated`] with one date per line and per entry.
 #[must_use]
 pub fn match_lines(
@@ -1721,11 +1736,46 @@ pub fn verify_statement(
     // the scope of the closing `balance` assertion) that no other statement
     // of the account settles, each with its net amount per commodity.
     let mut period: Vec<(usize, &Transaction)> = Vec::new();
+    // Entries dated just outside the period, within the date tolerance of
+    // it, that no statement of the account settles: a line near either end
+    // of the period may only match one of these. They are second-choice
+    // candidates (see the matching below), never extra.
+    let mut nearby: Vec<(usize, &Transaction)> = Vec::new();
+    let tolerance_days = options.date_tolerance_days;
     for (i, d) in entries.iter().enumerate() {
         let Some(txn) = real_transaction(d) else {
             continue;
         };
-        if txn.date < stmt.start || txn.date > stmt.end || !moves(txn, account) {
+        if !moves(txn, account) {
+            continue;
+        }
+        if txn.date < stmt.start || txn.date > stmt.end {
+            // Either of its dates (decision 27) within the tolerance of the
+            // period.
+            let transacted = match txn.meta.get(TRANSACTED_KEY) {
+                Some(MetaValue::Date(d)) => Some(*d),
+                _ => None,
+            };
+            let near = std::iter::once(txn.date).chain(transacted).any(|d| {
+                let outside = if d < stmt.start {
+                    crate::matching::days_apart(d, stmt.start)
+                } else if d > stmt.end {
+                    crate::matching::days_apart(stmt.end, d)
+                } else {
+                    0
+                };
+                outside <= tolerance_days
+            });
+            if near
+                && index
+                    .settling(
+                        txn.links().iter().map(rustledger_core::Link::as_str),
+                        account,
+                    )
+                    .is_none()
+            {
+                nearby.push((i, txn));
+            }
             continue;
         }
         match index.settling(
@@ -1881,13 +1931,7 @@ pub fn verify_statement(
             .collect();
         let m = match_lines_dated(&line_keys, &entry_keys, options.date_tolerance_days);
         // Signed days between the closest dates of a line and an entry.
-        let closest = |l: usize, e: usize| -> i64 {
-            line_dates[l]
-                .iter()
-                .flat_map(|a| entry_dates[e].iter().map(move |b| days_between(*a, *b)))
-                .min_by_key(|d| d.unsigned_abs())
-                .unwrap_or_default()
-        };
+        let closest = |l: usize, e: usize| closest_days(&line_dates[l], &entry_dates[e]);
         let line = |k: usize| line_ref(lines[k].0, lines[k].1);
         report
             .matched
@@ -1897,13 +1941,79 @@ pub fn verify_statement(
                 days_apart: closest(l, e),
                 interchangeable: m.interchangeable.contains(&(l, e)),
             }));
+        // A line the period's entries leave unmatched may be an entry dated
+        // just outside the period (a line on the 29th booked on the 1st).
+        // Those entries are matched second, against the missing lines only,
+        // so an entry in the period always wins. A pair found is reported as
+        // matched with an issue, so the statement does not settle: the
+        // closing balance cannot count an entry outside the period, and
+        // linking it would claim an entry of the neighboring statement's
+        // period (decision 7: the candidates are the period's entries).
+        let mut missing = m.missing.clone();
+        let near_pool: Vec<EntryRef> = nearby
+            .iter()
+            .filter(|(_, txn)| moves_in(txn, account, commodity))
+            .map(|&(i, txn)| {
+                entry_ref(
+                    i,
+                    txn,
+                    transaction_tree_total(txn, account, commodity),
+                    commodity,
+                )
+            })
+            .collect();
+        if !missing.is_empty() && !near_pool.is_empty() {
+            let near_dates: Vec<Vec<NaiveDate>> = near_pool
+                .iter()
+                .map(|e| std::iter::once(e.date).chain(e.transacted).collect())
+                .collect();
+            let near_keys: Vec<_> = near_pool
+                .iter()
+                .zip(&near_dates)
+                .map(|(e, d)| (d.clone(), e.amount))
+                .collect();
+            let missing_keys: Vec<_> = missing.iter().map(|&l| line_keys[l].clone()).collect();
+            let near = match_lines_dated(&missing_keys, &near_keys, options.date_tolerance_days);
+            let mut taken = BTreeSet::new();
+            for &(k, e) in &near.matched {
+                let l = missing[k];
+                taken.insert(l);
+                let shown = line(l);
+                let entry = near_pool[e].clone();
+                report.issues.push(format!(
+                    "statement line {} ({} {} {}) matches the entry on {} \"{}\", which is dated outside the period: date it within {} to {} so the closing balance counts it",
+                    shown.line,
+                    shown.date,
+                    shown.amount,
+                    commodity,
+                    entry.date,
+                    entry.description,
+                    stmt.start,
+                    stmt.end
+                ));
+                report.matched.push(MatchedPair {
+                    line: shown,
+                    entry,
+                    days_apart: closest_days(&line_dates[l], &near_dates[e]),
+                    interchangeable: false,
+                });
+            }
+            for (ks, es) in &near.ambiguous {
+                taken.extend(ks.iter().map(|&k| missing[k]));
+                report.ambiguous.push(AmbiguousGroup {
+                    lines: ks.iter().map(|&k| line(missing[k])).collect(),
+                    entries: es.iter().map(|&e| near_pool[e].clone()).collect(),
+                });
+            }
+            missing.retain(|l| !taken.contains(l));
+        }
         // A missing line and an extra entry of the same amount, just past
         // the tolerance, are most likely one transaction with a date the
         // two sides disagree on: say so, but keep matching strict. The same
         // rule as the matching (and extract's near-date dedup), at twice the
         // tolerance: `matching::date_amount_match` (decisions 25 and 27).
         let reach = 2 * options.date_tolerance_days;
-        for &l in &m.missing {
+        for &l in &missing {
             for &e in &m.extra {
                 let (ld, le) = (lines[l].1, &pool[e]);
                 if crate::matching::date_amount_match(
@@ -1924,7 +2034,7 @@ pub fn verify_statement(
                 }
             }
         }
-        report.missing.extend(m.missing.iter().map(|&l| line(l)));
+        report.missing.extend(missing.iter().map(|&l| line(l)));
         report
             .extra
             .extend(m.extra.iter().map(|&e| pool[e].clone()));
@@ -2043,6 +2153,66 @@ pub fn chain_issues(
     issues
 }
 
+/// Two statements of one account that would both settle the same entry
+/// settle neither: an entry carries one statement link per account (the
+/// second link would make the other statement fail, [`verify_statement`]'s
+/// "another statement of this account"). It happens when periods overlap (a
+/// mistyped `rledger-statement-start:`) or one statement is declared twice.
+/// Each such statement gets an issue naming the others and stops settling,
+/// all or nothing, so `verify` and `settle` agree and settle never plans a
+/// link set its own check would reject.
+///
+/// `statements` are one account's reports.
+fn refuse_shared_entries(statements: &mut [StatementReport]) {
+    // Entry -> the statements that would settle it.
+    let mut claims: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (k, s) in statements.iter().enumerate() {
+        for e in s.settles() {
+            claims.entry(e.index).or_default().push(k);
+        }
+    }
+    // Per statement, per set of other claimants: how many entries, and the
+    // first one.
+    let mut shared: BTreeMap<(usize, Vec<usize>), (usize, NaiveDate, String)> = BTreeMap::new();
+    for (entry, ks) in &claims {
+        if ks.len() < 2 {
+            continue;
+        }
+        for &k in ks {
+            let others: Vec<usize> = ks.iter().copied().filter(|&o| o != k).collect();
+            let Some(e) = statements[k]
+                .settles()
+                .into_iter()
+                .find(|e| e.index == *entry)
+            else {
+                continue;
+            };
+            let (date, description) = (e.date, e.description.clone());
+            shared
+                .entry((k, others))
+                .and_modify(|c| c.0 += 1)
+                .or_insert((1, date, description));
+        }
+    }
+    for ((k, others), (n, date, description)) in shared {
+        let names: Vec<String> = others
+            .iter()
+            .map(|&o| format!("^{}", statements[o].link))
+            .collect();
+        let s = &mut statements[k];
+        let which = if n == 1 {
+            format!("its entry on {date} \"{description}\"")
+        } else {
+            format!("{n} of its entries (the first on {date} \"{description}\")")
+        };
+        s.issues.push(format!(
+            "{which} would also be settled by {}, another statement of this account: resolve the overlap (a mistyped period, or the statement declared twice)",
+            names.join(", ")
+        ));
+        s.would_settle = false;
+    }
+}
+
 /// Verify every statement of the ledger (or of
 /// [`VerifyOptions::account`]).
 ///
@@ -2071,7 +2241,7 @@ pub fn verify(
     let mut reports = Vec::new();
     for (account, stmt_ids) in accounts {
         let stmts: Vec<&StatementDoc> = stmt_ids.iter().map(|&i| &index.statements[i]).collect();
-        let statements: Vec<StatementReport> = stmt_ids
+        let mut statements: Vec<StatementReport> = stmt_ids
             .iter()
             .map(|&i| {
                 verify_statement(
@@ -2088,6 +2258,7 @@ pub fn verify(
                 )
             })
             .collect();
+        refuse_shared_entries(&mut statements);
         // A statement whose file is unreadable, or names another account,
         // gives the chain only its closing assertions.
         let usable = |k: usize| {
@@ -2172,6 +2343,14 @@ pub fn verify(
         warnings: Vec::new(),
         accounts: reports,
     }
+}
+
+/// The feed accounts: those whose `open` maps a `SimpleFIN` id
+/// (`simplefin-id:`), so a feed link on their entries makes them
+/// provisional.
+#[must_use]
+pub fn feed_accounts(entries: &[&Directive]) -> BTreeSet<String> {
+    simplefin_ids(entries).into_keys().collect()
 }
 
 /// Each account's `simplefin-id:` from its `open` directive.
@@ -3417,5 +3596,179 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn test_verify_statement_line_near_period_end_matches_entry_booked_after() {
+        // The line is on the 29th; its entry is booked on December 1st,
+        // after the period. It matches (with an issue, as the closing
+        // balance cannot count it), so the report names the cause instead
+        // of a missing line.
+        let ledger = vec![
+            txn("2026-11-10", "Liabilities:Card", "-10.00", &[]),
+            txn("2026-12-01", "Liabilities:Card", "-20.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-30.00", "stmt-11"),
+        ];
+        let ev = evidence(
+            &[("2026-11-10", "-10.00"), ("2026-11-29", "-20.00")],
+            "0",
+            "-30.00",
+        );
+        let r = run(&ledger, &ev);
+        assert!(r.missing.is_empty() && r.extra.is_empty(), "{r:?}");
+        assert_eq!(r.matched.len(), 2);
+        assert_eq!(r.matched[1].entry.date, date("2026-12-01"));
+        assert_eq!(r.matched[1].days_apart, 2);
+        assert!(
+            r.issues
+                .iter()
+                .any(|i| i.contains("statement line 2") && i.contains("dated outside the period")),
+            "{:?}",
+            r.issues
+        );
+        assert!(!r.would_settle);
+        assert!(r.settles().is_empty());
+
+        // Booked on the 5th, outside the tolerance, but bought on the 29th
+        // (`rledger-transacted:`): either date counts (decision 27).
+        let mut ledger = ledger;
+        let Directive::Transaction(t) = &mut ledger[1] else {
+            unreachable!()
+        };
+        t.date = date("2026-12-05");
+        t.meta.insert(
+            TRANSACTED_KEY.to_string(),
+            MetaValue::Date(date("2026-11-29")),
+        );
+        let r = run(&ledger, &ev);
+        assert!(r.missing.is_empty(), "{r:?}");
+        assert_eq!(r.matched[1].entry.date, date("2026-12-05"));
+        assert_eq!(r.matched[1].days_apart, 0);
+    }
+
+    #[test]
+    fn test_verify_statement_period_entry_beats_entry_outside_the_period() {
+        // Two candidates for the line on the 30th: the period's entry on the
+        // 29th wins over the closer one on December 1st, which is then
+        // neither matched nor extra, and the statement settles.
+        let ledger = vec![
+            txn("2026-11-29", "Liabilities:Card", "-20.00", &[]),
+            txn("2026-12-01", "Liabilities:Card", "-20.00", &[]),
+            txn("2026-10-30", "Liabilities:Card", "-7.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-27.00", "stmt-11"),
+        ];
+        let mut ev = evidence(&[("2026-11-30", "-20.00")], "-7.00", "-27.00");
+        ev.balances[0].opening = dec("-7.00");
+        let r = run(&ledger, &ev);
+        assert!(r.would_settle, "{r:?}");
+        assert_eq!(r.matched.len(), 1);
+        assert_eq!(r.matched[0].entry.date, date("2026-11-29"));
+        assert!(r.extra.is_empty() && r.issues.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn test_verify_two_statements_claiming_the_same_entries_settle_neither() {
+        // The same month declared twice: each would settle on its own, and
+        // both would link the same entries, which the second link breaks.
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &[]),
+            txn("2026-11-05", "Liabilities:Card", "-20.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-a"),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-b"),
+            closing("2026-12-01", "-30.00", "stmt-a"),
+        ];
+        let mut ledger = ledger;
+        let Directive::Balance(b) = &ledger[4] else {
+            unreachable!()
+        };
+        let mut b2 = b.clone();
+        b2.meta.insert(
+            STATEMENT_BALANCE_KEY.to_string(),
+            MetaValue::String("stmt-b".into()),
+        );
+        ledger.push(Directive::Balance(b2));
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        assert!(index.problems.is_empty(), "{:?}", index.problems);
+        let ev = evidence(
+            &[("2026-11-03", "-10.00"), ("2026-11-05", "-20.00")],
+            "0",
+            "-30.00",
+        );
+        // Each alone would settle.
+        for stmt in &index.statements {
+            let alone = verify_statement(
+                &refs,
+                &ledger,
+                &index,
+                stmt,
+                Ok(&ev),
+                &VerifyOptions::default(),
+            );
+            assert!(alone.would_settle, "{alone:?}");
+        }
+        let report = verify(
+            &refs,
+            &ledger,
+            &index,
+            &[Ok(ev.clone()), Ok(ev)],
+            None,
+            &VerifyOptions::default(),
+        );
+        let statements = &report.accounts[0].statements;
+        assert_eq!(statements.len(), 2);
+        for (s, other) in statements.iter().zip(["stmt-b", "stmt-a"]) {
+            assert!(!s.would_settle, "{s:?}");
+            assert!(s.settles().is_empty());
+            assert!(
+                s.issues.iter().any(|i| i.starts_with("2 of its entries")
+                    && i.contains(&format!("^{other}"))
+                    && i.contains("resolve the overlap")),
+                "{:?}",
+                s.issues
+            );
+        }
+        assert!(!report.ok);
+    }
+
+    #[test]
+    fn test_feed_accounts_lists_accounts_with_a_simplefin_id() {
+        let mut open = rustledger_core::Open::new(date("2026-01-01"), "Liabilities:Card");
+        open.meta.insert(
+            SIMPLEFIN_ID_KEY.to_string(),
+            MetaValue::String("ACT-1".into()),
+        );
+        let ledger = [
+            Directive::Open(open),
+            Directive::Open(rustledger_core::Open::new(
+                date("2026-01-01"),
+                "Assets:Cash",
+            )),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        assert_eq!(
+            feed_accounts(&refs).into_iter().collect::<Vec<_>>(),
+            vec!["Liabilities:Card".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_statement_index_settling_finds_the_accounts_statement() {
+        let ledger = [
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            txn("2026-11-03", "Liabilities:Card", "-1.00", &[]),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        assert_eq!(
+            index
+                .settling(["simplefin-x", "stmt-11"], "Liabilities:Card")
+                .map(|s| s.link.as_str()),
+            Some("stmt-11")
+        );
+        assert!(index.settling(["stmt-11"], "Assets:Cash").is_none());
+        assert!(index.settling(["other"], "Liabilities:Card").is_none());
     }
 }

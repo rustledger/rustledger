@@ -6,11 +6,12 @@
 //! written.
 //!
 //! Backups only when git cannot restore the originals (decision 60): when
-//! every original is tracked and identical to `HEAD` in the index and the
-//! worktree, no backup is written and [`Applied::git_undo`] says how to undo
-//! with `git checkout`; otherwise the originals are copied into the
-//! self-ignoring `.rledger-backup/` first. Either way the write's own rollback
-//! restores the originals from the plan's bytes.
+//! every original's bytes are exactly its blob in `HEAD` and in the index
+//! (compared by content with read-only plumbing, never `git status`; see
+//! `git_undo`), no backup is written and [`Applied::git_undo`] says how to
+//! undo with `git -C <repository> checkout`; otherwise the originals are
+//! copied into the self-ignoring `.rledger-backup/` first. Either way the
+//! write's own rollback restores the originals from the plan's bytes.
 //!
 //! The originals that will change are copied into a backup directory first.
 //! Then every new file is written to a temporary name next to its target.
@@ -66,7 +67,15 @@ pub struct Plan {
     /// Unix permission bits the commit file may have at most (`merge`: the
     /// bits every merged file allows).
     pub mode_mask: Option<u32>,
+    /// What failed when the check after the swap ([`Phase::Swapped`])
+    /// fails, for the rollback's message: [`RELOAD_DIFFERS`] for `split`
+    /// and `merge`.
+    pub check: &'static str,
 }
+
+/// [`Plan::check`] of `split` and `merge`, whose check reloads the ledger
+/// and compares it with the original.
+pub const RELOAD_DIFFERS: &str = "the ledger written to disk did not load the same as before";
 
 /// When `apply` asks for the ledger to be verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +100,8 @@ pub struct Applied {
     /// removed nothing, or when git can restore every original.
     pub backup_dir: Option<PathBuf>,
     /// When git can restore every original (so no backup was written): how
-    /// to undo the write, `originals are in git (HEAD <sha>); undo with: git
-    /// checkout -- <files>`.
+    /// to undo the write, from any directory: `originals are in git (HEAD
+    /// <sha>); undo with: git -C <repository> checkout -- <files>`.
     pub git_undo: Option<String>,
     /// Files the plan should have removed and could not, with why.
     pub not_removed: Vec<(PathBuf, std::io::Error)>,
@@ -176,7 +185,8 @@ pub fn apply(plan: &Plan, verify: impl FnMut(Phase) -> Result<()>) -> Result<App
 /// new text staged beside its file, every original re-checked by content
 /// hash, then all are renamed into place; a failing rename, or a failing
 /// `verify` (called as for [`apply_recording`]), restores every original
-/// already replaced. Used by `rledger settle`.
+/// already replaced. Used by `rledger settle`; `check` says what failed
+/// when `verify` fails after the swap ([`Plan::check`]).
 ///
 /// # Errors
 ///
@@ -186,6 +196,7 @@ pub fn replace_files(
     files: Vec<(PathBuf, Vec<u8>, String)>,
     backup_base: PathBuf,
     operation: &'static str,
+    check: &'static str,
     verify: impl FnMut(Phase) -> Result<()>,
 ) -> Result<Applied> {
     let Some(commit) = files.last().map(|(p, _, _)| p.clone()) else {
@@ -210,6 +221,7 @@ pub fn replace_files(
         originals,
         operation,
         mode_mask: None,
+        check,
     };
     apply_recording(&plan, &mut Touched::default(), verify)
 }
@@ -338,10 +350,7 @@ pub fn apply_recording(
                 format!("restoring failed too ({r:#}){backup_note}"),
             ),
         };
-        return Err(e.context(Refusal::new(
-            code,
-            format!("the ledger written to disk did not load the same as before; {how}"),
-        )));
+        return Err(e.context(Refusal::new(code, format!("{}; {how}", plan.check))));
     }
 
     if !touched.not_removed.is_empty() {
@@ -521,7 +530,7 @@ thread_local! {
 /// Run the swaps on this thread with `program` as git (a path that does not
 /// exist stands for git missing from `PATH`) until the guard drops.
 #[cfg(test)]
-pub fn use_git(program: impl Into<std::ffi::OsString>) -> impl Drop {
+pub(crate) fn use_git(program: impl Into<std::ffi::OsString>) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -539,6 +548,7 @@ fn shell_word(path: &Path) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-+:@,".contains(c))
+        && !s.starts_with('-')
     {
         s.into_owned()
     } else {
@@ -547,59 +557,116 @@ fn shell_word(path: &Path) -> String {
 }
 
 /// When git can restore every original (decision 60): each one is tracked
-/// in one repository and identical to `HEAD` in both the index and the
-/// worktree. Returns the line telling how to undo the write, or `None` when
-/// any file is untracked or modified, there is no repository, or git cannot
-/// run; a backup is needed then.
+/// in one repository, with no index flag, and its bytes are exactly its blob
+/// in `HEAD`, which is also its blob in the index. Returns the line telling
+/// how to undo the write, or `None` when any original is untracked, flagged,
+/// staged or different, there is no repository, or git cannot run; a backup
+/// is needed then.
+///
+/// Decided by content, never by `git status`: `status` trusts the
+/// `assume-unchanged` and `skip-worktree` index flags, which hide a local
+/// edit (git then cannot restore it), and it runs programs the repository's
+/// config names (`core.fsmonitor`, clean filters), so a ledger directory
+/// someone else made could run them. Only plumbing that reads the index and
+/// objects runs here, with `core.fsmonitor` off and pathspecs literal:
+/// `rev-parse --show-toplevel`; per original `ls-files -s -v` (its index
+/// entry: tag `H`, stage 0), `rev-parse HEAD:<path>` (the same object) and
+/// `cat-file blob HEAD:<path>` (no filters), compared byte for byte with the
+/// plan's original.
+///
+/// The undo names the repository and paths relative to its root (`git -C
+/// <root> checkout -- <paths>`), and files the plan creates by absolute
+/// path, so it works pasted from any directory.
 fn git_undo(plan: &Plan) -> Option<String> {
+    use std::ffi::{OsStr, OsString};
     let program = git_program();
-    let run = |args: &[&std::ffi::OsStr]| {
+    let run = |dir: &Path, args: &[&OsStr]| -> Option<Vec<u8>> {
         std::process::Command::new(&program)
+            .arg("--literal-pathspecs")
             .arg("-C")
-            .arg(&plan.backup_base)
+            .arg(dir)
+            .args(["-c", "core.fsmonitor=false"])
             .args(args)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .map(|o| o.stdout)
     };
-    let os = std::ffi::OsStr::new;
-    run(&[os("rev-parse"), os("--show-toplevel")])?;
-    for (path, _) in &plan.originals {
-        // Tracked: listed in the index (an untracked or ignored file fails).
-        run(&[
-            os("ls-files"),
-            os("--error-unmatch"),
-            os("--"),
-            path.as_os_str(),
-        ])?;
-        // Unmodified: no difference between HEAD and the index, nor between
-        // the index and the worktree.
-        let status = run(&[
-            os("status"),
-            os("--porcelain=v1"),
-            os("--untracked-files=no"),
-            os("--"),
-            path.as_os_str(),
-        ])?;
-        if !status.is_empty() {
+    let text = |out: Vec<u8>| {
+        String::from_utf8(out)
+            .ok()
+            .map(|s| s.trim_end_matches(['\n', '\r']).to_string())
+    };
+    let os = OsStr::new;
+    let toplevel = text(run(
+        &plan.backup_base,
+        &[os("rev-parse"), os("--show-toplevel")],
+    )?)?;
+    let root = fs::canonicalize(&toplevel).ok()?;
+    let mut rels = Vec::with_capacity(plan.originals.len());
+    for (path, original) in &plan.originals {
+        let rel = fs::canonicalize(path)
+            .ok()?
+            .strip_prefix(&root)
+            .ok()?
+            .to_path_buf();
+        // Its index entry: `<tag> <mode> <object> <stage>\t<path>`, one
+        // line. Tag `H` is a plain tracked file; `S` (skip-worktree), a
+        // lowercase tag (assume-unchanged) or a conflict stage fail.
+        let entry = text(run(
+            &root,
+            &[
+                os("ls-files"),
+                os("-s"),
+                os("-v"),
+                os("--"),
+                rel.as_os_str(),
+            ],
+        )?)?;
+        let mut lines = entry.lines();
+        let (line, None) = (lines.next()?, lines.next()) else {
+            return None;
+        };
+        let (fields, _) = line.split_once('\t')?;
+        let ["H", _mode, index_object, "0"] = fields.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        // `HEAD:<path>` takes the path from the root, with `/`.
+        let mut spec = OsString::from("HEAD:");
+        spec.push(rel.to_string_lossy().replace('\\', "/"));
+        let head_object = text(run(
+            &root,
+            &[os("rev-parse"), os("--verify"), os("--quiet"), &spec],
+        )?)?;
+        if head_object != index_object {
             return None;
         }
+        if run(&root, &[os("cat-file"), os("blob"), &spec])? != *original {
+            return None;
+        }
+        rels.push(rel);
     }
-    let head = run(&[os("rev-parse"), os("--short"), os("HEAD")])?;
-    let shown = |p: &PathBuf| shell_word(p.strip_prefix(&plan.backup_base).unwrap_or(p));
-    let files: Vec<String> = plan.originals.iter().map(|(p, _)| shown(p)).collect();
+    let head = text(run(&root, &[os("rev-parse"), os("--short"), os("HEAD")])?)?;
+    let files: Vec<String> = rels.iter().map(|r| shell_word(r)).collect();
+    // `git checkout` reads its paths as pathspecs: literal when a name
+    // holds a pattern character.
+    let literal = rels.iter().any(|r| {
+        let s = r.to_string_lossy();
+        s.starts_with(':') || s.contains(['*', '?', '[', '\\'])
+    });
     let created: Vec<String> = plan
         .writes
         .iter()
         .map(|(p, _)| p)
         .filter(|p| !is_original(plan, p))
-        .map(shown)
+        .map(|p| shell_word(&std::path::absolute(p).unwrap_or_else(|_| p.clone())))
         .collect();
     let mut undo = format!(
-        "originals are in git (HEAD {head}); undo with: git checkout -- {}",
+        "originals are in git (HEAD {head}); undo with: git{} -C {} checkout -- {}",
+        if literal { " --literal-pathspecs" } else { "" },
+        shell_word(&root),
         files.join(" ")
     );
     if !created.is_empty() {
@@ -827,7 +894,7 @@ thread_local! {
 
 /// Install `hook` for the swaps run on this thread until the guard drops.
 #[cfg(test)]
-pub fn inject(hook: impl FnMut(&Fault<'_>) -> Result<()> + 'static) -> impl Drop {
+pub(crate) fn inject(hook: impl FnMut(&Fault<'_>) -> Result<()> + 'static) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {

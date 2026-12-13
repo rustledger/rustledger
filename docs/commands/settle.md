@@ -55,6 +55,11 @@ again changes nothing.
 A statement that would not settle is reported exactly as `verify` reports
 it, and none of its entries is touched.
 
+A statement that would settle but has an entry `settle` cannot edit (one a
+plugin made or changed) is not linked either. The report names it and the
+entry (`file:line` when there is one, else its date and description), and
+`settle` exits with code 1. The other statements are linked as usual.
+
 The link is added to the end of the transaction's header line. It goes after
 the narration and any tags and links, and before an inline `;` comment:
 
@@ -70,12 +75,18 @@ an included file only when one of its entries needs a link.
 `--write` changes every file or none, the way `rledger split` and `merge`
 do:
 
-- If git can restore every file it will change (each one is tracked and
-  identical to `HEAD` in both the index and the worktree), it writes no
-  backup and says how to undo instead:
-  `originals are in git (HEAD <sha>); undo with: git checkout -- <files>`.
-  Otherwise (a file is untracked or modified, there is no git repository,
-  or git cannot run) it copies each file it will change into a backup
+- If git can restore every file it will change (the bytes of each are
+  exactly its version in `HEAD`, which is also its version in the index,
+  and no index flag such as `skip-worktree` or `assume-unchanged` is set),
+  it writes no backup and says how to undo instead, a command that works
+  from any directory:
+  `originals are in git (HEAD <sha>); undo with: git -C <repository> checkout -- <files>`.
+  To decide, `--write` runs only read-only git plumbing (`rev-parse`,
+  `ls-files`, `cat-file`) with `core.fsmonitor` off, never `git status`,
+  so no program named in the repository's configuration (an fsmonitor
+  hook, a clean filter) runs.
+  Otherwise (a file is untracked, modified, staged or flagged, there is no
+  git repository, or git cannot run) it copies each file it will change into a backup
   directory, `.rledger-backup/<time>-settle/` next to the ledger, and says
   where. The `.rledger-backup/` folder ignores itself in git (it holds a
   `.gitignore` with `*`, written whenever it is missing; an existing one is
@@ -85,9 +96,10 @@ do:
 - It checks that no file changed on disk since `settle` loaded it (by
   content hash). If one did, it writes nothing and says which file.
 - It renames all the new files into place.
-- It loads the ledger again and checks the result. Each settled statement
-  must report all its entries linked, and the ledger must have no error it
-  did not have before.
+- It loads the ledger again and checks the result. Each statement whose
+  entries it edited must still settle and report all its entries linked,
+  the feed links `--prune-feed-links` removed must be gone, and the ledger
+  must have no error it did not have before.
 
 If any step fails, including a rename part way through or that last check,
 every file is put back exactly as it was, and `settle` exits with code 2.

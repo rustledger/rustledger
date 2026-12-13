@@ -267,7 +267,7 @@ expression: "account_json(\"Liabilities:Card:Cashback\", &[], 0)"
                   "simplefin-cashback/TRN-b419a56a-5fe5-4181-ae0e-a48c545d9cc0"
                 ]
               },
-              "days_apart": 1
+              "days_apart": 0
             },
             {
               "line": {

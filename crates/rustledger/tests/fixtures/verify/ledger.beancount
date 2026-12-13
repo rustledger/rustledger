@@ -371,9 +371,9 @@ option "operating_currency" "USD"
   Assets:Bank:Multi  -200.00 USD
   Assets:Bank:Multi  185.00 EUR @@ 200.00 USD
 
-; Near miss: the statement dates this 2026-11-10, 5 days earlier
+; Near miss: the statement dates this 2026-11-10, 5 days before both its dates
 2026-11-15 * "Corner Grocer" "" ^simplefin-late/TRN-28b9bc67-3da7-435d-b15a-c78ff3501685
-  rledger-transacted: 2026-11-10
+  rledger-transacted: 2026-11-15
   Liabilities:Card:Late  -64.00 USD
   Expenses:Food
 

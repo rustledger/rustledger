@@ -66,7 +66,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
             {
               "location": "ledger.beancount:375",
               "date": "2026-11-15",
-              "transacted": "2026-11-10",
+              "transacted": "2026-11-15",
               "amount": "-64.00",
               "commodity": "USD",
               "description": "Corner Grocer",
@@ -90,7 +90,7 @@ expression: "account_json(\"Liabilities:Card:Late\", &[], 1)"
               "entry": {
                 "location": "ledger.beancount:375",
                 "date": "2026-11-15",
-                "transacted": "2026-11-10",
+                "transacted": "2026-11-15",
                 "amount": "-64.00",
                 "commodity": "USD",
                 "description": "Corner Grocer",

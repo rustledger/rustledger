@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use rustledger_core::{Directive, MetaValue, NaiveDate, Transaction};
 
-use crate::reconcile::{account_tree_total, transaction_total};
+use crate::reconcile::{account_tree_total, transaction_tree_total};
 
 /// The default date tolerance, in days, between a statement line and the
 /// entry it matches.
@@ -89,10 +89,6 @@ pub const STATEMENT_ID_KEY: &str = "rledger-statement-id";
 /// Link prefixes that mark a feed link. A link with one of these prefixes
 /// makes an entry provisional unless a statement link settles it.
 pub const FEED_LINK_PREFIXES: &[&str] = &["simplefin-"];
-
-/// Components of the line/entry graph with more statement lines than this
-/// are reported as ambiguous without trying every matching.
-const MAX_COMPONENT_LINES: usize = 12;
 
 /// A statement found in the ledger, declared by a `document` or a
 /// `custom "rledger-statement"` directive.
@@ -249,7 +245,15 @@ fn declared(d: &Directive) -> Option<Result<Declared, (String, String)>> {
                 }
                 _ => {
                     return Some(Err((
-                        String::new(),
+                        // Any account among the values, so `--account` still
+                        // shows the problem; empty when there is none.
+                        c.values
+                            .iter()
+                            .find_map(|v| match v {
+                                MetaValue::Account(a) => Some(a.as_str().to_string()),
+                                _ => None,
+                            })
+                            .unwrap_or_default(),
                         format!(
                             "`custom \"{CUSTOM_STATEMENT_TYPE}\"` takes two values, the link as a string and the account: `custom \"{CUSTOM_STATEMENT_TYPE}\" \"<link>\" <Account>`"
                         ),
@@ -377,6 +381,9 @@ pub struct StatementLine {
     pub description: String,
     /// The bank's id for the line, when it gives one.
     pub id: Option<String>,
+    /// Its purchase date, when the statement gives one: matched as well as
+    /// `date` (decision 27).
+    pub transacted: Option<NaiveDate>,
 }
 
 /// A statement's opening and closing balance in one commodity.
@@ -543,10 +550,12 @@ pub struct MatchedPair {
     pub line: LineRef,
     /// The entry.
     pub entry: EntryRef,
-    /// Entry date minus line date, in days.
+    /// Entry date minus line date, in days (between their closest dates,
+    /// when either side also has a purchase date).
     pub days_apart: i64,
-    /// Whether the line is one of a group of identical lines paired, in
-    /// order, with identical entries: any pairing links the same entries.
+    /// Whether the line is one of several identical lines (same dates and
+    /// amount) paired with identical entries, where the pairing among them
+    /// could have gone another way: any pairing links the same entries.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
     pub interchangeable: bool,
 }
@@ -684,7 +693,7 @@ pub enum AccountIdCheck {
     /// Both sides name the account, and they agree.
     Agrees {
         /// The `open` metadata key compared (`simplefin-id` or
-        /// `statement-id`).
+        /// `rledger-statement-id`).
         key: String,
         /// The id.
         id: String,
@@ -833,7 +842,11 @@ pub enum FeedCheck {
         window: FeedWindowStart,
     },
     /// Days after the last statement that the account's feed window does
-    /// not cover.
+    /// not cover. It fails verification only when the window is the one the
+    /// snapshot recorded ([`WindowSource::RequestWindow`]); a window
+    /// inferred from the account's earliest transaction only says when the
+    /// account was last active, so the gap is a warning (decision 26: a
+    /// quiet account is normal). See [`FeedCheck::fails`].
     Gap {
         /// First uncovered day.
         from: NaiveDate,
@@ -848,6 +861,20 @@ pub enum FeedCheck {
     NoTransactions,
     /// The account has no `simplefin-id:` naming an account of the feed.
     NotInFeed,
+}
+
+impl FeedCheck {
+    /// Whether this check fails the account: only a gap measured from the
+    /// feed's recorded request window. A gap from an inferred window, an
+    /// account with no feed transactions, and an account not in the feed
+    /// are reported without failing (decision 26).
+    #[must_use]
+    pub fn fails(&self) -> bool {
+        matches!(
+            self,
+            Self::Gap { window, .. } if window.source == WindowSource::RequestWindow
+        )
+    }
 }
 
 /// The verification of one account.
@@ -873,7 +900,8 @@ pub struct AccountReport {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct VerifyReport {
     /// Whether everything verifies: at least one statement, every one would
-    /// settle, no chain break, no feed gap, no unusable statement document.
+    /// settle, no chain break, no feed gap that fails ([`FeedCheck::fails`]),
+    /// no unusable statement document.
     pub ok: bool,
     /// The date tolerance used, in days.
     pub date_tolerance_days: u32,
@@ -891,20 +919,23 @@ pub struct VerifyReport {
     pub accounts: Vec<AccountReport>,
 }
 
-/// The outcome of [`match_lines`].
+/// The outcome of [`match_lines_dated`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineMatching {
     /// `(line, entry)` index pairs that matched.
     pub matched: Vec<(usize, usize)>,
-    /// The pairs of `matched` from groups of identical lines: every largest
-    /// pairing of the group links the same entries, so the pairing within
-    /// it (made in order) changes nothing that settling would do.
+    /// The pairs of `matched` whose pairing could have gone another way
+    /// among identical items: the line has an identical line (same dates
+    /// and amount), the entry an identical entry, and the two pairs could
+    /// be swapped. Any such choice links the same entries, so it changes
+    /// nothing that settling would do.
     pub interchangeable: Vec<(usize, usize)>,
     /// Lines with no entry.
     pub missing: Vec<usize>,
     /// Entries with no line.
     pub extra: Vec<usize>,
-    /// Groups of `(lines, entries)` that pair up in more than one way.
+    /// Groups of `(lines, entries)` that pair up in more than one way, with
+    /// different entries linked.
     pub ambiguous: Vec<(Vec<usize>, Vec<usize>)>,
 }
 
@@ -917,55 +948,88 @@ const fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Days from `a` to `b` (`b - a`).
+/// Signed days from `a` to `b`, for reports (which side is later); the
+/// matching itself measures with [`crate::matching::days_apart`].
 fn days_between(a: NaiveDate, b: NaiveDate) -> i64 {
     // Civil dates span at most ~20 000 years, far inside i64 even in days.
     i64::from((b - a).get_days())
 }
 
-/// Match statement lines to candidate entries, each given as
-/// `(date, amount)`.
-///
-/// A line and an entry can pair when their amounts are equal and their
-/// dates at most `tolerance_days` apart. The possible pairs split into
-/// independent groups; within each group:
-///
-/// - if every largest set of pairs links the same entries, the group
-///   matches: its lines pair with those entries (in order when several
-///   pairings exist, as for two identical same-day lines and two identical
-///   entries; those pairs are also listed in
-///   [`LineMatching::interchangeable`]), its other lines are missing and its
-///   other entries extra;
-/// - otherwise the group is ambiguous (for instance one line and two
-///   same-day, same-amount entries), and nothing in it matches: which entry
-///   is right is never guessed.
-///
-/// A line with no possible entry is missing; an entry with no possible line
-/// is extra.
+/// [`match_lines_dated`] with one date per line and per entry.
 #[must_use]
 pub fn match_lines(
     lines: &[(NaiveDate, Decimal)],
     entries: &[(NaiveDate, Decimal)],
     tolerance_days: u32,
 ) -> LineMatching {
-    let tolerance = i64::from(tolerance_days);
-    let edges: Vec<Vec<usize>> = lines
+    let one = |keys: &[(NaiveDate, Decimal)]| -> Vec<(Vec<NaiveDate>, Decimal)> {
+        keys.iter().map(|(d, a)| (vec![*d], *a)).collect()
+    };
+    match_lines_dated(&one(lines), &one(entries), tolerance_days)
+}
+
+/// Match statement lines to candidate entries by their dates and amounts.
+///
+/// Each is given as its dates and its amount: a line's posting date and its
+/// `transacted` purchase date when the record gives one; an entry's date and
+/// its `rledger-transacted:`.
+///
+/// A line and an entry can pair under the shared rule
+/// ([`crate::matching::date_amount_match`], decision 27): their amounts are
+/// equal and some date of the one is at most `tolerance_days` from some
+/// date of the other. A pair's distance is the days between those closest
+/// dates.
+///
+/// The result pairs as many lines as possible and, among the pairings that
+/// do, takes one with the least total distance, so a same-day entry is
+/// preferred to one three days away whatever order either side lists them
+/// in. Then, decision 14:
+///
+/// - where every such best pairing links the same entries, the lines match,
+///   even when the pairing among them varies (two identical $4.50 coffees on
+///   one day and two identical entries); those pairs are listed in
+///   [`LineMatching::interchangeable`] when the items swapped are identical;
+/// - where two best pairings link different entries (one line and two
+///   same-day entries of its amount), the lines and entries involved are
+///   ambiguous, and nothing among them matches: which entry is right is
+///   never guessed. Only those are ambiguous: one duplicated entry in a
+///   month of daily identical charges makes that day's line ambiguous, not
+///   the month's.
+///
+/// Lines left unpaired are missing; entries left unpaired are extra.
+///
+/// It runs in polynomial time (a min-cost maximum matching per group of
+/// same-amount items, then one strongly-connected-components pass), so any
+/// number of identical lines is fine.
+#[must_use]
+pub fn match_lines_dated(
+    lines: &[(Vec<NaiveDate>, Decimal)],
+    entries: &[(Vec<NaiveDate>, Decimal)],
+    tolerance_days: u32,
+) -> LineMatching {
+    // The canonical date-and-amount rule extract's near-date dedup uses too
+    // (decisions 25 and 27), so verify and extract agree on what is the
+    // same transaction. Its day count is the pair's distance.
+    let edges: Vec<Vec<(usize, u32)>> = lines
         .iter()
         .map(|(ld, la)| {
             entries
                 .iter()
                 .enumerate()
-                .filter(|(_, (ed, ea))| ea == la && days_between(*ld, *ed).abs() <= tolerance)
-                .map(|(j, _)| j)
+                .filter_map(|(j, (ed, ea))| {
+                    crate::matching::date_amount_match(*la, ld, *ea, ed, tolerance_days)
+                        .map(|days| (j, days))
+                })
                 .collect()
         })
         .collect();
 
-    // Connected components over lines (0..n) and entries (n..n+m).
+    // Connected components over lines (0..n) and entries (n..n+m): each is
+    // solved on its own.
     let n = lines.len();
     let mut parent: Vec<usize> = (0..n + entries.len()).collect();
     for (i, js) in edges.iter().enumerate() {
-        for &j in js {
+        for &(j, _) in js {
             let (a, b) = (find(&mut parent, i), find(&mut parent, n + j));
             parent[a] = b;
         }
@@ -981,106 +1045,329 @@ pub fn match_lines(
     }
 
     let mut out = LineMatching::default();
+    let mut local = vec![0; entries.len()];
     for (comp_lines, comp_entries) in components.into_values() {
         match (comp_lines.as_slice(), comp_entries.as_slice()) {
             ([], es) => out.extra.extend_from_slice(es),
             (ls, []) => out.missing.extend_from_slice(ls),
             ([l], [e]) => out.matched.push((*l, *e)),
-            _ => match settled_maximum_matching(&comp_lines, &edges) {
-                Some((pairs, interchangeable)) => {
-                    if interchangeable {
-                        out.interchangeable.extend(pairs.iter().copied());
-                    }
-                    let used_lines: BTreeSet<usize> = pairs.iter().map(|p| p.0).collect();
-                    let used_entries: BTreeSet<usize> = pairs.iter().map(|p| p.1).collect();
-                    out.missing
-                        .extend(comp_lines.iter().filter(|l| !used_lines.contains(l)));
-                    out.extra
-                        .extend(comp_entries.iter().filter(|e| !used_entries.contains(e)));
-                    out.matched.extend(pairs);
+            _ => {
+                for (k, &e) in comp_entries.iter().enumerate() {
+                    local[e] = k;
                 }
-                None => out.ambiguous.push((comp_lines, comp_entries)),
-            },
+                resolve_group(
+                    &comp_lines,
+                    &comp_entries,
+                    &edges,
+                    &local,
+                    (lines, entries),
+                    &mut out,
+                );
+            }
         }
     }
     out.matched.sort_unstable();
     out.interchangeable.sort_unstable();
     out.missing.sort_unstable();
     out.extra.sort_unstable();
+    out.ambiguous.sort_unstable();
     out
 }
 
-/// A largest matching of `lines` over `edges` (the first found, lines
-/// taking entries in order), and whether there are several, when every
-/// largest matching links the same entries. `None` when two largest
-/// matchings link different entries (or the group is too large to search).
-fn settled_maximum_matching(
-    lines: &[usize],
-    edges: &[Vec<usize>],
-) -> Option<(Vec<(usize, usize)>, bool)> {
-    struct Search<'a> {
-        lines: &'a [usize],
-        edges: &'a [Vec<usize>],
-        used: BTreeSet<usize>,
-        current: Vec<(usize, usize)>,
-        best: Vec<(usize, usize)>,
-        best_entries: BTreeSet<usize>,
-        best_count: usize,
-        same_entries: bool,
+/// One residual arc of [`resolve_group`]'s flow network (every capacity is
+/// one, so an arc is open or used).
+struct FlowArc {
+    to: usize,
+    cost: i64,
+    open: bool,
+    /// Index of the reverse arc in `to`'s list.
+    rev: usize,
+}
+
+/// The flow network of one group: source `0`, lines `1..=a`, entries
+/// `a+1..=a+b`, sink `a+b+1`.
+struct FlowNet {
+    arcs: Vec<Vec<FlowArc>>,
+}
+
+impl FlowNet {
+    /// Add the arc `u -> v` (and its closed reverse); returns its index in
+    /// `u`'s list.
+    fn add(&mut self, u: usize, v: usize, cost: i64) -> usize {
+        let (ku, kv) = (self.arcs[u].len(), self.arcs[v].len());
+        self.arcs[u].push(FlowArc {
+            to: v,
+            cost,
+            open: true,
+            rev: kv,
+        });
+        self.arcs[v].push(FlowArc {
+            to: u,
+            cost: -cost,
+            open: false,
+            rev: ku,
+        });
+        ku
     }
-    impl Search<'_> {
-        fn run(&mut self, k: usize) {
-            if k == self.lines.len() {
-                match self.current.len().cmp(&self.best.len()) {
-                    std::cmp::Ordering::Greater => {
-                        self.best = self.current.clone();
-                        self.best_entries = self.used.clone();
-                        self.best_count = 1;
-                        self.same_entries = true;
-                    }
-                    std::cmp::Ordering::Equal => {
-                        self.best_count += 1;
-                        if self.used != self.best_entries {
-                            self.same_entries = false;
-                        }
-                    }
-                    std::cmp::Ordering::Less => {}
+
+    /// Cost of arc `k` of `u` reduced by the potentials `pot`.
+    fn reduced(&self, pot: &[i64], u: usize, k: usize) -> i64 {
+        let arc = &self.arcs[u][k];
+        arc.cost + pot[u] - pot[arc.to]
+    }
+
+    /// Successive shortest augmenting paths (Dijkstra on reduced costs)
+    /// from `s` to `t`, until none is left: a maximum flow of least cost.
+    /// Returns potentials under which every open arc has a reduced cost of
+    /// at least zero.
+    fn min_cost_max_flow(&mut self, s: usize, t: usize) -> Vec<i64> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let size = self.arcs.len();
+        let mut pot = vec![0_i64; size];
+        loop {
+            let mut dist = vec![i64::MAX; size];
+            let mut prev: Vec<Option<(usize, usize)>> = vec![None; size];
+            let mut heap = BinaryHeap::new();
+            dist[s] = 0;
+            heap.push(Reverse((0_i64, s)));
+            while let Some(Reverse((d, u))) = heap.pop() {
+                if d > dist[u] {
+                    continue;
                 }
-                return;
-            }
-            let line = self.lines[k];
-            for &e in &self.edges[line] {
-                if self.used.insert(e) {
-                    self.current.push((line, e));
-                    self.run(k + 1);
-                    self.current.pop();
-                    self.used.remove(&e);
+                for k in 0..self.arcs[u].len() {
+                    if !self.arcs[u][k].open {
+                        continue;
+                    }
+                    let v = self.arcs[u][k].to;
+                    let nd = d + self.reduced(&pot, u, k);
+                    if nd < dist[v] {
+                        dist[v] = nd;
+                        prev[v] = Some((u, k));
+                        heap.push(Reverse((nd, v)));
+                    }
                 }
             }
-            // Leaving the line unmatched is only worth exploring if a
-            // matching that size could still tie or beat the best.
-            if self.current.len() + (self.lines.len() - k - 1) >= self.best.len() {
-                self.run(k + 1);
+            // Nodes the search did not reach get the largest distance it
+            // did: no open arc leads from a reached node to an unreached
+            // one, so every open arc keeps a reduced cost of at least zero.
+            let reached = dist
+                .iter()
+                .copied()
+                .filter(|d| *d != i64::MAX)
+                .max()
+                .unwrap_or(0);
+            for (p, d) in pot.iter_mut().zip(&dist) {
+                *p += if *d == i64::MAX { reached } else { *d };
+            }
+            if dist[t] == i64::MAX {
+                return pot;
+            }
+            let mut v = t;
+            while let Some((u, k)) = prev[v] {
+                self.arcs[u][k].open = false;
+                let r = self.arcs[u][k].rev;
+                self.arcs[v][r].open = true;
+                v = u;
             }
         }
     }
-    if lines.len() > MAX_COMPONENT_LINES {
-        return None;
+}
+
+/// The strongly connected component of each node of the graph `succ`
+/// (Kosaraju, iterative).
+fn strongly_connected(succ: &[Vec<usize>]) -> Vec<usize> {
+    let size = succ.len();
+    let mut pred: Vec<Vec<usize>> = vec![Vec::new(); size];
+    for (u, vs) in succ.iter().enumerate() {
+        for &v in vs {
+            pred[v].push(u);
+        }
     }
-    let mut search = Search {
-        lines,
-        edges,
-        used: BTreeSet::new(),
-        current: Vec::new(),
-        best: Vec::new(),
-        best_entries: BTreeSet::new(),
-        best_count: 0,
-        same_entries: true,
+    // First pass: nodes in order of finishing.
+    let mut seen = vec![false; size];
+    let mut order = Vec::with_capacity(size);
+    for root in 0..size {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0)];
+        while let Some(top) = stack.last_mut() {
+            let (u, next) = *top;
+            if let Some(&v) = succ[u].get(next) {
+                top.1 += 1;
+                if !seen[v] {
+                    seen[v] = true;
+                    stack.push((v, 0));
+                }
+            } else {
+                order.push(u);
+                stack.pop();
+            }
+        }
+    }
+    // Second pass, on the reversed graph, in reverse finishing order.
+    let mut comp = vec![usize::MAX; size];
+    let mut count = 0;
+    for &root in order.iter().rev() {
+        if comp[root] != usize::MAX {
+            continue;
+        }
+        comp[root] = count;
+        let mut stack = vec![root];
+        while let Some(u) = stack.pop() {
+            for &v in &pred[u] {
+                if comp[v] == usize::MAX {
+                    comp[v] = count;
+                    stack.push(v);
+                }
+            }
+        }
+        count += 1;
+    }
+    comp
+}
+
+/// Resolve one connected group of lines and entries into `out` (see
+/// [`match_lines_dated`]).
+///
+/// The group is a flow network: source to each line, line to each entry it
+/// can pair with (cost: their distance in days), entry to sink, every
+/// capacity one. A least-cost maximum flow is a largest pairing of least
+/// total distance. The other best pairings differ from it exactly by
+/// cycles of zero cost in the residual network: with the flow's potentials,
+/// those are the cycles made only of arcs of zero reduced cost, so they lie
+/// within the strongly connected components of that "tight" subgraph. A
+/// cycle through the sink swaps one linked entry for another: the items on
+/// it are ambiguous. A cycle that avoids the sink only re-pairs the same
+/// entries (or swaps which line is missing), which decision 14 allows.
+///
+/// Why the least total distance: a pairing that moves lines further from
+/// their dates than another, when both link as many, is not an equally good
+/// reading of the statement. Without it, any long run of same-amount daily
+/// charges could be shifted by a day and every line of it would look
+/// ambiguous; with it, a duplicate is pinned to its own day.
+fn resolve_group(
+    group_lines: &[usize],
+    group_entries: &[usize],
+    edges: &[Vec<(usize, u32)>],
+    local: &[usize],
+    (line_keys, entry_keys): (&[(Vec<NaiveDate>, Decimal)], &[(Vec<NaiveDate>, Decimal)]),
+    out: &mut LineMatching,
+) {
+    let (n_lines, n_entries) = (group_lines.len(), group_entries.len());
+    let (source, sink) = (0, n_lines + n_entries + 1);
+    let line_node = |k: usize| 1 + k;
+    let entry_node = |k: usize| 1 + n_lines + k;
+    let mut net = FlowNet {
+        arcs: (0..n_lines + n_entries + 2).map(|_| Vec::new()).collect(),
     };
-    search.run(0);
-    search
-        .same_entries
-        .then_some((search.best, search.best_count > 1))
+    for k in 0..n_lines {
+        net.add(source, line_node(k), 0);
+    }
+    // (line, entry, arc index in the line's list), all local.
+    let mut pair_arcs = Vec::new();
+    for (k, &l) in group_lines.iter().enumerate() {
+        for &(e, days) in &edges[l] {
+            let arc = net.add(line_node(k), entry_node(local[e]), i64::from(days));
+            pair_arcs.push((k, local[e], arc));
+        }
+    }
+    for k in 0..n_entries {
+        net.add(entry_node(k), sink, 0);
+    }
+    let pot = net.min_cost_max_flow(source, sink);
+
+    // The tight residual graph and its strongly connected components.
+    let tight: Vec<Vec<usize>> = (0..net.arcs.len())
+        .map(|u| {
+            (0..net.arcs[u].len())
+                .filter(|&k| net.arcs[u][k].open && net.reduced(&pot, u, k) == 0)
+                .map(|k| net.arcs[u][k].to)
+                .collect()
+        })
+        .collect();
+    let comp = strongly_connected(&tight);
+
+    // Ambiguous: the items on zero-cost cycles through the sink, split into
+    // pieces that touch each other only through the source or sink.
+    let mut piece: Vec<usize> = (0..net.arcs.len()).collect();
+    let in_sink_cycle = |u: usize| u != source && u != sink && comp[u] == comp[sink];
+    for (u, vs) in tight.iter().enumerate() {
+        for &v in vs {
+            if in_sink_cycle(u) && in_sink_cycle(v) {
+                let (x, y) = (find(&mut piece, u), find(&mut piece, v));
+                piece[x] = y;
+            }
+        }
+    }
+    let touches_sink: BTreeSet<usize> = (0..net.arcs.len())
+        .filter(|&u| in_sink_cycle(u) && (tight[u].contains(&sink) || tight[sink].contains(&u)))
+        .map(|u| find(&mut piece, u))
+        .collect();
+    let mut ambiguous: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+    let mut is_ambiguous = vec![false; net.arcs.len()];
+    for u in 1..sink {
+        if !in_sink_cycle(u) {
+            continue;
+        }
+        let root = find(&mut piece, u);
+        if !touches_sink.contains(&root) {
+            continue;
+        }
+        is_ambiguous[u] = true;
+        let group = ambiguous.entry(root).or_default();
+        if u <= n_lines {
+            group.0.push(group_lines[u - 1]);
+        } else {
+            group.1.push(group_entries[u - 1 - n_lines]);
+        }
+    }
+    out.ambiguous.extend(ambiguous.into_values());
+
+    // The pairing the flow chose, outside the ambiguous pieces.
+    let mut line_entry: Vec<Option<usize>> = vec![None; n_lines];
+    let mut entry_used = vec![false; n_entries];
+    for &(k, e, arc) in &pair_arcs {
+        if !net.arcs[line_node(k)][arc].open {
+            line_entry[k] = Some(e);
+            entry_used[e] = true;
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (k, e) in line_entry.iter().enumerate() {
+        if is_ambiguous[line_node(k)] {
+            continue;
+        }
+        match e {
+            Some(e) => pairs.push((k, *e)),
+            None => out.missing.push(group_lines[k]),
+        }
+    }
+    for (e, used) in entry_used.iter().enumerate() {
+        if !used && !is_ambiguous[entry_node(e)] {
+            out.extra.push(group_entries[e]);
+        }
+    }
+    // A pair whose pairing varies lies on a tight cycle with its entry; it
+    // is reported as interchangeable only when another such pair in that
+    // cycle has an identical line and an identical entry.
+    let varies = |k: usize, e: usize| comp[line_node(k)] == comp[entry_node(e)];
+    for &(k, e) in &pairs {
+        let (l, ge) = (group_lines[k], group_entries[e]);
+        let identical_twin = varies(k, e)
+            && pairs.iter().any(|&(k2, e2)| {
+                k2 != k
+                    && comp[line_node(k2)] == comp[line_node(k)]
+                    && line_keys[group_lines[k2]] == line_keys[l]
+                    && entry_keys[group_entries[e2]] == entry_keys[ge]
+            });
+        if identical_twin {
+            out.interchangeable.push((l, ge));
+        }
+        out.matched.push((l, ge));
+    }
 }
 
 /// Whether `link` is a feed link ([`FEED_LINK_PREFIXES`]).
@@ -1098,19 +1385,36 @@ fn real_transaction(d: &Directive) -> Option<&Transaction> {
     }
 }
 
-fn posts_to(txn: &Transaction, account: &str) -> bool {
-    txn.postings.iter().any(|p| p.account.as_str() == account)
+/// Whether `txn` moves `account` in `commodity`, counting the account's
+/// sub-accounts, as the closing `balance` assertion counts them.
+///
+/// One scope for everything a statement judges (the balance, the entries
+/// matched, `not_covered`, the status counts), so a posting that moves the
+/// statement's balance is never left out of matching. A transfer between
+/// the account and its sub-accounts (or among them) that nets to zero
+/// moves nothing a statement could list, so it is not an entry here.
+fn moves_in(txn: &Transaction, account: &str, commodity: &str) -> bool {
+    let legs = || {
+        txn.postings.iter().filter(|p| {
+            rustledger_core::is_subaccount_or_equal(p.account.as_str(), account)
+                && p.amount().is_some_and(|u| u.currency.as_str() == commodity)
+        })
+    };
+    let Some(_) = legs().next() else {
+        return false;
+    };
+    let below = legs().any(|p| p.account.as_str() != account);
+    !(below && transaction_tree_total(txn, account, commodity).is_zero())
 }
 
-fn describe(txn: &Transaction) -> String {
-    let narration = txn.narration.as_str();
-    match txn.payee.as_ref().map(rustledger_core::InternedStr::as_str) {
-        Some(payee) if !payee.is_empty() && !narration.is_empty() => {
-            format!("{payee} | {narration}")
-        }
-        Some(payee) if !payee.is_empty() => payee.to_string(),
-        _ => narration.to_string(),
-    }
+/// Whether `txn` moves `account` (sub-accounts included) in any commodity
+/// ([`moves_in`]).
+fn moves(txn: &Transaction, account: &str) -> bool {
+    txn.postings
+        .iter()
+        .filter(|p| rustledger_core::is_subaccount_or_equal(p.account.as_str(), account))
+        .filter_map(|p| p.amount())
+        .any(|units| moves_in(txn, account, units.currency.as_str()))
 }
 
 fn entry_ref(index: usize, txn: &Transaction, amount: Decimal, commodity: &str) -> EntryRef {
@@ -1126,7 +1430,8 @@ fn entry_ref(index: usize, txn: &Transaction, amount: Decimal, commodity: &str) 
         },
         amount,
         commodity: commodity.to_string(),
-        description: describe(txn),
+        // The canonical payee-and-narration join (beancount's).
+        description: txn.description().into_owned(),
         links,
     }
 }
@@ -1412,14 +1717,15 @@ pub fn verify_statement(
         }
     }
 
-    // The period's transactions on this account that no other statement of
-    // the account settles, each with its net amount per commodity.
+    // The period's transactions on this account (sub-accounts included,
+    // the scope of the closing `balance` assertion) that no other statement
+    // of the account settles, each with its net amount per commodity.
     let mut period: Vec<(usize, &Transaction)> = Vec::new();
     for (i, d) in entries.iter().enumerate() {
         let Some(txn) = real_transaction(d) else {
             continue;
         };
-        if txn.date < stmt.start || txn.date > stmt.end || !posts_to(txn, account) {
+        if txn.date < stmt.start || txn.date > stmt.end || !moves(txn, account) {
             continue;
         }
         match index.settling(
@@ -1442,10 +1748,10 @@ pub fn verify_statement(
         let mut uncovered: Vec<&str> = txn
             .postings
             .iter()
-            .filter(|p| p.account.as_str() == account)
+            .filter(|p| rustledger_core::is_subaccount_or_equal(p.account.as_str(), account))
             .filter_map(|p| p.amount())
             .map(|a| a.currency.as_str())
-            .filter(|c| !covered.contains(c))
+            .filter(|c| !covered.contains(c) && moves_in(txn, account, c))
             .collect();
         uncovered.sort_unstable();
         uncovered.dedup();
@@ -1453,7 +1759,7 @@ pub fn verify_statement(
             report.not_covered.push(entry_ref(
                 i,
                 txn,
-                transaction_total(txn, account, commodity),
+                transaction_tree_total(txn, account, commodity),
                 commodity,
             ));
         }
@@ -1510,21 +1816,16 @@ pub fn verify_statement(
             ),
         };
 
-        // The pool: the period's entries with a posting on this account in
-        // this commodity (units for a security, never its cost).
+        // The pool: the period's entries that move this account (sub-accounts
+        // included) in this commodity (units for a security, never its cost).
         let pool: Vec<EntryRef> = period
             .iter()
-            .filter(|(_, txn)| {
-                txn.postings.iter().any(|p| {
-                    p.account.as_str() == account
-                        && p.amount().is_some_and(|a| a.currency.as_str() == commodity)
-                })
-            })
+            .filter(|(_, txn)| moves_in(txn, account, commodity))
             .map(|&(i, txn)| {
                 entry_ref(
                     i,
                     txn,
-                    transaction_total(txn, account, commodity),
+                    transaction_tree_total(txn, account, commodity),
                     commodity,
                 )
             })
@@ -1558,30 +1859,67 @@ pub fn verify_statement(
             report.by_sum.extend(pool);
             continue;
         }
-        let line_keys: Vec<_> = lines.iter().map(|(_, l)| (l.date, l.amount)).collect();
-        let entry_keys: Vec<_> = pool.iter().map(|e| (e.date, e.amount)).collect();
-        let m = match_lines(&line_keys, &entry_keys, options.date_tolerance_days);
+        // Both dates of each side (decision 27): a line's posting date and
+        // its purchase date, an entry's date and its `rledger-transacted:`.
+        let line_dates: Vec<Vec<NaiveDate>> = lines
+            .iter()
+            .map(|(_, l)| std::iter::once(l.date).chain(l.transacted).collect())
+            .collect();
+        let entry_dates: Vec<Vec<NaiveDate>> = pool
+            .iter()
+            .map(|e| std::iter::once(e.date).chain(e.transacted).collect())
+            .collect();
+        let line_keys: Vec<_> = lines
+            .iter()
+            .zip(&line_dates)
+            .map(|((_, l), d)| (d.clone(), l.amount))
+            .collect();
+        let entry_keys: Vec<_> = pool
+            .iter()
+            .zip(&entry_dates)
+            .map(|(e, d)| (d.clone(), e.amount))
+            .collect();
+        let m = match_lines_dated(&line_keys, &entry_keys, options.date_tolerance_days);
+        // Signed days between the closest dates of a line and an entry.
+        let closest = |l: usize, e: usize| -> i64 {
+            line_dates[l]
+                .iter()
+                .flat_map(|a| entry_dates[e].iter().map(move |b| days_between(*a, *b)))
+                .min_by_key(|d| d.unsigned_abs())
+                .unwrap_or_default()
+        };
         let line = |k: usize| line_ref(lines[k].0, lines[k].1);
         report
             .matched
             .extend(m.matched.iter().map(|&(l, e)| MatchedPair {
                 line: line(l),
                 entry: pool[e].clone(),
-                days_apart: days_between(lines[l].1.date, pool[e].date),
+                days_apart: closest(l, e),
                 interchangeable: m.interchangeable.contains(&(l, e)),
             }));
         // A missing line and an extra entry of the same amount, just past
         // the tolerance, are most likely one transaction with a date the
-        // two sides disagree on: say so, but keep matching strict.
-        let reach = 2 * i64::from(options.date_tolerance_days);
+        // two sides disagree on: say so, but keep matching strict. The same
+        // rule as the matching (and extract's near-date dedup), at twice the
+        // tolerance: `matching::date_amount_match` (decisions 25 and 27).
+        let reach = 2 * options.date_tolerance_days;
         for &l in &m.missing {
             for &e in &m.extra {
-                let days = days_between(lines[l].1.date, pool[e].date);
-                if lines[l].1.amount == pool[e].amount && days.abs() <= reach {
+                let (ld, le) = (lines[l].1, &pool[e]);
+                if crate::matching::date_amount_match(
+                    ld.amount,
+                    &line_dates[l],
+                    le.amount,
+                    &entry_dates[e],
+                    reach,
+                )
+                .is_some()
+                {
                     report.near_misses.push(NearMiss {
                         line: line(l),
-                        entry: pool[e].clone(),
-                        days_apart: days,
+                        entry: le.clone(),
+                        // Signed, to say which side is later.
+                        days_apart: closest(l, e),
                     });
                 }
             }
@@ -1629,7 +1967,7 @@ pub fn status_counts(
 ) -> StatusCounts {
     let mut counts = StatusCounts::default();
     for txn in entries.iter().filter_map(|d| real_transaction(d)) {
-        if !posts_to(txn, account) {
+        if !moves(txn, account) {
             continue;
         }
         if first_start.is_some_and(|s| txn.date < s) {
@@ -1657,7 +1995,9 @@ pub fn status_counts(
 ///
 /// `closings[i]` and `openings[i]` are statement `i`'s closing and opening
 /// balances as `(amount, commodity)`, where known. A commodity only one of
-/// two adjacent statements lists is not compared.
+/// two adjacent statements lists is not compared, and a statement with no
+/// entry in `openings` or `closings` (a shorter slice) is treated as having
+/// none known.
 #[must_use]
 pub fn chain_issues(
     statements: &[&StatementDoc],
@@ -1683,8 +2023,10 @@ pub fn chain_issues(
                 });
             }
         }
-        for (actual, commodity) in &openings[k + 1] {
-            if let Some((expected, _)) = closings[k].iter().find(|(_, c)| c == commodity)
+        let opening = openings.get(k + 1).map_or(&[][..], Vec::as_slice);
+        let closing = closings.get(k).map_or(&[][..], Vec::as_slice);
+        for (actual, commodity) in opening {
+            if let Some((expected, _)) = closing.iter().find(|(_, c)| c == commodity)
                 && expected != actual
             {
                 issues.push(ChainIssue::OpeningMismatch {
@@ -1705,7 +2047,8 @@ pub fn chain_issues(
 /// [`VerifyOptions::account`]).
 ///
 /// `evidence[i]` is what the file of `index.statements[i]` says, or why it
-/// could not be read. `feed` enables the feed-gap check.
+/// could not be read; a statement with no entry in `evidence` (a shorter
+/// slice) is reported as unread. `feed` enables the feed-gap check.
 #[must_use]
 pub fn verify(
     entries: &[&Directive],
@@ -1736,7 +2079,11 @@ pub fn verify(
                     balance_view,
                     index,
                     &index.statements[i],
-                    evidence[i].as_ref().map_err(String::as_str),
+                    evidence
+                        .get(i)
+                        .map_or(Err("no evidence was given for this statement"), |e| {
+                            e.as_ref().map_err(String::as_str)
+                        }),
                     options,
                 )
             })
@@ -1744,9 +2091,9 @@ pub fn verify(
         // A statement whose file is unreadable, or names another account,
         // gives the chain only its closing assertions.
         let usable = |k: usize| {
-            evidence[stmt_ids[k]]
-                .as_ref()
-                .ok()
+            evidence
+                .get(stmt_ids[k])
+                .and_then(|e| e.as_ref().ok())
                 .filter(|_| !matches!(statements[k].account_id, AccountIdCheck::Mismatch { .. }))
         };
         let openings: Vec<Vec<(Decimal, String)>> = (0..stmt_ids.len())
@@ -1791,14 +2138,13 @@ pub fn verify(
                 _ => FeedCheck::Covered { window },
             }
         });
-        // Decision 26: an account with no transactions in the feed is
-        // reported but does not fail. A quiet account is normal; the feed's
-        // balance check and the next statement catch anything missing. Only
-        // a real gap fails.
+        // Decision 26: a quiet account is reported but does not fail, and
+        // only a gap the feed's recorded window proves fails
+        // (`FeedCheck::fails`).
         let ok = !statements.is_empty()
             && statements.iter().all(|s| s.would_settle)
             && chain.is_empty()
-            && !matches!(feed_check, Some(FeedCheck::Gap { .. }));
+            && !feed_check.as_ref().is_some_and(FeedCheck::fails);
         reports.push(AccountReport {
             account: account.to_string(),
             ok,
@@ -1811,7 +2157,11 @@ pub fn verify(
     let problems: Vec<DocumentProblem> = index
         .problems
         .iter()
-        .filter(|p| options.account.as_ref().is_none_or(|a| *a == p.account))
+        // A declaration too malformed to name its account could be the
+        // statement `--account` asks about: it is always shown.
+        .filter(|p| {
+            p.account.is_empty() || options.account.as_ref().is_none_or(|a| *a == p.account)
+        })
         .cloned()
         .collect();
     VerifyReport {
@@ -2002,6 +2352,7 @@ mod tests {
                     commodity: "USD".into(),
                     description: String::new(),
                     id: None,
+                    transacted: None,
                 })
                 .collect(),
             source: None,
@@ -2341,6 +2692,7 @@ mod tests {
                     commodity: (*c).into(),
                     description: String::new(),
                     id: None,
+                    transacted: None,
                 })
                 .collect(),
             ..evidence(&[], "0", "0")
@@ -2597,7 +2949,17 @@ mod tests {
             .ok
         };
         assert!(ok(&feed(&[("ACT-2", "2026-11-01")])));
-        assert!(!ok(&feed(&[("ACT-1", "2026-12-05")])));
+        // A gap from an inferred window (the account's earliest transaction)
+        // is a warning: a quiet account is normal (decision 26).
+        assert!(ok(&feed(&[("ACT-1", "2026-12-05")])));
+        // A gap from the recorded request window fails.
+        let mut recorded = feed(&[("ACT-1", "2026-12-05")]);
+        for w in recorded.windows.values_mut() {
+            w.source = WindowSource::RequestWindow;
+        }
+        assert!(!ok(&recorded));
+        assert!(check(&recorded).is_some_and(|c| c.fails()));
+        assert!(!check(&feed(&[("ACT-1", "2026-12-05")])).is_some_and(|c| c.fails()));
     }
 
     fn custom_statement(d: &str, values: Vec<MetaValue>, start: Option<&str>) -> Directive {
@@ -2704,5 +3066,356 @@ mod tests {
         ];
         assert_eq!(count_statement_declarations(&ledger), 2);
         assert_eq!(count_statement_declarations(&ledger[2..]), 0);
+    }
+
+    /// `n` consecutive days from 2026-11-01, one key of `amount` per day.
+    fn daily(n: i64, amount: &str) -> Vec<(NaiveDate, Decimal)> {
+        (0..n)
+            .map(|d| {
+                (
+                    date("2026-11-01")
+                        .checked_add(jiff::Span::new().days(d))
+                        .unwrap(),
+                    dec(amount),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_match_lines_daily_same_amount_lines_settle() {
+        // A daily fare: same-amount lines whose date windows chain into one
+        // group spanning the month. Each line has its own same-day entry,
+        // so every line matches its own day (13 used to be over the cap and
+        // reported ambiguous).
+        for n in [13, 30] {
+            let keys = daily(n, "-2.90");
+            let m = match_lines(&keys, &keys, 3);
+            let n = usize::try_from(n).unwrap();
+            assert_eq!(m.matched, (0..n).map(|i| (i, i)).collect::<Vec<_>>());
+            assert!(m.ambiguous.is_empty() && m.missing.is_empty() && m.extra.is_empty());
+            // Days differ, so nothing is called identical.
+            assert!(m.interchangeable.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_match_lines_one_duplicate_among_thirty_is_the_only_ambiguous_line() {
+        let lines = daily(30, "-2.90");
+        let mut entries = lines.clone();
+        // A second entry on day 15 (index 14): only that day's line and its
+        // two entries are ambiguous.
+        entries.push(lines[14]);
+        let m = match_lines(&lines, &entries, 3);
+        assert_eq!(m.ambiguous, vec![(vec![14], vec![14, 30])]);
+        assert_eq!(m.matched.len(), 29);
+        assert!(m.matched.iter().all(|&(l, e)| l == e && l != 14));
+        assert!(m.missing.is_empty() && m.extra.is_empty());
+    }
+
+    #[test]
+    fn test_match_lines_forty_identical_lines_finish_quickly() {
+        let keys = vec![key("2026-11-18", "-5.00"); 40];
+        let started = std::time::Instant::now();
+        let m = match_lines(&keys, &keys, 3);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(m.matched.len(), 40);
+        assert_eq!(m.interchangeable.len(), 40);
+        assert!(m.ambiguous.is_empty());
+        // One entry more than lines: every entry could be the one left
+        // over, so all are ambiguous, still quickly.
+        let more = vec![key("2026-11-18", "-5.00"); 41];
+        let started = std::time::Instant::now();
+        let m = match_lines(&keys, &more, 3);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(m.ambiguous.len(), 1);
+        assert_eq!((m.ambiguous[0].0.len(), m.ambiguous[0].1.len()), (40, 41));
+        assert!(m.matched.is_empty());
+    }
+
+    #[test]
+    fn test_match_lines_newest_first_statement_pairs_same_day() {
+        // Banks often list newest first; entries are oldest first. Each line
+        // still takes its same-day entry, not the first in file order.
+        let entries = daily(6, "-2.90");
+        let lines: Vec<_> = entries.iter().rev().copied().collect();
+        let m = match_lines(&lines, &entries, 3);
+        assert_eq!(
+            m.matched,
+            (0..6).map(|i| (i, 5 - i)).collect::<Vec<_>>(),
+            "{m:?}"
+        );
+    }
+
+    #[test]
+    fn test_match_lines_nearest_entry_wins_and_the_other_is_extra() {
+        // One line, a same-day entry and one a day later: the same-day
+        // entry matches; the later one is extra (the statement fails either
+        // way, and the report points at the likely duplicate).
+        let lines = [key("2026-11-10", "-2.90")];
+        let entries = [key("2026-11-11", "-2.90"), key("2026-11-10", "-2.90")];
+        let m = match_lines(&lines, &entries, 3);
+        assert_eq!(m.matched, vec![(0, 1)]);
+        assert_eq!(m.extra, vec![0]);
+        assert!(m.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn test_match_lines_interchangeable_only_for_identical_items() {
+        // Lines on the 10th and 12th, two identical entries on the 11th:
+        // either pairing is as good, but the lines differ, so neither pair
+        // is called identical.
+        let lines = [key("2026-11-10", "-2.90"), key("2026-11-12", "-2.90")];
+        let entries = [key("2026-11-11", "-2.90"), key("2026-11-11", "-2.90")];
+        let m = match_lines(&lines, &entries, 3);
+        assert_eq!(m.matched.len(), 2);
+        assert!(m.ambiguous.is_empty() && m.interchangeable.is_empty());
+    }
+
+    #[test]
+    fn test_match_lines_dated_uses_purchase_dates_on_both_sides() {
+        // Decision 27: a receipt entered on Dec 1 (no `transacted:`), the
+        // statement line posted Dec 5 with a purchase date of Dec 1. By
+        // posting date alone they were missing + extra; with both dates they
+        // match.
+        let receipt = (vec![date("2026-12-01")], dec("-25.00"));
+        let posted_only = (vec![date("2026-12-05")], dec("-25.00"));
+        let m = match_lines_dated(
+            std::slice::from_ref(&posted_only),
+            std::slice::from_ref(&receipt),
+            3,
+        );
+        assert_eq!((m.missing, m.extra), (vec![0], vec![0]));
+        let with_purchase = (vec![date("2026-12-05"), date("2026-12-01")], dec("-25.00"));
+        let m = match_lines_dated(
+            std::slice::from_ref(&with_purchase),
+            std::slice::from_ref(&receipt),
+            3,
+        );
+        assert_eq!(m.matched, vec![(0, 0)]);
+        // An entry's own `transacted:` counts the same way.
+        let entry = (vec![date("2026-12-09"), date("2026-12-01")], dec("-25.00"));
+        let line = (vec![date("2026-12-02")], dec("-25.00"));
+        assert_eq!(
+            match_lines_dated(&[line], &[entry], 3).matched,
+            vec![(0, 0)]
+        );
+    }
+
+    #[test]
+    fn test_match_lines_dated_extra_dates_making_two_candidates_is_ambiguous() {
+        // The line's posting date reaches one entry and its purchase date
+        // another: two different pairings, so nothing is guessed.
+        let line = (vec![date("2026-12-10"), date("2026-12-01")], dec("-25.00"));
+        let entries = [
+            (vec![date("2026-12-01")], dec("-25.00")),
+            (vec![date("2026-12-10")], dec("-25.00")),
+        ];
+        let m = match_lines_dated(&[line], &entries, 3);
+        assert!(m.matched.is_empty(), "{m:?}");
+        assert_eq!(m.ambiguous, vec![(vec![0], vec![0, 1])]);
+    }
+
+    #[test]
+    fn test_verify_statement_line_transacted_date_matches() {
+        // A receipt entered on its purchase date; the statement line is
+        // posted four days later and gives the purchase date.
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "-25.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-25.00", "stmt-11"),
+        ];
+        let mut ev = evidence(&[("2026-11-07", "-25.00")], "0", "-25.00");
+        let r = run(&ledger, &ev);
+        assert!(!r.would_settle && r.missing.len() == 1, "{r:?}");
+        ev.lines[0].transacted = Some(date("2026-11-03"));
+        let r = run(&ledger, &ev);
+        assert!(r.would_settle, "{r:?}");
+        assert_eq!(r.matched[0].days_apart, 0);
+    }
+
+    fn broker_evidence(lines: &[(&str, &str)], closing: &str) -> StatementEvidence {
+        evidence(lines, "0", closing)
+    }
+
+    /// The statement-doc and closing helpers, for an account other than the
+    /// card.
+    fn on_account(mut d: Directive, account: &str) -> Directive {
+        match &mut d {
+            Directive::Document(doc) => doc.account = account.into(),
+            Directive::Balance(b) => b.account = account.into(),
+            _ => {}
+        }
+        d
+    }
+
+    #[test]
+    fn test_verify_statement_sub_account_deposit_matches() {
+        // The statement is on the parent; the deposit is posted to a
+        // sub-account. It moves the balance, so it is matched like any
+        // other entry.
+        let ledger = vec![
+            txn("2026-11-03", "Assets:Broker:Cash", "100.00", &[]),
+            on_account(
+                statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+                "Assets:Broker",
+            ),
+            on_account(closing("2026-12-01", "100.00", "stmt-11"), "Assets:Broker"),
+        ];
+        let r = run(
+            &ledger,
+            &broker_evidence(&[("2026-11-03", "100.00")], "100.00"),
+        );
+        assert!(r.would_settle, "{r:?}");
+        assert_eq!(r.matched[0].entry.amount, dec("100.00"));
+        // Balance only: the period's entries move the balance by 100.
+        let r = run(&ledger, &broker_evidence(&[], "100.00"));
+        assert!(r.would_settle, "{r:?}");
+    }
+
+    #[test]
+    fn test_verify_statement_sub_account_transfer_is_not_an_entry() {
+        // Moving cash from the parent to its sub-account changes nothing a
+        // statement on the parent lists: not extra, not counted.
+        let move_within = legs(
+            "2026-11-04",
+            &[
+                ("Assets:Broker", "-40.00", "USD"),
+                ("Assets:Broker:Cash", "40.00", "USD"),
+            ],
+        );
+        let ledger = vec![
+            txn("2026-11-03", "Assets:Broker", "100.00", &[]),
+            move_within,
+            on_account(
+                statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+                "Assets:Broker",
+            ),
+            on_account(closing("2026-12-01", "100.00", "stmt-11"), "Assets:Broker"),
+        ];
+        let r = run(
+            &ledger,
+            &broker_evidence(&[("2026-11-03", "100.00")], "100.00"),
+        );
+        assert!(r.would_settle, "{r:?}");
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        let counts = status_counts(&refs, &index, "Assets:Broker", None);
+        assert_eq!(counts.unaccounted, 1);
+    }
+
+    #[test]
+    fn test_status_counts_counts_sub_account_entries() {
+        let ledger = [
+            txn("2026-11-03", "Liabilities:Card:Fees", "-1.00", &["stmt-11"]),
+            txn("2026-11-04", "Liabilities:Card:Fees", "-2.00", &[]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        let counts = status_counts(&refs, &index, "Liabilities:Card", None);
+        assert_eq!((counts.settled, counts.unaccounted), (1, 1));
+    }
+
+    #[test]
+    fn test_verify_statement_sub_account_uncovered_commodity_is_reported() {
+        let ledger = vec![
+            txn("2026-11-03", "Liabilities:Card", "-10.00", &[]),
+            legs("2026-11-04", &[("Liabilities:Card:Points", "50", "PTS")]),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "-10.00", "stmt-11"),
+        ];
+        let r = run(
+            &ledger,
+            &evidence(&[("2026-11-03", "-10.00")], "0", "-10.00"),
+        );
+        assert_eq!(r.not_covered.len(), 1, "{r:?}");
+        assert_eq!(r.not_covered[0].commodity, "PTS");
+        assert!(!r.would_settle);
+    }
+
+    #[test]
+    fn test_entry_ref_description_is_the_canonical_join() {
+        let t = Transaction::new(date("2026-11-03"), "")
+            .with_payee("SHOP")
+            .with_synthesized_posting(Posting::new(
+                "Liabilities:Card",
+                Amount::new(dec("-1"), "USD"),
+            ));
+        assert_eq!(entry_ref(0, &t, dec("-1"), "USD").description, "SHOP");
+        let t = Transaction::new(date("2026-11-03"), "coffee").with_payee("SHOP");
+        assert_eq!(
+            entry_ref(0, &t, dec("-1"), "USD").description,
+            "SHOP | coffee"
+        );
+        assert_eq!(
+            entry_ref(0, &t, dec("-1"), "USD").description,
+            t.description()
+        );
+    }
+
+    #[test]
+    fn test_chain_issues_short_slices_do_not_panic() {
+        let ledger = [
+            statement_doc("2026-10-31", "2026-10-01", "stmt-10"),
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        let stmts: Vec<&StatementDoc> = index.statements.iter().collect();
+        assert!(chain_issues(&stmts, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn test_verify_short_evidence_reports_unread() {
+        let ledger = vec![
+            statement_doc("2026-11-30", "2026-11-01", "stmt-11"),
+            closing("2026-12-01", "0", "stmt-11"),
+        ];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        let report = verify(&refs, &ledger, &index, &[], None, &VerifyOptions::default());
+        let s = &report.accounts[0].statements[0];
+        assert!(s.error.is_some() && !s.would_settle && !report.ok);
+    }
+
+    #[test]
+    fn test_find_statements_malformed_custom_keeps_its_account() {
+        let ledger = [custom_statement(
+            "2026-11-30",
+            vec![MetaValue::Account("Liabilities:Card".into())],
+            Some("2026-11-01"),
+        )];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        assert_eq!(index.problems[0].account, "Liabilities:Card");
+        // Shown under `--account`, and so is one naming no account at all.
+        let options = VerifyOptions {
+            account: Some("Liabilities:Card".into()),
+            ..VerifyOptions::default()
+        };
+        assert_eq!(
+            verify(&refs, &[], &index, &[], None, &options)
+                .problems
+                .len(),
+            1
+        );
+        let ledger = [custom_statement(
+            "2026-11-30",
+            vec![MetaValue::String("x".into())],
+            Some("2026-11-01"),
+        )];
+        let refs: Vec<&Directive> = ledger.iter().collect();
+        let index = find_statements(&refs);
+        assert_eq!(
+            verify(&refs, &[], &index, &[], None, &options)
+                .problems
+                .len(),
+            1
+        );
     }
 }

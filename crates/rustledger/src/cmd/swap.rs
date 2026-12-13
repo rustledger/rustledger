@@ -530,7 +530,7 @@ thread_local! {
 /// Run the swaps on this thread with `program` as git (a path that does not
 /// exist stands for git missing from `PATH`) until the guard drops.
 #[cfg(test)]
-pub(crate) fn use_git(program: impl Into<std::ffi::OsString>) -> impl Drop {
+pub fn use_git(program: impl Into<std::ffi::OsString>) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -894,7 +894,7 @@ thread_local! {
 
 /// Install `hook` for the swaps run on this thread until the guard drops.
 #[cfg(test)]
-pub(crate) fn inject(hook: impl FnMut(&Fault<'_>) -> Result<()> + 'static) -> impl Drop {
+pub fn inject(hook: impl FnMut(&Fault<'_>) -> Result<()> + 'static) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {

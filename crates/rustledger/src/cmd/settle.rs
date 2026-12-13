@@ -402,27 +402,26 @@ pub fn plan(args: &Args) -> Result<Plan> {
     };
     let mut planned = entry_edits(&pruning);
     let mut not_editable = 0;
-    let edits = match try_plan(&planned) {
-        Ok(edits) => edits,
-        Err(_) => {
-            // Every kept statement's links plan, so only a feed-link removal
-            // can fail: an entry that only loses feed links and cannot be
-            // edited keeps them.
-            pruning.remove.retain(|&index, links| {
-                let alone = EntryEdit {
-                    index,
-                    remove_links: links.clone(),
-                    ..EntryEdit::default()
-                };
-                let ok = try_plan(std::slice::from_ref(&alone)).is_ok();
-                if !ok {
-                    not_editable += 1;
-                }
-                ok
-            });
-            planned = entry_edits(&pruning);
-            try_plan(&planned).context("cannot add the statement links")?
-        }
+    let edits = if let Ok(edits) = try_plan(&planned) {
+        edits
+    } else {
+        // Every kept statement's links plan, so only a feed-link removal
+        // can fail: an entry that only loses feed links and cannot be
+        // edited keeps them.
+        pruning.remove.retain(|&index, links| {
+            let alone = EntryEdit {
+                index,
+                remove_links: links.clone(),
+                ..EntryEdit::default()
+            };
+            let ok = try_plan(std::slice::from_ref(&alone)).is_ok();
+            if !ok {
+                not_editable += 1;
+            }
+            ok
+        });
+        planned = entry_edits(&pruning);
+        try_plan(&planned).context("cannot add the statement links")?
     };
 
     // What each edit removes for good: a feed link also on a continuation

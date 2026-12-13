@@ -148,8 +148,8 @@ judges beancount wrong. The differences an agent can hit:
   common `beancount.plugins.*` plugins have native equivalents and work as
   written. Some builds of rledger leave the Python and WASM plugin runtimes
   out (`E8005`): tell the user, and do not install another build. Loading a
-  Python plugin downloads a checksum-verified CPython-WASI runtime (about
-  50 MB) the first time and caches it; nothing from the ledger is sent. Tell
+  Python plugin downloads a checksum-verified CPython-WASI runtime (a
+  14 MB download) the first time and caches it; nothing from the ledger is sent. Tell
   the user before the first `rledger check` of a ledger that loads one.
 
 ## Mistakes agents make

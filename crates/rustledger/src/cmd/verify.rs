@@ -421,11 +421,16 @@ fn write_text<W: Write>(out: &mut W, report: &VerifyReport) -> std::io::Result<(
         )?;
     }
     for p in &report.problems {
+        // A declaration too malformed to name its account has none to print.
+        let account = if p.account.is_empty() {
+            String::new()
+        } else {
+            format!("{}: ", p.account)
+        };
         writeln!(
             out,
-            "\nproblem: {}: {}: {}",
+            "\nproblem: {}: {account}{}",
             p.location.as_deref().unwrap_or("?"),
-            p.account,
             p.message
         )?;
     }
@@ -505,9 +510,17 @@ fn write_account<W: Write>(out: &mut W, a: &AccountReport) -> std::io::Result<()
             window.start,
             window.source.describe()
         )?,
-        Some(FeedCheck::Gap { from, to, window }) => writeln!(
+        Some(check @ FeedCheck::Gap { from, to, window }) if check.fails() => writeln!(
             out,
             "  feed: gap {from}..{to}: neither a statement nor the feed covers these days (window from {}, {})",
+            window.start,
+            window.source.describe()
+        )?,
+        // Decision 26: the window only says when the account was last
+        // active, so the gap is a warning.
+        Some(FeedCheck::Gap { from, to, window }) => writeln!(
+            out,
+            "  feed: warning: possible gap {from}..{to} (window from {}, {}; a quiet account is normal, so this does not fail)",
             window.start,
             window.source.describe()
         )?,
@@ -560,7 +573,7 @@ fn write_statement<W: Write>(out: &mut W, s: &StatementReport) -> std::io::Resul
         if identical > 0 {
             writeln!(
                 out,
-                "    matched: {} ({identical} identical lines paired in order with identical entries)",
+                "    matched: {} ({identical} identical lines paired with identical entries; any pairing links the same entries)",
                 s.matched.len()
             )?;
         } else {

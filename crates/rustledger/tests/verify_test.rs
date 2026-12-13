@@ -227,7 +227,7 @@ fn test_verify_feed_gap() {
     let feed = feed.to_str().expect("utf-8 path");
     insta::assert_snapshot!(
         "verify_feed_gap_json",
-        account_json("Assets:Bank:ShareSavings", &["--feed", feed], 1)
+        account_json("Assets:Bank:ShareSavings", &["--feed", feed], 0)
     );
 }
 
@@ -240,7 +240,7 @@ fn test_verify_feed_window_is_each_accounts_own() {
     let out = account_json(
         "Assets:Bank:ShareSavings",
         &["--feed", feed.to_str().expect("utf-8 path")],
-        1,
+        0,
     );
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert_eq!(report["feed_start"], "2026-11-12");
@@ -273,22 +273,36 @@ fn test_verify_feed_account_without_transactions_is_reported_not_failed() {
 }
 
 #[test]
-fn test_verify_feed_real_gap_still_fails() {
-    // Next to the quiet brokerage account, a real gap on another account
-    // still exits 1: only it fails the run.
+fn test_verify_feed_inferred_gap_warns_not_fails() {
+    // Decision 26: the account's window is inferred from its earliest feed
+    // transaction, which only says when the account was first active in the
+    // feed, so the gap it leaves is a warning: the account still verifies
+    // and the run exits 0. (Only a gap from a recorded request window fails;
+    // no feed shape records one yet, so that case is pinned in
+    // `rustledger-ops`.)
     let feed = fixture_dir().join("simplefin");
     let feed = feed.to_str().expect("utf-8 path");
-    let out = account_json("Assets:Bank:ShareSavings", &["--feed", feed], 1);
+    let text = stdout(
+        &verify(&["--account", "Assets:Bank:ShareSavings", "--feed", feed]),
+        0,
+    );
+    assert!(
+        text.contains("feed: warning: possible gap 2026-11-01..2026-11-30"),
+        "{text}"
+    );
+    let out = account_json("Assets:Bank:ShareSavings", &["--feed", feed], 0);
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
     let account = &report["accounts"][0];
     assert_eq!(account["feed"]["status"], "gap");
+    assert_eq!(account["feed"]["window"]["source"], "earliest-transaction");
+    assert_eq!(account["ok"], true);
     assert!(
         account["statements"]
             .as_array()
             .expect("statements")
             .iter()
             .all(|s| s["would_settle"] == true),
-        "the gap is the only failure: {account}"
+        "statements settle: {account}"
     );
     assert!(account["chain"].as_array().expect("chain").is_empty());
 }
@@ -327,14 +341,22 @@ fn test_verify_whole_ledger_text() {
 
 #[test]
 fn test_verify_date_tolerance_flag() {
-    // The Cloudnet line is dated one day before its entry: with no
-    // tolerance it is missing and the entry extra.
-    let out = account_json("Liabilities:Card:Cashback", &["--date-tolerance", "0"], 1);
+    // The Cloudnet line is dated one day before its entry, on the entry's
+    // purchase date: it matches even with no tolerance, by the purchase
+    // date (decision 27).
+    let out = account_json("Liabilities:Card:Cashback", &["--date-tolerance", "0"], 0);
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
-    let november = &report["accounts"][0]["statements"][1];
-    assert_eq!(november["missing"][0]["description"], "CLOUDNET");
-    assert_eq!(november["extra"][0]["description"], "Cloudnet");
     assert_eq!(report["date_tolerance_days"], 0);
+    // The near-miss line is 5 days from both dates of its entry: missing
+    // and extra at the default tolerance, matched at 5.
+    let out = account_json("Liabilities:Card:Late", &[], 1);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let november = &report["accounts"][0]["statements"][0];
+    assert_eq!(november["missing"][0]["description"], "CORNER GROCER");
+    assert_eq!(november["extra"][0]["description"], "Corner Grocer");
+    let out = account_json("Liabilities:Card:Late", &["--date-tolerance", "5"], 0);
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(report["accounts"][0]["statements"][0]["would_settle"], true);
 }
 
 #[test]

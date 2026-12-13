@@ -107,9 +107,7 @@ jobs:
               --jq '.content' | base64 -d > "supply-chain/$f"
           done
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: 1.100.1 # pinned stable — bump deliberately, IN LOCKSTEP with rust-toolchain.toml (see #1745, #1750)
+        uses: ./.github/actions/rust-toolchain
       - name: Install cargo-vet
         # `cargo install`, not install-action, and PINNED — not for the usual
         # reproducibility reason. Unversioned, install-action takes the newest

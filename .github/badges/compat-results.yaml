@@ -1,8 +1,8 @@
 # Rustledger Compatibility Results
-# Generated: 2026-12-12T03:37:52Z
+# Generated: 2026-12-13T03:34:18Z
 
 summary:
-  total_files: 1283
+  total_files: 1284
   excluded_files: 4
   check_exit_match_pct: 100
   full_match_pct: 100
@@ -11,21 +11,21 @@ summary:
   regressions: 0
 
 check_compatibility:
-  total_files: 1283
+  total_files: 1284
   excluded_files: 4
-  exit_code_match: 1283
+  exit_code_match: 1284
   exit_code_match_pct: 100
   rust_only_pass: 0
   python_only_pass: 0
 
 ast_compatibility:
-  accounts_match: 1283
+  accounts_match: 1284
   accounts_match_pct: 100
-  posting_count_match: 1283
+  posting_count_match: 1284
   posting_count_match_pct: 100
-  error_presence_match: 1283
+  error_presence_match: 1284
   error_presence_match_pct: 100
-  full_match: 1283
+  full_match: 1284
   full_match_pct: 100
 
 bql_compatibility:

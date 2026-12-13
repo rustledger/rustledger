@@ -1,0 +1,5 @@
+- **The `rledger` agent skill never installs anything or fetches instructions at run time**: the Claude plugin directory refused the 0.25.0 plugin because the skill pointed the agent at install commands and at documentation on the web.
+  - When `rledger --version` fails, the agent now stops and asks the user to install `rledger`; the install table moved from `SKILL.md` to the skill's `README.md`, which is for people.
+  - `SKILL.md` and its references no longer link outside the skill, and say the bundled references are complete.
+  - The skill shows only `rledger price --dry-run`, and runs a real price fetch or `rledger compat install` only when the user asks.
+  - `skill_drift_test` fails on any web address or install/download command in the skill's instructions, and on any link that leaves the skill.

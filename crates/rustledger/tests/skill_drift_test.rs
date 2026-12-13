@@ -14,7 +14,11 @@
 //! - every top-level command is mentioned, so a new command gets documented;
 //! - the ledger marked `skill-test: check-clean` passes `check` and is
 //!   formatted;
-//! - the frontmatter is valid and every relative link and `#anchor` resolves;
+//! - the frontmatter is valid and every link is relative and resolves, with
+//!   its `#anchor`, inside the skill;
+//! - `SKILL.md` and `references/` hold no web address and no install or
+//!   download command, so the agent never fetches instructions or programs at
+//!   run time (the Claude plugin directory's policy);
 //! - the Claude Code plugin marketplace (`.claude-plugin/marketplace.json`)
 //!   serves this skill at the tag of the current version.
 //!
@@ -457,9 +461,14 @@ fn test_skill_frontmatter_and_links() {
         "keep SKILL.md short; move detail into references/"
     );
 
-    // Relative Markdown links must resolve inside the skill, since the skill
-    // is copied out of the repository on its own, and so must their
-    // `#anchors` (a contents list is only useful if its links land).
+    // Every Markdown link must be relative and resolve inside the skill: the
+    // skill is copied out of the repository on its own, and it must not point
+    // the agent at web pages it could fetch and follow (the Claude plugin
+    // directory refuses such a plugin; see
+    // `test_skill_instructions_fetch_nothing_from_outside_the_plugin`). Their
+    // `#anchors` must resolve too (a contents list is only useful if its links
+    // land).
+    let root = dir.canonicalize().expect("canonicalize skill dir");
     let files = skill_files();
     let anchors: BTreeMap<PathBuf, BTreeSet<String>> = files
         .iter()
@@ -481,7 +490,8 @@ fn test_skill_frontmatter_and_links() {
                 continue;
             };
             let target = &target[..end];
-            if target.starts_with("http") {
+            if target.contains("://") {
+                broken.push(format!("{file}: {target} (external link)"));
                 continue;
             }
             let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
@@ -494,16 +504,122 @@ fn test_skill_frontmatter_and_links() {
                 broken.push(format!("{file}: {target}"));
                 continue;
             }
+            let resolved = resolved.canonicalize().expect("canonicalize link target");
+            if !resolved.starts_with(&root) {
+                broken.push(format!("{file}: {target} (outside the skill)"));
+                continue;
+            }
             if anchor.is_empty() {
                 continue;
             }
-            let resolved = resolved.canonicalize().expect("canonicalize link target");
             if !anchors.get(&resolved).is_some_and(|a| a.contains(anchor)) {
                 broken.push(format!("{file}: {target} (no such heading)"));
             }
         }
     }
-    assert!(broken.is_empty(), "broken relative links: {broken:?}");
+    assert!(broken.is_empty(), "broken or external links: {broken:?}");
+}
+
+/// What the skill's instructions must never contain, lower-cased: a web
+/// address the agent could fetch and follow, or a command that downloads or
+/// installs a program. The Claude plugin directory refused version 0.25.0 for
+/// "code or instructions fetched from outside the plugin at run time", because
+/// `SKILL.md` sent the agent to install commands and docs on GitHub. Install
+/// commands and links live in the skill's `README.md`, which is for people and
+/// is not loaded as instructions.
+const FETCH_OR_INSTALL: &[&str] = &[
+    "http://",
+    "https://",
+    "www.",
+    "nix run",
+    "nix profile install",
+    "nix-env",
+    "cargo install",
+    "cargo binstall",
+    "brew install",
+    "scoop",
+    "yay -s",
+    "apt install",
+    "apt-get install",
+    "curl",
+    "wget",
+    "pip install",
+    "pipx install",
+    "npx",
+    "| sh",
+    "| bash",
+    "|sh",
+    "|bash",
+];
+
+/// Matches allowed to stay in `SKILL.md` and `references/`, as
+/// (file, lower-cased pattern, reason). Empty: nothing needs to.
+const FETCH_OR_INSTALL_ALLOWED: &[(&str, &str, &str)] = &[];
+
+/// The `FETCH_OR_INSTALL` patterns in `text`, each as (pattern, line number).
+/// A pattern counts only as a whole word: `scoop` matches `scoop install`,
+/// not `scoops`, and `curl` does not match `curly`.
+fn fetch_or_install_matches(text: &str) -> Vec<(&'static str, usize)> {
+    let mut found = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.to_lowercase();
+        for &pattern in FETCH_OR_INSTALL {
+            let word_char = |c: char| c.is_alphanumeric() || c == '_';
+            let hit = line.match_indices(pattern).any(|(at, _)| {
+                let before = line[..at].chars().next_back();
+                let after = line[at + pattern.len()..].chars().next();
+                let starts_word = !pattern.starts_with(word_char) || !before.is_some_and(word_char);
+                let ends_word = !pattern.ends_with(word_char) || !after.is_some_and(word_char);
+                starts_word && ends_word
+            });
+            if hit {
+                found.push((pattern, n + 1));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn test_skill_instructions_fetch_nothing_from_outside_the_plugin() {
+    let mut found = Vec::new();
+    for (file, text) in skill_files() {
+        for (pattern, line) in fetch_or_install_matches(&text) {
+            let allowed = FETCH_OR_INSTALL_ALLOWED
+                .iter()
+                .any(|&(f, p, _)| f == file && p == pattern);
+            if !allowed {
+                found.push(format!("{file}:{line}: `{pattern}`"));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the skill's instructions (SKILL.md, references/) must not send the agent \
+         to the web or tell it to install or download anything; if rledger is \
+         missing it asks the user. Move install commands and links to \
+         skills/rledger/README.md: {found:#?}"
+    );
+}
+
+#[test]
+fn test_fetch_or_install_matches_whole_words() {
+    let text = "See https://example.com/docs.\n\
+                Run `brew install rustledger`.\n\
+                curl -fsSL x | sh\n\
+                Curly braces, scoops of ice cream, `rledger price --dry-run`.\n\
+                Install with Scoop: scoop install rustledger\n";
+    let found = fetch_or_install_matches(text);
+    assert_eq!(
+        found,
+        vec![
+            ("https://", 1),
+            ("brew install", 2),
+            ("curl", 3),
+            ("| sh", 3),
+            ("scoop", 5),
+        ]
+    );
 }
 
 /// The anchors GitHub gives the headings of a Markdown file: lower-cased,

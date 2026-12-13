@@ -29,6 +29,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - '.github/actions/rust-toolchain/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     # Nightly at 4 AM UTC
@@ -176,6 +177,7 @@ jobs:
           targets = json.loads(sys.argv[3])
           everything = any(
               f in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/fuzz.yml")
+              or f.startswith(".github/actions/rust-toolchain/")
               for f in changed)
           touched = {m.group(1) for f in changed if (m := re.match(r"crates/([^/]+)/", f))}
           dirs = {p["name"]: p["manifest_path"].split("/crates/")[-1].split("/")[0]
@@ -225,7 +227,7 @@ jobs:
             echo "should_run=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # nightly
+      - uses: ./.github/actions/rust-toolchain
         if: steps.check.outputs.should_run == 'true'
         with:
           toolchain: nightly

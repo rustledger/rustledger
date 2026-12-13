@@ -182,7 +182,7 @@ fn test_settle_write_links_exactly_the_settled_entries() {
     assert!(expected.len() > 10, "{expected:?}");
 
     let out = stdout(&run("settle", &ledger, &["--write"]), 1);
-    assert!(out.contains("Wrote 27 link(s) to 1 file(s)"), "{out}");
+    assert!(out.contains("Wrote 27 link(s) in 1 file(s)."), "{out}");
     assert!(out.contains("every entry linked; no new error"), "{out}");
 
     // Exactly the expected header lines changed, each by its links only.
@@ -426,7 +426,8 @@ fn test_settle_prune_feed_links_write() {
         &run("settle", &ledger, &["--prune-feed-links", "--write"]),
         1,
     );
-    assert!(out.contains("Removed "), "{out}");
+    assert!(out.contains(" feed link(s) in 1 file(s)."), "{out}");
+    assert!(out.contains("the feed links gone; no new error"), "{out}");
     let written = std::fs::read_to_string(&ledger).expect("read");
 
     // Every statement that settles still does, with every entry linked.

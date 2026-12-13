@@ -1,9 +1,9 @@
 //! The one rule for "these two can be the same transaction" by date and
-//! amount (ingestion decision 25).
+//! amount (ingestion decisions 25 and 27).
 //!
 //! `rledger verify` pairs statement lines with ledger entries by it
-//! ([`crate::settlement::match_lines`]), and `rledger extract` uses it to
-//! find a feed transaction the ledger already holds under a nearby date
+//! ([`crate::settlement::match_lines_dated`]), and `rledger extract` uses it
+//! to find a feed transaction the ledger already holds under a nearby date
 //! ([`crate::dedup::find_import_duplicates`]'s near-date pass), so the two
 //! commands cannot disagree about what counts as the same transaction:
 //!

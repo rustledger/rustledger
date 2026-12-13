@@ -110,17 +110,23 @@ pub fn account_tree_total<'a>(
         if let Directive::Transaction(txn) = d
             && include(txn.date)
         {
-            total += txn
-                .postings
-                .iter()
-                .filter(|p| rustledger_core::is_subaccount_or_equal(p.account.as_str(), account))
-                .filter_map(|p| p.amount())
-                .filter(|units| units.currency.as_str() == currency)
-                .map(|units| units.number)
-                .sum::<Decimal>();
+            total += transaction_tree_total(txn, account, currency);
         }
     }
     total
+}
+
+/// [`transaction_total`] over `account` and its sub-accounts: what `txn`
+/// moves a `balance` assertion on `account` by.
+#[must_use]
+pub fn transaction_tree_total(txn: &Transaction, account: &str, currency: &str) -> Decimal {
+    txn.postings
+        .iter()
+        .filter(|p| rustledger_core::is_subaccount_or_equal(p.account.as_str(), account))
+        .filter_map(|p| p.amount())
+        .filter(|units| units.currency.as_str() == currency)
+        .map(|units| units.number)
+        .sum()
 }
 
 /// The net amount `txn` posts to `account` in `currency` (zero when it
@@ -262,5 +268,34 @@ mod tests {
         } else {
             panic!("Expected Balance directive");
         }
+    }
+
+    #[test]
+    fn test_transaction_tree_total_counts_sub_accounts_only() {
+        let txn = Transaction::new("2024-01-15".parse::<NaiveDate>().unwrap(), "Test")
+            .with_synthesized_posting(Posting::new(
+                "Assets:Broker",
+                Amount::new(Decimal::new(-40, 0), "USD"),
+            ))
+            .with_synthesized_posting(Posting::new(
+                "Assets:Broker:Cash",
+                Amount::new(Decimal::new(100, 0), "USD"),
+            ))
+            .with_synthesized_posting(Posting::new(
+                "Assets:BrokerOther",
+                Amount::new(Decimal::new(7, 0), "USD"),
+            ));
+        assert_eq!(
+            transaction_tree_total(&txn, "Assets:Broker", "USD"),
+            Decimal::new(60, 0)
+        );
+        assert_eq!(
+            transaction_total(&txn, "Assets:Broker", "USD"),
+            Decimal::new(-40, 0)
+        );
+        assert_eq!(
+            transaction_tree_total(&txn, "Assets:Broker", "EUR"),
+            Decimal::ZERO
+        );
     }
 }

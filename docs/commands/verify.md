@@ -109,8 +109,7 @@ CSV statement is reported as an unsupported statement file type.
 Amounts are decimal strings, positive for money into the account. Leave
 `lines` out, or empty, for a statement that gives only balances. A line's
 `date` is its posting date; when the statement prints the purchase date too,
-give it as `"transacted": "YYYY-MM-DD"` (optional).
-
+give it as `"transacted": "YYYY-MM-DD"` (optional); matching compares it too.
 
 A statement can cover several commodities, currencies and securities alike.
 `opening_balance` and `closing_balance` then hold one balance per commodity,
@@ -170,26 +169,37 @@ For each statement, on its own account:
 - **Each commodity on its own.** Matching and the balance check below run
   separately for every commodity the statement covers. A security is
   matched and balanced by units, never by cost.
-- **Candidates** are the entries on the account dated in the period that no
-  other statement of the account settles, with a posting in the commodity.
-- **Nothing is ignored.** A posting on the account in the period in a
-  commodity the statement does not cover is reported as **not covered**.
+- **Candidates** are the entries dated in the period that move the account
+  in the commodity, sub-accounts included (the same scope as the closing
+  `balance` assertion), and that no other statement of the account settles.
+  A deposit posted to `Assets:Broker:Cash` is a candidate for a statement on
+  `Assets:Broker`; a transfer between the account and its sub-accounts that
+  nets to zero is not.
+- **Nothing is ignored.** A posting on the account or a sub-account in the
+  period in a commodity the statement does not cover is reported as **not
+  covered**.
 - **Matching.** Each line matches exactly one candidate with an equal amount
   and a date at most `--date-tolerance` days away. Both dates of each side
   count: a line's posting date and its `transacted` purchase date, an
-  entry's date and its `rledger-transacted:` metadata. This is the same rule
-  `rledger extract` uses to spot a near-dated duplicate
-  (`rustledger_ops::matching::date_amount_match`), so the two commands agree
-  on what is the same transaction. A receipt entered on its purchase date
-  matches a line posted days later that gives that purchase date. When lines and candidates
-  could pair up in more than one way, what matters is which entries would be
-  linked:
-  - if every possible pairing links the same entries (two identical
-    same-day lines and two identical entries, for example), they match,
-    paired in order, and the report says identical lines were paired;
+  entry's date and its `rledger-transacted:` metadata; the closest pair
+  decides. This is the same rule `rledger extract` uses to spot a
+  near-dated duplicate (`rustledger_ops::matching::date_amount_match`), so
+  the two commands agree on what is the same transaction: a receipt entered
+  on its purchase date matches a line posted days later that gives that
+  purchase date. As many lines as possible are paired and, among the
+  pairings that pair as many, the one whose lines lie closest to their
+  entries' dates is taken, so a same-day entry wins over one three days
+  away, whichever order the statement lists its lines in. When lines and
+  candidates could still pair up in more than one way, what matters is
+  which entries would be linked:
+  - if every such pairing links the same entries (two identical same-day
+    lines and two identical entries, for example), they match, and the
+    report says identical lines were paired with identical entries;
   - if different pairings would link different entries (one line and two
-    same-day entries of its amount, for example), the group is reported as
-    **ambiguous**, never guessed.
+    same-day entries of its amount, for example), the lines and entries
+    involved are reported as **ambiguous**, never guessed. Only those are:
+    one duplicated entry in a month of daily identical charges makes that
+    day's line ambiguous, not the whole month.
 
   A line with no entry is **missing**; an entry with no line is **extra**
   (for example a pending hold that never posted). When a missing line and
@@ -198,6 +208,15 @@ For each statement, on its own account:
   a hint (`near_misses` in JSON): they are probably the same transaction,
   and the tolerance or the date needs changing. The hint changes nothing:
   they stay missing and extra, and the statement does not settle.
+- **Entries just outside the period.** A line that no candidate matches is
+  then matched, by the same rule, against the entries dated outside the
+  period but within `--date-tolerance` of it (either of their dates) that
+  no statement settles: a line on the 29th whose entry is booked on the 1st
+  of the next month. A pair found is shown as matched, with an issue saying
+  to date the entry within the period, and the statement does not settle:
+  the closing balance cannot count an entry outside the period. An entry in
+  the period always wins over one outside it, and an entry outside it that
+  no line matches is not extra.
 - **Balance.** The ledger's balance at the end of the period, sub-accounts
   included, must equal the statement's closing balance within the tolerance
   `rledger check` gives the closing `balance` assertion: its explicit
@@ -213,6 +232,13 @@ For each statement, on its own account:
 A statement **would settle** only when all of that holds for every
 commodity: every line matched, nothing extra, ambiguous or not covered, and
 every closing balance holds.
+
+Two statements of one account that would both settle the same entry settle
+neither: each gets an issue naming the other (`resolve the overlap`). An
+entry carries one statement link per account, so this happens only when
+periods overlap (a mistyped `rledger-statement-start:`) or the same statement
+is declared twice, and it keeps `settle` from planning links its own check
+would reject.
 
 For each account, `verify` also counts settled, provisional and unaccounted
 entries (entries before the first statement are not judged), and checks the
@@ -252,11 +278,19 @@ request window (`start-date`): the raw Bridge response and the `simplefin`
 CLI files do not carry it. The window is therefore inferred from the
 account's own earliest posted transaction, and the report says so
 ("inferred from this account's earliest transaction"). Another account's
-transactions are never used: an account in the feed with no transactions
-is reported as "no transactions in feed; gap cannot be bounded". That is
-only reported: it does not fail `verify`, as a quiet account is normal, and
-the feed's balance check and the next statement catch anything really
-missing. Only a real gap fails.
+transactions are never used.
+
+A quiet account is normal, and the feed's balance check and the next
+statement catch anything really missing, so neither of these fails
+`verify`; both are reported:
+
+- an account in the feed with no transactions: "no transactions in feed;
+  gap cannot be bounded";
+- a gap measured from an inferred window: its earliest transaction only says
+  when the account was first active in the feed, not where the window starts,
+  so the gap is printed as a warning ("possible gap").
+
+Only a gap measured from a window the snapshot records fails.
 
 ## Exit codes
 

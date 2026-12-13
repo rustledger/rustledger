@@ -50,12 +50,12 @@ Assets:Bank:Savings  ok
     account id: ACT-921fac7f-8715-4130-8fa1-27c14b1da136 agrees with `simplefin-id:`
   feed: reaches the last statement (window from 2026-11-13, inferred from this account's earliest transaction)
 
-Assets:Bank:ShareSavings  DOES NOT VERIFY
+Assets:Bank:ShareSavings  ok
   entries: 0 settled, 1 provisional, 1 unaccounted (1 before the first statement)
   ^stmt-share-2026-10  2026-10-01..2026-10-31  statements/share-2026-10.json  balance only  would settle
     balance: 500.60 USD holds
     account id: ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6 agrees with `simplefin-id:`
-  feed: gap 2026-11-01..2026-11-30: neither a statement nor the feed covers these days (window from 2026-12-01, inferred from this account's earliest transaction)
+  feed: warning: possible gap 2026-11-01..2026-11-30 (window from 2026-12-01, inferred from this account's earliest transaction; a quiet account is normal, so this does not fail)
 
 Assets:Bank:Wrongid  DOES NOT VERIFY
   entries: 0 settled, 0 provisional, 0 unaccounted (1 before the first statement)
@@ -89,7 +89,7 @@ Liabilities:Card:Cashback  ok
     balance: -123.65 USD holds
     account id: ACT-2c177bd4-4023-46f9-84a9-9a659efbb136 agrees with `simplefin-id:`
   ^stmt-cashback-2026-11  2026-11-01..2026-11-30  statements/cashback-2026-11.json  10 lines  would settle
-    matched: 10 (2 identical lines paired in order with identical entries)
+    matched: 10 (2 identical lines paired with identical entries; any pairing links the same entries)
     balance: -215.70 USD holds
     account id: ACT-2c177bd4-4023-46f9-84a9-9a659efbb136 agrees with `simplefin-id:`
   feed: reaches the last statement (window from 2026-11-12, inferred from this account's earliest transaction)
@@ -174,4 +174,4 @@ Liabilities:Loan:Auto  DOES NOT VERIFY
   chain: ^stmt-loan-2026-11 opens at -8600.12 USD, ^stmt-loan-2026-10 closed at -8625.12 USD (difference 25.00)
   feed: reaches the last statement (window from 2026-11-18, inferred from this account's earliest transaction)
 
-14 of 22 statement(s) would settle; 10 account(s) do not verify.
+14 of 22 statement(s) would settle; 9 account(s) do not verify.

@@ -869,35 +869,49 @@ fn show_or_apply_updates(
             )
         })
         .collect();
-    let applied = crate::cmd::swap::replace_files(files, base, "extract", |phase| match phase {
-        crate::cmd::swap::Phase::BackedUp => Ok(()),
-        crate::cmd::swap::Phase::Swapped => {
-            let after = load_errors(existing_path)?;
-            let new: Vec<&String> = after.difference(&before).collect();
-            if new.is_empty() {
-                Ok(())
-            } else {
-                bail!(
-                    "the updated ledger has errors it did not have; this should be impossible, \
-                     please report it:\n  {}",
-                    new.iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n  ")
-                )
+    let applied = crate::cmd::swap::replace_files(
+        files,
+        base,
+        "extract",
+        "the check of the updated ledger failed",
+        |phase| match phase {
+            crate::cmd::swap::Phase::BackedUp => Ok(()),
+            crate::cmd::swap::Phase::Swapped => {
+                let after = load_errors(existing_path)?;
+                let new: Vec<&String> = after.difference(&before).collect();
+                if new.is_empty() {
+                    Ok(())
+                } else {
+                    bail!(
+                        "the updated ledger has errors it did not have; this should be \
+                         impossible, please report it:\n  {}",
+                        new.iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n  ")
+                    )
+                }
             }
-        }
-    })
+        },
+    )
     .context("extract did not update the --existing ledger")?;
     let _ = writeln!(
         err_out,
-        "Updated {entries} existing entr{} in place{}",
+        "Updated {entries} existing entr{} in place.",
         if entries == 1 { "y" } else { "ies" },
-        applied
-            .backup_dir
-            .map(|d| format!("; the originals are backed up in {}", d.display()))
-            .unwrap_or_default()
     );
+    // As `rledger settle` says it (decision 60): where the originals are,
+    // or, when git holds them and no backup was written, how to undo.
+    if let Some(dir) = &applied.backup_dir {
+        let _ = writeln!(
+            err_out,
+            "The original files are backed up in {}.",
+            dir.display()
+        );
+    }
+    if let Some(undo) = &applied.git_undo {
+        let _ = writeln!(err_out, "No backup written: {undo}");
+    }
     Ok(())
 }
 

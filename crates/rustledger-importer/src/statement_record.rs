@@ -463,6 +463,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_parse_statement_record_line_transacted_date() {
+        // Decision 27: a line may carry its purchase date. It used to be
+        // refused as an unknown field.
+        let text = VALID.replace(
+            r#""description": "x"}"#,
+            r#""description": "x", "transacted": "2026-11-01"}"#,
+        );
+        let r = parse_statement_record(&text).unwrap();
+        assert_eq!(r.lines[0].transacted, "2026-11-01".parse().ok());
+        assert_eq!(
+            r.to_evidence().lines[0].transacted,
+            "2026-11-01".parse().ok()
+        );
+        assert_eq!(
+            parse_statement_record(VALID).unwrap().lines[0].transacted,
+            None
+        );
+        let bad = VALID.replace(
+            r#""description": "x"}"#,
+            r#""description": "x", "transacted": "11/01/2026"}"#,
+        );
+        assert!(
+            parse_statement_record(&bad)
+                .unwrap_err()
+                .contains("invalid date")
+        );
+    }
+
     const MULTI: &str = r#"{
         "version": "rustledger-record/0.1-draft",
         "kind": "statement",

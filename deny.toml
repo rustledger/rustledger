@@ -81,10 +81,17 @@ highlight = "all"
 # instead of silently shipping a different TLS stack — a vector for
 # platform-specific build breakage (system openssl-dev required) and a
 # different threat surface than the rest of the workspace.
+#
+# aws-lc-rs / aws-lc-sys likewise: rustls' crypto provider is ring. ureq 3.6
+# made aws-lc-rs its default (a C build, cmake on some targets, on every
+# release target), so ureq is built without that default and handed ring
+# per request (see the `ureq` entry in the workspace Cargo.toml).
 deny = [
   { name = "openssl" },
   { name = "openssl-sys" },
   { name = "native-tls" },
+  { name = "aws-lc-rs" },
+  { name = "aws-lc-sys" },
 ]
 
 # Current unavoidable duplicates. These are upstream version skews (mostly

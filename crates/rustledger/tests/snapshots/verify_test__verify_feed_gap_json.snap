@@ -1,9 +1,9 @@
 ---
 source: crates/rustledger/tests/verify_test.rs
-expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
+expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 0)"
 ---
 {
-  "ok": false,
+  "ok": true,
   "date_tolerance_days": 3,
   "feed_start": "2026-11-12",
   "problems": [],
@@ -11,7 +11,7 @@ expression: "account_json(\"Assets:Bank:ShareSavings\", &[\"--feed\", feed], 1)"
   "accounts": [
     {
       "account": "Assets:Bank:ShareSavings",
-      "ok": false,
+      "ok": true,
       "status": {
         "settled": 0,
         "provisional": 1,

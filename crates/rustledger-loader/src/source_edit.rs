@@ -114,11 +114,16 @@ impl FileEdit {
 /// Why a header edit was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceEditError {
-    /// The directive is not in a source file (a plugin made it).
-    #[error("directive {index} was not read from a source file (a plugin made it); cannot edit it")]
+    /// The directive is not in a source file (a plugin made it), so it has
+    /// no file and line to name: `what` names it by date and description.
+    #[error("{what} was not read from a source file (a plugin made it); cannot edit it")]
     NotInSource {
         /// Index of the directive.
         index: usize,
+        /// The directive, as the user knows it: `the transaction of
+        /// 2026-11-20 "Gym"` (or `directive <index>` when it is not a
+        /// transaction of the ledger).
+        what: String,
     },
     /// The directive at that position of its file is not the transaction
     /// the ledger holds there (a plugin replaced or changed it).
@@ -170,7 +175,15 @@ pub fn plan_edits(
     let mut per_file: std::collections::BTreeMap<usize, Vec<&EntryEdit>> =
         std::collections::BTreeMap::new();
     for e in edits {
-        let not_in_source = || SourceEditError::NotInSource { index: e.index };
+        let not_in_source = || SourceEditError::NotInSource {
+            index: e.index,
+            what: match directives.get(e.index).map(|d| &d.value) {
+                Some(Directive::Transaction(t)) => {
+                    format!("the transaction of {} \"{}\"", t.date, t.description())
+                }
+                _ => format!("directive {}", e.index),
+            },
+        };
         let spanned = directives.get(e.index).ok_or_else(not_in_source)?;
         if !is_source_file_id(spanned.file_id) || source_map.get(spanned.file_id.into()).is_none() {
             return Err(not_in_source());
@@ -480,6 +493,25 @@ mod tests {
             "2026-01-01 open Assets:Card\n2026-01-01 open Expenses:Fuel\n\n\
              2026-11-06 * \"Fuel\" ^feed-1 ^feed-2\n  rledger-transacted: 2026-11-04\n  \
              Assets:Card  -5 USD\n  Expenses:Fuel\n"
+        );
+    }
+
+    #[test]
+    fn test_plan_links_plugin_made_transaction_is_named_by_date_and_description() {
+        let (_dir, main) = ledger(&[("main.beancount", MAIN), ("sub.beancount", SUB)]);
+        let l = load(&main, &options()).unwrap();
+        // As a plugin's transaction: no source file to name.
+        let mut directives = l.directives.clone();
+        let i = txn(&l, "2026-11-03");
+        directives[i].file_id = rustledger_core::SYNTHESIZED_FILE_ID;
+        let err = plan_links(&directives, &l.source_map, &[(i, "s")]).unwrap_err();
+        assert!(
+            matches!(err, SourceEditError::NotInSource { index, .. } if index == i),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "the transaction of 2026-11-03 \"Sub\" was not read from a source file (a plugin made it); cannot edit it"
         );
     }
 }

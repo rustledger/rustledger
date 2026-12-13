@@ -80,7 +80,7 @@ Liabilities:Card:Cashback  ok
     balance: -123.65 USD holds
     account id: ACT-2c177bd4-4023-46f9-84a9-9a659efbb136 agrees with `simplefin-id:`
   ^stmt-cashback-2026-11  2026-11-01..2026-11-30  statements/cashback-2026-11.json  10 lines  would settle
-    matched: 10 (2 identical lines paired in order with identical entries)
+    matched: 10 (2 identical lines paired with identical entries; any pairing links the same entries)
     balance: -215.70 USD holds
     account id: ACT-2c177bd4-4023-46f9-84a9-9a659efbb136 agrees with `simplefin-id:`
 

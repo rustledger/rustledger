@@ -1225,7 +1225,7 @@ fn test_verify_feed_gives_each_account_its_own_window_on_a_cli_layout_feed() {
     ]);
     assert!(
         run.stdout
-            .contains("feed: gap 2026-10-31..2026-11-26: neither a statement nor the feed covers these days (window from 2026-11-27, inferred from this account's earliest transaction)"),
+            .contains("feed: warning: possible gap 2026-10-31..2026-11-26 (window from 2026-11-27, inferred from this account's earliest transaction; a quiet account is normal, so this does not fail)"),
         "{}\n{}",
         run.stdout,
         run.stderr

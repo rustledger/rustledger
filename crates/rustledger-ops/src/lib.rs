@@ -13,6 +13,7 @@
 //! - [`categorize`] — rules engine for transaction categorization (substring, regex, exact match)
 //! - [`merchants`] — built-in merchant dictionary of common patterns
 //! - [`enrichment`] — shared types for operation results (confidence, method, alternatives)
+//! - [`matching`] — the one date-and-amount rule for "the same transaction"
 //! - [`reconcile`] — balance reconciliation against statement ending balances
 //! - [`ml`] — ML-based categorization (TF-IDF + an in-house Multinomial
 //!   Naive Bayes classifier, pure `std`, available on every target)

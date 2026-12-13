@@ -136,6 +136,7 @@ pub fn run_with_outcome(
         operation: "merge",
         template: file.clone(),
         mode_mask: strictest_mode(&file, &flat.order),
+        check: swap::RELOAD_DIFFERS,
     };
     if args.output.is_some() && swap::occupied(&target) {
         refuse!(

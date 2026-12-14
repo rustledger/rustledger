@@ -1,3 +1,0 @@
-
-
-	SELECT	(N) FROM (SELECT ccoun0 GROUP BY ccoposition) GROUP BY a4

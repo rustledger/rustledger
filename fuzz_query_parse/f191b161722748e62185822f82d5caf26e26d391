@@ -1,2 +1,0 @@
-SELECT 'CT
-+N' IN ( 'NE' IN ("z(", 'b')

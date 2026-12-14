@@ -1,0 +1,19 @@
+SELECT I OVER (PARTITION BY au
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<t

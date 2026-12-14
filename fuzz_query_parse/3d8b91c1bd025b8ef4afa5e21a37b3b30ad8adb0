@@ -1,0 +1,1 @@
+SELECT aIN(date) OVER (PARTITION BY account), MAX(date) OVER (PARTITION BY account), MIN(ate) OVER (PARTITION BY ATE) OTate)

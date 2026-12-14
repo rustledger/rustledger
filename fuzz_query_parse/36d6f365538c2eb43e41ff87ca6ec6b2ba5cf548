@@ -1,0 +1,1 @@
+SELECT dateI() OVER (ORDER BY d0e),AX(pa) OVER (ORDER BY dax,t)nbe@

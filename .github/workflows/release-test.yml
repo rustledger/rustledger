@@ -438,7 +438,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           nix_path: nixpkgs=channel:nixos-unstable
       - name: Test nix run
@@ -540,7 +540,7 @@ jobs:
         # Pinned, and checked against the SHA-256 in install-action's
         # manifest; was `curl | bash` of the installer on cargo-binstall's
         # `main` branch.
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-binstall@1.29.0
       - name: Wait for binstall availability

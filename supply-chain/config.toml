@@ -387,7 +387,7 @@ version = "1.2.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.imbl]]
-version = "7.0.2"
+version = "7.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.imbl-sized-chunks]]
@@ -767,7 +767,7 @@ version = "0.3.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.similar]]
-version = "3.2.1"
+version = "3.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.smallvec]]
@@ -855,7 +855,7 @@ version = "0.8.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.tracing]]
-version = "0.1.44"
+version = "0.1.45"
 criteria = "safe-to-deploy"
 
 [[exemptions.tracing-attributes]]
@@ -867,7 +867,7 @@ version = "0.1.37"
 criteria = "safe-to-deploy"
 
 [[exemptions.tracing-subscriber]]
-version = "0.3.23"
+version = "0.3.24"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts-rs]]

@@ -619,7 +619,9 @@ impl Eq for TransactionExtras {}
 /// rledger sets it only while plugins run (see the booking engine's
 /// `with_interpolated_marks`), so plugins can ask which postings were
 /// interpolated (#2653); the loader removes it again before validation,
-/// so no other surface (queries, printing, `meta.hash`) sees it. A ledger
+/// so no other surface (queries, printing, `meta.hash`) sees it. What it
+/// says outlives it in [`Posting::interpolated`], which the balance check
+/// reads (#3414). A ledger
 /// cannot write it: a metadata key starts with a lowercase letter.
 pub const AUTOMATIC_META: &str = "__automatic__";
 
@@ -775,12 +777,28 @@ pub struct Posting {
     /// hashed, and left out of equality. See [`BookingDecision`].
     #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Skip))]
     pub booking: BookingDecision,
+    /// Whether booking interpolated this posting: solved its units, cost or
+    /// price number from the transaction's residual. This is beancount's
+    /// [`AUTOMATIC_META`] mark, which its balance check reads to leave the
+    /// posting's own precision out of the transaction's tolerance
+    /// (`interpolate.infer_tolerances`, #3414).
+    ///
+    /// Kept here rather than in [`Self::meta`] so that no surface reading
+    /// metadata (queries, printing, `meta.hash`) sees it, and so booking can
+    /// set it on every posting it interpolates without allocating. Like
+    /// [`Self::booking`], not part of the posting's data: never serialized,
+    /// never hashed, and left out of equality. A posting rebuilt from a wire
+    /// format has it `false`; the loader restores it from the
+    /// [`AUTOMATIC_META`] mark the plugins saw
+    /// (`rustledger_booking::clear_interpolated_marks`).
+    #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Skip))]
+    pub interpolated: bool,
 }
 
 /// Equality of everything a posting SAYS, which leaves out
-/// [`Posting::booking`]: a posting booking has decided is the same posting
-/// as before. Destructured, so a field added later has to be placed on one
-/// side of that line or the other.
+/// [`Posting::booking`] and [`Posting::interpolated`]: a posting booking has
+/// decided or solved is the same posting as before. Destructured, so a field
+/// added later has to be placed on one side of that line or the other.
 impl PartialEq for Posting {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -792,6 +810,7 @@ impl PartialEq for Posting {
             meta,
             comments,
             booking: _,
+            interpolated: _,
         } = self;
         *account == other.account
             && *units == other.units
@@ -872,6 +891,7 @@ impl<'de> Deserialize<'de> for Posting {
             meta: r.meta,
             comments: PostingComments::from_parts(r.comments, r.trailing_comments),
             booking: BookingDecision::Undecided,
+            interpolated: false,
         })
     }
 }
@@ -954,6 +974,7 @@ impl Posting {
             meta: Default::default(),
             comments: Default::default(),
             booking: BookingDecision::Undecided,
+            interpolated: false,
         }
     }
 
@@ -969,6 +990,7 @@ impl Posting {
             meta: Default::default(),
             comments: Default::default(),
             booking: BookingDecision::Undecided,
+            interpolated: false,
         }
     }
 
@@ -984,6 +1006,7 @@ impl Posting {
             meta: Default::default(),
             comments: Default::default(),
             booking: BookingDecision::Undecided,
+            interpolated: false,
         }
     }
 
@@ -3460,6 +3483,7 @@ mod tests {
             meta: meta.into(),
             comments: crate::PostingComments::new(),
             booking: Default::default(),
+            interpolated: false,
         };
 
         let output = posting.to_string();

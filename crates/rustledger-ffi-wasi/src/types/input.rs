@@ -421,6 +421,7 @@ pub fn input_entry_to_directive_with(
                         meta: json_map_to_metadata(&p.meta).into(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     }))
                 })
                 .collect::<Result<_, String>>()?;

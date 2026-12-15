@@ -203,11 +203,13 @@ enum ToleranceRounding {
     Nearest,
 }
 
-/// Whether `posting` carries booking's interpolation mark
-/// ([`rustledger_core::AUTOMATIC_META`]). Presence is what counts, as in
-/// beancount.
+/// Whether booking interpolated `posting`: it carries the interpolation mark
+/// plugins see ([`rustledger_core::AUTOMATIC_META`]; presence is what counts,
+/// as in beancount), or the flag booking sets on every posting it solves and
+/// the loader keeps after removing the mark
+/// ([`rustledger_core::Posting::interpolated`], #3414).
 fn is_interpolated(posting: &rustledger_core::Posting) -> bool {
-    posting.meta.contains_key(rustledger_core::AUTOMATIC_META)
+    posting.interpolated || posting.meta.contains_key(rustledger_core::AUTOMATIC_META)
 }
 
 fn tolerances_rounded(
@@ -228,9 +230,12 @@ fn tolerances_rounded(
     for posting in &txn.postings {
         // A posting booking interpolated carries no precision of its own,
         // so it widens nothing, as in beancount's `infer_tolerances`, which
-        // skips a posting marked `__automatic__`. Only a plugin's view of a
-        // booked transaction has the mark (#2653): booking and validation
-        // never see it.
+        // skips a posting marked `__automatic__`. A plugin sees the mark
+        // (#2653), the balance check the flag booking sets in its place
+        // (#3414): beancount's check leaves the posting out too, so a
+        // quantized auto-posting does not narrow its currency's tolerance
+        // below the `inferred_tolerance_default` it was rounded to. Booking
+        // computes its own tolerances before marking anything.
         if is_interpolated(posting) {
             continue;
         }

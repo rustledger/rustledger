@@ -1,0 +1,62 @@
+# Install Rust with rustup: the repo's own replacement for
+# dtolnay/rust-toolchain, which was a thin wrapper around the same rustup
+# calls (#3295). Every GitHub-hosted image ships rustup; where it is missing
+# (a bare container) install.sh fetches rustup-init and checks it against a
+# pinned SHA-256 before running it.
+#
+# Check the repository out before this step: a local action is read from the
+# checkout, and with no `toolchain` input the toolchain comes from the
+# checkout's rust-toolchain.toml.
+#
+#   - uses: ./.github/actions/rust-toolchain        # rust-toolchain.toml's channel
+#   - uses: ./.github/actions/rust-toolchain
+#     with:
+#       toolchain: nightly                          # this job runs nightly instead
+#       components: miri
+#       targets: wasm32-unknown-unknown, wasm32-wasip2
+#
+# Jobs on the repo's stable toolchain leave `toolchain` out, so bumping it is
+# an edit to rust-toolchain.toml (and flake.nix's hash), never to a workflow
+# (AGENTS.md "Toolchain Bumps").
+name: Rust toolchain
+description: Install a Rust toolchain with rustup (rust-toolchain.toml's by default), with components and targets.
+inputs:
+  toolchain:
+    description: >-
+      A rustup toolchain name (nightly, nightly-2026-01-01, 1.97, ...). Empty:
+      the toolchain rust-toolchain.toml names. When given, it is exported as
+      RUSTUP_TOOLCHAIN so the job's later steps run it despite the file.
+    required: false
+    default: ""
+  components:
+    description: Extra components (clippy, rustfmt, miri, llvm-tools-preview, ...), comma- or space-separated.
+    required: false
+    default: ""
+  targets:
+    description: Extra targets (wasm32-unknown-unknown, ...), comma- or space-separated.
+    required: false
+    default: ""
+  profile:
+    description: The rustup profile to install with.
+    required: false
+    default: minimal
+outputs:
+  name:
+    description: The toolchain installed and in use, as rustup names it (usable as RUSTUP_TOOLCHAIN or `cargo +<name>`).
+    value: ${{ steps.install.outputs.name }}
+  release:
+    description: rustc's release, as `rustc -vV` reports it ("1.100.1", "1.102.0-nightly").
+    value: ${{ steps.install.outputs.release }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      name: rustup toolchain install ${{ inputs.toolchain || '(rust-toolchain.toml)' }}
+      # bash on every OS: Git Bash on Windows runners.
+      shell: bash
+      env:
+        INPUT_TOOLCHAIN: ${{ inputs.toolchain }}
+        INPUT_COMPONENTS: ${{ inputs.components }}
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"

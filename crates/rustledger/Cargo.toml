@@ -122,7 +122,6 @@ miette.workspace = true
 anyhow.workspace = true
 regex.workspace = true
 rust_decimal.workspace = true
-format_num_pattern.workspace = true
 glob.workspace = true
 # tzdb-bundle-always: the yahoo source classifies quote bars by
 # exchange timezone (meta.exchangeTimezoneName); without a bundled tzdb
@@ -132,6 +131,7 @@ glob.workspace = true
 # deep review of #1801).
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 ureq.workspace = true
+rustls.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

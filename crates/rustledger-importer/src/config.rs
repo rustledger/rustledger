@@ -1,7 +1,7 @@
 //! Configuration for importers.
 
 use anyhow::{Context, Result};
-use format_num_pattern::{Locale, NumberFormat, NumberSymbols, fmt_to, parse_fmt};
+use format_num_pattern::{CurrencySym, Locale, NumberFormat, NumberSymbols, fmt_to, parse_fmt};
 use rust_decimal::Decimal;
 use std::{fmt::Display, ops::Neg, str::FromStr};
 
@@ -164,14 +164,47 @@ impl CsvConfig {
             (None, None) => AmountFormat::Symbols(NumberSymbols::monetary(Locale::POSIX)),
             (None, Some(locale)) => AmountFormat::Symbols(NumberSymbols::monetary(*locale)),
             (Some(fmt), None) => AmountFormat::Format(
-                NumberFormat::new(fmt).with_context(|| "invalid amount_format")?,
+                NumberFormat::news(fmt, PATTERN_DEFAULT_SYMBOLS)
+                    .with_context(|| format!("invalid amount_format {fmt:?}"))?,
             ),
             (Some(fmt), Some(locale)) => AmountFormat::Format(
-                NumberFormat::news(fmt, NumberSymbols::monetary(*locale))
-                    .with_context(|| "invalid number format")?,
+                NumberFormat::news(fmt, pattern_symbols(*locale))
+                    .with_context(|| format!("invalid amount_format {fmt:?}"))?,
             ),
         })
     }
+}
+
+/// The symbols an `amount_format` pattern is read with when no
+/// `amount_locale` is set: `.` decimal point, `,` grouping, `$` currency.
+///
+/// Spelled out rather than taken from `NumberSymbols::default()`: that
+/// default became `monetary(Locale::POSIX)` (no grouping, no currency
+/// symbol) in `format_num_pattern` 1.0, which would stop `#,##0.00` from
+/// reading `1,234.56` (#3295).
+const PATTERN_DEFAULT_SYMBOLS: NumberSymbols = NumberSymbols {
+    decimal_sep: '.',
+    decimal_grp: Some(','),
+    negative_sym: '-',
+    positive_sym: ' ',
+    exponent_upper_sym: 'E',
+    exponent_lower_sym: 'e',
+    currency_sym: CurrencySym::new("$"),
+};
+
+/// The symbols an `amount_format` pattern is read with under `locale`.
+///
+/// A `,` in a pattern is a grouping place. A locale with no monetary
+/// grouping separator (POSIX — the importer's default — `ar_SA`, `kab_DZ`)
+/// reads it as `,`. `format_num_pattern` 0.9 accepted *any* character there,
+/// so `0.01` under `#,##0.00` read as `1`; 1.0 skips the place, which would
+/// reject `1,234.56` outright (#3295).
+fn pattern_symbols(locale: Locale) -> NumberSymbols {
+    let mut sym = NumberSymbols::monetary(locale);
+    if sym.decimal_grp.is_none() {
+        sym.decimal_grp = Some(',');
+    }
+    sym
 }
 
 /// Specification for a column in the source file.
@@ -192,7 +225,7 @@ pub enum AmountFormat {
     Format(NumberFormat),
 }
 
-// Do not replace with `format_num_pattern::core::parse_sym`: its `clean_num` strips post-decimal
+// Do not replace with `format_num_pattern::parse_sym` (`core::parse_sym` before 1.0): its `clean_num` strips post-decimal
 // leading zeros, so "0.00" fails and "0.01" silently parses as 0.1. See issue #972.
 fn parse_with_symbols(s: &str, sym: &NumberSymbols) -> Result<Decimal, rust_decimal::Error> {
     let mut buf = String::with_capacity(s.len());
@@ -266,9 +299,29 @@ impl AmountFormat {
 
         let value: Decimal = match self {
             Self::Symbols(number_symbols) => parse_with_symbols(to_parse, number_symbols)
-                .with_context(|| format!("unable to parse using symbols: {number_symbols:?}"))?,
+                .with_context(|| {
+                    format!(
+                        "not a number with decimal separator {:?}",
+                        number_symbols.decimal_sep
+                    )
+                })?,
+            // A pattern must match the whole cell (format_num_pattern 1.0;
+            // 0.9 ignored whatever followed the pattern). Retry without
+            // trailing whitespace, so `"5.00 "` and the `"5.00 "` left by
+            // stripping a ` DR` marker still read, while a pattern whose
+            // trailing places take spaces (`0.00##`) still sees them.
             Self::Format(number_format) => parse_fmt(to_parse, number_format)
-                .with_context(|| format!("unable to parse using given format: {number_format}"))?,
+                .or_else(|e| {
+                    let trimmed = to_parse.trim_end();
+                    if trimmed.len() < to_parse.len() {
+                        parse_fmt(trimmed, number_format)
+                    } else {
+                        Err(e)
+                    }
+                })
+                .with_context(|| {
+                    format!("does not match amount_format {number_format} (it must cover the whole cell)")
+                })?,
         };
 
         // Parens negation and trailing-minus are mutually exclusive (the latter
@@ -282,6 +335,10 @@ impl AmountFormat {
     }
 
     /// Apply formatting to a decimal amount, making it printable.
+    ///
+    /// The result's `Display` cannot report a failure, so when the amount
+    /// does not fit the pattern it writes the plain decimal instead. Use
+    /// [`AmountFormat::format`] to get the failure as an error.
     pub const fn apply(&self, amount: Decimal) -> FormattedAmount<'_> {
         FormattedAmount {
             amount,
@@ -289,17 +346,36 @@ impl AmountFormat {
         }
     }
 
-    fn fmt_into<W: core::fmt::Write>(&self, amount: Decimal, writer: &mut W) {
+    /// Format a decimal amount with this format.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the amount does not fit the pattern: more
+    /// integer digits than it has places, a negative amount with no place
+    /// for the sign, or a rendering longer than the 256 bytes
+    /// `format_num_pattern` writes.
+    pub fn format(&self, amount: Decimal) -> Result<String> {
+        let mut out = String::new();
         match self {
-            Self::Symbols(number_symbols) => fmt_to(
-                amount,
-                &NumberFormat::news("###,##0.##", *number_symbols).unwrap(),
-                writer,
-            ),
-            Self::Format(number_format) => fmt_to(amount, number_format, writer),
+            Self::Symbols(number_symbols) => {
+                let format = NumberFormat::news(SYMBOLS_PATTERN, *number_symbols)
+                    .expect("SYMBOLS_PATTERN is a valid pattern");
+                fmt_to(amount, &format, &mut out).with_context(|| {
+                    format!("unable to format {amount} using pattern {SYMBOLS_PATTERN}")
+                })?;
+            }
+            Self::Format(number_format) => {
+                fmt_to(amount, number_format, &mut out).with_context(|| {
+                    format!("unable to format {amount} using pattern {number_format}")
+                })?;
+            }
         }
+        Ok(out)
     }
 }
+
+/// The pattern [`AmountFormat::Symbols`] formats with.
+const SYMBOLS_PATTERN: &str = "###,##0.##";
 
 /// Formatted wrapper around a decimal, making it printable.
 #[derive(Debug, Clone)]
@@ -310,8 +386,13 @@ pub struct FormattedAmount<'a> {
 
 impl Display for FormattedAmount<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.formatter.fmt_into(self.amount, f);
-        Ok(())
+        // Render into a buffer first: a failing pattern may have written part
+        // of its output, and returning `Err` from `Display` makes
+        // `to_string()` panic. Fall back to the plain decimal instead.
+        match self.formatter.format(self.amount) {
+            Ok(s) => f.write_str(&s),
+            Err(_) => write!(f, "{}", self.amount),
+        }
     }
 }
 

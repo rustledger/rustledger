@@ -2,19 +2,20 @@
 # This ensures consistent toolchain across developers not using Nix
 # Nix users get the toolchain from flake.nix instead
 #
-# LOCKSTEP: this channel must match the `toolchain: <version>` pin in
-# .github/workflows/*.yml (see #1749). rustup's file-based override BEATS
-# the toolchain the dtolnay action installs targets for — with the two out
-# of sync, cargo runs under this channel's install while wasm targets were
-# added to the pinned one, and every wasip2/wasm job fails with
-# "can't find crate for `std`" (the #1750 Component Parity failure).
+# CI reads this file: the in-repo toolchain action
+# (.github/actions/rust-toolchain) installs the channel named here for every
+# job on the stable toolchain, so bumping it is this line plus flake.nix's
+# `toolchainHash` (AGENTS.md "Toolchain Bumps"), no workflow edit. Workflows
+# used to repeat the version, and with the two out of sync cargo ran under
+# this channel while wasm targets were added to the other one: every
+# wasip2/wasm job failed with "can't find crate for `std`" (#1750, #1751).
 # CHANNEL ONLY — no components/targets here. Listing them makes rustup's
 # implicit override sync (first cargo invocation in every CI job) download
 # and install them transactionally, and that transaction intermittently
 # fails on hosted runners with "failed to install component:
 # 'clippy-preview…', detected conflict: 'bin/cargo-clippy'" (#1754 hit it
 # twice; identical green runs exist — it's a per-runner dice roll). CI jobs
-# declare what they need explicitly via the dtolnay action's
+# declare what they need explicitly via the toolchain action's
 # `components:`/`targets:` inputs, so the sync must have nothing to do.
 #
 # Developers without nix: add what you need once, onto THIS pinned

@@ -23,7 +23,7 @@
 //! amount_column = "Amount"
 //! date_format = "%m/%d/%Y"
 //! # amount_locale = "de_DE"    # optional: comma as the decimal separator
-//! # amount_format = "#.##0,00" # optional: explicit number-format pattern
+//! # amount_format = "#,##0.00" # optional: fixed-width pattern; must match the whole cell
 //!
 //! [importers.mappings]
 //! "AMAZON" = "Expenses:Shopping"
@@ -192,11 +192,16 @@ pub struct Args {
     #[arg(long)]
     pub currency_column: Option<String>,
 
-    /// Locale used to parse amounts, e.g. `en_US`
+    /// Locale used to parse amounts, e.g. `de_DE` for `1.234,56`
     #[arg(long)]
     pub amount_locale: Option<String>,
 
-    /// Custom formatting for parsing amounts.
+    /// Fixed-width amount pattern, e.g. `#,##0.00`, for fixed-width columns.
+    ///
+    /// The pattern must match the whole cell, so `5.00` does not match
+    /// `#,##0.00`; ordinary CSV exports want `--amount-locale` instead.
+    /// `.` and `,` in the pattern are the decimal and grouping places; the
+    /// locale decides which characters fill them.
     #[arg(long)]
     pub amount_format: Option<String>,
 
@@ -5735,7 +5740,9 @@ NEWFILEUID:NONE
             "extract",
             csv_path.to_str().unwrap(),
             "--amount-format",
-            "#.##0,00",
+            "#,##0.00",
+            "--amount-locale",
+            "de_DE",
             "--delimiter",
             "\t",
             "-o",
@@ -5745,6 +5752,10 @@ NEWFILEUID:NONE
         run(&args, &csv_path).unwrap();
         let output = std::fs::read_to_string(&output_path).unwrap();
         assert!(output.contains("Coffee"));
+        // `,` and `.` in the pattern are the grouping and decimal places;
+        // de_DE fills them with `.` and `,`. The `#.##0,00` this test used
+        // to pass read the cell as 1.23456 under format_num_pattern 0.9.
+        assert!(output.contains("1234.56 USD"), "got: {output}");
     }
 
     #[test]

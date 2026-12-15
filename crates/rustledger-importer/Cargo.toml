@@ -60,6 +60,7 @@ thiserror = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 
 [dev-dependencies]
+insta.workspace = true
 tempfile.workspace = true
 proptest.workspace = true
 rustledger-proptest.workspace = true

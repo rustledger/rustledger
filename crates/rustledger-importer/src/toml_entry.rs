@@ -883,7 +883,7 @@ amount_locale = "de_DE"
 name = "de-format"
 account = "Assets:Bank"
 amount_locale = "de_DE"
-amount_format = "#.##0,00"
+amount_format = "#,##0.00"
 "##;
         let file: EntriesWrapper = toml::from_str(src).expect("toml parses");
 
@@ -900,7 +900,14 @@ amount_format = "#.##0,00"
         // amount_format also flows through from the toml entry.
         let cfg = build_config_from_entry(&file.importers[1]).expect("config builds");
         let ImporterType::Csv(csv) = &cfg.importer_type;
-        assert_eq!(csv.amount_format.as_deref(), Some("#.##0,00"));
+        assert_eq!(csv.amount_format.as_deref(), Some("#,##0.00"));
+        // In a pattern `,` is a grouping place and `.` the decimal place
+        // whatever the locale; de_DE supplies `.` and `,` for them.
+        let fmt = csv.compile_amount_format().expect("format compiles");
+        assert_eq!(
+            fmt.parse("1.234,56").expect("amount parses").to_string(),
+            "1234.56"
+        );
     }
 
     /// The component's config shape: one bare TOML table, no `[[importers]]`.

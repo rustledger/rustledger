@@ -85,6 +85,51 @@ The `importers.toml` file is searched for automatically in these locations (firs
    `~/Library/Application Support/rledger/importers.toml` on macOS)
 1. Fallback on macOS (`~/.config/rledger/importers.toml`)
 
+### Amount formats
+
+By default amounts are read with a `.` decimal point. Grouping characters and
+currency symbols are dropped, and a leading `-`, parentheses (`(12.34)`), a
+trailing `-` (`7.00-`) or a `DR` / `CR` suffix give the sign. That covers
+`1,234.56`, `$1,234.56`, `-4.50` and `5.00 DR`, whatever their width.
+
+For a comma decimal (`1.234,56`, `-4,50`), set the locale. `--auto` infers it
+from the file.
+
+```toml
+amount_locale = "de_DE"   # or --amount-locale de_DE
+```
+
+`amount_format` (`--amount-format`) is something else: a **fixed-width
+pattern** for fixed-width columns, and it has to match the **whole** cell,
+place by place. `#` is a digit, space or sign, `0` a digit, `,` a grouping
+place and `.` the decimal place. The locale (POSIX, that is `.` and `,`, when
+none is set) decides which characters go in the grouping and decimal places.
+So the German pattern is `#,##0.00` with `amount_locale = "de_DE"`, not
+`#.##0,00`.
+
+| Cell         | default    | `de_DE`    | `#,##0.00` | `###,##0.00` |
+| ------------ | ---------- | ---------- | ---------- | ------------ |
+| `1,234.56`   | 1234.56    | 1.23456 ✗  | 1234.56    | no match     |
+| `  1,234.56` | 1234.56    | 1.23456 ✗  | no match   | 1234.56      |
+| ` -1,234.56` | -1234.56   | -1.23456 ✗ | no match   | -1234.56     |
+| `-1,234.56`  | -1234.56   | -1.23456 ✗ | no match   | no match     |
+| `5.00`       | 5.00       | 500 ✗      | no match   | no match     |
+| `    5.00`   | 5.00       | 500 ✗      | 5.00       | no match     |
+| `1.234,56`   | 1.23456 ✗  | 1234.56    | no match   | no match     |
+
+(✗: the separators read the other way round. Pick the setting that matches
+your file.)
+
+A pattern only suits columns whose cells all have the same width, such as a
+right-aligned, space-padded column. A normal CSV export, where `5.00` and
+`-1,234.56` sit in the same column, wants `amount_locale` or the default. A
+cell the pattern does not match is skipped with a warning that names the cell
+and the pattern:
+
+```text
+warning: Row 3: Failed to parse amount "5.00": does not match amount_format #,##0.00 (it must cover the whole cell): ParseInvalidGroupingSep
+```
+
 ### Preserving a second date column
 
 Bank statements often carry **two** dates per row — a booking/posted date and a

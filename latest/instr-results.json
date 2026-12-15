@@ -7,162 +7,162 @@
   "workloads": {
     "check/simple": {
       "status": "ok",
-      "instructions": 111640699,
-      "seconds": 2.7
+      "instructions": 111640806,
+      "seconds": 3.4
     },
     "check/investment": {
       "status": "ok",
-      "instructions": 244256754,
-      "seconds": 4.2
+      "instructions": 244250643,
+      "seconds": 5.2
     },
     "check/tagged": {
       "status": "ok",
-      "instructions": 186345766,
-      "seconds": 3.2
+      "instructions": 186343295,
+      "seconds": 4.0
     },
     "check/multicurrency": {
       "status": "ok",
-      "instructions": 184814081,
-      "seconds": 3.4
+      "instructions": 184814051,
+      "seconds": 4.2
     },
     "check/fifo": {
       "status": "ok",
-      "instructions": 244740215,
-      "seconds": 4.2
+      "instructions": 244745124,
+      "seconds": 5.3
     },
     "check/metadata": {
       "status": "ok",
-      "instructions": 314567971,
-      "seconds": 3.7
+      "instructions": 314568852,
+      "seconds": 4.7
     },
     "check/hledger": {
       "status": "ok",
-      "instructions": 1522446200,
-      "seconds": 11.5
+      "instructions": 1522448909,
+      "seconds": 14.3
     },
     "check/booking-fifo": {
       "status": "ok",
-      "instructions": 302646423,
-      "seconds": 4.8
+      "instructions": 302652050,
+      "seconds": 6.0
     },
     "check/booking-strict": {
       "status": "ok",
-      "instructions": 366792421,
-      "seconds": 5.2
+      "instructions": 366792477,
+      "seconds": 6.5
     },
     "check/booking-average": {
       "status": "ok",
-      "instructions": 361054036,
-      "seconds": 5.4
+      "instructions": 361054414,
+      "seconds": 6.8
     },
     "check-warm/simple": {
       "status": "ok",
-      "instructions": 39294284,
-      "seconds": 1.9
+      "instructions": 39294131,
+      "seconds": 2.3
     },
     "format/simple": {
       "status": "ok",
-      "instructions": 551500768,
-      "seconds": 5.2
+      "instructions": 551508100,
+      "seconds": 6.7
     },
     "format/metadata": {
       "status": "ok",
-      "instructions": 1296220945,
-      "seconds": 9.2
+      "instructions": 1296414963,
+      "seconds": 11.8
     },
     "format/errors": {
       "status": "ok",
-      "instructions": 88585033,
-      "seconds": 2.6
+      "instructions": 88590634,
+      "seconds": 3.2
     },
     "check/errors": {
       "status": "ok",
-      "instructions": 240217322,
-      "seconds": 4.0
+      "instructions": 240216724,
+      "seconds": 5.0
     },
     "check-json/errors": {
       "status": "ok",
-      "instructions": 115564722,
-      "seconds": 3.1
+      "instructions": 115561874,
+      "seconds": 4.0
     },
     "check/junkline": {
       "status": "ok",
-      "instructions": 29243582,
-      "seconds": 2.1
+      "instructions": 29243574,
+      "seconds": 2.7
     },
     "check-json/junkline": {
       "status": "ok",
-      "instructions": 37371351,
-      "seconds": 2.0
+      "instructions": 37374195,
+      "seconds": 2.5
     },
     "query/journal/simple": {
       "status": "ok",
-      "instructions": 229300600,
-      "seconds": 3.9
+      "instructions": 229298968,
+      "seconds": 5.0
     },
     "query/groupby/simple": {
       "status": "ok",
-      "instructions": 164112345,
-      "seconds": 3.1
+      "instructions": 164112926,
+      "seconds": 3.9
     },
     "query/groupby/investment": {
       "status": "ok",
-      "instructions": 331196222,
-      "seconds": 5.0
+      "instructions": 331191216,
+      "seconds": 6.2
     },
     "query-json/journal/investment": {
       "status": "ok",
-      "instructions": 6310888078,
-      "seconds": 28.2
+      "instructions": 6310684404,
+      "seconds": 35.9
     },
     "query-csv/journal/investment": {
       "status": "ok",
-      "instructions": 2450972513,
-      "seconds": 11.9
+      "instructions": 2450965630,
+      "seconds": 14.7
     },
     "query-text/journal/investment": {
       "status": "ok",
-      "instructions": 3527632816,
-      "seconds": 15.1
+      "instructions": 3527089438,
+      "seconds": 18.8
     },
     "report/register/hledger": {
       "status": "ok",
-      "instructions": 2004380745,
-      "seconds": 15.9
+      "instructions": 2004380735,
+      "seconds": 19.4
     },
     "report/balances/hledger": {
       "status": "ok",
-      "instructions": 1598732597,
-      "seconds": 13.3
+      "instructions": 1598733514,
+      "seconds": 16.6
     },
     "lsp/open-diagnostics/simple": {
       "status": "ok",
-      "instructions": 314080746,
-      "seconds": 2.9,
+      "instructions": 314078107,
+      "seconds": 3.6,
       "detail": ""
     },
     "lsp/open-diagnostics/metadata": {
       "status": "ok",
-      "instructions": 867531166,
-      "seconds": 5.7,
+      "instructions": 867468571,
+      "seconds": 7.0,
       "detail": ""
     },
     "lsp/format/simple": {
       "status": "ok",
-      "instructions": 955569064,
-      "seconds": 6.7,
+      "instructions": 955966351,
+      "seconds": 8.0,
       "detail": "9792 edit(s)"
     },
     "lsp/format/metadata": {
       "status": "ok",
-      "instructions": 2347143879,
-      "seconds": 12.6,
+      "instructions": 2347136621,
+      "seconds": 15.5,
       "detail": "17604 edit(s)"
     },
     "lsp/edit/simple": {
       "status": "ok",
-      "instructions": 625468733,
-      "seconds": 4.8,
+      "instructions": 625471164,
+      "seconds": 6.0,
       "detail": "edited line 15007"
     },
     "wasm/validate/simple": {
@@ -175,7 +175,7 @@
         777406837
       ],
       "detail": "valid=true",
-      "seconds": 10.9
+      "seconds": 14.1
     },
     "wasm/validate/metadata": {
       "status": "ok",
@@ -187,7 +187,7 @@
         2135472416
       ],
       "detail": "valid=true",
-      "seconds": 11.8
+      "seconds": 14.9
     },
     "wasm/format/simple": {
       "status": "ok",
@@ -199,7 +199,7 @@
         1273515308
       ],
       "detail": "1138088 bytes formatted",
-      "seconds": 11.6
+      "seconds": 14.3
     },
     "wasm/format/metadata": {
       "status": "ok",
@@ -211,7 +211,7 @@
         3153737884
       ],
       "detail": "3338012 bytes formatted",
-      "seconds": 12.3
+      "seconds": 15.4
     },
     "wasm/query/simple": {
       "status": "ok",
@@ -223,7 +223,7 @@
         924674640
       ],
       "detail": "6714 rows",
-      "seconds": 11.5
+      "seconds": 14.3
     },
     "ffi/load/simple": {
       "status": "ok",
@@ -235,7 +235,7 @@
         1357770901
       ],
       "detail": "10006 entries",
-      "seconds": 14.7
+      "seconds": 18.4
     },
     "ffi/load/metadata": {
       "status": "ok",
@@ -247,7 +247,7 @@
         3351185375
       ],
       "detail": "10006 entries",
-      "seconds": 15.5
+      "seconds": 19.4
     },
     "ffi/query/simple": {
       "status": "ok",
@@ -259,7 +259,7 @@
         997500800
       ],
       "detail": "6714 rows",
-      "seconds": 12.8
+      "seconds": 18.2
     },
     "ffi/validate/simple": {
       "status": "ok",
@@ -271,7 +271,7 @@
         826856422
       ],
       "detail": "valid=true",
-      "seconds": 13.7
+      "seconds": 17.7
     },
     "ffi/format/simple": {
       "status": "ok",
@@ -283,7 +283,7 @@
         1323602951
       ],
       "detail": "1138088 bytes formatted",
-      "seconds": 12.3
+      "seconds": 12.9
     }
   }
 }

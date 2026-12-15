@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2b720b5c259377dfea75125b9a3fdf066769a2005aa850e182249ee539f37b75 # shrinks to case = Case { defaults: [("*", 1)], multiplier: None, infer_from_cost: false, elided: PriceOnly, written: 50.503, other: 10061, fee: None }
+cc 1ff6faf39bfe9536d66cc3be6aa21fa94afddaa16d1bd7007ba2a71f0a50a80b # shrinks to case = Case { defaults: [], multiplier: None, infer_from_cost: false, elided: PriceOnly, written: 1, other: 19338, cash: 5602746, fee: None }

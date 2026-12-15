@@ -889,7 +889,11 @@ use crate::types::{Error, LedgerOptions};
 /// v181: loader v95 (#3233): a capital letter at the very end of an input
 /// with no final newline is a parse error in an otherwise clean file, which
 /// an older entry replays without.
-pub const CACHE_VERSION: u32 = 181;
+/// v182: loader v95, unchanged; a `Ledger`'s errors move (#3421): a number
+/// booking solves by a division that does not terminate is allowed its own
+/// rounding by the exact balance check, so an older entry replays the
+/// `E3001` a fresh load no longer reports.
+pub const CACHE_VERSION: u32 = 182;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

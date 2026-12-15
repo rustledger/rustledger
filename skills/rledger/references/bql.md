@@ -2,9 +2,8 @@
 
 BQL is the query language of `bean-query`, which `rledger query` implements.
 Every query below was run against the complete ledger in
-[beancount-syntax.md](beancount-syntax.md). The full language, with every
-column and function, is the
-[BQL reference](https://github.com/rustledger/rustledger/blob/main/docs/reference/bql.md).
+[beancount-syntax.md](beancount-syntax.md). It covers what agents need; a
+column or function rledger does not know is a query error that names it.
 
 Contents: [the model](#the-model-one-row-per-posting) ·
 [shape of a query](#shape-of-a-query) · [columns](#columns-you-will-use) ·

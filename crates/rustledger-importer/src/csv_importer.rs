@@ -706,7 +706,7 @@ impl CsvImporter {
 
 #[cfg(test)]
 mod tests {
-    use format_num_pattern::{Locale, NumberFormat};
+    use format_num_pattern::Locale;
 
     use super::*;
     use crate::config::{AmountFormat, ImporterType};
@@ -752,15 +752,24 @@ mod tests {
 
     #[test]
     fn test_parse_custom_format() {
-        let amount_format = AmountFormat::Format(NumberFormat::new("0,0,0,0.0").unwrap());
+        // Through `compile_amount_format`, as the importer builds it (the
+        // default locale is POSIX).
+        let amount_format = CsvConfig {
+            amount_format: Some("0,0,0,0.0".to_string()),
+            ..CsvConfig::default()
+        }
+        .compile_amount_format()
+        .unwrap();
 
         assert_eq!(
             amount_format.parse("1,2,3,4.0").unwrap(),
             Decimal::from(1234)
         );
 
-        assert_eq!(amount_format.parse("1,2,3,4").unwrap(), Decimal::from(1234));
-        assert_eq!(amount_format.parse("1,2,3").unwrap(), Decimal::from(123));
+        // The pattern must cover the whole cell: format_num_pattern 0.9
+        // read a cell shorter than the pattern as its prefix (`1,2,3` -> 123).
+        assert!(amount_format.parse("1,2,3,4").is_err());
+        assert!(amount_format.parse("1,2,3").is_err());
         assert!(amount_format.parse("1,2,3.0").is_err(),);
     }
 

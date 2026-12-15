@@ -1164,11 +1164,10 @@ dependencies = [
 
 [[package]]
 name = "format_num_pattern"
-version = "0.9.7"
+version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dcfcc9451110d543dd905a51242093868b7facf970dbdc9f875f1720b5f6383"
+checksum = "c06a6145f7832779612f9c5f00d62d61e99c0522143b93d452c658b6ae352db5"
 dependencies = [
- "log",
  "memchr",
  "pure-rust-locales",
  "rust_decimal",

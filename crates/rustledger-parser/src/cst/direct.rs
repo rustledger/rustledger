@@ -635,6 +635,7 @@ fn posting(
                 meta: Default::default(),
                 comments: rustledger_core::PostingComments::from_parts(Vec::new(), comments),
                 booking: Default::default(),
+                interpolated: false,
             },
             Span::new(start + bom, newline + bom),
         ),

@@ -802,6 +802,7 @@ fn test_meta_functions() {
                 meta: posting_meta.into(),
                 comments: rustledger_core::PostingComments::new(),
                 booking: Default::default(),
+                interpolated: false,
             }),
             rustledger_core::Spanned::synthesized(Posting::new(
                 "Assets:Cash",
@@ -869,6 +870,7 @@ fn test_getitem_meta_eager_path_postings() {
                 meta: posting_meta.into(),
                 comments: rustledger_core::PostingComments::new(),
                 booking: Default::default(),
+                interpolated: false,
             }),
             rustledger_core::Spanned::synthesized(Posting::new(
                 "Assets:Cash",
@@ -1593,6 +1595,7 @@ fn test_meta_includes_source_location() {
                     meta: p1_meta.into(),
                     comments: rustledger_core::PostingComments::new(),
                     booking: Default::default(),
+                    interpolated: false,
                 },
                 span: Span::new(20, 42),
                 file_id,

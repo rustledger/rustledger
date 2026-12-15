@@ -272,8 +272,9 @@ impl ShiftSpans for Posting {
             flag,
             meta,
             comments,
-            // Holds no span.
+            // Hold no span.
             booking: _,
+            interpolated: _,
         } = self;
         account.shift_spans(shift);
         units.shift_spans(shift);

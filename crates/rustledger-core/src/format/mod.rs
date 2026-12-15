@@ -1104,6 +1104,7 @@ mod tests {
             meta: Default::default(),
             comments: crate::PostingComments::new(),
             booking: Default::default(),
+            interpolated: false,
         };
 
         let config = FormatConfig::default();
@@ -1183,6 +1184,7 @@ mod tests {
             meta: Default::default(),
             comments: crate::PostingComments::new(),
             booking: Default::default(),
+            interpolated: false,
         };
 
         let config = FormatConfig::default();

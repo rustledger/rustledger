@@ -530,9 +530,10 @@ impl ToleranceLookup for crate::InterpolationTolerances {
             .unwrap_or(&self.bound)
             .get(currency)
             .copied()
+            .or(self.default)
     }
     fn bound(&self, currency: &Currency) -> Option<Decimal> {
-        self.bound.get(currency).copied()
+        self.bound.get(currency).copied().or(self.default)
     }
 }
 
@@ -786,13 +787,20 @@ enum Slot<'a> {
 
 /// A posting's (units, cost, price) currency [`Slot`]s, with beancount's rule
 /// that a cost and a price must agree filling one from the other. Units are
-/// `None` for an auto-posting (no units at all).
+/// `None` for an auto-posting: no units, no cost and no price.
+///
+/// A posting with no units but a cost or price (`Assets:Cash  @ 1.25 USD`)
+/// is not an auto-posting: beancount parses its units as `Amount(MISSING,
+/// MISSING)`, whose currency is found the way `42.50`'s is, and only a bare
+/// `Assets:Cash` as the auto-posting `MISSING` (#3413).
 fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot<'_>, Slot<'_>) {
-    let units = posting.units.as_ref().map(|units| match units {
-        IncompleteAmount::Complete(amount) => Slot::Known(&amount.currency),
-        IncompleteAmount::CurrencyOnly(currency) => Slot::Known(currency),
-        IncompleteAmount::NumberOnly(_) => Slot::Missing,
-    });
+    let units = match posting.units.as_ref() {
+        Some(IncompleteAmount::Complete(amount)) => Some(Slot::Known(&amount.currency)),
+        Some(IncompleteAmount::CurrencyOnly(currency)) => Some(Slot::Known(currency)),
+        Some(IncompleteAmount::NumberOnly(_)) => Some(Slot::Missing),
+        None if posting.cost.is_some() || posting.price.is_some() => Some(Slot::Missing),
+        None => None,
+    };
     let mut cost = posting.cost.as_ref().map_or(Slot::Absent, |spec| {
         spec.currency.as_ref().map_or(Slot::Missing, Slot::Known)
     });
@@ -815,7 +823,9 @@ fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot
 }
 
 /// The currency a units number written WITHOUT one (`Assets:Foo  42.50`) is
-/// in, for every such posting of `txn` (#2465).
+/// in, for every such posting of `txn` (#2465), and the currency of the units
+/// of a posting that has a cost or price but no units at all
+/// (`Assets:Cash  @ 1.25 USD`, #3413), whose number interpolation then solves.
 ///
 /// **This is Python beancount's rule, ported from `booking_full.
 /// categorize_by_currency`, not a rule of our own.** For each such posting:
@@ -832,7 +842,10 @@ fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot
 ///
 /// Step 2 is what lets a posting carrying a cost or price resolve: the cost
 /// or price names ITS OWN currency, never the commodity being counted, so
-/// `-5 {300 USD}` is five of something and only the account can say what.
+/// `-5 {300 USD}` is five of something and only the account can say what,
+/// and `@ 1.25 USD` is so many of something at 1.25 USD each. A posting
+/// with no units at all always carries a cost or price (else it is an
+/// auto-posting), so only step 2 applies to it.
 ///
 /// Both the residual and an `open` directive's currency list are deliberately
 /// NOT consulted, because beancount consults neither. An earlier rule here
@@ -872,15 +885,26 @@ pub fn resolve_elided_units_currencies<'a>(
 }
 
 /// What [`resolve_elided_currencies`] resolved: a currency for every units
-/// number written without one, and for every cost spec written without one
+/// number written without one (and every posting with no units but a cost
+/// or price), for every cost spec written without one, and for every price
+/// number written without one on a posting whose units number is missing,
 /// that beancount's rule resolves.
 #[derive(Debug, Default)]
 pub struct ElidedCurrencies {
-    /// `(posting index, currency)` for each currency-less units number;
-    /// `None` where no step resolves it.
+    /// `(posting index, currency)` for each currency-less units number, or
+    /// posting with no units but a cost or price; `None` where no step
+    /// resolves it.
     units: Vec<(usize, Option<Currency>)>,
     /// The currencies of the cost specs naming none.
     pub costs: ElidedCosts,
+    /// `(posting index, currency)` for each price written as a number alone
+    /// (`@ 1.25`) on a posting without a cost whose units number is missing
+    /// (`Assets:Cash  @ 1.25`, `Assets:Cash  EUR @ 1.25`), where beancount's
+    /// rule resolves it (#3413): the one currency group the other postings
+    /// fall in when this is the only undetermined posting, else the one cost
+    /// currency the account's lots are held in. Interpolation then solves
+    /// the units at that price; with the price currency unknown it cannot.
+    pub prices: Vec<(usize, Currency)>,
 }
 
 /// The currency of each cost spec written without one (`{}`, `{11.00}`,
@@ -962,6 +986,8 @@ pub fn resolve_elided_currencies<'a>(
     // (index, price-or-None) for each cost spec naming no currency.
     let mut targets: Vec<(usize, bool)> = Vec::new();
     let mut cost_targets: Vec<(usize, Option<&Currency>)> = Vec::new();
+    // Each cost-less posting priced `@ 1.25` whose units number is missing.
+    let mut price_targets: Vec<usize> = Vec::new();
     let mut group: Option<&Currency> = None;
     let mut several_groups = false;
     let mut unknowns = 0usize;
@@ -1002,6 +1028,18 @@ pub fn resolve_elided_currencies<'a>(
                 },
             ));
         }
+        if cost == Slot::Absent
+            && matches!(
+                posting.price.as_deref().and_then(|p| p.amount.as_ref()),
+                Some(IncompleteAmount::NumberOnly(_))
+            )
+            && matches!(
+                posting.units,
+                None | Some(IncompleteAmount::CurrencyOnly(_))
+            )
+        {
+            price_targets.push(i);
+        }
     }
     let sole_group = if unknowns == 1 && !several_groups {
         group
@@ -1036,11 +1074,12 @@ pub fn resolve_elided_currencies<'a>(
         let commodity: Option<&Currency> = match &txn.postings[i].units {
             Some(IncompleteAmount::Complete(amount)) => Some(&amount.currency),
             Some(IncompleteAmount::CurrencyOnly(currency)) => Some(currency),
-            Some(IncompleteAmount::NumberOnly(_)) => units
+            // A number with no currency, or no units at all beside the cost
+            // (`Assets:Stock  {}`): the currency resolved above, if any.
+            Some(IncompleteAmount::NumberOnly(_)) | None => units
                 .iter()
                 .find(|(j, _)| *j == i)
                 .and_then(|(_, c)| c.as_ref()),
-            None => None,
         };
         let from_account = || held_cost_currency(held(&txn.postings[i].account)?);
         let currency = from_price.or(sole_group).cloned().or_else(from_account);
@@ -1052,7 +1091,24 @@ pub fn resolve_elided_currencies<'a>(
             costs.costs.push((i, currency));
         }
     }
-    ElidedCurrencies { units, costs }
+
+    // A price number without its currency, as beancount fills the price
+    // currency of an undetermined posting: the sole group, else the one cost
+    // currency the account holds lots in (`Inventory.cost_currencies`).
+    let prices = price_targets
+        .into_iter()
+        .filter_map(|i| {
+            let currency = sole_group
+                .cloned()
+                .or_else(|| held_cost_currency(held(&txn.postings[i].account)?))?;
+            Some((i, currency))
+        })
+        .collect();
+    ElidedCurrencies {
+        units,
+        costs,
+        prices,
+    }
 }
 
 /// The one currency `inventory`'s lots are held at cost in, across every
@@ -1133,13 +1189,25 @@ pub fn elided_unknown_groups(txn: &Transaction) -> Vec<(usize, UnknownGroup)> {
             // resolved is refused there, which again is not this rule's
             // business.
             Some(IncompleteAmount::NumberOnly(_)) => {}
-            // A cost spec here is refused by `interpolate` (no commodity to
-            // write the solved number in), so it is not grouped.
-            None => {
-                if posting.cost.is_none() {
-                    groups.push((i, UnknownGroup::Unassigned));
+            // No units but a cost or price (`Assets:Cash  @ 1.25 USD`): its
+            // units currency comes from the account's balance
+            // (`resolve_elided_currencies`, #3413), and its number from the
+            // residual its weight lands in, exactly as for `EUR @ 1.25 USD`.
+            None if posting.cost.is_some() || posting.price.is_some() => {
+                match units_weight(posting, || {
+                    inferred_cost_currency
+                        .get_or_insert_with(|| crate::infer_cost_currency_from_postings(txn))
+                        .clone()
+                }) {
+                    UnitsWeight::Scaled { currency, .. } => {
+                        groups.push((i, UnknownGroup::Currency(currency)));
+                    }
+                    // Unreachable (a cost or price is there), and refused by
+                    // `interpolate` like `Undetermined`: not grouped.
+                    UnitsWeight::Units | UnitsWeight::Undetermined { .. } => {}
                 }
             }
+            None => groups.push((i, UnknownGroup::Unassigned)),
         }
     }
 
@@ -1215,11 +1283,7 @@ pub fn ambiguous_elision(txn: &Transaction) -> Option<AmbiguousElision> {
     let candidates = txn
         .postings
         .iter()
-        .filter(|p| match &p.units {
-            Some(IncompleteAmount::CurrencyOnly(_)) => true,
-            None => p.cost.is_none(),
-            _ => false,
-        })
+        .filter(|p| matches!(p.units, None | Some(IncompleteAmount::CurrencyOnly(_))))
         .count();
     if candidates < 2 {
         return None;
@@ -1954,15 +2018,27 @@ fn interpolate_inner(
                 // a solved number in. Filling the cost currency here fabricated
                 // a lot: a bare `{300.00 USD}` became `600.00 USD {300.00 USD}`
                 // and the resulting imbalance was reported as an invented
-                // `179400.0000 USD`. Python beancount refuses the shape
-                // ("CategorizationError"); we count it as an unsolvable unknown
-                // so the user gets a balance error instead of fiction.
+                // `179400.0000 USD`. Only the account's balance can name the
+                // commodity, as beancount reads it there: the booking engine
+                // resolves it before calling in (`resolve_elided_currencies`,
+                // #3413), so one reaching here has no balance to read, and
+                // beancount refuses it when the balance does not name one
+                // ("Could not resolve units currency").
                 if posting.cost.is_some() {
                     return Err(InterpolationError::UnsolvableUnits {
                         account: posting.account.clone(),
                         reason: "a cost spec names the cost currency, not the commodity being \
                                  bought, so there is no currency to write the solved number in; \
                                  state the commodity (e.g. `HOOL {300.00 USD}`)",
+                    });
+                }
+                // A price, likewise, names its own currency (`@ 1.25 USD`),
+                // not the units': solving the number in the price currency
+                // booked `-500 USD @ 1.25 USD` where beancount books
+                // `-400.000 EUR @ 1.25 USD` from the account's EUR (#3413).
+                if posting.price.is_some() {
+                    return Err(InterpolationError::CannotInferCurrency {
+                        account: posting.account.clone(),
                     });
                 }
                 // Can't determine currency yet

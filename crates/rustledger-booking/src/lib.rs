@@ -174,6 +174,12 @@ pub fn transaction_tolerances(
 pub(crate) struct InterpolationTolerances {
     pub(crate) bound: FxHashMap<rustledger_core::Currency, Decimal>,
     pub(crate) grid: Option<FxHashMap<rustledger_core::Currency, Decimal>>,
+    /// The `*` of `option "inferred_tolerance_default"`, for a currency the
+    /// transaction as written does not mention, so neither map holds it: one
+    /// booking reads off an account's balance (`Assets:Cash  @ 1.25 USD` solved
+    /// in EUR, #3413). Beancount's tolerance map answers every lookup with the
+    /// `*` default, so it rounds such a number to that grid too.
+    pub(crate) default: Option<Decimal>,
 }
 
 /// The tolerances booking interpolates with: see [`InterpolationTolerances`].
@@ -191,7 +197,11 @@ pub(crate) fn interpolation_tolerances(
 ) -> InterpolationTolerances {
     let (bound, rounded) = tolerances_rounded(txn, opts, ToleranceRounding::Down);
     let grid = rounded.then(|| tolerances_rounded(txn, opts, ToleranceRounding::Nearest).0);
-    InterpolationTolerances { bound, grid }
+    InterpolationTolerances {
+        bound,
+        grid,
+        default: opts.defaults.get("*").copied(),
+    }
 }
 
 /// Which way a tolerance needing more digits than a `Decimal` holds rounds.

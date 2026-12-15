@@ -3204,7 +3204,10 @@ impl BookingEngine {
     }
 
     /// `txn` with every units number written without a currency
-    /// (`Assets:Foo  42.50`) given one, or `None` when it has no such posting,
+    /// (`Assets:Foo  42.50`) given one, every posting with no units but a
+    /// cost or price (`Assets:Cash  @ 1.25 USD`) given its units currency
+    /// (#3413), and every price number written without a currency beside a
+    /// missing units number given one, or `None` when it has no such posting;
     /// and the currency of every cost spec written without one that
     /// beancount's rule resolves (#2571).
     ///
@@ -3220,29 +3223,40 @@ impl BookingEngine {
         &self,
         txn: &Transaction,
     ) -> Result<(Option<Transaction>, crate::interpolate::ElidedCosts), InterpolationError> {
-        let number_only = txn
-            .postings
-            .iter()
-            .any(|p| matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+        let units_elided = txn.postings.iter().any(|p| currency_from_balance(p));
         let cost_elided = txn
             .postings
             .iter()
             .any(|p| p.cost.as_ref().is_some_and(|c| c.currency.is_none()));
-        if !number_only && !cost_elided {
+        if !units_elided && !cost_elided {
             return Ok((None, crate::interpolate::ElidedCosts::default()));
         }
         let mut resolved =
             crate::interpolate::resolve_elided_currencies(txn, |account| self.held(account));
         let costs = std::mem::take(&mut resolved.costs);
-        if !number_only {
+        if !units_elided {
             return Ok((None, costs));
         }
+        let prices = std::mem::take(&mut resolved.prices);
         let units = resolved.units_or_refuse(txn)?;
         let mut txn = txn.clone();
         for (idx, currency) in units {
             let posting = &mut txn.postings[idx];
-            if let Some(IncompleteAmount::NumberOnly(number)) = posting.units {
-                posting.units = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
+            match posting.units {
+                Some(IncompleteAmount::NumberOnly(number)) => {
+                    posting.units = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
+                }
+                // No units beside a cost or price: the number is left to
+                // interpolation, as for `EUR @ 1.25 USD` written (#3413).
+                None => posting.units = Some(IncompleteAmount::CurrencyOnly(currency)),
+                _ => {}
+            }
+        }
+        for (idx, currency) in prices {
+            if let Some(price) = txn.postings[idx].price.as_deref_mut()
+                && let Some(IncompleteAmount::NumberOnly(number)) = price.amount
+            {
+                price.amount = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
             }
         }
         Ok((Some(txn), costs))
@@ -3708,6 +3722,29 @@ fn price_unsolved(posting: &Posting) -> bool {
         .is_some_and(|price| matches!(price.amount, None | Some(IncompleteAmount::CurrencyOnly(_))))
 }
 
+/// Whether a currency of `posting` that is not written may come from its
+/// account's running balance (`resolve_elided_currencies`, beancount's
+/// `categorize_by_currency`), so booking must resolve it before
+/// interpolating: a units number without its currency (`42.50`, #2465), no
+/// units at all beside a cost or price (`@ 1.25 USD`, #3413), or a price
+/// number without its currency beside a missing units number (`@ 1.25`).
+/// A cost spec's own currency is the other such case, which booking reads
+/// the balances for anyway.
+fn currency_from_balance(posting: &Posting) -> bool {
+    match posting.units {
+        Some(IncompleteAmount::NumberOnly(_)) => true,
+        None => posting.cost.is_some() || posting.price.is_some(),
+        Some(IncompleteAmount::CurrencyOnly(_)) => {
+            posting.cost.is_none()
+                && matches!(
+                    posting.price.as_deref().and_then(|p| p.amount.as_ref()),
+                    Some(IncompleteAmount::NumberOnly(_))
+                )
+        }
+        Some(IncompleteAmount::Complete(_)) => false,
+    }
+}
+
 /// Whether any posting of `txn` has a units or price number for
 /// interpolation to solve.
 fn has_unsolved_numbers(txn: &Transaction) -> bool {
@@ -4041,7 +4078,7 @@ fn pre_book_general(
     let reads_balances = txn
         .postings
         .iter()
-        .any(|p| p.cost.is_some() || matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+        .any(|p| p.cost.is_some() || currency_from_balance(p));
     if reads_balances {
         return PreBookStage::Deferred;
     }

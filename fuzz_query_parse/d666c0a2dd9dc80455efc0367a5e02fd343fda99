@@ -1,0 +1,10 @@
+
+SELECT a OVER (PARTITION BY a
+
+
+
+
+
+
+
+nt

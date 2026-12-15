@@ -1,0 +1,1 @@
+SELECT MIN(units(posn)) OVER (), MAX(u(position)) OVER ( ),MN(pon) OVER (), MAX(po) OVER () WHERE account = 'Expenses:Food'

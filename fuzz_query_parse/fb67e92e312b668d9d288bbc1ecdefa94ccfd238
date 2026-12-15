@@ -1,1 +1,0 @@
-SELECT awc() OVER (PARTITION BY acco-

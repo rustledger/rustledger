@@ -1,9 +1,0 @@
-SELECT R OVER (ORDER BY de,
-
-
-
-
-
-
-
-co

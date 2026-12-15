@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"st:B","units":{"number":"12200180010888888882","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"-.462885013","total":"13.452144352"},"currency":"SD"}}]}

@@ -1,1 +1,0 @@
-SELECT aount, sum((poon)) FROM (SELECT acco5 GROUP BY acn) WHERE number(weht(poon)) > 22 GROUP BY accoun‡

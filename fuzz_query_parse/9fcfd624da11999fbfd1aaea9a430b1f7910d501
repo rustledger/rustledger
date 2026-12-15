@@ -1,1 +1,0 @@
-SELECT yr AS ar,h(date) AS month, m(cost9) AS ich

@@ -1,1 +1,0 @@
-SELECT gh FROM (SELECT * F) 

@@ -47,8 +47,8 @@ rledger extract [OPTIONS] [FILE]
 | `--narration-column <COL>`  | Narration/description column [default: Description]                                        |
 | `--payee-column <COL>`      | Payee column name (optional)                                                               |
 | `--amount-column <COL>`     | Amount column name or index [default: Amount]                                              |
-| `--amount-locale <LOCALE>`  | Locale for parsing amounts (e.g., `en_US`)                                                 |
-| `--amount-format <FMT>`     | Custom format for parsing amounts                                                          |
+| `--amount-locale <LOCALE>`  | Locale for parsing amounts (e.g., `de_DE` for `1.234,56`)                                  |
+| `--amount-format <FMT>`     | Fixed-width amount pattern (e.g., `#,##0.00`); must match the whole cell                   |
 | `--debit-column <COL>`      | Debit column (for separate debit/credit)                                                   |
 | `--credit-column <COL>`     | Credit column (for separate debit/credit)                                                  |
 | `--delimiter <CHAR>`        | CSV delimiter [default: ,]                                                                 |
@@ -57,6 +57,11 @@ rledger extract [OPTIONS] [FILE]
 | `--no-header`               | CSV has no header row                                                                      |
 | `--include-zero-amounts`    | Preserve rows whose amount is exactly zero (default drops them; bank "status filler" rows) |
 | `--use-merchant-dict`       | Categorize unmatched rows with the built-in merchant dictionary (also `use_merchant_dict`) |
+
+Most CSV exports want `--amount-locale` (or nothing, for `1,234.56`-style
+amounts), not `--amount-format`: a pattern is a fixed-width template, so
+`5.00` and `-1,234.56` do not match `#,##0.00`. See
+[Amount formats](../guides/importing.md#amount-formats).
 
 If you name no account at all, `extract` refuses an OFX statement that
 describes a **liability** (a credit card or line of credit) rather than posting

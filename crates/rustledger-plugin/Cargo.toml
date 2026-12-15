@@ -19,6 +19,7 @@ python-plugins = [
   "wasm-runtime",
   "wasmtime-wasi",
   "ureq",
+  "rustls",
   "zip",
   "sha2",
   "dirs",
@@ -55,6 +56,7 @@ unicode-normalization.workspace = true
 
 # Python plugin support (optional)
 ureq = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 dirs = { workspace = true, optional = true }

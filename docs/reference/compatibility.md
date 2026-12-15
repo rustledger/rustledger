@@ -111,6 +111,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | B-17 | `option "use_total_cost_lot_matching"` (opt-in, off by default) | F | `Invalid option` | a total-only reduction names its lot at the total's precision | beancount#1055, #3008, #3159, #3183 | `total_cost_lot_matching_option_test.rs` | yes |
 | B-18 | Pad running totals past 28 digits | F | pads the rounded-away difference | exact, pads nothing | pad.rs | `test_plan_pads_keeps_an_overflowed_total_exact` | test |
 | B-19 | Pro-rated shares in `report capgains` exports | F | 28 digits, exponent form (`6.0E+2`) | 29 digits, `600` | #2349 | `prorate.rs` | test |
+| B-20 | An interpolated number whose rounding would not balance | F | rounds it, then rejects its own transaction (`does not balance (0.0044 USD)`) | books the exact number | #2591, #3413, #3414 | `interpolation_guard_balance_check_test.rs`, `interpolation_tolerance_agreement.rs` | yes |
 
 ### Validation and Loading
 
@@ -234,6 +235,22 @@ quotient leaves a residual:
 **B-6.** After buying `2.5 X {12.50 USD}`, a sale written `X {12.50 USD} @
 15.00 USD` with `15.00 USD` cash and `-2.50 USD` of gains leaves
 `2.5 X {12.50}, -1.0 X {12.50}` in beancount and `1.5 X {12.50}` here.
+
+**B-20.** Both tools round an elided posting to the grid of its currency's
+tolerance (here the `*` default's cents). Beancount keeps the rounded number
+even when the balance check, whose USD tolerance comes from `-12.3456`'s own
+four places, then rejects it; rustledger keeps a rounded number only while it
+balances, and otherwise books the exact one:
+
+```beancount
+option "inferred_tolerance_default" "*:0.005"
+
+2024-01-02 * "t"
+  Assets:Cash  -12.3456            ; the account holds USD
+  Equity:Open                      ; beancount: 12.35 USD, then
+                                   ;   does not balance (0.0044 USD)
+                                   ; rustledger: 12.3456 USD
+```
 
 **V-1, V-2.** Account errors beancount does not report:
 

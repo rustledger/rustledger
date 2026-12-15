@@ -451,16 +451,22 @@ fn quantize_to_exponent(value: Decimal, exponent: i64) -> Option<Decimal> {
 /// #2034.
 #[cfg(test)]
 fn round_interpolated(residual: Decimal, tolerance: Option<Decimal>) -> Decimal {
-    round_interpolated_bounded(residual, tolerance, tolerance)
+    let bound = tolerance.unwrap_or_default().abs();
+    round_interpolated_bounded(residual, tolerance, |quantized| {
+        residual
+            .checked_add(quantized)
+            .is_some_and(|left| left.abs() <= bound)
+    })
 }
 
-/// `round_interpolated` (test-only) on the grid of `tolerance`, keeping the quantized
-/// amount only while it stays within `bound`, the tolerance the validator
-/// checks (see the guard at the end).
+/// `round_interpolated` (test-only) on the grid of `tolerance`, keeping the
+/// quantized amount only when `keep` accepts it: when the residual it leaves
+/// is within the tolerance the balance check will apply (see the guard at the
+/// end). `keep` is called only when quantizing changed the number.
 fn round_interpolated_bounded(
     residual: Decimal,
     tolerance: Option<Decimal>,
-    bound: Option<Decimal>,
+    keep: impl FnOnce(Decimal) -> bool,
 ) -> Decimal {
     let interpolated = -residual;
     // Beancount guards with a truthiness test (`if tolerance:`), so an absent
@@ -481,35 +487,70 @@ fn round_interpolated_bounded(
     let Some(quantized) = quantize_to_exponent(interpolated, exponent) else {
         return interpolated;
     };
-    // The grid's tolerance is rounded to NEAREST (`interpolation_tolerances`);
-    // the validator checks one rounded DOWN (#2582). They differ only for a
-    // tolerance needing more digits than a `Decimal` holds, by at most a unit
-    // in the 28th place, and on such a grid the quantized amount can miss the
-    // floor by that unit: under multiplier 0.25 the cash solved to
-    // `-2.005…` and cents gave `-2.00`, a residual of `0.005` against
-    // `0.0049999…9` (E3001 on a number nobody wrote, #2582 review). Keep the
-    // quantized amount only within `bound`, the floored tolerance itself; else
-    // book the exact amount, which balances. Inferring "rounded" from a
-    // tolerance's scale was wrong both ways (#2582 review, round 4). Where
-    // the two are the same tolerance this never fires: half a unit of
-    // `2 x tolerance`'s last digit is at most the tolerance.
-    let bound = bound.unwrap_or(tolerance).abs();
-    match quantized.checked_sub(interpolated) {
-        Some(error) if error.abs() <= bound => quantized,
-        _ => interpolated,
+    if quantized == interpolated {
+        return quantized;
+    }
+    // The guard (#2591): keep the quantized amount only while the residual it
+    // leaves is within the tolerance the balance check will apply, else book
+    // the exact amount, which balances. An `E3001` must never land on a number
+    // the author did not write.
+    //
+    // The grid and the check part ways in three places, and each was such an
+    // `E3001`:
+    //
+    // * The grid's tolerance is rounded to NEAREST, the check's DOWN; they
+    //   differ only past a `Decimal`'s digits, by a unit in the 28th place
+    //   (#2582 review: `-2.005…` quantized to `-2.00` against `0.0049999…9`).
+    // * The grid comes from the transaction as written (`prepare`, #2465); the
+    //   check computes its tolerance on the BOOKED transaction, which counts a
+    //   number whose currency booking read off the account's balance
+    //   (`Assets:Cash  -12.3456`, #2465; `@ 1.25 USD`, #3413) and leaves out
+    //   every interpolated posting (#3414). Under `*:0.005` the grid of USD
+    //   is the `*` default, cents, and `12.3456` rounds to `12.35`, but the
+    //   check's USD tolerance is `-12.3456`'s own `0.00005`.
+    // * A number solved through a price or cost (`@ 1.25 USD`) is quantized in
+    //   its own currency, but the residual lands in the price's, scaled by it.
+    //
+    // So `keep` judges the residual in the currency it lands in against the
+    // balance check's own tolerance (`ToleranceLookup::bound`).
+    //
+    // Deliberately not beancount (3.2.3), which keeps the quantized amount
+    // whatever it leaves and then rejects its own auto-posting ("Transaction
+    // does not balance: (0.0044 USD)"). docs/reference/compatibility.md, B-20.
+    if keep(quantized) {
+        quantized
+    } else {
+        interpolated
     }
 }
 
+/// Whether `left`, the residual a quantized amount leaves, is within
+/// `bound`: the balance check's test (`|residual| <= tolerance`, with no
+/// tolerance meaning an exact balance).
+fn within(left: Option<Decimal>, bound: Option<Decimal>) -> bool {
+    left.is_some_and(|left| left.abs() <= bound.unwrap_or_default().abs())
+}
+
 /// The tolerances interpolation rounds with: the grid it quantizes to, and the
-/// bound a quantized amount must stay within (the tolerance the validator
-/// checks). A plain map is both; booking passes
-/// [`crate::InterpolationTolerances`], whose grid is rounded to nearest and
-/// whose bound is rounded down (#2582).
+/// bound the residual a quantized amount leaves must stay within. A plain map
+/// is both; booking passes [`BookingTolerances`], whose grid comes from the
+/// transaction as written and whose bound is the balance check's tolerance on
+/// the booked transaction (#2591).
 pub trait ToleranceLookup {
     /// The tolerance whose `2 x` last digit is the rounding grid.
     fn grid(&self, currency: &Currency) -> Option<Decimal>;
-    /// The tolerance a quantized amount must stay within.
-    fn bound(&self, currency: &Currency) -> Option<Decimal>;
+    /// The tolerance the residual a quantized amount leaves in `currency`
+    /// must stay within. `booked` is the transaction being interpolated, every
+    /// posting solved so far flagged ([`rustledger_core::Posting::interpolated`]);
+    /// `cache` keeps what is computed from it for the next lookup, which a
+    /// later fill cannot change (it only fills an elided posting, which has no
+    /// number for the tolerance to read).
+    fn bound(
+        &self,
+        currency: &Currency,
+        booked: &Transaction,
+        cache: &mut Option<rustc_hash::FxHashMap<Currency, Decimal>>,
+    ) -> Option<Decimal>;
 }
 
 impl<S: std::hash::BuildHasher> ToleranceLookup
@@ -518,21 +559,47 @@ impl<S: std::hash::BuildHasher> ToleranceLookup
     fn grid(&self, currency: &Currency) -> Option<Decimal> {
         self.get(currency).copied()
     }
-    fn bound(&self, currency: &Currency) -> Option<Decimal> {
+    fn bound(
+        &self,
+        currency: &Currency,
+        _booked: &Transaction,
+        _cache: &mut Option<rustc_hash::FxHashMap<Currency, Decimal>>,
+    ) -> Option<Decimal> {
         self.get(currency).copied()
     }
 }
 
-impl ToleranceLookup for crate::InterpolationTolerances {
+/// Booking's tolerances: the grid of [`crate::InterpolationTolerances`], and the
+/// balance check's own tolerance under `options` as the bound.
+pub struct BookingTolerances<'a> {
+    tolerances: &'a crate::InterpolationTolerances,
+    options: &'a crate::ToleranceOptions<'a>,
+}
+
+impl ToleranceLookup for BookingTolerances<'_> {
     fn grid(&self, currency: &Currency) -> Option<Decimal> {
-        self.grid
+        let tolerances = self.tolerances;
+        tolerances
+            .grid
             .as_ref()
-            .unwrap_or(&self.bound)
+            .unwrap_or(&tolerances.written)
             .get(currency)
             .copied()
+            .or(tolerances.default)
     }
-    fn bound(&self, currency: &Currency) -> Option<Decimal> {
-        self.bound.get(currency).copied()
+    /// The canonical [`crate::transaction_tolerances`] of `booked`, which is
+    /// what the balance check computes on the booked transaction: a posting
+    /// still to be solved has no number to count, and a solved one is flagged
+    /// and left out.
+    fn bound(
+        &self,
+        currency: &Currency,
+        booked: &Transaction,
+        cache: &mut Option<rustc_hash::FxHashMap<Currency, Decimal>>,
+    ) -> Option<Decimal> {
+        let tolerances =
+            cache.get_or_insert_with(|| crate::transaction_tolerances(booked, self.options));
+        crate::balance_check_tolerance(tolerances, self.options, currency)
     }
 }
 
@@ -786,13 +853,20 @@ enum Slot<'a> {
 
 /// A posting's (units, cost, price) currency [`Slot`]s, with beancount's rule
 /// that a cost and a price must agree filling one from the other. Units are
-/// `None` for an auto-posting (no units at all).
+/// `None` for an auto-posting: no units, no cost and no price.
+///
+/// A posting with no units but a cost or price (`Assets:Cash  @ 1.25 USD`)
+/// is not an auto-posting: beancount parses its units as `Amount(MISSING,
+/// MISSING)`, whose currency is found the way `42.50`'s is, and only a bare
+/// `Assets:Cash` as the auto-posting `MISSING` (#3413).
 fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot<'_>, Slot<'_>) {
-    let units = posting.units.as_ref().map(|units| match units {
-        IncompleteAmount::Complete(amount) => Slot::Known(&amount.currency),
-        IncompleteAmount::CurrencyOnly(currency) => Slot::Known(currency),
-        IncompleteAmount::NumberOnly(_) => Slot::Missing,
-    });
+    let units = match posting.units.as_ref() {
+        Some(IncompleteAmount::Complete(amount)) => Some(Slot::Known(&amount.currency)),
+        Some(IncompleteAmount::CurrencyOnly(currency)) => Some(Slot::Known(currency)),
+        Some(IncompleteAmount::NumberOnly(_)) => Some(Slot::Missing),
+        None if posting.cost.is_some() || posting.price.is_some() => Some(Slot::Missing),
+        None => None,
+    };
     let mut cost = posting.cost.as_ref().map_or(Slot::Absent, |spec| {
         spec.currency.as_ref().map_or(Slot::Missing, Slot::Known)
     });
@@ -815,7 +889,9 @@ fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot
 }
 
 /// The currency a units number written WITHOUT one (`Assets:Foo  42.50`) is
-/// in, for every such posting of `txn` (#2465).
+/// in, for every such posting of `txn` (#2465), and the currency of the units
+/// of a posting that has a cost or price but no units at all
+/// (`Assets:Cash  @ 1.25 USD`, #3413), whose number interpolation then solves.
 ///
 /// **This is Python beancount's rule, ported from `booking_full.
 /// categorize_by_currency`, not a rule of our own.** For each such posting:
@@ -832,7 +908,10 @@ fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot
 ///
 /// Step 2 is what lets a posting carrying a cost or price resolve: the cost
 /// or price names ITS OWN currency, never the commodity being counted, so
-/// `-5 {300 USD}` is five of something and only the account can say what.
+/// `-5 {300 USD}` is five of something and only the account can say what,
+/// and `@ 1.25 USD` is so many of something at 1.25 USD each. A posting
+/// with no units at all always carries a cost or price (else it is an
+/// auto-posting), so only step 2 applies to it.
 ///
 /// Both the residual and an `open` directive's currency list are deliberately
 /// NOT consulted, because beancount consults neither. An earlier rule here
@@ -853,7 +932,10 @@ fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot
 /// different currency, because step 1 outranks step 2. The LSP's inlay hints
 /// (`rustledger-lsp/src/handlers/inlay_hints.rs`) are the one consumer of the
 /// free function that sees unbooked input, and document that they show no
-/// hint in that case.
+/// hint in that case. A posting with no units beside a price or cost
+/// (`Assets:Cash  @ 1.25 USD`, #3413) is always that case: only step 2 can
+/// name its currency, so the free function refuses it, and the hint that used
+/// to show it solved in the price currency (`-500 USD`) is gone.
 ///
 /// Tolerances must still be inferred from the transaction as WRITTEN, before
 /// this fills anything in: beancount's tolerance for the posting's precision
@@ -872,15 +954,26 @@ pub fn resolve_elided_units_currencies<'a>(
 }
 
 /// What [`resolve_elided_currencies`] resolved: a currency for every units
-/// number written without one, and for every cost spec written without one
+/// number written without one (and every posting with no units but a cost
+/// or price), for every cost spec written without one, and for every price
+/// number written without one on a posting whose units number is missing,
 /// that beancount's rule resolves.
 #[derive(Debug, Default)]
 pub struct ElidedCurrencies {
-    /// `(posting index, currency)` for each currency-less units number;
-    /// `None` where no step resolves it.
+    /// `(posting index, currency)` for each currency-less units number, or
+    /// posting with no units but a cost or price; `None` where no step
+    /// resolves it.
     units: Vec<(usize, Option<Currency>)>,
     /// The currencies of the cost specs naming none.
     pub costs: ElidedCosts,
+    /// `(posting index, currency)` for each price written as a number alone
+    /// (`@ 1.25`) on a posting without a cost whose units number is missing
+    /// (`Assets:Cash  @ 1.25`, `Assets:Cash  EUR @ 1.25`), where beancount's
+    /// rule resolves it (#3413): the one currency group the other postings
+    /// fall in when this is the only undetermined posting, else the one cost
+    /// currency the account's lots are held in. Interpolation then solves
+    /// the units at that price; with the price currency unknown it cannot.
+    pub prices: Vec<(usize, Currency)>,
 }
 
 /// The currency of each cost spec written without one (`{}`, `{11.00}`,
@@ -962,6 +1055,8 @@ pub fn resolve_elided_currencies<'a>(
     // (index, price-or-None) for each cost spec naming no currency.
     let mut targets: Vec<(usize, bool)> = Vec::new();
     let mut cost_targets: Vec<(usize, Option<&Currency>)> = Vec::new();
+    // Each cost-less posting priced `@ 1.25` whose units number is missing.
+    let mut price_targets: Vec<usize> = Vec::new();
     let mut group: Option<&Currency> = None;
     let mut several_groups = false;
     let mut unknowns = 0usize;
@@ -1002,6 +1097,18 @@ pub fn resolve_elided_currencies<'a>(
                 },
             ));
         }
+        if cost == Slot::Absent
+            && matches!(
+                posting.price.as_deref().and_then(|p| p.amount.as_ref()),
+                Some(IncompleteAmount::NumberOnly(_))
+            )
+            && matches!(
+                posting.units,
+                None | Some(IncompleteAmount::CurrencyOnly(_))
+            )
+        {
+            price_targets.push(i);
+        }
     }
     let sole_group = if unknowns == 1 && !several_groups {
         group
@@ -1036,11 +1143,12 @@ pub fn resolve_elided_currencies<'a>(
         let commodity: Option<&Currency> = match &txn.postings[i].units {
             Some(IncompleteAmount::Complete(amount)) => Some(&amount.currency),
             Some(IncompleteAmount::CurrencyOnly(currency)) => Some(currency),
-            Some(IncompleteAmount::NumberOnly(_)) => units
+            // A number with no currency, or no units at all beside the cost
+            // (`Assets:Stock  {}`): the currency resolved above, if any.
+            Some(IncompleteAmount::NumberOnly(_)) | None => units
                 .iter()
                 .find(|(j, _)| *j == i)
                 .and_then(|(_, c)| c.as_ref()),
-            None => None,
         };
         let from_account = || held_cost_currency(held(&txn.postings[i].account)?);
         let currency = from_price.or(sole_group).cloned().or_else(from_account);
@@ -1052,7 +1160,24 @@ pub fn resolve_elided_currencies<'a>(
             costs.costs.push((i, currency));
         }
     }
-    ElidedCurrencies { units, costs }
+
+    // A price number without its currency, as beancount fills the price
+    // currency of an undetermined posting: the sole group, else the one cost
+    // currency the account holds lots in (`Inventory.cost_currencies`).
+    let prices = price_targets
+        .into_iter()
+        .filter_map(|i| {
+            let currency = sole_group
+                .cloned()
+                .or_else(|| held_cost_currency(held(&txn.postings[i].account)?))?;
+            Some((i, currency))
+        })
+        .collect();
+    ElidedCurrencies {
+        units,
+        costs,
+        prices,
+    }
 }
 
 /// The one currency `inventory`'s lots are held at cost in, across every
@@ -1133,13 +1258,25 @@ pub fn elided_unknown_groups(txn: &Transaction) -> Vec<(usize, UnknownGroup)> {
             // resolved is refused there, which again is not this rule's
             // business.
             Some(IncompleteAmount::NumberOnly(_)) => {}
-            // A cost spec here is refused by `interpolate` (no commodity to
-            // write the solved number in), so it is not grouped.
-            None => {
-                if posting.cost.is_none() {
-                    groups.push((i, UnknownGroup::Unassigned));
+            // No units but a cost or price (`Assets:Cash  @ 1.25 USD`): its
+            // units currency comes from the account's balance
+            // (`resolve_elided_currencies`, #3413), and its number from the
+            // residual its weight lands in, exactly as for `EUR @ 1.25 USD`.
+            None if posting.cost.is_some() || posting.price.is_some() => {
+                match units_weight(posting, || {
+                    inferred_cost_currency
+                        .get_or_insert_with(|| crate::infer_cost_currency_from_postings(txn))
+                        .clone()
+                }) {
+                    UnitsWeight::Scaled { currency, .. } => {
+                        groups.push((i, UnknownGroup::Currency(currency)));
+                    }
+                    // Unreachable (a cost or price is there), and refused by
+                    // `interpolate` like `Undetermined`: not grouped.
+                    UnitsWeight::Units | UnitsWeight::Undetermined { .. } => {}
                 }
             }
+            None => groups.push((i, UnknownGroup::Unassigned)),
         }
     }
 
@@ -1215,11 +1352,7 @@ pub fn ambiguous_elision(txn: &Transaction) -> Option<AmbiguousElision> {
     let candidates = txn
         .postings
         .iter()
-        .filter(|p| match &p.units {
-            Some(IncompleteAmount::CurrencyOnly(_)) => true,
-            None => p.cost.is_none(),
-            _ => false,
-        })
+        .filter(|p| matches!(p.units, None | Some(IncompleteAmount::CurrencyOnly(_))))
         .count();
     if candidates < 2 {
         return None;
@@ -1342,7 +1475,7 @@ pub fn interpolate_with_tolerances(
     tolerance_options: &crate::ToleranceOptions<'_>,
 ) -> Result<InterpolationResult, InterpolationError> {
     let tolerances = crate::interpolation_tolerances(transaction, tolerance_options);
-    interpolate_with_interpolation_tolerances(transaction, &tolerances)
+    interpolate_with_interpolation_tolerances(transaction, &tolerances, tolerance_options)
 }
 
 /// [`interpolate`], quantizing against a tolerance map the caller supplies.
@@ -1502,25 +1635,42 @@ pub fn interpolate_in_place<S: std::hash::BuildHasher>(
         .map(|((filled, residuals), _)| (filled, residuals.into_map()))
 }
 
-/// [`interpolate_in_place`] with booking's grid and bound (#2582), handing
+/// [`interpolate_in_place`] with booking's grid and bound (#2582, #2591):
+/// `tolerances` from the transaction as written, `options` the ledger's. Hands
 /// back the [`Rollback`] so a caller that does more fallible work afterwards —
 /// `apply`, in `book_interpolate_apply` — can put the transaction back if its
 /// own step fails.
 pub fn interpolate_in_place_undoable_with(
     transaction: &mut Transaction,
     tolerances: &crate::InterpolationTolerances,
+    options: &crate::ToleranceOptions<'_>,
 ) -> Result<Rollback, InterpolationError> {
-    interpolate_capturing(transaction, tolerances).map(|(_, rollback)| rollback)
+    interpolate_capturing(
+        transaction,
+        &BookingTolerances {
+            tolerances,
+            options,
+        },
+    )
+    .map(|(_, rollback)| rollback)
 }
 
-/// [`interpolate_with_tolerance_map`] with booking's grid and bound (#2582).
+/// [`interpolate_with_tolerance_map`] with booking's grid and bound (#2582,
+/// #2591), as [`interpolate_in_place_undoable_with`].
 pub fn interpolate_with_interpolation_tolerances(
     transaction: &Transaction,
     tolerances: &crate::InterpolationTolerances,
+    options: &crate::ToleranceOptions<'_>,
 ) -> Result<InterpolationResult, InterpolationError> {
     let mut owned = transaction.clone();
-    let (filled_indices, residuals) =
-        interpolate_capturing(&mut owned, tolerances).map(|(found, _)| found)?;
+    let (filled_indices, residuals) = interpolate_capturing(
+        &mut owned,
+        &BookingTolerances {
+            tolerances,
+            options,
+        },
+    )
+    .map(|(found, _)| found)?;
     Ok(InterpolationResult {
         transaction: owned,
         filled_indices,
@@ -1583,6 +1733,9 @@ fn interpolate_inner(
     rollback: &mut Rollback,
 ) -> Result<(Vec<usize>, Residuals), InterpolationError> {
     let mut filled_indices = Vec::new();
+    // The balance check's tolerances on the booked transaction, computed the
+    // first time a quantized amount needs judging (`ToleranceLookup::bound`).
+    let mut bound_cache = None;
     // Fills whose RESIDUAL was already exactly zero, as opposed to fills that
     // merely quantized to zero. Beancount treats the two differently and so
     // does the prune at the end of this function — see it for why.
@@ -1961,15 +2114,30 @@ fn interpolate_inner(
                 // a solved number in. Filling the cost currency here fabricated
                 // a lot: a bare `{300.00 USD}` became `600.00 USD {300.00 USD}`
                 // and the resulting imbalance was reported as an invented
-                // `179400.0000 USD`. Python beancount refuses the shape
-                // ("CategorizationError"); we count it as an unsolvable unknown
-                // so the user gets a balance error instead of fiction.
+                // `179400.0000 USD`. Only the account's balance can name the
+                // commodity, as beancount reads it there: the booking engine
+                // resolves it before calling in (`resolve_elided_currencies`,
+                // #3413), so one reaching here has no balance to read, and
+                // beancount refuses it when the balance does not name one
+                // ("Could not resolve units currency").
                 if posting.cost.is_some() {
                     return Err(InterpolationError::UnsolvableUnits {
                         account: posting.account.clone(),
                         reason: "a cost spec names the cost currency, not the commodity being \
                                  bought, so there is no currency to write the solved number in; \
                                  state the commodity (e.g. `HOOL {300.00 USD}`)",
+                    });
+                }
+                // A price, likewise, names its own currency (`@ 1.25 USD`),
+                // not the units': solving the number in the price currency
+                // booked `-500 USD @ 1.25 USD` where beancount books
+                // `-400.000 EUR @ 1.25 USD` from the account's EUR (#3413).
+                // The LSP's inlay hints, which call this with no balances, so
+                // show no hint for such a posting where they showed that wrong
+                // `-500 USD` (`rustledger-lsp/src/handlers/inlay_hints.rs`).
+                if posting.price.is_some() {
+                    return Err(InterpolationError::CannotInferCurrency {
+                        account: posting.account.clone(),
                     });
                 }
                 // Can't determine currency yet
@@ -2367,7 +2535,12 @@ fn interpolate_inner(
             let interpolated = round_interpolated_bounded(
                 residual,
                 tolerances.grid(&weight_currency),
-                tolerances.bound(&weight_currency),
+                |quantized| {
+                    within(
+                        residual.checked_add(quantized),
+                        tolerances.bound(&weight_currency, transaction, &mut bound_cache),
+                    )
+                },
             );
             if residual.is_zero() {
                 zero_residual_fills.insert(idx);
@@ -2395,11 +2568,16 @@ fn interpolate_inner(
                 currency: weight_currency,
             });
         };
-        let interpolated = round_interpolated_bounded(
-            quotient,
-            tolerances.grid(&units_currency),
-            tolerances.bound(&units_currency),
-        );
+        let interpolated =
+            round_interpolated_bounded(quotient, tolerances.grid(&units_currency), |quantized| {
+                // The residual lands in the price or cost currency, scaled.
+                within(
+                    quantized
+                        .checked_mul(multiplier)
+                        .and_then(|weight| residual.checked_add(weight)),
+                    tolerances.bound(&weight_currency, transaction, &mut bound_cache),
+                )
+            });
         if quotient.is_zero() {
             zero_residual_fills.insert(idx);
         }
@@ -2451,7 +2629,12 @@ fn interpolate_inner(
             let interpolated = round_interpolated_bounded(
                 *first_residual,
                 tolerances.grid(first_currency),
-                tolerances.bound(first_currency),
+                |quantized| {
+                    within(
+                        first_residual.checked_add(quantized),
+                        tolerances.bound(first_currency, transaction, &mut bound_cache),
+                    )
+                },
             );
             if first_residual.is_zero() {
                 zero_residual_fills.insert(idx);
@@ -2468,11 +2651,13 @@ fn interpolate_inner(
             // Add new postings for remaining currencies
             for (currency, residual) in non_zero_residuals.iter().skip(1) {
                 let mut new_posting = original_posting.clone();
-                let interpolated = round_interpolated_bounded(
-                    *residual,
-                    tolerances.grid(currency),
-                    tolerances.bound(currency),
-                );
+                let interpolated =
+                    round_interpolated_bounded(*residual, tolerances.grid(currency), |quantized| {
+                        within(
+                            residual.checked_add(quantized),
+                            tolerances.bound(currency, transaction, &mut bound_cache),
+                        )
+                    });
                 if residual.is_zero() {
                     zero_residual_fills.insert(transaction.postings.len());
                 }
@@ -2506,7 +2691,12 @@ fn interpolate_inner(
                     let interpolated = round_interpolated_bounded(
                         *residual,
                         tolerances.grid(currency),
-                        tolerances.bound(currency),
+                        |quantized| {
+                            within(
+                                residual.checked_add(quantized),
+                                tolerances.bound(currency, transaction, &mut bound_cache),
+                            )
+                        },
                     );
                     if residual.is_zero() {
                         zero_residual_fills.insert(*idx);

@@ -3207,7 +3207,10 @@ impl BookingEngine {
     }
 
     /// `txn` with every units number written without a currency
-    /// (`Assets:Foo  42.50`) given one, or `None` when it has no such posting,
+    /// (`Assets:Foo  42.50`) given one, every posting with no units but a
+    /// cost or price (`Assets:Cash  @ 1.25 USD`) given its units currency
+    /// (#3413), and every price number written without a currency beside a
+    /// missing units number given one, or `None` when it has no such posting;
     /// and the currency of every cost spec written without one that
     /// beancount's rule resolves (#2571).
     ///
@@ -3223,29 +3226,40 @@ impl BookingEngine {
         &self,
         txn: &Transaction,
     ) -> Result<(Option<Transaction>, crate::interpolate::ElidedCosts), InterpolationError> {
-        let number_only = txn
-            .postings
-            .iter()
-            .any(|p| matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+        let units_elided = txn.postings.iter().any(|p| currency_from_balance(p));
         let cost_elided = txn
             .postings
             .iter()
             .any(|p| p.cost.as_ref().is_some_and(|c| c.currency.is_none()));
-        if !number_only && !cost_elided {
+        if !units_elided && !cost_elided {
             return Ok((None, crate::interpolate::ElidedCosts::default()));
         }
         let mut resolved =
             crate::interpolate::resolve_elided_currencies(txn, |account| self.held(account));
         let costs = std::mem::take(&mut resolved.costs);
-        if !number_only {
+        if !units_elided {
             return Ok((None, costs));
         }
+        let prices = std::mem::take(&mut resolved.prices);
         let units = resolved.units_or_refuse(txn)?;
         let mut txn = txn.clone();
         for (idx, currency) in units {
             let posting = &mut txn.postings[idx];
-            if let Some(IncompleteAmount::NumberOnly(number)) = posting.units {
-                posting.units = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
+            match posting.units {
+                Some(IncompleteAmount::NumberOnly(number)) => {
+                    posting.units = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
+                }
+                // No units beside a cost or price: the number is left to
+                // interpolation, as for `EUR @ 1.25 USD` written (#3413).
+                None => posting.units = Some(IncompleteAmount::CurrencyOnly(currency)),
+                _ => {}
+            }
+        }
+        for (idx, currency) in prices {
+            if let Some(price) = txn.postings[idx].price.as_deref_mut()
+                && let Some(IncompleteAmount::NumberOnly(number)) = price.amount
+            {
+                price.amount = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
             }
         }
         Ok((Some(txn), costs))
@@ -3297,6 +3311,7 @@ impl BookingEngine {
         txn: &Transaction,
         booked: &Transaction,
         tolerances: &crate::InterpolationTolerances,
+        options: &crate::ToleranceOptions<'_>,
     ) -> Result<Option<Transaction>, BookingError> {
         let in_booked: smallvec::SmallVec<[usize; 2]> = booked
             .postings
@@ -3308,8 +3323,9 @@ impl BookingEngine {
         if in_booked.is_empty() {
             return Ok(None);
         }
-        let solved =
-            crate::interpolate::interpolate_with_interpolation_tolerances(booked, tolerances)?;
+        let solved = crate::interpolate::interpolate_with_interpolation_tolerances(
+            booked, tolerances, options,
+        )?;
         let mut written = txn.clone();
         let targets = written
             .postings
@@ -3509,7 +3525,11 @@ impl BookingEngine {
         // Fast path, as in `book_and_interpolate_with_gains`: with no cost
         // specs `book` is an identity, so interpolate the transaction itself.
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
-            let undo = crate::interpolate::interpolate_in_place_undoable_with(txn, tolerances)?;
+            let undo = crate::interpolate::interpolate_in_place_undoable_with(
+                txn,
+                tolerances,
+                &self.tolerance.options(),
+            )?;
             let residual_zero = undo.residual_zero();
             if let Err(e) = self.apply(txn) {
                 undo.restore(txn);
@@ -3525,16 +3545,24 @@ impl BookingEngine {
         // that and commit only once apply has succeeded. Nothing needs undoing
         // — `txn` is not touched until the end.
         let mut booked = self.book_with_live(txn, cost_currencies)?;
-        if let Some(written) = Self::with_solved_units(txn, &booked.transaction, tolerances)? {
+        if let Some(written) = Self::with_solved_units(
+            txn,
+            &booked.transaction,
+            tolerances,
+            &self.tolerance.options(),
+        )? {
             booked = self.book_with_live(&written, cost_currencies)?;
         }
         let mut candidate = booked.transaction;
         mark_unsolved_costs(&mut candidate, self.mark_interpolated);
         // The verdict is of `candidate` as interpolated, which is what `txn`
         // becomes: nothing writes to it after this.
-        let residual_zero =
-            crate::interpolate::interpolate_in_place_undoable_with(&mut candidate, tolerances)?
-                .residual_zero();
+        let residual_zero = crate::interpolate::interpolate_in_place_undoable_with(
+            &mut candidate,
+            tolerances,
+            &self.tolerance.options(),
+        )?
+        .residual_zero();
         self.apply(&candidate)?;
         // The reductions without a sale price, now that interpolation has
         // solved the rest of the transaction: sales, transfers, or neither
@@ -3599,21 +3627,29 @@ impl BookingEngine {
         // provably identical to `interpolate(txn)`. Interpolate the original
         // directly, skip the clone, and return no gains (an empty `Vec` does not
         // allocate).
+        let options = self.tolerance.options();
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
             return Ok((
-                crate::interpolate::interpolate_with_interpolation_tolerances(txn, &tolerances)?,
+                crate::interpolate::interpolate_with_interpolation_tolerances(
+                    txn,
+                    &tolerances,
+                    &options,
+                )?,
                 Vec::new(),
             ));
         }
         // First book (fill in costs + compute gains), then interpolate amounts.
         let mut booked = self.book_with(txn, &cost_currencies)?;
-        if let Some(written) = Self::with_solved_units(txn, &booked.transaction, &tolerances)? {
+        if let Some(written) =
+            Self::with_solved_units(txn, &booked.transaction, &tolerances, &options)?
+        {
             booked = self.book_with(&written, &cost_currencies)?;
         }
         mark_unsolved_costs(&mut booked.transaction, self.mark_interpolated);
         let result = crate::interpolate::interpolate_with_interpolation_tolerances(
             &booked.transaction,
             &tolerances,
+            &options,
         )?;
         // Sales without a sale price, as `book_interpolate_apply` classifies
         // them (#3358). One it cannot attribute is left out here: this entry
@@ -3711,6 +3747,29 @@ fn price_unsolved(posting: &Posting) -> bool {
         .price
         .as_deref()
         .is_some_and(|price| matches!(price.amount, None | Some(IncompleteAmount::CurrencyOnly(_))))
+}
+
+/// Whether a currency of `posting` that is not written may come from its
+/// account's running balance (`resolve_elided_currencies`, beancount's
+/// `categorize_by_currency`), so booking must resolve it before
+/// interpolating: a units number without its currency (`42.50`, #2465), no
+/// units at all beside a cost or price (`@ 1.25 USD`, #3413), or a price
+/// number without its currency beside a missing units number (`@ 1.25`).
+/// A cost spec's own currency is the other such case, which booking reads
+/// the balances for anyway.
+fn currency_from_balance(posting: &Posting) -> bool {
+    match posting.units {
+        Some(IncompleteAmount::NumberOnly(_)) => true,
+        None => posting.cost.is_some() || posting.price.is_some(),
+        Some(IncompleteAmount::CurrencyOnly(_)) => {
+            posting.cost.is_none()
+                && matches!(
+                    posting.price.as_deref().and_then(|p| p.amount.as_ref()),
+                    Some(IncompleteAmount::NumberOnly(_))
+                )
+        }
+        Some(IncompleteAmount::Complete(_)) => false,
+    }
 }
 
 /// Whether any posting of `txn` has a units or price number for
@@ -4077,13 +4136,13 @@ fn pre_book_general(
     let reads_balances = txn
         .postings
         .iter()
-        .any(|p| p.cost.is_some() || matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+        .any(|p| p.cost.is_some() || currency_from_balance(p));
     if reads_balances {
         return PreBookStage::Deferred;
     }
     let tolerances = crate::interpolation_tolerances(txn, tolerance);
     let marked = mark_unsolved_numbers(txn, mark_interpolated);
-    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances) {
+    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances, tolerance) {
         Ok(undo) => PreBookStage::Interpolated { undo, marked },
         Err(e) => {
             if marked {

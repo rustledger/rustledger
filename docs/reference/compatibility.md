@@ -95,7 +95,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | B-1 | An `@@` total that does not divide evenly | F | `does not balance (-1E-25 USD)` | balances, weighed at the written total | #2831, §18 | `total_price_face_value_test.rs` | yes |
 | B-2 | A lot bought at a total or compound cost, sold whole | F | per-unit cost rounded to 28 digits; gain `3527.25` | exact total; gain `3527.24` | #2831, §18 | `exact_lot_total_test.rs` | yes |
 | B-3 | A total cost spread over very many units (`30000000000 GGG` at a total of `1 USD`) | F | `does not balance (-1E-28 USD)` | balances exactly | #2689 | `the_integer_form_balances_exactly_and_books` | yes |
-| B-4 | An interpolated per-unit price that is inexact (`3 X @ USD` against `-10 USD`) | F | its own price leaves `-1E-27 USD` | balances (29 digits) | interpolate.rs | `per_unit_numbers_derived_from_totals_are_beancounts` | yes |
+| B-4 | A number interpolation solves by a division that does not terminate (`3 X @ USD` against `-10 USD`; `EUR @ 17374 USD` against `-3552760 USD`) | F | its own 28-digit price leaves `-1E-27 USD` | balances: a solved number may miss by half a unit in its last place, times its weight factor | interpolate.rs, #3421 | `per_unit_numbers_derived_from_totals_are_beancounts`, `solved_number_rounding_test.rs` | yes |
 | B-5 | A compound cost `{# 9.95 USD}` that disagrees with the other postings | F | solves the cost from the residual, ignoring the written number | weighs it as written, `E3001` | #1943 | `compound_cost_uses_the_written_numbers` | yes |
 | B-6 | A sale with its units elided | F | adds a new negative lot beside the held one | reduces the held lot | #2647 | `an_elided_units_sale_books_as_the_written_one` | yes |
 | B-7 | Units no posting can solve (`HOOL` at a total cost, no number) | F | crashes (`TypeError`) | booking error | interpolate.rs | none | yes |
@@ -223,6 +223,20 @@ quotient leaves a residual:
   Assets:A     3 X @ USD           ; beancount: price 3.333333333333333333333333333,
   Assets:Cash  -10 USD             ;   then does not balance (-1E-27 USD)
 ```
+
+No stored number balances a quotient that does not terminate exactly, and
+the exact balance check (#1240) sees the last digit even where beancount's
+28-digit weight rounds it away (`EUR @ 17374 USD` against `-3552760 USD`
+books `204.4871647289052607344307586 EUR`, `8.36E-23 USD` short). So the
+check judges a number booking solved by whether it is the correctly rounded
+exact solution: each solved posting allows `½ ulp(number) × |factor|` in
+the currency its weight lands in, where the factor turns the number into
+that currency (1 for units alone; the price or per-unit cost for units; the
+units for a per-unit price or cost; 1 for a solved total). The posting does
+not record which of its numbers was solved, so where its weight is a product
+of two the smaller allowance is taken, never more than the true one. Numbers
+the author wrote allow nothing, so an imbalance among them past the 28th
+digit is still reported (#3421).
 
 **B-5.** The written cost wins:
 

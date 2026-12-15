@@ -679,7 +679,21 @@ pub fn validate_transaction_balance<'t>(
 
     // Slow path: use arbitrary-precision arithmetic for edge cases where
     // Decimal's 28-digit precision causes false positives.
-    let residuals = rustledger_booking::calculate_residual_precise(txn);
+    //
+    // The verdict is made here, so this is where a number booking solved is
+    // judged by its own rounding (#3421): each currency's tolerance is
+    // widened by half a unit in the last place of every solved number that
+    // weighs in it, times its weight factor
+    // (`rustledger_booking::calculate_residual_precise_with_allowance`).
+    // Written numbers add nothing, so an over-precise imbalance among them
+    // (#1240) is reported as before. Only reached off a zero fast-tier
+    // residual, so a balanced transaction pays nothing for it, and the
+    // booking-reuse skip in `validate_transaction_late` (a zero residual) is
+    // a pass either way.
+    let rustledger_booking::PreciseResidual {
+        residuals,
+        allowances,
+    } = rustledger_booking::calculate_residual_precise_with_allowance(txn);
     let tolerances = tolerances();
 
     for (currency, residual) in &residuals {
@@ -693,8 +707,12 @@ pub fn validate_transaction_balance<'t>(
                 bigdecimal::BigDecimal::from_str(&d.to_string()).unwrap_or_default()
             })
             .unwrap_or_default();
+        let allowed = match allowances.get(currency) {
+            Some(allowance) => tolerance + allowance,
+            None => tolerance,
+        };
 
-        if residual.abs() > tolerance {
+        if residual.abs() > allowed {
             errors.push(ValidationError::new(
                 ErrorCode::TransactionUnbalanced,
                 format!("Transaction does not balance: residual {residual} {currency}"),
@@ -1338,6 +1356,58 @@ mod validator_comparison_tests {
             has(&errs, ErrorCode::TransactionUnbalanced),
             "a residual above tolerance must error: {errs:?}"
         );
+    }
+
+    /// `units EUR @ 17374 USD` beside `-3552760 USD`, the units marked
+    /// solved by booking or not.
+    fn eur_at_17374(units: Decimal, interpolated: bool) -> Transaction {
+        let mut eur = Posting::new("Assets:Eur", Amount::new(units, "EUR")).with_price(
+            rustledger_core::PriceAnnotation::unit(Amount::new(dec!(17374), "USD")),
+        );
+        eur.interpolated = interpolated;
+        Transaction::new(d(2024, 1, 2), "t")
+            .with_synthesized_posting(eur)
+            .with_synthesized_posting(Posting::new(
+                "Assets:Cash",
+                Amount::new(dec!(-3552760), "USD"),
+            ))
+    }
+
+    fn unbalanced(txn: &Transaction) -> bool {
+        let mut errs = Vec::new();
+        validate_transaction_balance(
+            txn,
+            || std::borrow::Cow::Owned(calculate_tolerances(txn, &ValidationOptions::default())),
+            &mut errs,
+        );
+        has(&errs, ErrorCode::TransactionUnbalanced)
+    }
+
+    /// The correctly rounded quotient booking solves (#3421) balances; the
+    /// same number written by the author does not (#1240), and a solved
+    /// number off by more than half a unit in its last place does not
+    /// either, however small the miss (a booking that stored it wrongly).
+    #[test]
+    fn test_validate_transaction_balance_allows_a_solved_number_its_own_rounding() {
+        let rounded = dec!(204.4871647289052607344307586);
+        assert!(!unbalanced(&eur_at_17374(rounded, true)));
+        assert!(unbalanced(&eur_at_17374(rounded, false)));
+        // One unit in the last place off: up to ~1.8e-21 USD, past the
+        // allowance of ½ × 1e-25 × 17374 ≈ 8.7e-22 USD.
+        let one_ulp = dec!(0.0000000000000000000000001);
+        assert!(unbalanced(&eur_at_17374(rounded + one_ulp, true)));
+        assert!(unbalanced(&eur_at_17374(rounded - one_ulp, true)));
+        // Rounded to fewer places, the half ulp of the shorter number covers
+        // what it leaves: still the correctly rounded quotient.
+        assert!(!unbalanced(&eur_at_17374(
+            dec!(204.48716472890526073443076),
+            true
+        )));
+        // But not one of them off by more than half its own ulp.
+        assert!(unbalanced(&eur_at_17374(
+            dec!(204.48716472890526073443075),
+            true
+        )));
     }
 
     /// The validator's walk computes the tolerances only for a transaction

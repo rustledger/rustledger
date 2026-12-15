@@ -2971,7 +2971,6 @@ dependencies = [
  "dhat",
  "dirs",
  "edit",
- "format_num_pattern",
  "glob",
  "insta",
  "jiff",

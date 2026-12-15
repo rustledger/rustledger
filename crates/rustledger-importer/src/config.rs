@@ -180,7 +180,7 @@ impl CsvConfig {
 ///
 /// Spelled out rather than taken from `NumberSymbols::default()`: that
 /// default became `monetary(Locale::POSIX)` (no grouping, no currency
-/// symbol) in format_num_pattern 1.0, which would stop `#,##0.00` from
+/// symbol) in `format_num_pattern` 1.0, which would stop `#,##0.00` from
 /// reading `1,234.56` (#3295).
 const PATTERN_DEFAULT_SYMBOLS: NumberSymbols = NumberSymbols {
     decimal_sep: '.',
@@ -196,7 +196,7 @@ const PATTERN_DEFAULT_SYMBOLS: NumberSymbols = NumberSymbols {
 ///
 /// A `,` in a pattern is a grouping place. A locale with no monetary
 /// grouping separator (POSIX — the importer's default — `ar_SA`, `kab_DZ`)
-/// reads it as `,`. format_num_pattern 0.9 accepted *any* character there,
+/// reads it as `,`. `format_num_pattern` 0.9 accepted *any* character there,
 /// so `0.01` under `#,##0.00` read as `1`; 1.0 skips the place, which would
 /// reject `1,234.56` outright (#3295).
 fn pattern_symbols(locale: Locale) -> NumberSymbols {
@@ -225,7 +225,7 @@ pub enum AmountFormat {
     Format(NumberFormat),
 }
 
-// Do not replace with `format_num_pattern::core::parse_sym`: its `clean_num` strips post-decimal
+// Do not replace with `format_num_pattern::parse_sym` (`core::parse_sym` before 1.0): its `clean_num` strips post-decimal
 // leading zeros, so "0.00" fails and "0.01" silently parses as 0.1. See issue #972.
 fn parse_with_symbols(s: &str, sym: &NumberSymbols) -> Result<Decimal, rust_decimal::Error> {
     let mut buf = String::with_capacity(s.len());
@@ -299,7 +299,12 @@ impl AmountFormat {
 
         let value: Decimal = match self {
             Self::Symbols(number_symbols) => parse_with_symbols(to_parse, number_symbols)
-                .with_context(|| format!("unable to parse using symbols: {number_symbols:?}"))?,
+                .with_context(|| {
+                    format!(
+                        "not a number with decimal separator {:?}",
+                        number_symbols.decimal_sep
+                    )
+                })?,
             // A pattern must match the whole cell (format_num_pattern 1.0;
             // 0.9 ignored whatever followed the pattern). Retry without
             // trailing whitespace, so `"5.00 "` and the `"5.00 "` left by
@@ -314,7 +319,9 @@ impl AmountFormat {
                         Err(e)
                     }
                 })
-                .with_context(|| format!("unable to parse using given format: {number_format}"))?,
+                .with_context(|| {
+                    format!("does not match amount_format {number_format} (it must cover the whole cell)")
+                })?,
         };
 
         // Parens negation and trailing-minus are mutually exclusive (the latter
@@ -360,7 +367,7 @@ impl AmountFormat {
             Self::Format(number_format) => {
                 fmt_to(amount, number_format, &mut out).with_context(|| {
                     format!("unable to format {amount} using pattern {number_format}")
-                })?
+                })?;
             }
         }
         Ok(out)

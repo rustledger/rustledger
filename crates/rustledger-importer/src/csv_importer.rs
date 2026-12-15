@@ -698,9 +698,10 @@ impl CsvImporter {
 
         let amount_str = self.get_column(record, amount_col, header_map)?;
 
+        // The whole chain, so the row warning names the cell and the pattern.
         amount_format
             .parse(amount_str)
-            .context("Failed to parse amount")
+            .map_err(|e| anyhow::anyhow!("Failed to parse amount {amount_str:?}: {e:#}"))
     }
 }
 

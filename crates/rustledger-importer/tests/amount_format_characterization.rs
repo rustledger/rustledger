@@ -138,9 +138,7 @@ fn compile(
         amount_format: pattern.map(str::to_string),
         ..CsvConfig::default()
     };
-    config
-        .compile_amount_format()
-        .map_err(|e| format!("{:#}", e))
+    config.compile_amount_format().map_err(|e| format!("{e:#}"))
 }
 
 fn parse_result(format: &rustledger_importer::config::AmountFormat, input: &str) -> String {

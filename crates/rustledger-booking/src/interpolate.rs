@@ -451,16 +451,22 @@ fn quantize_to_exponent(value: Decimal, exponent: i64) -> Option<Decimal> {
 /// #2034.
 #[cfg(test)]
 fn round_interpolated(residual: Decimal, tolerance: Option<Decimal>) -> Decimal {
-    round_interpolated_bounded(residual, tolerance, tolerance)
+    let bound = tolerance.unwrap_or_default().abs();
+    round_interpolated_bounded(residual, tolerance, |quantized| {
+        residual
+            .checked_add(quantized)
+            .is_some_and(|left| left.abs() <= bound)
+    })
 }
 
-/// `round_interpolated` (test-only) on the grid of `tolerance`, keeping the quantized
-/// amount only while it stays within `bound`, the tolerance the validator
-/// checks (see the guard at the end).
+/// `round_interpolated` (test-only) on the grid of `tolerance`, keeping the
+/// quantized amount only when `keep` accepts it: when the residual it leaves
+/// is within the tolerance the balance check will apply (see the guard at the
+/// end). `keep` is called only when quantizing changed the number.
 fn round_interpolated_bounded(
     residual: Decimal,
     tolerance: Option<Decimal>,
-    bound: Option<Decimal>,
+    keep: impl FnOnce(Decimal) -> bool,
 ) -> Decimal {
     let interpolated = -residual;
     // Beancount guards with a truthiness test (`if tolerance:`), so an absent
@@ -481,35 +487,70 @@ fn round_interpolated_bounded(
     let Some(quantized) = quantize_to_exponent(interpolated, exponent) else {
         return interpolated;
     };
-    // The grid's tolerance is rounded to NEAREST (`interpolation_tolerances`);
-    // the validator checks one rounded DOWN (#2582). They differ only for a
-    // tolerance needing more digits than a `Decimal` holds, by at most a unit
-    // in the 28th place, and on such a grid the quantized amount can miss the
-    // floor by that unit: under multiplier 0.25 the cash solved to
-    // `-2.005…` and cents gave `-2.00`, a residual of `0.005` against
-    // `0.0049999…9` (E3001 on a number nobody wrote, #2582 review). Keep the
-    // quantized amount only within `bound`, the floored tolerance itself; else
-    // book the exact amount, which balances. Inferring "rounded" from a
-    // tolerance's scale was wrong both ways (#2582 review, round 4). Where
-    // the two are the same tolerance this never fires: half a unit of
-    // `2 x tolerance`'s last digit is at most the tolerance.
-    let bound = bound.unwrap_or(tolerance).abs();
-    match quantized.checked_sub(interpolated) {
-        Some(error) if error.abs() <= bound => quantized,
-        _ => interpolated,
+    if quantized == interpolated {
+        return quantized;
+    }
+    // The guard (#2591): keep the quantized amount only while the residual it
+    // leaves is within the tolerance the balance check will apply, else book
+    // the exact amount, which balances. An `E3001` must never land on a number
+    // the author did not write.
+    //
+    // The grid and the check part ways in three places, and each was such an
+    // `E3001`:
+    //
+    // * The grid's tolerance is rounded to NEAREST, the check's DOWN; they
+    //   differ only past a `Decimal`'s digits, by a unit in the 28th place
+    //   (#2582 review: `-2.005…` quantized to `-2.00` against `0.0049999…9`).
+    // * The grid comes from the transaction as written (`prepare`, #2465); the
+    //   check computes its tolerance on the BOOKED transaction, which counts a
+    //   number whose currency booking read off the account's balance
+    //   (`Assets:Cash  -12.3456`, #2465; `@ 1.25 USD`, #3413) and leaves out
+    //   every interpolated posting (#3414). Under `*:0.005` the grid of USD
+    //   is the `*` default, cents, and `12.3456` rounds to `12.35`, but the
+    //   check's USD tolerance is `-12.3456`'s own `0.00005`.
+    // * A number solved through a price or cost (`@ 1.25 USD`) is quantized in
+    //   its own currency, but the residual lands in the price's, scaled by it.
+    //
+    // So `keep` judges the residual in the currency it lands in against the
+    // balance check's own tolerance (`ToleranceLookup::bound`).
+    //
+    // Deliberately not beancount (3.2.3), which keeps the quantized amount
+    // whatever it leaves and then rejects its own auto-posting ("Transaction
+    // does not balance: (0.0044 USD)"). docs/reference/compatibility.md, B-20.
+    if keep(quantized) {
+        quantized
+    } else {
+        interpolated
     }
 }
 
+/// Whether `left`, the residual a quantized amount leaves, is within
+/// `bound`: the balance check's test (`|residual| <= tolerance`, with no
+/// tolerance meaning an exact balance).
+fn within(left: Option<Decimal>, bound: Option<Decimal>) -> bool {
+    left.is_some_and(|left| left.abs() <= bound.unwrap_or_default().abs())
+}
+
 /// The tolerances interpolation rounds with: the grid it quantizes to, and the
-/// bound a quantized amount must stay within (the tolerance the validator
-/// checks). A plain map is both; booking passes
-/// [`crate::InterpolationTolerances`], whose grid is rounded to nearest and
-/// whose bound is rounded down (#2582).
+/// bound the residual a quantized amount leaves must stay within. A plain map
+/// is both; booking passes [`BookingTolerances`], whose grid comes from the
+/// transaction as written and whose bound is the balance check's tolerance on
+/// the booked transaction (#2591).
 pub trait ToleranceLookup {
     /// The tolerance whose `2 x` last digit is the rounding grid.
     fn grid(&self, currency: &Currency) -> Option<Decimal>;
-    /// The tolerance a quantized amount must stay within.
-    fn bound(&self, currency: &Currency) -> Option<Decimal>;
+    /// The tolerance the residual a quantized amount leaves in `currency`
+    /// must stay within. `booked` is the transaction being interpolated, every
+    /// posting solved so far flagged ([`rustledger_core::Posting::interpolated`]);
+    /// `cache` keeps what is computed from it for the next lookup, which a
+    /// later fill cannot change (it only fills an elided posting, which has no
+    /// number for the tolerance to read).
+    fn bound(
+        &self,
+        currency: &Currency,
+        booked: &Transaction,
+        cache: &mut Option<rustc_hash::FxHashMap<Currency, Decimal>>,
+    ) -> Option<Decimal>;
 }
 
 impl<S: std::hash::BuildHasher> ToleranceLookup
@@ -518,22 +559,47 @@ impl<S: std::hash::BuildHasher> ToleranceLookup
     fn grid(&self, currency: &Currency) -> Option<Decimal> {
         self.get(currency).copied()
     }
-    fn bound(&self, currency: &Currency) -> Option<Decimal> {
+    fn bound(
+        &self,
+        currency: &Currency,
+        _booked: &Transaction,
+        _cache: &mut Option<rustc_hash::FxHashMap<Currency, Decimal>>,
+    ) -> Option<Decimal> {
         self.get(currency).copied()
     }
 }
 
-impl ToleranceLookup for crate::InterpolationTolerances {
+/// Booking's tolerances: the grid of [`crate::InterpolationTolerances`], and the
+/// balance check's own tolerance under `options` as the bound.
+pub struct BookingTolerances<'a> {
+    tolerances: &'a crate::InterpolationTolerances,
+    options: &'a crate::ToleranceOptions<'a>,
+}
+
+impl ToleranceLookup for BookingTolerances<'_> {
     fn grid(&self, currency: &Currency) -> Option<Decimal> {
-        self.grid
+        let tolerances = self.tolerances;
+        tolerances
+            .grid
             .as_ref()
-            .unwrap_or(&self.bound)
+            .unwrap_or(&tolerances.written)
             .get(currency)
             .copied()
-            .or(self.default)
+            .or(tolerances.default)
     }
-    fn bound(&self, currency: &Currency) -> Option<Decimal> {
-        self.bound.get(currency).copied().or(self.default)
+    /// The canonical [`crate::transaction_tolerances`] of `booked`, which is
+    /// what the balance check computes on the booked transaction: a posting
+    /// still to be solved has no number to count, and a solved one is flagged
+    /// and left out.
+    fn bound(
+        &self,
+        currency: &Currency,
+        booked: &Transaction,
+        cache: &mut Option<rustc_hash::FxHashMap<Currency, Decimal>>,
+    ) -> Option<Decimal> {
+        let tolerances =
+            cache.get_or_insert_with(|| crate::transaction_tolerances(booked, self.options));
+        crate::balance_check_tolerance(tolerances, self.options, currency)
     }
 }
 
@@ -866,7 +932,10 @@ fn currency_slots(posting: &rustledger_core::Posting) -> (Option<Slot<'_>>, Slot
 /// different currency, because step 1 outranks step 2. The LSP's inlay hints
 /// (`rustledger-lsp/src/handlers/inlay_hints.rs`) are the one consumer of the
 /// free function that sees unbooked input, and document that they show no
-/// hint in that case.
+/// hint in that case. A posting with no units beside a price or cost
+/// (`Assets:Cash  @ 1.25 USD`, #3413) is always that case: only step 2 can
+/// name its currency, so the free function refuses it, and the hint that used
+/// to show it solved in the price currency (`-500 USD`) is gone.
 ///
 /// Tolerances must still be inferred from the transaction as WRITTEN, before
 /// this fills anything in: beancount's tolerance for the posting's precision
@@ -1406,7 +1475,7 @@ pub fn interpolate_with_tolerances(
     tolerance_options: &crate::ToleranceOptions<'_>,
 ) -> Result<InterpolationResult, InterpolationError> {
     let tolerances = crate::interpolation_tolerances(transaction, tolerance_options);
-    interpolate_with_interpolation_tolerances(transaction, &tolerances)
+    interpolate_with_interpolation_tolerances(transaction, &tolerances, tolerance_options)
 }
 
 /// [`interpolate`], quantizing against a tolerance map the caller supplies.
@@ -1566,25 +1635,42 @@ pub fn interpolate_in_place<S: std::hash::BuildHasher>(
         .map(|((filled, residuals), _)| (filled, residuals.into_map()))
 }
 
-/// [`interpolate_in_place`] with booking's grid and bound (#2582), handing
+/// [`interpolate_in_place`] with booking's grid and bound (#2582, #2591):
+/// `tolerances` from the transaction as written, `options` the ledger's. Hands
 /// back the [`Rollback`] so a caller that does more fallible work afterwards —
 /// `apply`, in `book_interpolate_apply` — can put the transaction back if its
 /// own step fails.
 pub fn interpolate_in_place_undoable_with(
     transaction: &mut Transaction,
     tolerances: &crate::InterpolationTolerances,
+    options: &crate::ToleranceOptions<'_>,
 ) -> Result<Rollback, InterpolationError> {
-    interpolate_capturing(transaction, tolerances).map(|(_, rollback)| rollback)
+    interpolate_capturing(
+        transaction,
+        &BookingTolerances {
+            tolerances,
+            options,
+        },
+    )
+    .map(|(_, rollback)| rollback)
 }
 
-/// [`interpolate_with_tolerance_map`] with booking's grid and bound (#2582).
+/// [`interpolate_with_tolerance_map`] with booking's grid and bound (#2582,
+/// #2591), as [`interpolate_in_place_undoable_with`].
 pub fn interpolate_with_interpolation_tolerances(
     transaction: &Transaction,
     tolerances: &crate::InterpolationTolerances,
+    options: &crate::ToleranceOptions<'_>,
 ) -> Result<InterpolationResult, InterpolationError> {
     let mut owned = transaction.clone();
-    let (filled_indices, residuals) =
-        interpolate_capturing(&mut owned, tolerances).map(|(found, _)| found)?;
+    let (filled_indices, residuals) = interpolate_capturing(
+        &mut owned,
+        &BookingTolerances {
+            tolerances,
+            options,
+        },
+    )
+    .map(|(found, _)| found)?;
     Ok(InterpolationResult {
         transaction: owned,
         filled_indices,
@@ -1647,6 +1733,9 @@ fn interpolate_inner(
     rollback: &mut Rollback,
 ) -> Result<(Vec<usize>, Residuals), InterpolationError> {
     let mut filled_indices = Vec::new();
+    // The balance check's tolerances on the booked transaction, computed the
+    // first time a quantized amount needs judging (`ToleranceLookup::bound`).
+    let mut bound_cache = None;
     // Fills whose RESIDUAL was already exactly zero, as opposed to fills that
     // merely quantized to zero. Beancount treats the two differently and so
     // does the prune at the end of this function — see it for why.
@@ -2043,6 +2132,9 @@ fn interpolate_inner(
                 // not the units': solving the number in the price currency
                 // booked `-500 USD @ 1.25 USD` where beancount books
                 // `-400.000 EUR @ 1.25 USD` from the account's EUR (#3413).
+                // The LSP's inlay hints, which call this with no balances, so
+                // show no hint for such a posting where they showed that wrong
+                // `-500 USD` (`rustledger-lsp/src/handlers/inlay_hints.rs`).
                 if posting.price.is_some() {
                     return Err(InterpolationError::CannotInferCurrency {
                         account: posting.account.clone(),
@@ -2443,7 +2535,12 @@ fn interpolate_inner(
             let interpolated = round_interpolated_bounded(
                 residual,
                 tolerances.grid(&weight_currency),
-                tolerances.bound(&weight_currency),
+                |quantized| {
+                    within(
+                        residual.checked_add(quantized),
+                        tolerances.bound(&weight_currency, transaction, &mut bound_cache),
+                    )
+                },
             );
             if residual.is_zero() {
                 zero_residual_fills.insert(idx);
@@ -2471,11 +2568,16 @@ fn interpolate_inner(
                 currency: weight_currency,
             });
         };
-        let interpolated = round_interpolated_bounded(
-            quotient,
-            tolerances.grid(&units_currency),
-            tolerances.bound(&units_currency),
-        );
+        let interpolated =
+            round_interpolated_bounded(quotient, tolerances.grid(&units_currency), |quantized| {
+                // The residual lands in the price or cost currency, scaled.
+                within(
+                    quantized
+                        .checked_mul(multiplier)
+                        .and_then(|weight| residual.checked_add(weight)),
+                    tolerances.bound(&weight_currency, transaction, &mut bound_cache),
+                )
+            });
         if quotient.is_zero() {
             zero_residual_fills.insert(idx);
         }
@@ -2527,7 +2629,12 @@ fn interpolate_inner(
             let interpolated = round_interpolated_bounded(
                 *first_residual,
                 tolerances.grid(first_currency),
-                tolerances.bound(first_currency),
+                |quantized| {
+                    within(
+                        first_residual.checked_add(quantized),
+                        tolerances.bound(first_currency, transaction, &mut bound_cache),
+                    )
+                },
             );
             if first_residual.is_zero() {
                 zero_residual_fills.insert(idx);
@@ -2544,11 +2651,13 @@ fn interpolate_inner(
             // Add new postings for remaining currencies
             for (currency, residual) in non_zero_residuals.iter().skip(1) {
                 let mut new_posting = original_posting.clone();
-                let interpolated = round_interpolated_bounded(
-                    *residual,
-                    tolerances.grid(currency),
-                    tolerances.bound(currency),
-                );
+                let interpolated =
+                    round_interpolated_bounded(*residual, tolerances.grid(currency), |quantized| {
+                        within(
+                            residual.checked_add(quantized),
+                            tolerances.bound(currency, transaction, &mut bound_cache),
+                        )
+                    });
                 if residual.is_zero() {
                     zero_residual_fills.insert(transaction.postings.len());
                 }
@@ -2582,7 +2691,12 @@ fn interpolate_inner(
                     let interpolated = round_interpolated_bounded(
                         *residual,
                         tolerances.grid(currency),
-                        tolerances.bound(currency),
+                        |quantized| {
+                            within(
+                                residual.checked_add(quantized),
+                                tolerances.bound(currency, transaction, &mut bound_cache),
+                            )
+                        },
                     );
                     if residual.is_zero() {
                         zero_residual_fills.insert(*idx);

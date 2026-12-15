@@ -164,15 +164,21 @@ pub fn transaction_tolerances(
     tolerances_rounded(txn, opts, ToleranceRounding::Down).0
 }
 
-/// The tolerances interpolation rounds with (#2582): `bound`, the balance
-/// check's ([`transaction_tolerances`], rounded down), which a quantized
-/// amount must stay within, and the grid it quantizes to, rounded to nearest.
-/// `grid` is `None` when no tolerance needed rounding, so it IS `bound`, which
-/// is every ordinary transaction: the second computation is paid only by one
-/// with a tolerance past `Decimal`'s digits.
+/// The tolerances interpolation rounds with (#2582): the grid a solved
+/// number is quantized to, from the transaction AS WRITTEN (see
+/// `BookingEngine::prepare` for why). Whether the quantized amount is kept is
+/// judged against the balance check's own tolerance on the booked
+/// transaction instead ([`balance_check_tolerance`], #2591).
+///
+/// The grid is `written`, the balance check's computation
+/// ([`transaction_tolerances`], rounded down) on the written transaction,
+/// unless a tolerance needed more digits than a `Decimal` holds: then it is
+/// `grid`, the same computation rounded to nearest. `grid` is `None` for
+/// every ordinary transaction, so only such a one pays for the second
+/// computation.
 #[derive(Debug, Clone)]
 pub(crate) struct InterpolationTolerances {
-    pub(crate) bound: FxHashMap<rustledger_core::Currency, Decimal>,
+    pub(crate) written: FxHashMap<rustledger_core::Currency, Decimal>,
     pub(crate) grid: Option<FxHashMap<rustledger_core::Currency, Decimal>>,
     /// The `*` of `option "inferred_tolerance_default"`, for a currency the
     /// transaction as written does not mention, so neither map holds it: one
@@ -180,6 +186,29 @@ pub(crate) struct InterpolationTolerances {
     /// in EUR, #3413). Beancount's tolerance map answers every lookup with the
     /// `*` default, so it rounds such a number to that grid too.
     pub(crate) default: Option<Decimal>,
+}
+
+/// The tolerance the balance check will give `currency` on the transaction
+/// booking produces, from `booked`, [`transaction_tolerances`] of the
+/// transaction being interpolated with every posting solved so far flagged
+/// (and so left out, #3414).
+///
+/// A currency `booked` does not list is one no posting mentions yet: the
+/// posting being solved will, and [`transaction_tolerances`] gives a
+/// mentioned currency with no tolerance of its own its named
+/// `inferred_tolerance_default`, else the `*` one, else none (an exact
+/// balance).
+pub(crate) fn balance_check_tolerance(
+    booked: &FxHashMap<rustledger_core::Currency, Decimal>,
+    opts: &ToleranceOptions<'_>,
+    currency: &rustledger_core::Currency,
+) -> Option<Decimal> {
+    booked.get(currency).copied().or_else(|| {
+        opts.defaults
+            .get(currency.as_str())
+            .or_else(|| opts.defaults.get("*"))
+            .copied()
+    })
 }
 
 /// The tolerances booking interpolates with: see [`InterpolationTolerances`].
@@ -195,10 +224,10 @@ pub(crate) fn interpolation_tolerances(
     txn: &Transaction,
     opts: &ToleranceOptions<'_>,
 ) -> InterpolationTolerances {
-    let (bound, rounded) = tolerances_rounded(txn, opts, ToleranceRounding::Down);
+    let (written, rounded) = tolerances_rounded(txn, opts, ToleranceRounding::Down);
     let grid = rounded.then(|| tolerances_rounded(txn, opts, ToleranceRounding::Nearest).0);
     InterpolationTolerances {
-        bound,
+        written,
         grid,
         default: opts.defaults.get("*").copied(),
     }

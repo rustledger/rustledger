@@ -3311,6 +3311,7 @@ impl BookingEngine {
         txn: &Transaction,
         booked: &Transaction,
         tolerances: &crate::InterpolationTolerances,
+        options: &crate::ToleranceOptions<'_>,
     ) -> Result<Option<Transaction>, BookingError> {
         let in_booked: smallvec::SmallVec<[usize; 2]> = booked
             .postings
@@ -3322,8 +3323,9 @@ impl BookingEngine {
         if in_booked.is_empty() {
             return Ok(None);
         }
-        let solved =
-            crate::interpolate::interpolate_with_interpolation_tolerances(booked, tolerances)?;
+        let solved = crate::interpolate::interpolate_with_interpolation_tolerances(
+            booked, tolerances, options,
+        )?;
         let mut written = txn.clone();
         let targets = written
             .postings
@@ -3523,7 +3525,11 @@ impl BookingEngine {
         // Fast path, as in `book_and_interpolate_with_gains`: with no cost
         // specs `book` is an identity, so interpolate the transaction itself.
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
-            let undo = crate::interpolate::interpolate_in_place_undoable_with(txn, tolerances)?;
+            let undo = crate::interpolate::interpolate_in_place_undoable_with(
+                txn,
+                tolerances,
+                &self.tolerance.options(),
+            )?;
             let residual_zero = undo.residual_zero();
             if let Err(e) = self.apply(txn) {
                 undo.restore(txn);
@@ -3539,16 +3545,24 @@ impl BookingEngine {
         // that and commit only once apply has succeeded. Nothing needs undoing
         // — `txn` is not touched until the end.
         let mut booked = self.book_with_live(txn, cost_currencies)?;
-        if let Some(written) = Self::with_solved_units(txn, &booked.transaction, tolerances)? {
+        if let Some(written) = Self::with_solved_units(
+            txn,
+            &booked.transaction,
+            tolerances,
+            &self.tolerance.options(),
+        )? {
             booked = self.book_with_live(&written, cost_currencies)?;
         }
         let mut candidate = booked.transaction;
         mark_unsolved_costs(&mut candidate, self.mark_interpolated);
         // The verdict is of `candidate` as interpolated, which is what `txn`
         // becomes: nothing writes to it after this.
-        let residual_zero =
-            crate::interpolate::interpolate_in_place_undoable_with(&mut candidate, tolerances)?
-                .residual_zero();
+        let residual_zero = crate::interpolate::interpolate_in_place_undoable_with(
+            &mut candidate,
+            tolerances,
+            &self.tolerance.options(),
+        )?
+        .residual_zero();
         self.apply(&candidate)?;
         // The reductions without a sale price, now that interpolation has
         // solved the rest of the transaction: sales, transfers, or neither
@@ -3613,21 +3627,29 @@ impl BookingEngine {
         // provably identical to `interpolate(txn)`. Interpolate the original
         // directly, skip the clone, and return no gains (an empty `Vec` does not
         // allocate).
+        let options = self.tolerance.options();
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
             return Ok((
-                crate::interpolate::interpolate_with_interpolation_tolerances(txn, &tolerances)?,
+                crate::interpolate::interpolate_with_interpolation_tolerances(
+                    txn,
+                    &tolerances,
+                    &options,
+                )?,
                 Vec::new(),
             ));
         }
         // First book (fill in costs + compute gains), then interpolate amounts.
         let mut booked = self.book_with(txn, &cost_currencies)?;
-        if let Some(written) = Self::with_solved_units(txn, &booked.transaction, &tolerances)? {
+        if let Some(written) =
+            Self::with_solved_units(txn, &booked.transaction, &tolerances, &options)?
+        {
             booked = self.book_with(&written, &cost_currencies)?;
         }
         mark_unsolved_costs(&mut booked.transaction, self.mark_interpolated);
         let result = crate::interpolate::interpolate_with_interpolation_tolerances(
             &booked.transaction,
             &tolerances,
+            &options,
         )?;
         // Sales without a sale price, as `book_interpolate_apply` classifies
         // them (#3358). One it cannot attribute is left out here: this entry
@@ -4120,7 +4142,7 @@ fn pre_book_general(
     }
     let tolerances = crate::interpolation_tolerances(txn, tolerance);
     let marked = mark_unsolved_numbers(txn, mark_interpolated);
-    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances) {
+    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances, tolerance) {
         Ok(undo) => PreBookStage::Interpolated { undo, marked },
         Err(e) => {
             if marked {

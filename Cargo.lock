@@ -3138,6 +3138,7 @@ dependencies = [
  "anyhow",
  "csv",
  "format_num_pattern",
+ "insta",
  "jiff",
  "proptest",
  "regex",

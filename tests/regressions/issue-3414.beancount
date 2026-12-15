@@ -1,0 +1,21 @@
+; Issue: https://github.com/rustledger/rustledger/issues/3414
+; Description: With `tolerance_multiplier` below 0.5, an auto-posting quantized
+;              to the `inferred_tolerance_default` grid (41.6625 -> 41.662 EUR)
+;              failed E3001 (residual -0.0005 EUR): the balance check counted
+;              the auto-posting's own three places (0.001 x 0.4 = 0.0004) where
+;              beancount leaves an interpolated posting out of the tolerance,
+;              so EUR keeps the 0.001 default.
+; Expected: No errors, the auto-posting booked as 41.662 EUR (bean-check and
+;           bean-query, beancount 3.2.3).
+; ASSERT: no_errors
+; ASSERT: query "SELECT str(number) WHERE account = 'Expenses:Travel'" contains "41.662"
+
+option "inferred_tolerance_default" "*:0.001"
+option "tolerance_multiplier" "0.4"
+
+2024-01-01 open Assets:Cash
+2024-01-01 open Expenses:Travel
+
+2024-01-02 * "Hotel"
+  Assets:Cash        -11.11 USD @ 3.75 EUR
+  Expenses:Travel

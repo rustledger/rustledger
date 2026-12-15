@@ -1088,6 +1088,34 @@ mod tolerance_tests {
         assert_eq!(t.len(), 1);
     }
 
+    /// An interpolated posting widens nothing and so leaves its currency to
+    /// the `*` default, as beancount's `infer_tolerances` skips an
+    /// `__automatic__` posting (#3414): the booked `41.662 EUR` would give
+    /// EUR `0.001 x 0.4 = 0.0004`, below the `0.0005` it was rounded by.
+    #[test]
+    fn test_calculate_tolerances_skips_interpolated_posting() {
+        let opts = ValidationOptions {
+            tolerance_multiplier: dec!(0.4),
+            inferred_tolerance_default: std::iter::once(("*".to_string(), dec!(0.001))).collect(),
+            ..ValidationOptions::default()
+        };
+        let mut auto = Posting::new("Expenses:Travel", Amount::new(dec!(41.662), "EUR"));
+        let txn = |auto: Posting| {
+            mk_txn(vec![
+                Posting::new("Assets:Cash", Amount::new(dec!(-11.11), "USD")).with_price(
+                    rustledger_core::PriceAnnotation::unit(Amount::new(dec!(3.75), "EUR")),
+                ),
+                auto,
+            ])
+        };
+        let written = calculate_tolerances(&txn(auto.clone()), &opts);
+        assert_eq!(written.get(&cur("EUR")), Some(&dec!(0.0004)));
+        auto.interpolated = true;
+        let booked = calculate_tolerances(&txn(auto), &opts);
+        assert_eq!(booked.get(&cur("EUR")), Some(&dec!(0.001)));
+        assert_eq!(booked.get(&cur("USD")), Some(&dec!(0.004)));
+    }
+
     #[test]
     fn tolerance_cost_inferred_is_units_quantum_times_mult_times_cost() {
         // infer_from_cost: 10.00 STK {2.00 USD}

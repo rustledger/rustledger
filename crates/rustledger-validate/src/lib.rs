@@ -4129,6 +4129,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     })
                     .with_synthesized_posting(Posting {
                         account: "Expenses:Drinks".into(),
@@ -4139,6 +4140,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     }),
             ),
         ];
@@ -4174,6 +4176,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     }),
             ),
         ];
@@ -4205,6 +4208,7 @@ mod tests {
             meta: Default::default(),
             comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
+            interpolated: false,
         };
 
         let directives = vec![
@@ -4252,6 +4256,7 @@ mod tests {
             meta: Default::default(),
             comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
+            interpolated: false,
         };
 
         let directives = vec![
@@ -5527,6 +5532,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     },
                     Posting::new("Equity:Opening", Amount::new(dec!(-100), "USD")),
                 ],

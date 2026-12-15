@@ -94,3 +94,4 @@ When adding a test from a new issue:
 | [#521](https://github.com/rustledger/rustledger/issues/521) | currency_accounts should use cost/price currency | Fixed |
 | [#532](https://github.com/rustledger/rustledger/issues/532) | BQL regex case-insensitive matching | Fixed |
 | [#593](https://github.com/rustledger/rustledger/issues/593) | BQL cost() and value() functions | Fixed |
+| [#3414](https://github.com/rustledger/rustledger/issues/3414) | Rounded auto-posting under a `tolerance_multiplier` below 0.5 | Fixed |

@@ -197,6 +197,7 @@ mod tests {
                         meta: Default::default(),
                         comments: crate::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     }),
                     crate::Spanned::synthesized(Posting {
                         account: "Assets:Cash".into(),
@@ -207,6 +208,7 @@ mod tests {
                         meta: Default::default(),
                         comments: crate::PostingComments::new(),
                         booking: Default::default(),
+                        interpolated: false,
                     }),
                 ],
             }),
@@ -397,6 +399,7 @@ mod tests {
                     meta: posting_meta.into(),
                     comments: crate::PostingComments::new(),
                     booking: Default::default(),
+                    interpolated: false,
                 })],
             }),
             // Price directive carrying both AAPL (base) and SGD (amount).

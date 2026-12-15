@@ -3337,6 +3337,10 @@ impl BookingEngine {
                 .and_then(|p| p.units.clone())
             {
                 posting.units = Some(units);
+                // Solved, not written: booking copies the flag to every lot
+                // it splits the posting into (#3414). With marks on, `txn`
+                // came flagged already.
+                posting.interpolated = true;
             }
         }
         Ok(Some(written))
@@ -3588,9 +3592,13 @@ impl BookingEngine {
         } = self.prepare(txn)?;
         let txn = resolved.as_ref().unwrap_or(txn);
         // Marked after `prepare`, as in `book_interpolate_apply_marked`, and
-        // on a copy, so the caller's transaction is never touched.
+        // on a copy, so the caller's transaction is never touched. Only the
+        // plugin-visible key needs the copy: the flag (#3414) is set by
+        // interpolation on every posting it solves, by `with_solved_units`
+        // on an elided-units sale, and by `mark_unsolved_costs` on a solved
+        // `{}`, all on transactions this function already owns.
         let marked_copy;
-        let txn = if has_unsolved_numbers(txn) {
+        let txn = if self.mark_interpolated && has_unsolved_numbers(txn) {
             let mut copy = txn.clone();
             mark_unsolved_numbers(&mut copy, self.mark_interpolated);
             marked_copy = copy;
@@ -7605,6 +7613,76 @@ mod tests {
                 .with_synthesized_posting(Posting::auto("Assets:Cash"));
             assert!(engine.book_interpolate_apply(&mut refused).is_err());
             assert!(flagged(&refused).is_empty(), "marks {marks}");
+        }
+    }
+
+    /// `book_and_interpolate_with_gains` copies a transaction to mark it only
+    /// when plugins will read the key, yet flags the same postings as
+    /// `book_interpolate_apply` with marks off or on (#3414): interpolation
+    /// flags what it solves, `with_solved_units` an elided-units sale and
+    /// `mark_unsolved_costs` a solved `{}`.
+    #[test]
+    fn test_book_and_interpolate_with_gains_flags_as_apply_marks_off_or_on() {
+        let lot = || {
+            CostSpec::empty()
+                .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(10) })
+                .with_currency("USD")
+        };
+        let mut elided_sale = Posting::new("Assets:Stock", Amount::new(dec!(0), "AAA"))
+            .with_cost(lot())
+            .with_price(PriceAnnotation::unit(usd(dec!(15.00))));
+        elided_sale.units = Some(IncompleteAmount::CurrencyOnly("AAA".into()));
+        let shapes = [
+            Transaction::new(date(2024, 1, 3), "units")
+                .with_synthesized_posting(Posting::new("Expenses:Food", usd(dec!(3.00))))
+                .with_synthesized_posting(Posting::auto("Assets:Bank")),
+            Transaction::new(date(2024, 1, 3), "price")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Eur", Amount::new(dec!(10.00), "EUR")).with_price(
+                        PriceAnnotation {
+                            kind: rustledger_core::PriceKind::Unit,
+                            amount: Some(IncompleteAmount::CurrencyOnly("USD".into())),
+                        },
+                    ),
+                )
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-12.00)))),
+            Transaction::new(date(2024, 1, 3), "cost")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Other", Amount::new(dec!(3), "BBB"))
+                        .with_cost(CostSpec::empty().with_currency("USD")),
+                )
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-30.00)))),
+            Transaction::new(date(2024, 1, 3), "split")
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(10.00))))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Eur",
+                    Amount::new(dec!(5.00), "EUR"),
+                ))
+                .with_synthesized_posting(Posting::auto("Equity:Open")),
+            Transaction::new(date(2024, 1, 3), "elided sale")
+                .with_synthesized_posting(elided_sale)
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(30.00))))
+                .with_synthesized_posting(Posting::new("Income:Gains", usd(dec!(-10.00)))),
+        ];
+        for marks in [false, true] {
+            let mut engine = BookingEngine::new().with_interpolated_marks(marks);
+            let buy = Transaction::new(date(2024, 1, 2), "buy")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Stock", Amount::new(dec!(3), "AAA")).with_cost(lot()),
+                )
+                .with_synthesized_posting(Posting::auto("Assets:Bank"));
+            book_marked(&mut engine, buy);
+            for txn in &shapes {
+                let (result, _) = engine.book_and_interpolate_with_gains(txn).expect("books");
+                let applied = flagged(&book_marked(&mut engine.clone(), txn.clone()));
+                assert!(!applied.is_empty(), "{}: marks {marks}", txn.narration);
+                assert_eq!(
+                    flagged(&result.transaction),
+                    applied,
+                    "{}: marks {marks}",
+                    txn.narration
+                );
+            }
         }
     }
 

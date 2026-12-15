@@ -1634,6 +1634,13 @@ pub fn interpolate_with_tolerance_map<S: std::hash::BuildHasher>(
 /// makes this write to, or refuse, such a transaction must narrow
 /// `is_simple`; its debug-build drift guard runs this on every transaction it
 /// admits and fails on any difference.
+///
+/// Every posting whose units, price or cost number it solves comes back with
+/// [`rustledger_core::Posting::interpolated`] set, which the balance check's
+/// tolerance reads (#3414), so no caller has to mark a copy first. A currency
+/// it only infers beside a written number (`42.50`, `@ 1.20`) is not a solved
+/// number and sets nothing, as beancount marks `__automatic__` only where the
+/// number was missing.
 fn interpolate_inner(
     transaction: &mut Transaction,
     tolerances: &impl ToleranceLookup,
@@ -2314,6 +2321,7 @@ fn interpolate_inner(
             label: existing.label,
             merge: existing.merge,
         }));
+        transaction.postings[idx].interpolated = true;
         // Fold the now-known cost weight into the residual so downstream
         // missing-amount solving sees a balanced cost currency.
         *residuals.slot(&currency) += total * signum;
@@ -2419,6 +2427,7 @@ fn interpolate_inner(
             Some(slot) => **slot = annotation,
             None => transaction.postings[idx].price = Some(Box::new(annotation)),
         }
+        transaction.postings[idx].interpolated = true;
         *residuals.slot(&currency) += weight;
     }
 
@@ -2444,6 +2453,7 @@ fn interpolate_inner(
                 interpolated,
                 &weight_currency,
             )));
+            transaction.postings[idx].interpolated = true;
             filled_indices.push(idx);
             // Reflect the actual interpolated amount (rounding may have moved it).
             *residuals.slot(&weight_currency) += interpolated;
@@ -2475,6 +2485,7 @@ fn interpolate_inner(
             interpolated,
             &units_currency,
         )));
+        transaction.postings[idx].interpolated = true;
         filled_indices.push(idx);
 
         // Fold back the WEIGHT the posting now contributes — the solved number
@@ -2526,6 +2537,7 @@ fn interpolate_inner(
                 interpolated,
                 first_currency,
             )));
+            transaction.postings[idx].interpolated = true;
             filled_indices.push(idx);
             *residuals.slot(first_currency) += interpolated;
 
@@ -2544,6 +2556,7 @@ fn interpolate_inner(
                     interpolated,
                     currency,
                 )));
+                new_posting.interpolated = true;
                 rollback.note_push(transaction);
                 transaction.postings.push(new_posting);
                 filled_indices.push(transaction.postings.len() - 1);
@@ -2578,6 +2591,7 @@ fn interpolate_inner(
                     transaction.postings[*idx].units = Some(IncompleteAmount::Complete(
                         Amount::new(interpolated, currency),
                     ));
+                    transaction.postings[*idx].interpolated = true;
                     filled_indices.push(*idx);
                     *residuals.slot(currency) += interpolated;
                 } else if !non_zero_residuals.is_empty() {
@@ -2586,6 +2600,7 @@ fn interpolate_inner(
                     rollback.touch(transaction, *idx);
                     transaction.postings[*idx].units =
                         Some(IncompleteAmount::Complete(Amount::zero(currency)));
+                    transaction.postings[*idx].interpolated = true;
                     filled_indices.push(*idx);
                     zero_residual_fills.insert(*idx);
                 } else if let Some(currency) = inferred_cost_currency.clone() {
@@ -2597,6 +2612,7 @@ fn interpolate_inner(
                     rollback.touch(transaction, *idx);
                     transaction.postings[*idx].units =
                         Some(IncompleteAmount::Complete(Amount::zero(&currency)));
+                    transaction.postings[*idx].interpolated = true;
                     filled_indices.push(*idx);
                     zero_residual_fills.insert(*idx);
                 } else if transaction.postings.len() == 1 {

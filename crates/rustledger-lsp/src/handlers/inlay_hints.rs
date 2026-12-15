@@ -77,8 +77,12 @@ pub fn handle_inlay_hints(
         // resolve_elided_units_currencies`, which names this site). Where the
         // engine needs the balance this errors and the transaction gets no
         // hint; it never gets a DIFFERENT one, because the other-postings step
-        // outranks the balance in the engine too. Revisit if hints start
-        // reading the booked ledger.
+        // outranks the balance in the engine too. A posting with no units
+        // beside a price or cost (`Assets:Cash  @ 1.25 USD`, #3413) only ever
+        // takes its currency from the balance, so it never gets a hint: it
+        // used to get one solved in the price currency (`-500 USD`), which
+        // booking never booked (the refusal in `interpolate_inner` names this
+        // site). Revisit if hints start reading the booked ledger.
         let Ok(filled) = interpolate(txn) else {
             continue;
         };
@@ -405,6 +409,33 @@ mod tests {
             assert!(label.contains("5.00"));
             assert!(label.contains("USD"));
         }
+    }
+
+    /// A posting with no units beside a price takes its currency from the
+    /// account's balance (#3413), which hints do not read: no hint, where one
+    /// used to show it solved in the price currency (`-500.00 USD`), a number
+    /// booking never books (beancount and booking: `-400.000 EUR`).
+    #[test]
+    fn test_inlay_hints_price_only_posting_shows_no_hint() {
+        let source = r#"2024-01-15 * "Buy"
+  Assets:Bank  500.00 USD
+  Assets:Cash  @ 1.25 USD
+"#;
+        let result = parse(source);
+        let params = InlayHintParams {
+            text_document: lsp_types::TextDocumentIdentifier {
+                uri: "file:///test.beancount".parse().unwrap(),
+            },
+            range: lsp_types::Range {
+                start: Position::new(0, 0),
+                end: Position::new(3, 0),
+            },
+            work_done_progress_params: Default::default(),
+        };
+
+        let hints = handle_inlay_hints(&params, source, &result, PositionEncoding::Utf16)
+            .unwrap_or_default();
+        assert!(hints.is_empty(), "{hints:?}");
     }
 
     #[test]

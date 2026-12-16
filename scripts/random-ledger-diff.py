@@ -65,7 +65,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -497,18 +497,42 @@ def _b4_last_digit(bc, rl) -> bool:
     which keeps a 29th where it fits (pinned by
     `crates/rustledger/tests/exact_quotient_digits_test.rs`). Rounding that
     to beancount's exponent rounds twice and can land one unit off in the
-    28th digit, as can a balance that sums it (`100 + q` can carry only 27
-    of q's digits, so the sum's own last digit is the one compared).
-    Explains a difference of at most one unit in the last place of a
-    beancount number with 25 or more significant digits."""
+    28th digit, and a balance summing several such quotients (and, as
+    `100 + q`, carrying fewer of q's digits) a few units. Explains a
+    beancount number of 25 or more significant digits that rledger's
+    matches to 25."""
     try:
         x, y = Decimal(str(bc)), Decimal(str(rl))
     except (InvalidOperation, ValueError):
         return False
     t = x.as_tuple()
-    if not isinstance(t.exponent, int) or len(t.digits) < 25:
+    if not isinstance(t.exponent, int) or len(t.digits) < 25 or not x:
         return False
-    return abs(x - y) <= Decimal(1).scaleb(t.exponent)
+    return abs(x - y) <= Decimal(1).scaleb(x.adjusted() - 24)
+
+
+#: beancount's arithmetic (the `decimal` default context).
+BC_CONTEXT = Context(prec=28)
+
+
+def _b4_rows(rows):
+    """rledger's posting rows with every number past 28 significant digits
+    rounded to 28 as beancount's context does (B-4, `_b4_last_digit`), and
+    re-sorted: the rows are paired by a sort over their numbers, and a 29th
+    digit alone must not reorder them."""
+    out = []
+    for row in rows:
+        row = list(row)
+        for i in (2, 4, 7):  # number, cost_number, price_number
+            v = row[i]
+            if isinstance(v, Decimal) and len(v.as_tuple().digits) > 28:
+                row[i] = BC_CONTEXT.plus(v)
+        out.append(tuple(row))
+    return sorted(out, key=_compat_values()._row_sort_key)
+
+
+def _compat_values():
+    return sys.modules["compat_values"]
 
 
 #: Deliberate deviations (docs/reference/compatibility.md), by ID. Each
@@ -559,6 +583,8 @@ class Python:
             found.append((f"errors:{bucket}", f"{detail}; beancount: "
                           + "; ".join(e.message.splitlines()[0][:160] for e in bc_errors[:3])))
         bc, rl = cv.beancount_postings(ref, skip), cv.rledger_postings(self.binary, main)
+        if rl is not None:
+            rl = _b4_rows(rl)
         if (bc is None) != (rl is None):
             found.append(("postings:comparable", f"beancount={bc is not None} rledger={rl is not None}"))
         elif bc is not None:

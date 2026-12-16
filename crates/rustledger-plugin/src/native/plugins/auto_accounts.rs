@@ -2,10 +2,31 @@
 
 use crate::types::{
     BalanceData, CloseData, DirectiveData, DirectiveWrapper, DocumentData, NoteData, OpenData,
-    PluginInput, PluginOp, PluginOutput,
+    PluginError, PluginInput, PluginOp, PluginOutput,
 };
 
 use super::super::{NativePlugin, RegularPlugin};
+use super::py_literal::{self, PyValue, SeqKind};
+
+fn parse_prefixes(config: &str) -> Option<Vec<String>> {
+    let PyValue::Seq(SeqKind::List, items) = py_literal::parse(config).ok()? else {
+        return None;
+    };
+    if items.is_empty() {
+        return None;
+    }
+    items
+        .into_iter()
+        .map(|item| {
+            let PyValue::Str(prefix) = item else {
+                return None;
+            };
+            // A prefix can be a root alone, so validate it with a leaf.
+            rustledger_parser::is_valid_account_name_strict(&format!("{prefix}:X"))
+                .then_some(prefix)
+        })
+        .collect()
+}
 
 /// Plugin that auto-generates Open directives for accounts used without explicit open.
 pub struct AutoAccountsPlugin;
@@ -28,6 +49,22 @@ impl NativePlugin for AutoAccountsPlugin {
     fn process(&self, input: PluginInput) -> PluginOutput {
         use std::collections::{HashMap, HashSet};
 
+        let mut ops: Vec<PluginOp> = (0..input.directives.len()).map(PluginOp::Keep).collect();
+        let prefixes = match input.config.as_deref() {
+            None => None,
+            Some(config) => {
+                let Some(prefixes) = parse_prefixes(config) else {
+                    return PluginOutput {
+                        ops,
+                        errors: vec![PluginError::error(
+                            "Invalid auto_accounts configuration: expected a nonempty list of account prefixes",
+                        )
+                        .mark_failed()],
+                    };
+                };
+                Some(prefixes)
+            }
+        };
         let mut opened_accounts: HashSet<String> = HashSet::new();
         let mut account_first_use: HashMap<String, String> = HashMap::new(); // account -> earliest date
 
@@ -105,10 +142,14 @@ impl NativePlugin for AutoAccountsPlugin {
         let accounts_to_open = accounts
             .into_iter()
             .enumerate()
-            .filter(|(_, (account, _))| !opened_accounts.contains(*account));
-
-        // Start with Keep ops for every input directive (preserves spans).
-        let mut ops: Vec<PluginOp> = (0..input.directives.len()).map(PluginOp::Keep).collect();
+            .filter(|(_, (account, _))| !opened_accounts.contains(*account))
+            .filter(|(_, (account, _))| {
+                prefixes.as_ref().is_none_or(|prefixes| {
+                    prefixes
+                        .iter()
+                        .any(|prefix| rustledger_core::is_subaccount_or_equal(account, prefix))
+                })
+            });
 
         // Insert synthesized Open directives for accounts without explicit open.
         for (index, (account, date)) in accounts_to_open {

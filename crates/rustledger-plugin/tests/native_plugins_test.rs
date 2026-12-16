@@ -3262,6 +3262,93 @@ fn test_registry_iter_all() {
 }
 
 #[test]
+fn test_auto_accounts_scoped_opens_keep_global_line_numbers() {
+    let plugin = NativePluginRegistry::global()
+        .find_regular("auto_accounts")
+        .unwrap();
+    let input = make_input_with_config(
+        vec![
+            make_close("2024-02-01", "Expenses:Food:Cafe"),
+            make_open("2024-01-01", "Expenses:Food:Home"),
+            make_transaction(
+                "2024-01-02",
+                "Test",
+                vec![
+                    ("Expenses:Foodie", "1", "USD"),
+                    ("Expenses:Food:Cafe", "1", "USD"),
+                    ("Expenses:Food", "1", "USD"),
+                    ("Assets:Cash", "-3", "USD"),
+                ],
+            ),
+            make_close("2024-02-01", "Income:Other"),
+        ],
+        "['Expenses:Food', 'Income', 'Expenses:Food']",
+    );
+    let output = plugin.process(input);
+    assert!(output.errors.is_empty());
+    assert!(matches!(
+        output.ops.as_slice(),
+        [
+            PluginOp::Keep(0),
+            PluginOp::Keep(1),
+            PluginOp::Keep(2),
+            PluginOp::Keep(3),
+            ..
+        ]
+    ));
+    let opens: Vec<_> = output.ops[4..]
+        .iter()
+        .map(|op| {
+            let PluginOp::Insert(d) = op else {
+                panic!("expected insert")
+            };
+            let DirectiveData::Open(open) = &d.data else {
+                panic!("expected open")
+            };
+            (open.account.as_str(), d.date.as_str(), d.lineno)
+        })
+        .collect();
+    assert_eq!(
+        opens,
+        [
+            ("Expenses:Food", "2024-01-02", Some(1)),
+            ("Expenses:Food:Cafe", "2024-01-02", Some(2)),
+            ("Income:Other", "2024-02-01", Some(5)),
+        ]
+    );
+}
+
+#[test]
+fn test_auto_accounts_invalid_config_keeps_input_without_opening_anything() {
+    let plugin = NativePluginRegistry::global()
+        .find_regular("auto_accounts")
+        .unwrap();
+    for config in [
+        "",
+        "[",
+        "[]",
+        "'Assets'",
+        "('Assets',)",
+        "{'Assets'}",
+        "['']",
+        "['Assets', 1]",
+        "['Assets', 'Assets:']",
+        "['assets']",
+    ] {
+        let output = plugin.process(make_input_with_config(
+            vec![make_close("2024-01-01", "Assets:Cash")],
+            config,
+        ));
+        assert!(
+            matches!(output.ops.as_slice(), [PluginOp::Keep(0)]),
+            "{config}"
+        );
+        assert_eq!(output.errors.len(), 1, "{config}");
+        assert!(output.errors[0].failed, "{config}");
+    }
+}
+
+#[test]
 fn test_auto_accounts_generates_opens() {
     use rustledger_plugin::types::*;
     use rustledger_plugin::*;

@@ -13,6 +13,14 @@
 //! Not covered, and so rejected though `literal_eval` would accept them:
 //! `\N{...}` escapes, complex numbers, and arithmetic between number literals.
 
+/// The container a sequence literal evaluates to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeqKind {
+    List,
+    Tuple,
+    Set,
+}
+
 /// A parsed Python literal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PyValue {
@@ -32,7 +40,7 @@ pub enum PyValue {
     /// A `bytes` literal.
     Bytes(Vec<u8>),
     /// A list, tuple or set.
-    Seq(Vec<Self>),
+    Seq(SeqKind, Vec<Self>),
     /// A dict, its entries in source order, repeated keys included (the
     /// caller decides, as Python does, that the last value wins).
     Dict(Vec<(Self, Self)>),
@@ -48,7 +56,7 @@ impl PyValue {
             Self::Number { zero, .. } => !zero,
             Self::Str(s) => !s.is_empty(),
             Self::Bytes(b) => !b.is_empty(),
-            Self::Seq(items) => !items.is_empty(),
+            Self::Seq(_, items) => !items.is_empty(),
             Self::Dict(entries) => !entries.is_empty(),
         }
     }
@@ -281,7 +289,7 @@ impl Parser {
         Ok(if items.is_empty() {
             PyValue::Dict(entries)
         } else {
-            PyValue::Seq(items)
+            PyValue::Seq(SeqKind::Set, items)
         })
     }
 
@@ -315,7 +323,12 @@ impl Parser {
         if close == ')' && items.len() == 1 && !saw_comma {
             return Ok(items.pop().unwrap_or(PyValue::None));
         }
-        Ok(PyValue::Seq(items))
+        let kind = if close == ']' {
+            SeqKind::List
+        } else {
+            SeqKind::Tuple
+        };
+        Ok(PyValue::Seq(kind, items))
     }
 
     fn number(&mut self) -> Result<PyValue, String> {
@@ -582,7 +595,7 @@ mod tests {
                     out
                 })
             }
-            Ok(PyValue::Seq(items)) => format!("seq{}", items.len()),
+            Ok(PyValue::Seq(_, items)) => format!("seq{}", items.len()),
             Ok(PyValue::Dict(entries)) => format!("dict{}", entries.len()),
         }
     }

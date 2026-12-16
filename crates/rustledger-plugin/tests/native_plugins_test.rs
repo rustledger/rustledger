@@ -5486,6 +5486,51 @@ fn test_sell_gains_allows_units_solved_through_the_cost_their_rounding() {
     );
 }
 
+/// Proceeds booking solved through a price keep their own rounding too
+/// (#3427): `EUR @ 7 USD` solved as `0.1428571428571428571428571429 EUR`
+/// weighs `3E-28 USD` over a 1 USD sale, within its ½ ulp × 7. The same
+/// proceeds written by hand are reported.
+#[test]
+fn test_sell_gains_allows_proceeds_solved_through_a_price_their_rounding() {
+    let eur = || {
+        let mut posting = sg_posting("Assets:Eur", "0.1428571428571428571428571429", "EUR");
+        posting.price = Some(PriceAnnotationData {
+            is_total: false,
+            amount: Some(AmountData {
+                number: "7".to_string(),
+                currency: "USD".to_string(),
+            }),
+            number: None,
+            currency: None,
+        });
+        posting
+    };
+    assert_eq!(
+        sg_messages(vec![sg_lot("-1", "1", Some("1")), sg_marked(eur())]),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        sg_messages(vec![sg_lot("-1", "1", Some("1")), eur()]).len(),
+        1,
+        "written proceeds get no allowance"
+    );
+}
+
+/// Only Assets, Liabilities, Equity and Expenses count as proceeds: a
+/// posting to an account under no configured root counts as neither
+/// proceeds nor gain, as in beancount (its `proceed_types`).
+#[test]
+fn test_sell_gains_counts_no_proceeds_outside_the_account_roots() {
+    assert_eq!(
+        sg_messages(vec![
+            sg_lot("-10", "100", Some("150")),
+            sg_posting("Assets:Cash", "1500", "USD"),
+            sg_posting("Unknown:Gains", "-500", "USD"),
+        ]),
+        [] as [std::string::String; 0]
+    );
+}
+
 proptest::proptest! {
     #![proptest_config(rustledger_proptest::config!(64))]
 

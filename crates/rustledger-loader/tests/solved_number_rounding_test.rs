@@ -240,3 +240,66 @@ fn test_an_over_precise_imbalance_among_written_amounts_is_still_reported() {
         vec!["E3001: Transaction does not balance: residual -8.36E-23 USD".to_string()]
     );
 }
+
+/// A per-unit price solved against units of 16 digits keeps only the places
+/// a `Decimal`'s 28-place scale leaves it, 14 significant digits here, so it
+/// is the coarser number in proportion to its size. Booking records that the
+/// price is the solved number, and the allowance is the price's own half ulp
+/// times the units (`4.5E-13 USD`), not the smaller units' term (`2.7E-15
+/// USD`) the unrecorded rule falls back to, which this residual
+/// (`1.5E-14 USD`) exceeds (#3423). bean-check accepts it too.
+const COARSE_PRICE: &str = "
+2024-01-02 * \"t\"
+  Assets:Eur   9024964022381449 EUR @ USD
+  Assets:Cash  -49 USD
+";
+
+#[test]
+fn test_a_solved_price_coarser_than_its_units_balances() {
+    let ledger = load(&format!("{OPENS}{COARSE_PRICE}"));
+    assert_eq!(errors(&ledger), Vec::<String>::new());
+    let price = posting(transaction(&ledger, "t"), "Assets:Eur")
+        .price
+        .as_deref()
+        .and_then(|p| p.amount())
+        .expect("the price is solved")
+        .number;
+    assert_eq!(price.to_string(), "0.0000000000000054293845248006");
+}
+
+/// A plugin that rewrites the transaction passes it back through its wire
+/// format, which carries the `__automatic__` mark but not which number was
+/// solved. The flag comes back unrecorded, and the allowance is the smaller
+/// candidate (#3422's rule): enough for a solved number finer than the one
+/// beside it, as every inexact quotient of ordinary size is.
+#[test]
+fn test_a_plugin_round_trip_keeps_the_smaller_allowance() {
+    const RENAME: &str = "plugin \"beancount_reds_plugins.rename_accounts.rename_accounts\" \"{'Assets:Cash': 'Assets:Bank'}\"\n";
+    let ledger = load(&format!(
+        "{RENAME}{OPENS}
+2024-01-02 * \"t\"
+  Assets:Eur   EUR @ 17374 USD
+  Assets:Cash  -3552760 USD
+"
+    ));
+    assert_eq!(errors(&ledger), Vec::<String>::new());
+    let txn = transaction(&ledger, "t");
+    assert!(
+        txn.postings
+            .iter()
+            .any(|p| p.account.as_str() == "Assets:Bank"),
+        "the plugin rewrote the transaction"
+    );
+    assert_eq!(
+        posting(txn, "Assets:Eur").solved,
+        rustledger_core::SolvedNumbers::UNRECORDED
+    );
+
+    // Still strict where the solved number is the coarser: the documented
+    // limit of a flag restored from the mark.
+    let coarse = load(&format!("{RENAME}{OPENS}{COARSE_PRICE}"));
+    assert_eq!(
+        errors(&coarse),
+        vec!["E3001: Transaction does not balance: residual 1.50216138640694E-14 USD".to_string()]
+    );
+}

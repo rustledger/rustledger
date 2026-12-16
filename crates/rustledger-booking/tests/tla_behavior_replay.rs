@@ -73,7 +73,7 @@ fn txn(date: NaiveDate, amount: i64) -> Directive {
             comments: rustledger_core::PostingComments::new(),
             meta: Default::default(),
             booking: Default::default(),
-            interpolated: false,
+            solved: rustledger_core::SolvedNumbers::NONE,
         })
     };
     Directive::Transaction(Transaction {

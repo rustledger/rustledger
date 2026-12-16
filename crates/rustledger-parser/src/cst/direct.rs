@@ -635,7 +635,7 @@ fn posting(
                 meta: Default::default(),
                 comments: rustledger_core::PostingComments::from_parts(Vec::new(), comments),
                 booking: Default::default(),
-                interpolated: false,
+                solved: rustledger_core::SolvedNumbers::NONE,
             },
             Span::new(start + bom, newline + bom),
         ),

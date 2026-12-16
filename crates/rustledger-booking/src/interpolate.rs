@@ -541,7 +541,7 @@ pub trait ToleranceLookup {
     fn grid(&self, currency: &Currency) -> Option<Decimal>;
     /// The tolerance the residual a quantized amount leaves in `currency`
     /// must stay within. `booked` is the transaction being interpolated, every
-    /// posting solved so far flagged ([`rustledger_core::Posting::interpolated`]);
+    /// posting solved so far flagged ([`rustledger_core::Posting::solved`]);
     /// `cache` keeps what is computed from it for the next lookup, which a
     /// later fill cannot change (it only fills an elided posting, which has no
     /// number for the tolerance to read).
@@ -1722,7 +1722,7 @@ pub fn interpolate_with_tolerance_map<S: std::hash::BuildHasher>(
 /// admits and fails on any difference.
 ///
 /// Every posting whose units, price or cost number it solves comes back with
-/// [`rustledger_core::Posting::interpolated`] set, which the balance check's
+/// [`rustledger_core::Posting::solved`] set, which the balance check's
 /// tolerance reads (#3414), so no caller has to mark a copy first. A currency
 /// it only infers beside a written number (`42.50`, `@ 1.20`) is not a solved
 /// number and sets nothing, as beancount marks `__automatic__` only where the
@@ -2413,7 +2413,9 @@ fn interpolate_inner(
             label: existing.label,
             merge: existing.merge,
         }));
-        transaction.postings[idx].interpolated = true;
+        transaction.postings[idx]
+            .solved
+            .insert(rustledger_core::SolvedNumbers::COST);
         // Fold the now-known cost weight into the residual so downstream
         // missing-amount solving sees a balanced cost currency.
         *residuals.slot(&currency) += total * signum;
@@ -2519,7 +2521,9 @@ fn interpolate_inner(
             Some(slot) => **slot = annotation,
             None => transaction.postings[idx].price = Some(Box::new(annotation)),
         }
-        transaction.postings[idx].interpolated = true;
+        transaction.postings[idx]
+            .solved
+            .insert(rustledger_core::SolvedNumbers::PRICE);
         *residuals.slot(&currency) += weight;
     }
 
@@ -2550,7 +2554,9 @@ fn interpolate_inner(
                 interpolated,
                 &weight_currency,
             )));
-            transaction.postings[idx].interpolated = true;
+            transaction.postings[idx]
+                .solved
+                .insert(rustledger_core::SolvedNumbers::UNITS);
             filled_indices.push(idx);
             // Reflect the actual interpolated amount (rounding may have moved it).
             *residuals.slot(&weight_currency) += interpolated;
@@ -2587,7 +2593,9 @@ fn interpolate_inner(
             interpolated,
             &units_currency,
         )));
-        transaction.postings[idx].interpolated = true;
+        transaction.postings[idx]
+            .solved
+            .insert(rustledger_core::SolvedNumbers::UNITS);
         filled_indices.push(idx);
 
         // Fold back the WEIGHT the posting now contributes — the solved number
@@ -2644,7 +2652,9 @@ fn interpolate_inner(
                 interpolated,
                 first_currency,
             )));
-            transaction.postings[idx].interpolated = true;
+            transaction.postings[idx]
+                .solved
+                .insert(rustledger_core::SolvedNumbers::UNITS);
             filled_indices.push(idx);
             *residuals.slot(first_currency) += interpolated;
 
@@ -2665,7 +2675,9 @@ fn interpolate_inner(
                     interpolated,
                     currency,
                 )));
-                new_posting.interpolated = true;
+                new_posting
+                    .solved
+                    .insert(rustledger_core::SolvedNumbers::UNITS);
                 rollback.note_push(transaction);
                 transaction.postings.push(new_posting);
                 filled_indices.push(transaction.postings.len() - 1);
@@ -2705,7 +2717,9 @@ fn interpolate_inner(
                     transaction.postings[*idx].units = Some(IncompleteAmount::Complete(
                         Amount::new(interpolated, currency),
                     ));
-                    transaction.postings[*idx].interpolated = true;
+                    transaction.postings[*idx]
+                        .solved
+                        .insert(rustledger_core::SolvedNumbers::UNITS);
                     filled_indices.push(*idx);
                     *residuals.slot(currency) += interpolated;
                 } else if !non_zero_residuals.is_empty() {
@@ -2714,7 +2728,9 @@ fn interpolate_inner(
                     rollback.touch(transaction, *idx);
                     transaction.postings[*idx].units =
                         Some(IncompleteAmount::Complete(Amount::zero(currency)));
-                    transaction.postings[*idx].interpolated = true;
+                    transaction.postings[*idx]
+                        .solved
+                        .insert(rustledger_core::SolvedNumbers::UNITS);
                     filled_indices.push(*idx);
                     zero_residual_fills.insert(*idx);
                 } else if let Some(currency) = inferred_cost_currency.clone() {
@@ -2726,7 +2742,9 @@ fn interpolate_inner(
                     rollback.touch(transaction, *idx);
                     transaction.postings[*idx].units =
                         Some(IncompleteAmount::Complete(Amount::zero(&currency)));
-                    transaction.postings[*idx].interpolated = true;
+                    transaction.postings[*idx]
+                        .solved
+                        .insert(rustledger_core::SolvedNumbers::UNITS);
                     filled_indices.push(*idx);
                     zero_residual_fills.insert(*idx);
                 } else if transaction.postings.len() == 1 {

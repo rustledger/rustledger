@@ -55,6 +55,12 @@ enum Elided {
     UnitsWithPrice,
     /// `Assets:Eur  N EUR @ USD` / `Assets:Cash  M USD`: a price to solve.
     BarePrice,
+    /// `Assets:Eur  N EUR @ USD` / `Assets:Cash  M USD`, `N` a whole number
+    /// of 15 to 17 digits: a price to solve that keeps only the places a
+    /// `Decimal`'s 28-place scale leaves it, so it is coarser in proportion
+    /// to its size than the units beside it, and its own rounding, not the
+    /// units', bounds the residual (#3423).
+    BarePriceManyUnits,
     /// `Assets:Eur  N EUR @@ USD` / `Assets:Cash  M USD`: a total price to
     /// solve.
     BareTotalPrice,
@@ -84,6 +90,8 @@ struct Case {
     /// `written` and `other`, so the quotient rarely terminates.
     cash: Decimal,
     fee: Option<Decimal>,
+    /// The units of [`Elided::BarePriceManyUnits`].
+    many_units: i64,
 }
 
 /// A non-zero number with up to six places.
@@ -118,6 +126,7 @@ fn case() -> impl Strategy<Value = Case> {
         Just(Elided::UnitsThroughPrice),
         Just(Elided::UnitsWithPrice),
         Just(Elided::BarePrice),
+        Just(Elided::BarePriceManyUnits),
         Just(Elided::BareTotalPrice),
         Just(Elided::CostWithAuto),
         Just(Elided::EmptyCost),
@@ -133,9 +142,10 @@ fn case() -> impl Strategy<Value = Case> {
         rate(),
         number(),
         prop::option::of(number()),
+        100_000_000_000_000i64..=10_000_000_000_000_000,
     )
         .prop_map(
-            |(defaults, multiplier, infer_from_cost, elided, written, other, cash, fee)| Case {
+            |(
                 defaults,
                 multiplier,
                 infer_from_cost,
@@ -144,6 +154,17 @@ fn case() -> impl Strategy<Value = Case> {
                 other,
                 cash,
                 fee,
+                many_units,
+            )| Case {
+                defaults,
+                multiplier,
+                infer_from_cost,
+                elided,
+                written,
+                other,
+                cash,
+                fee,
+                many_units,
             },
         )
 }
@@ -206,6 +227,11 @@ fn ledger(case: &Case) -> String {
         Elided::BarePrice => {
             format!("  Assets:Eur  {n_abs} EUR @ USD\n  Assets:Cash  {spent} USD\n")
         }
+        Elided::BarePriceManyUnits => format!(
+            "  Assets:Eur  {} EUR @ USD\n  Assets:Cash  {} USD\n",
+            case.many_units,
+            many_units_cash(case)
+        ),
         Elided::BareTotalPrice => {
             format!("  Assets:Eur  {n_abs} EUR @@ USD\n  Assets:Cash  {spent} USD\n")
         }
@@ -227,6 +253,14 @@ fn ledger(case: &Case) -> String {
         writeln!(out, "  Expenses:Fee  {fee} USD").unwrap();
     }
     out
+}
+
+/// The cash beside [`Elided::BarePriceManyUnits`]: a whole number of 1 to 50,
+/// spent. Small beside units of 15 or more digits, so the price solved from
+/// it is tiny and keeps only the places a 28-place scale leaves it, and
+/// whole, so USD has no tolerance of its own to hide its rounding.
+fn many_units_cash(case: &Case) -> Decimal {
+    -Decimal::from(case.cash.mantissa().abs() % 50 + 1)
 }
 
 /// The transaction under test, as booked.
@@ -272,6 +306,18 @@ fn solved(case: &Case, txn: &Transaction) -> Option<(Decimal, Decimal, Decimal)>
                 .amount()?
                 .number;
             Some((price, case.written.abs(), other_side(-case.cash.abs())))
+        }
+        Elided::BarePriceManyUnits => {
+            let price = posting(txn, "Assets:Eur")
+                .price
+                .as_deref()?
+                .amount()?
+                .number;
+            Some((
+                price,
+                Decimal::from(case.many_units),
+                other_side(many_units_cash(case)),
+            ))
         }
         Elided::EmptyCost => match posting(txn, "Assets:Stock").cost.as_deref()?.number? {
             CostNumber::PerUnitFromTotal(booked) => Some((

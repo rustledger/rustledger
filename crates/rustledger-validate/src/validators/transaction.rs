@@ -1128,7 +1128,7 @@ mod tolerance_tests {
         };
         let written = calculate_tolerances(&txn(auto.clone()), &opts);
         assert_eq!(written.get(&cur("EUR")), Some(&dec!(0.0004)));
-        auto.interpolated = true;
+        auto.solved = rustledger_core::SolvedNumbers::UNITS;
         let booked = calculate_tolerances(&txn(auto), &opts);
         assert_eq!(booked.get(&cur("EUR")), Some(&dec!(0.001)));
         assert_eq!(booked.get(&cur("USD")), Some(&dec!(0.004)));
@@ -1364,7 +1364,9 @@ mod validator_comparison_tests {
         let mut eur = Posting::new("Assets:Eur", Amount::new(units, "EUR")).with_price(
             rustledger_core::PriceAnnotation::unit(Amount::new(dec!(17374), "USD")),
         );
-        eur.interpolated = interpolated;
+        if interpolated {
+            eur.solved = rustledger_core::SolvedNumbers::UNITS;
+        }
         Transaction::new(d(2024, 1, 2), "t")
             .with_synthesized_posting(eur)
             .with_synthesized_posting(Posting::new(

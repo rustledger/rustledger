@@ -48,7 +48,18 @@ What a ledger can hold (each a "shape", weighted by the mix):
     every running total kept within 28 (the generator checks);
   * native plugins: implicit_prices, check_closing, auto_accounts,
     sellgains, check_commodity, leafonly, check_drained, noduplicates;
-  * notes, events, a closed account.
+  * notes, events, a closed account;
+  * (the `tolerance` preset only) the tolerance options
+    `inferred_tolerance_default` (none, `*:q`, per currency, both),
+    `tolerance_multiplier` (0.05 to 1.5) and `infer_tolerance_from_cost`
+    (TRUE / FALSE / unset), applied to every shape above; and amounts left
+    for booking to find: a number without its currency (`Assets:X  -12.3456`),
+    a price or a cost without units (`Assets:X  @ 1.25 USD`,
+    `Assets:X  {41.25 USD}`), a units currency without its number
+    (`Assets:X  EUR @ 1.25 USD`), a price number without its currency
+    (`@ 1.25`, `EUR @ 1.25`, `50.00 EUR @ 1.25`), and whole numbers whose
+    quotient does not terminate (`EUR @ 17374 USD` against `-3552760 USD`,
+    `7 EUR @ USD`). The shapes of #3413, #3414 and #3421.
 
 Validity. Every ledger it writes must pass `rledger check` (exit 0) and
 bean-check 3.2.3, unless `--error` asked for one error shape, which then
@@ -63,8 +74,27 @@ Mixes (`--mix`): `all` (default) uses every shape; `python` leaves out
 the totals beancount rounds differently by design (totals that do not divide
 evenly, B-1/B-2/B-3) so every ledger of it is comparable with beancount;
 `python-average` is `python` with AVERAGE booking weighted heavily;
-`booking` weights lot shapes heavily. A mix can also be `name=weight,...`
-over `SHAPES`, optionally after a preset (`python,sell=9`).
+`booking` weights lot shapes heavily; `tolerance` is `python` with tolerance
+options drawn and the elided-amount shapes on (below). A mix can also be
+`name=weight,...` over `SHAPES` and `KNOBS`, optionally after a preset
+(`python,sell=9`, `python,options=1`).
+
+The `tolerance` preset. Which number booking fills in, and whether the
+transaction then balances, depend there on beancount's tolerance rules, so
+the generator books every transaction of such a ledger against a model of
+beancount 3.2.3 (`bc_book`; see "beancount's booking model" below) and keeps
+its running balances from that. It writes no transaction beancount would
+reject; where that is rustledger deliberately differing it counts the skip
+in the manifest: B-20 (`avoid_b20`: beancount rounds a filled-in number to a
+grid its own check then rejects, rledger books the exact number), B-4
+(`avoid_b4`: beancount's 28-digit weight of a solved quotient misses a total
+with no tolerance) and B-9 (`avoid_b9`). It writes no elided-units sale
+(B-6, #2657), and no `balance` of a quotient left at 28 digits (rledger keeps
+a 29th). Two deviations it does write, for `random-ledger-diff.py` to handle:
+a lot bought with its units elided, whose date beancount leaves unset (B-10;
+`manifest.json`'s `elided_unit_lots`, lowered), and the 28th digit of such a
+quotient (B-4, masked digit by digit). The other mixes never draw the
+preset's options or accounts, so they write the bytes they always wrote.
 
 AVERAGE booking and beancount (B-15). Beancount refuses every reduction of
 an AVERAGE account (`AVERAGE method is not supported`), so it cannot judge
@@ -120,13 +150,24 @@ SHAPES: dict[str, float] = {
     "pad": 0.6, "balance": 1.5, "price": 1, "dividend": 0.6,
     "tolerance": 0.6, "multicurrency": 0.5, "note": 0.4, "push": 0.3,
     "inexact": 0.3, "average": 1.5, "none": 1,
+    # Elided-amount shapes (the `tolerance` preset; off everywhere else, so
+    # every other mix writes the bytes it always wrote).
+    "tol_number": 0, "tol_price": 0, "tol_cost": 0, "tol_units_ccy": 0,
+    "tol_bare_price": 0, "tol_divide": 0,
 }
+TOL_SHAPES = tuple(s for s in SHAPES if s.startswith("tol_"))
+#: Ledger-level knobs a mix can set beside the shape weights. `options` is
+#: the chance a ledger draws tolerance options (see `draw_options`).
+KNOBS: dict[str, float] = {"options": 0}
 PRESETS = {
     "all": {},
     "python": {"inexact": 0},
     "python-average": {"inexact": 0, "average": 8},
     "booking": {"buy": 10, "sell": 9, "transfer": 2, "dup_lot": 2,
                 "opening_lot": 1, "average": 3, "none": 2},
+    "tolerance": {"inexact": 0, "options": 1, "tol_number": 1.5, "tol_price": 1.5,
+                  "tol_cost": 1, "tol_units_ccy": 1, "tol_bare_price": 1,
+                  "tol_divide": 1.2, "fx": 3, "split": 3, "tolerance": 1.5},
 }
 ERRORS = ("unbalanced", "balance", "unopened", "overdraw", "ambiguous", "closed")
 
@@ -184,17 +225,221 @@ class Skip(Exception):
 
 
 def parse_mix(spec: str) -> dict[str, float]:
-    weights = dict(SHAPES)
+    """Shape weights and knobs (`KNOBS`) of a mix, in one dict."""
+    weights = dict(SHAPES) | dict(KNOBS)
     for part in [p.strip() for p in (spec or "all").split(",") if p.strip()]:
         if part in PRESETS:
             weights.update(PRESETS[part])
             continue
         name, _, value = part.partition("=")
-        if name not in SHAPES or not value:
+        if name not in weights or not value:
             raise SystemExit(f"unknown mix element {part!r}: presets {sorted(PRESETS)}, "
-                             f"shapes {sorted(SHAPES)}")
+                             f"shapes {sorted(SHAPES)}, knobs {sorted(KNOBS)}")
         weights[name] = float(value)
     return weights
+
+
+# ------------------------------------------------- beancount's booking model
+#
+# A ledger of the `tolerance` preset (any `tol_*` shape, or the `options`
+# knob) is written against a model of beancount 3.2.3's booking and balance
+# check, because its tolerance options and elided amounts make the numbers
+# booking fills in depend on rules the default ledgers never reach:
+#
+#  * `interpolate.infer_tolerances`: per currency, the coarsest written
+#    exponent times `tolerance_multiplier`, floored by the per-currency
+#    `inferred_tolerance_default`, plus (`infer_tolerance_from_cost`) each
+#    cost / price number times its units' tolerance; `*` answers a currency
+#    the map lacks. Run on the transaction as written to pick the grid a
+#    filled-in number is rounded to (`quantize_with_tolerance`: the exponent
+#    of twice the tolerance, when that has under 5 digits), and on the booked
+#    one, leaving out what booking filled in (`__automatic__`), to judge the
+#    residual;
+#  * `booking_full.interpolate_group`: the one missing number of a currency
+#    group from the others' weights, units through a price (`weight / P`) or
+#    a cost (`(weight - total) / per`), in the 28-digit `decimal` context.
+#
+# The model decides two things: what each filled-in number is (so running
+# balances, and the `balance` entries written from them, stay right), and
+# whether beancount accepts the transaction. A transaction beancount would
+# reject is not written (`Skip`): with the generator's own exact arithmetic
+# that only happens where rustledger deliberately differs (B-20: beancount
+# rounds a filled-in number to a grid its own check then rejects; B-4: its
+# 28-digit weight of a solved number misses an integer total that has no
+# tolerance; B-9: a negative solved price), and every such skip is counted
+# in the manifest (`avoid_b20`, `avoid_b4`, `avoid_b9`).
+
+#: beancount's arithmetic: the `decimal` module's default context.
+BC = Context(prec=28)
+#: `interpolate.MAXIMUM_TOLERANCE` and `MAX_TOLERANCE_DIGITS`.
+BC_MAX_TOLERANCE = Decimal("0.5")
+BC_MAX_TOLERANCE_DIGITS = 5
+#: Values the `options` knob draws.
+MULTIPLIERS = ("0.05", "0.1", "0.2", "0.3", "0.4", "0.45", "0.5", "0.6", "0.75", "1", "1.5")
+TOL_DEFAULTS = ("0.0005", "0.001", "0.005", "0.01", "0.05")
+TOL_DEFAULT_CURRENCIES = ("USD", "EUR", "GBP", "DYNE", "HPX")
+#: The accounts of the elided-amount shapes. Each holds one currency, which
+#: is what lets beancount give a posting there its units currency.
+TOL_EURO = "Assets:Tol:Euro"      # EUR, `open ... EUR` (#3413's E5002)
+TOL_POUND = "Assets:Tol:Pound"    # GBP, unconstrained
+TOL_STOCK = "Assets:Tol:Stock"    # DYNE, at cost and not, only ever bought
+TOL_TICKER = "DYNE"
+#: Integer amounts and quotients that do not terminate (#3421): each holds
+#: EUR whose balance takes 28 digits after one such buy, so there are several.
+TOL_DIVS = tuple(f"Assets:Tol:Div:{x}" for x in "ABCDEF")
+
+
+class _Missing:
+    """beancount's `MISSING`: a number or currency booking must fill in."""
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING = _Missing()
+NUM = r"-?\d[\d,]*(?:\.\d*)?|-?\.\d+"
+CCY = r"[A-Z][A-Z0-9'._-]*"
+
+
+@dataclass
+class Leg:
+    """One posting as beancount's parser reads it (`MISSING` where elided)."""
+    account: str
+    number: object = MISSING           # Decimal | MISSING
+    currency: object = MISSING         # str | MISSING
+    auto: bool = False                 # a bare account: no units at all
+    cost: tuple | None = None          # CostSpec (per, total, currency); per MISSING: a lot named by `{}`, date or label
+    price: tuple | None = None         # (number, currency), per unit
+    automatic: bool = False            # booking filled a number in (`__automatic__`)
+    exact: Decimal | None = None       # an auto-posting's number before rounding
+
+
+def parse_leg(text: str) -> Leg:
+    """A posting line the generator writes, as beancount parses it."""
+    import re
+    first = text.split("\n")[0]
+    acct, _, rest = first.partition("  ")
+    rest = rest.strip()
+    leg = Leg(acct.strip())
+    if not rest:
+        leg.auto = True
+        return leg
+    m = re.search(r"(?:^|\s)(@@?)(?:\s+(.*))?$", rest)
+    if m:
+        rest = rest[: m.start()].strip()
+        num, ccy = MISSING, MISSING
+        for tok in (m.group(2) or "").split():
+            if re.fullmatch(NUM, tok):
+                num = Decimal(tok)
+            else:
+                ccy = tok
+        leg.price = (num, ccy, m.group(1) == "@@")
+    m = re.search(r"\{\{(.*)\}\}|\{(.*)\}", rest)
+    if m:
+        total_form = m.group(1) is not None
+        inner = m.group(1) if total_form else m.group(2)
+        rest = rest[: m.start()].strip()
+        per, total, ccy = MISSING, None, MISSING
+        for comp in (c.strip() for c in inner.split(",")):
+            if not comp or comp.startswith('"') or re.fullmatch(r"\d{4}-\d\d-\d\d", comp):
+                continue
+            nums = re.findall(NUM, comp.replace("#", " "))
+            ccys = [t for t in comp.replace("#", " ").split() if re.fullmatch(CCY, t)]
+            if ccys:
+                ccy = ccys[0]
+            if total_form:
+                per, total = Decimal(0), Decimal(nums[0])
+            elif "#" in comp:
+                before, _, after = comp.partition("#")
+                per = Decimal(before.strip()) if before.strip() else MISSING
+                total = Decimal(after.split()[0])
+            elif nums:
+                per = Decimal(nums[0])
+        leg.cost = (per, total, ccy)
+    for tok in rest.split():
+        if re.fullmatch(NUM, tok):
+            leg.number = Decimal(tok)
+        else:
+            leg.currency = tok
+    if leg.price is not None:
+        num, ccy, total = leg.price
+        if total and isinstance(num, Decimal) and isinstance(leg.number, Decimal):
+            # The parser divides an `@@` total out into a per-unit price.
+            num = Decimal(0) if not leg.number else BC.divide(num, abs(leg.number))
+        leg.price = (num, ccy)
+    return leg
+
+
+def bc_tolerances(legs: list[Leg], opts) -> tuple[dict, Decimal]:
+    """`interpolate.infer_tolerances` (mode max): (map, the `*` default)."""
+    default_map, mult, use_cost = opts
+    seen = set()
+    for leg in legs:
+        if not leg.auto:
+            seen.add(leg.currency)
+        if leg.cost:
+            seen.add(leg.cost[2])
+        if leg.price:
+            seen.add(leg.price[1])
+    tol = {c: t for c, t in default_map.items() if c == "*" or c in seen}
+    cost_tol: dict = {}
+    for leg in legs:
+        if leg.automatic or leg.auto or not isinstance(leg.number, Decimal):
+            continue
+        expo = leg.number.as_tuple().exponent
+        if expo >= 0:
+            continue
+        t = BC.multiply(Decimal(1).scaleb(expo), mult)
+        tol[leg.currency] = max(t, tol[leg.currency]) if leg.currency in tol else t
+        if not use_cost:
+            continue
+        if leg.cost is not None:
+            per, total, ccy = leg.cost
+            ct = BC_MAX_TOLERANCE
+            for n in (total, per):
+                if isinstance(n, Decimal):
+                    ct = min(BC.multiply(t, n), ct)
+            cost_tol[ccy] = BC.add(cost_tol.get(ccy, Decimal(0)), ct)
+        if leg.price is not None and isinstance(leg.price[0], Decimal):
+            pt = min(BC.multiply(t, leg.price[0]), BC_MAX_TOLERANCE)
+            cost_tol[leg.price[1]] = BC.add(cost_tol.get(leg.price[1], Decimal(0)), pt)
+    for ccy, t in cost_tol.items():
+        tol[ccy] = max(t, tol[ccy]) if ccy in tol else t
+    default = tol.pop("*", Decimal(0))
+    return tol, default
+
+
+def bc_quantize(tolerances: tuple[dict, Decimal], ccy, number: Decimal) -> Decimal:
+    """`interpolate.quantize_with_tolerance`."""
+    tol, default = tolerances
+    t = tol.get(ccy, default)
+    if t:
+        quantum = BC.multiply(t, Decimal(2)).normalize(BC)
+        if len(quantum.as_tuple().digits) < BC_MAX_TOLERANCE_DIGITS:
+            number = number.quantize(quantum, context=BC)
+    return number
+
+
+def bc_weight(leg: Leg) -> tuple[str, Decimal]:
+    """`convert.get_weight` of a booked (complete) leg."""
+    if leg.cost is not None:
+        per, total, ccy = leg.cost
+        if total is not None:
+            units = abs(leg.number)
+            cost_total = BC.add(total, BC.multiply(per, units)) if isinstance(per, Decimal) else total
+            per = BC.divide(cost_total, units)
+        return ccy, BC.multiply(per, leg.number)
+    if leg.price is not None:
+        return leg.price[1], BC.multiply(leg.price[0], leg.number)
+    return leg.currency, leg.number
+
+
+def weight_currency(leg: Leg):
+    if leg.cost is not None:
+        return leg.cost[2]
+    if leg.price is not None:
+        return leg.price[1]
+    return leg.currency
 
 
 class Gen:
@@ -240,6 +485,185 @@ class Gen:
         self.in_push = False
         self.asserted: set[tuple[date, str, str]] = set()
         self.priced: set[str] = set()
+        # The `tolerance` preset (see "beancount's booking model" above).
+        # Every draw it makes comes after all of the above, and only when
+        # it is on, so no other mix's output moves.
+        self.tol_accounts = any(self.weights[s] > 0 for s in TOL_SHAPES)
+        self.modeled = self.tol_accounts or self.weights["options"] > 0
+        self.injecting = False
+        self.option_lines: list[str] = []
+        self.tol_default: dict[str, Decimal] = {}
+        self.multiplier = Decimal("0.5")
+        self.use_cost = False
+        # Each `TOL_DIVS` account's EUR held without cost, and the ones that
+        # hold EUR lots too: a lot is bought only while the plain EUR is not
+        # short (else beancount books the buy as a reduction of it), and EUR
+        # is sold without cost only from an account holding no lot (B-13).
+        self.tol_plain: dict[str, Decimal] = {}
+        self.tol_at_cost: set[str] = set()
+        # Balances holding a quotient beancount rounded to 28 digits, where
+        # rledger keeps a 29th (B-4, compatibility.md section 18): no
+        # `balance` is written of them, as the two tools' last digits part.
+        self.inexact: set[tuple[str, str]] = set()
+        if self.weights["options"] > 0 and r.random() < self.weights["options"]:
+            self.draw_options()
+
+    def draw_options(self) -> None:
+        """`inferred_tolerance_default` (none, `*`, per currency, or both),
+        `tolerance_multiplier` and `infer_tolerance_from_cost`, each
+        sometimes left at beancount's default."""
+        r = self.rng
+        kind = r.choice(("none", "star", "currency", "mixed"))
+        if kind in ("star", "mixed"):
+            self.tol_default["*"] = Decimal(r.choice(TOL_DEFAULTS))
+        if kind in ("currency", "mixed"):
+            for c in sorted(r.sample(TOL_DEFAULT_CURRENCIES, r.randint(1, 2))):
+                self.tol_default[c] = Decimal(r.choice(TOL_DEFAULTS))
+        for c, t in self.tol_default.items():
+            self.option_lines.append(f'option "inferred_tolerance_default" "{c}:{fmt(t)}"')
+        if r.random() < 0.75:
+            self.multiplier = Decimal(r.choice(MULTIPLIERS))
+            self.option_lines.append(f'option "tolerance_multiplier" "{fmt(self.multiplier)}"')
+        flag = r.choice((None, "TRUE", "FALSE"))
+        if flag:
+            self.use_cost = flag == "TRUE"
+            self.option_lines.append(f'option "infer_tolerance_from_cost" "{flag}"')
+
+    # ------------------------------------------- beancount's booking model
+    @property
+    def bc_opts(self):
+        return self.tol_default, self.multiplier, self.use_cost
+
+    def held(self, account: str) -> list[str]:
+        """The currencies `account` holds now (what beancount resolves a
+        posting's missing units currency from)."""
+        if any(a == account for a, _ in self.unknown):
+            raise Skip
+        return [c for (a, c), v in self.bal.items() if a == account and v != 0]
+
+    def bc_book(self, postings: list[str]) -> list[Leg] | None:
+        """The transaction as beancount books it: every leg complete, with
+        `automatic` on the ones booking filled in. Skip when beancount would
+        refuse or reject it. None for a transaction that reduces a lot named
+        by `{}`, a date or a label: the generator writes those balanced
+        exactly, and leaves only an auto-posting to fill, whose rounding stays
+        within the tolerance the check uses (which the booked lots' costs can
+        only widen)."""
+        legs = [parse_leg(p) for p in postings]
+        if any(l.cost is not None and l.cost[1] is None and l.cost[0] is MISSING for l in legs):
+            return None
+        written = bc_tolerances(legs, self.bc_opts)
+        # Categorize: a missing units currency is the one the account holds;
+        # a missing price currency the one group the other postings make.
+        for leg in legs:
+            if not leg.auto and leg.currency is MISSING:
+                held = self.held(leg.account)
+                if len(held) != 1:
+                    raise Skip
+                leg.currency = held[0]
+        for leg in legs:
+            if leg.price is not None and leg.price[1] is MISSING:
+                groups = {weight_currency(o) for o in legs if o is not leg and not o.auto}
+                if len(groups) != 1:
+                    raise Skip
+                leg.price = (leg.price[0], groups.pop())
+        groups: dict = {}
+        for leg in legs:
+            if not leg.auto:
+                groups.setdefault(weight_currency(leg), []).append(leg)
+        autos = [l for l in legs if l.auto]
+        if len(autos) > 1:
+            raise Skip
+        booked: list[Leg] = []
+        inexact: list[tuple[str, str]] = []
+        for ccy, group in groups.items():
+            missing = [l for l in group if not isinstance(l.number, Decimal)
+                       or (l.price is not None and not isinstance(l.price[0], Decimal))]
+            if len(missing) > 1 or (missing and autos):
+                raise Skip  # "Too many missing numbers"
+            others = [l for l in group if l not in missing]
+            residual = None
+            for o in others:
+                _, w = bc_weight(o)
+                residual = w if residual is None else BC.add(residual, w)
+            weight = BC.minus(residual) if residual is not None else Decimal(0)
+            booked += others
+            if not missing:
+                if autos and weight != 0:
+                    num = bc_quantize(written, ccy, weight)
+                    booked.append(Leg(autos[0].account, num, ccy, automatic=True, exact=weight))
+                continue
+            target = missing[0]
+            if weight == 0:
+                raise Skip
+            if not isinstance(target.number, Decimal):
+                if target.cost is not None:
+                    per, total, _ = target.cost
+                    if per == 0:
+                        raise Skip  # "Cannot infer per-unit cost only from total" (B-7)
+                    num, den = BC.subtract(weight, total or Decimal(0)), per
+                elif target.price is not None:
+                    num, den = weight, target.price[0]
+                else:
+                    num, den = weight, Decimal(1)
+                units = BC.divide(num, den)
+                target.exact = units
+                target.number = bc_quantize(written, target.currency, units)
+                with localcontext(EXACT):
+                    if target.number == units and units != num / den:
+                        # Left at 28 digits, not rounded to a grid.
+                        inexact.append((target.account, target.currency))
+            else:
+                price = BC.divide(weight, target.number)
+                if price < 0:
+                    self.count("avoid_b9")
+                    raise Skip  # B-9: beancount books the magnitude, then fails
+                target.price = (price, target.price[1])
+            target.automatic = True
+            booked.append(target)
+        # A booked lot carries a per-unit Cost (`convert_costspec_to_cost`).
+        for leg in booked:
+            if leg.cost is not None and leg.cost[1] is not None:
+                ccy, w = bc_weight(leg)
+                leg.cost = (BC.divide(w, leg.number), None, ccy)
+        # `validation.validate_check_transaction_balances`.
+        residuals: dict = {}
+        for leg in booked:
+            ccy, w = bc_weight(leg)
+            residuals[ccy] = BC.add(residuals[ccy], w) if ccy in residuals else w
+        tol, default = bc_tolerances(booked, self.bc_opts)
+        for ccy, res in residuals.items():
+            if abs(res) > tol.get(ccy, default):
+                rounded = any(l.automatic and l.exact is not None and l.exact != l.number
+                              for l in booked)
+                self.count("avoid_b20" if rounded else "avoid_b4")
+                raise Skip
+        self.inexact.update(inexact)
+        return booked
+
+    def bc_effects(self, postings: list[str], effects):
+        """`effects` as beancount books `postings` (each filled-in number as
+        it is rounded), or Skip. With `effects` None, the booked legs'."""
+        booked = self.bc_book(postings)
+        if booked is None:
+            legs = [parse_leg(p) for p in postings]
+            written = bc_tolerances(legs, self.bc_opts)
+            autos = {l.account for l in legs if l.auto}
+            return [(a, c, bc_quantize(written, c, x) if a in autos and x is not None else x)
+                    for a, c, x in effects]
+        if effects is None:
+            return [(l.account, l.currency, l.number) for l in booked]
+        # The generator's exact effects, moved by each auto-posting's rounding.
+        out = list(effects)
+        for leg in booked:
+            if leg.exact is None or leg.exact == leg.number:
+                continue
+            for i, (a, c, x) in enumerate(out):
+                if a == leg.account and c == leg.currency and x is not None:
+                    with localcontext(EXACT):
+                        out[i] = (a, c, x + leg.number - leg.exact)
+                    break
+        return out
 
     # ------------------------------------------------------------ plumbing
     def method_of(self, account: str) -> str:
@@ -316,7 +740,10 @@ class Gen:
 
     def txn(self, narration: str, postings: list[str], effects, payee=None,
             flag=None, extra_meta=(), decorate=True, note: str | None = None) -> None:
-        self.apply(self.interpolated(postings, effects))
+        if self.modeled and not self.injecting:
+            self.apply(self.bc_effects(postings, effects))
+        else:
+            self.apply(self.interpolated(postings, effects))
         self.serial += 1
         r = self.rng
         flag = flag or ("!" if r.random() < 0.05 else "*")
@@ -344,13 +771,15 @@ class Gen:
             key = (acct, ccy)
             # A pad fills only a gap wider than the balance's tolerance
             # (beancount: twice tolerance_multiplier, one unit of the
-            # target's last place); a narrower gap leaves the pad unused,
-            # which both tools reject (seed 374 of the booking mix: a
-            # 0.01 USD gap). The target is free until the balance is
-            # written, so move it a whole unit further from the balance.
+            # target's last place at the default 0.5); a narrower gap leaves
+            # the pad unused, which both tools reject (seed 374 of the
+            # booking mix: a 0.01 USD gap). The target is free until the
+            # balance is written, so move it a whole unit further from the
+            # balance.
             with localcontext(EXACT):
                 diff = target - self.bal.get(key, Decimal(0))
-                if abs(diff) <= Decimal(1).scaleb(target.as_tuple().exponent):
+                unit = Decimal(1).scaleb(target.as_tuple().exponent)
+                if abs(diff) <= unit * 2 * self.multiplier:
                     step = 1 if diff > 0 or (diff == 0 and acct.startswith("Assets")) else -1
                     target += step
                     self.count("pad_balance_moved")
@@ -420,6 +849,11 @@ class Gen:
         r = self.rng
         a = self.money(1, 200)
         off = Decimal(r.choice((1, 2, 3, -1, -2, -3))) / 1000
+        if self.modeled:
+            # Under a drawn tolerance_multiplier the room is 0.01 x it; a
+            # finer residual keeps the shape alive below 0.5 (the model
+            # skips one past the room).
+            off = off.scaleb(-r.choice((0, 0, 1, 2)))
         exp = self.expense_account()
         self.txn("Rounded", [f"{exp}  {fmt(a + off)} USD", f"{CASH['USD']}  {fmt(-a)} USD"],
                  [(exp, "USD", a + off), (CASH["USD"], "USD", -a)])
@@ -548,7 +982,7 @@ class Gen:
         r = self.rng
         keys = sorted(k for k, v in self.sod.items()
                       if k not in self.sod_unknown and k[0] not in self.pending_pads
-                      and (self.day, *k) not in self.asserted
+                      and (self.day, *k) not in self.asserted and k not in self.inexact
                       and k[0] not in self.closed and not k[0].startswith(("Equity", "Income")))
         if not keys:
             raise Skip
@@ -983,6 +1417,135 @@ class Gen:
             cost = total / n
         self.lots.setdefault((acct, t), []).append(Lot(n, cost, "USD", self.day, None, exact=False))
 
+    # ------------------------------------------------ elided-amount shapes
+    # The `tolerance` preset's shapes: each leaves a number, a currency or
+    # both for booking to find, in the forms of #3413 / #3414 / #3421. Each
+    # posts to a `TOL_*` account that holds one currency, and the model
+    # (`bc_book`) books it as beancount does. None reduces a lot with its
+    # units elided (B-6, #2657: beancount adds a new negative lot instead).
+    def tol_cash(self, lo: int, hi: int) -> Decimal:
+        """A cash amount with 0, 2 or 3 places (integers give no tolerance)."""
+        return self.money(lo, hi, self.rng.choice((0, 2, 2, 2, 3)))
+
+    def tol_rate(self, ccy: str) -> Decimal:
+        """A USD price of `ccy` with 4 to 6 places."""
+        r = self.rng
+        return self.fx[ccy] + Decimal(r.randint(-999, 999)).scaleb(-r.choice((4, 5, 6)))
+
+    def shape_tol_number(self):
+        """A number without its currency (`Assets:Tol:Euro  -12.3456`),
+        beside an auto-posting (B-20's shape), a written leg, or through a
+        price."""
+        r = self.rng
+        acct, ccy = r.choice(((TOL_EURO, "EUR"), (TOL_POUND, "GBP")))
+        n = self.money(1, 400, r.choice((0, 1, 2, 2, 3, 4))) * r.choice((1, -1))
+        kind = r.choice(("auto", "auto", "written", "price"))
+        if kind == "price":
+            rate = self.tol_rate(ccy)
+            cash = CASH["USD"] if r.random() < 0.5 else f"{CASH['USD']}  {fmt(-n * rate)} USD"
+            posts = [f"{acct}  {fmt(n)} @ {fmt(rate)} USD", cash]
+        elif kind == "written":
+            other = -n if r.random() < 0.6 else (-n).quantize(Decimal(1).scaleb(-5))
+            posts = [f"{acct}  {fmt(n)}", f"Expenses:Travel  {fmt(other)} {ccy}"]
+        else:
+            posts = [f"{acct}  {fmt(n)}", "Expenses:Travel"]
+        if r.random() < 0.3:
+            posts.reverse()
+        self.txn(f"No currency {kind}", posts, None)
+
+    def shape_tol_price(self):
+        """A price and no units (`Assets:Tol:Euro  @ 1.0850 USD`): the units
+        currency from the account, the number from the cash (#3413)."""
+        r = self.rng
+        acct, ccy = r.choice(((TOL_EURO, "EUR"), (TOL_POUND, "GBP"), (TOL_STOCK, TOL_TICKER)))
+        if acct == TOL_STOCK:
+            rate, sign = self.walk(TOL_TICKER), 1  # bought only: no reduction
+        else:
+            rate, sign = self.tol_rate(ccy), r.choice((1, 1, -1))
+        cash = self.tol_cash(10, 900)
+        posts = [f"{acct}  @ {fmt(rate)} USD", f"{CASH['USD']}  {fmt(-sign * cash)} USD"]
+        if r.random() < 0.2:
+            posts.append(f"Expenses:Fees  {fmt(self.money(1, 9))} USD")
+        self.txn("Price only", posts, None)
+
+    def shape_tol_cost(self):
+        """A cost and no units (`Assets:Tol:Stock  {41.25 USD}`): a new lot,
+        its units from the cash. Its lot date differs by design (B-10:
+        beancount leaves it unset), which `random-ledger-diff.py` lowers."""
+        r = self.rng
+        cost = self.walk(TOL_TICKER)
+        spec = f"{{{fmt(cost)} USD}}"
+        if r.random() < 0.2:
+            spec += f" @ {fmt(self.price[TOL_TICKER])} USD"
+        posts = [f"{TOL_STOCK}  {spec}", f"{CASH['USD']}  {fmt(-self.tol_cash(50, 3000))} USD"]
+        if r.random() < 0.2:
+            posts.append(f"Expenses:Fees  {fmt(self.money(1, 9))} USD")
+        self.txn("Cost only", posts, None)
+
+    def shape_tol_units_ccy(self):
+        """A units currency and no number, through a price or a cost
+        (`Assets:Tol:Euro  EUR @ 1.0850 USD`, `... DYNE {41.25 USD}`)."""
+        r = self.rng
+        acct, ccy = r.choice(((TOL_EURO, "EUR"), (TOL_POUND, "GBP"), (TOL_STOCK, TOL_TICKER)))
+        if acct == TOL_STOCK:
+            text, sign = f"{TOL_TICKER} {{{fmt(self.walk(TOL_TICKER))} USD}}", 1
+        else:
+            text, sign = f"{ccy} @ {fmt(self.tol_rate(ccy))} USD", r.choice((1, -1))
+        cash = self.tol_cash(10, 900)
+        self.txn("Units currency only", [f"{acct}  {text}", f"{CASH['USD']}  {fmt(-sign * cash)} USD"],
+                 None)
+
+    def shape_tol_bare_price(self):
+        """A price number without its currency (`@ 1.25`, `EUR @ 1.25`,
+        `50.00 EUR @ 1.25`): the other postings' one currency."""
+        r = self.rng
+        acct, ccy = r.choice(((TOL_EURO, "EUR"), (TOL_POUND, "GBP")))
+        rate = self.tol_rate(ccy)
+        form = r.choice(("price", "currency", "units"))
+        sign = r.choice((1, 1, -1))
+        if form == "units":
+            n = self.money(1, 500, r.choice((0, 2, 2))) * sign
+            posts = [f"{acct}  {fmt(n)} {ccy} @ {fmt(rate)}", f"{CASH['USD']}  {fmt(-n * rate)} USD"]
+        else:
+            lead = f"{ccy} " if form == "currency" else ""
+            posts = [f"{acct}  {lead}@ {fmt(rate)}",
+                     f"{CASH['USD']}  {fmt(-sign * self.tol_cash(10, 900))} USD"]
+        self.txn(f"Bare price {form}", posts, None)
+
+    def shape_tol_divide(self):
+        """Whole numbers whose quotient does not terminate (#3421:
+        `EUR @ 17374 USD` against `-3552760 USD`), solving units (through a
+        price, price only, or a cost) or a price (`7 EUR @ USD`). Beancount's
+        28-digit weight then misses the cash or not (B-4); the model writes
+        only the ones it accepts, where both must agree."""
+        r = self.rng
+        acct = r.choice(TOL_DIVS)
+        rate = Decimal(r.randint(3, 30000))
+        cash = Decimal(r.randint(100, 5 * 10**6))
+        if r.random() < 0.3:
+            cash = cash.quantize(Decimal("0.01"))
+        form = r.choice(("units", "price_only", "cost", "price"))
+        sign = 1 if form == "cost" else r.choice((1, 1, -1))
+        if form == "cost" and self.tol_plain[acct] < 0:
+            raise Skip
+        if sign < 0 and acct in self.tol_at_cost:
+            raise Skip
+        before = self.bal.get((acct, "EUR"), Decimal(0))
+        if form == "price":
+            n = Decimal(r.randint(2, 999)) * sign
+            text = f"{fmt(n)} EUR @ USD"
+        elif form == "cost":
+            text = f"EUR {{{fmt(rate)} USD}}"
+        else:
+            text = ("EUR " if form == "units" else "") + f"@ {fmt(rate)} USD"
+        self.txn(f"Divide {form}", [f"{acct}  {text}", f"{CASH['USD']}  {fmt(-sign * cash)} USD"],
+                 None)
+        if form == "cost":
+            self.tol_at_cost.add(acct)
+        else:
+            with localcontext(EXACT):
+                self.tol_plain[acct] += self.bal[(acct, "EUR")] - before
+
     # ---------------------------------------------------------- the run
     def old_account(self, close: bool) -> None:
         """Fund `Assets:Old:Account`, or drain and close it."""
@@ -994,13 +1557,19 @@ class Gen:
             raise Skip
         amt = self.bal.get(key, Decimal(0))
         if amt:
-            self.two_legs("Drain old account", CASH["USD"], OLD, amt, "USD", elide=0.5)
+            # Under a tolerance option an elided leg can be rounded (to 0.1
+            # under `USD:0.05`) and leave the closed account short: written
+            # in full there (the same draws, so the same ledger otherwise).
+            self.two_legs("Drain old account", CASH["USD"], OLD, amt, "USD",
+                          elide=0 if self.modeled else 0.5)
         self.emit(f"{self.day} close {OLD}\n")
         self.closed.add(OLD)
         self.window_dates.append(str(self.day))
 
     def inject_error(self) -> None:
         kind = self.error
+        # The injected entries are meant to fail: past the model.
+        self.injecting = True
         self.advance()
         if kind == "unbalanced":
             a = self.money(5, 90)
@@ -1038,7 +1607,7 @@ class Gen:
 
     def run(self) -> None:
         r = self.rng
-        names = sorted(k for k, w in self.weights.items() if w > 0)
+        names = sorted(k for k, w in self.weights.items() if w > 0 and k in SHAPES)
         weights = [self.weights[k] for k in names]
         self.txn("Opening deposit", [f"{CASH['USD']}  250000.00 USD", "Equity:Opening-Balances"],
                  [(CASH["USD"], "USD", Decimal("250000.00")),
@@ -1048,6 +1617,15 @@ class Gen:
                           Decimal("20000.00"), ccy, elide=0)
         self.unknown.add(("Equity:Opening-Balances", "USD"))
         self.old_account(close=False)
+        if self.tol_accounts:
+            # Each `TOL_*` account starts out holding its one currency.
+            for acct, ccy, amount in ((TOL_EURO, "EUR", "5000.00"), (TOL_POUND, "GBP", "3000.00"),
+                                      *((a, "EUR", "100") for a in TOL_DIVS)):
+                self.two_legs("Opening deposit", acct, "Equity:Opening-Balances",
+                              Decimal(amount), ccy, elide=0)
+            self.tol_plain = {a: Decimal(100) for a in TOL_DIVS}
+            self.txn(f"Opening {TOL_TICKER}", [f"{TOL_STOCK}  10 {TOL_TICKER} {{100.00 USD}}",
+                                               f"{CASH['USD']}  -1000.00 USD"], None)
         close_at = max(2, self.size * 3 // 10)
         for i in range(self.size):
             self.advance()
@@ -1080,6 +1658,7 @@ class Gen:
                 f'option "booking_method" "{self.global_method}"']
         if self.render_commas:
             main.append('option "render_commas" "TRUE"')
+        main += self.option_lines
         main.append("")
         for p in self.plugins:
             main.append(f'plugin "beancount.plugins.{p}"')
@@ -1106,6 +1685,9 @@ class Gen:
         rows = [(a, f" {c}") for a, c in constrained.items()]
         rows += [(a, "") for a in plain]
         rows += [(a, f' "{m}"') for a, m in METHOD_ACCOUNTS.items()]
+        if self.tol_accounts:
+            rows += [(TOL_EURO, " EUR"), (TOL_POUND, ""), (TOL_STOCK, ' "FIFO"')]
+            rows += [(a, "") for a in TOL_DIVS]
         if CRYPTO in dict(rows):
             rows = [(a, s + (' "FIFO"' if a == CRYPTO else "")) for a, s in rows]
         for a, suffix in sorted(rows):
@@ -1122,7 +1704,15 @@ class Gen:
         if dates:
             step = max(1, len(dates) // 4)
             picks = dates[::step][:4]
-        return {
+        extra = {}
+        if self.modeled:
+            # Only the `tolerance` preset's manifests carry these, so every
+            # other mix's manifest is unchanged.
+            extra = {"tolerance_options": self.option_lines,
+                     # Lots bought with their units elided: their lot date
+                     # differs by design (B-10), see random-ledger-diff.py.
+                     "elided_unit_lots": self.tol_accounts}
+        return extra | {
             "seed": self.seed, "size": self.size, "mix": self.mix_spec, "error": self.error,
             "python_safe": self.python_safe,
             # Every AVERAGE sale carries its `POOL_NOTE` when one is needed.
@@ -1189,6 +1779,45 @@ def self_test() -> int:
         assert avg * Decimal(units) == Decimal(total) and digits(avg) <= MAX_AVERAGE_DIGITS, line
     # The mixes not meant for beancount keep some repeating averages.
     assert any(not generate(s, 60, "booking")[1]["average_pools"] for s in range(1, 20))
+    # The `tolerance` preset: reproducible, draws every option, writes every
+    # elided form, and its model books what beancount books.
+    assert generate(9, 200, "tolerance") == generate(9, 200, "tolerance")
+    seen_opts, seen_shapes = set(), set()
+    for s in range(1, 40):
+        files, man = generate(s, 200, "tolerance")
+        assert man["python_safe"] and man["elided_unit_lots"], man
+        seen_opts |= {line.split('"')[1] for line in man["tolerance_options"]}
+        seen_shapes |= {k for k in man["counts"] if k in TOL_SHAPES}
+    assert seen_opts == {"inferred_tolerance_default", "tolerance_multiplier",
+                         "infer_tolerance_from_cost"}, seen_opts
+    assert seen_shapes == set(TOL_SHAPES), seen_shapes
+    g = Gen(1, 10, "tolerance", None)
+    g.tol_default, g.multiplier, g.use_cost = {"*": Decimal("0.001")}, Decimal("0.3"), False
+    g.bal[(TOL_EURO, "EUR")] = Decimal("1000.00")
+    # #3414: `-11.11 USD @ 3.75 EUR` beside an auto-posting books 41.662 EUR.
+    booked = g.bc_book(["Assets:Cash  -11.11 USD @ 3.75 EUR", "Expenses:Travel"])
+    assert [fmt(l.number) for l in booked] == ["-11.11", "41.662"], booked
+    # #3413: a price-only posting takes the account's currency, on the `*` grid.
+    booked = g.bc_book([f"{TOL_EURO}  @ 1.25 USD", "Assets:Cash  -500.00 USD"])
+    assert (booked[1].currency, fmt(booked[1].number)) == ("EUR", "400.000"), booked
+    # B-20: rounded to the `*` grid, then rejected by beancount: not written.
+    g.tol_default = {"*": Decimal("0.005")}
+    try:
+        g.bc_book([f"{TOL_EURO}  -12.3456", "Expenses:Travel"])
+        raise AssertionError("a B-20 shape was written")
+    except Skip:
+        assert g.stats.get("avoid_b20") == 1, g.stats
+    # B-4: `EUR @ 3 USD` against `-10 USD` misses by 1E-27 in beancount;
+    # #3421's `EUR @ 17374 USD` against `-3552760 USD` balances in both.
+    g.tol_default = {}
+    try:
+        g.bc_book(["Assets:Tol:Div:A  EUR @ 3 USD", "Assets:Cash  -10 USD"])
+        raise AssertionError("a B-4 shape was written")
+    except Skip:
+        assert g.stats.get("avoid_b4") == 1, g.stats
+    booked = g.bc_book(["Assets:Tol:Div:A  EUR @ 17374 USD", "Assets:Cash  -3552760 USD"])
+    assert fmt(booked[1].number) == "204.4871647289052607344307586", booked
+    assert ("Assets:Tol:Div:A", "EUR") in g.inexact
     print("self-test ok")
     return 0
 

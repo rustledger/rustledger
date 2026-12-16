@@ -24,7 +24,11 @@ Two checks, each over a range of seeds:
              `DEVIATIONS` with a predicate on the exact observable.
              AVERAGE booking, which beancount refuses (B-15), is compared
              through an equivalent ledger beancount can book: see
-             `lower_average`.
+             `lower_average`. The `tolerance` mix's lots bought with their
+             units elided get their lot date written for beancount (B-10,
+             `lower`), and a quotient's 28th digit is compared to one unit
+             (B-4, `_b4_last_digit`); the generator itself avoids the
+             deviations it can (B-20, B-4 verdicts, B-6, B-9).
 
 The switches the `fastpath` check turns off are read from
 `scripts/random-ledger-switches.txt` (one `NAME=VALUE` per line), so a new
@@ -41,6 +45,8 @@ loudly, it is never a skip).
         --seeds 1-200 --size 300 --out /tmp/rl-diff
     python3 -I scripts/random-ledger-diff.py python --rledger target/release/rledger \\
         --seeds 1-50 --mix python --out /tmp/rl-py
+    python3 -I scripts/random-ledger-diff.py python --rledger target/release/rledger \\
+        --seeds 1-50 --mix tolerance --out /tmp/rl-tol
 
 Reproduce one seed with `--seeds N`; the generated ledger of every
 divergent seed is kept under `--out`.
@@ -59,7 +65,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -318,10 +324,30 @@ POOL_NOTE = re.compile(r"^" + re.escape(gen.POOL_NOTE) + r" (\S+) (\S+) (\S+) (\
 POOL_TAG = "rl-average-pool"
 
 
+#: A posting that buys a lot with its units elided (`Assets:X  {41.25 USD}`,
+#: `Assets:X  DYNE {41.25 USD}`), the `tolerance` preset's `tol_cost` and
+#: `tol_units_ccy` shapes: groups (head, cost spec contents, tail).
+ELIDED_LOT = re.compile(r"^(\s+[A-Z][^\s]*\s\s+(?:[A-Z][A-Z0-9'._-]*\s+)?)\{([^{}]*)\}(.*)$")
+TXN_HEAD = re.compile(r"^(\d{4}-\d\d-\d\d) [*!]")
+
+
 def lower_average(main: Path) -> tuple[Path, set[tuple[str, int]]]:
-    """The ledger beancount reads in place of an exact-average one
-    (`manifest.json`'s `average_pools`), and the (file, line) of every
-    entry added to it.
+    """`lower(main, average=True, elided_lots=False)`."""
+    return lower(main, average=True, elided_lots=False)
+
+
+def lower(main: Path, average: bool, elided_lots: bool) -> tuple[Path, set[tuple[str, int]]]:
+    """The ledger beancount reads in place of this one, and the (file,
+    line) of every entry added to it. Two lowerings, each for one
+    deliberate deviation:
+
+    `elided_lots` (B-10, `manifest.json`'s `elided_unit_lots`): beancount
+    leaves the date of a lot bought with its units elided unset, rledger
+    gives it the transaction's date. Beancount gets the lot date written
+    (`{41.25 USD, 2021-03-04}`), which changes nothing else it books, so
+    the lot is compared on every other field and dated alike.
+
+    `average` (`average_pools`): an exact-average ledger, as follows.
 
     Beancount refuses every reduction of an AVERAGE account (B-15), so it
     cannot book the generated ledger. It can book this one, which means the
@@ -345,8 +371,15 @@ def lower_average(main: Path) -> tuple[Path, set[tuple[str, int]]]:
         rel = path.relative_to(src)
         lines = path.read_text(encoding="utf-8").splitlines()
         out: list[str] = []
+        day = None
         for i, line in enumerate(lines):
-            m = POOL_NOTE.match(line)
+            head = TXN_HEAD.match(line)
+            if head:
+                day = head.group(1)
+            lot = ELIDED_LOT.match(line) if elided_lots else None
+            if lot and day and not re.search(r"\d{4}-\d\d-\d\d", lot.group(2)):
+                line = f"{lot.group(1)}{{{lot.group(2)}, {day}}}{lot.group(3)}"
+            m = POOL_NOTE.match(line) if average else None
             if m and i + 1 < len(lines) and re.match(r"\d{4}-\d\d-\d\d ", lines[i + 1]):
                 acct, cur, units, total, cost_cur = m.groups()
                 pools += 1
@@ -356,8 +389,8 @@ def lower_average(main: Path) -> tuple[Path, set[tuple[str, int]]]:
                         f"  {acct}  {units} {cur} {{{{{total} {cost_cur}}}}}"]
                 added |= {(str((dst / rel).resolve()), first + k) for k in range(3)}
                 continue
-            if line.endswith(' "AVERAGE"') and (line.startswith('option "booking_method" ')
-                                                or " open " in line):
+            if average and line.endswith(' "AVERAGE"') and (
+                    line.startswith('option "booking_method" ') or " open " in line):
                 line = line[: -len('"AVERAGE"')] + '"STRICT"'
             out.append(line)
         target = dst / rel
@@ -456,6 +489,52 @@ def _b1_b3(marker: str):
     return pred
 
 
+def _b4_last_digit(bc, rl) -> bool:
+    """B-4 / compatibility.md section 18, digit by digit: a number solved by a
+    division that does not terminate (`EUR @ 17374 USD` against `-3552760
+    USD`, the `tolerance` preset's `tol_divide`) is beancount's quotient
+    rounded to 28 significant digits, and rledger's `rust_decimal` quotient,
+    which keeps a 29th where it fits (pinned by
+    `crates/rustledger/tests/exact_quotient_digits_test.rs`). Rounding that
+    to beancount's exponent rounds twice and can land one unit off in the
+    28th digit, and a balance summing several such quotients (and, as
+    `100 + q`, carrying fewer of q's digits) a few units. Explains a
+    beancount number of 25 or more significant digits that rledger's
+    matches to 25."""
+    try:
+        x, y = Decimal(str(bc)), Decimal(str(rl))
+    except (InvalidOperation, ValueError):
+        return False
+    t = x.as_tuple()
+    if not isinstance(t.exponent, int) or len(t.digits) < 25 or not x:
+        return False
+    return abs(x - y) <= Decimal(1).scaleb(x.adjusted() - 24)
+
+
+#: beancount's arithmetic (the `decimal` default context).
+BC_CONTEXT = Context(prec=28)
+
+
+def _b4_rows(rows):
+    """rledger's posting rows with every number past 28 significant digits
+    rounded to 28 as beancount's context does (B-4, `_b4_last_digit`), and
+    re-sorted: the rows are paired by a sort over their numbers, and a 29th
+    digit alone must not reorder them."""
+    out = []
+    for row in rows:
+        row = list(row)
+        for i in (2, 4, 7):  # number, cost_number, price_number
+            v = row[i]
+            if isinstance(v, Decimal) and len(v.as_tuple().digits) > 28:
+                row[i] = BC_CONTEXT.plus(v)
+        out.append(tuple(row))
+    return sorted(out, key=_compat_values()._row_sort_key)
+
+
+def _compat_values():
+    return sys.modules["compat_values"]
+
+
 #: Deliberate deviations (docs/reference/compatibility.md), by ID. Each
 #: predicate looks at one ledger's comparison and says whether the deviation
 #: explains ALL of it; a ledger it does not fully explain stays a finding.
@@ -486,8 +565,10 @@ class Python:
         """([(key, detail)], deviation ID or None)."""
         cv = self.cv
         ref, skip = main, None
-        if (manifest or {}).get("average_pools"):
-            ref, added = lower_average(main)
+        average = bool((manifest or {}).get("average_pools"))
+        elided_lots = bool((manifest or {}).get("elided_unit_lots"))
+        if average or elided_lots:
+            ref, added = lower(main, average, elided_lots)
         bucket, detail = cv.classify_error_agreement(self.binary, main, reference=ref)
         entries, bc_errors, _ = self.loader.load_file(str(ref))
         if ref != main:
@@ -497,28 +578,39 @@ class Python:
         for dev_id, pred in DEVIATIONS.items():
             if pred(ctx):
                 return [], dev_id
-        found = []
+        found, last_digit = [], 0
         if bucket not in ("agree",):
             found.append((f"errors:{bucket}", f"{detail}; beancount: "
                           + "; ".join(e.message.splitlines()[0][:160] for e in bc_errors[:3])))
         bc, rl = cv.beancount_postings(ref, skip), cv.rledger_postings(self.binary, main)
+        if rl is not None:
+            rl = _b4_rows(rl)
         if (bc is None) != (rl is None):
             found.append(("postings:comparable", f"beancount={bc is not None} rledger={rl is not None}"))
         elif bc is not None:
-            for where, field, x, y in cv.compare_postings(bc, rl)[:20]:
-                found.append((f"postings:{field}", f"{where}: beancount={x} rledger={y}"))
+            for where, field, x, y in cv.compare_postings(bc, rl):
+                if field in ("number", "cost_number", "price_number") and _b4_last_digit(x, y):
+                    last_digit += 1
+                elif len(found) < 40:
+                    found.append((f"postings:{field}", f"{where}: beancount={x} rledger={y}"))
         # The buy-backs net to nothing per account: no skip needed.
         bt, rt = cv.beancount_totals(ref), cv.rledger_totals(self.binary, main)
         if bt is not None and rt is not None:
-            for key, x, y in cv.compare(bt, rt)[:20]:
-                found.append(("balances", f"{key}: beancount={x} rledger={y}"))
+            for key, x, y in cv.compare(bt, rt):
+                if _b4_last_digit(x, y):
+                    last_digit += 1
+                elif len(found) < 60:
+                    found.append(("balances", f"{key}: beancount={x} rledger={y}"))
         elif (bt is None) != (rt is None):
             found.append(("balances:comparable", f"beancount={bt is not None} rledger={rt is not None}"))
         bp, rp = cv.beancount_prices(ref, skip), cv.rledger_prices(self.binary, main)
         if bp is not None and rp is not None:
-            for where, field, x, y in cv.compare_prices(bp, rp)[:20]:
-                found.append((f"prices:{field}", f"{where}: beancount={x} rledger={y}"))
-        return found, None
+            for where, field, x, y in cv.compare_prices(bp, rp):
+                if field == "price_number" and _b4_last_digit(x, y):
+                    last_digit += 1
+                elif len(found) < 80:
+                    found.append((f"prices:{field}", f"{where}: beancount={x} rledger={y}"))
+        return found, ("B-4" if last_digit and not found else None)
 
 
 # ---------------------------------------------------------------- main
@@ -720,6 +812,20 @@ os.execv({binary!r}, [{binary!r}, *args])
     if dev != "B-15" or found:
         failures.append(f"python: a repeating-average ledger with an error both report "
                         f"is not B-15 alone: {dev} {found}")
+    # The `tolerance` mix: compared clean (or with B-4's 28th digits) through
+    # the B-10 lowering, and the lowering is what makes it so: without it the
+    # elided-units lots' dates differ.
+    for tseed in range(1, 60):
+        tfiles, tman = gen.generate(tseed, 200, "tolerance")
+        if tman["counts"].get("tol_cost"):
+            break
+    tol = gen.write(tmp / "tol", tfiles, tman)
+    found, dev = py.diverging(tol, tman)
+    if found or dev not in (None, "B-4"):
+        failures.append(f"python: a tolerance ledger diverges: {dev} {found}")
+    found, dev = py.diverging(tol, {**tman, "elided_unit_lots": False})
+    if not any(k == "postings:cost_date" for k, _ in found):
+        failures.append(f"python: an elided-units lot's date was not compared: {dev} {found}")
     hiding = wrapper("hide", f'[ "$1" = check ] && exit 0; exec "{binary}" "$@"')
     py.binary = hiding
     found, dev = py.diverging(rep, manifest)

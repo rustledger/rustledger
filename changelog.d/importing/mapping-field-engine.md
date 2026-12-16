@@ -1,0 +1,1 @@
+- **Scope categorization rules to one field**: `RulesEngine::add_rule_for_field` can match just the payee or just the narration. Existing rules still try both fields in the same order (#3431).

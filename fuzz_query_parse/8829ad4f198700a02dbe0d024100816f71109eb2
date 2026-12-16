@@ -1,0 +1,1 @@
+SELECT und, co(sm(poskn)) FROM (SELECT an FROM (SELECT sitount ORDER BY accs)) GROUP BY acount ORDER BY at

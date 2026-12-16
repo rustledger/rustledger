@@ -1,0 +1,1 @@
+SElECT o(num OVER (PARTITION BY aant ORDER BY d,  (mbe

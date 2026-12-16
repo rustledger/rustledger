@@ -1,1 +1,0 @@
-SELECT dnitANK() OVER (ORDER BY date), MIN(number) OVER (ORDER BY da),AX(number) OVER (ORDER BY daS) Ober

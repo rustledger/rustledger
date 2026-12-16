@@ -1684,7 +1684,9 @@ fn solved_number_allowance(
 /// units number of 15 or more digits keeps only the places a `Decimal`'s
 /// 28-digit scale leaves it); such a posting can still be reported, as it
 /// was before booking recorded which number it solved (#3423). Revisit if
-/// the mark ever carries which number it stands for.
+/// the mark ever carries which number it stands for. (A posting's value at
+/// its price, which `sellgains` reads, tells the number from the booked
+/// shape instead: `solved_numbers_at_price`.)
 fn unrecorded_solved_number_allowance(
     posting: &rustledger_core::Posting,
     units: Decimal,
@@ -1716,6 +1718,172 @@ fn unrecorded_solved_number_allowance(
         WeightBasis::Cost(CostNumber::Compound { per_unit, total }) => {
             product(units, *per_unit).min(half_ulp_times(*total, one))
         }
+    }
+}
+
+/// [`calculate_residual_precise_with_allowance`] of the postings of
+/// `transaction` that `keep` selects, each allowance capped (#3427).
+///
+/// The sums are exact, per the currency each posting weighs in. Each
+/// currency's allowance is capped by what the rounding of solved numbers
+/// actually left in the whole transaction ([`calculate_residual_precise`];
+/// see "The cap" in [`priced_value_precise_with_allowance`]). For a check
+/// comparing part of a transaction with another part, as beancount's
+/// `sellgains` compares a sale's proceeds with its priced value.
+#[must_use]
+pub fn weights_precise_with_allowance(
+    transaction: &Transaction,
+    keep: impl Fn(&rustledger_core::Posting) -> bool,
+) -> PreciseResidual {
+    let whole = calculate_residual_precise(transaction);
+    let mut kept = transaction.clone();
+    kept.postings.retain(|posting| keep(posting));
+    let mut sums = calculate_residual_precise_with_allowance(&kept);
+    for (currency, allowance) in &mut sums.allowances {
+        // A solved number weighs in its own currency here as in the
+        // residual: the factor is the same.
+        let cap = whole.get(currency).map(BigDecimal::abs).unwrap_or_default();
+        if cap < *allowance {
+            *allowance = cap;
+        }
+    }
+    sums
+}
+
+/// The priced value of the lots of `transaction`, exactly, with the
+/// rounding allowance of the numbers booking solved (#3427).
+///
+/// Each posting held at cost and priced is weighed at its price
+/// ([`price_weight`]) instead of its cost: the priced value beancount's
+/// `sellgains` compares with a sale's proceeds. `residuals` holds, per price currency, the exact sum of `units × price`
+/// (signed as the units); `allowances`, how much of it the rounding of a
+/// number booking solved accounts for, as the balance check's
+/// [`calculate_residual_precise_with_allowance`] allows for it, and through
+/// it.
+///
+/// # Which number
+///
+/// A posting at cost reaches its priced value through its units and its
+/// price only, so of the numbers booking may have solved there only the
+/// units count (`½ ulp(units) × price`). Where booking recorded which number
+/// it solved ([`rustledger_core::Posting::solved`]), that is read as is. A
+/// posting known only by the plugins' [`rustledger_core::AUTOMATIC_META`]
+/// mark is told from its booked shape (`solved_numbers_at_price`), not by
+/// the `min` that `unrecorded_solved_number_allowance` takes for a weight,
+/// which assumes either number of the product may be the solved one: beside
+/// a cost the price never is, and the cost, which may be, is not in the
+/// product.
+///
+/// # The cap
+///
+/// `½ ulp × factor` bounds a solved number's rounding; it is not the
+/// rounding. In the balance check the difference is nothing but that
+/// rounding, so the bound is all it needs. Here the difference also holds
+/// how far the price is from the cost, so a loose bound would hide it: units
+/// solved to an exact `2` through `{5 USD}` against `-10 USD` have no
+/// rounding at all, yet `½ ulp(2) × 6 USD` would pass `@ 6 USD`, `2 USD`
+/// off. So each allowance is capped by the rounding the number really left.
+/// Booking solves at most one number per currency of the residual, and
+/// solves it so the exact residual is that number's rounding times its
+/// factor there: units through `{c}` leave `|residual| / c` units of error,
+/// `|residual| × price / c` at the price. A residual of zero (an exact
+/// quotient) allows nothing; one rounded to the tolerance grid (#2591)
+/// allows its share of what the tolerance already let through.
+#[must_use]
+pub fn priced_value_precise_with_allowance(transaction: &Transaction) -> PreciseResidual {
+    use rustledger_core::{CostNumber, SolvedNumbers};
+    let whole = calculate_residual_precise(transaction);
+    let mut priced = PreciseResidual::default();
+    for posting in &transaction.postings {
+        let Some(cost) = posting.cost.as_deref() else {
+            continue;
+        };
+        let Some(price) = posting
+            .price
+            .as_ref()
+            .and_then(|price| price.amount.as_ref())
+            .and_then(IncompleteAmount::as_amount)
+        else {
+            continue;
+        };
+        let mut at_price = posting.clone();
+        // The solved numbers that reach `units × price`, recorded so the
+        // canonical allowance reads them instead of the mark.
+        at_price.solved = solved_numbers_at_price(posting);
+        at_price.meta.remove(rustledger_core::AUTOMATIC_META);
+        // Without its cost the posting weighs at its price.
+        at_price.cost = None;
+        let solved_units = at_price.solved.contains(SolvedNumbers::UNITS);
+        let mut one = Transaction::new(transaction.date, "");
+        one.postings.push(at_price);
+        let sums = calculate_residual_precise_with_allowance(&one);
+        for (currency, residual) in sums.residuals {
+            *priced.residuals.entry(currency).or_default() += residual;
+        }
+        let Some(allowance) = sums.allowances.get(&price.currency) else {
+            continue;
+        };
+        // The cap: the units' rounding, read off the residual of the cost
+        // currency, at the price. Only units through a per-unit cost are
+        // solved here (`solved_numbers_at_price`).
+        let cap = match (&cost.number, &cost.currency) {
+            (Some(CostNumber::PerUnit { value }), Some(currency))
+                if solved_units && !value.is_zero() =>
+            {
+                whole.get(currency).map(BigDecimal::abs).unwrap_or_default()
+                    * to_big(price.number.abs())
+                    / to_big(value.abs())
+            }
+            _ => BigDecimal::default(),
+        };
+        *priced.allowances.entry(price.currency.clone()).or_default() += if cap < *allowance {
+            cap
+        } else {
+            allowance.clone()
+        };
+    }
+    priced
+}
+
+/// Which numbers booking solved that reach a priced posting's value at its
+/// price, `units × price`, where the posting is held at cost
+/// ([`priced_value_precise_with_allowance`]).
+///
+/// Recorded ([`rustledger_core::Posting::solved`]): as recorded. Known only
+/// to be solved (the plugins' [`rustledger_core::AUTOMATIC_META`] mark, or
+/// [`rustledger_core::SolvedNumbers::UNRECORDED`]), the booked shape says
+/// which, because booking never solves a price beside a cost (it refuses the
+/// sigil) and books a cost it solved (an augmentation's `{}`, `{USD}`,
+/// `{date}`) as [`rustledger_core::CostNumber::PerUnitFromTotal`]
+/// (`interpolate.rs`, where it records `COST`):
+///
+/// - a per-unit cost (written, or the lot's a reduction took): the units;
+/// - a cost booked from its total: the cost, which the priced value does
+///   not read, or the units of a reduction's share of a lot booked as a
+///   total, which the shape does not tell from it. Nothing is taken, which
+///   is never more than the true allowance, so a written number never
+///   loosens the check (the rule of `unrecorded_solved_number_allowance`'s
+///   `min`);
+/// - any other cost (a total, a compound, none): booking solves no units
+///   beside it, so nothing.
+///
+/// Revisit if the mark ever carries which number it stands for (as
+/// `unrecorded_solved_number_allowance`).
+fn solved_numbers_at_price(posting: &rustledger_core::Posting) -> rustledger_core::SolvedNumbers {
+    use rustledger_core::{CostNumber, SolvedNumbers};
+    if !is_interpolated(posting) {
+        return SolvedNumbers::NONE;
+    }
+    if !posting.solved.is_empty() && !posting.solved.contains(SolvedNumbers::UNRECORDED) {
+        return posting.solved;
+    }
+    match posting
+        .cost
+        .as_deref()
+        .and_then(|cost| cost.number.as_ref())
+    {
+        Some(CostNumber::PerUnit { .. }) => SolvedNumbers::UNITS,
+        _ => SolvedNumbers::NONE,
     }
 }
 
@@ -2458,6 +2626,144 @@ mod tests {
                 .with_currency("USD"),
         );
         assert_eq!(allowance_of(compound, S::UNRECORDED), usd("0.005"));
+    }
+
+    /// `units {cost} @ price` beside a written cash leg, `units` solved as
+    /// `solved` says.
+    fn sale(
+        units: Decimal,
+        cost: rustledger_core::CostNumber,
+        price: Decimal,
+        solved: rustledger_core::SolvedNumbers,
+        cash: Decimal,
+    ) -> Transaction {
+        let mut lot = Posting::new("Assets:Stock", Amount::new(units, "DYNE"))
+            .with_cost(CostSpec::empty().with_number(cost).with_currency("USD"))
+            .with_price(PriceAnnotation::unit(Amount::new(price, "USD")));
+        lot.solved = solved;
+        Transaction::new(date(2021, 3, 20), "t")
+            .with_synthesized_posting(lot)
+            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(cash, "USD")))
+    }
+
+    /// The priced value of a lot (`units × price`, what `sellgains` reads)
+    /// allows the units booking solved through the cost their rounding,
+    /// the balance check's `½ ulp × price`, capped by the rounding they
+    /// left in the residual (#3427). Told from the mark alone as from the
+    /// recorded flag; a written number, a solved cost and an exact quotient
+    /// allow nothing.
+    #[test]
+    fn test_priced_value_precise_with_allowance_units_solved_through_the_cost() {
+        use rustledger_core::{BookedCost, CostNumber, SolvedNumbers as S};
+        let usd = |s: &str| in_currency("USD", s);
+        let per_unit = |value| CostNumber::PerUnit { value };
+        // The issue's ledger: `DYNE {135.6559 USD} @ 135.6559 USD` against
+        // `-1843 USD`. The units' exact weight misses 1843 by 5.48491E-26,
+        // within their ½ ulp × price, 6.782795E-26: that is the allowance.
+        let units = dec!(13.585844773430422119494986949);
+        let price = dec!(135.6559);
+        let repro = |solved| sale(units, per_unit(price), price, solved, dec!(-1843));
+        let recorded = priced_value_precise_with_allowance(&repro(S::UNITS));
+        assert_eq!(
+            recorded.residuals.get("USD"),
+            Some(&big("1843.0000000000000000000000000548491"))
+        );
+        assert_eq!(recorded.allowances, usd("5.48491E-26"));
+        // The mark (what a plugin sees) and a flag restored from it are
+        // told from the per-unit cost: the same allowance.
+        let mut marked = repro(S::NONE);
+        marked.postings[0].meta.insert(
+            rustledger_core::AUTOMATIC_META.to_string(),
+            rustledger_core::MetaValue::Bool(true),
+        );
+        assert_eq!(
+            priced_value_precise_with_allowance(&marked).allowances,
+            recorded.allowances
+        );
+        assert_eq!(
+            priced_value_precise_with_allowance(&repro(S::UNRECORDED)).allowances,
+            recorded.allowances
+        );
+        // The same units written by hand: nothing.
+        assert!(
+            priced_value_precise_with_allowance(&repro(S::NONE))
+                .allowances
+                .is_empty()
+        );
+        // The cap: `2 DYNE {5 USD}` solved exactly against `-10 USD` has no
+        // rounding, where ½ ulp(2) × 6 would let `@ 6 USD` pass 2 USD off.
+        let exact = priced_value_precise_with_allowance(&sale(
+            dec!(2),
+            per_unit(dec!(5)),
+            dec!(6),
+            S::UNITS,
+            dec!(-10),
+        ));
+        assert_eq!(exact.residuals.get("USD"), Some(&big("12")));
+        assert_eq!(exact.allowances, usd("0"));
+        // A cost booked from its total: recorded, the solved number is the
+        // cost, which the priced value does not read; marked, it may be
+        // that or a reduction's units, and nothing is taken.
+        let from_total = || {
+            CostNumber::PerUnitFromTotal(
+                BookedCost::try_new(dec!(134.6), dec!(1346), dec!(10)).unwrap(),
+            )
+        };
+        for solved in [S::COST, S::UNRECORDED] {
+            let sums = priced_value_precise_with_allowance(&sale(
+                dec!(10),
+                from_total(),
+                dec!(135),
+                solved,
+                dec!(-1346),
+            ));
+            assert_eq!(sums.residuals.get("USD"), Some(&big("1350")));
+            assert!(sums.allowances.is_empty(), "{solved:?}");
+        }
+    }
+
+    /// The weights of part of a transaction keep the balance check's
+    /// allowance, capped by the rounding the solved number left in the
+    /// whole residual (#3427): cash solved exactly as `40.0` allows nothing,
+    /// though ½ ulp(40.0) is 0.05; cash solved through a price as a
+    /// non-terminating quotient keeps its own.
+    #[test]
+    fn test_weights_precise_with_allowance_capped_by_the_residual() {
+        use rustledger_core::{CostNumber, SolvedNumbers as S};
+        let mut exact = sale(
+            dec!(-3),
+            CostNumber::PerUnit { value: dec!(10.0) },
+            dec!(13.33),
+            S::NONE,
+            dec!(40.0),
+        );
+        exact.postings[1].solved = S::UNITS;
+        exact = exact
+            .with_synthesized_posting(Posting::new("Income:Gains", Amount::new(dec!(-10), "USD")));
+        let cash = |p: &Posting| p.account.as_str() == "Assets:Cash";
+        let sums = weights_precise_with_allowance(&exact, cash);
+        assert_eq!(sums.residuals.get("USD"), Some(&big("40.0")));
+        assert_eq!(sums.allowances, in_currency("USD", "0"));
+
+        // `EUR @ 3 USD` solved against a 10 USD sale: 3.33…3 EUR (28
+        // places), whose weight misses 10 USD by 1E-28 USD, under its ½ ulp
+        // × 3 = 1.5E-28.
+        let mut eur = Posting::new(
+            "Assets:Eur",
+            Amount::new(dec!(3.3333333333333333333333333333), "EUR"),
+        )
+        .with_price(PriceAnnotation::unit(Amount::new(dec!(3), "USD")));
+        eur.solved = S::UNITS;
+        let proceeds = Transaction::new(date(2021, 3, 20), "t")
+            .with_synthesized_posting(eur)
+            .with_synthesized_posting(Posting::new("Income:Gains", Amount::new(dec!(-10), "USD")));
+        let sums =
+            weights_precise_with_allowance(&proceeds, |p| p.account.as_str() == "Assets:Eur");
+        assert_eq!(
+            sums.residuals.get("USD"),
+            Some(&big("9.9999999999999999999999999999"))
+        );
+        assert_eq!(sums.allowances, in_currency("USD", "1E-28"));
     }
 
     // =========================================================================

@@ -243,6 +243,17 @@ its weight is a product of two, the smaller allowance is taken, never more
 than the true one. Numbers the author wrote allow nothing, so an imbalance
 among them past the 28th digit is still reported (#3421).
 
+The `sellgains` plugin compares a sale's priced value with its proceeds
+using the same allowance (#3427). Its difference also contains how far the
+price is from the cost, so each allowance there is capped by the rounding
+the solved number actually left in the transaction's residual: units solved
+to an exact quotient allow nothing. Beancount rounds every product to 28
+digits, so its verdict on a solved number's last digit depends on where that
+rounding falls. It accepts `DYNE {135.6559 USD} @ 135.6559 USD` against
+`-1843 USD`, and so does rustledger. It rejects proceeds solved through
+`EUR @ 3 USD` against a `10 USD` sale, a difference of its own rounding,
+which rustledger accepts.
+
 **B-5.** The written cost wins:
 
 ```beancount

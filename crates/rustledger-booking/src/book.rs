@@ -11,8 +11,8 @@ use rustc_hash::FxHashMap;
 use rustledger_core::fast_paths::FastPath;
 use rustledger_core::{
     AccountedBookingError, Amount, BookingDecision, BookingMethod, Cost, CostSpec, Decimal,
-    Directive, IncompleteAmount, Inventory, Position, Posting, Transaction, fills_decimal,
-    half_unit_in_last_place, written_allowance,
+    Directive, IncompleteAmount, Inventory, Position, Posting, SolvedNumbers, Transaction,
+    fills_decimal, half_unit_in_last_place, written_allowance,
 };
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -563,7 +563,7 @@ impl BookingEngine {
     /// removes the marks with [`clear_interpolated_marks`] once they have.
     /// A transaction that fails to book is left without marks, as written.
     ///
-    /// On or off, booking sets [`Posting::interpolated`] on the same
+    /// On or off, booking sets [`Posting::solved`] on the same
     /// postings, which the balance check reads (#3414).
     #[must_use]
     pub const fn with_interpolated_marks(mut self, on: bool) -> Self {
@@ -3342,7 +3342,7 @@ impl BookingEngine {
                 // Solved, not written: booking copies the flag to every lot
                 // it splits the posting into (#3414). With marks on, `txn`
                 // came flagged already.
-                posting.interpolated = true;
+                posting.solved.insert(SolvedNumbers::UNITS);
             }
         }
         Ok(Some(written))
@@ -3492,7 +3492,7 @@ impl BookingEngine {
     }
 
     /// [`Self::book_interpolate_apply_with`], marking the postings it
-    /// interpolates ([`Posting::interpolated`], and the metadata key too when
+    /// interpolates ([`Posting::solved`], and the metadata key too when
     /// [`Self::with_interpolated_marks`] is on).
     ///
     /// The marks go on after `prepare` has computed the tolerances, which
@@ -3782,17 +3782,23 @@ fn has_unsolved_numbers(txn: &Transaction) -> bool {
 
 /// Mark the postings of the transaction as written whose units or price
 /// number interpolation will solve, returning whether it marked any (see
-/// [`mark`]: always [`Posting::interpolated`], #3414, and with `meta` the
-/// key plugins read, #2653). Marked before booking because booking matches
-/// lots for a reduction whose units were solved, and copies a posting it
-/// splits, mark included. A cost number is marked after booking, by
-/// [`mark_unsolved_costs`]: only then is a `{}` that matched a lot told from
-/// one interpolation fills.
+/// [`mark`]: always [`Posting::solved`], #3414, with the number it is,
+/// #3423, and with `meta` the key plugins read, #2653). Marked before
+/// booking because booking matches lots for a reduction whose units were
+/// solved, and copies a posting it splits, mark included. A cost number is
+/// marked after booking, by [`mark_unsolved_costs`]: only then is a `{}`
+/// that matched a lot told from one interpolation fills.
 fn mark_unsolved_numbers(txn: &mut Transaction, meta: bool) -> bool {
     let mut marked = false;
     for posting in &mut txn.postings {
-        if units_unsolved(posting) || price_unsolved(posting) {
-            mark(posting, meta);
+        // Both on one posting is two unknowns, which interpolation refuses
+        // (and `unmark` then clears).
+        if units_unsolved(posting) {
+            mark(posting, SolvedNumbers::UNITS, meta);
+            marked = true;
+        }
+        if price_unsolved(posting) {
+            mark(posting, SolvedNumbers::PRICE, meta);
             marked = true;
         }
     }
@@ -3806,18 +3812,19 @@ fn mark_unsolved_numbers(txn: &mut Transaction, meta: bool) -> bool {
 fn mark_unsolved_costs(txn: &mut Transaction, meta: bool) {
     for posting in &mut txn.postings {
         if posting.cost.as_deref().is_some_and(|c| c.number.is_none()) {
-            mark(posting, meta);
+            mark(posting, SolvedNumbers::COST, meta);
         }
     }
 }
 
-/// Mark `posting` interpolated: [`Posting::interpolated`], which the balance
-/// check reads (#3414) and which costs nothing to set, and with `meta` the
-/// [`rustledger_core::AUTOMATIC_META`] key plugins read (#2653), which
-/// allocates, so it is written only when a plugin will run
-/// ([`BookingEngine::with_interpolated_marks`]).
-fn mark(posting: &mut Posting, meta: bool) {
-    posting.interpolated = true;
+/// Mark `solved` as solved on `posting`: [`Posting::solved`], which the
+/// balance check reads (#3414, #3423) and which costs nothing to set, and
+/// with `meta` the [`rustledger_core::AUTOMATIC_META`] key plugins read
+/// (#2653), which allocates, so it is written only when a plugin will run
+/// ([`BookingEngine::with_interpolated_marks`]). The key says only that a
+/// number was solved, not which.
+fn mark(posting: &mut Posting, solved: SolvedNumbers, meta: bool) {
+    posting.solved.insert(solved);
     if meta {
         posting.meta.insert(
             rustledger_core::AUTOMATIC_META.to_string(),
@@ -3830,7 +3837,7 @@ fn mark(posting: &mut Posting, meta: bool) {
 /// reads as written: no posting is marked before booking.
 fn unmark(txn: &mut Transaction) {
     for posting in &mut txn.postings {
-        posting.interpolated = false;
+        posting.solved = SolvedNumbers::NONE;
         posting.meta.remove(rustledger_core::AUTOMATIC_META);
     }
 }
@@ -3839,19 +3846,27 @@ fn unmark(txn: &mut Transaction) {
 /// the marks [`BookingEngine::with_interpolated_marks`] adds, once the
 /// plugins that read them have run.
 ///
-/// What a mark says is kept in [`Posting::interpolated`], which the balance
+/// What a mark says is kept in [`Posting::solved`], which the balance
 /// check reads as beancount's reads the mark (#3414). A posting the plugins
 /// passed back through their wire format, which carries the mark but not
 /// the flag, gets the flag back here, and so does a posting a plugin marked
 /// itself (`split_expenses`), which beancount's check leaves out as well.
+///
+/// The mark does not say which number was solved, so such a posting gets
+/// [`SolvedNumbers::UNRECORDED`], for which the exact balance tier takes
+/// the smallest rounding allowance any of its numbers could have
+/// (`solved_number_allowance` in this crate's `lib.rs`, which names this
+/// site). A posting that kept its flag, because the plugins passed the
+/// transaction through untouched, keeps the numbers booking recorded.
 pub fn clear_interpolated_marks(txn: &mut Transaction) {
     for posting in &mut txn.postings {
         if posting
             .meta
             .remove(rustledger_core::AUTOMATIC_META)
             .is_some()
+            && posting.solved.is_empty()
         {
-            posting.interpolated = true;
+            posting.solved = SolvedNumbers::UNRECORDED;
         }
     }
 }
@@ -7561,18 +7576,19 @@ mod tests {
         assert!(marked(&book_marked(&mut engine, written)).is_empty());
     }
 
-    /// Which postings of `txn` booking flagged interpolated
-    /// ([`Posting::interpolated`], #3414), as `account units`.
+    /// Which postings of `txn` booking flagged interpolated, and which number
+    /// it solved ([`Posting::solved`], #3414, #3423), as `account units {KIND}`.
     fn flagged(txn: &Transaction) -> Vec<String> {
         txn.postings
             .iter()
-            .filter(|p| p.interpolated)
+            .filter(|p| p.is_interpolated())
             .map(|p| {
                 format!(
-                    "{} {}",
+                    "{} {} {:?}",
                     p.account,
                     p.amount()
-                        .map_or_else(|| "?".to_string(), ToString::to_string)
+                        .map_or_else(|| "?".to_string(), ToString::to_string),
+                    p.solved
                 )
             })
             .collect()
@@ -7589,7 +7605,11 @@ mod tests {
                 .with_synthesized_posting(Posting::new("Expenses:Food", usd(dec!(3.00))))
                 .with_synthesized_posting(Posting::auto("Assets:Bank"));
             let booked = book_marked(&mut engine, units);
-            assert_eq!(flagged(&booked), ["Assets:Bank -3.00 USD"], "marks {marks}");
+            assert_eq!(
+                flagged(&booked),
+                ["Assets:Bank -3.00 USD {UNITS}"],
+                "marks {marks}"
+            );
             assert_eq!(
                 marked(&booked).len(),
                 usize::from(marks),
@@ -7604,7 +7624,7 @@ mod tests {
                 .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-30.00))));
             assert_eq!(
                 flagged(&book_marked(&mut engine, cost)),
-                ["Assets:Stock 3 AAA"],
+                ["Assets:Stock 3 AAA {COST}"],
                 "marks {marks}"
             );
 
@@ -7617,7 +7637,10 @@ mod tests {
                 .with_synthesized_posting(Posting::auto("Equity:Open"));
             assert_eq!(
                 flagged(&book_marked(&mut engine, split)),
-                ["Equity:Open -10.00 USD", "Equity:Open -5.00 EUR"],
+                [
+                    "Equity:Open -10.00 USD {UNITS}",
+                    "Equity:Open -5.00 EUR {UNITS}"
+                ],
                 "marks {marks}"
             );
 
@@ -7694,10 +7717,18 @@ mod tests {
                 )
                 .with_synthesized_posting(Posting::auto("Assets:Bank"));
             book_marked(&mut engine, buy);
-            for txn in &shapes {
+            // Which number each shape solves (#3423): the price, the cost,
+            // and the elided-units sale's units, each recorded as such.
+            let kinds = ["{UNITS}", "{PRICE}", "{COST}", "{UNITS}", "{UNITS}"];
+            for (txn, kind) in shapes.iter().zip(kinds) {
                 let (result, _) = engine.book_and_interpolate_with_gains(txn).expect("books");
                 let applied = flagged(&book_marked(&mut engine.clone(), txn.clone()));
                 assert!(!applied.is_empty(), "{}: marks {marks}", txn.narration);
+                assert!(
+                    applied.iter().all(|p| p.ends_with(kind)),
+                    "{}: marks {marks}: {applied:?}",
+                    txn.narration
+                );
                 assert_eq!(
                     flagged(&result.transaction),
                     applied,
@@ -7709,7 +7740,9 @@ mod tests {
     }
 
     /// Removing the plugins' marks keeps what they say in the flag, for a
-    /// posting the plugin wire format rebuilt without it (#3414).
+    /// posting the plugin wire format rebuilt without it (#3414). The mark
+    /// does not say which number was solved, so neither does the flag
+    /// (#3423).
     #[test]
     fn test_clear_interpolated_marks_keeps_the_flag() {
         let mut txn = Transaction::new(date(2024, 1, 2), "units")
@@ -7721,7 +7754,30 @@ mod tests {
         );
         clear_interpolated_marks(&mut txn);
         assert!(marked(&txn).is_empty());
-        assert_eq!(flagged(&txn), ["Assets:Bank -3.00 USD"]);
+        assert_eq!(flagged(&txn), ["Assets:Bank -3.00 USD {UNRECORDED}"]);
+    }
+
+    /// A posting that kept its flag through the plugins (they passed the
+    /// transaction back untouched) keeps the number booking recorded when
+    /// its mark is removed (#3423).
+    #[test]
+    fn test_clear_interpolated_marks_keeps_a_recorded_number() {
+        let mut engine = BookingEngine::new().with_interpolated_marks(true);
+        let price = Transaction::new(date(2024, 1, 3), "price")
+            .with_synthesized_posting(
+                Posting::new("Assets:Eur", Amount::new(dec!(10.00), "EUR")).with_price(
+                    PriceAnnotation {
+                        kind: rustledger_core::PriceKind::Unit,
+                        amount: Some(IncompleteAmount::CurrencyOnly("USD".into())),
+                    },
+                ),
+            )
+            .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-12.00))));
+        let mut booked = book_marked(&mut engine, price);
+        assert_eq!(marked(&booked), ["Assets:Eur 10.00 EUR"]);
+        clear_interpolated_marks(&mut booked);
+        assert!(marked(&booked).is_empty());
+        assert_eq!(flagged(&booked), ["Assets:Eur 10.00 EUR {PRICE}"]);
     }
 
     /// Off by default: a booking engine nobody asked for marks marks nothing,
@@ -7816,7 +7872,7 @@ mod tests {
         // The flag booking sets in the mark's place does the same (#3414).
         txn.postings[0].meta.remove(rustledger_core::AUTOMATIC_META);
         assert_eq!(usd_tolerance(&txn), Some(dec!(0.05)));
-        txn.postings[0].interpolated = true;
+        txn.postings[0].solved = SolvedNumbers::UNITS;
         assert_eq!(usd_tolerance(&txn), None);
     }
 

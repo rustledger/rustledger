@@ -1104,7 +1104,7 @@ mod tests {
             meta: Default::default(),
             comments: crate::PostingComments::new(),
             booking: Default::default(),
-            interpolated: false,
+            solved: crate::SolvedNumbers::NONE,
         };
 
         let config = FormatConfig::default();
@@ -1184,7 +1184,7 @@ mod tests {
             meta: Default::default(),
             comments: crate::PostingComments::new(),
             booking: Default::default(),
-            interpolated: false,
+            solved: crate::SolvedNumbers::NONE,
         };
 
         let config = FormatConfig::default();

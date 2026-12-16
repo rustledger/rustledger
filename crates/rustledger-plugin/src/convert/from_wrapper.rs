@@ -104,7 +104,7 @@ pub(super) fn data_to_posting(
         meta,
         comments: rustledger_core::PostingComments::new(),
         booking: Default::default(),
-        interpolated: false,
+        solved: rustledger_core::SolvedNumbers::NONE,
     })
 }
 

@@ -6,3 +6,7 @@
 # everyone who runs the test benefits from these saved cases.
 cc 2b720b5c259377dfea75125b9a3fdf066769a2005aa850e182249ee539f37b75 # shrinks to case = Case { defaults: [("*", 1)], multiplier: None, infer_from_cost: false, elided: PriceOnly, written: 50.503, other: 10061, fee: None }
 cc 1ff6faf39bfe9536d66cc3be6aa21fa94afddaa16d1bd7007ba2a71f0a50a80b # shrinks to case = Case { defaults: [], multiplier: None, infer_from_cost: false, elided: PriceOnly, written: 1, other: 19338, cash: 5602746, fee: None }
+cc 865a4222c09e3f77d52e090504f21cc9a3f107d871b76dd30f6603f7cc801bd0 # shrinks to case = Case { defaults: [("USD", 1), ("HOOL", 5)], multiplier: None, infer_from_cost: false, elided: UnitsThroughCost, written: 1, other: 0.043, cash: 136151, fee: None }
+cc e97fcf12579e895a59deed2f0480c4a57cf32f5af090de675ec67e04f180600a # shrinks to case = Case { defaults: [("*", 5)], multiplier: None, infer_from_cost: false, elided: UnitsThroughCost, written: 1, other: 1.27, cash: 193772, fee: None }
+cc 45aadf0f08c54e8ed171bb0045eaeb58d3d75cd6cd0c6be459d47aeff059e779 # shrinks to case = Case { defaults: [], multiplier: None, infer_from_cost: false, elided: BarePriceManyUnits, written: 1, other: 1, cash: 1, fee: None, many_units: 170605292385050 }
+cc 91c292771a71bd0da72fc11705602829217ba9f5507a6e7e23f8f742ab8d9434 # shrinks to case = Case { defaults: [("EUR", 1), ("*", 5), ("USD", 5)], multiplier: None, infer_from_cost: false, elided: PriceOnly, written: 1, other: 1.2, cash: 2110000, fee: None, many_units: 100000000000000 }

@@ -88,9 +88,9 @@ pub use decimal::{
 pub use directive::{
     AUTOMATIC_META, Balance, BookingDecision, Close, CommentList, Commodity, Custom, Directive,
     DirectivePriority, Document, Event, MetaMap, MetaValue, Metadata, Note, Open, Pad, Posting,
-    PostingComments, Price, PriceAnnotation, PriceKind, Query, Transaction, TransactionExtras,
-    beancount_entry_sort_key, booking_sort_key, meta_value_as_bool, parse_bool_word,
-    parse_precision_meta, sort_directives,
+    PostingComments, Price, PriceAnnotation, PriceKind, Query, SolvedNumbers, Transaction,
+    TransactionExtras, beancount_entry_sort_key, booking_sort_key, meta_value_as_bool,
+    parse_bool_word, parse_precision_meta, sort_directives,
 };
 pub use display_context::{
     AmountNumberFormat, DEFAULT_CURRENCY, DisplayContext, OutputSurface, Precision,

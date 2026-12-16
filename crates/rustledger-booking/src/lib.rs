@@ -246,9 +246,9 @@ enum ToleranceRounding {
 /// plugins see ([`rustledger_core::AUTOMATIC_META`]; presence is what counts,
 /// as in beancount), or the flag booking sets on every posting it solves and
 /// the loader keeps after removing the mark
-/// ([`rustledger_core::Posting::interpolated`], #3414).
+/// ([`rustledger_core::Posting::solved`], #3414).
 fn is_interpolated(posting: &rustledger_core::Posting) -> bool {
-    posting.interpolated || posting.meta.contains_key(rustledger_core::AUTOMATIC_META)
+    posting.is_interpolated() || posting.meta.contains_key(rustledger_core::AUTOMATIC_META)
 }
 
 fn tolerances_rounded(
@@ -1506,36 +1506,44 @@ pub struct PreciseResidual {
 /// the number's weight factor, what turns the number into the residual's
 /// currency.
 ///
-/// Each posting booking interpolated ([`rustledger_core::Posting::interpolated`],
-/// or the [`rustledger_core::AUTOMATIC_META`] mark) adds
-/// `½ ulp(number) × |factor|` to the allowance of the currency its weight
-/// lands in, by the weight rule of the residual itself:
+/// Each number booking solved ([`rustledger_core::Posting::solved`] records
+/// which, #3423) adds `½ ulp(number) × |factor|` to the allowance of the
+/// currency its posting's weight lands in, by the weight rule of the residual
+/// itself:
 ///
-/// | Weight | Candidate numbers, with their factor |
-/// |---|---|
-/// | the units | units, 1 |
-/// | units `@` price | units, the price; the price, the units |
-/// | units `@@` total | the total, 1 |
-/// | units `{c}` per-unit cost | units, `c`; `c`, the units |
-/// | a reduction at its lot's cost `{c}` | units, `c` (a lot's cost is never solved) |
-/// | a reduction's share of its lot, booked as a total | units, the per-unit cost, plus `½ ulp` of the total it was rounded to |
-/// | a total or solved cost (`{{t}}`, `{}` booked from the residual) | the total, 1 |
-/// | a compound cost `{a # b}` | units, `a`; `a`, the units; `b`, 1 |
+/// | Weight | Solved number | Allowance |
+/// |---|---|---|
+/// | the units | units | `½ ulp(units)` |
+/// | units `@` price | units | `½ ulp(units) × price` |
+/// | units `@` price | the price | `½ ulp(price) × units` |
+/// | units `@@` total | the total | `½ ulp(total)` |
+/// | units `{c}` per-unit cost, or a reduction at its lot's `{c}` | units | `½ ulp(units) × c` |
+/// | a reduction's share of its lot, booked as a total (an elided-units sale, #2657) | units | `½ ulp(units) × per-unit + ½ ulp(total)` (the share is rounded once more) |
+/// | a cost solved from the residual (`{}`, `{USD}`), booked as a total | the cost | `½ ulp(total)` |
 ///
+/// A number written beside the solved one gets nothing; units beside a
+/// solved `@@` total, or under a total cost, do not reach the weight at all.
 /// A price beside a cost is never solved (booking refuses the sigil), and
-/// does not reach the weight.
+/// does not reach the weight; nor is a lot's cost, which a reduction takes.
 ///
-/// The posting records only that booking solved one of its numbers, not
-/// which (the plugins' mark, which the flag is restored from, says no more),
-/// so where a weight is a product of two numbers the smaller of the two
-/// allowances is taken. That is never more than the true one, so a written
-/// number never loosens the check. It is the true one whenever the solved
-/// number is the finer in proportion to its size, as an inexact quotient
-/// is: it carries 28 or more significant digits, and a number written with
-/// that many is rounded on parse. Where it is not (a solved number booking
-/// quantized to its currency's grid), booking kept the quantized number only
-/// because it is within the tolerance, which still applies. The ulp of a
-/// zero is `1e-28`, the finest a `Decimal` has, so a zero widens nothing.
+/// A posting whose flag came back from the plugins' mark
+/// ([`rustledger_core::AUTOMATIC_META`], or that carries the mark itself
+/// while plugins run) is known to have a solved number but not which
+/// ([`rustledger_core::SolvedNumbers::UNRECORDED`]). Where its weight is a
+/// product of two numbers it gets the smaller of the two allowances, never
+/// more than the true one (see `unrecorded_solved_number_allowance`).
+///
+/// The exact factor matters where the solved number is the coarser in
+/// proportion to its size, which booking does produce: a per-unit price
+/// solved against units of 15 or more digits (`9024964022381449 EUR @ USD`
+/// against `-49 USD`) keeps only the places a `Decimal`'s 28-place scale
+/// leaves it, 14 significant digits there, so its rounding moves the weight
+/// by up to `½ × 1e-28 × 9.0e15 ≈ 4.5e-13`, where the other candidate,
+/// `½ ulp(units) × price ≈ 2.7e-15`, is less than the `1.5e-14` it misses by
+/// (bean-check accepts it). A number booking quantized to its
+/// currency's grid is the other such case; booking kept it only because it
+/// is within the tolerance (#2591). The ulp of a zero is `1e-28`, the finest
+/// a `Decimal` has, so a zero widens nothing.
 ///
 /// Numbers the user wrote get no allowance, so an over-precise imbalance
 /// among written amounts (#1240) is reported as before, and the residual is
@@ -1589,9 +1597,95 @@ fn half_ulp_times(number: Decimal, factor: Decimal) -> BigDecimal {
 }
 
 /// The rounding allowance of one solved posting whose weight comes from
-/// `basis`: the smallest `½ ulp × |factor|` among the numbers booking can
-/// have solved there. See [`calculate_residual_precise_with_allowance`].
+/// `basis`: `½ ulp × |factor|` of each number booking solved there
+/// ([`rustledger_core::Posting::solved`]), with the factor that number has
+/// in the weight. See [`calculate_residual_precise_with_allowance`].
+///
+/// Booking solves at most one number of a posting (two unknowns are
+/// refused), so at most one term below applies; summing them is the first
+/// order bound should two ever be recorded.
 fn solved_number_allowance(
+    posting: &rustledger_core::Posting,
+    units: Decimal,
+    basis: WeightBasis<'_>,
+) -> BigDecimal {
+    use rustledger_core::{BookingDecision, CostNumber, PriceKind, SolvedNumbers};
+    let solved = if posting.solved.is_empty() {
+        // Marked for the plugins but not yet turned back into the flag
+        // (`clear_interpolated_marks`): the mark does not say which.
+        SolvedNumbers::UNRECORDED
+    } else {
+        posting.solved
+    };
+    if solved.contains(SolvedNumbers::UNRECORDED) {
+        return unrecorded_solved_number_allowance(posting, units, basis);
+    }
+    let one = Decimal::ONE;
+    let units_solved = solved.contains(SolvedNumbers::UNITS);
+    let price_solved = solved.contains(SolvedNumbers::PRICE);
+    let cost_solved = solved.contains(SolvedNumbers::COST);
+    let mut allowance = BigDecimal::default();
+    let mut add = |solved: bool, number: Decimal, factor: Decimal| {
+        if solved {
+            allowance += half_ulp_times(number, factor);
+        }
+    };
+    // A reduction's cost is its lot's, never solved: only its units can be.
+    let reduces = matches!(posting.booking, BookingDecision::Reduce);
+    match basis {
+        // A price still to be solved (a sigil left unanswered on a zero
+        // residual) does not reach the weight, which is the units.
+        WeightBasis::Units => add(units_solved, units, one),
+        WeightBasis::Price(price, PriceKind::Unit) => {
+            add(units_solved, units, price);
+            add(price_solved, price, units);
+        }
+        // A total weighs as written, signed by the units: the units' number
+        // does not reach the weight.
+        WeightBasis::Price(total, PriceKind::Total) => add(price_solved, total, one),
+        WeightBasis::Cost(CostNumber::PerUnit { value }) => {
+            add(units_solved, units, *value);
+            add(cost_solved, *value, units);
+        }
+        WeightBasis::Cost(CostNumber::Total { value }) => add(cost_solved, *value, one),
+        // A reduction's share of its lot, booked as a total (#2417): the
+        // product of its solved units and the lot's per-unit cost, rounded
+        // once more to a `Decimal`. An elided-units sale (#2657) books here.
+        // A cost solved from the residual (`{}`, an augmentation): its total
+        // is the residual, and the per-unit cost derived from it does not
+        // reach the weight; nor do the units.
+        WeightBasis::Cost(CostNumber::PerUnitFromTotal(booked)) => {
+            let share = units_solved && reduces;
+            add(share, units, booked.per_unit);
+            add(share || cost_solved, booked.total, one);
+        }
+        // Booking solves neither number of a compound cost, nor units beside
+        // one (it refuses both); a solved cost here has the smaller of its
+        // two parts' allowances, as `unrecorded_solved_number_allowance`.
+        WeightBasis::Cost(CostNumber::Compound { per_unit, total }) => {
+            add(units_solved, units, *per_unit);
+            if cost_solved {
+                allowance += half_ulp_times(*per_unit, units).min(half_ulp_times(*total, one));
+            }
+        }
+    }
+    allowance
+}
+
+/// [`solved_number_allowance`] for a posting known to have a solved number
+/// but not which ([`rustledger_core::SolvedNumbers::UNRECORDED`]): its flag
+/// came back from the plugins' [`rustledger_core::AUTOMATIC_META`] mark,
+/// which says no more (`clear_interpolated_marks` in `book.rs`, which names
+/// this site). Where the weight is a product of two numbers either of which
+/// may be the solved one, the smaller of the two allowances is taken, which
+/// is never more than the true one, so a written number never loosens the
+/// check. It is stricter than the true one where the solved number is the
+/// coarser in proportion to its size (a per-unit price solved against a
+/// units number of 15 or more digits keeps only the places a `Decimal`'s
+/// 28-digit scale leaves it); such a posting can still be reported, as it
+/// was before booking recorded which number it solved (#3423). Revisit if
+/// the mark ever carries which number it stands for.
+fn unrecorded_solved_number_allowance(
     posting: &rustledger_core::Posting,
     units: Decimal,
     basis: WeightBasis<'_>,
@@ -1613,14 +1707,9 @@ fn solved_number_allowance(
         }
         WeightBasis::Cost(CostNumber::PerUnit { value }) => product(units, *value),
         WeightBasis::Cost(CostNumber::Total { value }) => half_ulp_times(*value, one),
-        // A reduction's share of its lot, booked as a total (#2417): the
-        // product of its solved units and the lot's per-unit cost, rounded
-        // once more to a `Decimal`. An elided-units sale (#2657) books here.
         WeightBasis::Cost(CostNumber::PerUnitFromTotal(booked)) if reduces => {
             half_ulp_times(units, booked.per_unit) + half_ulp_times(booked.total, one)
         }
-        // A cost solved from the residual (`{}`): its total is the residual,
-        // and the per-unit cost derived from it does not reach the weight.
         WeightBasis::Cost(CostNumber::PerUnitFromTotal(booked)) => {
             half_ulp_times(booked.total, one)
         }
@@ -2205,9 +2294,12 @@ mod tests {
         );
     }
 
-    /// The allowance of one posting, `interpolated` or not.
-    fn allowance_of(mut posting: Posting, interpolated: bool) -> FxHashMap<Currency, BigDecimal> {
-        posting.interpolated = interpolated;
+    /// The allowance of one posting, with `solved` recorded as booking solved.
+    fn allowance_of(
+        mut posting: Posting,
+        solved: rustledger_core::SolvedNumbers,
+    ) -> FxHashMap<Currency, BigDecimal> {
+        posting.solved = solved;
         let txn = Transaction::new(date(2024, 1, 2), "t").with_synthesized_posting(posting);
         calculate_residual_precise_with_allowance(&txn).allowances
     }
@@ -2225,10 +2317,12 @@ mod tests {
 
     /// Each kind of solved number gets `½ ulp × |factor|` in the currency its
     /// weight lands in, the factor the one that turns it into that currency
-    /// (#3421); where the weight is a product of two numbers, the smaller of
-    /// the two candidates. A posting booking did not solve gets nothing.
+    /// (#3421), and booking records which number it solved, so the factor is
+    /// the exact one (#3423). A posting booking did not solve gets nothing,
+    /// nor does a solved number that does not reach the weight.
     #[test]
     fn test_calculate_residual_precise_with_allowance_per_solved_number_kind() {
+        use rustledger_core::SolvedNumbers as S;
         let usd = |s: &str| in_currency("USD", s);
         let units = Posting::new(
             "Assets:Eur",
@@ -2236,34 +2330,57 @@ mod tests {
         );
         // Units alone: factor 1, in the units currency.
         assert_eq!(
-            allowance_of(units.clone(), true),
+            allowance_of(units.clone(), S::UNITS),
             in_currency("EUR", "5E-26")
         );
-        assert!(allowance_of(units.clone(), false).is_empty());
-        // Units solved through `@ 17374 USD`: ½ × 1e-25 × 17374, not the
-        // price's own ½ × 1 × 204.48...
+        assert!(allowance_of(units.clone(), S::NONE).is_empty());
+        // Units solved through `@ 17374 USD`: ½ × 1e-25 × 17374.
         let priced = units
             .clone()
             .with_price(PriceAnnotation::unit(Amount::new(dec!(17374), "USD")));
-        assert_eq!(allowance_of(priced.clone(), true), usd("8.687E-22"));
-        assert!(allowance_of(priced, false).is_empty());
+        assert_eq!(allowance_of(priced.clone(), S::UNITS), usd("8.687E-22"));
+        assert!(allowance_of(priced.clone(), S::NONE).is_empty());
+        // The same posting with its price solved instead: ½ ulp(17374) × units.
+        assert_eq!(
+            allowance_of(priced, S::PRICE),
+            usd("102.2435823644526303672153793")
+        );
         // A per-unit price solved beside written units: ½ ulp(price) × units.
         let solved_price = Posting::new("Assets:Eur", Amount::new(dec!(3), "EUR")).with_price(
             PriceAnnotation::unit(Amount::new(dec!(3.3333333333333333333333333333), "USD")),
         );
-        assert_eq!(allowance_of(solved_price, true), usd("1.5E-28"));
-        // A total price weighs as written: ½ ulp(total) × 1.
+        assert_eq!(allowance_of(solved_price.clone(), S::PRICE), usd("1.5E-28"));
+        // Its units solved instead: ½ × 1 × the price.
+        assert_eq!(
+            allowance_of(solved_price, S::UNITS),
+            usd("1.66666666666666666666666666665")
+        );
+        // A total price weighs as written: ½ ulp(total) × 1 when it is the
+        // solved number, nothing when the units are (they do not weigh).
         let total = Posting::new("Assets:Eur", Amount::new(dec!(3), "EUR"))
             .with_price(PriceAnnotation::total(Amount::new(dec!(10.5), "USD")));
-        assert_eq!(allowance_of(total, true), usd("0.05"));
-        // Units through a per-unit cost: ½ ulp(units) × cost.
-        let at_cost = units.with_cost(
+        assert_eq!(allowance_of(total.clone(), S::PRICE), usd("0.05"));
+        assert!(allowance_of(total, S::UNITS).is_empty());
+        // Units through a per-unit cost: ½ ulp(units) × cost; the cost
+        // solved: ½ ulp(cost) × units.
+        let lot = |value| {
             CostSpec::empty()
-                .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(17374) })
-                .with_currency("USD"),
+                .with_number(rustledger_core::CostNumber::PerUnit { value })
+                .with_currency("USD")
+        };
+        let at_cost = units.with_cost(lot(dec!(17374)));
+        assert_eq!(allowance_of(at_cost.clone(), S::UNITS), usd("8.687E-22"));
+        assert_eq!(
+            allowance_of(at_cost, S::COST),
+            usd("102.2435823644526303672153793")
         );
-        assert_eq!(allowance_of(at_cost, true), usd("8.687E-22"));
-        // A cost booked from its total (`{}`): the total weighs, ½ ulp × 1.
+        // A reduction at its lot's cost: the units, ½ ulp(units) × cost.
+        let mut sold =
+            Posting::new("Assets:Stock", Amount::new(dec!(-0.125), "X")).with_cost(lot(dec!(80)));
+        sold.booking = rustledger_core::BookingDecision::Reduce;
+        assert_eq!(allowance_of(sold, S::UNITS), usd("0.040"));
+        // A cost booked from its total (`{}`): the total weighs, ½ ulp × 1;
+        // units under it do not weigh.
         let booked = rustledger_core::BookedCost::try_new(
             dec!(1.428571428571428571428571429),
             dec!(10),
@@ -2275,7 +2392,61 @@ mod tests {
                 .with_number(rustledger_core::CostNumber::PerUnitFromTotal(booked))
                 .with_currency("USD"),
         );
-        assert_eq!(allowance_of(from_total, true), usd("0.5"));
+        assert_eq!(allowance_of(from_total.clone(), S::COST), usd("0.5"));
+        assert!(allowance_of(from_total.clone(), S::UNITS).is_empty());
+        // The same as a reduction's share of its lot with solved units
+        // (an elided-units sale): ½ ulp(units) × per-unit + ½ ulp(total).
+        let mut share = from_total;
+        share.booking = rustledger_core::BookingDecision::Reduce;
+        assert_eq!(
+            allowance_of(share, S::UNITS),
+            usd("1.2142857142857142857142857145")
+        );
+        // A zero's ulp is `Decimal`'s finest.
+        let zero = Posting::new("Assets:Cash", Amount::new(dec!(0), "USD"));
+        assert_eq!(allowance_of(zero, S::UNITS), usd("5E-29"));
+    }
+
+    /// A posting whose flag came back from the plugins' mark, which does not
+    /// say which number was solved, keeps #3422's rule: the smallest
+    /// candidate where the weight is a product (#3423). So does a posting
+    /// still carrying the mark itself.
+    #[test]
+    fn test_calculate_residual_precise_with_allowance_unrecorded_takes_the_smaller() {
+        use rustledger_core::SolvedNumbers as S;
+        let usd = |s: &str| in_currency("USD", s);
+        let priced = Posting::new(
+            "Assets:Eur",
+            Amount::new(dec!(204.4871647289052607344307586), "EUR"),
+        )
+        .with_price(PriceAnnotation::unit(Amount::new(dec!(17374), "USD")));
+        // min(½ × 1e-25 × 17374, ½ × 1 × 204.48...).
+        assert_eq!(
+            allowance_of(priced.clone(), S::UNRECORDED),
+            usd("8.687E-22")
+        );
+        let mut marked = priced;
+        marked.meta.insert(
+            rustledger_core::AUTOMATIC_META.to_string(),
+            rustledger_core::MetaValue::Bool(true),
+        );
+        assert_eq!(allowance_of(marked, S::NONE), usd("8.687E-22"));
+        // A units number of 15 digits under a price of 14 significant
+        // digits: the price is the coarser, so `min` picks the units' term,
+        // nine times smaller than the price's own rounding, which booking
+        // recording `PRICE` allows.
+        let coarse =
+            Posting::new("Assets:Tok", Amount::new(dec!(300000000000007), "TOK")).with_price(
+                PriceAnnotation::unit(Amount::new(dec!(0.0000000000000033333333333333), "USD")),
+            );
+        assert_eq!(
+            allowance_of(coarse.clone(), S::UNRECORDED),
+            usd("1.66666666666665E-15")
+        );
+        assert_eq!(
+            allowance_of(coarse, S::PRICE),
+            usd("1.5000000000000350E-14")
+        );
         // A compound cost: the smallest of its three candidates
         // (units 0.5 × 1.25, per-unit 0.005 × 7, total 0.005 × 1).
         let compound = Posting::new("Assets:Stock", Amount::new(dec!(7), "HOOL")).with_cost(
@@ -2286,10 +2457,7 @@ mod tests {
                 })
                 .with_currency("USD"),
         );
-        assert_eq!(allowance_of(compound, true), usd("0.005"));
-        // A zero's ulp is `Decimal`'s finest.
-        let zero = Posting::new("Assets:Cash", Amount::new(dec!(0), "USD"));
-        assert_eq!(allowance_of(zero, true), usd("5E-29"));
+        assert_eq!(allowance_of(compound, S::UNRECORDED), usd("0.005"));
     }
 
     // =========================================================================

@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use format_num_pattern::{CurrencySym, Locale, NumberFormat, NumberSymbols, fmt_to, parse_fmt};
 use rust_decimal::Decimal;
+use rustledger_ops::categorize::RuleField;
 use std::{fmt::Display, ops::Neg, str::FromStr};
 
 /// Configuration for an importer.
@@ -34,6 +35,32 @@ pub struct ImporterConfig {
 pub enum ImporterType {
     /// CSV file importer.
     Csv(CsvConfig),
+}
+
+/// How a case-insensitive account mapping compares its pattern.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "toml-config",
+    derive(serde::Deserialize),
+    serde(rename_all = "lowercase")
+)]
+pub enum MappingMode {
+    /// Match anywhere in the field.
+    #[default]
+    Contains,
+    /// Match the whole field.
+    Exact,
+}
+
+/// A CSV account mapping with explicit matching options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountMapping {
+    /// The same (pattern, account) pair as in [`CsvConfig::mappings`].
+    pub pattern_account: (String, String),
+    /// Which source text to match.
+    pub field: RuleField,
+    /// How to match the pattern.
+    pub mode: MappingMode,
 }
 
 /// Configuration specific to CSV imports.
@@ -79,6 +106,9 @@ pub struct CsvConfig {
     /// Patterns are matched case-insensitively against payee and narration fields.
     /// First match wins.
     pub mappings: Vec<(String, String)>,
+    /// Field-aware mappings, tried in order before `mappings`. A TOML table
+    /// with any non-default field or mode puts all entries here to preserve ties.
+    pub mapping_rules: Vec<AccountMapping>,
     /// Regex-based account mappings: pattern → account name.
     /// Patterns are compiled as case-insensitive regexes.
     pub regex_mappings: Vec<(String, String)>,
@@ -139,6 +169,7 @@ impl Default for CsvConfig {
             default_expense: None,
             default_income: None,
             mappings: Vec::new(),
+            mapping_rules: Vec::new(),
             regex_mappings: Vec::new(),
             use_merchant_dict: false,
             skip_zero_amounts: true,
@@ -605,6 +636,12 @@ impl CsvConfigBuilder {
             .into_iter()
             .map(|(pattern, account)| (pattern.to_lowercase(), account))
             .collect();
+        self
+    }
+
+    /// Set field-aware mappings, in first-match order.
+    pub fn mapping_rules(mut self, rules: Vec<AccountMapping>) -> Self {
+        self.config.mapping_rules = rules;
         self
     }
 

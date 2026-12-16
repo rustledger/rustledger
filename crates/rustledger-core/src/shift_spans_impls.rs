@@ -274,7 +274,7 @@ impl ShiftSpans for Posting {
             comments,
             // Hold no span.
             booking: _,
-            interpolated: _,
+            solved: _,
         } = self;
         account.shift_spans(shift);
         units.shift_spans(shift);

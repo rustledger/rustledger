@@ -633,7 +633,7 @@ fn reported_list(out: &Out, prefix: &str) -> String {
 fn native_plugins_without_a_python_twin_match_beancount() {
     // Validators: (plugin and config, ledger body after a header line and a
     // blank line, what bean-check prints).
-    let validators: [(&str, &str, &[&str]); 15] = [
+    let validators: [(&str, &str, &[&str]); 16] = [
         (
             // Python's `abs()` rounds units of 29 digits before a total cost
             // is divided by them.
@@ -758,6 +758,20 @@ fn native_plugins_without_a_python_twin_match_beancount() {
             &[
                 "ledger.beancount:15: error[PLUGIN]: Invalid price vs. proceeds/gains: (26 USD) vs. (27.00 USD); difference: (-1.00 USD)",
                 "ledger.beancount:23: error[PLUGIN]: Invalid price vs. proceeds/gains: (13 USD) vs. (13 USD, 1 EUR); difference: (-1 EUR)",
+            ],
+        ),
+        (
+            // Units booking solved through the cost: a quotient that does
+            // not terminate passes over its last digit (#3427), units solved
+            // exactly beside a price set apart from the cost do not.
+            "sellgains",
+            "2021-01-01 open Assets:Stock\n2021-01-01 open Assets:Cash\n2021-01-01 open Income:Gains\n\
+             2021-03-20 * \"units solved through the cost\"\n  \
+             Assets:Stock  DYNE {135.6559 USD} @ 135.6559 USD\n  Assets:Cash  -1843 USD\n\
+             2021-03-21 * \"units solved, a price apart from the cost\"\n  \
+             Assets:Stock  DYNE {5 USD} @ 6 USD\n  Assets:Cash  -10 USD\n",
+            &[
+                "ledger.beancount:9: error[PLUGIN]: Invalid price vs. proceeds/gains: (-12 USD) vs. (-10 USD); difference: (-2 USD)",
             ],
         ),
         (

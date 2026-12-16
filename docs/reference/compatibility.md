@@ -232,11 +232,27 @@ check judges a number booking solved by whether it is the correctly rounded
 exact solution: each solved posting allows `½ ulp(number) × |factor|` in
 the currency its weight lands in, where the factor turns the number into
 that currency (1 for units alone; the price or per-unit cost for units; the
-units for a per-unit price or cost; 1 for a solved total). The posting does
-not record which of its numbers was solved, so where its weight is a product
-of two the smaller allowance is taken, never more than the true one. Numbers
-the author wrote allow nothing, so an imbalance among them past the 28th
-digit is still reported (#3421).
+units for a per-unit price or cost; 1 for a solved total). Booking records
+which of a posting's numbers it solved, so the factor is that number's own
+(#3423): a price solved against units of 15 or more digits keeps only the
+places a 28-place scale leaves it, and its rounding is allowed in full
+(`9024964022381449 EUR @ USD` against `-49 USD`, which beancount accepts as
+well). A posting a plugin passed back through its wire format carries only
+the `__automatic__` mark, which does not say which number was solved; where
+its weight is a product of two, the smaller allowance is taken, never more
+than the true one. Numbers the author wrote allow nothing, so an imbalance
+among them past the 28th digit is still reported (#3421).
+
+The `sellgains` plugin compares a sale's priced value with its proceeds
+using the same allowance (#3427). Its difference also contains how far the
+price is from the cost, so each allowance there is capped by the rounding
+the solved number actually left in the transaction's residual: units solved
+to an exact quotient allow nothing. Beancount rounds every product to 28
+digits, so its verdict on a solved number's last digit depends on where that
+rounding falls. It accepts `DYNE {135.6559 USD} @ 135.6559 USD` against
+`-1843 USD`, and so does rustledger. It rejects proceeds solved through
+`EUR @ 3 USD` against a `10 USD` sale, a difference of its own rounding,
+which rustledger accepts.
 
 **B-5.** The written cost wins:
 

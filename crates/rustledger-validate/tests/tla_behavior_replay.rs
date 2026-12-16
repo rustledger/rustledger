@@ -79,7 +79,7 @@ fn posting(account: &str, number: i64) -> Spanned<Posting> {
         comments: rustledger_core::PostingComments::new(),
         meta: Default::default(),
         booking: Default::default(),
-        interpolated: false,
+        solved: rustledger_core::SolvedNumbers::NONE,
     })
 }
 

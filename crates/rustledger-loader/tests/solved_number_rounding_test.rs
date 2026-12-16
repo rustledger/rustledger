@@ -303,3 +303,28 @@ fn test_a_plugin_round_trip_keeps_the_smaller_allowance() {
         vec!["E3001: Transaction does not balance: residual 1.50216138640694E-14 USD".to_string()]
     );
 }
+
+/// Solved units are rounded to their currency's tolerance grid when the
+/// residual that leaves is within the tolerance (#2591), as beancount
+/// rounds them: `HOOL:5` makes a grid of 10, so `136151 / 0.043 =
+/// 3166302.32…` books `3166300 HOOL`, two and a third units from the
+/// quotient, and the `0.1 USD` it leaves is within `USD:1`. Not an error, and
+/// not a correctly rounded quotient in the sense of #3421: the nightly
+/// property run found it (#3424).
+#[test]
+fn test_solved_units_rounded_to_the_tolerance_grid_balance() {
+    let ledger = load(&format!(
+        "option \"inferred_tolerance_default\" \"USD:1\"
+option \"inferred_tolerance_default\" \"HOOL:5\"
+{OPENS}
+2024-01-02 * \"t\"
+  Assets:Stock  HOOL {{0.043 USD}}
+  Assets:Cash   -136151 USD
+"
+    ));
+    assert_eq!(errors(&ledger), Vec::<String>::new());
+    assert_eq!(
+        units(transaction(&ledger, "t"), "Assets:Stock"),
+        "3166300 HOOL"
+    );
+}

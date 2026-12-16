@@ -20,7 +20,9 @@
 //! misses by `8.36E-23 USD`, and a currency written in whole numbers has no
 //! tolerance to absorb it. The balance check judges such a number by
 //! whether it is the correctly rounded exact solution (#3421): the second
-//! property pins that it is, within half a unit in its last place.
+//! property pins that it is, within half a unit in its last place, or, for
+//! solved units booking rounded to their currency's tolerance grid, within
+//! half a step of that grid (#3424).
 //!
 //! The properties run the whole pipeline (`load`), under every tolerance knob
 //! (`inferred_tolerance_default` none, `*`, per currency or mixed;
@@ -119,6 +121,10 @@ fn case() -> impl Strategy<Value = Case> {
         ),
         0..=3,
     );
+    // The variants and the draws before the last are as committed seeds
+    // generated them: a draw added at the end leaves every earlier one as it
+    // was, so `BarePriceManyUnits` is half of the `BarePrice` draws, picked
+    // by the last one, and a seed persisted before it replays its case.
     let elided = prop_oneof![
         Just(Elided::Auto),
         Just(Elided::NumberOnly),
@@ -126,7 +132,6 @@ fn case() -> impl Strategy<Value = Case> {
         Just(Elided::UnitsThroughPrice),
         Just(Elided::UnitsWithPrice),
         Just(Elided::BarePrice),
-        Just(Elided::BarePriceManyUnits),
         Just(Elided::BareTotalPrice),
         Just(Elided::CostWithAuto),
         Just(Elided::EmptyCost),
@@ -142,7 +147,7 @@ fn case() -> impl Strategy<Value = Case> {
         rate(),
         number(),
         prop::option::of(number()),
-        100_000_000_000_000i64..=10_000_000_000_000_000,
+        prop::option::of(100_000_000_000_000i64..=10_000_000_000_000_000),
     )
         .prop_map(
             |(
@@ -159,12 +164,15 @@ fn case() -> impl Strategy<Value = Case> {
                 defaults,
                 multiplier,
                 infer_from_cost,
-                elided,
+                elided: match (elided, many_units) {
+                    (Elided::BarePrice, Some(_)) => Elided::BarePriceManyUnits,
+                    (elided, _) => elided,
+                },
                 written,
                 other,
                 cash,
                 fee,
-                many_units,
+                many_units: many_units.unwrap_or(100_000_000_000_000),
             },
         )
 }
@@ -356,6 +364,56 @@ fn solved(case: &Case, txn: &Transaction) -> Option<(Decimal, Decimal, Decimal)>
     }
 }
 
+/// The step of the grid booking may round a solved units number of `case`
+/// to: the last digit of twice the `inferred_tolerance_default` that applies
+/// to its currency (the last one written wins), as beancount's
+/// `quantize_with_tolerance` takes it. Booking keeps the rounded number only
+/// while the residual it leaves is within the balance check's tolerance
+/// (#2591), which the first property pins. The solved units' currency has
+/// no written amount in the transaction, so no inferred tolerance of its own:
+/// the currency's own default applies where the transaction names the
+/// currency (`EUR @ …`, `HOOL {…}`, `LOT {…}`), and only `*` where it does
+/// not (`@ 1.2 USD` with no units at all, whose currency comes from the
+/// account's balance, #3413); beancount 3.2.3 picks the same grid in both.
+/// `None` where the solved number is not units (a price or a cost, which
+/// booking does not round) or no default applies.
+fn units_grid_step(case: &Case) -> Option<Decimal> {
+    let currency = match case.elided {
+        Elided::PriceOnly => None,
+        Elided::UnitsThroughPrice => Some("EUR"),
+        Elided::UnitsThroughCost => Some("HOOL"),
+        Elided::Sale => Some("LOT"),
+        Elided::Auto
+        | Elided::NumberOnly
+        | Elided::UnitsWithPrice
+        | Elided::BarePrice
+        | Elided::BarePriceManyUnits
+        | Elided::BareTotalPrice
+        | Elided::CostWithAuto
+        | Elided::EmptyCost => return None,
+    };
+    let default = |name: &str| {
+        case.defaults
+            .iter()
+            .rev()
+            .find(|(c, _)| *c == name)
+            .map(|(_, t)| *t)
+    };
+    let tolerance = currency.and_then(default).or_else(|| default("*"))?;
+    let quantum = (tolerance * Decimal::TWO).normalize();
+    let mut mantissa = quantum.mantissa();
+    let mut exponent = -i64::from(quantum.scale());
+    while mantissa % 10 == 0 {
+        mantissa /= 10;
+        exponent += 1;
+    }
+    Some(if exponent >= 0 {
+        Decimal::from(10i64.pow(u32::try_from(exponent).ok()?))
+    } else {
+        Decimal::new(1, u32::try_from(-exponent).ok()?)
+    })
+}
+
 fn load(case: &Case) -> (String, Ledger) {
     let source = ledger(case);
     let mut fs = VirtualFileSystem::new();
@@ -391,8 +449,11 @@ proptest! {
 
     /// A number booking solves by dividing is the correctly rounded exact
     /// quotient: within half a unit in its own last place of it, the bound
-    /// the balance check allows it (#3421). Checked exactly, as
-    /// `2 |number × factor − weight| ≤ 10^-scale × factor`.
+    /// the balance check allows it (#3421), or, for solved units booking
+    /// rounded to their currency's tolerance grid (#2591, as beancount
+    /// does), a multiple of the grid's step within half a step of it
+    /// (#3424). Checked exactly, as `2 |number × factor − weight| ≤ step ×
+    /// factor`, the step `10^-scale` or the grid's.
     #[test]
     fn test_interpolation_tolerance_agreement_a_solved_quotient_is_correctly_rounded(
         case in case()
@@ -405,10 +466,15 @@ proptest! {
         if let Some((number, factor, weight)) = solved(&case, txn) {
             let scale = if number.is_zero() { Decimal::MAX_SCALE } else { number.scale() };
             let error = (to_bigdecimal(number) * to_bigdecimal(factor) - to_bigdecimal(weight)).abs();
-            let bound = to_bigdecimal(Decimal::new(1, scale)) * to_bigdecimal(factor.abs());
+            let within = |step: Decimal| {
+                error.clone() + error.clone() <= to_bigdecimal(step) * to_bigdecimal(factor.abs())
+            };
+            let grid = units_grid_step(&case);
+            let on_the_grid = grid.is_some_and(|step| (number % step).is_zero() && within(step));
             prop_assert!(
-                error.clone() + error <= bound,
-                "{number} is not within half a unit in its last place of {weight} / {factor}\n{source}"
+                within(Decimal::new(1, scale)) || on_the_grid,
+                "{number} is not within half a unit in its last place of {weight} / {factor}, \
+                 nor on the grid of step {grid:?} within half a step of it\n{source}"
             );
         }
     }

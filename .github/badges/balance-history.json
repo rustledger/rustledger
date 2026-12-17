@@ -1,13 +1,5 @@
 [
   {
-    "date": "2026-09-27",
-    "timestamp": "2026-09-27T02:12:27Z",
-    "rustledger_ms": 24.8,
-    "beancount_ms": 1246.7,
-    "ledger_ms": 76.9,
-    "hledger_ms": 660.0
-  },
-  {
     "date": "2026-09-28",
     "timestamp": "2026-09-28T02:16:07Z",
     "rustledger_ms": 25.3,
@@ -1280,6 +1272,39 @@
     "versions": {
       "rustledger": "rledger 0.25.0",
       "rustledger_commit": "f5e33122e781",
+      "rustledger_release": "",
+      "ledger": "Ledger 3.4.1-20251025, the command-line accounting tool",
+      "hledger": "hledger 2.0, linux-x86_64",
+      "tackler": "tackler 26.10.1",
+      "beancount": "3.2.3",
+      "beanquery": "0.2.0",
+      "python": "Python 3.11.18",
+      "hyperfine": "hyperfine 2.0.0",
+      "rustledger_build": "release-linux (fat LTO) + mimalloc + PGO, as shipped"
+    }
+  },
+  {
+    "date": "2026-12-17",
+    "timestamp": "2026-12-17T10:23:55Z",
+    "rustledger_ms": 16.8,
+    "tackler_ms": 31.6,
+    "ledger_ms": 355.3,
+    "hledger_ms": 319.7,
+    "beancount_ms": 911.8,
+    "cache": "cold",
+    "rustledger_warm_ms": 11.3,
+    "tackler_warm_ms": 31.2,
+    "ledger_warm_ms": 356.7,
+    "hledger_warm_ms": 321.2,
+    "beancount_warm_ms": 511.5,
+    "warm_load_cache": [
+      "rustledger",
+      "beancount"
+    ],
+    "dataset": "hledger-10ktxns-1kaccts",
+    "versions": {
+      "rustledger": "rledger 0.25.0",
+      "rustledger_commit": "702e08b3c3b8",
       "rustledger_release": "",
       "ledger": "Ledger 3.4.1-20251025, the command-line accounting tool",
       "hledger": "hledger 2.0, linux-x86_64",

@@ -1,0 +1,1 @@
+{"type":"transaction","ate":"-02-1","postings":[{"account":"Assker","":{"number":"2","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"617","total":".01"},"currency":"U-02"}},{"accunits":{"numbcy":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"000","total":".01"},"currency":"S0","currency":"USD"}}]}

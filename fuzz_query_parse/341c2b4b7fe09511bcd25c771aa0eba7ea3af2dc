@@ -1,2 +1,0 @@
-
-SELECT	(N) FROM (SELECT ccoun0 GROUP BY ccoon) GROUP BY a4

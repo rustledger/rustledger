@@ -1,3 +1,0 @@
-SELECT * FROM (SELECT * FROM (SELECT(	B
-IN( 	B44,(B)
-IN

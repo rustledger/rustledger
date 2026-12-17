@@ -1,1 +1,0 @@
-{"type":"transaction","da":"5","fla":"*","narration":"buy","postings":[{"account":"Asoker","":{"eency":""},"cost":{"number":{"kind":"per_unit","value":"15&0.00"},"currency":"USD"}},{"account":"A:","uniWts":{"num9er":"-1500APL"},"cost":{"number":{"kind":"per_unit","value":"30&"},"currency":"USD"}}]}

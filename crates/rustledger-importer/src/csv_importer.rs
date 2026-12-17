@@ -1,11 +1,14 @@
 //! CSV file importer.
 
-use crate::config::{AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType};
+use crate::config::{
+    AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType, MappingMode,
+};
 use crate::{EnrichedImportResult, ImportResult, Importer};
 use anyhow::{Context, Result};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
 use rustledger_core::{Amount, Directive, Posting, Transaction};
+use rustledger_ops::categorize::{Rule, RulePattern};
 use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -567,12 +570,28 @@ impl CsvImporter {
     /// Build the categorization [`rustledger_ops::categorize::RulesEngine`] from
     /// a CSV config — the single source consulted by BOTH the plain
     /// (`extract`/`extract_string`) and enriched (`extract_string_enriched`)
-    /// paths. Loads, in priority order: the config's exact mappings (substring,
-    /// lowercased), its regex mappings, and the built-in merchant dictionary
+    /// paths. Loads field-aware, substring and regex mappings in that order,
+    /// followed by the built-in merchant dictionary
     /// (when `use_merchant_dict`). Previously the plain path used a bespoke
     /// matcher that silently skipped `regex_mappings`.
     fn build_rules_engine(csv_config: &CsvConfig) -> rustledger_ops::categorize::RulesEngine {
         let mut engine = rustledger_ops::categorize::RulesEngine::new();
+        for mapping in &csv_config.mapping_rules {
+            let (key, account) = &mapping.pattern_account;
+            let pattern = match mapping.mode {
+                MappingMode::Contains => RulePattern::Substring(key.to_lowercase()),
+                MappingMode::Exact => RulePattern::Exact(key.to_lowercase()),
+            };
+            engine.add_rule_for_field(
+                Rule {
+                    name: None,
+                    pattern,
+                    account: account.clone(),
+                    priority: 0,
+                },
+                mapping.field,
+            );
+        }
         engine.load_from_mappings(&csv_config.mappings);
         if !csv_config.regex_mappings.is_empty() {
             engine.load_from_regex_mappings(&csv_config.regex_mappings);
@@ -1749,6 +1768,7 @@ not-a-date,Coffee,-5.00
             default_expense: None,
             default_income: None,
             mappings: Vec::new(),
+            mapping_rules: Vec::new(),
             regex_mappings: Vec::new(),
             use_merchant_dict: false,
             skip_zero_amounts: true,

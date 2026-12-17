@@ -406,6 +406,27 @@ default_expense = "Expenses:Unknown"
 "PAYROLL" = "Income:Salary"
 ```
 
+### Account mappings
+
+Use a string for a case-insensitive substring in either field. To limit a CSV
+mapping to one field or require a whole-field match, use a table instead:
+
+```toml
+[importers.mappings]
+"Moonbeam Kites" = { account = "Expenses:Hobbies", field = "payee", mode = "exact" }
+"kite workshop" = { account = "Expenses:Classes", field = "narration" }
+"kite supplies" = "Expenses:Materials"
+```
+
+- `account` is required. `field` is `any` (default), `payee` or `narration`.
+  A missing or blank payee never matches a payee-only rule.
+- `mode` is `contains` (default) or `exact`. Both ignore case. Unknown options
+  and unrecognized field or mode values are errors.
+- The first match wins. Longer keys (in bytes) come first, then file order
+  for ties. Exact matches get no special priority. Each `any` rule tries the
+  payee, then the narration, before the next rule. All mappings have priority
+  0, ahead of the optional merchant dictionary (−1000).
+
 ### Payee Rewriting
 
 Banks name payees their own way: `Hofer Dankt`, `AMZN Mktp DE*4Z81T`,
@@ -428,7 +449,7 @@ name = "bank"
 "SEPA Lastschrift Wien Energie" = "Wien Energie"
 ```
 
-- **Patterns match like `[importers.mappings]`**: a key is a case-insensitive
+- **Payee patterns**: a key is a case-insensitive
   substring (`"Hofer Dankt"` matches `HOFER DANKT 0815`), and a key written
   between slashes is a case-insensitive regular expression (`"/^AMZN Mktp/"`).
   `*` in a plain key is an ordinary character, not a wildcard.
@@ -513,8 +534,8 @@ The importer library supports additional enrichment features via the
 The merchant dictionary is also reachable from `importers.toml`
 (`use_merchant_dict = true` in an entry) and from the command line
 (`--use-merchant-dict`). Regex mappings are available in the Rust library API
-only, not as an `importers.toml` field. Substring-based mappings in
-`[importers.mappings]` are supported in TOML and work the same way.
+only, not as an `importers.toml` field. For substring and exact matches in TOML, see
+[Account mappings](#account-mappings).
 
 ### Multiple Importers
 

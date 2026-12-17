@@ -1,0 +1,1 @@
+- **Match a CSV account mapping against just the payee or narration**: `[importers.mappings]` now accepts `{ account = "Expenses:Hobbies", field = "payee", mode = "exact" }` alongside plain strings. Both forms keep longest-key-first ordering with file order breaking ties (#3431).

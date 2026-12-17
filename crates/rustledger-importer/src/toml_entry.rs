@@ -12,10 +12,11 @@
 //! `toml`/`serde`.
 
 use crate::ImporterConfig;
-use crate::config::{ColumnSpec, CsvConfigBuilder, ImporterType};
+use crate::config::{AccountMapping, ColumnSpec, CsvConfigBuilder, ImporterType, MappingMode};
 use crate::payees::PayeeRules;
 use anyhow::{Result, anyhow};
 use format_num_pattern::Locale;
+use rustledger_ops::categorize::RuleField;
 use serde::Deserialize;
 use std::str::FromStr;
 
@@ -172,13 +173,13 @@ pub struct ImporterEntry {
 /// yields keys sorted, and turning that feature on would reorder every other
 /// table the workspace serializes.)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Mappings(Vec<(String, String)>);
+pub struct Mappings(Vec<AccountMapping>);
 
 impl Mappings {
     /// The account mapped to `pattern`, if any.
     #[must_use]
     pub fn get(&self, pattern: &str) -> Option<&String> {
-        self.0.iter().find(|(p, _)| p == pattern).map(|(_, a)| a)
+        self.iter().find(|(p, _)| p == pattern).map(|(_, a)| a)
     }
 
     /// Number of mappings.
@@ -195,20 +196,78 @@ impl Mappings {
 
     /// The `(pattern, account)` pairs in file order.
     pub fn iter(&self) -> impl Iterator<Item = &(String, String)> {
-        self.0.iter()
+        self.0.iter().map(|rule| &rule.pattern_account)
     }
 }
 
 impl FromIterator<(String, String)> for Mappings {
     fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
-        Self(iter.into_iter().collect())
+        Self(
+            iter.into_iter()
+                .map(|pattern_account| AccountMapping {
+                    pattern_account,
+                    field: RuleField::Any,
+                    mode: MappingMode::Contains,
+                })
+                .collect(),
+        )
     }
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "RuleField", rename_all = "lowercase")]
+enum Field {
+    Any,
+    Payee,
+    Narration,
+}
+
+const fn any_field() -> RuleField {
+    RuleField::Any
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "an account string or { account, field = any|payee|narration, mode = contains|exact }"
+)]
+enum MappingValue {
+    Plain(String),
+    Detailed {
+        account: String,
+        #[serde(default = "any_field", with = "Field")]
+        field: RuleField,
+        #[serde(default)]
+        mode: MappingMode,
+    },
 }
 
 impl<'de> Deserialize<'de> for Mappings {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize_ordered_pairs(deserializer, "a table of pattern = \"Account\" strings")
-            .map(Mappings)
+        let pairs = deserialize_ordered_pairs(deserializer, "a table of account mappings")?;
+        Ok(Self(
+            pairs
+                .into_iter()
+                .map(|(pattern, value)| {
+                    let (account, field, mode) = match value {
+                        MappingValue::Plain(account) => {
+                            (account, RuleField::Any, MappingMode::Contains)
+                        }
+                        MappingValue::Detailed {
+                            account,
+                            field,
+                            mode,
+                        } => (account, field, mode),
+                    };
+                    AccountMapping {
+                        pattern_account: (pattern, account),
+                        field,
+                        mode,
+                    }
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -258,7 +317,7 @@ impl<'de> Deserialize<'de> for PayeeTable {
     }
 }
 
-/// Read a table of string keys to string values in the order the FILE wrote
+/// Read a table of string keys to values in the order the FILE wrote
 /// them.
 ///
 /// The `toml` deserializer hands table keys over sorted, not in file order,
@@ -266,13 +325,13 @@ impl<'de> Deserialize<'de> for PayeeTable {
 /// plain map cannot: `toml` without `preserve_order` yields keys sorted, and
 /// turning that feature on would reorder every other table the workspace
 /// serializes.)
-fn deserialize_ordered_pairs<'de, D: serde::Deserializer<'de>>(
+fn deserialize_ordered_pairs<'de, D: serde::Deserializer<'de>, V: Deserialize<'de>>(
     deserializer: D,
     expecting: &'static str,
-) -> Result<Vec<(String, String)>, D::Error> {
-    struct Visitor(&'static str);
-    impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value = Vec<(String, String)>;
+) -> Result<Vec<(String, V)>, D::Error> {
+    struct Visitor<V>(&'static str, std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<V> {
+        type Value = Vec<(String, V)>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str(self.0)
         }
@@ -281,14 +340,14 @@ fn deserialize_ordered_pairs<'de, D: serde::Deserializer<'de>>(
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let mut pairs = Vec::with_capacity(map.size_hint().unwrap_or(0));
-            while let Some((key, value)) = map.next_entry::<toml::Spanned<String>, String>()? {
+            while let Some((key, value)) = map.next_entry::<toml::Spanned<String>, V>()? {
                 pairs.push((key.span().start, key.into_inner(), value));
             }
             pairs.sort_by_key(|(start, _, _)| *start);
             Ok(pairs.into_iter().map(|(_, k, v)| (k, v)).collect())
         }
     }
-    deserializer.deserialize_map(Visitor(expecting))
+    deserializer.deserialize_map(Visitor(expecting, std::marker::PhantomData))
 }
 
 impl ImporterEntry {
@@ -606,9 +665,17 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
         // Longest pattern first, so a specific pattern outranks a shorter one
         // it contains. The sort is stable, so patterns of equal length keep
         // file order: the first one written wins, on every run (#2423).
-        let mut mappings: Vec<(String, String)> = entry.mappings.iter().cloned().collect();
-        mappings.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
-        builder = builder.mappings(mappings);
+        let mut rules = entry.mappings.0.clone();
+        rules.sort_by_key(|rule| std::cmp::Reverse(rule.pattern_account.0.len()));
+        // Don't split a mixed table into two lists: that would reorder ties.
+        builder = if rules
+            .iter()
+            .all(|rule| rule.field == RuleField::Any && rule.mode == MappingMode::Contains)
+        {
+            builder.mappings(rules.into_iter().map(|rule| rule.pattern_account).collect())
+        } else {
+            builder.mapping_rules(rules)
+        };
     }
 
     if let Some(enable) = entry.use_merchant_dict {
@@ -730,6 +797,84 @@ mod tests {
             build_config_from_entry(&entry).unwrap().importer_type;
         let patterns: Vec<&str> = csv.mappings.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(patterns, ["long one", "zz", "aa"]);
+    }
+
+    #[test]
+    fn test_mappings_match_only_the_selected_field_and_keep_one_order() {
+        let entry = ImporterEntry::from_toml_str(
+            r#"
+name = "kites"
+account = "Assets:Bank"
+currency = "USD"
+payee_column = "Payee"
+use_merchant_dict = true
+[mappings]
+"beam" = "Expenses:Short"
+"Moonbeam" = { account = "Expenses:Hobbies", field = "payee", mode = "exact" }
+"workshop" = { account = "Expenses:Classes", field = "narration" }
+"supplies" = "Expenses:Materials"
+"zips" = "Expenses:Fasteners"
+"Café" = { account = "Expenses:Dining", mode = "exact" }
+"arts" = { account = "Expenses:Arts", field = "payee", mode = "exact" }
+"Netflix" = { account = "Expenses:Custom", field = "any", mode = "contains" }
+"#,
+        )
+        .unwrap();
+        let config = build_config_from_entry(&entry).unwrap();
+        let csv = "Date,Payee,Description,Amount
+2026-01-01,MOONBEAM,other,-1
+2026-01-02,,Moonbeam,-1
+2026-01-03,Moonbeam Kites,other,-1
+2026-01-04,Workshop,other,-1
+2026-01-05,Supplies,kite workshop,-1
+2026-01-06,Arts,zips,-1
+2026-01-07,Arts,supplies,-1
+2026-01-08,zips,CAFÉ,-1
+2026-01-09,Netflix.com,other,-1
+";
+        let result = crate::csv_importer::CsvImporter
+            .extract_string(csv, &config)
+            .unwrap();
+        let accounts: Vec<_> = result
+            .directives
+            .iter()
+            .map(|directive| {
+                let txn = directive.as_transaction().expect("expected transaction");
+                txn.postings[1].account.as_str()
+            })
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                "Expenses:Hobbies",   // longer exact beats earlier substring
+                "Expenses:Short",     // no payee, no fallback to narration for Moonbeam
+                "Expenses:Short",     // payee is not an exact match
+                "Expenses:Unknown",   // narration-only rule ignores payee
+                "Expenses:Classes",   // equal lengths: structured first
+                "Expenses:Fasteners", // equal lengths: plain first
+                "Expenses:Materials", // exact does not outrank a longer key
+                "Expenses:Dining",    // byte length, not character count; default field is any
+                "Expenses:Custom",    // before the merchant dictionary
+            ]
+        );
+    }
+
+    #[test]
+    fn test_mappings_reject_unknown_options_and_missing_account() {
+        for options in [
+            r#"account = "Expenses:Art", feild = "payee""#,
+            r#"account = "Expenses:Art", field = "memo""#,
+            r#"account = "Expenses:Art", mode = "regex""#,
+            r#"field = "any""#,
+            "account = 1",
+        ] {
+            let config =
+                format!("[[importers]]\nname = \"t\"\n[importers.mappings]\nx = {{ {options} }}");
+            assert!(
+                toml::from_str::<EntriesWrapper>(&config).is_err(),
+                "{options}"
+            );
+        }
     }
 
     /// File order must survive every TOML spelling of the table, in an

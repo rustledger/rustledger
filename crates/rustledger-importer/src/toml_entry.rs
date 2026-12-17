@@ -839,9 +839,7 @@ use_merchant_dict = true
             .directives
             .iter()
             .map(|directive| {
-                let rustledger_core::Directive::Transaction(txn) = directive else {
-                    panic!("expected transaction");
-                };
+                let txn = directive.as_transaction().expect("expected transaction");
                 txn.postings[1].account.as_str()
             })
             .collect();

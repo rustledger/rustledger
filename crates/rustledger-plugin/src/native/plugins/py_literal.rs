@@ -758,6 +758,8 @@ mod tests {
             assert!(matches!(value, PyValue::Seq(k, _) if k == kind), "{source}");
             assert_eq!(value.is_truthy(), truthy, "{source}");
         }
+        assert!(!parse("b''").unwrap().is_truthy());
+        assert!(parse("b'x'").unwrap().is_truthy());
     }
 
     /// Hostile nesting is an error, not a stack overflow: Python stops at 200

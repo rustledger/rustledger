@@ -404,6 +404,78 @@ pure functions with no I/O coupling:
 The importer crate (`rustledger-importer`) consumes these operations and returns
 `EnrichedImportResult` with directive-enrichment pairs.
 
+## What Happens to Each Row
+
+`extract` accounts for every row of a CSV statement and every transaction of
+an OFX statement. Each one ends up as exactly one of:
+
+- **imported**: it became a transaction;
+- **skipped**: it was read, and left out on purpose (a zero amount, a blank
+  date);
+- **rejected**: it could not be read (a date or an amount that does not
+  parse, a row with the wrong number of cells).
+
+A skipped row prints as a `note:`, one line per reason, with the first few row
+numbers. A rejected row prints as a `warning:` of its own, as before:
+
+```text
+note: skipped 3 zero-amount rows (4, 9, 12); --include-zero-amounts keeps them
+note: skipped 1 row with a blank date (31)
+warning: Row 7: failed to parse date '2024-13-01' with format '%Y-%m-%d'
+```
+
+Row numbers count the data rows of the file: the header is not counted, and
+the rows `skip_rows` (`--skip-rows`) skips are. They are the numbers in
+`Row 7:`. The rows `skip_rows` skips are your own choice, so nothing is said
+about them. An empty line is not a row.
+
+Earlier versions dropped a zero-amount row, a row with a blank date, and two of
+the three ways an OFX statement's closing balance is left out without
+a word.
+
+### Reason codes
+
+Every reason has a stable code. `ag-rledger extract` reports one record per
+row in its `warnings`, with the code, the file, the row's physical line (what
+an editor shows, which differs from the row number when the file has a header
+or a cell spans lines) and the message. A code is never renamed or reused; the
+messages are not stable, so match on the code.
+
+| Code | What happened |
+|------|---------------|
+| `ROW_MALFORMED` | Rejected: not a well-formed CSV record (wrong number of cells, broken quoting) |
+| `INVALID_DATE` | Rejected: the date does not parse with `date_format` (OFX: `DTPOSTED` missing or invalid) |
+| `INVALID_AMOUNT` | Rejected: the amount, debit or credit does not parse (OFX: `TRNAMT`) |
+| `INVALID_CURRENCY` | Rejected: the `currency_column` cell is not a commodity |
+| `NO_CURRENCY` | Rejected: the currency cell is blank and the importer sets no `currency` |
+| `COLUMN_UNREADABLE` | Rejected: a configured column is not in the header, or past the row's last cell |
+| `BLANK_DATE` | Skipped: the date cell is blank (a footer, a total, a separator; also where a wrong `date_column` shows) |
+| `ZERO_AMOUNT` | Skipped: the amount is zero (`--include-zero-amounts` keeps such rows) |
+| `PENDING` | Skipped: the source marks the transaction pending (bank feeds) |
+| `INFORMATION_ONLY` | Skipped: the source marks the transaction as information only (bank feeds) |
+| `NO_DATE` | Skipped: the transaction has no date to use (bank feeds) |
+| `TEXT_NEUTRALIZED` | Imported: control characters in the row's text were replaced |
+| `REPEATED_TRANSACTION_ID` | Imported: the row's `transaction_id_column` value is on another row too (one record per such row; one `warning:` line for all of them) |
+| `BALANCE_OMITTED_MULTIPLE_STATEMENTS` | The OFX file holds several statements with a `LEDGERBAL`, so no balance assertion was written |
+| `BALANCE_OMITTED_PARTIAL` | The OFX `LEDGERBAL` lacks a readable `BALAMT` or `DTASOF`, so no balance assertion was written |
+| `BALANCE_OMITTED_NO_TRANSACTIONS` | The OFX statement has a `LEDGERBAL` but no transaction was imported, so no balance assertion was written |
+| `ACCOUNT_KIND_MISMATCH` | The OFX statement describes the other side of the balance sheet from `--account` |
+| `IMPORTER_REPORTED` | A WASM importer's message with no code |
+
+The last four are about the statement, not a row. The codes are the same
+everywhere: `ag-rledger`, the WIT component (`importer.extract` warnings carry
+them in `code`, and `importer.extract-outcomes` returns every row's outcome),
+and the Rust API (`ImportResult::diagnostics`, with each directive's row in
+`ImportResult::sources`).
+
+Duplicates that `--existing` leaves out are reported separately, after
+extraction, under their own codes (see [Duplicate Detection](#duplicate-detection)).
+
+A WASM importer accounts for its rows when it is built against plugin ABI 4
+and reports them (see [Custom Plugins](custom-plugins.md#importer-row-outcomes)).
+For one that does not, rledger cannot tell what became of each row, and
+treats the absence of a note as unknown, not as "nothing skipped".
+
 ## Duplicate Detection
 
 Avoid importing the same transactions twice:

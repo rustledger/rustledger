@@ -38,7 +38,9 @@ mod convert;
 
 use exports::rustledger::ledger::builder::{Directive, Guest as BuilderGuest, InputDirective};
 use exports::rustledger::ledger::format::Guest as FormatGuest;
-use exports::rustledger::ledger::importer::{ExtractResult, Guest as ImporterGuest};
+use exports::rustledger::ledger::importer::{
+    ExtractOutcomesResult, ExtractResult, Guest as ImporterGuest,
+};
 use exports::rustledger::ledger::ledger::{
     BatchResult, BudgetResult, Guest as LedgerGuest, GuestSession, LedgerOptions, LoadResult,
     QueryResult, ReturnsResult, Session, ValidateResult,
@@ -88,7 +90,12 @@ use exports::rustledger::ledger::util::{Guest as UtilGuest, TypesInfo};
 /// encrypted (`.gpg`/`.asc`) ledgers can be decrypted by the host (#1667);
 /// 3.1 added the `diff` field on `balance-dir` (#1663); 3.0 was the breaking
 /// `expand-pads` parameter on `load`/`load-file` (#1628).
-const API_VERSION: &str = "5.0";
+///
+/// 5.1 adds `importer.extract-outcomes` (every input row accounted for: each
+/// entry's source row and the coded diagnostics) and fills `code`, `line`
+/// and `entry-index` on `importer.extract`'s warnings, which now include
+/// the rows the importer skipped (#3398).
+const API_VERSION: &str = "5.1";
 
 struct Component;
 
@@ -271,6 +278,13 @@ impl ImporterGuest for Component {
     ) -> Result<ExtractResult, String> {
         convert::import_extract(&filename, &content, &config)
     }
+    fn extract_outcomes(
+        filename: String,
+        content: Vec<u8>,
+        config: String,
+    ) -> Result<ExtractOutcomesResult, String> {
+        convert::import_extract_outcomes(&filename, &content, &config)
+    }
 }
 
 impl FormatGuest for Component {
@@ -314,7 +328,14 @@ export!(Component);
 /// public API: the component's contract is `wit/world.wit`.
 #[doc(hidden)]
 pub mod surface_probe {
-    pub use crate::convert::{load, load_file, query, query_file, validate, validate_file};
+    pub use crate::convert::{
+        import_extract, import_extract_outcomes, load, load_file, query, query_file, validate,
+        validate_file,
+    };
+    pub use crate::exports::rustledger::ledger::importer::{
+        ExtractOutcomesResult, ExtractResult, ImportDiagnostic, RowSource, SourceRef,
+        TransactionSource,
+    };
     pub use crate::exports::rustledger::ledger::ledger::QueryResult;
     pub use crate::rustledger::ledger::types::{CostNumber, Directive, Error, QueryValue};
 }

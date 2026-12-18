@@ -1144,7 +1144,7 @@ fn render<W: io::Write>(
             commodities::report_commodities(directives, format, writer)?;
         }
         Report::Stats => {
-            stats::report_stats(directives, file, writer)?;
+            stats::report_stats(directives, file, format, writer)?;
         }
         Report::Prices { commodity } => {
             prices::report_prices(directives, commodity.as_deref(), format, writer)?;

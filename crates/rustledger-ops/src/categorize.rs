@@ -10,6 +10,7 @@
 
 use crate::enrichment::CategorizationMethod;
 use regex::Regex;
+use rust_decimal::Decimal;
 use std::sync::LazyLock;
 
 /// Built-in merchant-dictionary regexes, compiled once on first use. Patterns
@@ -52,6 +53,15 @@ pub enum RuleField {
     Payee,
     /// Only the narration.
     Narration,
+}
+
+/// Which signed-amount direction a categorization rule can match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleDirection {
+    /// A negative signed amount (money leaving the account).
+    Outflow,
+    /// A non-negative signed amount (money entering the account, including zero).
+    Inflow,
 }
 
 /// Pattern types for matching.
@@ -99,7 +109,7 @@ pub struct RuleMatch {
 /// Supports loading rules from user config, merchant dictionary, or both.
 #[derive(Debug)]
 pub struct RulesEngine {
-    rules: Vec<(Rule, RuleField)>,
+    rules: Vec<(Rule, RuleField, Option<RuleDirection>)>,
 }
 
 impl RulesEngine {
@@ -109,17 +119,29 @@ impl RulesEngine {
         Self { rules: Vec::new() }
     }
 
-    /// Add a rule matching either field (payee first, then narration).
+    /// Add a rule matching either field and both amount directions.
     pub fn add_rule(&mut self, rule: Rule) {
-        self.add_rule_for_field(rule, RuleField::Any);
+        self.add_rule_for_field_and_direction(rule, RuleField::Any, None);
     }
 
     /// Add a rule after all rules with higher or equal priority.
     pub fn add_rule_for_field(&mut self, rule: Rule, field: RuleField) {
+        self.add_rule_for_field_and_direction(rule, field, None);
+    }
+
+    /// Add a rule constrained to a text field and, optionally, amount direction.
+    ///
+    /// A missing direction matches both outflows and inflows.
+    pub fn add_rule_for_field_and_direction(
+        &mut self,
+        rule: Rule,
+        field: RuleField,
+        direction: Option<RuleDirection>,
+    ) {
         let index = self
             .rules
-            .partition_point(|(r, _)| r.priority >= rule.priority);
-        self.rules.insert(index, (rule, field));
+            .partition_point(|(r, _, _)| r.priority >= rule.priority);
+        self.rules.insert(index, (rule, field, direction));
     }
 
     /// Load rules from substring-based mappings (existing `importers.toml` format).
@@ -176,12 +198,47 @@ impl RulesEngine {
     /// Categorize a transaction by matching payee and narration against rules.
     ///
     /// Returns the first matching rule's account and metadata, or `None` if
-    /// no rule matches.
+    /// no rule matches. Direction-constrained rules do not match because this
+    /// method has no signed amount; rules without a direction retain their
+    /// existing behavior.
     pub fn categorize(&self, payee: Option<&str>, narration: &str) -> Option<RuleMatch> {
+        self.categorize_inner(payee, narration, None)
+    }
+
+    /// Categorize a transaction using the sign of its signed amount.
+    ///
+    /// Negative amounts are outflows; zero and positive amounts are inflows.
+    /// This is the amount after any importer sign inversion.
+    pub fn categorize_with_signed_amount(
+        &self,
+        payee: Option<&str>,
+        narration: &str,
+        signed_amount: Decimal,
+    ) -> Option<RuleMatch> {
+        let direction = if signed_amount < Decimal::ZERO {
+            RuleDirection::Outflow
+        } else {
+            RuleDirection::Inflow
+        };
+        self.categorize_inner(payee, narration, Some(direction))
+    }
+
+    fn categorize_inner(
+        &self,
+        payee: Option<&str>,
+        narration: &str,
+        direction: Option<RuleDirection>,
+    ) -> Option<RuleMatch> {
         let payee_lower = payee.map(str::to_lowercase);
         let narration_lower = narration.to_lowercase();
 
-        for (rule, field) in &self.rules {
+        for (rule, field, rule_direction) in &self.rules {
+            if let Some(rule_direction) = rule_direction
+                && direction != Some(*rule_direction)
+            {
+                continue;
+            }
+
             let payee_matches = || {
                 payee_lower
                     .as_deref()
@@ -344,6 +401,253 @@ mod tests {
         // Substring doesn't match exact
         let result = engine.categorize(None, "rent payment");
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_categorize_same_text_by_signed_amount_direction() {
+        let mut engine = RulesEngine::new();
+        let rule = |account: &str| Rule {
+            name: None,
+            pattern: RulePattern::Exact("juniper supply".into()),
+            account: account.into(),
+            priority: 0,
+        };
+        engine.add_rule_for_field_and_direction(
+            rule("Expenses:Supplies"),
+            RuleField::Payee,
+            Some(RuleDirection::Outflow),
+        );
+        engine.add_rule_for_field_and_direction(
+            rule("Income:Refunds"),
+            RuleField::Payee,
+            Some(RuleDirection::Inflow),
+        );
+
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(
+                    Some("Juniper Supply"),
+                    "Juniper Supply",
+                    Decimal::new(-12, 0)
+                )
+                .unwrap()
+                .account,
+            "Expenses:Supplies"
+        );
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(
+                    Some("Juniper Supply"),
+                    "Juniper Supply",
+                    Decimal::new(12, 0)
+                )
+                .unwrap()
+                .account,
+            "Income:Refunds"
+        );
+    }
+
+    #[test]
+    fn test_categorize_outflow_only_rule_does_not_match_inflow() {
+        let mut engine = RulesEngine::new();
+        engine.add_rule_for_field_and_direction(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("morrow transit".into()),
+                account: "Expenses:Transit".into(),
+                priority: 0,
+            },
+            RuleField::Payee,
+            Some(RuleDirection::Outflow),
+        );
+
+        assert!(
+            engine
+                .categorize_with_signed_amount(Some("Morrow Transit"), "", Decimal::new(24, 0))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_categorize_zero_signed_amount_as_inflow() {
+        let mut engine = RulesEngine::new();
+        engine.add_rule_for_field_and_direction(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("cedar kite".into()),
+                account: "Income:Reimbursements".into(),
+                priority: 0,
+            },
+            RuleField::Payee,
+            Some(RuleDirection::Inflow),
+        );
+
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(Some("Cedar Kite"), "", Decimal::ZERO)
+                .unwrap()
+                .account,
+            "Income:Reimbursements"
+        );
+    }
+
+    #[test]
+    fn test_categorize_rules_without_direction_match_both_directions() {
+        let mut engine = RulesEngine::new();
+        engine.add_rule_for_field(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("silver fern".into()),
+                account: "Expenses:Meals".into(),
+                priority: 0,
+            },
+            RuleField::Payee,
+        );
+
+        for amount in [Decimal::new(-1, 0), Decimal::ZERO, Decimal::ONE] {
+            assert_eq!(
+                engine
+                    .categorize_with_signed_amount(Some("Silver Fern"), "", amount)
+                    .unwrap()
+                    .account,
+                "Expenses:Meals"
+            );
+        }
+        assert_eq!(
+            engine.categorize(Some("Silver Fern"), "").unwrap().account,
+            "Expenses:Meals"
+        );
+    }
+
+    #[test]
+    fn test_categorize_priority_and_insertion_order_with_direction() {
+        let mut engine = RulesEngine::new();
+        let rule = |account: &str, priority| Rule {
+            name: None,
+            pattern: RulePattern::Exact("morrow transit".into()),
+            account: account.into(),
+            priority,
+        };
+        engine.add_rule_for_field_and_direction(
+            rule("Expenses:First", 0),
+            RuleField::Payee,
+            Some(RuleDirection::Outflow),
+        );
+        engine.add_rule_for_field_and_direction(
+            rule("Expenses:Second", 0),
+            RuleField::Payee,
+            Some(RuleDirection::Outflow),
+        );
+        engine.add_rule_for_field_and_direction(
+            rule("Income:HigherPriority", 1),
+            RuleField::Payee,
+            Some(RuleDirection::Inflow),
+        );
+
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(Some("Morrow Transit"), "", Decimal::new(-1, 0))
+                .unwrap()
+                .account,
+            "Expenses:First"
+        );
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(Some("Morrow Transit"), "", Decimal::ONE)
+                .unwrap()
+                .account,
+            "Income:HigherPriority"
+        );
+    }
+
+    #[test]
+    fn test_categorize_field_and_direction_conditions_combine() {
+        let mut engine = RulesEngine::new();
+        engine.add_rule_for_field_and_direction(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("moonbeam kites".into()),
+                account: "Expenses:Hobbies".into(),
+                priority: 0,
+            },
+            RuleField::Payee,
+            Some(RuleDirection::Outflow),
+        );
+        engine.add_rule_for_field_and_direction(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("moonbeam kites".into()),
+                account: "Income:Reimbursements".into(),
+                priority: 0,
+            },
+            RuleField::Narration,
+            Some(RuleDirection::Inflow),
+        );
+
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(
+                    Some("Moonbeam Kites"),
+                    "Workshop supplies",
+                    Decimal::new(-1, 0),
+                )
+                .unwrap()
+                .account,
+            "Expenses:Hobbies"
+        );
+        assert_eq!(
+            engine
+                .categorize_with_signed_amount(
+                    Some("Workshop supplies"),
+                    "Moonbeam Kites",
+                    Decimal::ONE,
+                )
+                .unwrap()
+                .account,
+            "Income:Reimbursements"
+        );
+        assert!(
+            engine
+                .categorize_with_signed_amount(
+                    Some("Workshop supplies"),
+                    "Moonbeam Kites",
+                    Decimal::new(-1, 0),
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_categorize_any_field_direction_matches_either_text_only_for_direction() {
+        let mut engine = RulesEngine::new();
+        engine.add_rule_for_field_and_direction(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("silver fern".into()),
+                account: "Expenses:Meals".into(),
+                priority: 0,
+            },
+            RuleField::Any,
+            Some(RuleDirection::Outflow),
+        );
+
+        for (payee, narration) in [
+            (Some("Silver Fern"), "Other text"),
+            (Some("Other text"), "Silver Fern"),
+        ] {
+            assert_eq!(
+                engine
+                    .categorize_with_signed_amount(payee, narration, Decimal::new(-1, 0))
+                    .unwrap()
+                    .account,
+                "Expenses:Meals"
+            );
+            assert!(
+                engine
+                    .categorize_with_signed_amount(payee, narration, Decimal::ONE)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,1 @@
+- **Match categorization rules by amount direction**: rules can be constrained to outflows or inflows while rules without a direction continue matching both (#3441).

@@ -145,12 +145,15 @@ fn test_sellgains_solved_number_shapes_agree_with_the_balance_check() {
         ),
         (
             // A price a digit apart from the cost, beside units that do not
-            // terminate: far more than their rounding.
+            // terminate: far more than their rounding. The units are
+            // beancount's 28-digit quotient (#3452), and the priced value is
+            // their exact product; beancount rounds that product to 28 digits
+            // and prints `-1843.001358584477343042211950 USD`.
             "units solved through the cost, a price a digit apart",
             "2021-03-20 * \"x\"\n  Assets:Stock  DYNE {135.6559 USD} @ 135.6560 USD\n  \
              Assets:Cash  -1843 USD\n",
             &[
-                "PLUGIN: Invalid price vs. proceeds/gains: (-1843.0013585844773430422119496 USD) vs. (-1843 USD); difference: (-0.0013585844773430422119496 USD)",
+                "PLUGIN: Invalid price vs. proceeds/gains: (-1843.0013585844773430422119497 USD) vs. (-1843 USD); difference: (-0.0013585844773430422119497 USD)",
             ],
         ),
     ];

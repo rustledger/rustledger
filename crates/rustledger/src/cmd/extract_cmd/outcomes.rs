@@ -125,7 +125,7 @@ fn summary(code: ImportCode, group: &[&ImportDiagnostic], input: Input) -> Strin
         (true, 1) => "transaction",
         (true, _) => "transactions",
     };
-    let list = listed(group);
+    let list = listed(group, input);
     match code {
         // A feed's zero amounts move no money and are always skipped; the
         // flag is a statement importer's.
@@ -156,23 +156,26 @@ fn summary(code: ImportCode, group: &[&ImportDiagnostic], input: Input) -> Strin
 
 /// ` (4, 9, 12)`: the row numbers (or transaction indices) of the group,
 /// in ascending order, the first [`LISTED`] of them, or nothing when none
-/// has a source. Ascending because a feed's notes come in its conversion's
-/// order (by account, then id), not the file's.
-fn listed(group: &[&ImportDiagnostic]) -> String {
-    let mut ordinals: Vec<u32> = group
+/// has a source. A feed's transactions are named by their ids instead
+/// (` (TRN-101, TRN-102)`), which the user can find in the bank's data,
+/// where a position in the snapshot is not; one with no id falls back to
+/// its position. Both follow the input's order, not the order the
+/// diagnostics came in (a feed's are by account, then id).
+fn listed(group: &[&ImportDiagnostic], input: Input) -> String {
+    let mut sources: Vec<&SourceRef> = group.iter().filter_map(|d| d.source.as_ref()).collect();
+    sources.sort_by_key(|s| s.ordinal());
+    let names: Vec<String> = sources
         .iter()
-        .filter_map(|d| d.source.as_ref().map(SourceRef::ordinal))
+        .map(|s| match s {
+            SourceRef::Transaction { id: Some(id), .. } if input == Input::Feed => id.clone(),
+            other => other.ordinal().to_string(),
+        })
         .collect();
-    ordinals.sort_unstable();
-    let numbers: Vec<String> = ordinals.iter().map(ToString::to_string).collect();
-    if numbers.is_empty() {
+    if names.is_empty() {
         return String::new();
     }
-    let more = if numbers.len() > LISTED { ", …" } else { "" };
-    format!(
-        " ({}{more})",
-        numbers[..numbers.len().min(LISTED)].join(", ")
-    )
+    let more = if names.len() > LISTED { ", …" } else { "" };
+    format!(" ({}{more})", names[..names.len().min(LISTED)].join(", "))
 }
 
 #[cfg(test)]
@@ -235,6 +238,50 @@ mod tests {
         );
     }
 
+    /// A feed transaction is listed by its id, in the input's order, the
+    /// first few of them; one without an id by its position. A statement's
+    /// transactions keep their indices.
+    #[test]
+    fn test_report_lists_feed_ids_or_positions() {
+        let pending = |index: u32, id: Option<&str>| {
+            ImportDiagnostic::new(ImportCode::Pending, "skipped pending")
+                .at(SourceRef::transaction(index, id.map(str::to_string)))
+        };
+        let terminal_of = |diagnostics: &[ImportDiagnostic], input: Input| {
+            let outcomes: Vec<Outcome<'_>> = diagnostics
+                .iter()
+                .map(|diagnostic| Outcome {
+                    diagnostic,
+                    record: Diagnostic::message(diagnostic.message.clone()),
+                    warning: true,
+                })
+                .collect();
+            let mut err = Vec::new();
+            report_outcomes(outcomes, input, &mut Messages::new(&mut err, None));
+            String::from_utf8(err).unwrap()
+        };
+        let diagnostics: Vec<ImportDiagnostic> = [
+            (6, Some("TRN-106")),
+            (2, Some("TRN-102")),
+            (4, None),
+            (1, Some("TRN-101")),
+            (5, Some("TRN-105")),
+            (3, Some("TRN-103")),
+        ]
+        .into_iter()
+        .map(|(index, id)| pending(index, id))
+        .collect();
+        assert_eq!(
+            terminal_of(&diagnostics, Input::Feed),
+            "note: skipped 6 pending transactions (TRN-101, TRN-102, TRN-103, 4, TRN-105, …); \
+             --include-pending keeps them, flagged `!`\n"
+        );
+        assert_eq!(
+            terminal_of(&diagnostics, Input::Statement),
+            "note: skipped 6 pending transactions (1, 2, 3, 4, 5, …)\n"
+        );
+    }
+
     /// A feed's notes: skips summarized with the feed's hints and their
     /// positions in ascending order, information as `note:`, the rest as
     /// `warning:`; each record keeps what the caller put on it.
@@ -274,10 +321,10 @@ mod tests {
         );
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            "note: skipped 2 pending transactions (3, 7); --include-pending keeps them, \
+            "note: skipped 2 pending transactions (A, B); --include-pending keeps them, \
              flagged `!`\n\
              note: stale balance\n\
-             note: skipped 1 zero-amount transaction (5): they move no money\n\
+             note: skipped 1 zero-amount transaction (Z): they move no money\n\
              warning: the bank said no\n"
         );
 

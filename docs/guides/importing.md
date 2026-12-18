@@ -411,9 +411,9 @@ failed connections the account may be on.
   they post, the next import updates them in place (see below).
 - **Zero-amount** transactions are skipped with a note.
 - Skipped transactions print as a CSV's skipped rows do: one `note:` per
-  reason, numbered by their position in the feed (accounts by id, each
-  account's transactions in the file's order), under the codes of
-  [What Happens to Each Row](#what-happens-to-each-row).
+  reason, naming the first few by their transaction ids
+  (`note: skipped 2 pending transactions (TRN-101, TRN-102); …`), under the
+  codes of [What Happens to Each Row](#what-happens-to-each-row).
 - **Future dates** are imported with a warning.
 - **Errors** in `errlist` (or, in a v1 response with no `errlist`, `errors`),
   and the undocumented `x-api-message`, are shown with their connection and

@@ -47,7 +47,12 @@
 //! - **Ids** are scoped to their account, and `id_origin` says who assigned
 //!   them.
 //! - **Errors** with a partial result are expressible: the accounts that
-//!   came back are listed, and `errors` names what failed.
+//!   came back are listed, and `errors` names what failed. Each error has
+//!   a `message`, and optionally the source's `code`, the `connection` and
+//!   `account` it concerns, and the `source` it could not read: a row
+//!   (`{"kind": "row", "row": 4, "line": 6}`) or a transaction
+//!   (`{"kind": "transaction", "index": 2, "id": "TRN-102"}`), `line` and
+//!   `id` when known. `source` is left out when there is none.
 //! - Unknown fields are refused, so a misspelt field is not silently
 //!   ignored.
 
@@ -162,8 +167,78 @@ pub struct RecordError {
     /// not read one (#3398, decision 64): the record keeps the rest, and
     /// this says which part of the input is missing from it. The same
     /// locator an import's diagnostics carry ([`SourceRef`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// In the record, a tagged object in the record's own style
+    /// (`{"kind": "row", "row": 4, "line": 6}`, `{"kind": "transaction",
+    /// "index": 2, "id": "TRN-102"}`), not the plugin wire format of
+    /// [`SourceRef`]; omitted when absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "record_source"
+    )]
     pub source: Option<SourceRef>,
+}
+
+/// [`RecordError::source`] as the record writes it. An adapter, so the
+/// record's JSON shape and [`SourceRef`]'s serde (the WASM importer wire
+/// format, plugin ABI 4) can each change only on purpose.
+mod record_source {
+    use super::SourceRef;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    enum Shape {
+        Row {
+            row: u32,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            line: Option<u32>,
+        },
+        Transaction {
+            index: u32,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            id: Option<String>,
+        },
+    }
+
+    // `serde(with)` passes the field by reference.
+    #[allow(clippy::ref_option)]
+    pub(super) fn serialize<S: Serializer>(
+        source: &Option<SourceRef>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let shape = match source {
+            None => None,
+            Some(SourceRef::Row { row, line }) => Some(Shape::Row {
+                row: *row,
+                line: *line,
+            }),
+            Some(SourceRef::Transaction { index, id }) => Some(Shape::Transaction {
+                index: *index,
+                id: id.clone(),
+            }),
+            // `SourceRef` is non-exhaustive: a locator this record version
+            // has no shape for is an error, not a silent drop.
+            Some(other) => {
+                return Err(serde::ser::Error::custom(format!(
+                    "no record shape for the locator {other:?}"
+                )));
+            }
+        };
+        shape.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<SourceRef>, D::Error> {
+        Ok(
+            Option::<Shape>::deserialize(deserializer)?.map(|shape| match shape {
+                Shape::Row { row, line } => SourceRef::row(row, line),
+                Shape::Transaction { index, id } => SourceRef::transaction(index, id),
+            }),
+        )
+    }
 }
 
 /// `[code] row 12: message (connection c, account a)`, each part when
@@ -440,7 +515,25 @@ mod tests {
             source: Some(SourceRef::row(12, Some(14))),
         };
         let text = serde_json::to_string(&error).unwrap();
+        assert_eq!(
+            text,
+            r#"{"code":"row.unreadable","message":"amount is not a number","connection":null,"account":"ACT-1","source":{"kind":"row","row":12,"line":14}}"#
+        );
         assert_eq!(serde_json::from_str::<RecordError>(&text).unwrap(), error);
+        // The record's shape, not the plugin wire format of `SourceRef`.
+        assert!(
+            serde_json::from_str::<RecordError>(
+                r#"{"message":"m","source":{"Row":{"row":12,"line":14}}}"#
+            )
+            .is_err()
+        );
+        // Unknown fields are refused here too, as in the rest of the record.
+        assert!(
+            serde_json::from_str::<RecordError>(
+                r#"{"message":"m","source":{"kind":"row","row":1,"rows":2}}"#
+            )
+            .is_err()
+        );
         assert_eq!(
             error.to_string(),
             "[row.unreadable] row 12: amount is not a number (account ACT-1)"
@@ -449,6 +542,23 @@ mod tests {
             source: Some(SourceRef::transaction(3, Some("T\n3".to_string()))),
             ..error
         };
+        let text = serde_json::to_string(&error).unwrap();
+        assert_eq!(
+            text,
+            r#"{"code":"row.unreadable","message":"amount is not a number","connection":null,"account":"ACT-1","source":{"kind":"transaction","index":3,"id":"T\n3"}}"#
+        );
+        assert_eq!(serde_json::from_str::<RecordError>(&text).unwrap(), error);
+        // Without the optional parts, they are left out.
+        let bare = RecordError {
+            source: Some(SourceRef::transaction(2, None)),
+            ..error.clone()
+        };
+        let text = serde_json::to_string(&bare).unwrap();
+        assert!(
+            text.ends_with(r#""source":{"kind":"transaction","index":2}}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<RecordError>(&text).unwrap(), bare);
         assert_eq!(
             error.to_string(),
             "[row.unreadable] transaction 3 (id T\\n3): amount is not a number (account ACT-1)"

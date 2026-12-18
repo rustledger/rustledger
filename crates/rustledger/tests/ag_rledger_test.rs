@@ -1427,7 +1427,7 @@ fn assert_warnings(
 
 /// #3398 for a bank feed (#3402): each transaction the conversion skipped is
 /// its own record under the code a CSV row gets for the same reason, with
-/// the account and the transaction's position in the file, where `rledger`
+/// the account and the transaction's locator, where `rledger`
 /// prints one note per reason. The feed's notes used to have codes of their
 /// own (`FEED_PENDING_SKIPPED`), and one note per account.
 #[test]
@@ -1485,7 +1485,7 @@ fn extract_feed_skips_are_coded_records() {
     let printed = rledger_stderr(dir, &args, &[]);
     assert!(
         printed.contains(
-            "note: skipped 2 pending transactions (1, 2); --include-pending keeps them, flagged `!`\n"
+            "note: skipped 2 pending transactions (TRN-pend-1, TRN-hold-1); --include-pending keeps them, flagged `!`\n"
         ),
         "{printed}"
     );

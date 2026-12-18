@@ -728,7 +728,7 @@ fn price_command(name: &'static str, description: &'static str) -> Command {
             "ag-rledger price [<symbol>...] [--file <file>] [-f <file>] [--currency <currency>] [-c <currency>] [--date <date>] [-d <date>] \
              [--beancount] [-b] [--verbose] [-v] [--mapping <from:to>] [-m <from:to>] [--source <source>] [-s <source>] [--source-meta] \
              [--source-cmd <cmd>] [--list-sources] [--clear-cache] [--inactive] \
-             [--undeclared] [--all-commodities] [-n] [--clobber] [-C]",
+             [--undeclared] [--all-commodities] [-n] [--clobber] [-C] [--fail-on-fetch-error]",
         ))
         .allow_unknown_flags()
         .allow_extra_args()
@@ -740,8 +740,10 @@ fn price_command(name: &'static str, description: &'static str) -> Command {
         .handler(|req| {
             let parsed = parse_request("price", &req, build_price_args);
             async move {
-                let (args, globals) = parsed?;
+                let (mut args, globals) = parsed?;
                 let config = load_config(&globals.budget)?;
+                args.fail_on_fetch_error |=
+                    config.effective_price_fail_on_fetch_error(globals.profile.as_deref());
                 run_buffered_with_warnings("price", |out, warnings, err| {
                     rustledger::cmd::price_cmd::run_with_writer(
                         &args,
@@ -750,7 +752,7 @@ fn price_command(name: &'static str, description: &'static str) -> Command {
                         Some(warnings),
                         err,
                     )
-                    .map(|()| 0)
+                    .map(i32::from)
                 })
             }
         })
@@ -2000,6 +2002,7 @@ fn build_price_args(req: &Req<'_>) -> Result<rustledger::cmd::price_cmd::PriceAr
         all_commodities: bool_flag(req, "all-commodities", None),
         dry_run: req.dry_run() || bool_flag(req, "dry-run", Some("n")),
         clobber: bool_flag(req, "clobber", Some("C")),
+        fail_on_fetch_error: bool_flag(req, "fail-on-fetch-error", None),
     })
 }
 

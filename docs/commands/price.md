@@ -36,9 +36,14 @@ rledger price [OPTIONS] [SYMBOL]...
 | `--list-sources` | List configured sources and exit |
 | `-n, --dry-run` | Print resolved fetch plan and exit; no network. Matches `bean-price --dry-run`. |
 | `-C, --clobber` | Re-fetch prices even when the input file already has a `price` directive for that `(symbol, currency, date)`. Requires `-f`. Matches `bean-price --clobber`. |
+| `--fail-on-fetch-error` | Exit with status 1 after the batch if any requested price ultimately failed; successful prices are still written. Can also be enabled in `[commands.price]` config. |
 | `--no-cache` | Disable the price cache for this run |
 | `--clear-cache` | Clear the price cache before fetching |
 | `-v, --verbose` | Show verbose output |
+
+## Fetch failure exit status (`--fail-on-fetch-error`)
+
+By default, failed fetches remain warnings and the command exits successfully. Pass `--fail-on-fetch-error` (or set `fail_on_fetch_error = true` under `[commands.price]` in config) to exit with status 1 if any requested symbol ends without a price after its full fallback chain. Existing-price skips do not count as failures. A price refused by `-b` currency validation does count. The command finishes the whole batch and writes successful quotes before deciding the status, so status 1 can come with partial price output on stdout. `--dry-run` and `--list-sources` ignore this setting.
 
 ## Recording the price source (`--source-meta`)
 

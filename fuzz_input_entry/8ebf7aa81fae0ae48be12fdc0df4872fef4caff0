@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2023-02-01","postings":[{"account":"ets:B","units":{"number":"21289","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"20.00","total":".91099"},"currency":"D"}}]}

@@ -1,2 +1,0 @@
-SELECT	-(SECB OVER (PARTITION BY acnt ORDER BY d, numr,
-   d,acc

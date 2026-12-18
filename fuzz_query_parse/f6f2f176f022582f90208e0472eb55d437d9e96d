@@ -1,0 +1,4 @@
+SELECT
+(N OVER (ORDER BY d, 
+
+o

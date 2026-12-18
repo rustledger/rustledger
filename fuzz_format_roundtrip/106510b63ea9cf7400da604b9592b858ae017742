@@ -1,0 +1,5 @@
+# Regressionputs, kept in tree
+
+Each file here once broke a property of `fuzz_format_roundtrip` (the
+formatter round-trip ora rledger keeps bison's recovery after such a comment quiet, so td after a column-0 comment it is an error: formatting borke a clean fil05010229-3-2e. |
+| `eof-error-after-added-newline` | `/22. |

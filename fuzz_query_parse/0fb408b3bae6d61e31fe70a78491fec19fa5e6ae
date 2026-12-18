@@ -1,0 +1,2 @@
+SELECT	(SL OVER (PARTITION BY ney,
+    

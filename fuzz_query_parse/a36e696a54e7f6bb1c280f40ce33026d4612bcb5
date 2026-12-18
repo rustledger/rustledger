@@ -1,2 +1,0 @@
-SELECT	(LEC OVER (PARTITION BY a ORDER BY d, ac, ut, r,     N
-

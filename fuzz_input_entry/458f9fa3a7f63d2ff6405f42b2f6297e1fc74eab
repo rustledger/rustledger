@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2023-02-01","postings":[{"account":"r","units":{"number":"1","currency":"EA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"20.44444446400","total":".100150"},"currency":"D"}}]}

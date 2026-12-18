@@ -1,0 +1,3 @@
+SELECT dater() OVER (PARTITION BY account ORDER BY date),
+    n(number) OVER (PARTITION BY date),
+  max(nmuber) OVER (PARTITION BY account)

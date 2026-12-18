@@ -1,0 +1,2 @@
+SELECT mb() OVER (PARTITION BY acco ORDER BY t_
+   a

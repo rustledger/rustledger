@@ -1,1 +1,0 @@
-SELECT((LECB OVER (PARTITION BY aount ORDER BY d,EL

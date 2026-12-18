@@ -1,0 +1,1 @@
+SELECT ao~n FROM (SELECT acco5 GROUP BY acn) WHERE num> 22 GROUP BY a‡

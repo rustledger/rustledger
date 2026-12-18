@@ -1732,7 +1732,17 @@ fn build_report(
             window: date_window(req),
         }),
         Some("networth") => Ok(Report::Networth {
-            period: string_flag(req, "period", Some("p")).unwrap_or_else(|| "monthly".to_string()),
+            period: match string_flag(req, "period", Some("p")) {
+                Some(raw) => {
+                    <rustledger::cmd::report_cmd::NetworthPeriod as clap::ValueEnum>::from_str(
+                        &raw, false,
+                    )
+                    .map_err(|_| {
+                        invalid_enum("period", &raw, &["daily", "weekly", "monthly", "yearly"])
+                    })?
+                }
+                None => rustledger::cmd::report_cmd::NetworthPeriod::default(),
+            },
             currency: string_flag(req, "currency", Some("c")),
             account: string_flag(req, "account", Some("a")),
             no_zero: bool_flag(req, "no-zero", None),

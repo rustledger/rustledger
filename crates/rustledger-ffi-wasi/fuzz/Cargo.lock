@@ -449,9 +449,9 @@ dependencies = [
 
 [[package]]
 name = "jobserver"
-version = "0.1.35"
+version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -980,9 +980,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustledger-booking"
@@ -991,7 +991,7 @@ dependencies = [
  "bigdecimal",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-core",
  "smallvec",
  "thiserror",
@@ -1019,7 +1019,7 @@ dependencies = [
  "rkyv",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "smallvec",
@@ -1030,7 +1030,7 @@ name = "rustledger-ffi-wasi"
 version = "0.25.0"
 dependencies = [
  "jiff",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-loader",
@@ -1067,7 +1067,7 @@ dependencies = [
  "rayon",
  "rkyv",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-parser",
@@ -1084,7 +1084,7 @@ dependencies = [
  "jiff",
  "regex",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-plugin-types",
@@ -1103,7 +1103,7 @@ dependencies = [
  "rkyv",
  "rowan",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-core",
  "serde",
  "serde_json",
@@ -1121,7 +1121,7 @@ dependencies = [
  "regex",
  "rmp-serde",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-ops",
@@ -1149,7 +1149,7 @@ dependencies = [
  "rayon",
  "regex",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-loader",
@@ -1177,7 +1177,7 @@ dependencies = [
  "jiff",
  "rayon",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-budget",
  "rustledger-core",
@@ -1350,9 +1350,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
+version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap",
  "toml_datetime",

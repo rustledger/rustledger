@@ -25,7 +25,7 @@ HLEDGER_SHA256=59863ba8f20c9db697b152472a4f962322b62f368751a7ef9ba305ef77cffc70
 LEDGER_VERSION=3.4.1
 LEDGER_SHA256=1cf012cdc8445cab0efc445064ef9b2d3f46ed0165dae803c40fe3d2b23fdaad
 # Tackler: `cargo install --locked`, as on hledger's page.
-TACKLER_VERSION=26.10.1
+TACKLER_VERSION=26.12.1
 # beancount 3 + beanquery (bean-query) in a venv. (Beancount 2 was dropped
 # from the comparison; history entries that hold it still load.)
 BEANCOUNT_VERSION=3.2.3

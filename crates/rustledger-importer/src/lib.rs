@@ -66,6 +66,9 @@ pub use ofx_importer::OfxImporter;
 pub use registry::ImporterRegistry;
 #[cfg(feature = "wasm-importer")]
 pub use registry::WasmDirScanReport;
+/// The reason codes, their statuses and the source locator are the ones a
+/// WASM importer uses (ABI 4), so they live in `rustledger-plugin-types`.
+pub use rustledger_plugin_types::{ImportCode, ImportStatus, SourceRef};
 #[cfg(feature = "wasm-importer")]
 pub use wasm::{WasmImporter, WasmImporterError, WasmRuntimeConfig};
 
@@ -97,43 +100,228 @@ pub(crate) fn directive_fingerprint(directive: &Directive) -> Option<Fingerprint
     ))
 }
 
+/// A coded diagnostic from an import: a row skipped or rejected, a row
+/// imported with a warning, or something about the statement as a whole.
+///
+/// [`ImportDiagnostic::code`] says which, through its fixed
+/// [`ImportCode::status`]. The message is for a human and is not stable;
+/// match on the code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ImportDiagnostic {
+    /// The reason. Stable (see [`ImportCode`]).
+    pub code: ImportCode,
+    /// The row or transaction it is about; `None` for the statement as a
+    /// whole.
+    pub source: Option<SourceRef>,
+    /// The index, in the importer's own [`ImportResult::directives`], of the
+    /// directive it is about, for a row imported with a warning. Reordering
+    /// the result with [`ImportResult::order_chronologically`] keeps it
+    /// pointing at the same directive; reordering the directives any other
+    /// way does not.
+    pub directive: Option<usize>,
+    /// How many of the thing the code is about there are, when it is about
+    /// several (the statements of
+    /// [`ImportCode::BalanceOmittedMultipleStatements`]).
+    pub count: Option<usize>,
+    /// What happened, for a human. Not stable.
+    pub message: String,
+}
+
+impl ImportDiagnostic {
+    /// A diagnostic with `code` and `message`, about nothing in particular.
+    #[must_use]
+    pub fn new(code: ImportCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            source: None,
+            directive: None,
+            count: None,
+            message: message.into(),
+        }
+    }
+
+    /// About `source`.
+    #[must_use]
+    pub fn at(mut self, source: SourceRef) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// About `source`, when there is one.
+    #[must_use]
+    pub fn at_source(mut self, source: Option<SourceRef>) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// About the directive at `index` in the importer's output.
+    #[must_use]
+    pub const fn for_directive(mut self, index: usize) -> Self {
+        self.directive = Some(index);
+        self
+    }
+
+    /// With a count.
+    #[must_use]
+    pub const fn with_count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// What happened to the row: the code's fixed status.
+    #[must_use]
+    pub const fn status(&self) -> ImportStatus {
+        self.code.status()
+    }
+}
+
+impl std::fmt::Display for ImportDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Whether an import accounts for every input row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RowCoverage {
+    /// Every data row produced a directive (its [`ImportResult::sources`]
+    /// entry names the row) or has exactly one diagnostic whose status is
+    /// skipped or rejected. The built-in CSV and OFX importers always are.
+    Complete,
+    /// The importer does not say what became of each row (a WASM importer
+    /// that does not report it, an importer written before row outcomes).
+    /// An absent diagnostic does not mean the row was imported.
+    NotTracked,
+}
+
 /// Result of an import operation.
-#[derive(Debug, Clone)]
+///
+/// `directives` and `sources` are parallel: `sources[i]` is the input row
+/// directive `i` came from. Which rows produced nothing, and why, is the
+/// list of diagnostics whose status is skipped or rejected; counts by
+/// reason follow from it. Build one with [`ImportResult::new`] and the
+/// `with_*` / `push*` methods.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ImportResult {
     /// The extracted directives.
     pub directives: Vec<Directive>,
-    /// Warnings encountered during import.
-    pub warnings: Vec<String>,
-    /// The input row each directive came from, 1-based, where the importer
-    /// knows it (a CSV data row, the Nth OFX transaction); parallel to
-    /// `directives`, or empty when unknown. `extract` names a transaction
-    /// with no id link by it (`--force-import row:<n>`, decision 28).
-    pub rows: Vec<Option<usize>>,
+    /// The input row each directive came from, parallel to `directives`:
+    /// `None` where the importer does not know, or no single row produced
+    /// it (an OFX balance assertion).
+    pub sources: Vec<Option<SourceRef>>,
+    /// Coded diagnostics: one per row skipped or rejected, warnings about
+    /// imported rows, and statement-level findings.
+    pub diagnostics: Vec<ImportDiagnostic>,
+    /// Whether every input row is accounted for.
+    pub coverage: RowCoverage,
 }
 
 impl ImportResult {
-    /// Create a new import result.
-    pub const fn new(directives: Vec<Directive>) -> Self {
+    /// A result holding `directives`, with no source rows, no diagnostics,
+    /// and [`RowCoverage::NotTracked`].
+    #[must_use]
+    pub fn new(directives: Vec<Directive>) -> Self {
+        let sources = vec![None; directives.len()];
         Self {
             directives,
-            warnings: Vec::new(),
-            rows: Vec::new(),
+            sources,
+            diagnostics: Vec::new(),
+            coverage: RowCoverage::NotTracked,
         }
     }
 
-    /// Create an empty import result.
+    /// An empty result.
+    #[must_use]
     pub const fn empty() -> Self {
         Self {
             directives: Vec::new(),
-            warnings: Vec::new(),
-            rows: Vec::new(),
+            sources: Vec::new(),
+            diagnostics: Vec::new(),
+            coverage: RowCoverage::NotTracked,
         }
     }
 
-    /// Add a warning to the result.
-    pub fn with_warning(mut self, warning: impl Into<String>) -> Self {
-        self.warnings.push(warning.into());
+    /// Append `directive`, which came from `source`.
+    pub fn push(&mut self, directive: Directive, source: Option<SourceRef>) {
+        self.directives.push(directive);
+        self.sources.push(source);
+    }
+
+    /// Append a diagnostic.
+    pub fn push_diagnostic(&mut self, diagnostic: ImportDiagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// With a diagnostic appended.
+    #[must_use]
+    pub fn with_diagnostic(mut self, diagnostic: ImportDiagnostic) -> Self {
+        self.diagnostics.push(diagnostic);
         self
+    }
+
+    /// With `coverage`.
+    #[must_use]
+    pub const fn with_coverage(mut self, coverage: RowCoverage) -> Self {
+        self.coverage = coverage;
+        self
+    }
+
+    /// The diagnostics of rows that produced nothing: skipped or rejected.
+    pub fn dropped_rows(&self) -> impl Iterator<Item = &ImportDiagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|d| d.status().is_row_dropped())
+    }
+
+    /// Put the directives in ledger order ([`order::chronological`]),
+    /// moving `sources` with them and re-pointing each diagnostic's
+    /// `directive` at the same directive.
+    pub fn order_chronologically(&mut self) {
+        let order = order::chronological_order(&self.directives);
+        let directives = std::mem::take(&mut self.directives);
+        self.directives = order::permute(directives, &order);
+        let sources = std::mem::take(&mut self.sources);
+        self.sources = order::permute(sources, &order);
+        let mut new_position = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            new_position[old] = new;
+        }
+        for diagnostic in &mut self.diagnostics {
+            if let Some(index) = diagnostic.directive.as_mut()
+                && let Some(&new) = new_position.get(*index)
+            {
+                *index = new;
+            }
+        }
+    }
+
+    /// Pair each directive with an [`Enrichment`] from `enrich` (given the
+    /// directive's index and the directive), keeping every other field.
+    /// The one conversion to [`EnrichedImportResult`], so no field is lost
+    /// on the way.
+    #[must_use]
+    pub fn enrich_with(
+        self,
+        mut enrich: impl FnMut(usize, &Directive) -> Enrichment,
+    ) -> EnrichedImportResult {
+        let entries = self
+            .directives
+            .into_iter()
+            .enumerate()
+            .map(|(i, directive)| {
+                let enrichment = enrich(i, &directive);
+                (directive, enrichment)
+            })
+            .collect();
+        EnrichedImportResult {
+            entries,
+            sources: self.sources,
+            diagnostics: self.diagnostics,
+            coverage: self.coverage,
+        }
     }
 }
 
@@ -141,45 +329,69 @@ impl ImportResult {
 ///
 /// Each directive is paired with an [`Enrichment`] that carries metadata about
 /// how it was categorized, its confidence score, and a stable fingerprint for
-/// deduplication.
+/// deduplication. Everything else is as on [`ImportResult`]: `sources` is
+/// parallel to `entries`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EnrichedImportResult {
     /// Directive–enrichment pairs.
     pub entries: Vec<(Directive, Enrichment)>,
-    /// Warnings encountered during import.
-    pub warnings: Vec<String>,
+    /// The input row each entry came from, parallel to `entries`.
+    pub sources: Vec<Option<SourceRef>>,
+    /// Coded diagnostics, as [`ImportResult::diagnostics`].
+    pub diagnostics: Vec<ImportDiagnostic>,
+    /// Whether every input row is accounted for.
+    pub coverage: RowCoverage,
 }
 
 impl EnrichedImportResult {
-    /// Create a new enriched import result.
-    pub const fn new(entries: Vec<(Directive, Enrichment)>) -> Self {
+    /// A result holding `entries`, with no source rows, no diagnostics,
+    /// and [`RowCoverage::NotTracked`].
+    #[must_use]
+    pub fn new(entries: Vec<(Directive, Enrichment)>) -> Self {
+        let sources = vec![None; entries.len()];
         Self {
             entries,
-            warnings: Vec::new(),
+            sources,
+            diagnostics: Vec::new(),
+            coverage: RowCoverage::NotTracked,
         }
     }
 
-    /// Create an empty enriched import result.
+    /// An empty result.
+    #[must_use]
     pub const fn empty() -> Self {
         Self {
             entries: Vec::new(),
-            warnings: Vec::new(),
+            sources: Vec::new(),
+            diagnostics: Vec::new(),
+            coverage: RowCoverage::NotTracked,
         }
     }
 
-    /// Add a warning.
-    pub fn with_warning(mut self, warning: impl Into<String>) -> Self {
-        self.warnings.push(warning.into());
+    /// With a diagnostic appended.
+    #[must_use]
+    pub fn with_diagnostic(mut self, diagnostic: ImportDiagnostic) -> Self {
+        self.diagnostics.push(diagnostic);
         self
     }
 
-    /// Convert to a plain [`ImportResult`], discarding enrichment metadata.
+    /// With `coverage`.
+    #[must_use]
+    pub const fn with_coverage(mut self, coverage: RowCoverage) -> Self {
+        self.coverage = coverage;
+        self
+    }
+
+    /// Convert to a plain [`ImportResult`], discarding enrichment metadata
+    /// and keeping every other field.
     #[must_use]
     pub fn into_import_result(self) -> ImportResult {
         ImportResult {
             directives: self.entries.into_iter().map(|(d, _)| d).collect(),
-            warnings: self.warnings,
-            rows: Vec::new(),
+            sources: self.sources,
+            diagnostics: self.diagnostics,
+            coverage: self.coverage,
         }
     }
 }
@@ -198,26 +410,19 @@ impl From<ImportResult> for EnrichedImportResult {
     /// a custom enrichment path; format-specific importers should
     /// override `extract_enriched` to produce real metadata.
     fn from(result: ImportResult) -> Self {
-        let entries = result
-            .directives
-            .into_iter()
-            .enumerate()
-            .map(|(i, directive)| {
-                let enrichment = Enrichment {
-                    directive_index: i,
-                    confidence: 0.0,
-                    method: rustledger_ops::enrichment::CategorizationMethod::Default,
-                    alternatives: vec![],
-                    fingerprint: directive_fingerprint(&directive),
-                };
-                (directive, enrichment)
-            })
-            .collect();
-        let mut enriched = Self::new(entries);
-        for warning in result.warnings {
-            enriched = enriched.with_warning(warning);
-        }
-        enriched
+        result.enrich_with(default_enrichment)
+    }
+}
+
+/// The enrichment of a directive nothing categorized: confidence 0, the
+/// `Default` method, and the directive's fingerprint.
+pub(crate) fn default_enrichment(index: usize, directive: &Directive) -> Enrichment {
+    Enrichment {
+        directive_index: index,
+        confidence: 0.0,
+        method: rustledger_ops::enrichment::CategorizationMethod::Default,
+        alternatives: vec![],
+        fingerprint: directive_fingerprint(directive),
     }
 }
 
@@ -384,34 +589,83 @@ mod tests {
 
     #[test]
     fn test_import_result_new() {
-        let directives = vec![];
-        let result = ImportResult::new(directives);
-        assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        let result = ImportResult::new(vec![make_test_txn_directive()]);
+        assert_eq!(result.directives.len(), 1);
+        assert_eq!(result.sources, [None]);
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.coverage, RowCoverage::NotTracked);
     }
 
     #[test]
     fn test_import_result_empty() {
         let result = ImportResult::empty();
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        assert!(result.sources.is_empty());
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.coverage, RowCoverage::NotTracked);
     }
 
     #[test]
-    fn test_import_result_with_warning() {
-        let result = ImportResult::empty().with_warning("Test warning");
-        assert_eq!(result.warnings.len(), 1);
-        assert_eq!(result.warnings[0], "Test warning");
-    }
-
-    #[test]
-    fn test_import_result_multiple_warnings() {
+    fn test_import_result_with_diagnostic() {
         let result = ImportResult::empty()
-            .with_warning("Warning 1")
-            .with_warning("Warning 2");
-        assert_eq!(result.warnings.len(), 2);
-        assert_eq!(result.warnings[0], "Warning 1");
-        assert_eq!(result.warnings[1], "Warning 2");
+            .with_diagnostic(ImportDiagnostic::new(ImportCode::ImporterReported, "one"))
+            .with_diagnostic(
+                ImportDiagnostic::new(ImportCode::ZeroAmount, "two").at(SourceRef::row(3, Some(4))),
+            );
+        assert_eq!(result.diagnostics.len(), 2);
+        assert_eq!(result.diagnostics[0].message, "one");
+        assert_eq!(result.diagnostics[1].status(), ImportStatus::Skipped);
+        assert_eq!(result.dropped_rows().count(), 1);
+    }
+
+    #[test]
+    fn test_import_result_push_keeps_sources_parallel() {
+        let mut result = ImportResult::empty();
+        result.push(make_test_txn_directive(), Some(SourceRef::row(1, Some(2))));
+        result.push(make_test_txn_directive(), None);
+        assert_eq!(result.directives.len(), result.sources.len());
+        assert_eq!(result.sources[0], Some(SourceRef::row(1, Some(2))));
+    }
+
+    /// Reordering moves each directive's source with it and re-points a
+    /// diagnostic's `directive` at the same directive.
+    #[test]
+    fn test_import_result_order_chronologically_keeps_sources_and_indices() {
+        let txn = |day: u32, narration: &str| {
+            Directive::Transaction(Transaction::new(
+                rustledger_core::naive_date(2024, 1, day).unwrap(),
+                narration,
+            ))
+        };
+        let mut result = ImportResult::empty();
+        // Newest first, as many bank downloads are.
+        result.push(txn(3, "c"), Some(SourceRef::row(1, Some(2))));
+        result.push(txn(2, "b"), Some(SourceRef::row(2, Some(3))));
+        result.push(txn(1, "a"), Some(SourceRef::row(3, Some(4))));
+        result.push_diagnostic(
+            ImportDiagnostic::new(ImportCode::TextNeutralized, "c's text")
+                .at(SourceRef::row(1, Some(2)))
+                .for_directive(0),
+        );
+        let expected = order::chronological(result.directives.clone());
+        result.order_chronologically();
+        assert_eq!(result.directives, expected);
+        let narrations: Vec<&str> = result
+            .directives
+            .iter()
+            .map(|d| match d {
+                Directive::Transaction(t) => t.narration.as_str(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(narrations, ["a", "b", "c"]);
+        let rows: Vec<u32> = result
+            .sources
+            .iter()
+            .map(|s| s.as_ref().unwrap().ordinal())
+            .collect();
+        assert_eq!(rows, [3, 2, 1]);
+        assert_eq!(result.diagnostics[0].directive, Some(2));
     }
 
     #[test]
@@ -449,6 +703,7 @@ mod tests {
             .extract_string(csv_content, &config)
             .unwrap();
         assert_eq!(result.directives.len(), 1);
+        assert_eq!(result.coverage, RowCoverage::Complete);
     }
 
     #[test]
@@ -478,11 +733,10 @@ mod tests {
 
     #[test]
     fn test_import_result_clone() {
-        let result = ImportResult::empty().with_warning("Test");
+        let result = ImportResult::empty()
+            .with_diagnostic(ImportDiagnostic::new(ImportCode::ImporterReported, "Test"));
         let cloned = result.clone();
-        // Verify both original and clone have the warning
-        assert_eq!(result.warnings.len(), 1);
-        assert_eq!(cloned.warnings.len(), 1);
+        assert_eq!(cloned, result);
     }
 
     // ========== EnrichedImportResult Tests ==========
@@ -518,29 +772,78 @@ mod tests {
         let entries = vec![(directive, enrichment)];
         let result = EnrichedImportResult::new(entries);
         assert_eq!(result.entries.len(), 1);
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        assert_eq!(result.sources, [None]);
+        assert!(result.diagnostics.is_empty());
     }
 
     #[test]
     fn test_enriched_import_result_empty() {
         let result = EnrichedImportResult::empty();
         assert!(result.entries.is_empty());
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.coverage, RowCoverage::NotTracked);
+    }
+
+    /// A result with every field set, to check that no conversion drops one.
+    fn full_result() -> ImportResult {
+        let mut result = ImportResult::empty().with_coverage(RowCoverage::Complete);
+        result.push(make_test_txn_directive(), Some(SourceRef::row(1, Some(2))));
+        result.push(
+            make_test_txn_directive(),
+            Some(SourceRef::transaction(4, Some("F1".to_string()))),
+        );
+        result.push(make_test_txn_directive(), None);
+        result.push_diagnostic(
+            ImportDiagnostic::new(ImportCode::ZeroAmount, "skipped").at(SourceRef::row(2, Some(3))),
+        );
+        result.push_diagnostic(
+            ImportDiagnostic::new(ImportCode::TextNeutralized, "text")
+                .at(SourceRef::row(1, Some(2)))
+                .for_directive(0),
+        );
+        result.push_diagnostic(
+            ImportDiagnostic::new(ImportCode::BalanceOmittedMultipleStatements, "two")
+                .with_count(2),
+        );
+        result
+    }
+
+    /// `ImportResult` -> `EnrichedImportResult` -> `ImportResult` keeps every
+    /// field, both through `From` (the trait's default `extract_enriched`)
+    /// and `into_import_result`. The enriched type drifted once: on a draft
+    /// branch its conversions dropped the parallel row list.
+    #[test]
+    fn test_enriched_round_trip_drops_no_field() {
+        let original = full_result();
+        let enriched = EnrichedImportResult::from(original.clone());
+        assert_eq!(enriched.sources, original.sources);
+        assert_eq!(enriched.diagnostics, original.diagnostics);
+        assert_eq!(enriched.coverage, original.coverage);
+        assert_eq!(enriched.entries.len(), original.directives.len());
+        for (i, (_, enrichment)) in enriched.entries.iter().enumerate() {
+            assert_eq!(enrichment.directive_index, i);
+        }
+        let back: ImportResult = enriched.clone().into();
+        assert_eq!(back, original);
+        assert_eq!(enriched.into_import_result(), original);
+        // Destructured without `..`, so a field added to either type has to
+        // be added here, and to the conversions, to compile.
+        let ImportResult {
+            directives: _,
+            sources: _,
+            diagnostics: _,
+            coverage: _,
+        } = back;
     }
 
     #[test]
-    fn test_enriched_import_result_with_warning() {
-        let result = EnrichedImportResult::empty().with_warning("Test warning");
-        assert_eq!(result.warnings.len(), 1);
-        assert_eq!(result.warnings[0], "Test warning");
-    }
-
-    #[test]
-    fn test_enriched_import_result_multiple_warnings() {
-        let result = EnrichedImportResult::empty()
-            .with_warning("Warning 1")
-            .with_warning("Warning 2");
-        assert_eq!(result.warnings.len(), 2);
+    fn test_enriched_import_result_with_diagnostic() {
+        let result = EnrichedImportResult::empty().with_diagnostic(ImportDiagnostic::new(
+            ImportCode::ImporterReported,
+            "Test warning",
+        ));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].message, "Test warning");
     }
 
     #[test]
@@ -551,34 +854,27 @@ mod tests {
             (d1, make_test_enrichment(0, 0.95)),
             (d2, make_test_enrichment(1, 0.3)),
         ];
-        let enriched = EnrichedImportResult::new(entries).with_warning("A warning");
+        let enriched = EnrichedImportResult::new(entries).with_diagnostic(ImportDiagnostic::new(
+            ImportCode::ImporterReported,
+            "A warning",
+        ));
 
         let plain = enriched.into_import_result();
         // Directives preserved, enrichment dropped
         assert_eq!(plain.directives.len(), 2);
-        // Warnings preserved
-        assert_eq!(plain.warnings.len(), 1);
-        assert_eq!(plain.warnings[0], "A warning");
-    }
-
-    #[test]
-    fn test_enriched_from_into_import_result() {
-        let entries = vec![(make_test_txn_directive(), make_test_enrichment(0, 1.0))];
-        let enriched = EnrichedImportResult::new(entries);
-
-        // Use the From<EnrichedImportResult> for ImportResult trait
-        let plain: ImportResult = enriched.into();
-        assert_eq!(plain.directives.len(), 1);
-        assert_eq!(plain.warnings, [] as [std::string::String; 0]);
+        assert_eq!(plain.sources.len(), 2);
+        assert_eq!(plain.diagnostics.len(), 1);
+        assert_eq!(plain.diagnostics[0].message, "A warning");
     }
 
     #[test]
     fn test_enriched_import_result_debug_and_clone() {
-        let result = EnrichedImportResult::empty().with_warning("Test");
+        let result = EnrichedImportResult::empty()
+            .with_diagnostic(ImportDiagnostic::new(ImportCode::ImporterReported, "Test"));
         let debug_str = format!("{result:?}");
         assert!(debug_str.contains("EnrichedImportResult"));
         let cloned = result;
-        assert_eq!(cloned.warnings.len(), 1);
+        assert_eq!(cloned.diagnostics.len(), 1);
     }
 
     // ========== directive_fingerprint Tests ==========

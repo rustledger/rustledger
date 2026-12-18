@@ -23,10 +23,14 @@ use rustledger_core::{Directive, Transaction};
 use rustledger_ops::dedup::ImportDuplicate;
 use std::io::Write;
 
-/// The handle `--force-import` names `txn` by (see the module docs). `row`
+/// The handle `--force-import` names `txn` by (see the module docs). `source`
 /// is the importer's input row for it, when known; `position` its 0-based
 /// place in what the importer returned, used when not.
-pub(super) fn import_handle(txn: &Transaction, row: Option<usize>, position: usize) -> String {
+pub(super) fn import_handle(
+    txn: &Transaction,
+    source: Option<&rustledger_importer::SourceRef>,
+    position: usize,
+) -> String {
     if let Some(id) = rustledger_ops::feed::feed_ids(txn).first() {
         return (*id).to_string();
     }
@@ -38,7 +42,12 @@ pub(super) fn import_handle(txn: &Transaction, row: Option<usize>, position: usi
     {
         return link.to_string();
     }
-    format!("row:{}", row.unwrap_or(position + 1))
+    // The CSV data-row ordinal (`SourceRef::Row`'s `row`, the number in a
+    // warning's `Row <n>:`) or the OFX transaction's 1-based index.
+    match source {
+        Some(source) => format!("row:{}", source.ordinal()),
+        None => format!("row:{}", position + 1),
+    }
 }
 
 /// Whether `--force-import <given>` names the transaction with this handle:

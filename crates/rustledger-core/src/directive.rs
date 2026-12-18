@@ -619,7 +619,9 @@ impl Eq for TransactionExtras {}
 /// rledger sets it only while plugins run (see the booking engine's
 /// `with_interpolated_marks`), so plugins can ask which postings were
 /// interpolated (#2653); the loader removes it again before validation,
-/// so no other surface (queries, printing, `meta.hash`) sees it. A ledger
+/// so no other surface (queries, printing, `meta.hash`) sees it. What it
+/// says outlives it in [`Posting::solved`], which the balance check
+/// reads (#3414). A ledger
 /// cannot write it: a metadata key starts with a lowercase letter.
 pub const AUTOMATIC_META: &str = "__automatic__";
 
@@ -775,12 +777,31 @@ pub struct Posting {
     /// hashed, and left out of equality. See [`BookingDecision`].
     #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Skip))]
     pub booking: BookingDecision,
+    /// Which numbers of this posting booking solved from the transaction's
+    /// residual rather than read as written: its units, cost or price
+    /// number. Any at all ([`Self::is_interpolated`]) is beancount's
+    /// [`AUTOMATIC_META`] mark, which its balance check reads to leave the
+    /// posting's own precision out of the transaction's tolerance
+    /// (`interpolate.infer_tolerances`, #3414); which one, the exact balance
+    /// tier reads to allow the solved number its own rounding (#3421, #3423).
+    ///
+    /// Kept here rather than in [`Self::meta`] so that no surface reading
+    /// metadata (queries, printing, `meta.hash`) sees it, and so booking can
+    /// set it on every posting it interpolates without allocating. Like
+    /// [`Self::booking`], not part of the posting's data: never serialized,
+    /// never hashed, and left out of equality. A posting rebuilt from a wire
+    /// format has it [`SolvedNumbers::NONE`]; the loader restores it from the
+    /// [`AUTOMATIC_META`] mark the plugins saw, which does not say which
+    /// number was solved ([`SolvedNumbers::UNRECORDED`],
+    /// `rustledger_booking::clear_interpolated_marks`).
+    #[cfg_attr(feature = "rkyv", rkyv(with = rkyv::with::Skip))]
+    pub solved: SolvedNumbers,
 }
 
 /// Equality of everything a posting SAYS, which leaves out
-/// [`Posting::booking`]: a posting booking has decided is the same posting
-/// as before. Destructured, so a field added later has to be placed on one
-/// side of that line or the other.
+/// [`Posting::booking`] and [`Posting::solved`]: a posting booking has
+/// decided or solved is the same posting as before. Destructured, so a field
+/// added later has to be placed on one side of that line or the other.
 impl PartialEq for Posting {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -792,6 +813,7 @@ impl PartialEq for Posting {
             meta,
             comments,
             booking: _,
+            solved: _,
         } = self;
         *account == other.account
             && *units == other.units
@@ -872,6 +894,7 @@ impl<'de> Deserialize<'de> for Posting {
             meta: r.meta,
             comments: PostingComments::from_parts(r.comments, r.trailing_comments),
             booking: BookingDecision::Undecided,
+            solved: SolvedNumbers::NONE,
         })
     }
 }
@@ -917,7 +940,93 @@ pub enum BookingDecision {
     Reduce,
 }
 
+/// Which numbers of a posting booking solved ([`Posting::solved`]).
+///
+/// A set of [`Self::UNITS`], [`Self::PRICE`] and [`Self::COST`], each solved
+/// from the transaction's residual, or [`Self::UNRECORDED`] when a number was
+/// solved but which one is not known.
+///
+/// Booking records which number it solved because the balance check's exact
+/// tier allows a solved number its own rounding, `½ ulp × |factor|`, where
+/// the factor is what turns that number into the posting's weight: a solved
+/// units number times its price, a solved price times its units (#3423).
+/// Booking solves at most one number of a posting: a posting with two
+/// unknown numbers is refused.
+///
+/// A currency booking only resolves (`42.50` taking its account's currency,
+/// `@ 1.20` its cost's) is not a solved number, as beancount does not mark
+/// such a posting `__automatic__` either.
+///
+/// Like [`BookingDecision`], not part of the posting's data.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SolvedNumbers(u8);
+
+impl SolvedNumbers {
+    /// Nothing solved: every number of the posting is as written.
+    pub const NONE: Self = Self(0);
+    /// The units number.
+    pub const UNITS: Self = Self(1);
+    /// The price annotation's number (`@` per unit or `@@` total).
+    pub const PRICE: Self = Self(1 << 1);
+    /// The cost spec's number (`{}`, `{USD}` or `{2024-01-01}` on an
+    /// augmentation, solved as a total from the residual).
+    pub const COST: Self = Self(1 << 2);
+    /// A number was solved, but which is not recorded: the posting's flag was
+    /// restored from the [`AUTOMATIC_META`] mark a plugin's wire format
+    /// carried back, or a plugin marked the posting itself. The mark says no
+    /// more than that.
+    pub const UNRECORDED: Self = Self(1 << 3);
+
+    /// Whether no number was solved.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every number of `other` is in `self`.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The numbers of both.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Add the numbers of `other`.
+    pub const fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+impl std::fmt::Debug for SolvedNumbers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = [
+            (Self::UNITS, "UNITS"),
+            (Self::PRICE, "PRICE"),
+            (Self::COST, "COST"),
+            (Self::UNRECORDED, "UNRECORDED"),
+        ];
+        let mut set = f.debug_set();
+        for (flag, name) in names {
+            if self.contains(flag) {
+                set.entry(&format_args!("{name}"));
+            }
+        }
+        set.finish()
+    }
+}
+
 impl Posting {
+    /// Whether booking interpolated this posting: solved any of its numbers
+    /// ([`Self::solved`]). beancount's [`AUTOMATIC_META`] mark.
+    #[must_use]
+    pub const fn is_interpolated(&self) -> bool {
+        !self.solved.is_empty()
+    }
+
     /// Whether this posting, of `units`, REDUCES the account's inventory:
     /// booking's recorded decision ([`Self::booking`]) when there is one,
     /// otherwise derived from `inventory` (`None` when the account holds
@@ -954,6 +1063,7 @@ impl Posting {
             meta: Default::default(),
             comments: Default::default(),
             booking: BookingDecision::Undecided,
+            solved: SolvedNumbers::NONE,
         }
     }
 
@@ -969,6 +1079,7 @@ impl Posting {
             meta: Default::default(),
             comments: Default::default(),
             booking: BookingDecision::Undecided,
+            solved: SolvedNumbers::NONE,
         }
     }
 
@@ -984,6 +1095,7 @@ impl Posting {
             meta: Default::default(),
             comments: Default::default(),
             booking: BookingDecision::Undecided,
+            solved: SolvedNumbers::NONE,
         }
     }
 
@@ -3460,6 +3572,7 @@ mod tests {
             meta: meta.into(),
             comments: crate::PostingComments::new(),
             booking: Default::default(),
+            solved: SolvedNumbers::NONE,
         };
 
         let output = posting.to_string();

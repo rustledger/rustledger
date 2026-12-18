@@ -150,6 +150,9 @@ impl From<&SimplefinError> for RecordError {
             message: e.message.clone(),
             connection: e.conn_id.clone(),
             account: e.account_id.clone(),
+            // A `SimpleFIN` error is about a connection or an account; an
+            // unreadable transaction fails the whole document instead.
+            source: None,
         }
     }
 }

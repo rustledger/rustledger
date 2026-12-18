@@ -85,6 +85,51 @@ The `importers.toml` file is searched for automatically in these locations (firs
    `~/Library/Application Support/rledger/importers.toml` on macOS)
 1. Fallback on macOS (`~/.config/rledger/importers.toml`)
 
+### Amount formats
+
+By default amounts are read with a `.` decimal point. Grouping characters and
+currency symbols are dropped, and a leading `-`, parentheses (`(12.34)`), a
+trailing `-` (`7.00-`) or a `DR` / `CR` suffix give the sign. That covers
+`1,234.56`, `$1,234.56`, `-4.50` and `5.00 DR`, whatever their width.
+
+For a comma decimal (`1.234,56`, `-4,50`), set the locale. `--auto` infers it
+from the file.
+
+```toml
+amount_locale = "de_DE"   # or --amount-locale de_DE
+```
+
+`amount_format` (`--amount-format`) is something else: a **fixed-width
+pattern** for fixed-width columns, and it has to match the **whole** cell,
+place by place. `#` is a digit, space or sign, `0` a digit, `,` a grouping
+place and `.` the decimal place. The locale (POSIX, that is `.` and `,`, when
+none is set) decides which characters go in the grouping and decimal places.
+So the German pattern is `#,##0.00` with `amount_locale = "de_DE"`, not
+`#.##0,00`.
+
+| Cell         | default    | `de_DE`    | `#,##0.00` | `###,##0.00` |
+| ------------ | ---------- | ---------- | ---------- | ------------ |
+| `1,234.56`   | 1234.56    | 1.23456 ✗  | 1234.56    | no match     |
+| `  1,234.56` | 1234.56    | 1.23456 ✗  | no match   | 1234.56      |
+| ` -1,234.56` | -1234.56   | -1.23456 ✗ | no match   | -1234.56     |
+| `-1,234.56`  | -1234.56   | -1.23456 ✗ | no match   | no match     |
+| `5.00`       | 5.00       | 500 ✗      | no match   | no match     |
+| `    5.00`   | 5.00       | 500 ✗      | 5.00       | no match     |
+| `1.234,56`   | 1.23456 ✗  | 1234.56    | no match   | no match     |
+
+(✗: the separators read the other way round. Pick the setting that matches
+your file.)
+
+A pattern only suits columns whose cells all have the same width, such as a
+right-aligned, space-padded column. A normal CSV export, where `5.00` and
+`-1,234.56` sit in the same column, wants `amount_locale` or the default. A
+cell the pattern does not match is skipped with a warning that names the cell
+and the pattern:
+
+```text
+warning: Row 3: Failed to parse amount "5.00": does not match amount_format #,##0.00 (it must cover the whole cell): ParseInvalidGroupingSep
+```
+
 ### Preserving a second date column
 
 Bank statements often carry **two** dates per row — a booking/posted date and a
@@ -365,6 +410,10 @@ failed connections the account may be on.
   flagged `!` and dated by the purchase, since they have not posted; when
   they post, the next import updates them in place (see below).
 - **Zero-amount** transactions are skipped with a note.
+- Skipped transactions print as a CSV's skipped rows do: one `note:` per
+  reason, numbered by their position in the feed (accounts by id, each
+  account's transactions in the file's order), under the codes of
+  [What Happens to Each Row](#what-happens-to-each-row).
 - **Future dates** are imported with a warning.
 - **Errors** in `errlist` (or, in a v1 response with no `errlist`, `errors`),
   and the undocumented `x-api-message`, are shown with their connection and
@@ -698,6 +747,89 @@ pure functions with no I/O coupling:
 
 The importer crate (`rustledger-importer`) consumes these operations and returns
 `EnrichedImportResult` with directive-enrichment pairs.
+
+## What Happens to Each Row
+
+`extract` accounts for every row of a CSV statement and every transaction of
+an OFX statement. Each one ends up as exactly one of:
+
+- **imported**: it became a transaction;
+- **skipped**: it was read, and left out on purpose (a zero amount, a blank
+  date);
+- **rejected**: it could not be read (a date or an amount that does not
+  parse, a row with the wrong number of cells).
+
+A skipped row prints as a `note:`, one line per reason, with the first few row
+numbers. A rejected row prints as a `warning:` of its own, as before:
+
+```text
+note: skipped 3 zero-amount rows (4, 9, 12); --include-zero-amounts keeps them
+note: skipped 1 row with a blank date (31)
+warning: Row 7: failed to parse date '2024-13-01' with format '%Y-%m-%d'
+```
+
+Row numbers count the data rows of the file: the header is not counted, and
+the rows `skip_rows` (`--skip-rows`) skips are. They are the numbers in
+`Row 7:`. The rows `skip_rows` skips are your own choice, so nothing is said
+about them. An empty line is not a row.
+
+Earlier versions dropped a zero-amount row, a row with a blank date, and two of
+the three ways an OFX statement's closing balance is left out without
+a word.
+
+### Reason codes
+
+Every reason has a stable code. `ag-rledger extract` reports one record per
+row in its `warnings`, with the code, the file, the row's physical line (what
+an editor shows, which differs from the row number when the file has a header
+or a cell spans lines) and the message. A code is never renamed or reused; the
+messages are not stable, so match on the code.
+
+| Code | What happened |
+|------|---------------|
+| `ROW_MALFORMED` | Rejected: not a well-formed CSV record (wrong number of cells, broken quoting) |
+| `INVALID_DATE` | Rejected: the date does not parse with `date_format` (OFX: `DTPOSTED` missing or invalid) |
+| `INVALID_AMOUNT` | Rejected: the amount, debit or credit does not parse (OFX: `TRNAMT`) |
+| `INVALID_CURRENCY` | Rejected: the `currency_column` cell is not a commodity |
+| `NO_CURRENCY` | Rejected: the currency cell is blank and the importer sets no `currency` |
+| `COLUMN_UNREADABLE` | Rejected: a configured column is not in the header, or past the row's last cell |
+| `BLANK_DATE` | Skipped: the date cell is blank (a footer, a total, a separator; also where a wrong `date_column` shows) |
+| `ZERO_AMOUNT` | Skipped: the amount is zero (`--include-zero-amounts` keeps such rows) |
+| `PENDING` | Skipped: the source marks the transaction pending (bank feeds) |
+| `INFORMATION_ONLY` | Skipped: the source marks the transaction as information only (bank feeds) |
+| `NO_DATE` | Skipped: the transaction has no date to use (bank feeds) |
+| `TEXT_NEUTRALIZED` | Imported: control characters in the row's text were replaced |
+| `REPEATED_TRANSACTION_ID` | Imported: the row's `transaction_id_column` value is on another row too (one record per such row; one `warning:` line for all of them) |
+| `BALANCE_OMITTED_MULTIPLE_STATEMENTS` | The OFX file holds several statements with a `LEDGERBAL`, so no balance assertion was written |
+| `BALANCE_OMITTED_PARTIAL` | The OFX `LEDGERBAL` lacks a readable `BALAMT` or `DTASOF`, so no balance assertion was written |
+| `BALANCE_OMITTED_NO_TRANSACTIONS` | The OFX statement has a `LEDGERBAL` but no transaction was imported, so no balance assertion was written |
+| `ACCOUNT_KIND_MISMATCH` | The OFX statement describes the other side of the balance sheet from `--account` |
+| `FUTURE_DATE` | Imported: the feed transaction is dated after today |
+| `NO_LINK` | Imported: the feed transaction's id has no letter or digit, so it gets no link |
+| `BALANCE_FUTURE_DATE` | A feed balance is dated after today |
+| `BALANCE_OMITTED_STALE` | A feed balance is too old to check, so it was not checked |
+| `SOURCE_ERROR` | The feed reported an error alongside its (partial) result |
+| `SOURCE_MESSAGE` | The feed sent a message for you |
+| `ACCOUNT_UNMAPPED` | Feed accounts that no ledger account maps (one line naming them all) |
+| `ACCOUNT_UNMAPPED_DETAIL` | One unmapped feed account, with what to add to its `open` (`-v`) |
+| `ACCOUNT_NOT_REFRESHED` | A mapped account the feed did not include |
+| `ACCOUNT_EXCLUDED` | A feed account mapped to an ignored or closed ledger account |
+| `IMPORTER_REPORTED` | A WASM importer's message with no code |
+
+The `BALANCE_*`, `ACCOUNT_*` and `SOURCE_*` codes are about the statement (or a
+bank feed's snapshot, or one of its accounts), not a row. The codes are the same
+everywhere: `ag-rledger`, the WIT component (`importer.extract` warnings carry
+them in `code`, and `importer.extract-outcomes` returns every row's outcome),
+and the Rust API (`ImportResult::diagnostics`, with each directive's row in
+`ImportResult::sources`).
+
+Duplicates that `--existing` leaves out are reported separately, after
+extraction, under their own codes (see [Duplicate Detection](#duplicate-detection)).
+
+A WASM importer accounts for its rows when it is built against plugin ABI 4
+and reports them (see [Custom Plugins](custom-plugins.md#importer-row-outcomes)).
+For one that does not, rledger cannot tell what became of each row, and
+treats the absence of a note as unknown, not as "nothing skipped".
 
 ## Duplicate Detection
 

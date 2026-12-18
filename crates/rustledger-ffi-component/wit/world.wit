@@ -15,7 +15,7 @@
 // `importer` (identify / infer / extract). The host provides `host` (decrypt).
 // All exports are implemented in `crates/rustledger-ffi-component`.
 
-package rustledger:ledger@5.0.0;
+package rustledger:ledger@5.1.0;
 
 /// Shared data types, translated 1:1 from `types/output.rs`.
 interface types {
@@ -981,10 +981,75 @@ interface importer {
   /// Entries carry the given statement filename as their source location.
   /// Warnings use the structured `error` record (severity `warning`, phase
   /// `extract`) so future line/field attribution is additive rather than a
-  /// record-shape break.
+  /// record-shape break. Since 5.1.0 every warning carries its `code` (an
+  /// import code: `ZERO_AMOUNT`, `INVALID_DATE`, ...; see
+  /// `import-diagnostic`), `line` (the physical line of the CSV row it is
+  /// about, when it is about one) and `entry-index` (the entry it is about,
+  /// for a row imported with a warning), and the rows the importer skipped,
+  /// which it used to drop without a word, are warnings too.
   record extract-result {
     entries: list<directive>,
     warnings: list<error>,
+  }
+
+  /// A data row of a CSV file (5.1.0).
+  record row-source {
+    /// The 1-based data-row ordinal: the header is not counted, the rows
+    /// `skip_rows` skips are. The `Row <n>:` of a message.
+    row: u32,
+    /// The 1-based physical line the row starts on, when known.
+    line: option<u32>,
+  }
+
+  /// A transaction of a structured statement, an OFX `STMTTRN` (5.1.0).
+  record transaction-source {
+    /// Its 1-based position in the file.
+    index: u32,
+    /// The bank's id for it (the OFX `FITID`), when it gave one.
+    id: option<string>,
+  }
+
+  /// Where in the statement an entry or a diagnostic comes from (5.1.0).
+  variant source-ref {
+    row(row-source),
+    transaction(transaction-source),
+  }
+
+  /// One coded diagnostic of an extraction (5.1.0): a row skipped or
+  /// rejected, a row imported with a warning, or a finding about the
+  /// statement as a whole.
+  record import-diagnostic {
+    /// The stable code (`ZERO_AMOUNT`, `INVALID_DATE`, ...). Never renamed
+    /// or reused; codes are added, so treat an unknown one as a warning.
+    code: string,
+    /// What happened to the row, fixed per code: `accepted` (imported,
+    /// with a warning), `skipped` (read and deliberately not imported),
+    /// `rejected` (could not be read), `statement` (about the statement,
+    /// not a row) or `reported` (an importer's text with no code). Values
+    /// are added the same way codes are.
+    status: string,
+    /// The row or transaction it is about; none for the statement.
+    source: option<source-ref>,
+    /// The index in `entries` of the entry it is about, for a row imported
+    /// with a warning.
+    entry-index: option<u32>,
+    /// How many of the thing the code is about, when several (the
+    /// statements of `BALANCE_OMITTED_MULTIPLE_STATEMENTS`).
+    count: option<u32>,
+    /// For a human; not stable.
+    message: string,
+  }
+
+  /// `extract` with every input row accounted for (5.1.0). Each CSV data
+  /// row and each OFX transaction is exactly one of: an entry, whose
+  /// `sources` element names it, or one diagnostic whose status is
+  /// `skipped` or `rejected`, at it.
+  record extract-outcomes-result {
+    entries: list<directive>,
+    /// The row each entry came from, parallel to `entries`; none for an
+    /// entry no single row produced (the OFX closing balance).
+    sources: list<option<source-ref>>,
+    diagnostics: list<import-diagnostic>,
   }
 
   /// Names of built-in importers that recognize the file. The filename
@@ -1011,6 +1076,12 @@ interface importer {
   /// lossily — unmappable bytes degrade to replacement characters in text
   /// fields rather than failing the extraction.
   extract: func(filename: string, content: list<u8>, config: string) -> result<extract-result, string>;
+
+  /// `extract`, returning what became of every input row (5.1.0): the
+  /// source row of each entry and the coded diagnostics, the same
+  /// extraction and the same codes `rledger extract` reports. Same
+  /// parameters and errors as `extract`.
+  extract-outcomes: func(filename: string, content: list<u8>, config: string) -> result<extract-outcomes-result, string>;
 }
 
 /// Capabilities the host provides to the component.

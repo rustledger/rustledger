@@ -23,7 +23,7 @@
 //! amount_column = "Amount"
 //! date_format = "%m/%d/%Y"
 //! # amount_locale = "de_DE"    # optional: comma as the decimal separator
-//! # amount_format = "#.##0,00" # optional: explicit number-format pattern
+//! # amount_format = "#,##0.00" # optional: fixed-width pattern; must match the whole cell
 //!
 //! [importers.mappings]
 //! "AMAZON" = "Expenses:Shopping"
@@ -60,6 +60,7 @@ mod duplicate;
 mod existing;
 mod ledger_profile;
 mod ledgers;
+mod outcomes;
 mod simplefin;
 mod suggest;
 
@@ -67,9 +68,12 @@ mod suggest;
 /// records (`ag-rledger`'s `warnings`; see [`run_with_writer`]). `rledger`
 /// prints the same warnings as lines, without the code.
 pub mod warning_codes {
-    /// A row or record the importer could not read, or a warning a WASM
-    /// importer reported. The message is the importer's own (escaped).
-    pub const IMPORTER_WARNING: &str = "IMPORTER_WARNING";
+    // The importer's own diagnostics (a row it skipped or could not read,
+    // text it replaced, a balance assertion it left out) carry the codes of
+    // `rustledger_importer::ImportCode` instead (`ZERO_AMOUNT`,
+    // `INVALID_DATE`, `IMPORTER_REPORTED`, ...), one record per row (#3398).
+    // They replaced the single `IMPORTER_WARNING` code, which is retired.
+
     /// The summary of the transactions `--existing` dedup skipped.
     pub const DUPLICATES_SKIPPED: &str = "DUPLICATES_SKIPPED";
     /// One transaction `--existing` dedup skipped, and why.
@@ -118,8 +122,8 @@ pub mod warning_codes {
     /// A transfer leg already in the ledger, paired with a new one, posts its
     /// contra elsewhere than the transfer account; only its link is added.
     pub const TRANSFER_EXISTING_CONTRA: &str = "TRANSFER_EXISTING_CONTRA";
-    // The feed conversion's own notes carry the codes of
-    // `rustledger_importer::feed_convert::NoteKind::code` (`FEED_…`).
+    // The importers' row outcomes and the feed conversion's notes carry the
+    // codes of the one shared list, `rustledger_importer::ImportCode`.
 }
 
 use crate::cmd::completions::ShellType;
@@ -212,11 +216,16 @@ pub struct Args {
     #[arg(long)]
     pub currency_column: Option<String>,
 
-    /// Locale used to parse amounts, e.g. `en_US`
+    /// Locale used to parse amounts, e.g. `de_DE` for `1.234,56`
     #[arg(long)]
     pub amount_locale: Option<String>,
 
-    /// Custom formatting for parsing amounts.
+    /// Fixed-width amount pattern, e.g. `#,##0.00`, for fixed-width columns.
+    ///
+    /// The pattern must match the whole cell, so `5.00` does not match
+    /// `#,##0.00`; ordinary CSV exports want `--amount-locale` instead.
+    /// `.` and `,` in the pattern are the decimal and grouping places; the
+    /// locale decides which characters fill them.
     #[arg(long)]
     pub amount_format: Option<String>,
 
@@ -2628,33 +2637,36 @@ fn run_with_ledgers<W: Write>(
     // `--balance` assertion is appended after both and so stays last.
     //
     // Each transaction's `--force-import` handle is taken first, in the
-    // importer's own order, so `row:<n>` names its input row (decision 28).
-    let handles: Vec<String> = result
+    // importer's own order, so `row:<n>` names its input row (decision 28)
+    // and a directive with no source falls back to its position in the
+    // importer's output. The handles then move by the same permutation the
+    // result applies to itself (and to its `sources`).
+    let mut slots: Vec<Option<String>> = result
         .directives
         .iter()
         .enumerate()
         .map(|(i, d)| match d {
-            Directive::Transaction(t) => {
-                existing::import_handle(t, result.rows.get(i).copied().flatten(), i)
-            }
-            _ => String::new(),
+            Directive::Transaction(t) => Some(existing::import_handle(
+                t,
+                result.sources.get(i).and_then(Option::as_ref),
+                i,
+            )),
+            _ => Some(String::new()),
         })
         .collect();
     let order = rustledger_importer::order::chronological_order(&result.directives);
-    let mut slots: Vec<Option<(Directive, String)>> = std::mem::take(&mut result.directives)
-        .into_iter()
-        .zip(handles)
-        .map(Some)
-        .collect();
-    let (ordered, handles): (Vec<Directive>, Vec<String>) =
-        order.into_iter().filter_map(|i| slots[i].take()).unzip();
-    result.directives = ordered;
+    result.order_chronologically();
+    let handles: Vec<String> = order.iter().filter_map(|&i| slots[i].take()).collect();
 
-    // The importer's own warnings: rows it could not read, and whatever a
-    // WASM importer reports (already escaped by the importer crate).
-    for warning in &result.warnings {
-        err_out.warn(warning_codes::IMPORTER_WARNING, warning.as_str());
-    }
+    // The importer's own diagnostics: rows it skipped or could not read,
+    // and whatever a WASM importer reports (already escaped by the
+    // importer crate). Their lines are lines of the file the user named,
+    // unless a preprocessor's output was read instead.
+    outcomes::report(
+        &result.diagnostics,
+        preprocessed.is_none().then_some(source_file),
+        err_out,
+    );
 
     // Fail loudly when the importer produced no transactions — before
     // duplicate filtering (`--existing`) or `--balance` augmentation, either of
@@ -6084,7 +6096,9 @@ NEWFILEUID:NONE
             "extract",
             csv_path.to_str().unwrap(),
             "--amount-format",
-            "#.##0,00",
+            "#,##0.00",
+            "--amount-locale",
+            "de_DE",
             "--delimiter",
             "\t",
             "-o",
@@ -6094,6 +6108,10 @@ NEWFILEUID:NONE
         run(&args, &csv_path).unwrap();
         let output = std::fs::read_to_string(&output_path).unwrap();
         assert!(output.contains("Coffee"));
+        // `,` and `.` in the pattern are the grouping and decimal places;
+        // de_DE fills them with `.` and `,`. The `#.##0,00` this test used
+        // to pass read the cell as 1.23456 under format_num_pattern 0.9.
+        assert!(output.contains("1234.56 USD"), "got: {output}");
     }
 
     #[test]

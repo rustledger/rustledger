@@ -95,7 +95,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | B-1 | An `@@` total that does not divide evenly | F | `does not balance (-1E-25 USD)` | balances, weighed at the written total | #2831, §18 | `total_price_face_value_test.rs` | yes |
 | B-2 | A lot bought at a total or compound cost, sold whole | F | per-unit cost rounded to 28 digits; gain `3527.25` | exact total; gain `3527.24` | #2831, §18 | `exact_lot_total_test.rs` | yes |
 | B-3 | A total cost spread over very many units (`30000000000 GGG` at a total of `1 USD`) | F | `does not balance (-1E-28 USD)` | balances exactly | #2689 | `the_integer_form_balances_exactly_and_books` | yes |
-| B-4 | An interpolated per-unit price that is inexact (`3 X @ USD` against `-10 USD`) | F | its own price leaves `-1E-27 USD` | balances (29 digits) | interpolate.rs | `per_unit_numbers_derived_from_totals_are_beancounts` | yes |
+| B-4 | A number interpolation solves by a division that does not terminate (`3 X @ USD` against `-10 USD`; `EUR @ 17374 USD` against `-3552760 USD`) | F | its own 28-digit price leaves `-1E-27 USD` | balances: a solved number may miss by half a unit in its last place, times its weight factor | interpolate.rs, #3421 | `per_unit_numbers_derived_from_totals_are_beancounts`, `solved_number_rounding_test.rs` | yes |
 | B-5 | A compound cost `{# 9.95 USD}` that disagrees with the other postings | F | solves the cost from the residual, ignoring the written number | weighs it as written, `E3001` | #1943 | `compound_cost_uses_the_written_numbers` | yes |
 | B-6 | A sale with its units elided | F | adds a new negative lot beside the held one | reduces the held lot | #2647 | `an_elided_units_sale_books_as_the_written_one` | yes |
 | B-7 | Units no posting can solve (`HOOL` at a total cost, no number) | F | crashes (`TypeError`) | booking error | interpolate.rs | none | yes |
@@ -111,6 +111,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | B-17 | `option "use_total_cost_lot_matching"` (opt-in, off by default) | F | `Invalid option` | a total-only reduction names its lot at the total's precision | beancount#1055, #3008, #3159, #3183 | `total_cost_lot_matching_option_test.rs` | yes |
 | B-18 | Pad running totals past 28 digits | F | pads the rounded-away difference | exact, pads nothing | pad.rs | `test_plan_pads_keeps_an_overflowed_total_exact` | test |
 | B-19 | Pro-rated shares in `report capgains` exports | F | 28 digits, exponent form (`6.0E+2`) | 29 digits, `600` | #2349 | `prorate.rs` | test |
+| B-20 | An interpolated number whose rounding would not balance | F | rounds it, then rejects its own transaction (`does not balance (0.0044 USD)`) | books the exact number | #2591, #3413, #3414 | `interpolation_guard_balance_check_test.rs`, `interpolation_tolerance_agreement.rs` | yes |
 
 ### Validation and Loading
 
@@ -223,6 +224,36 @@ quotient leaves a residual:
   Assets:Cash  -10 USD             ;   then does not balance (-1E-27 USD)
 ```
 
+No stored number balances a quotient that does not terminate exactly, and
+the exact balance check (#1240) sees the last digit even where beancount's
+28-digit weight rounds it away (`EUR @ 17374 USD` against `-3552760 USD`
+books `204.4871647289052607344307586 EUR`, `8.36E-23 USD` short). So the
+check judges a number booking solved by whether it is the correctly rounded
+exact solution: each solved posting allows `½ ulp(number) × |factor|` in
+the currency its weight lands in, where the factor turns the number into
+that currency (1 for units alone; the price or per-unit cost for units; the
+units for a per-unit price or cost; 1 for a solved total). Booking records
+which of a posting's numbers it solved, so the factor is that number's own
+(#3423): a price solved against units of 15 or more digits keeps only the
+places a 28-place scale leaves it, and its rounding is allowed in full
+(`9024964022381449 EUR @ USD` against `-49 USD`, which beancount accepts as
+well). A posting a plugin passed back through its wire format carries only
+the `__automatic__` mark, which does not say which number was solved; where
+its weight is a product of two, the smaller allowance is taken, never more
+than the true one. Numbers the author wrote allow nothing, so an imbalance
+among them past the 28th digit is still reported (#3421).
+
+The `sellgains` plugin compares a sale's priced value with its proceeds
+using the same allowance (#3427). Its difference also contains how far the
+price is from the cost, so each allowance there is capped by the rounding
+the solved number actually left in the transaction's residual: units solved
+to an exact quotient allow nothing. Beancount rounds every product to 28
+digits, so its verdict on a solved number's last digit depends on where that
+rounding falls. It accepts `DYNE {135.6559 USD} @ 135.6559 USD` against
+`-1843 USD`, and so does rustledger. It rejects proceeds solved through
+`EUR @ 3 USD` against a `10 USD` sale, a difference of its own rounding,
+which rustledger accepts.
+
 **B-5.** The written cost wins:
 
 ```beancount
@@ -234,6 +265,22 @@ quotient leaves a residual:
 **B-6.** After buying `2.5 X {12.50 USD}`, a sale written `X {12.50 USD} @
 15.00 USD` with `15.00 USD` cash and `-2.50 USD` of gains leaves
 `2.5 X {12.50}, -1.0 X {12.50}` in beancount and `1.5 X {12.50}` here.
+
+**B-20.** Both tools round an elided posting to the grid of its currency's
+tolerance (here the `*` default's cents). Beancount keeps the rounded number
+even when the balance check, whose USD tolerance comes from `-12.3456`'s own
+four places, then rejects it; rustledger keeps a rounded number only while it
+balances, and otherwise books the exact one:
+
+```beancount
+option "inferred_tolerance_default" "*:0.005"
+
+2024-01-02 * "t"
+  Assets:Cash  -12.3456            ; the account holds USD
+  Equity:Open                      ; beancount: 12.35 USD, then
+                                   ;   does not balance (0.0044 USD)
+                                   ; rustledger: 12.3456 USD
+```
 
 **V-1, V-2.** Account errors beancount does not report:
 

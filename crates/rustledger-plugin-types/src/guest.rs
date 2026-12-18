@@ -69,9 +69,22 @@
 //! The host sandbox doesn't grant WASI, so `println!` /
 //! `eprintln!` from guest code are no-ops (or traps, depending on
 //! the panic handler). Surface diagnostics through the wire format
-//! instead: push messages onto [`ImporterOutput::warnings`] or
-//! construct typed [`crate::PluginError`]s into [`ImporterOutput::errors`].
-//! The host renders both into the user-visible extract output.
+//! instead: push coded [`crate::ImporterDiagnostic`]s onto
+//! [`ImporterOutput::diagnostics`] (ABI 4). Plain text in
+//! [`ImporterOutput::warnings`] or [`crate::PluginError`]s in
+//! [`ImporterOutput::errors`] still work, and the host reports them as
+//! `IMPORTER_REPORTED`. The host renders all of them into the user-visible
+//! extract output.
+//!
+//! # Accounting for every row
+//!
+//! Since ABI 4 an importer can say what became of each input row, as the
+//! built-in CSV and OFX importers do: put the row each directive came from
+//! in [`ImporterOutput::sources`] (parallel to `directives`), give each row
+//! that produced nothing one diagnostic whose [`crate::ImportCode`] is
+//! skipped or rejected, at its [`crate::SourceRef`], and set
+//! [`ImporterOutput::rows_accounted`]. Without that flag the host reports
+//! the result as "outcomes not tracked".
 //!
 //! # Transaction ids for duplicate detection
 //!
@@ -257,10 +270,16 @@ pub fn default_enriched_from(out: ImporterOutput) -> EnrichedImporterOutput {
             (directive, enrichment)
         })
         .collect();
+    // Every field but the directives carries over as it is: the entries
+    // keep the directives' order, so `sources` and each diagnostic's
+    // `directive` index still line up.
     EnrichedImporterOutput {
         entries,
         warnings: out.warnings,
         errors: out.errors,
+        sources: out.sources,
+        diagnostics: out.diagnostics,
+        rows_accounted: out.rows_accounted,
     }
 }
 
@@ -745,6 +764,7 @@ mod tests {
             directives: vec![],
             warnings: vec!["a warning".to_string()],
             errors: vec![PluginError::warning("some warning")],
+            ..ImporterOutput::default()
         };
         let enriched = default_enriched_from(out);
         assert!(enriched.entries.is_empty());
@@ -752,12 +772,33 @@ mod tests {
         assert_eq!(enriched.errors.len(), 1);
     }
 
+    /// The promotion keeps the row outcomes (ABI 4): the entries keep the
+    /// directives' order, so `sources` and each diagnostic's `directive`
+    /// still line up.
+    #[test]
+    fn default_enriched_from_keeps_row_outcomes() {
+        use crate::{ImportCode, ImporterDiagnostic, SourceRef};
+        let out = ImporterOutput {
+            directives: vec![open_wrapper(), open_wrapper()],
+            sources: vec![Some(SourceRef::row(1, Some(2))), None],
+            diagnostics: vec![
+                ImporterDiagnostic::new(ImportCode::ZeroAmount, "zero")
+                    .at(SourceRef::row(2, Some(3))),
+            ],
+            rows_accounted: true,
+            ..ImporterOutput::default()
+        };
+        let enriched = default_enriched_from(out.clone());
+        assert_eq!(enriched.sources, out.sources);
+        assert_eq!(enriched.diagnostics, out.diagnostics);
+        assert!(enriched.rows_accounted);
+    }
+
     #[test]
     fn default_enriched_from_attaches_default_enrichment_per_directive() {
         let out = ImporterOutput {
             directives: vec![open_wrapper(), open_wrapper(), open_wrapper()],
-            warnings: vec![],
-            errors: vec![],
+            ..ImporterOutput::default()
         };
         let enriched = default_enriched_from(out);
         assert_eq!(enriched.entries.len(), 3);
@@ -793,8 +834,7 @@ mod tests {
     fn default_enriched_uses_host_compatible_method_string() {
         let out = ImporterOutput {
             directives: vec![open_wrapper()],
-            warnings: vec![],
-            errors: vec![],
+            ..ImporterOutput::default()
         };
         let enriched = default_enriched_from(out);
         assert_eq!(enriched.entries[0].1.method, "default");

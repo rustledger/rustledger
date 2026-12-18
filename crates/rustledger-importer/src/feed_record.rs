@@ -55,6 +55,8 @@ use rust_decimal::Decimal;
 use rustledger_core::NaiveDate;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::SourceRef;
+
 pub use crate::statement_record::{AccountSourceKey, STATEMENT_RECORD_VERSION as RECORD_VERSION};
 
 /// The `kind` of a feed snapshot.
@@ -156,15 +158,36 @@ pub struct RecordError {
     /// The account it concerns.
     #[serde(default)]
     pub account: Option<String>,
+    /// The input row or transaction it concerns, when the producer could
+    /// not read one (#3398, decision 64): the record keeps the rest, and
+    /// this says which part of the input is missing from it. The same
+    /// locator an import's diagnostics carry ([`SourceRef`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceRef>,
 }
 
-/// `[code] message (connection c, account a)`, each part when given: the
-/// one rendering of a source's error, which `SimpleFIN`'s own error type
-/// shares (`crate::simplefin::SimplefinError`).
+/// `[code] row 12: message (connection c, account a)`, each part when
+/// given: the one rendering of a source's error, which `SimpleFIN`'s own
+/// error type shares (`crate::simplefin::SimplefinError`).
 impl std::fmt::Display for RecordError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(code) = &self.code {
             write!(f, "[{code}] ")?;
+        }
+        match &self.source {
+            Some(SourceRef::Row { row, .. }) => write!(f, "row {row}: ")?,
+            Some(SourceRef::Transaction {
+                index,
+                id: Some(id),
+            }) => {
+                write!(f, "transaction {index} (id {}): ", id.escape_debug())?;
+            }
+            Some(SourceRef::Transaction { index, id: None }) => {
+                write!(f, "transaction {index}: ")?;
+            }
+            // `SourceRef` is non-exhaustive: a locator this version cannot
+            // name is left out rather than guessed at.
+            Some(_) | None => {}
         }
         f.write_str(&self.message)?;
         match (&self.connection, &self.account) {
@@ -398,6 +421,38 @@ mod tests {
             let err = parse_feed_snapshot(&VALID.replace(from, to)).unwrap_err();
             assert!(err.contains(expect), "{from} -> {to}: {err}");
         }
+    }
+
+    /// An unreadable row's error names it (decision 64), and a record
+    /// without a locator reads and writes as before.
+    #[test]
+    fn test_record_error_source_roundtrips_and_renders() {
+        let record = parse_feed_snapshot(VALID).unwrap();
+        assert_eq!(record.errors[0].source, None);
+        let text = serde_json::to_string(&record.errors[0]).unwrap();
+        assert!(!text.contains("source"), "{text}");
+
+        let error = RecordError {
+            code: Some("row.unreadable".to_string()),
+            message: "amount is not a number".to_string(),
+            connection: None,
+            account: Some("ACT-1".to_string()),
+            source: Some(SourceRef::row(12, Some(14))),
+        };
+        let text = serde_json::to_string(&error).unwrap();
+        assert_eq!(serde_json::from_str::<RecordError>(&text).unwrap(), error);
+        assert_eq!(
+            error.to_string(),
+            "[row.unreadable] row 12: amount is not a number (account ACT-1)"
+        );
+        let error = RecordError {
+            source: Some(SourceRef::transaction(3, Some("T\n3".to_string()))),
+            ..error
+        };
+        assert_eq!(
+            error.to_string(),
+            "[row.unreadable] transaction 3 (id T\\n3): amount is not a number (account ACT-1)"
+        );
     }
 
     #[test]

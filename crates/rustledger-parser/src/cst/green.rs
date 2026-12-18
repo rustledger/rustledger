@@ -783,6 +783,7 @@ pub(super) fn convert_simple_posting<'a, N: GreenView<'a>>(
             },
             comments: rustledger_core::PostingComments::from_parts(Vec::new(), trailing_comments),
             booking: Default::default(),
+            solved: rustledger_core::SolvedNumbers::NONE,
         },
         Span::new(base, end),
     ))

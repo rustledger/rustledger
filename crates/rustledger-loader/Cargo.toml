@@ -63,6 +63,10 @@ rust_decimal_macros.workspace = true
 jiff.workspace = true
 # Counting global allocator for `tests/option_number_allocation.rs`.
 dhat.workspace = true
+# `tests/interpolation_tolerance_agreement.rs`: booking and the balance check
+# agree on every transaction booking accepts (#3414, #3413).
+proptest.workspace = true
+rustledger-proptest.workspace = true
 
 # The semantic differential's snapshot runs the whole pipeline: plugins and
 # validation included.

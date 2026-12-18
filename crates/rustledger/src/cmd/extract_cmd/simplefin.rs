@@ -32,9 +32,10 @@ use super::{
 use crate::cmd::report_cmd::Diagnostic;
 use anyhow::{Context, Result, anyhow, bail};
 use rustledger_core::{Directive, Transaction};
-use rustledger_importer::feed_convert::{ContraSource, ConvertOptions, NoteKind, feed_to_entries};
+use rustledger_importer::feed_convert::{ContraSource, ConvertOptions, feed_to_entries};
 use rustledger_importer::simplefin::{self, Detected};
 use rustledger_importer::toml_entry::EntryFormat;
+use rustledger_importer::{ImportCode, ImportDiagnostic};
 use rustledger_loader::source_edit::FileEdit;
 use rustledger_ops::feed::{
     FeedAccountMap, PendingReading, SIMPLEFIN_SOURCE, TransferLeg, check_soft_balance, feed_update,
@@ -343,31 +344,47 @@ pub(super) fn run<W: Write>(
         .unwrap_or(rustledger_ops::feed::DEFAULT_TRANSFER_WINDOW_DAYS);
 
     let conversion = feed_to_entries(&snapshot, &map, &options, Some(&rules));
-    for note in &conversion.notes {
+    // The conversion's notes, through the path the statement importers'
+    // diagnostics take (#3398): skipped transactions are one `note:` per
+    // reason, and `ag-rledger` gets a coded record for each note, with the
+    // account and date it concerns.
+    let shown: Vec<(
+        &rustledger_importer::feed_convert::FeedNote,
+        ImportDiagnostic,
+    )> = conversion
+        .notes
+        .iter()
         // The unmapped accounts are one line, the same every run; `-v` lists
         // each with what to add to import it (finding 12).
-        if note.kind == NoteKind::UnmappedAccount && !args.verbose {
-            continue;
-        }
-        if note.kind.is_warning() {
-            let message = if note.kind == NoteKind::Unmapped && !args.verbose {
+        .filter(|note| args.verbose || note.code != ImportCode::AccountUnmappedDetail)
+        .map(|note| {
+            let message = if note.code == ImportCode::AccountUnmapped && !args.verbose {
                 format!("{}; -v lists what to add to import each", note.message)
             } else {
                 note.message.clone()
             };
-            err_out.emit_as(
-                Diagnostic {
-                    code: Some(note.kind.code().to_string()),
-                    date: note.date,
-                    account: note.account.clone(),
-                    ..Diagnostic::message(message.clone())
-                },
-                format_args!("warning: {message}"),
-            );
-        } else {
-            let _ = writeln!(err_out, "note: {}", note.message);
-        }
-    }
+            let diagnostic = ImportDiagnostic::new(note.code, message);
+            let diagnostic = match &note.source {
+                Some(source) => diagnostic.at(source.clone()),
+                None => diagnostic,
+            };
+            (note, diagnostic)
+        })
+        .collect();
+    let outcomes = shown
+        .iter()
+        .map(|(note, diagnostic)| super::outcomes::Outcome {
+            diagnostic,
+            record: Diagnostic {
+                code: Some(note.code.code().to_string()),
+                date: note.date,
+                account: note.account.clone(),
+                ..Diagnostic::message(diagnostic.message.clone())
+            },
+            warning: note.is_warning(),
+        })
+        .collect();
+    super::outcomes::report_outcomes(outcomes, super::outcomes::Input::Feed, err_out);
     if !conversion.errors.is_empty() {
         bail!(
             "cannot import this SimpleFIN snapshot:\n  {}",

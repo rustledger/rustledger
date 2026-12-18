@@ -47,8 +47,8 @@ rledger extract [OPTIONS] [FILE]
 | `--narration-column <COL>`  | Narration/description column [default: Description]                                        |
 | `--payee-column <COL>`      | Payee column name (optional)                                                               |
 | `--amount-column <COL>`     | Amount column name or index [default: Amount]                                              |
-| `--amount-locale <LOCALE>`  | Locale for parsing amounts (e.g., `en_US`)                                                 |
-| `--amount-format <FMT>`     | Custom format for parsing amounts                                                          |
+| `--amount-locale <LOCALE>`  | Locale for parsing amounts (e.g., `de_DE` for `1.234,56`)                                  |
+| `--amount-format <FMT>`     | Fixed-width amount pattern (e.g., `#,##0.00`); must match the whole cell                   |
 | `--debit-column <COL>`      | Debit column (for separate debit/credit)                                                   |
 | `--credit-column <COL>`     | Credit column (for separate debit/credit)                                                  |
 | `--delimiter <CHAR>`        | CSV delimiter [default: ,]                                                                 |
@@ -57,6 +57,11 @@ rledger extract [OPTIONS] [FILE]
 | `--no-header`               | CSV has no header row                                                                      |
 | `--include-zero-amounts`    | Preserve rows whose amount is exactly zero (default drops them; bank "status filler" rows) |
 | `--use-merchant-dict`       | Categorize unmatched rows with the built-in merchant dictionary (also `use_merchant_dict`) |
+
+Most CSV exports want `--amount-locale` (or nothing, for `1,234.56`-style
+amounts), not `--amount-format`: a pattern is a fixed-width template, so
+`5.00` and `-1,234.56` do not match `#,##0.00`. See
+[Amount formats](../guides/importing.md#amount-formats).
 
 ### SimpleFIN
 
@@ -322,6 +327,22 @@ Rules worth knowing:
 - **`--ledger` is separate from `--existing`.** The latter is only about
   duplicate detection. Passing both is fine, and they may name the same file.
 
+### Rows Left Out
+
+Every row of the statement is accounted for: imported, skipped on purpose,
+or rejected because it could not be read. Skipped rows print one `note:` per
+reason, with the first few row numbers; a row that could not be read is a
+`warning:` of its own:
+
+```text
+note: skipped 3 zero-amount rows (4, 9, 12); --include-zero-amounts keeps them
+warning: Row 7: failed to parse date '2024-13-01' with format '%Y-%m-%d'
+```
+
+`ag-rledger extract` reports one record per row, with a stable code
+(`ZERO_AMOUNT`, `INVALID_DATE`, ...), the file and the row's line. The codes
+are listed in [Importing: What Happens to Each Row](../guides/importing.md#what-happens-to-each-row).
+
 ### Duplicate Detection
 
 ```bash
@@ -434,6 +455,27 @@ default_expense = "Expenses:Unknown"
 "PAYROLL" = "Income:Salary"
 ```
 
+### Account mappings
+
+Use a string for a case-insensitive substring in either field. To limit a CSV
+mapping to one field or require a whole-field match, use a table instead:
+
+```toml
+[importers.mappings]
+"Moonbeam Kites" = { account = "Expenses:Hobbies", field = "payee", mode = "exact" }
+"kite workshop" = { account = "Expenses:Classes", field = "narration" }
+"kite supplies" = "Expenses:Materials"
+```
+
+- `account` is required. `field` is `any` (default), `payee` or `narration`.
+  A missing or blank payee never matches a payee-only rule.
+- `mode` is `contains` (default) or `exact`. Both ignore case. Unknown options
+  and unrecognized field or mode values are errors.
+- The first match wins. Longer keys (in bytes) come first, then file order
+  for ties. Exact matches get no special priority. Each `any` rule tries the
+  payee, then the narration, before the next rule. All mappings have priority
+  0, ahead of the optional merchant dictionary (−1000).
+
 ### Payee Rewriting
 
 Banks name payees their own way: `Hofer Dankt`, `AMZN Mktp DE*4Z81T`,
@@ -456,7 +498,7 @@ name = "bank"
 "SEPA Lastschrift Wien Energie" = "Wien Energie"
 ```
 
-- **Patterns match like `[importers.mappings]`**: a key is a case-insensitive
+- **Payee patterns**: a key is a case-insensitive
   substring (`"Hofer Dankt"` matches `HOFER DANKT 0815`), and a key written
   between slashes is a case-insensitive regular expression (`"/^AMZN Mktp/"`).
   `*` in a plain key is an ordinary character, not a wildcard.
@@ -541,8 +583,8 @@ The importer library supports additional enrichment features via the
 The merchant dictionary is also reachable from `importers.toml`
 (`use_merchant_dict = true` in an entry) and from the command line
 (`--use-merchant-dict`). Regex mappings are available in the Rust library API
-only, not as an `importers.toml` field. Substring-based mappings in
-`[importers.mappings]` are supported in TOML and work the same way.
+only, not as an `importers.toml` field. For substring and exact matches in TOML, see
+[Account mappings](#account-mappings).
 
 ### Multiple Importers
 

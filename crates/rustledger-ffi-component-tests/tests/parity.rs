@@ -1322,6 +1322,159 @@ fn load_file_decrypts_via_host_import() -> Result<()> {
     Ok(())
 }
 
+/// `importer.extract-outcomes` (5.1.0, #3398) over the real component: each
+/// entry's source row and every coded diagnostic, exactly as the native
+/// importer reports them, and `extract`'s warnings carry the same codes,
+/// lines and entry indices. A CSV with a row of every kind, and an OFX with
+/// a transaction it cannot read and a partial `LEDGERBAL`.
+#[test]
+fn importer_extract_outcomes_matches_native_engine() -> Result<()> {
+    use exports::rustledger::ledger::importer::SourceRef as WitSource;
+    if !component_built() {
+        return Ok(());
+    }
+    let (mut store, inst) = instantiate()?;
+    let importer = inst.rustledger_ledger_importer();
+
+    // What a native locator is over the boundary, as a comparable tuple:
+    // (kind, row or index, line, FITID).
+    fn wit_source(s: &WitSource) -> (char, u32, Option<u32>, Option<String>) {
+        match s {
+            WitSource::Row(r) => ('r', r.row, r.line, None),
+            WitSource::Transaction(t) => ('t', t.index, None, t.id.clone()),
+        }
+    }
+    fn native_source(
+        s: &rustledger_importer::SourceRef,
+    ) -> (char, u32, Option<u32>, Option<String>) {
+        match s {
+            rustledger_importer::SourceRef::Row { row, line } => ('r', *row, *line, None),
+            rustledger_importer::SourceRef::Transaction { index, id } => {
+                ('t', *index, None, id.clone())
+            }
+            other => panic!("a locator the test does not know: {other:?}"),
+        }
+    }
+
+    let csv = "Date,Description,Amount\n2026-07-01,Coffee,-4.50\n2026-07-02,Waived,0\n\
+               ,Total,-4.50\nbad,Tea,-1\n2026-07-03,Bell\u{7},-2\n";
+    let csv_config = "name = \"bank\"\naccount = \"Assets:Bank\"\ncurrency = \"USD\"\n\
+                      date_column = \"Date\"\nnarration_column = \"Description\"\n\
+                      amount_column = \"Amount\"\n";
+    let ofx = "OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKTRANLIST>\n\
+               <STMTTRN><DTPOSTED>20260701<TRNAMT>-4.50<FITID>A1<NAME>SHOP</STMTTRN>\n\
+               <STMTTRN><DTPOSTED>2026<TRNAMT>-1<FITID>B2<NAME>BAD</STMTTRN>\n\
+               </BANKTRANLIST><LEDGERBAL><DTASOF>20260731</LEDGERBAL></STMTRS></STMTTRNRS>\n\
+               </BANKMSGSRSV1></OFX>\n";
+    let ofx_config = "name = \"bank\"\naccount = \"Assets:Bank\"\ncurrency = \"USD\"\n";
+
+    for (filename, content, config) in
+        [("bank.csv", csv, csv_config), ("bank.ofx", ofx, ofx_config)]
+    {
+        let outcomes = importer
+            .call_extract_outcomes(&mut store, filename, content.as_bytes(), config)?
+            .expect("extraction succeeds");
+        let plain = importer
+            .call_extract(&mut store, filename, content.as_bytes(), config)?
+            .expect("extraction succeeds");
+
+        let entry = rustledger_importer::toml_entry::ImporterEntry::from_toml_str(config)?;
+        let native = if filename.ends_with(".ofx") {
+            let cfg = rustledger_importer::ImporterConfig::csv()
+                .account("Assets:Bank")
+                .currency("USD")
+                .build()?;
+            rustledger_importer::OfxImporter.extract_from_string(content, &cfg)?
+        } else {
+            let cfg = rustledger_importer::toml_entry::build_config_from_entry(&entry)?;
+            rustledger_importer::csv_importer::CsvImporter.extract_string(content, &cfg)?
+        };
+
+        assert_eq!(
+            outcomes.entries.len(),
+            native.directives.len(),
+            "{filename}"
+        );
+        assert_eq!(plain.entries.len(), native.directives.len(), "{filename}");
+        let sources: Vec<_> = outcomes
+            .sources
+            .iter()
+            .map(|s| s.as_ref().map(wit_source))
+            .collect();
+        let native_sources: Vec<_> = native
+            .sources
+            .iter()
+            .map(|s| s.as_ref().map(native_source))
+            .collect();
+        assert_eq!(sources, native_sources, "{filename}");
+
+        type Row = (
+            String,
+            String,
+            Option<(char, u32, Option<u32>, Option<String>)>,
+            Option<u32>,
+            Option<u32>,
+            String,
+        );
+        let got: Vec<Row> = outcomes
+            .diagnostics
+            .iter()
+            .map(|d| {
+                (
+                    d.code.clone(),
+                    d.status.clone(),
+                    d.source.as_ref().map(wit_source),
+                    d.entry_index,
+                    d.count,
+                    d.message.clone(),
+                )
+            })
+            .collect();
+        let want: Vec<Row> = native
+            .diagnostics
+            .iter()
+            .map(|d| {
+                (
+                    d.code.code().to_string(),
+                    d.status().as_str().to_string(),
+                    d.source.as_ref().map(native_source),
+                    d.directive.map(|i| u32::try_from(i).unwrap()),
+                    d.count.map(|c| u32::try_from(c).unwrap()),
+                    d.message.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(got, want, "{filename}");
+        assert!(
+            !want.is_empty(),
+            "{filename}: the fixture reports something"
+        );
+
+        // `extract`'s warnings: the same diagnostics, in the `error` record.
+        let warnings: Vec<(Option<String>, Option<u32>, Option<u32>, String)> = plain
+            .warnings
+            .iter()
+            .map(|w| (w.code.clone(), w.line, w.entry_index, w.message.clone()))
+            .collect();
+        let native_warnings: Vec<(Option<String>, Option<u32>, Option<u32>, String)> = native
+            .diagnostics
+            .iter()
+            .map(|d| {
+                (
+                    Some(d.code.code().to_string()),
+                    d.source
+                        .as_ref()
+                        .and_then(rustledger_importer::SourceRef::line),
+                    d.directive.map(|i| u32::try_from(i).unwrap()),
+                    d.message.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(warnings, native_warnings, "{filename}");
+    }
+    Ok(())
+}
+
 /// The `importer` interface (3.5.0) over the real component: identify a CSV,
 /// infer its mapping, extract with the inferred config, and agree with the
 /// native `rustledger-importer` engine on the result.
@@ -1399,7 +1552,11 @@ fn importer_extract_matches_native_engine() -> Result<()> {
     assert_eq!(component_shapes, native_shapes);
     assert_eq!(component_shapes.len(), 2);
     let warning_messages: Vec<&str> = result.warnings.iter().map(|w| w.message.as_str()).collect();
-    let native_warnings: Vec<&str> = native.warnings.iter().map(String::as_str).collect();
+    let native_warnings: Vec<&str> = native
+        .diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
     assert_eq!(warning_messages, native_warnings);
     assert!(
         result

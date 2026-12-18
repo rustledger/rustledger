@@ -116,6 +116,13 @@ cross-file resolution is intentionally not performed).
 | `query_file` | Run BQL query on a file |
 | `format_file` | Format a file (with optional write-back) |
 
+### Import Tools
+
+| Tool | Description |
+|------|-------------|
+| `import_categorize` | Build a categorization prompt using the ledger's expense and income accounts |
+| `import_review` | Group transactions with `import-confidence` metadata into accepted and needs-review lists |
+
 ## Resources
 
 The server exposes documentation resources:

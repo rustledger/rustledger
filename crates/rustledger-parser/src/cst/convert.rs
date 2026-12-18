@@ -2908,6 +2908,7 @@ fn convert_posting(
         meta: meta.into(),
         comments: rustledger_core::PostingComments::from_parts(Vec::new(), trailing_comments),
         booking: Default::default(),
+        solved: rustledger_core::SolvedNumbers::NONE,
     };
     let span = posting_span(node.syntax(), bom_offset);
     Some(Spanned::new(posting, span))

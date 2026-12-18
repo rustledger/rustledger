@@ -11,8 +11,8 @@ use rustc_hash::FxHashMap;
 use rustledger_core::fast_paths::FastPath;
 use rustledger_core::{
     AccountedBookingError, Amount, BookingDecision, BookingMethod, Cost, CostSpec, Decimal,
-    Directive, IncompleteAmount, Inventory, Position, Posting, Transaction, fills_decimal,
-    half_unit_in_last_place, written_allowance,
+    Directive, IncompleteAmount, Inventory, Position, Posting, SolvedNumbers, Transaction,
+    fills_decimal, half_unit_in_last_place, written_allowance,
 };
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -562,6 +562,9 @@ impl BookingEngine {
     /// see it, so only the loader turns this on, when plugins will run, and
     /// removes the marks with [`clear_interpolated_marks`] once they have.
     /// A transaction that fails to book is left without marks, as written.
+    ///
+    /// On or off, booking sets [`Posting::solved`] on the same
+    /// postings, which the balance check reads (#3414).
     #[must_use]
     pub const fn with_interpolated_marks(mut self, on: bool) -> Self {
         self.mark_interpolated = on;
@@ -3204,7 +3207,10 @@ impl BookingEngine {
     }
 
     /// `txn` with every units number written without a currency
-    /// (`Assets:Foo  42.50`) given one, or `None` when it has no such posting,
+    /// (`Assets:Foo  42.50`) given one, every posting with no units but a
+    /// cost or price (`Assets:Cash  @ 1.25 USD`) given its units currency
+    /// (#3413), and every price number written without a currency beside a
+    /// missing units number given one, or `None` when it has no such posting;
     /// and the currency of every cost spec written without one that
     /// beancount's rule resolves (#2571).
     ///
@@ -3220,29 +3226,40 @@ impl BookingEngine {
         &self,
         txn: &Transaction,
     ) -> Result<(Option<Transaction>, crate::interpolate::ElidedCosts), InterpolationError> {
-        let number_only = txn
-            .postings
-            .iter()
-            .any(|p| matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+        let units_elided = txn.postings.iter().any(|p| currency_from_balance(p));
         let cost_elided = txn
             .postings
             .iter()
             .any(|p| p.cost.as_ref().is_some_and(|c| c.currency.is_none()));
-        if !number_only && !cost_elided {
+        if !units_elided && !cost_elided {
             return Ok((None, crate::interpolate::ElidedCosts::default()));
         }
         let mut resolved =
             crate::interpolate::resolve_elided_currencies(txn, |account| self.held(account));
         let costs = std::mem::take(&mut resolved.costs);
-        if !number_only {
+        if !units_elided {
             return Ok((None, costs));
         }
+        let prices = std::mem::take(&mut resolved.prices);
         let units = resolved.units_or_refuse(txn)?;
         let mut txn = txn.clone();
         for (idx, currency) in units {
             let posting = &mut txn.postings[idx];
-            if let Some(IncompleteAmount::NumberOnly(number)) = posting.units {
-                posting.units = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
+            match posting.units {
+                Some(IncompleteAmount::NumberOnly(number)) => {
+                    posting.units = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
+                }
+                // No units beside a cost or price: the number is left to
+                // interpolation, as for `EUR @ 1.25 USD` written (#3413).
+                None => posting.units = Some(IncompleteAmount::CurrencyOnly(currency)),
+                _ => {}
+            }
+        }
+        for (idx, currency) in prices {
+            if let Some(price) = txn.postings[idx].price.as_deref_mut()
+                && let Some(IncompleteAmount::NumberOnly(number)) = price.amount
+            {
+                price.amount = Some(IncompleteAmount::Complete(Amount::new(number, currency)));
             }
         }
         Ok((Some(txn), costs))
@@ -3294,6 +3311,7 @@ impl BookingEngine {
         txn: &Transaction,
         booked: &Transaction,
         tolerances: &crate::InterpolationTolerances,
+        options: &crate::ToleranceOptions<'_>,
     ) -> Result<Option<Transaction>, BookingError> {
         let in_booked: smallvec::SmallVec<[usize; 2]> = booked
             .postings
@@ -3305,8 +3323,9 @@ impl BookingEngine {
         if in_booked.is_empty() {
             return Ok(None);
         }
-        let solved =
-            crate::interpolate::interpolate_with_interpolation_tolerances(booked, tolerances)?;
+        let solved = crate::interpolate::interpolate_with_interpolation_tolerances(
+            booked, tolerances, options,
+        )?;
         let mut written = txn.clone();
         let targets = written
             .postings
@@ -3320,6 +3339,10 @@ impl BookingEngine {
                 .and_then(|p| p.units.clone())
             {
                 posting.units = Some(units);
+                // Solved, not written: booking copies the flag to every lot
+                // it splits the posting into (#3414). With marks on, `txn`
+                // came flagged already.
+                posting.solved.insert(SolvedNumbers::UNITS);
             }
         }
         Ok(Some(written))
@@ -3433,7 +3456,7 @@ impl BookingEngine {
                 if let Err(e) = self.apply(txn) {
                     undo.restore(txn);
                     if marked {
-                        clear_interpolated_marks(txn);
+                        unmark(txn);
                     }
                     return Err(e);
                 }
@@ -3469,7 +3492,8 @@ impl BookingEngine {
     }
 
     /// [`Self::book_interpolate_apply_with`], marking the postings it
-    /// interpolates when [`Self::with_interpolated_marks`] is on.
+    /// interpolates ([`Posting::solved`], and the metadata key too when
+    /// [`Self::with_interpolated_marks`] is on).
     ///
     /// The marks go on after `prepare` has computed the tolerances, which
     /// must not see them (the tolerance leaves a marked posting out), and
@@ -3482,13 +3506,10 @@ impl BookingEngine {
         tolerances: &crate::InterpolationTolerances,
         cost_currencies: &crate::interpolate::ElidedCosts,
     ) -> Result<AppliedTransaction, BookingError> {
-        if !self.mark_interpolated {
-            return self.book_interpolate_apply_with(txn, tolerances, cost_currencies);
-        }
-        let marked = mark_unsolved_numbers(txn);
+        let marked = mark_unsolved_numbers(txn, self.mark_interpolated);
         let result = self.book_interpolate_apply_with(txn, tolerances, cost_currencies);
         if result.is_err() && marked {
-            clear_interpolated_marks(txn);
+            unmark(txn);
         }
         result
     }
@@ -3504,7 +3525,11 @@ impl BookingEngine {
         // Fast path, as in `book_and_interpolate_with_gains`: with no cost
         // specs `book` is an identity, so interpolate the transaction itself.
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
-            let undo = crate::interpolate::interpolate_in_place_undoable_with(txn, tolerances)?;
+            let undo = crate::interpolate::interpolate_in_place_undoable_with(
+                txn,
+                tolerances,
+                &self.tolerance.options(),
+            )?;
             let residual_zero = undo.residual_zero();
             if let Err(e) = self.apply(txn) {
                 undo.restore(txn);
@@ -3520,18 +3545,24 @@ impl BookingEngine {
         // that and commit only once apply has succeeded. Nothing needs undoing
         // — `txn` is not touched until the end.
         let mut booked = self.book_with_live(txn, cost_currencies)?;
-        if let Some(written) = Self::with_solved_units(txn, &booked.transaction, tolerances)? {
+        if let Some(written) = Self::with_solved_units(
+            txn,
+            &booked.transaction,
+            tolerances,
+            &self.tolerance.options(),
+        )? {
             booked = self.book_with_live(&written, cost_currencies)?;
         }
         let mut candidate = booked.transaction;
-        if self.mark_interpolated {
-            mark_unsolved_costs(&mut candidate);
-        }
+        mark_unsolved_costs(&mut candidate, self.mark_interpolated);
         // The verdict is of `candidate` as interpolated, which is what `txn`
         // becomes: nothing writes to it after this.
-        let residual_zero =
-            crate::interpolate::interpolate_in_place_undoable_with(&mut candidate, tolerances)?
-                .residual_zero();
+        let residual_zero = crate::interpolate::interpolate_in_place_undoable_with(
+            &mut candidate,
+            tolerances,
+            &self.tolerance.options(),
+        )?
+        .residual_zero();
         self.apply(&candidate)?;
         // The reductions without a sale price, now that interpolation has
         // solved the rest of the transaction: sales, transfers, or neither
@@ -3575,11 +3606,15 @@ impl BookingEngine {
         } = self.prepare(txn)?;
         let txn = resolved.as_ref().unwrap_or(txn);
         // Marked after `prepare`, as in `book_interpolate_apply_marked`, and
-        // on a copy, so the caller's transaction is never touched.
+        // on a copy, so the caller's transaction is never touched. Only the
+        // plugin-visible key needs the copy: the flag (#3414) is set by
+        // interpolation on every posting it solves, by `with_solved_units`
+        // on an elided-units sale, and by `mark_unsolved_costs` on a solved
+        // `{}`, all on transactions this function already owns.
         let marked_copy;
         let txn = if self.mark_interpolated && has_unsolved_numbers(txn) {
             let mut copy = txn.clone();
-            mark_unsolved_numbers(&mut copy);
+            mark_unsolved_numbers(&mut copy, self.mark_interpolated);
             marked_copy = copy;
             &marked_copy
         } else {
@@ -3592,23 +3627,29 @@ impl BookingEngine {
         // provably identical to `interpolate(txn)`. Interpolate the original
         // directly, skip the clone, and return no gains (an empty `Vec` does not
         // allocate).
+        let options = self.tolerance.options();
         if !txn.postings.iter().any(|p| p.cost.is_some()) {
             return Ok((
-                crate::interpolate::interpolate_with_interpolation_tolerances(txn, &tolerances)?,
+                crate::interpolate::interpolate_with_interpolation_tolerances(
+                    txn,
+                    &tolerances,
+                    &options,
+                )?,
                 Vec::new(),
             ));
         }
         // First book (fill in costs + compute gains), then interpolate amounts.
         let mut booked = self.book_with(txn, &cost_currencies)?;
-        if let Some(written) = Self::with_solved_units(txn, &booked.transaction, &tolerances)? {
+        if let Some(written) =
+            Self::with_solved_units(txn, &booked.transaction, &tolerances, &options)?
+        {
             booked = self.book_with(&written, &cost_currencies)?;
         }
-        if self.mark_interpolated {
-            mark_unsolved_costs(&mut booked.transaction);
-        }
+        mark_unsolved_costs(&mut booked.transaction, self.mark_interpolated);
         let result = crate::interpolate::interpolate_with_interpolation_tolerances(
             &booked.transaction,
             &tolerances,
+            &options,
         )?;
         // Sales without a sale price, as `book_interpolate_apply` classifies
         // them (#3358). One it cannot attribute is left out here: this entry
@@ -3708,6 +3749,29 @@ fn price_unsolved(posting: &Posting) -> bool {
         .is_some_and(|price| matches!(price.amount, None | Some(IncompleteAmount::CurrencyOnly(_))))
 }
 
+/// Whether a currency of `posting` that is not written may come from its
+/// account's running balance (`resolve_elided_currencies`, beancount's
+/// `categorize_by_currency`), so booking must resolve it before
+/// interpolating: a units number without its currency (`42.50`, #2465), no
+/// units at all beside a cost or price (`@ 1.25 USD`, #3413), or a price
+/// number without its currency beside a missing units number (`@ 1.25`).
+/// A cost spec's own currency is the other such case, which booking reads
+/// the balances for anyway.
+fn currency_from_balance(posting: &Posting) -> bool {
+    match posting.units {
+        Some(IncompleteAmount::NumberOnly(_)) => true,
+        None => posting.cost.is_some() || posting.price.is_some(),
+        Some(IncompleteAmount::CurrencyOnly(_)) => {
+            posting.cost.is_none()
+                && matches!(
+                    posting.price.as_deref().and_then(|p| p.amount.as_ref()),
+                    Some(IncompleteAmount::NumberOnly(_))
+                )
+        }
+        Some(IncompleteAmount::Complete(_)) => false,
+    }
+}
+
 /// Whether any posting of `txn` has a units or price number for
 /// interpolation to solve.
 fn has_unsolved_numbers(txn: &Transaction) -> bool {
@@ -3717,16 +3781,24 @@ fn has_unsolved_numbers(txn: &Transaction) -> bool {
 }
 
 /// Mark the postings of the transaction as written whose units or price
-/// number interpolation will solve (#2653), returning whether it marked
-/// any. Marked before booking because booking matches lots for a reduction
-/// whose units were solved, and copies a posting it splits, mark included.
-/// A cost number is marked after booking, by [`mark_unsolved_costs`]: only
-/// then is a `{}` that matched a lot told from one interpolation fills.
-fn mark_unsolved_numbers(txn: &mut Transaction) -> bool {
+/// number interpolation will solve, returning whether it marked any (see
+/// [`mark`]: always [`Posting::solved`], #3414, with the number it is,
+/// #3423, and with `meta` the key plugins read, #2653). Marked before
+/// booking because booking matches lots for a reduction whose units were
+/// solved, and copies a posting it splits, mark included. A cost number is
+/// marked after booking, by [`mark_unsolved_costs`]: only then is a `{}`
+/// that matched a lot told from one interpolation fills.
+fn mark_unsolved_numbers(txn: &mut Transaction, meta: bool) -> bool {
     let mut marked = false;
     for posting in &mut txn.postings {
-        if units_unsolved(posting) || price_unsolved(posting) {
-            mark(posting);
+        // Both on one posting is two unknowns, which interpolation refuses
+        // (and `unmark` then clears).
+        if units_unsolved(posting) {
+            mark(posting, SolvedNumbers::UNITS, meta);
+            marked = true;
+        }
+        if price_unsolved(posting) {
+            mark(posting, SolvedNumbers::PRICE, meta);
             marked = true;
         }
     }
@@ -3737,27 +3809,65 @@ fn mark_unsolved_numbers(txn: &mut Transaction) -> bool {
 /// interpolation will solve: an augmentation's `{}`, `{USD}` or
 /// `{2024-01-01}`. Booking has replaced every matched reduction's spec with
 /// its lot's cost by now.
-fn mark_unsolved_costs(txn: &mut Transaction) {
+fn mark_unsolved_costs(txn: &mut Transaction, meta: bool) {
     for posting in &mut txn.postings {
         if posting.cost.as_deref().is_some_and(|c| c.number.is_none()) {
-            mark(posting);
+            mark(posting, SolvedNumbers::COST, meta);
         }
     }
 }
 
-fn mark(posting: &mut Posting) {
-    posting.meta.insert(
-        rustledger_core::AUTOMATIC_META.to_string(),
-        rustledger_core::MetaValue::Bool(true),
-    );
+/// Mark `solved` as solved on `posting`: [`Posting::solved`], which the
+/// balance check reads (#3414, #3423) and which costs nothing to set, and
+/// with `meta` the [`rustledger_core::AUTOMATIC_META`] key plugins read
+/// (#2653), which allocates, so it is written only when a plugin will run
+/// ([`BookingEngine::with_interpolated_marks`]). The key says only that a
+/// number was solved, not which.
+fn mark(posting: &mut Posting, solved: SolvedNumbers, meta: bool) {
+    posting.solved.insert(solved);
+    if meta {
+        posting.meta.insert(
+            rustledger_core::AUTOMATIC_META.to_string(),
+            rustledger_core::MetaValue::Bool(true),
+        );
+    }
+}
+
+/// Undo [`mark`] on every posting of `txn`, whose booking failed, so it
+/// reads as written: no posting is marked before booking.
+fn unmark(txn: &mut Transaction) {
+    for posting in &mut txn.postings {
+        posting.solved = SolvedNumbers::NONE;
+        posting.meta.remove(rustledger_core::AUTOMATIC_META);
+    }
 }
 
 /// Remove [`rustledger_core::AUTOMATIC_META`] from every posting of `txn`:
 /// the marks [`BookingEngine::with_interpolated_marks`] adds, once the
 /// plugins that read them have run.
+///
+/// What a mark says is kept in [`Posting::solved`], which the balance
+/// check reads as beancount's reads the mark (#3414). A posting the plugins
+/// passed back through their wire format, which carries the mark but not
+/// the flag, gets the flag back here, and so does a posting a plugin marked
+/// itself (`split_expenses`), which beancount's check leaves out as well.
+///
+/// The mark does not say which number was solved, so such a posting gets
+/// [`SolvedNumbers::UNRECORDED`], for which the exact balance tier takes
+/// the smallest rounding allowance any of its numbers could have
+/// (`solved_number_allowance` in this crate's `lib.rs`, which names this
+/// site). A posting that kept its flag, because the plugins passed the
+/// transaction through untouched, keeps the numbers booking recorded.
 pub fn clear_interpolated_marks(txn: &mut Transaction) {
     for posting in &mut txn.postings {
-        posting.meta.remove(rustledger_core::AUTOMATIC_META);
+        if posting
+            .meta
+            .remove(rustledger_core::AUTOMATIC_META)
+            .is_some()
+            && posting.solved.is_empty()
+        {
+            posting.solved = SolvedNumbers::UNRECORDED;
+        }
     }
 }
 
@@ -4041,17 +4151,17 @@ fn pre_book_general(
     let reads_balances = txn
         .postings
         .iter()
-        .any(|p| p.cost.is_some() || matches!(p.units, Some(IncompleteAmount::NumberOnly(_))));
+        .any(|p| p.cost.is_some() || currency_from_balance(p));
     if reads_balances {
         return PreBookStage::Deferred;
     }
     let tolerances = crate::interpolation_tolerances(txn, tolerance);
-    let marked = mark_interpolated && mark_unsolved_numbers(txn);
-    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances) {
+    let marked = mark_unsolved_numbers(txn, mark_interpolated);
+    match crate::interpolate::interpolate_in_place_undoable_with(txn, &tolerances, tolerance) {
         Ok(undo) => PreBookStage::Interpolated { undo, marked },
         Err(e) => {
             if marked {
-                clear_interpolated_marks(txn);
+                unmark(txn);
             }
             PreBookStage::Failed(e)
         }
@@ -7466,6 +7576,210 @@ mod tests {
         assert!(marked(&book_marked(&mut engine, written)).is_empty());
     }
 
+    /// Which postings of `txn` booking flagged interpolated, and which number
+    /// it solved ([`Posting::solved`], #3414, #3423), as `account units {KIND}`.
+    fn flagged(txn: &Transaction) -> Vec<String> {
+        txn.postings
+            .iter()
+            .filter(|p| p.is_interpolated())
+            .map(|p| {
+                format!(
+                    "{} {} {:?}",
+                    p.account,
+                    p.amount()
+                        .map_or_else(|| "?".to_string(), ToString::to_string),
+                    p.solved
+                )
+            })
+            .collect()
+    }
+
+    /// Booking flags the postings it interpolates whether or not it marks
+    /// them for plugins: the balance check reads the flag (#3414). The same
+    /// postings as the marks, in every shape.
+    #[test]
+    fn test_book_interpolate_apply_flags_interpolated_postings_marks_off_or_on() {
+        for marks in [false, true] {
+            let mut engine = BookingEngine::new().with_interpolated_marks(marks);
+            let units = Transaction::new(date(2024, 1, 2), "units")
+                .with_synthesized_posting(Posting::new("Expenses:Food", usd(dec!(3.00))))
+                .with_synthesized_posting(Posting::auto("Assets:Bank"));
+            let booked = book_marked(&mut engine, units);
+            assert_eq!(
+                flagged(&booked),
+                ["Assets:Bank -3.00 USD {UNITS}"],
+                "marks {marks}"
+            );
+            assert_eq!(
+                marked(&booked).len(),
+                usize::from(marks),
+                "marks {marks}: the metadata key only when asked"
+            );
+
+            let cost = Transaction::new(date(2024, 1, 4), "cost")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Stock", Amount::new(dec!(3), "AAA"))
+                        .with_cost(CostSpec::empty().with_currency("USD")),
+                )
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-30.00))));
+            assert_eq!(
+                flagged(&book_marked(&mut engine, cost)),
+                ["Assets:Stock 3 AAA {COST}"],
+                "marks {marks}"
+            );
+
+            let split = Transaction::new(date(2024, 1, 5), "split")
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(10.00))))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Eur",
+                    Amount::new(dec!(5.00), "EUR"),
+                ))
+                .with_synthesized_posting(Posting::auto("Equity:Open"));
+            assert_eq!(
+                flagged(&book_marked(&mut engine, split)),
+                [
+                    "Equity:Open -10.00 USD {UNITS}",
+                    "Equity:Open -5.00 EUR {UNITS}"
+                ],
+                "marks {marks}"
+            );
+
+            let sale = Transaction::new(date(2024, 1, 6), "sale")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Stock", Amount::new(dec!(-3), "AAA"))
+                        .with_cost(CostSpec::empty()),
+                )
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(30.00))));
+            assert!(flagged(&book_marked(&mut engine, sale)).is_empty());
+
+            let mut refused = Transaction::new(date(2024, 1, 7), "ambiguous")
+                .with_synthesized_posting(Posting::new("Expenses:Food", usd(dec!(3.00))))
+                .with_synthesized_posting(Posting::auto("Assets:Bank"))
+                .with_synthesized_posting(Posting::auto("Assets:Cash"));
+            assert!(engine.book_interpolate_apply(&mut refused).is_err());
+            assert!(flagged(&refused).is_empty(), "marks {marks}");
+        }
+    }
+
+    /// `book_and_interpolate_with_gains` copies a transaction to mark it only
+    /// when plugins will read the key, yet flags the same postings as
+    /// `book_interpolate_apply` with marks off or on (#3414): interpolation
+    /// flags what it solves, `with_solved_units` an elided-units sale and
+    /// `mark_unsolved_costs` a solved `{}`.
+    #[test]
+    fn test_book_and_interpolate_with_gains_flags_as_apply_marks_off_or_on() {
+        let lot = || {
+            CostSpec::empty()
+                .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(10) })
+                .with_currency("USD")
+        };
+        let mut elided_sale = Posting::new("Assets:Stock", Amount::new(dec!(0), "AAA"))
+            .with_cost(lot())
+            .with_price(PriceAnnotation::unit(usd(dec!(15.00))));
+        elided_sale.units = Some(IncompleteAmount::CurrencyOnly("AAA".into()));
+        let shapes = [
+            Transaction::new(date(2024, 1, 3), "units")
+                .with_synthesized_posting(Posting::new("Expenses:Food", usd(dec!(3.00))))
+                .with_synthesized_posting(Posting::auto("Assets:Bank")),
+            Transaction::new(date(2024, 1, 3), "price")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Eur", Amount::new(dec!(10.00), "EUR")).with_price(
+                        PriceAnnotation {
+                            kind: rustledger_core::PriceKind::Unit,
+                            amount: Some(IncompleteAmount::CurrencyOnly("USD".into())),
+                        },
+                    ),
+                )
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-12.00)))),
+            Transaction::new(date(2024, 1, 3), "cost")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Other", Amount::new(dec!(3), "BBB"))
+                        .with_cost(CostSpec::empty().with_currency("USD")),
+                )
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-30.00)))),
+            Transaction::new(date(2024, 1, 3), "split")
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(10.00))))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Eur",
+                    Amount::new(dec!(5.00), "EUR"),
+                ))
+                .with_synthesized_posting(Posting::auto("Equity:Open")),
+            Transaction::new(date(2024, 1, 3), "elided sale")
+                .with_synthesized_posting(elided_sale)
+                .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(30.00))))
+                .with_synthesized_posting(Posting::new("Income:Gains", usd(dec!(-10.00)))),
+        ];
+        for marks in [false, true] {
+            let mut engine = BookingEngine::new().with_interpolated_marks(marks);
+            let buy = Transaction::new(date(2024, 1, 2), "buy")
+                .with_synthesized_posting(
+                    Posting::new("Assets:Stock", Amount::new(dec!(3), "AAA")).with_cost(lot()),
+                )
+                .with_synthesized_posting(Posting::auto("Assets:Bank"));
+            book_marked(&mut engine, buy);
+            // Which number each shape solves (#3423): the price, the cost,
+            // and the elided-units sale's units, each recorded as such.
+            let kinds = ["{UNITS}", "{PRICE}", "{COST}", "{UNITS}", "{UNITS}"];
+            for (txn, kind) in shapes.iter().zip(kinds) {
+                let (result, _) = engine.book_and_interpolate_with_gains(txn).expect("books");
+                let applied = flagged(&book_marked(&mut engine.clone(), txn.clone()));
+                assert!(!applied.is_empty(), "{}: marks {marks}", txn.narration);
+                assert!(
+                    applied.iter().all(|p| p.ends_with(kind)),
+                    "{}: marks {marks}: {applied:?}",
+                    txn.narration
+                );
+                assert_eq!(
+                    flagged(&result.transaction),
+                    applied,
+                    "{}: marks {marks}",
+                    txn.narration
+                );
+            }
+        }
+    }
+
+    /// Removing the plugins' marks keeps what they say in the flag, for a
+    /// posting the plugin wire format rebuilt without it (#3414). The mark
+    /// does not say which number was solved, so neither does the flag
+    /// (#3423).
+    #[test]
+    fn test_clear_interpolated_marks_keeps_the_flag() {
+        let mut txn = Transaction::new(date(2024, 1, 2), "units")
+            .with_synthesized_posting(Posting::new("Expenses:Food", usd(dec!(3.00))))
+            .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-3.00))));
+        txn.postings[1].meta.insert(
+            rustledger_core::AUTOMATIC_META.to_string(),
+            rustledger_core::MetaValue::Bool(true),
+        );
+        clear_interpolated_marks(&mut txn);
+        assert!(marked(&txn).is_empty());
+        assert_eq!(flagged(&txn), ["Assets:Bank -3.00 USD {UNRECORDED}"]);
+    }
+
+    /// A posting that kept its flag through the plugins (they passed the
+    /// transaction back untouched) keeps the number booking recorded when
+    /// its mark is removed (#3423).
+    #[test]
+    fn test_clear_interpolated_marks_keeps_a_recorded_number() {
+        let mut engine = BookingEngine::new().with_interpolated_marks(true);
+        let price = Transaction::new(date(2024, 1, 3), "price")
+            .with_synthesized_posting(
+                Posting::new("Assets:Eur", Amount::new(dec!(10.00), "EUR")).with_price(
+                    PriceAnnotation {
+                        kind: rustledger_core::PriceKind::Unit,
+                        amount: Some(IncompleteAmount::CurrencyOnly("USD".into())),
+                    },
+                ),
+            )
+            .with_synthesized_posting(Posting::new("Assets:Bank", usd(dec!(-12.00))));
+        let mut booked = book_marked(&mut engine, price);
+        assert_eq!(marked(&booked), ["Assets:Eur 10.00 EUR"]);
+        clear_interpolated_marks(&mut booked);
+        assert!(marked(&booked).is_empty());
+        assert_eq!(flagged(&booked), ["Assets:Eur 10.00 EUR {PRICE}"]);
+    }
+
     /// Off by default: a booking engine nobody asked for marks marks nothing,
     /// so no consumer but the plugin pass ever sees one.
     #[test]
@@ -7554,6 +7868,11 @@ mod tests {
             rustledger_core::AUTOMATIC_META.to_string(),
             rustledger_core::MetaValue::Bool(true),
         );
+        assert_eq!(usd_tolerance(&txn), None);
+        // The flag booking sets in the mark's place does the same (#3414).
+        txn.postings[0].meta.remove(rustledger_core::AUTOMATIC_META);
+        assert_eq!(usd_tolerance(&txn), Some(dec!(0.05)));
+        txn.postings[0].solved = SolvedNumbers::UNITS;
         assert_eq!(usd_tolerance(&txn), None);
     }
 

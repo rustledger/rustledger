@@ -66,6 +66,7 @@ use rustledger_ops::feed::{Exclusion, FeedAccountMap, SoftBalance, feed_id_link}
 use rustledger_ops::settlement::TRANSACTED_KEY;
 
 use crate::feed_record::{BalanceKind, FeedSnapshot, FeedTransaction, TransactionStatus};
+use crate::{ImportCode, ImportStatus, SourceRef};
 
 /// The metadata key a feed transaction's memo is written under.
 pub const MEMO_KEY: &str = "memo";
@@ -133,90 +134,51 @@ impl ConvertOptions {
     }
 }
 
-/// What a [`FeedNote`] is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum NoteKind {
-    /// An error the source reported (its partial result is still used).
-    SourceError,
-    /// A message the source sent for the user.
-    SourceMessage,
-    /// The source accounts no ledger account maps: one note naming them
-    /// all, the same every run until they are mapped or ignored.
-    Unmapped,
-    /// One source account no ledger account maps, with what to add to its
-    /// `open` (a caller lists these on request, e.g. under `-v`).
-    UnmappedAccount,
-    /// A mapped account the snapshot does not include.
-    NotRefreshed,
-    /// A source account mapped to an ignored or closed ledger account.
-    Excluded,
-    /// Pending transactions were skipped.
-    PendingSkipped,
-    /// A zero-amount transaction was skipped.
-    ZeroSkipped,
-    /// An information-only transaction was skipped.
-    InformationSkipped,
-    /// A transaction with no date to use was skipped.
-    NoDate,
-    /// A transaction or balance dated after today.
-    FutureDate,
-    /// A balance too old to check.
-    StaleBalance,
-    /// A transaction whose id makes no link.
-    NoLink,
-    /// Control characters in the source's text were replaced.
-    TextNeutralized,
-}
-
-impl NoteKind {
-    /// The stable code a caller reports the note under.
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::SourceError => "FEED_SOURCE_ERROR",
-            Self::SourceMessage => "FEED_SOURCE_MESSAGE",
-            Self::Unmapped => "FEED_ACCOUNT_UNMAPPED",
-            Self::UnmappedAccount => "FEED_ACCOUNT_UNMAPPED_DETAIL",
-            Self::NotRefreshed => "FEED_ACCOUNT_NOT_REFRESHED",
-            Self::Excluded => "FEED_ACCOUNT_EXCLUDED",
-            Self::PendingSkipped => "FEED_PENDING_SKIPPED",
-            Self::ZeroSkipped => "FEED_ZERO_AMOUNT_SKIPPED",
-            Self::InformationSkipped => "FEED_INFORMATION_SKIPPED",
-            Self::NoDate => "FEED_NO_DATE",
-            Self::FutureDate => "FEED_FUTURE_DATE",
-            Self::StaleBalance => "FEED_BALANCE_STALE",
-            Self::NoLink => "FEED_NO_LINK",
-            Self::TextNeutralized => "FEED_TEXT_NEUTRALIZED",
-        }
-    }
-
-    /// Whether the note is a warning (something to look at), rather than
-    /// information about what was done.
-    #[must_use]
-    pub const fn is_warning(self) -> bool {
-        !matches!(
-            self,
-            Self::Excluded
-                | Self::UnmappedAccount
-                | Self::PendingSkipped
-                | Self::ZeroSkipped
-                | Self::InformationSkipped
-                | Self::StaleBalance
-        )
-    }
-}
-
 /// Something the conversion did or noticed, for the caller to report.
+///
+/// Its reason is a code of the one list every importer reports under
+/// ([`ImportCode`]), so a zero amount skipped from a feed and from a CSV
+/// file are the same `ZERO_AMOUNT` (#3398).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedNote {
-    /// What it is about.
-    pub kind: NoteKind,
+    /// Why.
+    pub code: ImportCode,
+    /// The transaction it is about, when it is about one:
+    /// [`SourceRef::Transaction`] with the transaction's 1-based position
+    /// among all of the snapshot's transactions, in the order the snapshot
+    /// lists them (the `SimpleFIN` reader lists its accounts by id), and
+    /// its id.
+    pub source: Option<SourceRef>,
     /// The ledger account, when it concerns one.
     pub account: Option<String>,
     /// The date, when it concerns one.
     pub date: Option<NaiveDate>,
     /// The message.
     pub message: String,
+}
+
+impl FeedNote {
+    /// Whether the note is a warning (something to look at), rather than
+    /// information about what was done: a skipped transaction (each a
+    /// deliberate choice), an excluded account, an unmapped account's
+    /// detail and a stale balance are information.
+    #[must_use]
+    pub fn is_warning(&self) -> bool {
+        self.code.status() != ImportStatus::Skipped
+            && !matches!(
+                self.code,
+                ImportCode::AccountExcluded
+                    | ImportCode::AccountUnmappedDetail
+                    | ImportCode::BalanceOmittedStale
+            )
+    }
+
+    /// About `source`.
+    #[must_use]
+    fn at(mut self, source: &SourceRef) -> Self {
+        self.source = Some(source.clone());
+        self
+    }
 }
 
 /// Where a converted entry's contra account came from.
@@ -304,7 +266,7 @@ pub fn feed_to_entries(
 
     for e in &snapshot.errors {
         out.notes.push(note(
-            NoteKind::SourceError,
+            ImportCode::SourceError,
             None,
             None,
             format!("{} reported an error: {e}", map.source),
@@ -312,7 +274,7 @@ pub fn feed_to_entries(
     }
     for m in &snapshot.messages {
         out.notes.push(note(
-            NoteKind::SourceMessage,
+            ImportCode::SourceMessage,
             None,
             None,
             format!("{} says: {m}", map.source),
@@ -355,16 +317,27 @@ pub fn feed_to_entries(
 
     // (date, id, account, amount, narration) sorts the entries.
     let mut keyed: Vec<((NaiveDate, String, String, Decimal, String), FeedEntry)> = Vec::new();
-    let mut accounts: Vec<&crate::feed_record::FeedAccountRecord> =
-        snapshot.accounts.iter().collect();
-    accounts.sort_by(|a, b| {
+    // Each account with the 1-based position, among all of the snapshot's
+    // transactions in the order it lists them, that its first transaction
+    // has: a transaction's locator ([`FeedNote::source`]).
+    let mut first = 1u32;
+    let mut accounts: Vec<(u32, &crate::feed_record::FeedAccountRecord)> = snapshot
+        .accounts
+        .iter()
+        .map(|a| {
+            let at = first;
+            first = first.saturating_add(u32::try_from(a.transactions.len()).unwrap_or(u32::MAX));
+            (at, a)
+        })
+        .collect();
+    accounts.sort_by(|(_, a), (_, b)| {
         a.key
             .account
             .cmp(&b.key.account)
             .then_with(|| a.key.connection.cmp(&b.key.connection))
     });
     let mut unmapped: Vec<String> = Vec::new();
-    for record in accounts {
+    for (first, record) in accounts {
         let id = &record.key.account;
         let connection = record.key.connection.as_deref();
         let shared = connections_of.get(id.as_str()).filter(|c| c.len() > 1);
@@ -400,7 +373,7 @@ pub fn feed_to_entries(
                     Exclusion::Closed(date) => format!("closed on {date}"),
                 };
                 out.notes.push(note(
-                    NoteKind::Excluded,
+                    ImportCode::AccountExcluded,
                     Some(&excluded.account),
                     None,
                     format!(
@@ -415,7 +388,7 @@ pub fn feed_to_entries(
                     None => String::new(),
                 };
                 out.notes.push(note(
-                    NoteKind::UnmappedAccount,
+                    ImportCode::AccountUnmappedDetail,
                     None,
                     None,
                     format!(
@@ -473,7 +446,6 @@ pub fn feed_to_entries(
         };
 
         let mut newest_posted: Option<NaiveDate> = None;
-        let mut pending_skipped = 0usize;
         // Every pending amount, imported or not, for the soft balance
         // check: the institution's balance may count them or not.
         let pending: Vec<Decimal> = record
@@ -482,25 +454,44 @@ pub fn feed_to_entries(
             .filter(|t| t.status == TransactionStatus::Pending && !t.amount.is_zero())
             .map(|t| t.amount * sign)
             .collect();
-        let mut txns: Vec<&crate::feed_record::FeedTransaction> =
-            record.transactions.iter().collect();
-        txns.sort_by(|a, b| a.id.cmp(&b.id));
-        for t in txns {
+        let mut txns: Vec<(SourceRef, &crate::feed_record::FeedTransaction)> = record
+            .transactions
+            .iter()
+            .zip(first..)
+            .map(|(t, index)| (SourceRef::transaction(index, Some(t.id.clone())), t))
+            .collect();
+        txns.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
+        for (source, t) in txns {
             let (date, flag) = match t.status {
                 TransactionStatus::Information => {
-                    out.notes.push(note(
-                        NoteKind::InformationSkipped,
-                        Some(account),
-                        None,
-                        format!(
-                            "skipped information-only transaction {:?} on {account}",
-                            t.id
-                        ),
-                    ));
+                    out.notes.push(
+                        note(
+                            ImportCode::InformationOnly,
+                            Some(account),
+                            None,
+                            format!(
+                                "skipped information-only transaction {:?} on {account}",
+                                t.id
+                            ),
+                        )
+                        .at(&source),
+                    );
                     continue;
                 }
                 TransactionStatus::Pending if !options.include_pending => {
-                    pending_skipped += 1;
+                    out.notes.push(
+                        note(
+                            ImportCode::Pending,
+                            Some(account),
+                            None,
+                            format!(
+                                "skipped pending transaction {:?} on {account}; \
+                                 --include-pending keeps it, flagged `!`",
+                                t.id
+                            ),
+                        )
+                        .at(&source),
+                    );
                     continue;
                 }
                 // Not posted: dated by the purchase, the only date it has.
@@ -508,45 +499,54 @@ pub fn feed_to_entries(
                 TransactionStatus::Booked => (t.posted, '*'),
             };
             let Some(date) = date.map(|m| m.date_in(tz)) else {
-                out.notes.push(note(
-                    NoteKind::NoDate,
-                    Some(account),
-                    None,
-                    format!(
-                        "skipped transaction {:?} on {account}: it has no {} date",
-                        t.id,
-                        if flag == '!' { "transacted" } else { "posted" }
-                    ),
-                ));
+                out.notes.push(
+                    note(
+                        ImportCode::NoDate,
+                        Some(account),
+                        None,
+                        format!(
+                            "skipped transaction {:?} on {account}: it has no {} date",
+                            t.id,
+                            if flag == '!' { "transacted" } else { "posted" }
+                        ),
+                    )
+                    .at(&source),
+                );
                 continue;
             };
             if flag == '*' {
                 newest_posted = Some(newest_posted.map_or(date, |d| d.max(date)));
             }
             if t.amount.is_zero() {
-                out.notes.push(note(
-                    NoteKind::ZeroSkipped,
-                    Some(account),
-                    Some(date),
-                    format!(
-                        "skipped zero-amount transaction {:?} on {account} ({date}, {:?}): \
+                out.notes.push(
+                    note(
+                        ImportCode::ZeroAmount,
+                        Some(account),
+                        Some(date),
+                        format!(
+                            "skipped zero-amount transaction {:?} on {account} ({date}, {:?}): \
                          it moves no money",
-                        t.id, t.description
-                    ),
-                ));
+                            t.id, t.description
+                        ),
+                    )
+                    .at(&source),
+                );
                 continue;
             }
             if date > options.today {
-                out.notes.push(note(
-                    NoteKind::FutureDate,
-                    Some(account),
-                    Some(date),
-                    format!(
-                        "transaction {:?} on {account} is dated {date}, after today ({}); \
+                out.notes.push(
+                    note(
+                        ImportCode::FutureDate,
+                        Some(account),
+                        Some(date),
+                        format!(
+                            "transaction {:?} on {account} is dated {date}, after today ({}); \
                          imported as given",
-                        t.id, options.today
-                    ),
-                ));
+                            t.id, options.today
+                        ),
+                    )
+                    .at(&source),
+                );
             }
             let amount = t.amount * sign;
             let (contra, contra_source) = contra_for(
@@ -568,16 +568,19 @@ pub fn feed_to_entries(
             }
             match feed_id_link(&map.source, &mapped.key, &t.id) {
                 Some(link) => txn = txn.with_link(link.as_str()),
-                None => out.notes.push(note(
-                    NoteKind::NoLink,
-                    Some(account),
-                    Some(date),
-                    format!(
-                        "transaction {:?} on {account} has an id with no letter or digit, \
+                None => out.notes.push(
+                    note(
+                        ImportCode::NoLink,
+                        Some(account),
+                        Some(date),
+                        format!(
+                            "transaction {:?} on {account} has an id with no letter or digit, \
                          so it gets no link; a re-import matches it by date, amount and text",
-                        t.id
-                    ),
-                )),
+                            t.id
+                        ),
+                    )
+                    .at(&source),
+                ),
             }
             if let Some(transacted) = t.transacted {
                 txn.meta
@@ -594,15 +597,18 @@ pub fn feed_to_entries(
             let mut directive = Directive::Transaction(txn);
             let fields = crate::imported_text::neutralize_directive(&mut directive);
             if !fields.is_empty() {
-                out.notes.push(note(
-                    NoteKind::TextNeutralized,
-                    Some(account),
-                    Some(date),
-                    crate::imported_text::warning(
-                        &format!("transaction {:?} on {account}", t.id.escape_debug()),
-                        &fields,
-                    ),
-                ));
+                out.notes.push(
+                    note(
+                        ImportCode::TextNeutralized,
+                        Some(account),
+                        Some(date),
+                        crate::imported_text::warning(
+                            &format!("transaction {:?} on {account}", t.id.escape_debug()),
+                            &fields,
+                        ),
+                    )
+                    .at(&source),
+                );
             }
             keyed.push((
                 (
@@ -619,18 +625,6 @@ pub fn feed_to_entries(
                 },
             ));
         }
-        if pending_skipped > 0 {
-            out.notes.push(note(
-                NoteKind::PendingSkipped,
-                Some(account),
-                None,
-                format!(
-                    "skipped {pending_skipped} pending transaction(s) on {account}; \
-                     --include-pending keeps them, flagged `!`"
-                ),
-            ));
-        }
-
         for balance in record
             .balances
             .iter()
@@ -641,7 +635,7 @@ pub fn feed_to_entries(
             let shown = format!("{amount} {currency}");
             if date > options.today {
                 out.notes.push(note(
-                    NoteKind::FutureDate,
+                    ImportCode::BalanceFutureDate,
                     Some(account),
                     Some(date),
                     format!(
@@ -666,7 +660,7 @@ pub fn feed_to_entries(
             };
             if let Some(why) = stale {
                 out.notes.push(note(
-                    NoteKind::StaleBalance,
+                    ImportCode::BalanceOmittedStale,
                     Some(account),
                     Some(date),
                     format!(
@@ -687,7 +681,7 @@ pub fn feed_to_entries(
     }
     if !unmapped.is_empty() {
         out.notes.push(note(
-            NoteKind::Unmapped,
+            ImportCode::AccountUnmapped,
             None,
             None,
             format!(
@@ -753,7 +747,7 @@ pub fn feed_to_entries(
             ));
         }
         out.notes.push(note(
-            NoteKind::NotRefreshed,
+            ImportCode::AccountNotRefreshed,
             Some(&mapped.account),
             None,
             message,
@@ -777,13 +771,14 @@ fn cmp_keys(
 }
 
 fn note(
-    kind: NoteKind,
+    code: ImportCode,
     account: Option<&str>,
     date: Option<NaiveDate>,
     message: String,
 ) -> FeedNote {
     FeedNote {
-        kind,
+        code,
+        source: None,
         account: account.map(str::to_string),
         date,
         message,
@@ -842,6 +837,69 @@ mod tests {
         assert_eq!(out.balances.len(), 1, "{:?}", out.notes);
     }
 
+    /// #3398: each skipped transaction is its own note under the code a CSV
+    /// row gets for the same reason, located by its position among all of
+    /// the snapshot's transactions and its id. The `SimpleFIN` reader lists
+    /// the accounts by id (`ACT-0` before `ACT-1`), each account's
+    /// transactions as the file does; an unmapped account's count too.
+    #[test]
+    fn test_feed_to_entries_skips_are_per_transaction_with_locators() {
+        let json = r#"{"errlist": [], "accounts": [
+            {"id": "ACT-0", "currency": "USD", "balance": "0", "balance-date": 1796040000,
+             "transactions": [
+               {"id": "X", "posted": 1796040000, "amount": "-1.00", "description": "x"}]},
+            {"id": "ACT-1", "currency": "USD", "balance": "-5.00", "balance-date": 1796040000,
+             "transactions": [
+               {"id": "P2", "posted": 0, "amount": "-2.00", "description": "p",
+                "transacted_at": 1796040000, "pending": true},
+               {"id": "Z", "posted": 1796040000, "amount": "0.00", "description": "z"},
+               {"id": "P1", "posted": 0, "amount": "-3.00", "description": "q",
+                "transacted_at": 1796040000, "pending": true}]}]}"#;
+        let out = convert(
+            json,
+            &map(&[("simplefin-id", "ACT-1"), ("simplefin-key", "one")]),
+        );
+        let skips: Vec<(ImportCode, Option<SourceRef>)> = out
+            .notes
+            .iter()
+            .filter(|n| n.code.status() == ImportStatus::Skipped)
+            .map(|n| (n.code, n.source.clone()))
+            .collect();
+        assert_eq!(
+            skips,
+            [
+                (
+                    ImportCode::Pending,
+                    Some(SourceRef::transaction(4, Some("P1".to_string())))
+                ),
+                (
+                    ImportCode::Pending,
+                    Some(SourceRef::transaction(2, Some("P2".to_string())))
+                ),
+                (
+                    ImportCode::ZeroAmount,
+                    Some(SourceRef::transaction(3, Some("Z".to_string())))
+                ),
+            ],
+            "{:?}",
+            out.notes
+        );
+        assert!(
+            out.notes
+                .iter()
+                .all(|n| n.code.status() != ImportStatus::Skipped
+                    || (n.account.as_deref() == Some("Assets:Bank") && !n.is_warning()))
+        );
+        // About the snapshot, not a transaction.
+        let unmapped = out
+            .notes
+            .iter()
+            .find(|n| n.code == ImportCode::AccountUnmapped)
+            .unwrap();
+        assert_eq!(unmapped.source, None);
+        assert!(unmapped.is_warning());
+    }
+
     #[test]
     fn test_feed_to_entries_stale_balance_is_noted_not_checked() {
         // Balance on 2026-11-29, newest posted transaction on 2026-11-30.
@@ -851,9 +909,11 @@ mod tests {
         );
         assert!(out.balances.is_empty());
         assert!(
-            out.notes.iter().any(|n| n.kind == NoteKind::StaleBalance
-                && n.message
-                    .contains("before its newest posted transaction (2026-11-30)")),
+            out.notes
+                .iter()
+                .any(|n| n.code == ImportCode::BalanceOmittedStale
+                    && n.message
+                        .contains("before its newest posted transaction (2026-11-30)")),
             "{:?}",
             out.notes
         );
@@ -1019,9 +1079,11 @@ mod tests {
         // The other connection's account is unmapped, and the note says how
         // to map it.
         assert!(
-            out.notes.iter().any(|n| n.kind == NoteKind::UnmappedAccount
-                && n.message.contains("\"1\" (Bank A, connection \"CON-A\")")
-                && n.message.contains("`simplefin-connection: \"CON-A\"`")),
+            out.notes
+                .iter()
+                .any(|n| n.code == ImportCode::AccountUnmappedDetail
+                    && n.message.contains("\"1\" (Bank A, connection \"CON-A\")")
+                    && n.message.contains("`simplefin-connection: \"CON-A\"`")),
             "{:?}",
             out.notes
         );
@@ -1049,15 +1111,19 @@ mod tests {
             FeedAccountMap::from_directives("simplefin", &[Directive::Open(a), Directive::Open(b)]);
         let out = convert(json, &m);
         assert!(
-            !out.notes.iter().any(|n| n.kind == NoteKind::StaleBalance),
+            !out.notes
+                .iter()
+                .any(|n| n.code == ImportCode::BalanceOmittedStale),
             "{:?}",
             out.notes
         );
         let checked: Vec<&str> = out.balances.iter().map(|b| b.account.as_str()).collect();
         assert_eq!(checked, ["Assets:A", "Assets:B"]);
         assert!(
-            out.notes.iter().any(|n| n.kind == NoteKind::FutureDate
-                && n.message.contains("dated 2027-01-15, after today")),
+            out.notes
+                .iter()
+                .any(|n| n.code == ImportCode::BalanceFutureDate
+                    && n.message.contains("dated 2027-01-15, after today")),
             "{:?}",
             out.notes
         );
@@ -1113,7 +1179,10 @@ mod tests {
         let message = |account: &str| -> String {
             out.notes
                 .iter()
-                .find(|n| n.kind == NoteKind::NotRefreshed && n.account.as_deref() == Some(account))
+                .find(|n| {
+                    n.code == ImportCode::AccountNotRefreshed
+                        && n.account.as_deref() == Some(account)
+                })
                 .map(|n| n.message.clone())
                 .unwrap_or_default()
         };

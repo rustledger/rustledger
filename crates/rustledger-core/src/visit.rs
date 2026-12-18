@@ -653,6 +653,7 @@ mod tests {
                     meta: Default::default(),
                     comments: crate::PostingComments::new(),
                     booking: Default::default(),
+                    solved: crate::SolvedNumbers::NONE,
                 })],
             }),
             // Custom.values with Currency and Amount variants.
@@ -866,6 +867,7 @@ mod tests {
                 meta: Default::default(),
                 comments: crate::PostingComments::new(),
                 booking: Default::default(),
+                solved: crate::SolvedNumbers::NONE,
             })],
         };
 

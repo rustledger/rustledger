@@ -43,6 +43,17 @@ pub struct Rule {
     pub priority: i32,
 }
 
+/// Which transaction text a categorization rule can match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleField {
+    /// Try the payee first, then the narration.
+    Any,
+    /// Only the payee. A missing payee never matches.
+    Payee,
+    /// Only the narration.
+    Narration,
+}
+
 /// Pattern types for matching.
 #[derive(Debug)]
 pub enum RulePattern {
@@ -83,11 +94,12 @@ pub struct RuleMatch {
 
 /// Rules engine for transaction categorization.
 ///
-/// Evaluates rules in priority order (highest first). First match wins.
+/// Evaluates rules by descending priority, in insertion order on ties.
+/// The first matching rule wins, even if a later rule matches the payee.
 /// Supports loading rules from user config, merchant dictionary, or both.
 #[derive(Debug)]
 pub struct RulesEngine {
-    rules: Vec<Rule>,
+    rules: Vec<(Rule, RuleField)>,
 }
 
 impl RulesEngine {
@@ -97,12 +109,17 @@ impl RulesEngine {
         Self { rules: Vec::new() }
     }
 
-    /// Add a single rule.
-    ///
-    /// Rules are kept sorted by priority (descending) after each insertion.
+    /// Add a rule matching either field (payee first, then narration).
     pub fn add_rule(&mut self, rule: Rule) {
-        self.rules.push(rule);
-        self.rules.sort_by_key(|r| std::cmp::Reverse(r.priority));
+        self.add_rule_for_field(rule, RuleField::Any);
+    }
+
+    /// Add a rule after all rules with higher or equal priority.
+    pub fn add_rule_for_field(&mut self, rule: Rule, field: RuleField) {
+        let index = self
+            .rules
+            .partition_point(|(r, _)| r.priority >= rule.priority);
+        self.rules.insert(index, (rule, field));
     }
 
     /// Load rules from substring-based mappings (existing `importers.toml` format).
@@ -110,14 +127,13 @@ impl RulesEngine {
     /// All patterns are lowercased. Priority is set to 0 (user rules).
     pub fn load_from_mappings(&mut self, mappings: &[(String, String)]) {
         for (pattern, account) in mappings {
-            self.rules.push(Rule {
+            self.add_rule(Rule {
                 name: None,
                 pattern: RulePattern::Substring(pattern.to_lowercase()),
                 account: account.clone(),
                 priority: 0,
             });
         }
-        self.rules.sort_by_key(|r| std::cmp::Reverse(r.priority));
     }
 
     /// Load rules from regex-based mappings.
@@ -130,7 +146,7 @@ impl RulesEngine {
                 .case_insensitive(true)
                 .build()
             {
-                self.rules.push(Rule {
+                self.add_rule(Rule {
                     name: Some(pattern.clone()),
                     pattern: RulePattern::Regex(regex),
                     account: account.clone(),
@@ -138,7 +154,6 @@ impl RulesEngine {
                 });
             }
         }
-        self.rules.sort_by_key(|r| std::cmp::Reverse(r.priority));
     }
 
     /// Load the built-in merchant dictionary as low-priority rules.
@@ -149,14 +164,13 @@ impl RulesEngine {
         // this restores the cache the plain CSV path had before unification,
         // now shared by both the plain and enriched paths.
         for (regex, category, account) in MERCHANT_REGEXES.iter() {
-            self.rules.push(Rule {
+            self.add_rule(Rule {
                 name: Some((*category).to_string()),
                 pattern: RulePattern::Regex(regex.clone()),
                 account: (*account).to_string(),
                 priority: -1000, // Below all user rules
             });
         }
-        self.rules.sort_by_key(|r| std::cmp::Reverse(r.priority));
     }
 
     /// Categorize a transaction by matching payee and narration against rules.
@@ -167,24 +181,18 @@ impl RulesEngine {
         let payee_lower = payee.map(str::to_lowercase);
         let narration_lower = narration.to_lowercase();
 
-        for rule in &self.rules {
-            // Try payee first (more specific)
-            if let Some(ref p) = payee_lower
-                && rule.pattern.matches(p)
-            {
-                return Some(RuleMatch {
-                    account: rule.account.clone(),
-                    rule_name: rule.name.clone(),
-                    method: if rule.priority <= -1000 {
-                        CategorizationMethod::MerchantDict
-                    } else {
-                        CategorizationMethod::Rule
-                    },
-                    confidence: 1.0,
-                });
-            }
-            // Then narration
-            if rule.pattern.matches(&narration_lower) {
+        for (rule, field) in &self.rules {
+            let payee_matches = || {
+                payee_lower
+                    .as_deref()
+                    .is_some_and(|p| rule.pattern.matches(p))
+            };
+            let matched = match field {
+                RuleField::Any => payee_matches() || rule.pattern.matches(&narration_lower),
+                RuleField::Payee => payee_matches(),
+                RuleField::Narration => rule.pattern.matches(&narration_lower),
+            };
+            if matched {
                 return Some(RuleMatch {
                     account: rule.account.clone(),
                     rule_name: rule.name.clone(),
@@ -339,7 +347,75 @@ mod tests {
     }
 
     #[test]
-    fn payee_takes_priority_over_narration() {
+    fn test_categorize_scoped_rules_only_consider_their_field() {
+        let mut engine = RulesEngine::new();
+        engine.add_rule_for_field(
+            Rule {
+                name: None,
+                pattern: RulePattern::Exact("moonbeam kites".into()),
+                account: "Expenses:Hobbies".into(),
+                priority: 0,
+            },
+            RuleField::Payee,
+        );
+        engine.add_rule_for_field(
+            Rule {
+                name: None,
+                pattern: RulePattern::Substring("workshop".into()),
+                account: "Expenses:Classes".into(),
+                priority: 0,
+            },
+            RuleField::Narration,
+        );
+
+        assert!(engine.categorize(None, "Moonbeam Kites").is_none());
+        assert!(
+            engine
+                .categorize(Some("Workshop"), "Moonbeam Kites")
+                .is_none()
+        );
+        assert!(
+            engine
+                .categorize(Some("Moonbeam Kites Supplies"), "")
+                .is_none()
+        );
+        assert_eq!(
+            engine
+                .categorize(Some("Moonbeam Kites"), "")
+                .unwrap()
+                .account,
+            "Expenses:Hobbies"
+        );
+        assert_eq!(
+            engine.categorize(None, "Kite Workshop").unwrap().account,
+            "Expenses:Classes"
+        );
+    }
+
+    #[test]
+    fn test_categorize_priority_then_insertion_order_across_fields() {
+        let mut engine = RulesEngine::new();
+        engine.load_from_mappings(&[("workshop".into(), "Expenses:Classes".into())]);
+        let payee_rule = |priority| Rule {
+            name: None,
+            pattern: RulePattern::Exact("kites".into()),
+            account: "Expenses:Hobbies".into(),
+            priority,
+        };
+        engine.add_rule_for_field(payee_rule(0), RuleField::Payee);
+        let winner = |engine: &RulesEngine| {
+            engine
+                .categorize(Some("Kites"), "Workshop")
+                .unwrap()
+                .account
+        };
+        assert_eq!(winner(&engine), "Expenses:Classes");
+        engine.add_rule_for_field(payee_rule(1), RuleField::Payee);
+        assert_eq!(winner(&engine), "Expenses:Hobbies");
+    }
+
+    #[test]
+    fn first_inserted_rule_wins_ties() {
         let mut engine = RulesEngine::new();
         engine.load_from_mappings(&[("whole foods".to_string(), "Expenses:Groceries".to_string())]);
         engine.load_from_mappings(&[("whole foods".to_string(), "Expenses:Organic".to_string())]);

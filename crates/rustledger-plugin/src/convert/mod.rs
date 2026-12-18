@@ -346,6 +346,7 @@ mod tests {
                     meta: Default::default(),
                     comments: rustledger_core::PostingComments::new(),
                     booking: Default::default(),
+                    solved: rustledger_core::SolvedNumbers::NONE,
                 }),
                 rustledger_core::Spanned::synthesized(Posting {
                     account: "Assets:Checking".into(),
@@ -356,6 +357,7 @@ mod tests {
                     meta: Default::default(),
                     comments: rustledger_core::PostingComments::new(),
                     booking: Default::default(),
+                    solved: rustledger_core::SolvedNumbers::NONE,
                 }),
             ],
         };

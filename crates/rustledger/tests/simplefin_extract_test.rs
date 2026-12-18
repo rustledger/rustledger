@@ -467,8 +467,10 @@ fn test_scenario_09_pending_lifecycle() {
     // Skipped by default.
     let run = dir.extract(&pending, &[]).ok();
     assert_eq!(run.stdout, "");
+    // One note for the reason, as a CSV's skipped rows get (#3398), naming
+    // the transactions by their position in the file.
     run.stderr_has(
-        "skipped 2 pending transaction(s) on Liabilities:Card; --include-pending keeps them",
+        "note: skipped 2 pending transactions (1, 2); --include-pending keeps them, flagged `!`\n",
     );
     // Kept with --include-pending: flagged `!`, dated by the purchase, and
     // marked `rledger-pending: TRUE` (decision 24).
@@ -592,7 +594,7 @@ fn test_scenario_12_zero_amount_skipped_and_holdings_parse() {
         )
         .ok();
     assert_eq!(run.stdout, "");
-    run.stderr_has("note: skipped zero-amount transaction \"TRN-z1\" on Assets:Account (2026-11-07, \"Transfers\")");
+    run.stderr_has("note: skipped 1 zero-amount transaction (1): they move no money\n");
     run.stderr_has("No transactions to import");
 }
 

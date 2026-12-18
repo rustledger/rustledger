@@ -334,7 +334,31 @@ one error (an unbalanced transaction, a failing balance, an unopened or
 closed account, an oversold lot, an ambiguous STRICT match). The `python`
 mix leaves out the totals beancount rounds differently by design (totals
 that do not divide evenly); `python-average` is `python` with AVERAGE
-booking weighted heavily.
+booking weighted heavily; `tolerance` is `python` with tolerance options and
+elided amounts (below).
+
+The `tolerance` mix draws `inferred_tolerance_default` (none, `*:q`, per
+currency, or both), `tolerance_multiplier` (0.05 to 1.5) and
+`infer_tolerance_from_cost`, which then apply to every shape, and adds
+postings that leave an amount for booking to find: a number without its
+currency (`Assets:X  -12.3456`, the account's one currency), a price or a
+cost without units (`Assets:X  @ 1.25 USD`, `Assets:X  {41.25 USD}`), a
+units currency alone (`Assets:X  EUR @ 1.25 USD`), a price number without
+its currency (`@ 1.25`, `EUR @ 1.25`, `50.00 EUR @ 1.25`), and whole
+numbers whose quotient does not terminate (`EUR @ 17374 USD` against
+`-3552760 USD`, `7 EUR @ USD`): the shapes of #3413, #3414 and #3421. The
+generator books each transaction of such a ledger against a model of
+beancount's tolerance inference, interpolation grid and balance check, so it
+knows each filled-in number and writes no transaction beancount would
+reject. Where that rejection is a deliberate deviation it skips the
+transaction and counts it in `manifest.json` (`avoid_b20`: beancount rounds
+to a grid its own check then rejects, B-20; `avoid_b4`: its 28-digit weight
+of a quotient misses a total with no tolerance, B-4; `avoid_b9`). It writes
+no sale with its units elided (B-6) and no `balance` of a 28-digit quotient
+(rledger keeps a 29th digit). The check lowers the two it does write: a lot
+bought with its units elided, which beancount leaves undated (B-10), gets
+its date written for beancount, and a 28-digit quotient compares to within
+one unit in its last place (B-4).
 
 Beancount refuses every sale from an AVERAGE account (B-15), so the `python`
 check cannot compare an AVERAGE ledger as written. It compares an equivalent
@@ -357,7 +381,7 @@ The two checks:
 | Check | Compares |
 |-------|----------|
 | `fastpath` | rledger with every fast path on (the default) against every one switched off, and with `--each` against each one off on its own; byte for byte over `check` (text and JSON), a BQL dump of every posting with its location, booked cost, price, weight and running balance, `report balances / balsheet / income / register / holdings`, the same reports with `--from` / `--to` on the sale days the generator marks, and an `OPEN ON ... CLOSE ON` query. The default run is repeated once to tell nondeterminism apart, and a panic, or a report that refuses a ledger `check` accepts, is a finding whatever the other paths do. The switches are listed in `scripts/random-ledger-switches.txt`, one `NAME=VALUE` per line. |
-| `python` | rledger against beancount 3.2.3 / beanquery 0.2.0: whether each rejects the ledger and with which kinds of error, the booked postings, the per-account balances and the price entries. Everything is normalized by `scripts/compat-values.py`'s own functions. The only differences masked are deliberate deviations from [the compatibility report](../reference/compatibility.md), each by its ID (`B-1`, `B-3`, `B-15`) with a predicate that must explain the whole difference. |
+| `python` | rledger against beancount 3.2.3 / beanquery 0.2.0: whether each rejects the ledger and with which kinds of error, the booked postings, the per-account balances and the price entries. Everything is normalized by `scripts/compat-values.py`'s own functions. The only differences masked are deliberate deviations from [the compatibility report](../reference/compatibility.md), each by its ID (`B-1`, `B-3`, `B-15`) with a predicate that must explain the whole difference, and, field by field, `B-4`'s 28th digit; `B-10` and `B-15` are compared through a lowered ledger instead. |
 
 Every divergence is minimized (blocks are removed while the same divergence
 persists; the ledger is flattened to one file when that keeps it), and the

@@ -312,7 +312,7 @@ jobs:
           use-cache: false
       - name: Install cargo-zigbuild
         if: matrix.zig
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-zigbuild@0.23.4
       - name: Install cargo-pgo
@@ -804,7 +804,7 @@ jobs:
         # Pinned, and checked against the SHA-256 in install-action's
         # manifest; was `curl | sh` of whatever the (sunset) rustwasm site
         # served. Same version as profile.yml.
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-pack@0.15.1
       - name: Build WASM package
@@ -969,7 +969,7 @@ jobs:
       - name: Install Rust toolchain
         uses: ./.github/actions/rust-toolchain
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: Generate SBOM
@@ -1096,7 +1096,7 @@ jobs:
         run: ls -la artifacts/
       - name: Create draft release
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           # A draft until every asset is on it: nothing downstream (release

@@ -137,6 +137,7 @@ fn synthetic_posting(
             meta: Default::default(),
             comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
+            solved: rustledger_core::SolvedNumbers::NONE,
         },
         Span::ZERO,
     )

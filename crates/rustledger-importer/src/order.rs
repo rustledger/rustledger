@@ -51,16 +51,20 @@ use rustledger_core::{Directive, booking_sort_key};
 /// Call once per input file. Two files are two statements, each with its own
 /// direction, so their directives are ordered separately and kept as
 /// separate blocks rather than merged.
+///
+/// [`crate::ImportResult::order_chronologically`] applies the same order to
+/// a result, keeping its `sources` and diagnostics in step.
 #[must_use]
 pub fn chronological(directives: Vec<Directive>) -> Vec<Directive> {
     let order = chronological_order(&directives);
-    let mut slots: Vec<Option<Directive>> = directives.into_iter().map(Some).collect();
-    order.into_iter().filter_map(|i| slots[i].take()).collect()
+    permute(directives, &order)
 }
 
-/// The order [`chronological`] puts `directives` in, as their indices: the
-/// one rule, for a caller that keeps something alongside each directive
-/// (`extract` keeps each row's input row number).
+/// The order [`chronological`] puts `directives` in, as indices into them.
+///
+/// Position `i` of the result holds `directives[order[i]]`. The one
+/// definition of the order, so anything kept parallel to the directives
+/// (an import's `sources`) is moved by exactly the same steps.
 #[must_use]
 pub fn chronological_order(directives: &[Directive]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..directives.len()).collect();
@@ -70,6 +74,21 @@ pub fn chronological_order(directives: &[Directive]) -> Vec<usize> {
     // `sort_by_key` is stable, which is what keeps the within-day sequence.
     order.sort_by_key(|&i| booking_sort_key(&directives[i]));
     order
+}
+
+/// `items` rearranged so position `i` holds `items[order[i]]`. `order` is a
+/// permutation of `0..items.len()`.
+pub(crate) fn permute<T>(items: Vec<T>, order: &[usize]) -> Vec<T> {
+    debug_assert_eq!(items.len(), order.len());
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    order
+        .iter()
+        .map(|&i| {
+            slots[i]
+                .take()
+                .expect("`order` is a permutation: each index is taken once")
+        })
+        .collect()
 }
 
 /// Whether the statement's dates step down more often than up.
@@ -119,7 +138,7 @@ mod tests {
             csv.push_str(&format!("{date},{narration},-1.00\n"));
         }
         let result = CsvImporter.extract_string(&csv, &config()).unwrap();
-        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
         chronological(result.directives)
             .into_iter()
             .map(|d| match d {

@@ -4134,6 +4134,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        solved: rustledger_core::SolvedNumbers::NONE,
                     })
                     .with_synthesized_posting(Posting {
                         account: "Expenses:Drinks".into(),
@@ -4144,6 +4145,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        solved: rustledger_core::SolvedNumbers::NONE,
                     }),
             ),
         ];
@@ -4179,6 +4181,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        solved: rustledger_core::SolvedNumbers::NONE,
                     }),
             ),
         ];
@@ -4210,6 +4213,7 @@ mod tests {
             meta: Default::default(),
             comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
+            solved: rustledger_core::SolvedNumbers::NONE,
         };
 
         let directives = vec![
@@ -4257,6 +4261,7 @@ mod tests {
             meta: Default::default(),
             comments: rustledger_core::PostingComments::new(),
             booking: Default::default(),
+            solved: rustledger_core::SolvedNumbers::NONE,
         };
 
         let directives = vec![
@@ -5532,6 +5537,7 @@ mod tests {
                         meta: Default::default(),
                         comments: rustledger_core::PostingComments::new(),
                         booking: Default::default(),
+                        solved: rustledger_core::SolvedNumbers::NONE,
                     },
                     Posting::new("Equity:Opening", Amount::new(dec!(-100), "USD")),
                 ],

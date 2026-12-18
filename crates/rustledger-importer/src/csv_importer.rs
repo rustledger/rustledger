@@ -1,11 +1,17 @@
 //! CSV file importer.
 
-use crate::config::{AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType};
-use crate::{EnrichedImportResult, ImportResult, Importer};
+use crate::config::{
+    AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType, MappingMode,
+};
+use crate::{
+    EnrichedImportResult, ImportCode, ImportDiagnostic, ImportResult, Importer, RowCoverage,
+    SourceRef,
+};
 use anyhow::{Context, Result};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
 use rustledger_core::{Amount, Directive, Posting, Transaction};
+use rustledger_ops::categorize::{Rule, RulePattern};
 use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -121,26 +127,40 @@ impl CsvImporter {
             Self::check_transaction_id_column(id_col, csv_config, &header_map)?;
         }
 
-        let mut directives = Vec::new();
-        let mut rows = Vec::new();
-        let mut warnings = Vec::new();
+        let mut result = ImportResult::empty().with_coverage(RowCoverage::Complete);
+        // The data-row ordinal: the header is not counted, the `skip_rows`
+        // rows are (the number `Row N:` and `--force-import row:<n>` use).
         let mut row_num = csv_config.skip_rows;
         // Rows per id link, to catch a `transaction_id_column` whose values
         // repeat. Dedup treats an equal id (with equal money) as the same
         // transaction on any date, so a column that is not unique per
         // transaction (a category, a type, a date) would make it match the
-        // wrong rows.
-        let mut id_rows: HashMap<String, Vec<usize>> = HashMap::default();
+        // wrong rows. Each row with its directive's index and its source.
+        let mut id_rows: HashMap<String, Vec<(usize, usize, SourceRef)>> = HashMap::default();
 
-        for result in reader.records().skip(csv_config.skip_rows) {
+        // Every data row ends up as exactly one of: a directive (its
+        // `sources` entry names the row), or one diagnostic whose status is
+        // skipped or rejected. The `skip_rows` rows are the user's own
+        // choice and are outside that: no diagnostic, not counted as data.
+        // A line with nothing on it is not a record at all (the csv reader
+        // passes over it), so it has no row number.
+        for record in reader.records().skip(csv_config.skip_rows) {
             row_num += 1;
-            let record = match result {
+            let record = match record {
                 Ok(r) => r,
                 Err(e) => {
-                    warnings.push(format!("Row {row_num}: parse error: {e}"));
+                    let line = e.position().map(|p| record_line(content, p));
+                    result.push_diagnostic(
+                        ImportDiagnostic::new(
+                            ImportCode::RowMalformed,
+                            format!("Row {row_num}: parse error: {e}"),
+                        )
+                        .at(row_source(row_num, line)),
+                    );
                     continue;
                 }
             };
+            let source = row_source(row_num, record.position().map(|p| record_line(content, p)));
 
             match self.parse_row(
                 &record,
@@ -150,60 +170,85 @@ impl CsvImporter {
                 &header_map,
                 engine,
             ) {
-                Ok(Some(txn)) => {
+                Ok(txn) => {
+                    let index = result.directives.len();
                     if csv_config.transaction_id_column.is_some()
                         && let Some(link) = txn.links().iter().find(|l| {
                             l.as_str()
                                 .starts_with(rustledger_ops::dedup::CSV_ID_LINK_PREFIX)
                         })
                     {
-                        id_rows
-                            .entry(link.as_str().to_string())
-                            .or_default()
-                            .push(row_num);
+                        id_rows.entry(link.as_str().to_string()).or_default().push((
+                            row_num,
+                            index,
+                            source.clone(),
+                        ));
                     }
                     let mut directive = Directive::Transaction(txn);
                     // A cell's control characters, neutralized before they
                     // reach the ledger (#2538).
                     let fields = crate::imported_text::neutralize_directive(&mut directive);
                     if !fields.is_empty() {
-                        warnings.push(crate::imported_text::warning(
-                            &format!("Row {row_num}"),
-                            &fields,
-                        ));
+                        result.push_diagnostic(
+                            ImportDiagnostic::new(
+                                ImportCode::TextNeutralized,
+                                crate::imported_text::warning(&format!("Row {row_num}"), &fields),
+                            )
+                            .at(source.clone())
+                            .for_directive(index),
+                        );
                     }
-                    directives.push(directive);
-                    rows.push(Some(row_num));
+                    result.push(directive, Some(source));
                 }
-                Ok(None) => {} // Skip empty rows
-                Err(e) => {
-                    warnings.push(format!("Row {row_num}: {e}"));
+                Err(dropped) => {
+                    result.push_diagnostic(
+                        ImportDiagnostic::new(
+                            dropped.code,
+                            format!("Row {row_num}: {}", dropped.message),
+                        )
+                        .at(source),
+                    );
                 }
             }
         }
 
-        let mut repeated: Vec<(String, Vec<usize>)> = id_rows
+        // One diagnostic per row whose id another row shares, each naming
+        // the others, in row order. The rows were imported.
+        let mut repeated: Vec<(String, Vec<(usize, usize, SourceRef)>)> = id_rows
             .into_iter()
             .filter(|(_, rows)| rows.len() > 1)
             .collect();
-        if !repeated.is_empty() {
-            repeated.sort_by_key(|(_, rows)| rows[0]);
-            let (link, rows) = &repeated[0];
-            let rows: Vec<String> = rows.iter().take(5).map(ToString::to_string).collect();
-            warnings.push(format!(
-                "{} transaction id(s) appear on more than one row (e.g. ^{link} on rows {}); \
-                 `transaction_id_column` should name a column that is unique per \
-                 transaction, or `extract --existing` may match the wrong rows",
-                repeated.len(),
-                rows.join(", "),
-            ));
+        repeated.sort_by_key(|(_, rows)| rows[0].0);
+        let mut repeats: Vec<(usize, ImportDiagnostic)> = Vec::new();
+        for (link, rows) in &repeated {
+            for (row, index, source) in rows {
+                let others: Vec<String> = rows
+                    .iter()
+                    .filter(|(r, _, _)| r != row)
+                    .map(|(r, _, _)| r.to_string())
+                    .collect();
+                repeats.push((
+                    *row,
+                    ImportDiagnostic::new(
+                        ImportCode::RepeatedTransactionId,
+                        format!(
+                            "Row {row}: transaction id ^{link} is also on row(s) {}; \
+                             `transaction_id_column` should name a column that is unique \
+                             per transaction, or `extract --existing` may match the wrong \
+                             rows",
+                            others.join(", "),
+                        ),
+                    )
+                    .at(source.clone())
+                    .for_directive(*index),
+                ));
+            }
         }
+        repeats.sort_by_key(|(row, _)| *row);
+        result
+            .diagnostics
+            .extend(repeats.into_iter().map(|(_, d)| d));
 
-        let mut result = ImportResult::new(directives);
-        result.rows = rows;
-        for warning in warnings {
-            result = result.with_warning(warning);
-        }
         Ok(result)
     }
 
@@ -241,22 +286,7 @@ impl CsvImporter {
         // here (the engine compiles the merchant regexes).
         let engine = Self::build_rules_engine(csv_config);
         let result = self.extract_string_with_engine(content, config, &engine)?;
-
-        let entries = result
-            .directives
-            .into_iter()
-            .enumerate()
-            .map(|(i, directive)| {
-                let enrichment = Self::enrich_directive(&directive, &engine, i);
-                (directive, enrichment)
-            })
-            .collect();
-
-        let mut enriched = EnrichedImportResult::new(entries);
-        for warning in result.warnings {
-            enriched = enriched.with_warning(warning);
-        }
-        Ok(enriched)
+        Ok(result.enrich_with(|i, directive| Self::enrich_directive(directive, &engine, i)))
     }
 
     /// Build enrichment metadata for a single imported directive.
@@ -295,16 +325,23 @@ impl CsvImporter {
         amount_format: &AmountFormat,
         header_map: &HashMap<String, usize>,
         engine: &rustledger_ops::categorize::RulesEngine,
-    ) -> Result<Option<Transaction>> {
-        // Get date. No `Row N:` prefix on these errors: `parse_row`'s caller
-        // already wraps every error it returns with `Row {row_num}: {e}`, so
-        // prefixing here too produced a doubled `Row 1: Row 1: ...`.
+    ) -> std::result::Result<Transaction, RowDrop> {
+        // Get date. No `Row N:` prefix on these messages: `parse_row`'s
+        // caller adds `Row {row_num}: ` to every one it returns, so prefixing
+        // here too produced a doubled `Row 1: Row 1: ...`.
         let date_str = self
             .get_column(record, &csv_config.date_column, header_map)
-            .with_context(|| "missing date column".to_string())?;
+            .with_context(|| "missing date column".to_string())
+            .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
 
+        // A blank date is a footer, a separator or an empty line of cells:
+        // skipped, with a note, since it is also where a wrong
+        // `date_column` hides.
         if date_str.trim().is_empty() {
-            return Ok(None); // Skip empty rows
+            return Err(RowDrop::new(
+                ImportCode::BlankDate,
+                "the date cell is blank, so the row is skipped",
+            ));
         }
 
         let date = jiff::fmt::strtime::parse(&csv_config.date_format, date_str.trim())
@@ -314,7 +351,8 @@ impl CsvImporter {
                     "failed to parse date '{}' with format '{}'",
                     date_str, csv_config.date_format
                 )
-            })?;
+            })
+            .map_err(RowDrop::from_error(ImportCode::InvalidDate))?;
 
         // Get narration
         let narration = csv_config
@@ -338,7 +376,10 @@ impl CsvImporter {
         // Skip zero-amount rows by default. Users can opt out via
         // `skip_zero_amounts(false)` to preserve every source row (issue #972).
         if csv_config.skip_zero_amounts && amount == Decimal::ZERO {
-            return Ok(None);
+            return Err(RowDrop::new(
+                ImportCode::ZeroAmount,
+                "the amount is zero, and zero amounts are skipped",
+            ));
         }
 
         let final_amount = if csv_config.invert_sign {
@@ -358,21 +399,25 @@ impl CsvImporter {
         // word when the config named no currency (#2464). A row whose currency
         // nothing states is refused instead.
         let default_currency = || {
-            config
-                .currency
-                .clone()
-                .context("no currency: the row has none and the importer config sets no `currency`")
+            config.currency.clone().ok_or_else(|| {
+                RowDrop::new(
+                    ImportCode::NoCurrency,
+                    "no currency: the row has none and the importer config sets no `currency`",
+                )
+            })
         };
         let currency = match &csv_config.currency_column {
             Some(col) => {
                 let cell = self
                     .get_column(record, col, header_map)
-                    .context("failed to read configured currency column")?;
+                    .context("failed to read configured currency column")
+                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
                 let cell = cell.trim();
                 if cell.is_empty() {
                     default_currency()?
                 } else {
-                    Self::cell_currency(cell, col)?
+                    Self::cell_currency(cell, col)
+                        .map_err(RowDrop::from_error(ImportCode::InvalidCurrency))?
                 }
             }
             None => default_currency()?,
@@ -439,7 +484,8 @@ impl CsvImporter {
         if let Some(col) = &csv_config.transaction_id_column {
             let cell = self
                 .get_column(record, col, header_map)
-                .context("failed to read configured transaction id column")?;
+                .context("failed to read configured transaction id column")
+                .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
             if let Some(link) =
                 rustledger_ops::dedup::id_link(rustledger_ops::dedup::CSV_ID_LINK_PREFIX, cell)
             {
@@ -447,7 +493,7 @@ impl CsvImporter {
             }
         }
 
-        Ok(Some(txn))
+        Ok(txn)
     }
 
     /// The CSV reader every pass over a file uses, so the header that
@@ -570,14 +616,30 @@ impl CsvImporter {
     /// Build the categorization [`rustledger_ops::categorize::RulesEngine`] from
     /// a CSV config — the single source consulted by BOTH the plain
     /// (`extract`/`extract_string`) and enriched (`extract_string_enriched`)
-    /// paths. Loads, in priority order: the config's exact mappings (substring,
-    /// lowercased), its regex mappings, and the built-in merchant dictionary
+    /// paths. Loads field-aware, substring and regex mappings in that order,
+    /// followed by the built-in merchant dictionary
     /// (when `use_merchant_dict`). The `SimpleFIN` path builds its rules here
     /// too, from its entry's config. Previously the plain path used a bespoke
     /// matcher that silently skipped `regex_mappings`.
     #[must_use]
     pub fn build_rules_engine(csv_config: &CsvConfig) -> rustledger_ops::categorize::RulesEngine {
         let mut engine = rustledger_ops::categorize::RulesEngine::new();
+        for mapping in &csv_config.mapping_rules {
+            let (key, account) = &mapping.pattern_account;
+            let pattern = match mapping.mode {
+                MappingMode::Contains => RulePattern::Substring(key.to_lowercase()),
+                MappingMode::Exact => RulePattern::Exact(key.to_lowercase()),
+            };
+            engine.add_rule_for_field(
+                Rule {
+                    name: None,
+                    pattern,
+                    account: account.clone(),
+                    priority: 0,
+                },
+                mapping.field,
+            );
+        }
         engine.load_from_mappings(&csv_config.mappings);
         if !csv_config.regex_mappings.is_empty() {
             engine.load_from_regex_mappings(&csv_config.regex_mappings);
@@ -652,7 +714,7 @@ impl CsvImporter {
         csv_config: &CsvConfig,
         amount_format: &AmountFormat,
         header_map: &HashMap<String, usize>,
-    ) -> Result<Decimal> {
+    ) -> std::result::Result<Decimal, RowDrop> {
         // If we have separate debit/credit columns
         if csv_config.debit_column.is_some() || csv_config.credit_column.is_some() {
             let mut amount = Decimal::ZERO;
@@ -689,29 +751,84 @@ impl CsvImporter {
             // debit "abc" + credit "100" would import as +100, dropping the
             // true debit).
             if any_parse_failure {
-                anyhow::bail!("Failed to parse debit/credit amount");
+                return Err(RowDrop::new(
+                    ImportCode::InvalidAmount,
+                    "Failed to parse debit/credit amount",
+                ));
             }
 
             return Ok(amount);
         }
 
         // Single amount column
-        let amount_col = csv_config
-            .amount_column
-            .as_ref()
-            .context("No amount column configured")?;
+        let amount_col = csv_config.amount_column.as_ref().ok_or_else(|| {
+            RowDrop::new(ImportCode::ColumnUnreadable, "No amount column configured")
+        })?;
 
-        let amount_str = self.get_column(record, amount_col, header_map)?;
+        let amount_str = self
+            .get_column(record, amount_col, header_map)
+            .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
 
-        amount_format
-            .parse(amount_str)
-            .context("Failed to parse amount")
+        // The whole chain, so the row warning names the cell and the pattern.
+        amount_format.parse(amount_str).map_err(|e| {
+            RowDrop::new(
+                ImportCode::InvalidAmount,
+                format!("Failed to parse amount {amount_str:?}: {e:#}"),
+            )
+        })
     }
+}
+
+/// Why a row produced no transaction: a code whose status is skipped or
+/// rejected, and the message (without the `Row N:` the caller adds).
+struct RowDrop {
+    code: ImportCode,
+    message: String,
+}
+
+impl RowDrop {
+    fn new(code: ImportCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Wrap an error as a drop with `code`, its message the error's own
+    /// outermost context (what the row warning always said).
+    fn from_error(code: ImportCode) -> impl FnOnce(anyhow::Error) -> Self {
+        move |e| Self::new(code, e.to_string())
+    }
+}
+
+/// The 1-based physical line the record at `position` starts on.
+///
+/// The csv reader positions a record where it started reading it, which is
+/// before any empty lines it passed over on the way, so a record after a
+/// blank line would be placed on the blank line. The line terminators
+/// between that position and the record's first byte are counted on top.
+fn record_line(content: &str, position: &csv::Position) -> u64 {
+    let start = usize::try_from(position.byte()).unwrap_or(usize::MAX);
+    let mut extra = 0;
+    let mut rest = content.get(start..).unwrap_or_default().as_bytes();
+    while let [b'\r', b'\n', tail @ ..] | [b'\n' | b'\r', tail @ ..] = rest {
+        extra += 1;
+        rest = tail;
+    }
+    position.line() + extra
+}
+
+/// The locator of data row `row` that starts on `line`.
+fn row_source(row: usize, line: Option<u64>) -> SourceRef {
+    SourceRef::row(
+        u32::try_from(row).unwrap_or(u32::MAX),
+        line.map(|l| u32::try_from(l).unwrap_or(u32::MAX)),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use format_num_pattern::{Locale, NumberFormat};
+    use format_num_pattern::Locale;
 
     use super::*;
     use crate::config::{AmountFormat, ImporterType};
@@ -757,15 +874,24 @@ mod tests {
 
     #[test]
     fn test_parse_custom_format() {
-        let amount_format = AmountFormat::Format(NumberFormat::new("0,0,0,0.0").unwrap());
+        // Through `compile_amount_format`, as the importer builds it (the
+        // default locale is POSIX).
+        let amount_format = CsvConfig {
+            amount_format: Some("0,0,0,0.0".to_string()),
+            ..CsvConfig::default()
+        }
+        .compile_amount_format()
+        .unwrap();
 
         assert_eq!(
             amount_format.parse("1,2,3,4.0").unwrap(),
             Decimal::from(1234)
         );
 
-        assert_eq!(amount_format.parse("1,2,3,4").unwrap(), Decimal::from(1234));
-        assert_eq!(amount_format.parse("1,2,3").unwrap(), Decimal::from(123));
+        // The pattern must cover the whole cell: format_num_pattern 0.9
+        // read a cell shorter than the pattern as its prefix (`1,2,3` -> 123).
+        assert!(amount_format.parse("1,2,3,4").is_err());
+        assert!(amount_format.parse("1,2,3").is_err());
         assert!(amount_format.parse("1,2,3.0").is_err(),);
     }
 
@@ -789,7 +915,7 @@ mod tests {
 
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
         assert_eq!(result.directives.len(), 3);
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     }
 
     #[test]
@@ -852,9 +978,9 @@ mod tests {
         let result = CsvImporter.extract_string(csv, &config).unwrap();
         assert_eq!(result.directives.len(), 1);
         assert!(
-            result.warnings[0].contains("no currency"),
+            result.diagnostics[0].message.contains("no currency"),
             "{:?}",
-            result.warnings
+            result.diagnostics
         );
     }
 
@@ -998,21 +1124,48 @@ mod tests {
                    food,2024-01-16,Tea,-2.00\nrent,2024-02-15,Rent,-900\nx1,2024-02-16,Cake,-3\n";
         let result = CsvImporter.extract_string(csv, &config).unwrap();
         assert_eq!(result.directives.len(), 5);
-        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        // One diagnostic per row whose id is on another row too, each at
+        // its row and directive and naming the other rows, in row order:
+        // every such row, not the first few.
+        let repeats: Vec<(Option<SourceRef>, Option<usize>)> = result
+            .diagnostics
+            .iter()
+            .map(|d| {
+                assert_eq!(d.code, ImportCode::RepeatedTransactionId, "{d:?}");
+                (d.source.clone(), d.directive)
+            })
+            .collect();
+        assert_eq!(
+            repeats,
+            [
+                (Some(SourceRef::row(1, Some(2))), Some(0)),
+                (Some(SourceRef::row(2, Some(3))), Some(1)),
+                (Some(SourceRef::row(3, Some(4))), Some(2)),
+                (Some(SourceRef::row(4, Some(5))), Some(3)),
+            ]
+        );
         assert!(
-            result.warnings[0].starts_with(
-                "2 transaction id(s) appear on more than one row (e.g. ^csv-food on rows 1, 3)"
-            ),
+            result.diagnostics[0]
+                .message
+                .starts_with("Row 1: transaction id ^csv-food is also on row(s) 3;"),
             "{:?}",
-            result.warnings
+            result.diagnostics
+        );
+        assert!(
+            result.diagnostics[0]
+                .message
+                .contains("`transaction_id_column` should name a column that is unique"),
+            "{:?}",
+            result.diagnostics
         );
 
         // Unique ids, and blank cells, warn about nothing.
         let csv = "Kind,Date,Description,Amount\na,2024-01-15,Coffee,-4.50\n,2024-01-16,Tea,-2.00\n,2024-01-17,Cake,-3\n";
-        assert_eq!(
-            CsvImporter.extract_string(csv, &config).unwrap().warnings,
-            [] as [std::string::String; 0]
-        );
+        let diagnostics = CsvImporter
+            .extract_string(csv, &config)
+            .unwrap()
+            .diagnostics;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]
@@ -1073,18 +1226,20 @@ mod tests {
             result.directives.is_empty(),
             "malformed debit must not produce a transaction"
         );
-        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.diagnostics.len(), 1);
         assert!(
-            result.warnings[0].contains("parse"),
+            result.diagnostics[0].message.contains("parse"),
             "warning should mention parse failure: {}",
-            result.warnings[0]
+            result.diagnostics[0].message
         );
 
-        // Both blank: no warning (skipped as zero by default).
+        // Both blank: no warning, only the note that the row is skipped as
+        // zero (by default).
         let csv_blank = "Date,Description,Debit,Credit\n2024-01-15,Empty,,\n";
         let result = CsvImporter.extract_string(csv_blank, &config).unwrap();
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert!(result.warnings.is_empty(), "blank cells must not warn");
+        let codes: Vec<ImportCode> = result.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [ImportCode::ZeroAmount], "blank cells must not warn");
     }
 
     #[test]
@@ -1293,30 +1448,30 @@ More info
 2024-01-06,Full width,-4.00,\u{ff55}\u{ff53}\u{ff44}\n\
 2024-01-07,Inner space,-5.00,U SD\n";
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-        assert_eq!(result.directives.len(), 1, "{:?}", result.warnings);
-        assert_eq!(result.warnings.len(), 5, "{:?}", result.warnings);
+        assert_eq!(result.directives.len(), 1, "{:?}", result.diagnostics);
+        assert_eq!(result.diagnostics.len(), 5, "{:?}", result.diagnostics);
         assert!(
-            result.warnings[0].starts_with(
+            result.diagnostics[0].message.starts_with(
                 "Row 2: currency_column \"Currency\" is \"€\", which is not a valid commodity \
                  (commodities are upper-case, like `USD` or `EUR`)"
             ),
             "{:?}",
-            result.warnings
+            result.diagnostics
         );
         assert!(
-            result.warnings[1].starts_with("Row 3: "),
+            result.diagnostics[1].message.starts_with("Row 3: "),
             "{:?}",
-            result.warnings
+            result.diagnostics
         );
         assert!(
-            result.warnings[1].contains("\"US$\""),
+            result.diagnostics[1].message.contains("\"US$\""),
             "{:?}",
-            result.warnings
+            result.diagnostics
         );
         assert!(
-            result.warnings[2].contains("\"1USD\""),
+            result.diagnostics[2].message.contains("\"1USD\""),
             "{:?}",
-            result.warnings
+            result.diagnostics
         );
 
         // By index, the column is named by its number.
@@ -1336,9 +1491,11 @@ More info
             )
             .unwrap();
         assert!(
-            result.warnings[0].starts_with("Row 1: currency_column 3 is \"€\""),
+            result.diagnostics[0]
+                .message
+                .starts_with("Row 1: currency_column 3 is \"€\""),
             "{:?}",
-            result.warnings
+            result.diagnostics
         );
     }
 
@@ -1359,7 +1516,7 @@ More info
 2024-01-03,Tea,-1.00, Eur \n\
 2024-01-04,Juice,-2.00,usd \n";
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
         let ccy: Vec<String> = result
             .directives
             .iter()
@@ -1393,11 +1550,11 @@ More info
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
         assert!(
             result
-                .warnings
+                .diagnostics
                 .iter()
-                .any(|w| w.to_lowercase().contains("currency")),
+                .any(|w| w.message.to_lowercase().contains("currency")),
             "expected a currency-column warning, got {:?}",
-            result.warnings
+            result.diagnostics
         );
     }
 
@@ -1534,8 +1691,12 @@ not-a-date,Coffee,-5.00
         // Only the valid row should be imported
         assert_eq!(result.directives.len(), 1);
         // Should have a warning about the invalid date
-        assert_eq!(result.warnings.len(), 1);
-        assert!(result.warnings[0].contains("failed to parse date"));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(
+            result.diagnostics[0]
+                .message
+                .contains("failed to parse date")
+        );
     }
 
     #[test]
@@ -1555,9 +1716,16 @@ not-a-date,Coffee,-5.00
 ";
 
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-        // Empty date row should be silently skipped
+        // The empty-date row is skipped, and says so (#3398): it is also
+        // where a wrong `date_column` hides.
         assert_eq!(result.directives.len(), 1);
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        assert_eq!(result.diagnostics[0].code, ImportCode::BlankDate);
+        assert_eq!(
+            result.diagnostics[0].source,
+            Some(SourceRef::row(1, Some(2)))
+        );
+        assert_eq!(result.sources, [Some(SourceRef::row(2, Some(3)))]);
     }
 
     #[test]
@@ -1577,11 +1745,17 @@ not-a-date,Coffee,-5.00
 ";
 
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-        // Zero amount row should be skipped
+        // Zero amount row should be skipped, with a note at its row.
         assert_eq!(result.directives.len(), 1);
         if let Directive::Transaction(txn) = &result.directives[0] {
             assert_eq!(txn.narration.as_str(), "Valid");
         }
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        assert_eq!(result.diagnostics[0].code, ImportCode::ZeroAmount);
+        assert_eq!(
+            result.diagnostics[0].source,
+            Some(SourceRef::row(1, Some(2)))
+        );
     }
 
     #[test]
@@ -1689,16 +1863,20 @@ not-a-date,Coffee,-5.00
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
         // Row should fail with a warning
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.diagnostics.len(), 1);
         // The error propagates the "missing date column" context
-        assert!(result.warnings[0].contains("missing date column"));
+        assert!(
+            result.diagnostics[0]
+                .message
+                .contains("missing date column")
+        );
         // ...with exactly one `Row N:` prefix, not the doubled
         // `Row 1: Row 1: ...` the inner+outer prefixes used to produce.
         assert_eq!(
-            result.warnings[0].matches("Row ").count(),
+            result.diagnostics[0].message.matches("Row ").count(),
             1,
             "row prefix must not be doubled: {:?}",
-            result.warnings[0]
+            result.diagnostics[0].message
         );
     }
 
@@ -1719,8 +1897,8 @@ not-a-date,Coffee,-5.00
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
         // Row should fail with a warning
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.warnings.len(), 1);
-        assert!(result.warnings[0].contains("out of bounds"));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("out of bounds"));
     }
 
     #[test]
@@ -1744,6 +1922,7 @@ not-a-date,Coffee,-5.00
             default_expense: None,
             default_income: None,
             mappings: Vec::new(),
+            mapping_rules: Vec::new(),
             regex_mappings: Vec::new(),
             use_merchant_dict: false,
             skip_zero_amounts: true,
@@ -1765,8 +1944,8 @@ not-a-date,Coffee,-5.00
         let result = importer.extract_string(csv_content, &config).unwrap();
         // Should have warning about no amount column
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.warnings.len(), 1);
-        assert!(result.warnings[0].contains("No amount column"));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("No amount column"));
     }
 
     #[test]
@@ -2221,8 +2400,12 @@ not-a-date,Coffee,-5.00
             .unwrap();
         // One valid entry, one warning
         assert_eq!(result.entries.len(), 1);
-        assert_eq!(result.warnings.len(), 1);
-        assert!(result.warnings[0].contains("failed to parse date"));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(
+            result.diagnostics[0]
+                .message
+                .contains("failed to parse date")
+        );
     }
 
     #[test]

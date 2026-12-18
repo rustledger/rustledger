@@ -14,7 +14,12 @@
 #      masking only documented deviations by ID. Run twice: the `python` mix,
 #      and `python-average`, which weights AVERAGE booking heavily (beancount
 #      refuses AVERAGE sales, B-15, so it books an equivalent ledger the
-#      check derives: random-ledger-diff.py `lower_average`).
+#      check derives: random-ledger-diff.py `lower_average`). A third run,
+#      `tolerance`, draws the tolerance options (inferred_tolerance_default,
+#      tolerance_multiplier, infer_tolerance_from_cost) and leaves amounts for
+#      booking to find (no currency, price or cost without units, a price
+#      without its currency, quotients that do not terminate): #3413, #3414,
+#      #3421.
 #
 # A divergence fails the job, names the seed, and attaches the generated and
 # the minimized ledger (artifact + step summary). Nothing is skipped: the
@@ -148,10 +153,19 @@ jobs:
             --rledger target/release/rledger --seeds "${{ steps.seeds.outputs.python }}" \
             --mix python-average --size 300 --error-every 10 --jobs 4 --minimize-budget 900 \
             --out "$RUNNER_TEMP/out/python-average"
+      - name: Against Python beancount, tolerance options and elided amounts
+        id: python-tolerance
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bc/bin/python" -I scripts/random-ledger-diff.py python \
+            --rledger target/release/rledger --seeds "${{ steps.seeds.outputs.python }}" \
+            --mix tolerance --size 300 --error-every 10 --jobs 4 --minimize-budget 900 \
+            --out "$RUNNER_TEMP/out/python-tolerance"
       - name: Report
         if: always()
         run: |
-          for check in fastpath python python-average; do
+          for check in fastpath python python-average python-tolerance; do
             report="$RUNNER_TEMP/out/$check/report.md"
             if [ -f "$report" ]; then
               cat "$report" >> "$GITHUB_STEP_SUMMARY"

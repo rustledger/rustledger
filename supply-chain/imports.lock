@@ -817,8 +817,8 @@ user-login = "epage"
 user-name = "Ed Page"
 
 [[publisher.toml_edit]]
-version = "0.25.21+spec-1.1.0"
-when = "2026-11-25"
+version = "0.25.22+spec-1.1.0"
+when = "2026-12-17"
 user-id = 6743
 user-login = "epage"
 user-name = "Ed Page"

@@ -686,7 +686,7 @@ dependencies = [
  "postcard",
  "pulley-interpreter",
  "regalloc2",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_derive",
  "sha2 0.10.9",
@@ -1246,7 +1246,7 @@ checksum = "25234f20a3ec0a962a61770cfe39ecf03cb529a6e474ad8cff025ed497eda557"
 dependencies = [
  "bitflags 2.13.2",
  "debugid",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_derive",
  "serde_json",
@@ -2738,7 +2738,7 @@ dependencies = [
  "bumpalo",
  "hashbrown 0.17.2",
  "log",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "smallvec",
 ]
@@ -2917,9 +2917,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustix"
@@ -2982,7 +2982,7 @@ dependencies = [
  "regex",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-budget",
  "rustledger-core",
@@ -3016,7 +3016,7 @@ dependencies = [
  "proptest",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-core",
  "rustledger-proptest",
  "serde_json",
@@ -3057,7 +3057,7 @@ dependencies = [
  "rkyv",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-proptest",
  "serde",
  "serde_json",
@@ -3114,7 +3114,7 @@ version = "0.25.0"
 dependencies = [
  "jiff",
  "proptest",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-loader",
@@ -3143,7 +3143,7 @@ dependencies = [
  "regex",
  "rmp-serde",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-core",
  "rustledger-ops",
  "rustledger-parser",
@@ -3173,7 +3173,7 @@ dependencies = [
  "rkyv",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-parser",
@@ -3227,7 +3227,7 @@ dependencies = [
  "proptest",
  "regex",
  "rust_decimal",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-parser",
@@ -3255,7 +3255,7 @@ dependencies = [
  "rowan",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-core",
  "rustledger-proptest",
  "serde",
@@ -3277,7 +3277,7 @@ dependencies = [
  "rmp-serde",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-ops",
@@ -3330,7 +3330,7 @@ dependencies = [
  "regex",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-core",
  "rustledger-loader",
@@ -3384,7 +3384,7 @@ dependencies = [
  "rayon",
  "rust_decimal",
  "rust_decimal_macros",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustledger-booking",
  "rustledger-budget",
  "rustledger-core",
@@ -4110,9 +4110,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
+version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap",
  "toml_datetime",
@@ -5392,9 +5392,9 @@ dependencies = [
 
 [[package]]
 name = "zlib-rs"
-version = "0.6.9"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

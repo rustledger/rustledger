@@ -236,6 +236,7 @@ pub fn validate_balance_late(
     state: &mut LedgerState,
     bal: &Balance,
     index: usize,
+    source: Option<(rustledger_core::Span, u16)>,
     errors: &mut Vec<ValidationError>,
 ) {
     let runs = state.options.builtin_plugins;
@@ -332,6 +333,7 @@ pub fn validate_balance_late(
         unpadded
     };
     state.balance_actuals.push(crate::BalanceActual {
+        source: source.map(|(span, file_id)| (file_id, span)),
         date: bal.date,
         account: bal.account.clone(),
         currency: bal.amount.currency.clone(),

@@ -52,7 +52,27 @@ fn query(bin: &std::path::Path, file: &std::path::Path, q: &str) -> String {
         .arg(q)
         .output()
         .expect("run rledger query");
+    if !out.status.success() {
+        let check = Command::new(bin)
+            .arg("check")
+            .arg(file)
+            .output()
+            .expect("run rledger check");
+        panic!(
+            "rledger query failed: {}\ncheck stdout: {}\ncheck stderr: {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
     String::from_utf8(out.stdout).expect("utf8")
+}
+
+fn query_source(bin: &std::path::Path, source: &str, q: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("ledger.beancount");
+    std::fs::write(&file, source).expect("write ledger");
+    query(bin, &file, q)
 }
 
 #[test]
@@ -201,5 +221,89 @@ fn same_date_assertions_do_not_share_a_discrepancy() {
         rows,
         vec!["90.00 USD,10.00 USD", "120.00 USD,-20.00 USD"],
         "each assertion reports its OWN difference; got {out}",
+    );
+}
+
+#[test]
+fn same_value_assertions_use_their_source_location_in_both_orders() {
+    let bin = common::rledger_binary();
+    let cases = [
+        (
+            "2024-01-01 open Assets:Cash USD\n\
+2024-01-02 balance Assets:Cash 1 ~ 2 USD\n\
+2024-01-02 balance Assets:Cash 1 ~ 0 USD\n",
+            vec!["2,", "0,-1 USD"],
+        ),
+        (
+            "2024-01-01 open Assets:Cash USD\n\
+2024-01-02 balance Assets:Cash 1 ~ 0 USD\n\
+2024-01-02 balance Assets:Cash 1 ~ 2 USD\n",
+            vec!["0,-1 USD", "2,"],
+        ),
+    ];
+
+    for (source, expected) in cases {
+        let out = query_source(&bin, source, "SELECT tolerance, discrepancy FROM #balances");
+        let rows: Vec<_> = out.lines().skip(1).collect();
+        assert_eq!(
+            rows, expected,
+            "each tolerance keeps its own result; got {out}"
+        );
+    }
+}
+
+#[test]
+fn precision_distinct_assertions_only_report_the_failing_discrepancy() {
+    let bin = common::rledger_binary();
+    let out = query_source(
+        &bin,
+        "2024-01-01 open Assets:Cash USD\n\
+2024-01-01 open Equity:Opening USD\n\
+2024-01-01 * \"x\"\n\
+\x20\x20Assets:Cash  0.003 USD\n\
+\x20\x20Equity:Opening\n\
+2024-01-02 balance Assets:Cash  0.00 USD\n\
+2024-01-02 balance Assets:Cash  0.000 USD\n",
+        "SELECT amount, discrepancy FROM #balances",
+    );
+    let rows: Vec<_> = out.lines().skip(1).collect();
+    assert_eq!(rows, vec!["0.000 USD,", "0.000 USD,0.003 USD"], "got {out}");
+}
+
+#[test]
+fn a_single_balance_assertion_still_reports_its_discrepancy() {
+    let bin = common::rledger_binary();
+    let out = query_source(
+        &bin,
+        "2024-01-01 open Assets:Cash USD\n\
+2024-01-02 balance Assets:Cash 1 USD\n",
+        "SELECT amount, discrepancy FROM #balances",
+    );
+    assert_eq!(out.lines().nth(1), Some("1 USD,-1 USD"), "got {out}");
+}
+
+#[test]
+fn multi_currency_plugin_balances_at_one_location_keep_separate_results() {
+    let bin = common::rledger_binary();
+    let out = query_source(
+        &bin,
+        r#"plugin "beancount.plugins.check_drained"
+2024-01-01 open Assets:Cash USD, EUR
+2024-01-01 open Equity:Opening USD, EUR
+2024-01-02 * "fund"
+  Assets:Cash 10 USD
+  Assets:Cash 20 EUR
+  Equity:Opening -10 USD
+  Equity:Opening -20 EUR
+2024-01-03 close Assets:Cash
+"#,
+        "SELECT amount, discrepancy FROM #balances",
+    );
+    let mut rows: Vec<_> = out.lines().skip(1).collect();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        vec!["0 EUR,20 EUR", "0 USD,10 USD"],
+        "each plugin-generated currency assertion keeps its own discrepancy; got {out}",
     );
 }

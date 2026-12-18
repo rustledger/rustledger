@@ -212,6 +212,10 @@ pub enum ProcessError {
 /// reports NULL rather than a wrong number.
 #[derive(Debug, Clone)]
 pub struct BalanceDiscrepancy {
+    /// The source identity `(file_id, span)` of the asserted directive, when
+    /// validation received spanned input. It is the same location used to
+    /// anchor the check diagnostic.
+    pub source: Option<(u16, rustledger_core::Span)>,
     /// The `balance` directive's date.
     pub date: rustledger_core::NaiveDate,
     /// The asserted account.
@@ -1489,6 +1493,7 @@ impl crate::Directives<crate::RegularPluginsApplied> {
                 .iter()
                 .filter(|a| a.exceeds_tolerance)
                 .map(|a| BalanceDiscrepancy {
+                    source: a.source,
                     date: a.date,
                     account: a.account.clone(),
                     amount: rustledger_core::Amount::new(a.diff, a.currency.clone()),

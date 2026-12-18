@@ -79,6 +79,35 @@ fn test_balances() {
     assert!(result.len() >= 3); // At least 3 accounts
 }
 
+#[test]
+fn unspanned_balance_assertion_uses_the_value_key_fallback() {
+    let date = date(2024, 1, 2);
+    let directives = vec![Directive::Balance(rustledger_core::Balance::new(
+        date,
+        "Assets:Cash",
+        Amount::new(dec!(1), "USD"),
+    ))];
+    let mut executor = Executor::new(&directives);
+    executor.set_balance_discrepancies([rustledger_loader::BalanceDiscrepancy {
+        source: None,
+        date,
+        account: "Assets:Cash".into(),
+        amount: Amount::new(dec!(-1), "USD"),
+        asserted: dec!(1),
+    }]);
+
+    let result = executor
+        .execute(&parse("SELECT amount, discrepancy FROM #balances").unwrap())
+        .unwrap();
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Value::Amount(Amount::new(dec!(1), "USD")),
+            Value::Amount(Amount::new(dec!(-1), "USD")),
+        ]]
+    );
+}
+
 /// `SELECT *` expands to the `WILDCARD_COLUMNS` name list (mod.rs) and a
 /// parallel hand-written value-push (evaluation.rs), coupled only by a
 /// comment. This guards the two against drift: adding a name without a value
@@ -3597,13 +3626,24 @@ fn system_tables_describe_their_real_columns() {
         .expect("loads");
     let ledger = process(raw, &LoadOptions::default()).expect("processes");
     let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
-    executor.set_balance_discrepancies([(
-        date(2024, 1, 10),
-        "Assets:Bank".to_string(),
-        "USD".to_string(),
-        dec!(700),
-        Amount::new(dec!(90), "USD"),
-    )]);
+    let source = ledger
+        .directives
+        .iter()
+        .find(|spanned| {
+            matches!(
+                &spanned.value,
+                Directive::Balance(balance) if balance.date == date(2024, 1, 10)
+            )
+        })
+        .map(|spanned| (spanned.file_id, spanned.span))
+        .expect("balance source");
+    executor.set_balance_discrepancies([rustledger_loader::BalanceDiscrepancy {
+        source: Some(source),
+        date: date(2024, 1, 10),
+        account: "Assets:Bank".into(),
+        amount: Amount::new(dec!(90), "USD"),
+        asserted: dec!(700),
+    }]);
 
     // A value of `value`'s kind can sit in a column `.describe` calls
     // `declared`. NULL fits anywhere; the structured and set kinds answer to

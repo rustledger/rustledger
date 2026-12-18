@@ -2813,7 +2813,7 @@ mod account_root_tests {
             "a version-2 guest decoded version-3 options; the ABI bump is unneeded"
         );
         // Version 3 introduced the longer options; later versions keep them.
-        assert!(super::ABI_VERSION >= 3);
+        const { assert!(super::ABI_VERSION >= 3) };
     }
 
     /// `failed` never crosses the wire: a marked error encodes exactly as an

@@ -1,0 +1,1 @@
+- **CSV importer reports duplicate headers referenced by name**: a column configured by name that matches more than one header now fails with an error naming the header and its 0-based positions, and suggests the corresponding `*_column_index` setting, instead of silently using the last match (#3442).

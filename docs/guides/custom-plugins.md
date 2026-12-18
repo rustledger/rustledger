@@ -33,9 +33,16 @@ the ~50 lines of boilerplate the long-form walkthrough below covers.
 Build against the `rustledger-plugin-types` release that matches the
 `rledger` you run it under: the host checks the plugin's ABI version when it
 loads it and refuses a plugin built for another one. The current ABI is
-version 3 (`rustledger-plugin-types` 0.25), which gives plugins the ledger's
-tolerance options and lets them tell which postings booking interpolated
-(`PostingData::is_interpolated`).
+version 4. Version 3 (`rustledger-plugin-types` 0.25) gave plugins the
+ledger's tolerance options and let them tell which postings booking
+interpolated (`PostingData::is_interpolated`); version 4 lets a WASM importer
+say what became of each input row (see
+[Importer row outcomes](#importer-row-outcomes)). The version is shared by
+directive plugins and importers, so **every WASM plugin and importer built
+against an older `rustledger-plugin-types` must be rebuilt** against the
+release with ABI 4; the host refuses an older one at load, with an error
+asking for the rebuild. A directive plugin's own wire format did not change,
+so rebuilding it is all it needs.
 
 ```toml
 # Cargo.toml
@@ -294,11 +301,12 @@ pub extern "C" fn alloc(size: u32) -> *mut u8 {
 
 // ABI version export. The host checks this right after instantiation and
 // refuses to run a plugin built against an incompatible rustledger-plugin-types.
-// Must return the host's current ABI version (3; version 1 notes had no
-// tags or links, version 2 options no tolerance options).
+// Must return the host's current ABI version (4; version 1 notes had no
+// tags or links, version 2 options no tolerance options, version 3
+// importer outputs no row outcomes).
 #[no_mangle]
 pub extern "C" fn __rustledger_abi_version() -> u32 {
-    3
+    4
 }
 
 // Main plugin entry point
@@ -579,6 +587,52 @@ so it never appears in queries or printed output.
 | `severity` | `String` | `"error"` or `"warning"` |
 | `source_file` | `Option<String>` | Source file path (if known) |
 | `line_number` | `Option<u32>` | 1-based line number (if known) |
+
+## Importer Row Outcomes
+
+A WASM importer (built with `wasm_importer_main!`) returns an
+`ImporterOutput`. Since ABI 4 it can account for every input row, as the
+built-in CSV and OFX importers do, so that `rledger extract` and
+`ag-rledger` report which rows produced nothing, and why:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `directives` | `Vec<DirectiveWrapper>` | The extracted directives |
+| `sources` | `Vec<Option<SourceRef>>` | The row each directive came from, parallel to `directives`; empty when not given |
+| `diagnostics` | `Vec<ImporterDiagnostic>` | One per row skipped or rejected (and any warning about an imported row, or about the statement), each with an `ImportCode` |
+| `rows_accounted` | `bool` | Set when every row is a directive with its source or has exactly one skipped or rejected diagnostic |
+| `warnings` | `Vec<String>` | Text without a code; reported as `IMPORTER_REPORTED` |
+| `errors` | `Vec<PluginError>` | Reported as `IMPORTER_REPORTED`, with their severity and location |
+
+```rust
+use rustledger_plugin_types::{ImportCode, ImporterDiagnostic, ImporterOutput, SourceRef};
+
+let mut out = ImporterOutput::empty();
+// Row 1 of the data, on line 2 of the file, became a transaction.
+out.directives.push(transaction);
+out.sources.push(Some(SourceRef::row(1, Some(2))));
+// Row 2 could not be read.
+out.diagnostics.push(
+    ImporterDiagnostic::new(ImportCode::InvalidDate, "Row 2: bad date `2024-13-01`")
+        .at(SourceRef::row(2, Some(3))),
+);
+out.rows_accounted = true;
+```
+
+The codes and what each means are listed in
+[Importing: Reason codes](importing.md#reason-codes); the code goes over the
+wire as its string, so a code the host does not know yet is reported as
+`IMPORTER_REPORTED` with the guest's code in the message. `SourceRef::row`
+takes the 1-based data-row number (the header not counted) and the physical
+line; a statement format with numbered transactions uses
+`SourceRef::transaction(index, Some(bank_id))`.
+
+The host refuses an output whose `sources` is neither empty nor as long as
+`directives`, or a diagnostic naming a directive the output does not have.
+Without `rows_accounted`, rledger treats the result as "outcomes not
+tracked": the absence of a note does not mean nothing was skipped.
+[`examples/wasm-importer-csv-example`](https://github.com/rustledger/rustledger/tree/main/examples/wasm-importer-csv-example)
+does all of this.
 
 ## Testing Your Plugin
 

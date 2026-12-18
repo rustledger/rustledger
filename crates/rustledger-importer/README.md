@@ -129,8 +129,10 @@ realistic implementation and the macro's docs in `rustledger-plugin-types`.
 |------|-------------|
 | `Importer` | Trait for file importers — implemented by built-ins and WASM |
 | `ImporterConfig` | Per-call configuration (target account, currency, format-specific) |
-| `ImportResult` | Result containing directives and warnings |
-| `EnrichedImportResult` | Result with `(Directive, Enrichment)` pairs and warnings |
+| `ImportResult` | Directives, each one's input row (`sources`), coded `diagnostics`, and whether every row is accounted for (`coverage`) |
+| `EnrichedImportResult` | Result with `(Directive, Enrichment)` pairs and the same other fields |
+| `ImportDiagnostic` | A row skipped or rejected, a row imported with a warning, or a statement finding, with its `ImportCode` |
+| `ImportCode` / `ImportStatus` / `SourceRef` | The stable reason codes, their fixed statuses, and the row locator (re-exported from `rustledger-plugin-types`) |
 | `ImporterRegistry` | Registry; dispatches by `identify()`; loads WASM importers |
 | `OfxImporter` | Built-in OFX/QFX file importer |
 | `WasmImporter` | Host loader for WASM-implemented importers |

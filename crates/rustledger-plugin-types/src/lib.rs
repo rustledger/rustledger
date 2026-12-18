@@ -170,7 +170,14 @@ use serde::{Deserialize, Serialize};
 ///   `inferred_tolerance_default`, `tolerance_multiplier` and
 ///   `infer_tolerance_from_cost` (issue #2653). A version-2 guest cannot
 ///   decode the longer options array, and fails on every input.
-pub const ABI_VERSION: u32 = 3;
+/// - 4: [`ImporterOutput`] and [`EnrichedImporterOutput`] carry
+///   `sources`, `diagnostics` and `rows_accounted`, so a WASM importer can
+///   say which input row each directive came from and why a row produced
+///   nothing, with the codes of [`ImportCode`] (issue #3398). A version-4
+///   host cannot decode a version-3 importer's shorter output array. The
+///   version is shared by directive plugins and importers, so every WASM
+///   plugin and importer is rebuilt against this one.
+pub const ABI_VERSION: u32 = 4;
 
 /// The WASM export symbol a guest uses to advertise [`ABI_VERSION`].
 /// The `wasm_*_main!` macros emit it; the host looks it up by this
@@ -1321,20 +1328,363 @@ pub struct MetadataOutput {
     pub description: String,
 }
 
+// ----------------------------------------------------------------------------
+// Row outcomes (#3398)
+// ----------------------------------------------------------------------------
+
+/// Why an importer reports something about its input: a row it skipped or
+/// could not read, a row it imported with a warning, or something about the
+/// statement as a whole.
+///
+/// One list for every importer and for the feed conversion, so the same
+/// reason has the same code whichever path produced it (a zero amount is
+/// [`ImportCode::ZeroAmount`] from a CSV row and from a bank feed). The
+/// built-in importers, `rledger extract` (its notes and `ag-rledger`'s
+/// records), the WIT component, and WASM importers (as the string
+/// [`ImportCode::code`]) all use it. It lives here, in the crate a WASM
+/// importer builds against, so a guest names its reasons with the same
+/// list as the host.
+///
+/// - [`ImportCode::code`] is the stable name. A code is never renamed and
+///   never reused for another reason; the message that goes with it is not
+///   stable.
+/// - [`ImportCode::status`] is fixed per code, so a caller derives what
+///   happened to the row from the code alone.
+/// - Reasons will be added, so match with a wildcard arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum ImportCode {
+    /// The row is not a well-formed record of the file: a CSV row with the
+    /// wrong number of cells, or broken quoting.
+    RowMalformed,
+    /// The row's date does not parse with the configured format.
+    InvalidDate,
+    /// The row's amount (or a debit or credit cell) does not parse.
+    InvalidAmount,
+    /// The row's currency cell is not a commodity.
+    InvalidCurrency,
+    /// Nothing says what the row is denominated in: its currency cell is
+    /// blank and the importer configures no currency.
+    NoCurrency,
+    /// A column the configuration names cannot be read on this row (not in
+    /// the header, or past the row's last cell).
+    ColumnUnreadable,
+    /// The row's date cell is blank, as on a footer or a separator row.
+    BlankDate,
+    /// The row moves no money and zero amounts are skipped
+    /// (`--include-zero-amounts` keeps them).
+    ZeroAmount,
+    /// The source marks the transaction pending.
+    Pending,
+    /// The source marks the transaction as information only.
+    InformationOnly,
+    /// The transaction has no date to use.
+    NoDate,
+    /// Control characters in the row's text were replaced; the row was
+    /// imported.
+    TextNeutralized,
+    /// The row's transaction id is on another row too. The row was
+    /// imported, but dedup trusts an equal id as the same transaction.
+    RepeatedTransactionId,
+    /// Several statements state a closing balance and the import has one
+    /// account, so no balance assertion was written. The diagnostic's
+    /// count is the number of statements.
+    BalanceOmittedMultipleStatements,
+    /// The statement's closing balance lacks its amount or its date, or one
+    /// of them does not parse, so no balance assertion was written.
+    BalanceOmittedPartial,
+    /// The statement states a closing balance but no transaction was
+    /// imported, so no balance assertion was written: there is nothing for
+    /// it to prove complete.
+    BalanceOmittedNoTransactions,
+    /// The statement describes the other side of the balance sheet from
+    /// the account it is imported into, so every sign may be inverted.
+    AccountKindMismatch,
+    /// A message from an importer that gives no reason code (a WASM
+    /// importer's text warning), or a code this host does not know.
+    ImporterReported,
+}
+
+/// What happened to the row (or the statement) an [`ImportCode`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ImportStatus {
+    /// The row produced a directive; the diagnostic is a warning about it.
+    Accepted,
+    /// The row was read and deliberately not imported (a policy, such as
+    /// skipping zero amounts).
+    Skipped,
+    /// The row could not be read, so it produced nothing.
+    Rejected,
+    /// About the statement as a whole, not a row.
+    Statement,
+    /// Unknown: the importer gave text without a reason code.
+    Reported,
+}
+
+impl ImportStatus {
+    /// The status as a lower-case word (`accepted`, `skipped`,
+    /// `rejected`, `statement`, `reported`), as the WIT component reports
+    /// it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Skipped => "skipped",
+            Self::Rejected => "rejected",
+            Self::Statement => "statement",
+            Self::Reported => "reported",
+        }
+    }
+
+    /// Whether a row with this status produced nothing: it was skipped or
+    /// rejected. Every input row of a built-in importer either produced a
+    /// directive or has exactly one diagnostic with such a status.
+    #[must_use]
+    pub const fn is_row_dropped(self) -> bool {
+        matches!(self, Self::Skipped | Self::Rejected)
+    }
+}
+
+impl ImportCode {
+    /// Every code, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::RowMalformed,
+        Self::InvalidDate,
+        Self::InvalidAmount,
+        Self::InvalidCurrency,
+        Self::NoCurrency,
+        Self::ColumnUnreadable,
+        Self::BlankDate,
+        Self::ZeroAmount,
+        Self::Pending,
+        Self::InformationOnly,
+        Self::NoDate,
+        Self::TextNeutralized,
+        Self::RepeatedTransactionId,
+        Self::BalanceOmittedMultipleStatements,
+        Self::BalanceOmittedPartial,
+        Self::BalanceOmittedNoTransactions,
+        Self::AccountKindMismatch,
+        Self::ImporterReported,
+    ];
+
+    /// The stable `SCREAMING_SNAKE` name of the code. Never renamed, never
+    /// reused.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::RowMalformed => "ROW_MALFORMED",
+            Self::InvalidDate => "INVALID_DATE",
+            Self::InvalidAmount => "INVALID_AMOUNT",
+            Self::InvalidCurrency => "INVALID_CURRENCY",
+            Self::NoCurrency => "NO_CURRENCY",
+            Self::ColumnUnreadable => "COLUMN_UNREADABLE",
+            Self::BlankDate => "BLANK_DATE",
+            Self::ZeroAmount => "ZERO_AMOUNT",
+            Self::Pending => "PENDING",
+            Self::InformationOnly => "INFORMATION_ONLY",
+            Self::NoDate => "NO_DATE",
+            Self::TextNeutralized => "TEXT_NEUTRALIZED",
+            Self::RepeatedTransactionId => "REPEATED_TRANSACTION_ID",
+            Self::BalanceOmittedMultipleStatements => "BALANCE_OMITTED_MULTIPLE_STATEMENTS",
+            Self::BalanceOmittedPartial => "BALANCE_OMITTED_PARTIAL",
+            Self::BalanceOmittedNoTransactions => "BALANCE_OMITTED_NO_TRANSACTIONS",
+            Self::AccountKindMismatch => "ACCOUNT_KIND_MISMATCH",
+            Self::ImporterReported => "IMPORTER_REPORTED",
+        }
+    }
+
+    /// The code named `code`, or `None` for a name this version does not
+    /// know.
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|c| c.code() == code)
+    }
+
+    /// What happened to the row the code is about. Fixed per code.
+    #[must_use]
+    pub const fn status(self) -> ImportStatus {
+        match self {
+            Self::RowMalformed
+            | Self::InvalidDate
+            | Self::InvalidAmount
+            | Self::InvalidCurrency
+            | Self::NoCurrency
+            | Self::ColumnUnreadable => ImportStatus::Rejected,
+            Self::BlankDate
+            | Self::ZeroAmount
+            | Self::Pending
+            | Self::InformationOnly
+            | Self::NoDate => ImportStatus::Skipped,
+            Self::TextNeutralized | Self::RepeatedTransactionId => ImportStatus::Accepted,
+            Self::BalanceOmittedMultipleStatements
+            | Self::BalanceOmittedPartial
+            | Self::BalanceOmittedNoTransactions
+            | Self::AccountKindMismatch => ImportStatus::Statement,
+            Self::ImporterReported => ImportStatus::Reported,
+        }
+    }
+}
+
+impl std::fmt::Display for ImportCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// Where in the input file a directive or a diagnostic comes from.
+///
+/// Also the wire format: a WASM importer returns these in
+/// [`ImporterOutput::sources`] and [`ImporterDiagnostic::source`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceRef {
+    /// A data row of a tabular file (CSV).
+    Row {
+        /// The 1-based data-row ordinal: the header is not counted, the rows
+        /// `skip_rows` skips are. The number in a warning's `Row <n>:`.
+        /// Stable when the header changes.
+        row: u32,
+        /// The 1-based physical line the row starts on, which is what an
+        /// editor shows (a quoted cell can span lines), when known.
+        line: Option<u32>,
+    },
+    /// A transaction of a structured statement (an OFX `STMTTRN`).
+    Transaction {
+        /// The transaction's 1-based position in the file. Stable within
+        /// one file only.
+        index: u32,
+        /// The bank's id for it (an OFX `FITID`), when it gave one: the key
+        /// that is stable across downloads.
+        id: Option<String>,
+    },
+}
+
+impl SourceRef {
+    /// A data row, at `line` when known.
+    #[must_use]
+    pub const fn row(row: u32, line: Option<u32>) -> Self {
+        Self::Row { row, line }
+    }
+
+    /// A statement transaction, with the bank's id when it gave one.
+    #[must_use]
+    pub const fn transaction(index: u32, id: Option<String>) -> Self {
+        Self::Transaction { index, id }
+    }
+
+    /// The 1-based physical line, when the source has one.
+    #[must_use]
+    pub const fn line(&self) -> Option<u32> {
+        match self {
+            Self::Row { line, .. } => *line,
+            Self::Transaction { .. } => None,
+        }
+    }
+
+    /// The row ordinal or the transaction index: the number a summary
+    /// lists.
+    #[must_use]
+    pub const fn ordinal(&self) -> u32 {
+        match self {
+            Self::Row { row, .. } => *row,
+            Self::Transaction { index, .. } => *index,
+        }
+    }
+}
+
+/// A coded diagnostic as a WASM importer returns it (ABI 4).
+///
+/// `code` is an [`ImportCode::code`] string rather than the enum, so a
+/// guest built against a newer list still decodes on an older host: the
+/// host reports a code it does not know as `IMPORTER_REPORTED`, keeping the
+/// guest's code in the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImporterDiagnostic {
+    /// The reason: an [`ImportCode::code`] string.
+    pub code: String,
+    /// The row or transaction it is about; `None` for the statement as a
+    /// whole.
+    pub source: Option<SourceRef>,
+    /// The index, in the output's directives, of the directive it is about,
+    /// for a row that was imported with a warning.
+    pub directive: Option<u32>,
+    /// How many of the thing the code is about there are, when it is about
+    /// several (the statements of `BALANCE_OMITTED_MULTIPLE_STATEMENTS`).
+    pub count: Option<u32>,
+    /// What happened, for a human. Not stable.
+    pub message: String,
+}
+
+impl ImporterDiagnostic {
+    /// A diagnostic with `code` and `message`, about nothing in particular.
+    #[must_use]
+    pub fn new(code: ImportCode, message: impl Into<String>) -> Self {
+        Self {
+            code: code.code().to_string(),
+            source: None,
+            directive: None,
+            count: None,
+            message: message.into(),
+        }
+    }
+
+    /// About `source`.
+    #[must_use]
+    pub fn at(mut self, source: SourceRef) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// About the directive at `index` in the output's directives.
+    #[must_use]
+    pub const fn for_directive(mut self, index: u32) -> Self {
+        self.directive = Some(index);
+        self
+    }
+
+    /// With a count.
+    #[must_use]
+    pub const fn with_count(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
+    }
+}
+
 /// Wire-format output returned from a WASM importer's `extract`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Since ABI 4 an importer can account for every input row: each directive
+/// has its row in `sources`, and each row that produced nothing has one
+/// diagnostic in `diagnostics` whose code is skipped or rejected. Set
+/// `rows_accounted` when it does; otherwise the host reports the result as
+/// "outcomes not tracked", so a missing report never reads as "nothing was
+/// skipped".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImporterOutput {
     /// Extracted directives.
     pub directives: Vec<DirectiveWrapper>,
-    /// Warnings encountered during extraction (non-fatal).
+    /// Warnings encountered during extraction (non-fatal), as text. The
+    /// host reports each as `IMPORTER_REPORTED`; prefer `diagnostics`.
     pub warnings: Vec<String>,
     /// Fatal-but-recoverable errors (e.g. malformed individual rows
     /// the importer chose to skip rather than abort on). Distinct from
     /// `warnings` (informational) and from a WASM trap (which the host
-    /// surfaces as an `anyhow::Error`). Reuses the existing
-    /// [`PluginError`] shape so importer errors flow into the same
-    /// `LedgerError::location` path as plugin errors.
+    /// surfaces as an `anyhow::Error`). The host reports each as
+    /// `IMPORTER_REPORTED`; prefer `diagnostics`.
     pub errors: Vec<PluginError>,
+    /// The input row each directive came from, parallel to `directives`
+    /// (ABI 4). Empty when the importer does not say; otherwise exactly
+    /// as long as `directives`, with `None` for a directive no single row
+    /// produced (a balance assertion from a statement total).
+    pub sources: Vec<Option<SourceRef>>,
+    /// Coded diagnostics (ABI 4): one per row skipped or rejected, and any
+    /// warnings about an imported row or about the statement.
+    pub diagnostics: Vec<ImporterDiagnostic>,
+    /// Whether every input row is accounted for (ABI 4): it produced a
+    /// directive whose `sources` entry names it, or it has exactly one
+    /// diagnostic whose code is skipped or rejected.
+    pub rows_accounted: bool,
 }
 
 impl ImporterOutput {
@@ -1345,17 +1695,16 @@ impl ImporterOutput {
             directives,
             warnings: Vec::new(),
             errors: Vec::new(),
+            sources: Vec::new(),
+            diagnostics: Vec::new(),
+            rows_accounted: false,
         }
     }
 
     /// Empty result with no directives, no warnings, no errors.
     #[must_use]
     pub const fn empty() -> Self {
-        Self {
-            directives: Vec::new(),
-            warnings: Vec::new(),
-            errors: Vec::new(),
-        }
+        Self::new(Vec::new())
     }
 }
 
@@ -1486,7 +1835,7 @@ pub fn wasm_id_link(importer: &str, raw: &str) -> Option<String> {
 /// Wire-format output returned from a WASM importer's
 /// `extract_enriched`. Each directive is paired with per-directive
 /// categorization metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EnrichedImporterOutput {
     /// Directive–enrichment pairs, parallel to `ImporterOutput.directives`.
     pub entries: Vec<(DirectiveWrapper, EnrichmentWrapper)>,
@@ -1495,6 +1844,15 @@ pub struct EnrichedImporterOutput {
     /// Fatal-but-recoverable errors. Same semantics as
     /// [`ImporterOutput::errors`].
     pub errors: Vec<PluginError>,
+    /// The input row each entry came from, parallel to `entries` (ABI 4).
+    /// Same semantics as [`ImporterOutput::sources`].
+    pub sources: Vec<Option<SourceRef>>,
+    /// Coded diagnostics (ABI 4). Same semantics as
+    /// [`ImporterOutput::diagnostics`]; `directive` indexes `entries`.
+    pub diagnostics: Vec<ImporterDiagnostic>,
+    /// Whether every input row is accounted for (ABI 4). Same semantics as
+    /// [`ImporterOutput::rows_accounted`].
+    pub rows_accounted: bool,
 }
 
 /// Wire-format counterpart to `rustledger_ops::enrichment::Enrichment`.
@@ -2072,6 +2430,138 @@ mod tests {
         assert!(decoded.warnings[0].contains("bad date"));
     }
 
+    /// ABI 4 (#3398): `sources`, `diagnostics` and `rows_accounted` cross
+    /// the wire intact, every `SourceRef` shape included.
+    #[test]
+    fn importer_output_row_outcomes_roundtrip() {
+        let mut out = ImporterOutput::new(vec![]);
+        out.sources = vec![
+            Some(SourceRef::row(1, Some(2))),
+            Some(SourceRef::transaction(3, Some("FIT-9".to_string()))),
+            Some(SourceRef::transaction(4, None)),
+            Some(SourceRef::row(5, None)),
+            None,
+        ];
+        out.diagnostics = vec![
+            ImporterDiagnostic::new(ImportCode::InvalidDate, "bad date")
+                .at(SourceRef::row(6, Some(7))),
+            ImporterDiagnostic::new(ImportCode::TextNeutralized, "text")
+                .at(SourceRef::row(1, Some(2)))
+                .for_directive(0),
+            ImporterDiagnostic::new(ImportCode::BalanceOmittedMultipleStatements, "two")
+                .with_count(2),
+            ImporterDiagnostic {
+                code: "SOME_FUTURE_CODE".to_string(),
+                ..ImporterDiagnostic::new(ImportCode::ImporterReported, "x")
+            },
+        ];
+        out.rows_accounted = true;
+        let bytes = rmp_serde::to_vec(&out).unwrap();
+        let decoded: ImporterOutput = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.sources, out.sources);
+        assert_eq!(decoded.diagnostics, out.diagnostics);
+        assert!(decoded.rows_accounted);
+        assert!(!ImporterOutput::empty().rows_accounted);
+    }
+
+    /// The ABI bump is needed: a version-3 importer's output (the three
+    /// fields it had) does not decode as version 4's, so the host refuses
+    /// such a guest at load rather than failing on its first `extract`,
+    /// and a version-3 host could not decode version 4's longer array.
+    #[test]
+    fn importer_output_row_outcomes_break_abi_3() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct AbiThreeOutput {
+            directives: Vec<DirectiveWrapper>,
+            warnings: Vec<String>,
+            errors: Vec<PluginError>,
+        }
+        let old = rmp_serde::to_vec(&AbiThreeOutput {
+            directives: vec![],
+            warnings: vec!["w".to_string()],
+            errors: vec![],
+        })
+        .unwrap();
+        assert!(
+            rmp_serde::from_slice::<ImporterOutput>(&old).is_err(),
+            "a version-4 host decoded a version-3 importer's output; the ABI bump is unneeded"
+        );
+        let new = rmp_serde::to_vec(&ImporterOutput::empty()).unwrap();
+        assert!(
+            rmp_serde::from_slice::<AbiThreeOutput>(&new).is_err(),
+            "a version-3 host decoded a version-4 importer's output"
+        );
+        assert_eq!(super::ABI_VERSION, 4);
+    }
+
+    /// The import codes are a contract: `ag-rledger`, the WIT component and
+    /// WASM importers match on these strings. A code is never renamed or
+    /// reused, so this list only grows, and each code's status is fixed.
+    #[test]
+    fn import_codes_are_pinned() {
+        let pinned: Vec<(&str, &str)> = ImportCode::ALL
+            .iter()
+            .map(|c| (c.code(), c.status().as_str()))
+            .collect();
+        assert_eq!(
+            pinned,
+            [
+                ("ROW_MALFORMED", "rejected"),
+                ("INVALID_DATE", "rejected"),
+                ("INVALID_AMOUNT", "rejected"),
+                ("INVALID_CURRENCY", "rejected"),
+                ("NO_CURRENCY", "rejected"),
+                ("COLUMN_UNREADABLE", "rejected"),
+                ("BLANK_DATE", "skipped"),
+                ("ZERO_AMOUNT", "skipped"),
+                ("PENDING", "skipped"),
+                ("INFORMATION_ONLY", "skipped"),
+                ("NO_DATE", "skipped"),
+                ("TEXT_NEUTRALIZED", "accepted"),
+                ("REPEATED_TRANSACTION_ID", "accepted"),
+                ("BALANCE_OMITTED_MULTIPLE_STATEMENTS", "statement"),
+                ("BALANCE_OMITTED_PARTIAL", "statement"),
+                ("BALANCE_OMITTED_NO_TRANSACTIONS", "statement"),
+                ("ACCOUNT_KIND_MISMATCH", "statement"),
+                ("IMPORTER_REPORTED", "reported"),
+            ]
+        );
+        for code in ImportCode::ALL {
+            assert_eq!(ImportCode::from_code(code.code()), Some(*code));
+            assert_eq!(code.to_string(), code.code());
+        }
+        assert_eq!(ImportCode::from_code("FEED_ZERO_AMOUNT_SKIPPED"), None);
+        let dropped: Vec<&str> = ImportCode::ALL
+            .iter()
+            .filter(|c| c.status().is_row_dropped())
+            .map(|c| c.code())
+            .collect();
+        assert_eq!(
+            dropped,
+            [
+                "ROW_MALFORMED",
+                "INVALID_DATE",
+                "INVALID_AMOUNT",
+                "INVALID_CURRENCY",
+                "NO_CURRENCY",
+                "COLUMN_UNREADABLE",
+                "BLANK_DATE",
+                "ZERO_AMOUNT",
+                "PENDING",
+                "INFORMATION_ONLY",
+                "NO_DATE",
+            ]
+        );
+    }
+
+    #[test]
+    fn source_ref_line_and_ordinal() {
+        assert_eq!(SourceRef::row(4, Some(9)).line(), Some(9));
+        assert_eq!(SourceRef::row(4, Some(9)).ordinal(), 4);
+        assert_eq!(SourceRef::transaction(2, None).line(), None);
+        assert_eq!(SourceRef::transaction(2, None).ordinal(), 2);
+    }
+
     #[test]
     fn enrichment_wrapper_msgpack_roundtrip() {
         let original = EnrichmentWrapper {
@@ -2138,9 +2628,18 @@ mod tests {
             entries: vec![(dir, enr)],
             warnings: vec!["row 3 skipped".to_string()],
             errors: vec![PluginError::error("row 4 unparsable").at("/tmp/foo.csv", 4)],
+            sources: vec![Some(SourceRef::row(2, Some(3)))],
+            diagnostics: vec![
+                ImporterDiagnostic::new(ImportCode::ZeroAmount, "row 3 moves no money")
+                    .at(SourceRef::row(3, Some(4))),
+            ],
+            rows_accounted: true,
         };
         let bytes = rmp_serde::to_vec(&original).unwrap();
         let decoded: EnrichedImporterOutput = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.sources, original.sources);
+        assert_eq!(decoded.diagnostics, original.diagnostics);
+        assert!(decoded.rows_accounted);
         assert_eq!(decoded.entries.len(), 1);
         let (dir, enr) = &decoded.entries[0];
         // `directive_type` is intentionally `#[serde(skip_serializing, default)]`
@@ -2313,7 +2812,8 @@ mod account_root_tests {
             rmp_serde::from_slice::<AbiTwoOptions>(&bytes).is_err(),
             "a version-2 guest decoded version-3 options; the ABI bump is unneeded"
         );
-        assert_eq!(super::ABI_VERSION, 3);
+        // Version 3 introduced the longer options; later versions keep them.
+        assert!(super::ABI_VERSION >= 3);
     }
 
     /// `failed` never crosses the wire: a marked error encodes exactly as an

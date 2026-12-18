@@ -74,11 +74,7 @@ mod full_form {
     }
 
     fn extract_enriched(_input: ImporterInput) -> EnrichedImporterOutput {
-        EnrichedImporterOutput {
-            entries: vec![],
-            warnings: vec![],
-            errors: vec![],
-        }
+        EnrichedImporterOutput::default()
     }
 
     wasm_importer_main! {
@@ -100,8 +96,7 @@ mod with_closures {
     fn enriched_impl(_input: ImporterInput) -> EnrichedImporterOutput {
         EnrichedImporterOutput {
             entries: Vec::<(_, EnrichmentWrapper)>::new(),
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         }
     }
 
@@ -128,8 +123,7 @@ mod all_closures {
         extract: |_input: ImporterInput| ImporterOutput::empty(),
         extract_enriched: |_input: ImporterInput| EnrichedImporterOutput {
             entries: Vec::<(_, EnrichmentWrapper)>::new(),
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         },
     }
 }

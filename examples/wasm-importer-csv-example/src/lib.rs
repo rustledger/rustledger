@@ -11,8 +11,11 @@
 //! - Emits one Beancount `Transaction` per row with two postings:
 //!   `config.account` and a default expense/income account (chosen by
 //!   sign of the amount).
-//! - Surfaces parse failures as per-row warnings (best-effort import:
-//!   one bad row doesn't kill the whole statement).
+//! - Accounts for every data row (ABI 4): each transaction's row goes in
+//!   `sources`, and each row it cannot read gets one coded diagnostic
+//!   (`ROW_MALFORMED`, `INVALID_AMOUNT`) at its row, so the host can tell
+//!   which rows produced nothing, and why (best-effort import: one bad row
+//!   doesn't kill the whole statement).
 //!
 //! Production importers will typically want richer parsing — date
 //! formats, locale-aware amount parsing, mapping rules, fingerprints
@@ -38,8 +41,8 @@
 //! ```
 
 use rustledger_plugin_types::{
-    AmountData, DirectiveData, DirectiveWrapper, ImporterInput, ImporterOutput, PluginError,
-    PostingData, TransactionData, wasm_importer_main,
+    AmountData, DirectiveData, DirectiveWrapper, ImportCode, ImporterDiagnostic, ImporterInput,
+    ImporterOutput, PluginError, PostingData, SourceRef, TransactionData, wasm_importer_main,
 };
 
 /// Identify: handle any `.csv` path. Real importers often peek at the
@@ -53,49 +56,53 @@ fn identify(path: &str) -> bool {
 /// Extract: parse `input.content` as `Date,Description,Amount` CSV and
 /// emit one transaction per row.
 ///
-/// Errors during row parsing are surfaced as per-row entries in
-/// `output.errors` with severity `Warning` — the host's bridge formats
-/// these as `"warning <file>:<line>: <msg>"` and merges them into the
-/// result's warnings list. We deliberately don't abort on the first bad
-/// row: bank exports often have a trailing balance row or non-data
-/// metadata that the importer should skip rather than reject.
+/// Every data row is accounted for (ABI 4): a row that becomes a
+/// transaction has its locator in `output.sources`, parallel to the
+/// directives; a row that cannot be read gets one coded diagnostic at its
+/// locator in `output.diagnostics`. With that done, `rows_accounted` tells
+/// the host it can trust the absence of a diagnostic. We deliberately don't
+/// abort on the first bad row: bank exports often have a trailing balance
+/// row or non-data metadata that the importer should skip rather than
+/// reject.
 fn extract(input: ImporterInput) -> ImporterOutput {
-    let mut directives = Vec::new();
-    let mut errors = Vec::new();
+    let mut out = ImporterOutput::empty();
 
     let content = match std::str::from_utf8(&input.content) {
         Ok(s) => s,
         Err(e) => {
             // No directives at all if the file isn't UTF-8 — but report
-            // it as a structured error so the host can surface it
-            // through the same path as per-row errors.
-            return ImporterOutput {
-                directives,
-                warnings: vec![],
-                errors: vec![PluginError::error(format!(
-                    "file is not valid UTF-8: {e}"
-                ))],
-            };
+            // it as a structured error so the host can surface it. No row
+            // could be read, so the rows are not accounted for.
+            out.errors
+                .push(PluginError::error(format!("file is not valid UTF-8: {e}")));
+            return out;
         }
     };
 
     let default_currency = input.currency.as_deref().unwrap_or("USD");
 
     // Skip the header row. We don't validate header names — production
-    // importers should, but the example stays minimal.
+    // importers should, but the example stays minimal. An empty line is
+    // not a data row; every other line is, numbered from 1 after the
+    // header (the number a `Row <n>:` message uses), alongside its
+    // physical line (what an editor shows).
+    let mut row = 0u32;
     for (i, line) in content.lines().enumerate().skip(1) {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
+        row += 1;
         let lineno = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let source = SourceRef::row(row, Some(lineno));
 
         let Some((date, description, amount_str)) = parse_row(line) else {
-            errors.push(
-                PluginError::warning(format!(
-                    "skipping malformed row (expected 3 comma-separated fields): {line}"
-                ))
-                .at(input.path.clone(), lineno),
+            out.diagnostics.push(
+                ImporterDiagnostic::new(
+                    ImportCode::RowMalformed,
+                    format!("Row {row}: expected 3 comma-separated fields: {line}"),
+                )
+                .at(source),
             );
             continue;
         };
@@ -105,11 +112,12 @@ fn extract(input: ImporterInput) -> ImporterOutput {
         // re-format — Beancount accepts whatever the importer emits as
         // long as it's a valid decimal literal.
         if !is_decimal_literal(amount_str) {
-            errors.push(
-                PluginError::warning(format!(
-                    "skipping row with unparsable amount `{amount_str}`"
-                ))
-                .at(input.path.clone(), lineno),
+            out.diagnostics.push(
+                ImporterDiagnostic::new(
+                    ImportCode::InvalidAmount,
+                    format!("Row {row}: unparsable amount `{amount_str}`"),
+                )
+                .at(source),
             );
             continue;
         }
@@ -124,7 +132,8 @@ fn extract(input: ImporterInput) -> ImporterOutput {
         };
         let counter_amount = negate_amount(amount_str);
 
-        directives.push(DirectiveWrapper {
+        out.sources.push(Some(source));
+        out.directives.push(DirectiveWrapper {
             directive_type: String::new(),
             date: date.to_string(),
             filename: Some(input.path.clone()),
@@ -147,7 +156,7 @@ fn extract(input: ImporterInput) -> ImporterOutput {
                         price: None,
                         flag: None,
                         metadata: vec![],
-                                            span: None,
+                        span: None,
                     },
                     PostingData {
                         account: counter_account.to_string(),
@@ -159,18 +168,17 @@ fn extract(input: ImporterInput) -> ImporterOutput {
                         price: None,
                         flag: None,
                         metadata: vec![],
-                                            span: None,
+                        span: None,
                     },
                 ],
             }),
         });
     }
 
-    ImporterOutput {
-        directives,
-        warnings: vec![],
-        errors,
-    }
+    // Every data row is now a directive (with its source) or has one
+    // diagnostic, so say so.
+    out.rows_accounted = true;
+    out
 }
 
 /// Naive CSV row parser: splits on commas. Does NOT handle quoted
@@ -234,4 +242,55 @@ wasm_importer_main! {
     description: "Minimal CSV bank-statement importer (Date, Description, Amount)",
     identify: identify,
     extract: extract,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(content: &str) -> ImporterOutput {
+        extract(ImporterInput {
+            path: "statement.csv".to_string(),
+            content: content.as_bytes().to_vec(),
+            account: "Assets:Bank".to_string(),
+            currency: Some("EUR".to_string()),
+            options: std::collections::HashMap::new(),
+        })
+    }
+
+    /// Every data row is a directive with its source, or has one coded
+    /// diagnostic at its row.
+    #[test]
+    fn every_row_is_accounted_for() {
+        let out =
+            run("Date,Description,Amount\n2024-01-15,Coffee,-4.50\n\njunk\n2024-01-16,Tea,abc\n");
+        assert!(out.rows_accounted);
+        assert_eq!(out.sources, [Some(SourceRef::row(1, Some(2)))]);
+        assert_eq!(out.directives.len(), out.sources.len());
+        let diagnostics: Vec<(&str, Option<SourceRef>)> = out
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.source.clone()))
+            .collect();
+        assert_eq!(
+            diagnostics,
+            [
+                ("ROW_MALFORMED", Some(SourceRef::row(2, Some(4)))),
+                ("INVALID_AMOUNT", Some(SourceRef::row(3, Some(5)))),
+            ]
+        );
+    }
+
+    #[test]
+    fn non_utf8_is_an_error_and_rows_are_not_accounted_for() {
+        let out = extract(ImporterInput {
+            path: "statement.csv".to_string(),
+            content: vec![0xff, 0xfe],
+            account: "Assets:Bank".to_string(),
+            currency: None,
+            options: std::collections::HashMap::new(),
+        });
+        assert!(!out.rows_accounted);
+        assert_eq!(out.errors.len(), 1);
+    }
 }

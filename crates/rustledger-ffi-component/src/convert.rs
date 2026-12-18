@@ -3465,6 +3465,78 @@ pub fn import_extract(
     content: &[u8],
     config: &str,
 ) -> Result<imp::ExtractResult, String> {
+    let result = extract_native(filename, content, config)?;
+    Ok(imp::ExtractResult {
+        entries: result
+            .directives
+            .iter()
+            .map(|d| directive_from_core(d, 0, filename))
+            .collect(),
+        warnings: result.diagnostics.iter().map(extract_warning).collect(),
+    })
+}
+
+/// [`import_extract`] with every input row accounted for (WIT 5.1.0,
+/// #3398): the same extraction, with each entry's source row and every
+/// coded diagnostic.
+pub fn import_extract_outcomes(
+    filename: &str,
+    content: &[u8],
+    config: &str,
+) -> Result<imp::ExtractOutcomesResult, String> {
+    let result = extract_native(filename, content, config)?;
+    Ok(imp::ExtractOutcomesResult {
+        entries: result
+            .directives
+            .iter()
+            .map(|d| directive_from_core(d, 0, filename))
+            .collect(),
+        sources: result
+            .sources
+            .iter()
+            .map(|s| s.as_ref().and_then(source_ref))
+            .collect(),
+        diagnostics: result
+            .diagnostics
+            .iter()
+            .map(|d| imp::ImportDiagnostic {
+                code: d.code.code().to_string(),
+                status: d.status().as_str().to_string(),
+                source: d.source.as_ref().and_then(source_ref),
+                entry_index: d.directive.and_then(|i| u32::try_from(i).ok()),
+                count: d.count.and_then(|c| u32::try_from(c).ok()),
+                message: d.message.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// A row locator over the boundary. `None` only for a kind this component
+/// does not know how to say (the enum is non-exhaustive).
+fn source_ref(source: &rustledger_importer::SourceRef) -> Option<imp::SourceRef> {
+    use rustledger_importer::SourceRef;
+    match source {
+        SourceRef::Row { row, line } => Some(imp::SourceRef::Row(imp::RowSource {
+            row: *row,
+            line: *line,
+        })),
+        SourceRef::Transaction { index, id } => {
+            Some(imp::SourceRef::Transaction(imp::TransactionSource {
+                index: *index,
+                id: id.clone(),
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// The extraction both `extract` and `extract-outcomes` return, with the
+/// entry's payee rules applied. One function, so the two cannot differ.
+fn extract_native(
+    filename: &str,
+    content: &[u8],
+    config: &str,
+) -> Result<rustledger_importer::ImportResult, String> {
     let mut entry = toml_entry::ImporterEntry::from_toml_str(config).map_err(|e| e.to_string())?;
     if entry.preprocess.is_some() {
         return Err(
@@ -3508,29 +3580,26 @@ pub fn import_extract(
     // After the importer, whose account mappings matched the raw text, as
     // the CLI does.
     payee_rules.apply(&mut result.directives);
-
-    Ok(imp::ExtractResult {
-        entries: result
-            .directives
-            .iter()
-            .map(|d| directive_from_core(d, 0, filename))
-            .collect(),
-        warnings: result.warnings.into_iter().map(extract_warning).collect(),
-    })
+    Ok(result)
 }
 
-/// An import warning as the structured `error` record (severity `warning`,
-/// phase `extract`) — same diagnostic shape as every other surface, and
-/// line/field attribution can be added later without a record-shape break.
-fn extract_warning(message: String) -> wit::Error {
+/// An import diagnostic as the structured `error` record (severity
+/// `warning`, phase `extract`), the diagnostic shape of every other
+/// surface: its import code, the physical line of the CSV row it is about,
+/// and the entry it is about (WIT 5.1.0 fills the three; the fields were
+/// reserved for them in 3.5.0).
+fn extract_warning(diagnostic: &rustledger_importer::ImportDiagnostic) -> wit::Error {
     wit::Error {
-        message,
-        code: None,
+        message: diagnostic.message.clone(),
+        code: Some(diagnostic.code.code().to_string()),
         filename: None,
-        line: None,
+        line: diagnostic
+            .source
+            .as_ref()
+            .and_then(rustledger_importer::SourceRef::line),
         column: None,
         field: None,
-        entry_index: None,
+        entry_index: diagnostic.directive.and_then(|i| u32::try_from(i).ok()),
         severity: "warning".to_string(),
         phase: "extract".to_string(),
     }

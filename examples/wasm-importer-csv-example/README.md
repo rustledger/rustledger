@@ -38,8 +38,14 @@ let result = importer.extract(std::path::Path::new("statement.csv"), &config)?;
 for d in &result.directives {
     println!("{d:?}");
 }
-for w in &result.warnings {
-    eprintln!("warning: {w}");
+// Each directive's input row, parallel to `directives`.
+for (d, source) in result.directives.iter().zip(&result.sources) {
+    println!("{source:?}: {d:?}");
+}
+// One coded diagnostic per row that produced nothing (ROW_MALFORMED,
+// INVALID_AMOUNT), at its row.
+for d in &result.diagnostics {
+    eprintln!("{}: {}", d.code, d.message);
 }
 ```
 
@@ -55,10 +61,17 @@ Date,Description,Amount
 - Amounts may be signed (`-4.50`, `+2500.00`, or `2500.00`).
 - Negative amounts → debit posting against `Expenses:Unknown`.
 - Positive amounts → credit posting against `Income:Unknown`.
-- Malformed rows (wrong column count, unparsable amount) are emitted
-  as per-row warnings rather than aborting the whole import — bank
-  exports often contain trailing metadata that's better skipped than
-  rejected.
+- Malformed rows (wrong column count, unparsable amount) are reported
+  as one coded diagnostic each (`ROW_MALFORMED`, `INVALID_AMOUNT`) at
+  their row, rather than aborting the whole import — bank exports often
+  contain trailing metadata that's better skipped than rejected.
+- Every data row is accounted for (plugin ABI 4): each transaction's row
+  is in `sources`, so the importer sets `rows_accounted`, and the host
+  reports its results as complete rather than "outcomes not tracked".
+
+Built against ABI 4 (the `rustledger-plugin-types` release after 0.25): a module built
+against an older `rustledger-plugin-types` is refused by the host and must
+be rebuilt.
 
 ## Limitations
 

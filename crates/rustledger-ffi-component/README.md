@@ -11,7 +11,10 @@ version, and its doc comments say what changed in each version. 5.0.0 added
 the ledger's experimental `use_total_cost_lot_matching` option: it is reported
 in `ledger-options`, and every free `builder` / `format` function that takes
 directives back gains a `use-total-cost-lot-matching` parameter (pass the value
-`info()` reported), so a sale booked at its stated total converts back.
+`info()` reported), so a sale booked at its stated total converts back. 5.1.0
+added `importer.extract-outcomes` (every input row accounted for: each entry's
+source row and the coded diagnostics) and fills `code`, `line` and
+`entry-index` on `importer.extract`'s warnings.
 
 ## Status
 
@@ -23,7 +26,7 @@ directives back gains a `use-total-cost-lot-matching` parameter (pass the value
   + their `-file` variants, plus a stateful `session` resource), `builder`
   (create / create-batch / filter / clamp / query-entries), `util` (types /
   is-encrypted / get-account-type), `format` (source / file / entry / entries /
-  loaded), `importer` (identify / infer / extract). It imports one host
+  loaded), `importer` (identify / infer / extract / extract-outcomes). It imports one host
   interface, `host` (`decrypt`, for encrypted ledgers).
 - Exports reuse `rustledger-ffi-wasi`'s loader/query/ops logic via shared
   helpers; the core→WIT conversion lives in `src/convert.rs` (core directives

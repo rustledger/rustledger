@@ -186,7 +186,7 @@ pub(super) fn report_networth<W: Write>(
             writeln!(writer, "]")?;
         }
         OutputFormat::Text => {
-            writeln!(writer, "Net Worth Over Time ({})", period.as_str())?;
+            writeln!(writer, "Net Worth Over Time ({period})")?;
             writeln!(writer, "{}", "=".repeat(60))?;
             writeln!(writer)?;
 

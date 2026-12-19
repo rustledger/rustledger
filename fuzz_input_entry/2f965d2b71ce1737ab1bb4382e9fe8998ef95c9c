@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-1","postings":[{"account":"AseBrok","units":{"number":"09223372036854775808.0","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"125.","total":"03055"},"currency":"SD"}}]}

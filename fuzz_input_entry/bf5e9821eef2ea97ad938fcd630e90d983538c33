@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-2-1","postings":[{"account":"r","units":{"number":"000044169795","currency":"uV"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"6244444444444444446401","total":"10"},"currency":"","date":""}}]}

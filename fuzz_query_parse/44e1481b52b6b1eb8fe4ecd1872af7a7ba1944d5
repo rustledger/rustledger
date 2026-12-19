@@ -1,0 +1,2 @@
+SELECT 
+(B(	Bac(d) OVER (PARTITION BY ac                  te)

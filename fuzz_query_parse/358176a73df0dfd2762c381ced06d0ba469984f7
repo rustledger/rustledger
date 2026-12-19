@@ -1,0 +1,1 @@
+SELECT(B OVER (PARTITION BY at ORDER BY d, (

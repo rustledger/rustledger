@@ -1,2 +1,0 @@
-
-	SELECT(z OVER (PARTITION BY acco ORDER BY d) c

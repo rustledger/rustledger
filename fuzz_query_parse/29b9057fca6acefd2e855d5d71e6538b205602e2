@@ -1,0 +1,2 @@
+SELECT * FROM (SELECT * FROM (SELECT *+++(2-
+INSERD 𪻪𪻪

@@ -1,0 +1,1 @@
+SELECT type, id, date, year, mth, y, lename, lo, name, no, location, g, payee, natkon, gs, links, posr, month, ype, id, date, year, mth, day, ft, r, qme, linlag, esc, posice, meta, accounts, ey FROM POSTINGS

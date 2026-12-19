@@ -1,2 +1,0 @@
-SELECT d OVER (ORDER BY d_
-		

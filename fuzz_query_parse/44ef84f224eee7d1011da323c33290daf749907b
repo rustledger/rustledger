@@ -1,1 +1,0 @@
-SELECT oun OVER (PARTITION BY acc						,	*,		tPRINTI0S,	*,	*				,			*	,	*,									,)

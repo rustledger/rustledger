@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
 use rustledger_core::{Amount, Directive, Posting, Transaction};
-use rustledger_ops::categorize::{Rule, RulePattern};
+use rustledger_ops::categorize::{Rule, RuleDirection, RulePattern};
 use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -429,18 +429,19 @@ impl CsvImporter {
         let posting = Posting::new(&config.account, amount);
 
         // Create balancing posting (auto-interpolated)
-        // Negative amounts = money leaving account = expenses
-        // Positive amounts = money entering account = income
-        let default_contra = if final_amount < Decimal::ZERO {
-            csv_config
+        // Outflows (money leaving the account) go to expenses, inflows to
+        // income. The sign→direction rule is `RuleDirection::from_signed_amount`,
+        // the same one direction-aware rules match on, so a rule and the default
+        // never disagree on a row's direction.
+        let default_contra = match RuleDirection::from_signed_amount(final_amount) {
+            RuleDirection::Outflow => csv_config
                 .default_expense
                 .as_deref()
-                .unwrap_or("Expenses:Unknown")
-        } else {
-            csv_config
+                .unwrap_or("Expenses:Unknown"),
+            RuleDirection::Inflow => csv_config
                 .default_income
                 .as_deref()
-                .unwrap_or("Income:Unknown")
+                .unwrap_or("Income:Unknown"),
         };
         // Borrow the matched account (or the default) as `&str` — no per-row
         // `String` allocation when a rule doesn't match.

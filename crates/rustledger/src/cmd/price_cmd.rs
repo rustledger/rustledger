@@ -131,14 +131,21 @@ pub struct PriceArgs {
     /// with `-f`; ignored otherwise.
     #[arg(short = 'C', long, requires = "file")]
     pub clobber: bool,
+
+    /// Exit with status 1 if any requested price fetch ultimately fails.
+    #[arg(long)]
+    pub fail_on_fetch_error: bool,
 }
+
+/// An error that prevents the price command from running exits with status 2.
+pub const ERROR_EXIT_CODE: u8 = 2;
 
 /// Run the price command, writing fetched prices to stdout.
 ///
 /// Thin wrapper over [`run_with_writer`] for the synchronous `rledger`
 /// binary; `ag-rledger` calls `run_with_writer` with a buffer so the
 /// emitted `price` directives can be captured into an envelope.
-pub fn run(args: &PriceArgs, price_config: &PriceConfig) -> Result<()> {
+pub fn run(args: &PriceArgs, price_config: &PriceConfig) -> Result<u8> {
     let mut stdout = io::stdout().lock();
     run_with_writer(args, price_config, &mut stdout, None, &mut io::stderr())
 }
@@ -210,7 +217,7 @@ pub fn run_with_writer<W: Write>(
     out: &mut W,
     warnings: Option<&mut dyn Diagnostics>,
     err_out: &mut dyn Write,
-) -> Result<()> {
+) -> Result<u8> {
     use crate::cmd::price::cache::{PriceCache, cache_key};
 
     let err_out = &mut Messages::new(err_out, warnings);
@@ -235,10 +242,11 @@ pub fn run_with_writer<W: Write>(
     } else {
         None
     };
+    let mut fetch_failures = 0;
 
     // Handle --list-sources
     if args.list_sources {
-        return list_sources(&registry, out);
+        return list_sources(&registry, out).map(|()| 0);
     }
 
     // Build symbol mapping from CLI args
@@ -390,7 +398,7 @@ pub fn run_with_writer<W: Write>(
                 );
             }
         }
-        return Ok(());
+        return Ok(0);
     }
 
     if args.verbose {
@@ -411,13 +419,14 @@ pub fn run_with_writer<W: Write>(
             price_config.effective_default_source(),
             price_config.effective_use_default_source(),
             date,
-        );
+        )
+        .map(|()| 0);
     }
 
     // Handle --source-cmd (ad-hoc external command)
     // This is placed after symbol discovery so -f flag works with --source-cmd
     if let Some(cmd) = &args.source_cmd {
-        return run_with_external_command(
+        run_with_external_command(
             args,
             cmd,
             &symbols_to_fetch,
@@ -427,7 +436,9 @@ pub fn run_with_writer<W: Write>(
             &existing_prices,
             out,
             err_out,
-        );
+            &mut fetch_failures,
+        )?;
+        return Ok(u8::from(args.fail_on_fetch_error && fetch_failures > 0));
     }
 
     // Fetch prices
@@ -536,6 +547,7 @@ pub fn run_with_writer<W: Write>(
                     symbol,
                     &cached,
                     quote_declared.then_some(effective_currency.as_str()),
+                    &mut fetch_failures,
                 )?;
                 continue;
             }
@@ -641,9 +653,10 @@ pub fn run_with_writer<W: Write>(
                         symbol,
                         &response,
                         quote_declared.then_some(effective_currency.as_str()),
+                        &mut fetch_failures,
                     )?;
                 }
-                Err(e) => fetch_failed(err_out, args.verbose, symbol, &e),
+                Err(e) => fetch_failed(err_out, args.verbose, symbol, &e, &mut fetch_failures),
             }
         }
     }
@@ -653,7 +666,7 @@ pub fn run_with_writer<W: Write>(
         c.save();
     }
 
-    Ok(())
+    Ok(u8::from(args.fail_on_fetch_error && fetch_failures > 0))
 }
 
 /// Build the merged commodity-to-source mapping used during fetch.
@@ -1045,6 +1058,7 @@ fn emit_price(
     symbol: &str,
     response: &crate::cmd::price::PriceResponse,
     declared: Option<&str>,
+    fetch_failures: &mut usize,
 ) -> Result<()> {
     // The label rule is the ledger text's: only `-b` output is labeled with
     // the declared quote. The plain form is display and keeps printing the
@@ -1055,7 +1069,7 @@ fn emit_price(
         match price_label(response, declared) {
             Ok(label) => label,
             Err(e) => {
-                fetch_failed(err_out, args.verbose, symbol, &e);
+                fetch_failed(err_out, args.verbose, symbol, &e, fetch_failures);
                 return Ok(());
             }
         }
@@ -1065,7 +1079,7 @@ fn emit_price(
     if args.beancount
         && let Err(e) = check_beancount_currency(&label, response, declared)
     {
-        fetch_failed(err_out, args.verbose, symbol, &e);
+        fetch_failed(err_out, args.verbose, symbol, &e, fetch_failures);
         return Ok(());
     }
     write_price(
@@ -1139,7 +1153,9 @@ fn fetch_failed(
     verbose: bool,
     symbol: &str,
     e: &dyn std::fmt::Display,
+    fetch_failures: &mut usize,
 ) {
+    *fetch_failures += 1;
     let diagnostic = Diagnostic {
         code: Some(warning_codes::PRICE_FETCH_FAILED.to_string()),
         ..Diagnostic::message(format!("Failed to fetch {symbol}: {e:#}"))
@@ -1168,6 +1184,7 @@ fn run_with_external_command<W: Write>(
     existing_prices: &HashSet<(String, String, NaiveDate)>,
     handle: &mut W,
     err_out: &mut Messages<'_>,
+    fetch_failures: &mut usize,
 ) -> Result<()> {
     use crate::cmd::price::external::ExternalCommandSource;
 
@@ -1277,9 +1294,10 @@ fn run_with_external_command<W: Write>(
                         symbol,
                         &response,
                         quote_declared.then_some(effective_currency.as_str()),
+                        fetch_failures,
                     )?;
                 }
-                Err(e) => fetch_failed(err_out, args.verbose, symbol, &e),
+                Err(e) => fetch_failed(err_out, args.verbose, symbol, &e, fetch_failures),
             }
         }
     }

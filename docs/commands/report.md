@@ -763,7 +763,10 @@ Amounts are not converted at prices: each currency and commodity is summed in it
 
 ```bash
 rledger report ledger.beancount stats
+rledger report ledger.beancount stats -f json
 ```
+
+`-f json` prints one object and `-f csv` prints `key,value` rows, both with the same keys in this order: `transactions`, `postings`, `accounts`, `commodities`, `balance_assertions`, `prices`, `pads`, `events`, `notes`, `documents`, `queries`, `custom`, `total_directives`, `first_date`, `last_date`. The dates are `null` (JSON) or empty (CSV) when the ledger has no transactions.
 
 Output:
 

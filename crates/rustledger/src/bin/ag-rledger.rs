@@ -1734,11 +1734,16 @@ fn build_report(
         Some("networth") => Ok(Report::Networth {
             period: match string_flag(req, "period", Some("p")) {
                 Some(raw) => {
-                    <rustledger::cmd::report_cmd::NetworthPeriod as clap::ValueEnum>::from_str(
-                        &raw, false,
-                    )
-                    .map_err(|_| {
-                        invalid_enum("period", &raw, &["daily", "weekly", "monthly", "yearly"])
+                    use clap::ValueEnum as _;
+                    use rustledger::cmd::report_cmd::NetworthPeriod;
+                    NetworthPeriod::from_str(&raw, false).map_err(|_| {
+                        let names: Vec<String> = NetworthPeriod::value_variants()
+                            .iter()
+                            .filter_map(NetworthPeriod::to_possible_value)
+                            .map(|p| p.get_name().to_string())
+                            .collect();
+                        let allowed: Vec<&str> = names.iter().map(String::as_str).collect();
+                        invalid_enum("period", &raw, &allowed)
                     })?
                 }
                 None => rustledger::cmd::report_cmd::NetworthPeriod::default(),

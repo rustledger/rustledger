@@ -74,6 +74,48 @@ fn report_stats_json_includes_counts_and_transaction_dates() {
 }
 
 #[test]
+fn report_stats_json_and_csv_share_one_key_order() {
+    let file = write_ledger(ONE_TRANSACTION);
+    let json = run_rledger(file.path(), "json");
+    let csv = run_rledger(file.path(), "csv");
+
+    let json_keys: Vec<&str> = json
+        .trim()
+        .trim_matches(|c| c == '{' || c == '}')
+        .split(',')
+        .map(|field| field.split(':').next().unwrap().trim_matches('"'))
+        .collect();
+    let csv_keys: Vec<&str> = csv
+        .lines()
+        .skip(1)
+        .map(|row| row.split(',').next().unwrap())
+        .collect();
+
+    assert_eq!(json_keys, csv_keys);
+    assert_eq!(
+        csv_keys,
+        [
+            "transactions",
+            "postings",
+            "accounts",
+            "commodities",
+            "balance_assertions",
+            "prices",
+            "pads",
+            "events",
+            "notes",
+            "documents",
+            "queries",
+            "custom",
+            "total_directives",
+            "first_date",
+            "last_date",
+        ]
+    );
+    assert!(csv.ends_with("first_date,2024-01-02\nlast_date,2024-01-02\n"));
+}
+
+#[test]
 fn report_stats_csv_has_key_value_rows_and_empty_dates_without_transactions() {
     let file = write_ledger(EMPTY_LEDGER);
     let output = run_rledger(file.path(), "csv");

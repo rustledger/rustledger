@@ -798,7 +798,9 @@ fn py_to_decimal(q: &PyNum, a: &PyNum, b: &PyNum) -> Option<Decimal> {
 /// `ROUND_HALF_EVEN`): `{{T}}` and `{a # b}` in
 /// `booking_full.convert_costspec_to_cost`, `@@` in the parser's
 /// `Builder.posting`, an interpolated `{}` cost or `@` price in
-/// `booking_full.interpolate_group`. (rustledger diverges on purpose for the
+/// `booking_full.interpolate_group`, and units solved there through a price or
+/// a per-unit cost (`weight / price.number`, #3452). (rustledger diverges on
+/// purpose for the
 /// interpolated `@` price, whose inexact quotient keeps
 /// [`checked_div_python_scale`]'s extra digit so its posting still weighs
 /// back to the total it was solved from; see `rustledger_booking`'s

@@ -2569,7 +2569,24 @@ fn interpolate_inner(
         // in. Beancount agrees on both halves: `HOOL {300.00 USD}` against
         // `-600.00 USD` yields a bare `2 HOOL`, and gains a `.00` only once
         // some other posting establishes a HOOL scale.
-        let Some(quotient) = residual.checked_div(multiplier) else {
+        //
+        // Divided as beancount divides it (`weight / price.number`, or by the
+        // per-unit cost, in `booking_full.interpolate_group`), with `py_div`:
+        // Python's 28 significant digits, half to even (#3452). Every other
+        // per-unit number booking derives by division already does (#2652);
+        // this one was missed. The digit matters when the grid rounds next:
+        // `859.65 / 0.2666666666666666666666666667` is
+        // `3223.687499999999999999999999597…`, which beancount's 28 digits
+        // make the tie `3223.687500000000000000000000` and the `0.001` grid
+        // then books as `3223.688`, where `rust_decimal`'s 29th digit kept it
+        // below the tie and booked `3223.687`. Unlike the interpolated `@`
+        // price above, which keeps the extra digit on purpose, a solved units
+        // number is not left unbalanced by the 28th digit: with a grid it is
+        // quantized anyway, and without one the exact balance check allows a
+        // solved number half its own last place (#3421). `None` covers
+        // division by zero, overflow, and a nonzero quotient a `Decimal`
+        // could hold only as zero.
+        let Some(quotient) = rustledger_core::py_div(residual, multiplier) else {
             return Err(InterpolationError::Unrepresentable {
                 currency: weight_currency,
             });

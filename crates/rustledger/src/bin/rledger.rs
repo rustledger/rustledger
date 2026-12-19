@@ -557,7 +557,7 @@ fn main() -> ExitCode {
                 config.effective_price_fail_on_fetch_error(profile_ref);
             match rustledger::cmd::price_cmd::run(&args.price_args, &config.price) {
                 Ok(code) => ExitCode::from(code),
-                Err(e) => exit_with_error(&e, 1),
+                Err(e) => exit_with_error(&e, rustledger::cmd::price_cmd::ERROR_EXIT_CODE),
             }
         }
         Commands::Config { args } => match rustledger::cmd::config_cmd::run(&args) {

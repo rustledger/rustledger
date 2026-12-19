@@ -1559,6 +1559,23 @@ fn extract_and_price_warnings_are_coded_records() {
     assert_eq!(code, 1, "{env}");
     assert_eq!(env["ok"], true, "fetch failure is a warning result: {env}");
     assert_eq!(env["exit_code"], 1, "{env}");
+
+    let (code, env, _) = run_in_with(
+        dir,
+        &[
+            "price",
+            "AAPL",
+            "--date",
+            "notadate",
+            "--fail-on-fetch-error",
+        ],
+        &[],
+    );
+    // ag-rledger uses exit 1 for command errors; its envelope distinguishes
+    // those from answered results such as PRICE_FETCH_FAILED above.
+    assert_eq!(code, 1, "{env}");
+    assert_eq!(env["ok"], false, "{env}");
+    assert_eq!(env["error"]["code"], "COMMAND_FAILED", "{env}");
 }
 
 /// #2566: an `importers.toml` that does not parse costs the run its payee

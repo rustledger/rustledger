@@ -41,6 +41,8 @@ rledger price [OPTIONS] [SYMBOL]...
 | `--clear-cache` | Clear the price cache before fetching |
 | `-v, --verbose` | Show verbose output |
 
+Price source settings belong under `[price]`; command behavior settings such as `fail_on_fetch_error` belong under `[commands.price]`.
+
 ## Fetch failure exit status (`--fail-on-fetch-error`)
 
 By default, failed fetches remain warnings and the command exits successfully. Pass `--fail-on-fetch-error` (or set `fail_on_fetch_error = true` under `[commands.price]` in config) to exit with status 1 if any requested symbol ends without a price after its full fallback chain. Existing-price skips do not count as failures. A price refused by `-b` currency validation does count. The command finishes the whole batch and writes successful quotes before deciding the status, so status 1 can come with partial price output on stdout. `--dry-run` and `--list-sources` ignore this setting.

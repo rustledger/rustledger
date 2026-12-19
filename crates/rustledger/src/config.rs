@@ -329,9 +329,17 @@ pub struct ProfileConfig {
     #[serde(default)]
     pub output: OutputConfig,
 
-    /// Command settings for this profile.
+    /// Price command settings for this profile.
     #[serde(default)]
-    pub commands: CommandsConfig,
+    pub commands: ProfileCommandsConfig,
+}
+
+/// Command settings supported by profiles.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileCommandsConfig {
+    /// Price command settings.
+    pub price: PriceCommandConfig,
 }
 
 /// Command-specific configuration.

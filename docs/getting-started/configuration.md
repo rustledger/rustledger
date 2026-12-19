@@ -73,7 +73,7 @@ format = "text"
 
 [commands.price]
 # Exit 1 after the batch if any requested price fetch ultimately failed.
-fail_on_fetch_error = true
+fail_on_fetch_error = false
 
 # Profiles for different ledgers
 [profiles.personal]
@@ -81,6 +81,7 @@ file = "~/finances/personal.beancount"
 
 [profiles.business]
 file = "~/finances/business.beancount"
+
 [profiles.business.commands.price]
 fail_on_fetch_error = false # override the command-wide setting for this profile
 

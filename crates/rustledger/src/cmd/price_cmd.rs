@@ -137,6 +137,9 @@ pub struct PriceArgs {
     pub fail_on_fetch_error: bool,
 }
 
+/// An error that prevents the price command from running exits with status 2.
+pub const ERROR_EXIT_CODE: u8 = 2;
+
 /// Run the price command, writing fetched prices to stdout.
 ///
 /// Thin wrapper over [`run_with_writer`] for the synchronous `rledger`

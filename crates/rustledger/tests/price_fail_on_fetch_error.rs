@@ -18,34 +18,54 @@ fn run(dir: &Path, args: &[&str]) -> Output {
 const COMMAND: &str = "sh -c 'if [ \"$1\" = BAD ]; then exit 1; else echo 150.00 USD; fi' sh";
 
 #[test]
-fn failures_are_opt_in_and_successful_quotes_are_written_before_status_one() {
+fn test_price_fail_on_fetch_error_default_preserves_success_exit() {
     let dir = tempfile::tempdir().unwrap();
-    let base = [
-        "price",
-        "AAPL",
-        "BAD",
-        "--source-cmd",
-        COMMAND,
-        "--date",
-        "2024-01-01",
-        "--no-cache",
-    ];
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "AAPL",
+            "BAD",
+            "--source-cmd",
+            COMMAND,
+            "--date",
+            "2024-01-01",
+            "--no-cache",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("AAPL: 150.00 USD"));
+}
 
-    let default = run(dir.path(), &base);
-    assert_eq!(default.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&default.stdout).contains("AAPL: 150.00 USD"));
-
-    let mut fail = base.to_vec();
-    fail.push("--fail-on-fetch-error");
-    let result = run(dir.path(), &fail);
+#[test]
+fn test_price_fail_on_fetch_error_partial_success_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "AAPL",
+            "BAD",
+            "--source-cmd",
+            COMMAND,
+            "--date",
+            "2024-01-01",
+            "--no-cache",
+            "--fail-on-fetch-error",
+        ],
+    );
     assert_eq!(result.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(stdout.contains("AAPL: 150.00 USD"), "{stdout}");
     assert!(!stdout.contains("BAD:"), "{stdout}");
+}
 
+#[test]
+fn test_price_fail_on_fetch_error_existing_price_skip_exits_0() {
+    let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("priced.beancount");
     std::fs::write(&file, "2024-01-01 price AAPL 10 USD\n").unwrap();
-    let skipped = run(
+    let result = run(
         dir.path(),
         &[
             "price",
@@ -60,9 +80,13 @@ fn failures_are_opt_in_and_successful_quotes_are_written_before_status_one() {
             "--fail-on-fetch-error",
         ],
     );
-    assert_eq!(skipped.status.code(), Some(0));
+    assert_eq!(result.status.code(), Some(0));
+}
 
-    let refused = run(
+#[test]
+fn test_price_fail_on_fetch_error_beancount_refusal_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
         dir.path(),
         &[
             "price",
@@ -76,12 +100,12 @@ fn failures_are_opt_in_and_successful_quotes_are_written_before_status_one() {
             "--fail-on-fetch-error",
         ],
     );
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(refused.stdout.is_empty());
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
 }
 
 #[test]
-fn fallback_chain_counts_only_after_every_configured_source_fails() {
+fn test_price_fail_on_fetch_error_fallback_only_counts_exhaustion() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
@@ -140,7 +164,7 @@ source = ["bad_first", "bad_last"]
 }
 
 #[test]
-fn config_and_profile_control_failure_status_and_inspection_modes_ignore_it() {
+fn test_price_fail_on_fetch_error_config_and_profile_override() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
@@ -166,16 +190,99 @@ fn config_and_profile_control_failure_status_and_inspection_modes_ignore_it() {
 
     personal.push("--fail-on-fetch-error");
     assert_eq!(run(dir.path(), &personal).status.code(), Some(1));
+}
 
-    let mut missing_file = base.to_vec();
-    missing_file.extend(["--file", "missing.beancount", "--fail-on-fetch-error"]);
-    assert_eq!(run(dir.path(), &missing_file).status.code(), Some(2));
+#[test]
+fn test_price_fail_on_fetch_error_missing_file_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "BAD",
+            "--source-cmd",
+            "sh -c 'exit 1' sh",
+            "--date",
+            "2024-01-01",
+            "--no-cache",
+            "--file",
+            "missing.beancount",
+            "--fail-on-fetch-error",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
 
-    let mut dry_run = base.to_vec();
-    dry_run.extend(["--fail-on-fetch-error", "--dry-run"]);
-    assert_eq!(run(dir.path(), &dry_run).status.code(), Some(0));
+#[test]
+fn test_price_fail_on_fetch_error_invalid_config_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[commands.price\n").unwrap();
+    let result = run(dir.path(), &["price", "AAPL", "--fail-on-fetch-error"]);
+    assert_eq!(result.status.code(), Some(2));
+}
 
-    let mut list_sources = base.to_vec();
-    list_sources.extend(["--fail-on-fetch-error", "--list-sources"]);
-    assert_eq!(run(dir.path(), &list_sources).status.code(), Some(0));
+#[test]
+fn test_price_fail_on_fetch_error_invalid_date_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "AAPL",
+            "--date",
+            "notadate",
+            "--fail-on-fetch-error",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn test_price_fail_on_fetch_error_empty_source_command_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
+        dir.path(),
+        &["price", "AAPL", "--source-cmd", "", "--fail-on-fetch-error"],
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn test_price_fail_on_fetch_error_dry_run_exits_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "BAD",
+            "--source-cmd",
+            "sh -c 'exit 1' sh",
+            "--date",
+            "2024-01-01",
+            "--no-cache",
+            "--fail-on-fetch-error",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+}
+
+#[test]
+fn test_price_fail_on_fetch_error_list_sources_exits_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "BAD",
+            "--source-cmd",
+            "sh -c 'exit 1' sh",
+            "--date",
+            "2024-01-01",
+            "--no-cache",
+            "--fail-on-fetch-error",
+            "--list-sources",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
 }

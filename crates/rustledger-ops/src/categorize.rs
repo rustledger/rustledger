@@ -64,6 +64,20 @@ pub enum RuleDirection {
     Inflow,
 }
 
+impl RuleDirection {
+    /// Determine the direction represented by a signed amount.
+    ///
+    /// Negative amounts are outflows; zero and positive amounts are inflows.
+    #[must_use]
+    pub fn from_signed_amount(signed_amount: Decimal) -> Self {
+        if signed_amount < Decimal::ZERO {
+            Self::Outflow
+        } else {
+            Self::Inflow
+        }
+    }
+}
+
 /// Pattern types for matching.
 #[derive(Debug)]
 pub enum RulePattern {
@@ -132,6 +146,7 @@ impl RulesEngine {
     /// Add a rule constrained to a text field and, optionally, amount direction.
     ///
     /// A missing direction matches both outflows and inflows.
+    /// Rules are inserted after all rules with higher or equal priority.
     pub fn add_rule_for_field_and_direction(
         &mut self,
         rule: Rule,
@@ -215,12 +230,11 @@ impl RulesEngine {
         narration: &str,
         signed_amount: Decimal,
     ) -> Option<RuleMatch> {
-        let direction = if signed_amount < Decimal::ZERO {
-            RuleDirection::Outflow
-        } else {
-            RuleDirection::Inflow
-        };
-        self.categorize_inner(payee, narration, Some(direction))
+        self.categorize_inner(
+            payee,
+            narration,
+            Some(RuleDirection::from_signed_amount(signed_amount)),
+        )
     }
 
     fn categorize_inner(
@@ -401,6 +415,51 @@ mod tests {
         // Substring doesn't match exact
         let result = engine.categorize(None, "rent payment");
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_rule_direction_from_signed_amount() {
+        assert_eq!(
+            RuleDirection::from_signed_amount(Decimal::new(-1, 0)),
+            RuleDirection::Outflow
+        );
+        assert_eq!(
+            RuleDirection::from_signed_amount(Decimal::ZERO),
+            RuleDirection::Inflow
+        );
+        assert_eq!(
+            RuleDirection::from_signed_amount(Decimal::new(1, 0)),
+            RuleDirection::Inflow
+        );
+        assert_eq!(
+            RuleDirection::from_signed_amount("-0.00".parse().unwrap()),
+            RuleDirection::Inflow
+        );
+    }
+
+    #[test]
+    fn test_categorize_without_sign_skips_directional_rules() {
+        let mut engine = RulesEngine::new();
+        let rule = |account: &str| Rule {
+            name: None,
+            pattern: RulePattern::Exact("juniper supply".into()),
+            account: account.into(),
+            priority: 0,
+        };
+        engine.add_rule_for_field_and_direction(
+            rule("Expenses:Supplies"),
+            RuleField::Payee,
+            Some(RuleDirection::Outflow),
+        );
+        engine.add_rule_for_field(rule("Expenses:General"), RuleField::Payee);
+
+        assert_eq!(
+            engine
+                .categorize(Some("Juniper Supply"), "")
+                .unwrap()
+                .account,
+            "Expenses:General"
+        );
     }
 
     #[test]

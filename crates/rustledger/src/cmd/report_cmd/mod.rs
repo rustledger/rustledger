@@ -127,6 +127,33 @@ impl OutputFormat {
     }
 }
 
+/// Net worth report grouping period.
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+pub enum NetworthPeriod {
+    /// Group by calendar day.
+    Daily,
+    /// Group by ISO week.
+    Weekly,
+    /// Group by calendar month.
+    #[default]
+    Monthly,
+    /// Group by calendar year.
+    Yearly,
+}
+
+impl NetworthPeriod {
+    /// Return the CLI spelling of this period.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+            Self::Yearly => "yearly",
+        }
+    }
+}
+
 /// Available report types.
 #[derive(Subcommand, Debug)]
 pub enum Report {
@@ -208,7 +235,7 @@ pub enum Report {
     Networth {
         /// Group by period (daily, weekly, monthly, yearly)
         #[arg(short, long, default_value = "monthly")]
-        period: String,
+        period: NetworthPeriod,
         /// Filter to specific currency (e.g., USD, EUR)
         #[arg(short, long)]
         currency: Option<String>,
@@ -1129,7 +1156,7 @@ fn render<W: io::Write>(
                 balance_input,
                 &loaded.account_types,
                 &display_context,
-                period,
+                *period,
                 currency.as_deref(),
                 account.as_deref(),
                 *no_zero,
@@ -1144,7 +1171,7 @@ fn render<W: io::Write>(
             commodities::report_commodities(directives, format, writer)?;
         }
         Report::Stats => {
-            stats::report_stats(directives, file, writer)?;
+            stats::report_stats(directives, file, format, writer)?;
         }
         Report::Prices { commodity } => {
             prices::report_prices(directives, commodity.as_deref(), format, writer)?;

@@ -117,6 +117,60 @@ fn each_iso_week_carries_its_own_running_total() {
     );
 }
 
+/// Omitting `--period` keeps the documented monthly default.
+#[test]
+fn omitted_period_defaults_to_monthly() {
+    let bin = common::rledger_binary();
+    let f = write_fixture(YEAR_BOUNDARY);
+    let path = f.path().to_str().unwrap();
+    let csv = run(&bin, &["report", path, "networth", "--format", "csv"]);
+
+    assert!(csv.contains("2024-01"), "monthly default:\n{csv}");
+    assert!(csv.contains("2024-12"), "monthly default:\n{csv}");
+}
+
+/// The CLI rejects values outside the documented periods instead of silently
+/// rendering monthly buckets.
+#[test]
+fn unknown_period_is_rejected_with_allowed_values() {
+    let bin = common::rledger_binary();
+    let f = write_fixture(YEAR_BOUNDARY);
+    let output = Command::new(bin)
+        .args([
+            "report",
+            f.path().to_str().unwrap(),
+            "networth",
+            "--period",
+            "quarterly",
+        ])
+        .output()
+        .expect("run rledger");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for period in ["daily", "weekly", "monthly", "yearly"] {
+        assert!(stderr.contains(period), "missing {period} in:\n{stderr}");
+    }
+}
+
+/// All documented periods remain accepted.
+#[test]
+fn all_documented_periods_are_accepted() {
+    let bin = common::rledger_binary();
+    let f = write_fixture(YEAR_BOUNDARY);
+    let path = f.path().to_str().unwrap();
+
+    for period in ["daily", "weekly", "monthly", "yearly"] {
+        let csv = run(
+            &bin,
+            &[
+                "report", path, "networth", "--period", period, "--format", "csv",
+            ],
+        );
+        assert!(csv.lines().count() > 1, "{period} produced no rows:\n{csv}");
+    }
+}
+
 /// The other periods are unaffected — they use calendar fields with no
 /// week-year mismatch, and the fix must not disturb them.
 #[test]

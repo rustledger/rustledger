@@ -397,6 +397,76 @@ fn test_build_report_args_file_after_report_name() {
     assert!(after["result"]["data"].is_array(), "{after}");
 }
 
+const NETWORTH_PERIOD_LEDGER: &str = r#"2024-01-01 open Assets:Cash USD
+2024-01-01 open Equity:Opening USD
+2024-01-02 * "January"
+  Assets:Cash 1 USD
+  Equity:Opening -1 USD
+2024-02-02 * "February"
+  Assets:Cash 1 USD
+  Equity:Opening -1 USD
+"#;
+
+#[test]
+fn report_networth_rejects_unknown_period() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(tmp.path(), "networth.beancount", NETWORTH_PERIOD_LEDGER);
+    let (code, envelope) = run(&[
+        "report",
+        "networth",
+        file.to_str().unwrap(),
+        "--period",
+        "quarterly",
+    ]);
+
+    assert_ne!(code, 0, "{envelope}");
+    assert_eq!(envelope["ok"], false, "{envelope}");
+    assert!(
+        envelope
+            .to_string()
+            .contains("daily, weekly, monthly, yearly"),
+        "{envelope}"
+    );
+}
+
+#[test]
+fn report_networth_accepts_all_documented_periods() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(tmp.path(), "networth.beancount", NETWORTH_PERIOD_LEDGER);
+
+    for period in ["daily", "weekly", "monthly", "yearly"] {
+        let (code, envelope) = run(&[
+            "report",
+            "networth",
+            file.to_str().unwrap(),
+            "--period",
+            period,
+            "--format",
+            "csv",
+        ]);
+        assert_eq!(code, 0, "{period}: {envelope}");
+        assert_eq!(envelope["ok"], true, "{period}: {envelope}");
+    }
+}
+
+#[test]
+fn report_networth_defaults_to_monthly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(tmp.path(), "networth.beancount", NETWORTH_PERIOD_LEDGER);
+    let (code, envelope) = run(&[
+        "report",
+        "networth",
+        file.to_str().unwrap(),
+        "--format",
+        "csv",
+    ]);
+
+    assert_eq!(code, 0, "{envelope}");
+    let stdout = envelope["result"]["stdout"].as_str().unwrap_or_default();
+    assert!(stdout.contains("2024-01"), "{envelope}");
+    assert!(stdout.contains("2024-02"), "{envelope}");
+}
+
 #[test]
 fn report_balances_returns_json_data() {
     let tmp = tempfile::tempdir().unwrap();

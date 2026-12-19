@@ -87,6 +87,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | F-1 | Alignment with wide characters | F | pads by code points, or leaves the line | aligns by display width | #2852, §19 | `tests/format_display_width.rs` | yes |
 | F-2 | One canonical form | O | realigns amounts, keeps the rest | drops `,` separators and unary `+`, normalizes header spacing and cost braces | #1262 | `tests/format_compat.rs` `REQUIRED_FIXTURES` | yes |
 | F-3 | Dated `balance` and `price` lines | O | aligned with postings, widening the column | not aligned | §19 | none | yes |
+| F-4 | A booked total-cost lot whose total does not divide evenly by its units (<span v-pre>`3 ABC {{100 EUR}}`</span>), printed by BQL `PRINT` | F | the per-unit cost, rounded (`{33.33333333333333333333333333 EUR, 2023-01-01}`) | the total (<span v-pre>`{{100 EUR, 2023-01-01}}`</span>), the same lot read back | #3462, #3382, §18 | `test_print_uneven_total_cost_reads_back` | yes |
 
 ### Booking
 
@@ -955,6 +956,16 @@ Two consequences:
   semantic differential counts such a ledger as this deviation.
 
 Pinned by `crates/rustledger-loader/tests/exact_lot_total_test.rs`.
+
+Printing such a lot (BQL `PRINT`, or any caller of the core printer that
+hands it booked directives) writes its total, <span v-pre>`{{100 EUR, 2023-01-01}}`</span>, where beancount's printer writes the
+rounded per-unit cost. Read back, the per-unit form is a different lot: it
+weighs `99.99999999999999999999999999 EUR`, so a transaction with whole-number
+amounts fails `check` (`E3001 … residual -1E-26 EUR`), and with a tolerance it
+passes but its lot's total is no longer the written one. The total form books
+the same lot again (#3462). A lot whose per-unit cost times its units is the
+total exactly prints per-unit, as beancount prints it. beancount never meets
+the zero-tolerance case, because it rejects the purchase.
 
 The semantic differential compares numbers to 20 significant digits, so
 the digits where the two part (21 to 28) are guarded by

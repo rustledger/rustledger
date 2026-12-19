@@ -421,7 +421,10 @@ fn test_query_prints_every_digit_of_the_quotients() {
 /// `PRINT` renders the booked transactions with every digit of the quotients
 /// and the elided legs rledger interpolated exactly (beancount books those
 /// three legs at `-999.9999999999999999999999999 USD` twice and
-/// `-4901.185000000000000000000001 USD`).
+/// `-4901.185000000000000000000001 USD`). A lot whose per-unit cost times its
+/// units is not its total prints as the total, the form that reads back as
+/// the same lot (#3462); beancount prints the rounded per-unit cost
+/// (`{333.3333333333333333333333333 USD, 2024-01-05}`).
 #[test]
 fn test_print_renders_every_digit_of_the_quotients() {
     let file = write_ledger();
@@ -440,13 +443,13 @@ fn test_print_renders_every_digit_of_the_quotients() {
         [
             "Assets:X       3 X @ 3.3333333333333333333333333333 USD",
             "Assets:Bank  -10 USD",
-            "Assets:Stock    3 Y {3.333333333333333333333333333 USD, 2024-01-03}",
+            "Assets:Stock    3 Y {{10 USD, 2024-01-03}}",
             "Assets:Bank   -10 USD",
             "Assets:X            3 HOOL @ 333.3333333333333333333333333 USD",
             "Assets:Bank  -1000.00 USD",
-            "Assets:Stock         3 Z {333.3333333333333333333333333 USD, 2024-01-05}",
+            "Assets:Stock         3 Z {{1000.00 USD, 2024-01-05}}",
             "Assets:Bank   -1000.00 USD",
-            "Assets:Stock       17.125 ACME {286.2005839416058394160583942 USD, 2024-01-06}",
+            "Assets:Stock       17.125 ACME {{4901.18500 USD, 2024-01-06}}",
             "Assets:Bank   -4901.18500 USD",
         ]
     );

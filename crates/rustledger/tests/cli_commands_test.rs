@@ -623,6 +623,121 @@ fn test_check_with_lint_transfers_emits_warning_but_succeeds() {
     );
 }
 
+/// Two transactions whose first postings are `a` on `Assets:A` and `b` on
+/// `Assets:B`, each balanced against its own expense account, so the ledger
+/// itself is valid even for amounts near the decimal range (#3457 shapes).
+fn transfer_candidate_ledger(a: &str, b: &str, currency: &str) -> String {
+    format!(
+        "2024-01-01 open Assets:A\n\
+         2024-01-01 open Assets:B\n\
+         2024-01-01 open Expenses:X\n\
+         2024-01-01 open Expenses:Y\n\
+         \n\
+         2024-01-15 * \"Transfer\"\n  \
+         Assets:A  {a} {currency}\n  \
+         Expenses:X\n\
+         \n\
+         2024-01-15 * \"Transfer\"\n  \
+         Assets:B  {b} {currency}\n  \
+         Expenses:Y\n"
+    )
+}
+
+/// Run `lint transfers` and `check --lint transfers` on a ledger and assert
+/// both exit 0 and report no transfer pair.
+fn assert_no_transfer_pair(ledger: &str) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("ledger.bean");
+    std::fs::write(&path, ledger).unwrap();
+
+    let output = Command::new(common::rledger_binary())
+        .args(["lint", "transfers", "--format", "json"])
+        .arg(&path)
+        .output()
+        .expect("run rledger lint transfers");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "lint transfers must exit 0. stdout: {stdout} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !stdout.contains("xfer-"),
+        "lint transfers paired the legs:\n{ledger}\n{stdout}"
+    );
+
+    let output = Command::new(common::rledger_binary())
+        .args(["check", "--lint", "transfers", "-f", "json"])
+        .arg(&path)
+        .output()
+        .expect("run rledger check --lint transfers");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "check --lint transfers must exit 0. stdout: {stdout} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !stdout.contains("LINT-XFER"),
+        "check --lint transfers paired the legs:\n{ledger}\n{stdout}"
+    );
+}
+
+/// Two inflows (or two outflows) are not a transfer (#3457).
+#[test]
+fn test_lint_transfers_same_sign_legs_not_paired() {
+    assert_no_transfer_pair(&transfer_candidate_ledger("0.002", "0.003", "BTC"));
+    assert_no_transfer_pair(&transfer_candidate_ledger("-0.002", "-0.003", "BTC"));
+}
+
+/// Zero legs are not a transfer (#3457).
+#[test]
+fn test_lint_transfers_zero_legs_not_paired() {
+    assert_no_transfer_pair(&transfer_candidate_ledger("0", "0", "EUR"));
+}
+
+/// Legs whose sum overflows mean no pair, not a panic (#3457: exit 101).
+#[test]
+fn test_lint_transfers_overflowing_legs_do_not_panic() {
+    let big = "50000000000000000000000000000";
+    assert_no_transfer_pair(&transfer_candidate_ledger(big, big, "USD"));
+}
+
+/// The fix keeps real pairs: an outflow and the matching inflow still pair
+/// in both commands.
+#[test]
+fn test_lint_transfers_opposite_legs_still_paired() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("ledger.bean");
+    std::fs::write(&path, transfer_candidate_ledger("-0.002", "0.002", "BTC")).unwrap();
+
+    let output = Command::new(common::rledger_binary())
+        .args(["lint", "transfers"])
+        .arg(&path)
+        .output()
+        .expect("run rledger lint transfers");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("0.002 BTC") && stdout.contains("Assets:A → Assets:B"),
+        "expected the A → B pair, got: {stdout}"
+    );
+
+    let output = Command::new(common::rledger_binary())
+        .args(["check", "--lint", "transfers", "-f", "json"])
+        .arg(&path)
+        .output()
+        .expect("run rledger check --lint transfers");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("0.002 BTC Assets:A → Assets:B"),
+        "expected LINT-XFER for the A → B pair, got: {stdout}"
+    );
+}
+
 #[test]
 fn test_query_version() {
     let output = Command::new(common::rledger_binary())

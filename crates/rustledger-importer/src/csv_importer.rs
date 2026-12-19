@@ -116,8 +116,9 @@ impl CsvImporter {
         let mut reader = Self::reader(content, csv_config);
 
         // Build column name to index map from headers
-        let header_map: HashMap<String, usize> = Self::read_header(&mut reader, csv_config)?
-            .unwrap_or_default()
+        let headers = Self::read_header(&mut reader, csv_config)?.unwrap_or_default();
+        Self::check_duplicate_column_names(&headers, csv_config)?;
+        let header_map: HashMap<String, usize> = headers
             .into_iter()
             .enumerate()
             .map(|(i, h)| (h, i))
@@ -535,6 +536,64 @@ impl CsvImporter {
         Self::read_header(&mut Self::reader(content, csv_config), csv_config)
     }
 
+    /// Reject duplicate headers only when a configured column refers to them
+    /// by name. Unreferenced duplicate headers are harmless, and index-based
+    /// configuration remains unambiguous.
+    fn check_duplicate_column_names(headers: &[String], csv_config: &CsvConfig) -> Result<()> {
+        if !csv_config.has_header {
+            return Ok(());
+        }
+
+        // Keyed by the setting name users write (`importers.toml` key, and
+        // the `--<key>` CLI flag), so the error can name the setting to fix.
+        let columns = [
+            ("date_column", Some(&csv_config.date_column)),
+            ("narration_column", csv_config.narration_column.as_ref()),
+            ("payee_column", csv_config.payee_column.as_ref()),
+            ("amount_column", csv_config.amount_column.as_ref()),
+            ("debit_column", csv_config.debit_column.as_ref()),
+            ("credit_column", csv_config.credit_column.as_ref()),
+            ("currency_column", csv_config.currency_column.as_ref()),
+            (
+                "secondary_date_column",
+                csv_config.secondary_date.as_ref().map(|s| &s.column),
+            ),
+            (
+                "transaction_id_column",
+                csv_config.transaction_id_column.as_ref(),
+            ),
+        ];
+
+        for (key, spec) in columns {
+            let Some(ColumnSpec::Name(name)) = spec else {
+                continue;
+            };
+
+            let positions: Vec<usize> = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, header)| (header == name).then_some(index))
+                .collect();
+
+            if let [first, ..] = positions[..]
+                && positions.len() > 1
+            {
+                let listed = positions
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                anyhow::bail!(
+                    "{key} {name:?} matches more than one column of the CSV header \
+                     (0-based positions {listed}); give the 0-based index of the one \
+                     you mean instead, e.g. {key} = {first}"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
     /// Misconfigurations of `transaction_id_column` caught once, up front,
     /// with a message naming the key, rather than as one context-free warning
     /// per row followed by "no transactions were extracted" (or, worse, as
@@ -914,6 +973,64 @@ mod tests {
         let result = CsvImporter.extract_string(csv_content, &config).unwrap();
         assert_eq!(result.directives.len(), 3);
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    }
+
+    #[test]
+    fn test_extract_duplicate_header_by_name_is_an_error() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank:Checking")
+            .currency("EUR")
+            .date_column("Date")
+            .narration_column("Description")
+            .amount_column("Amount")
+            .date_format("%Y-%m-%d")
+            .build()
+            .unwrap();
+        let csv = "Date,Description,Amount,Currency,Amount,Balance\n2024-01-02,Coffee,-3.50,EUR,0.00,96.50\n";
+        let err = CsvImporter.extract_string(csv, &config).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "amount_column \"Amount\" matches more than one column of the CSV header \
+             (0-based positions 2, 4); give the 0-based index of the one you mean \
+             instead, e.g. amount_column = 2"
+        );
+    }
+
+    #[test]
+    fn test_extract_duplicate_header_by_index_is_allowed() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank:Checking")
+            .currency("EUR")
+            .date_column("Date")
+            .narration_column("Description")
+            .amount_column_index(2)
+            .date_format("%Y-%m-%d")
+            .build()
+            .unwrap();
+        let csv = "Date,Description,Amount,Currency,Amount,Balance\n2024-01-02,Coffee,-3.50,EUR,0.00,96.50\n";
+        let result = CsvImporter.extract_string(csv, &config).unwrap();
+        assert_eq!(result.directives.len(), 1);
+        let Directive::Transaction(txn) = &result.directives[0] else {
+            panic!("expected a transaction");
+        };
+        let amount = txn.postings[0].amount().unwrap();
+        assert_eq!(amount.number.to_string(), "-3.50");
+    }
+
+    #[test]
+    fn test_extract_unreferenced_duplicate_headers_are_allowed() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank:Checking")
+            .currency("EUR")
+            .date_column("Date")
+            .narration_column("Description")
+            .amount_column("Amount")
+            .date_format("%Y-%m-%d")
+            .build()
+            .unwrap();
+        let csv = "Date,Description,Amount,Note,Note\n2024-01-02,Coffee,-3.50,first,second\n";
+        let result = CsvImporter.extract_string(csv, &config).unwrap();
+        assert_eq!(result.directives.len(), 1);
     }
 
     #[test]

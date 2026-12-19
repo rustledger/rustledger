@@ -491,6 +491,50 @@ lines\",-1,USD,h
     );
 }
 
+/// A malformed amount is a rejected row, never imported as another number
+/// (#3459): each of these cells used to import silently (`"12,34"` as 1234,
+/// `1x2` as 12, `(-3)` and `-3 CR` as 3, the last one rounded).
+#[test]
+fn test_csv_extract_malformed_amount_is_a_row_error() {
+    let text = "\
+Date,Description,Amount
+2024-01-15,Good,\"1,234.56\"
+2024-01-16,Decimal comma,\"12,34\"
+2024-01-17,Letter,1x2
+2024-01-18,Mixed separators,\"1.2,3\"
+2024-01-19,Parens and minus,(-3)
+2024-01-20,Minus and CR,-3 CR
+2024-01-21,Too precise,1.00000000000000000000000000001
+2024-01-22,Also good,(5.00)
+";
+    let config = ImporterConfig::csv()
+        .account("Assets:Bank")
+        .currency("USD")
+        .date_column("Date")
+        .narration_column("Description")
+        .amount_column("Amount")
+        .build()
+        .unwrap();
+    let result = CsvImporter.extract_string(text, &config).unwrap();
+    let row = |row, line| Some(SourceRef::row(row, Some(line)));
+    assert_eq!(
+        codes(&result),
+        (2..=7)
+            .map(|r| ("INVALID_AMOUNT", row(r, r + 1)))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .all(|d| d.status() == ImportStatus::Rejected),
+        "{:?}",
+        result.diagnostics
+    );
+    assert_eq!(result.sources, [row(1, 2), row(8, 9)]);
+    assert_eq!(result.dropped_rows().count(), 6);
+}
+
 /// A column the config names that the file lacks is unreadable on every
 /// row: each row is rejected once with `COLUMN_UNREADABLE`.
 #[test]

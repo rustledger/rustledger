@@ -897,7 +897,11 @@ use crate::types::{Error, LedgerOptions};
 /// a units number solved through a price or a per-unit cost is divided to 28
 /// significant digits, as beancount does, where it kept a 29th, so a grid can
 /// round it the other way.
-pub const CACHE_VERSION: u32 = 183;
+/// v184: loader v95, unchanged; a `Ledger`'s errors and booked directives
+/// move (#3460): a transaction whose residual is zero only because a product
+/// was rounded is reported (`E3001`), and an elided posting solved from such a
+/// residual is a booking error, where it was filled as zero and dropped.
+pub const CACHE_VERSION: u32 = 184;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

@@ -87,10 +87,18 @@ The `importers.toml` file is searched for automatically in these locations (firs
 
 ### Amount formats
 
-By default amounts are read with a `.` decimal point. Grouping characters and
-currency symbols are dropped, and a leading `-`, parentheses (`(12.34)`), a
-trailing `-` (`7.00-`) or a `DR` / `CR` suffix give the sign. That covers
-`1,234.56`, `$1,234.56`, `-4.50` and `5.00 DR`, whatever their width.
+By default amounts are read with a `.` decimal point and `,` grouping. A
+currency symbol (`$`, `€`, a three-letter code such as `USD`) is dropped, and
+a leading `-`, parentheses (`(12.34)`), a trailing `-` (`7.00-`) or a `DR` /
+`CR` suffix give the sign. That covers `1,234.56`, `$1,234.56`, `-4.50` and
+`5.00 DR`, whatever their width.
+
+A cell has to be exactly one number. Grouping comes in groups of three (or the
+Indian `1,23,456`), there is at most one sign (so `(-3)` and `-3 CR` are
+refused), nothing else may be left over, and a value too precise to hold
+exactly is refused rather than rounded. A cell that breaks any of these is a
+row error (`INVALID_AMOUNT`), never imported as some other number: `12,34`
+read with the default settings is refused, not imported as 1234.
 
 For a comma decimal (`1.234,56`, `-4,50`), set the locale. `--auto` infers it
 from the file.
@@ -109,16 +117,16 @@ So the German pattern is `#,##0.00` with `amount_locale = "de_DE"`, not
 
 | Cell         | default    | `de_DE`    | `#,##0.00` | `###,##0.00` |
 | ------------ | ---------- | ---------- | ---------- | ------------ |
-| `1,234.56`   | 1234.56    | 1.23456 ✗  | 1234.56    | no match     |
-| `  1,234.56` | 1234.56    | 1.23456 ✗  | no match   | 1234.56      |
-| ` -1,234.56` | -1234.56   | -1.23456 ✗ | no match   | -1234.56     |
-| `-1,234.56`  | -1234.56   | -1.23456 ✗ | no match   | no match     |
-| `5.00`       | 5.00       | 500 ✗      | no match   | no match     |
-| `    5.00`   | 5.00       | 500 ✗      | 5.00       | no match     |
-| `1.234,56`   | 1.23456 ✗  | 1234.56    | no match   | no match     |
+| `1,234.56`   | 1234.56    | refused    | 1234.56    | no match     |
+| `  1,234.56` | 1234.56    | refused    | no match   | 1234.56      |
+| ` -1,234.56` | -1234.56   | refused    | no match   | -1234.56     |
+| `-1,234.56`  | -1234.56   | refused    | no match   | no match     |
+| `5.00`       | 5.00       | refused    | no match   | no match     |
+| `    5.00`   | 5.00       | refused    | 5.00       | no match     |
+| `1.234,56`   | refused    | 1234.56    | no match   | no match     |
 
-(✗: the separators read the other way round. Pick the setting that matches
-your file.)
+(refused: the cell is not a number with that locale's separators, and the row
+is reported as an error. Pick the setting that matches your file.)
 
 A pattern only suits columns whose cells all have the same width, such as a
 right-aligned, space-padded column. A normal CSV export, where `5.00` and

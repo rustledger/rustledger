@@ -183,6 +183,25 @@ pub enum InterpolationError {
         /// The units, unsigned.
         units: Decimal,
     },
+
+    /// The residual a number would be solved from is not zero, but below
+    /// `1e-28`, the smallest positive `Decimal`, so it would be solved as a
+    /// zero nobody wrote (#3460). It comes from a weight that is a product
+    /// `Decimal` had to round (`0.000000000000000001 BTC @ 0.00000000001 EUR`
+    /// weighs `1E-29 EUR`). Beancount fills the elided posting with that
+    /// `-1E-29 EUR`; rledger cannot hold it, and refuses rather than round a
+    /// non-zero value to zero, the rule a written number already follows
+    /// (#3229).
+    #[error(
+        "the {currency} amount this transaction leaves to interpolate is below 1e-28, the \
+         smallest number a decimal holds, so it would be filled in as 0 {currency}; write the \
+         posting's amount, or denominate the commodity in larger units (thousands, millions) \
+         so the weights are larger"
+    )]
+    ResidualUnderflow {
+        /// The currency whose residual underflowed.
+        currency: Currency,
+    },
 }
 
 impl InterpolationError {
@@ -208,7 +227,8 @@ impl InterpolationError {
             | Self::AmbiguousInferredCostCurrency { .. }
             | Self::DoesNotBalance { .. }
             | Self::Unrepresentable { .. }
-            | Self::PerUnitCostUnderflow { .. } => None,
+            | Self::PerUnitCostUnderflow { .. }
+            | Self::ResidualUnderflow { .. } => None,
         }
     }
 }
@@ -303,6 +323,42 @@ fn accumulate_residual(
             unrepresentable.insert(currency.clone());
         }
     }
+}
+
+/// Add `shortfall` (a weight's exact value less the rounded one summed into
+/// the residual) to `currency`'s entry in `rounded` (#3460).
+fn note_rounding(
+    rounded: &mut Vec<(Currency, bigdecimal::BigDecimal)>,
+    currency: &Currency,
+    shortfall: bigdecimal::BigDecimal,
+) {
+    match rounded.iter_mut().find(|(c, _)| c == currency) {
+        Some((_, sum)) => *sum += shortfall,
+        None => rounded.push((currency.clone(), shortfall)),
+    }
+}
+
+/// Refuse to solve a number from `currency`'s residual when it is zero only
+/// because a product was rounded (#3460): the exact residual is the rounded
+/// one plus `rounded`'s shortfall, so a zero residual with a non-zero
+/// shortfall is a non-zero value below `Decimal`'s `1e-28` floor. Solving
+/// from it would write a zero the arithmetic does not give, which the #3229
+/// rule forbids for a number the user wrote (`1E-32 USD`).
+fn refuse_underflowed_residual(
+    rounded: &[(Currency, bigdecimal::BigDecimal)],
+    currency: &Currency,
+    residual: Decimal,
+) -> Result<(), InterpolationError> {
+    let underflowed = residual.is_zero()
+        && rounded
+            .iter()
+            .any(|(c, shortfall)| c == currency && !bigdecimal::Zero::is_zero(shortfall));
+    if underflowed {
+        return Err(InterpolationError::ResidualUnderflow {
+            currency: currency.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// The missing-amount posting indices for each weight currency, in the order
@@ -1544,10 +1600,11 @@ impl Rollback {
     /// Whether interpolation left the transaction exactly as it was handed
     /// in (it solved, wrote, appended and removed nothing) and found every
     /// currency's residual to be exactly zero in `rust_decimal`, with none
-    /// out of its range.
+    /// out of its range and no weight a product `rust_decimal` rounded
+    /// (#3460).
     ///
     /// That is the fast tier of the balance check
-    /// ([`crate::calculate_residual`] all zero) on the transaction as it
+    /// ([`crate::residual_is_zero`]) on the transaction as it
     /// now stands, found as a by-product: with nothing written,
     /// interpolation's residual IS that sum, posting by posting in the same
     /// order through the same weights (`cost_weight`, and the price product
@@ -1559,7 +1616,7 @@ impl Rollback {
     /// refused, so it is never `true` here; one whose cost currency cannot be
     /// told contributes nothing to either sum.
     ///
-    /// The late validator skips its own `calculate_residual` for such a
+    /// The late validator skips its own `residual_is_zero` for such a
     /// transaction when booking hands it this verdict
     /// ([`crate::BookingRecord`]); in debug builds it still recomputes and
     /// asserts agreement (`validate_transaction_balance`).
@@ -1757,6 +1814,10 @@ fn interpolate_inner(
     let mut residuals = Residuals::default();
     // Currencies whose running residual left `rust_decimal`'s range (#1863).
     let mut unrepresentable: std::collections::HashSet<Currency> = std::collections::HashSet::new();
+    // Per currency, how far the exact weights are from the rounded ones
+    // summed into `residuals`, for each product `Decimal` had to round
+    // (#3460). Empty, and unallocated, for every ordinary transaction.
+    let mut rounded: Vec<(Currency, bigdecimal::BigDecimal)> = Vec::new();
     let mut missing_by_currency = MissingByCurrency::default();
     let mut unassigned_missing: smallvec::SmallVec<[usize; 2]> = smallvec::SmallVec::new();
 
@@ -1858,9 +1919,11 @@ fn interpolate_inner(
                 // the SAME `CostNumber` ladder `calculate_residual` uses — so
                 // interpolation and the balance residual can no longer disagree
                 // (the rule: cost beats price; else price; else units).
-                let Ok(cost_contribution) = crate::cost_weight::<Decimal>(posting, amount, || {
-                    inferred_cost_currency.clone()
-                }) else {
+                let Ok((cost_contribution, shortfall)) =
+                    crate::cost_weight_noting_rounding(posting, amount, || {
+                        inferred_cost_currency.clone()
+                    })
+                else {
                     // This posting's weight is out of range. Mark the
                     // currency the weight WOULD have been denominated in —
                     // marking `amount.currency` instead would leave the
@@ -1883,6 +1946,9 @@ fn interpolate_inner(
                     // — see the `tolerances` comment above for why (Python
                     // beancount with default `infer_tolerance_from_cost =
                     // false`).
+                    if let Some(shortfall) = shortfall {
+                        note_rounding(&mut rounded, &currency, shortfall);
+                    }
                     accumulate_residual(
                         &mut residuals,
                         &mut unrepresentable,
@@ -2003,7 +2069,24 @@ fn interpolate_inner(
                                     // 1, and `-Decimal::MIN == Decimal::MAX`
                                     // is representable, so only the price
                                     // product above can leave the range.
-                                    v * amount.number.signum()
+                                    let signed = v * amount.number.signum();
+                                    // A product `Decimal` rounded (#3460):
+                                    // the scale an exact one keeps is the
+                                    // tell, as in `checked_mul_exact`.
+                                    if v.scale() < amount.number.scale() + price_amt.number.scale()
+                                    {
+                                        let exact = crate::to_big(amount.number)
+                                            * crate::to_big(price_amt.number);
+                                        let shortfall = exact - crate::to_big(signed);
+                                        if !bigdecimal::Zero::is_zero(&shortfall) {
+                                            note_rounding(
+                                                &mut rounded,
+                                                &price_amt.currency,
+                                                shortfall,
+                                            );
+                                        }
+                                    }
+                                    signed
                                 } else {
                                     unrepresentable.insert(price_amt.currency.clone());
                                     continue;
@@ -2336,6 +2419,7 @@ fn interpolate_inner(
             continue; // BookedCost is undefined for zero units.
         }
         let residual = residuals.get(&currency).unwrap_or(Decimal::ZERO);
+        refuse_underflowed_residual(&rounded, &currency, residual)?;
         // The posting's cost weight must cancel the residual. For
         // `PerUnitFromTotal` the weight is `total * signum(units)`, so pick
         // `total = -residual * signum(units)` and `per_unit = total / |units|`.
@@ -2438,6 +2522,7 @@ fn interpolate_inner(
     // answer is to refuse and say why.
     for (idx, units, kind, currency) in bare_price_solved {
         let residual = residuals.get(&currency).unwrap_or(Decimal::ZERO);
+        refuse_underflowed_residual(&rounded, &currency, residual)?;
 
         if units.number.is_zero() {
             // Zero units weigh nothing at any price, so the balance says
@@ -2531,6 +2616,7 @@ fn interpolate_inner(
     for (weight_currency, indices) in missing_by_currency.into_iter_pairs() {
         let idx = indices[0];
         let residual = residuals.get(&weight_currency).unwrap_or(Decimal::ZERO);
+        refuse_underflowed_residual(&rounded, &weight_currency, residual)?;
 
         // `scaled_missing` is empty unless a cost or price redenominates this
         // posting's weight, so the common path below is the original one: the
@@ -2633,6 +2719,15 @@ fn interpolate_inner(
     // Each one absorbs one or more currencies' residuals
     if !unassigned_missing.is_empty() {
         // Get currencies with non-zero residuals
+        // A residual zero only by rounding is not zero, so this posting
+        // would absorb it (#3460).
+        for (currency, _) in &rounded {
+            refuse_underflowed_residual(
+                &rounded,
+                currency,
+                residuals.get(currency).unwrap_or(Decimal::ZERO),
+            )?;
+        }
         let non_zero_residuals: Vec<(Currency, Decimal)> = residuals
             .iter()
             .filter(|&(_, v)| !v.is_zero())
@@ -2860,6 +2955,9 @@ fn interpolate_inner(
     // `residuals` above, so an all-zero `residuals` says nothing about them.
     rollback.residual_zero = rollback.is_pristine()
         && unrepresentable.is_empty()
+        // A rounded product (#3460): `residual_is_zero` cannot call such a
+        // residual zero, so neither may this.
+        && rounded.is_empty()
         && residuals.iter().all(|(_, r)| r.is_zero());
 
     // Return the residuals we've been tracking incrementally
@@ -5947,5 +6045,71 @@ mod tests {
             .with_synthesized_posting(Posting::auto("Assets:B"));
         assert!(!missing("USD").restates_ambiguous_elision(&fine));
         assert!(!cannot_infer("Assets:B").restates_ambiguous_elision(&fine));
+    }
+
+    /// #3460: a residual that is zero only because `Decimal` rounded a
+    /// product (`1e-18 BTC @ 1e-11 EUR` weighs `1E-29 EUR`) is not solved as
+    /// a zero. Beancount fills the elided leg with `-1E-29 EUR`, which a
+    /// `Decimal` cannot hold, so it is refused, as a written non-zero number
+    /// that would round to zero is (#3229). Whatever the unknown: an elided
+    /// leg with or without its currency, a bare price, an empty `{}` cost.
+    #[test]
+    fn test_interpolate_underflowed_residual_is_refused() {
+        use rustledger_core::{CostSpec, PriceAnnotation};
+
+        let tiny = || {
+            Posting::new("Assets:A", Amount::new(dec!(0.000000000000000001), "ETH")).with_price(
+                PriceAnnotation::unit(Amount::new(dec!(0.00000000001), "EUR")),
+            )
+        };
+        let with = |unknown: Posting| {
+            Transaction::new(date(2023, 1, 1), "tiny")
+                .with_synthesized_posting(tiny())
+                .with_synthesized_posting(unknown)
+        };
+        let eur = || Posting::new("Assets:B", Amount::new(dec!(0), "EUR"));
+        let cases = [
+            ("elided", with(Posting::auto("Assets:B"))),
+            (
+                "currency only",
+                with(Posting::with_incomplete(
+                    "Assets:B",
+                    IncompleteAmount::CurrencyOnly("EUR".into()),
+                )),
+            ),
+            (
+                "bare price",
+                with(
+                    Posting::new("Assets:C", Amount::new(dec!(1), "BTC"))
+                        .with_price(PriceAnnotation::unit_empty()),
+                )
+                .with_synthesized_posting(eur()),
+            ),
+            (
+                "empty cost",
+                with(
+                    Posting::new("Assets:C", Amount::new(dec!(1), "BTC"))
+                        .with_cost(CostSpec::empty().with_currency("EUR")),
+                )
+                .with_synthesized_posting(eur()),
+            ),
+        ];
+        for (shape, txn) in cases {
+            let err = interpolate(&txn).expect_err(shape);
+            assert!(
+                matches!(&err, InterpolationError::ResidualUnderflow { currency } if currency.as_str() == "EUR"),
+                "{shape}: {err}"
+            );
+        }
+
+        // A non-zero residual it rounds into is solved as before: the 28th
+        // digit is beancount's rounding too (it fills `-1.000…0 EUR`).
+        let absorbed = with(Posting::auto("Assets:B"))
+            .with_synthesized_posting(Posting::new("Assets:C", Amount::new(dec!(1), "EUR")));
+        let result = interpolate(&absorbed).expect("a residual of 1 EUR is solved");
+        assert_eq!(
+            result.transaction.postings[1].amount(),
+            Some(&Amount::new(dec!(-1), "EUR"))
+        );
     }
 }

@@ -1,64 +1,68 @@
 //! Holdings report - Investment holdings with cost basis.
 
 use super::{NumberFormats, OutputFormat, csv_escape, json_escape, push_padded};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use rust_decimal::Decimal;
-use rustledger_core::{Directive, DisplayContext};
+use rustledger_core::{Currency, DisplayContext};
 use std::collections::BTreeMap;
 use std::io::Write;
 
-/// Generate a holdings report with cost basis.
+/// Generate a holdings report with cost basis, from every account's balance
+/// (`super::report_balances_of`, the inventories the other balance reports
+/// read) rather than a re-summing of postings.
+///
+/// One row per account, units currency and cost currency, as bean-query's
+/// `GROUP BY account, currency, cost_currency` gives: lots of one commodity
+/// held at costs in different currencies are separate rows, never one sum of
+/// numbers in different currencies (#3458). A position held without a cost
+/// is its own row, its cost basis the units themselves.
+///
+/// # Errors
+///
+/// When a lot's `units × cost`, or a row's running total, leaves
+/// `rust_decimal`'s range: there is no exact figure to show, and a clamped
+/// one would be shown as exact.
 pub(super) fn report_holdings<W: Write>(
-    directives: &[Directive],
+    balances: &rustledger_booking::Balances,
     account_types: &rustledger_core::AccountTypes,
     account_filter: Option<&str>,
     ctx: &DisplayContext,
     format: &OutputFormat,
     writer: &mut W,
 ) -> Result<()> {
-    // Track holdings: account -> currency -> (units, cost_basis, cost_currency)
-    let mut holdings: BTreeMap<
-        rustledger_core::Account,
-        BTreeMap<String, (Decimal, Decimal, String)>,
-    > = BTreeMap::new();
-
-    for directive in directives {
-        if let Directive::Transaction(txn) = directive {
-            for posting in &txn.postings {
-                if let Some(filter) = account_filter
-                    && !posting.account.starts_with(filter)
-                {
-                    continue;
-                }
-
-                let account_str: &str = &posting.account;
-                // Configured Assets root, not a hardcoded prefix (L5).
-                if account_types.kind(account_str) != Some(rustledger_core::AccountTypeKind::Assets)
-                {
-                    continue;
-                }
-
-                if let Some(amount) = posting.amount() {
-                    let account_holdings = holdings.entry(posting.account.clone()).or_default();
-
-                    let (cost_amount, cost_currency) = if let Some(cost_spec) = &posting.cost {
-                        if let Some(cost) = cost_spec.resolve(amount.number, txn.date) {
-                            (cost.number * amount.number, cost.currency.to_string())
-                        } else {
-                            (amount.number, amount.currency.to_string())
-                        }
-                    } else {
-                        (amount.number, amount.currency.to_string())
-                    };
-
-                    let entry = account_holdings
-                        .entry(amount.currency.to_string())
-                        .or_insert((Decimal::ZERO, Decimal::ZERO, cost_currency));
-
-                    entry.0 += amount.number;
-                    entry.1 += cost_amount;
-                }
+    let overflow = |currency: &str| {
+        anyhow!("the holdings report's {currency} total is too large to represent")
+    };
+    // account -> (units currency, cost currency) -> units. `None` is a
+    // position held without a cost.
+    let mut holdings: BTreeMap<&rustledger_core::Account, BTreeMap<_, Decimal>> = BTreeMap::new();
+    // The cost basis of each costed row: (account, units currency) -> cost
+    // currency -> total, from the canonical (checked) `Inventory::book_value`.
+    let mut book_values = BTreeMap::new();
+    for (account, inventory) in balances {
+        if let Some(filter) = account_filter
+            && !account.starts_with(filter)
+        {
+            continue;
+        }
+        // Configured Assets root, not a hardcoded prefix (L5).
+        if account_types.kind(account) != Some(rustledger_core::AccountTypeKind::Assets) {
+            continue;
+        }
+        let rows = holdings.entry(account).or_default();
+        for position in inventory.positions() {
+            let units = &position.units;
+            let cost_currency: Option<&Currency> = position.cost.as_ref().map(|c| &c.currency);
+            if cost_currency.is_some() && !book_values.contains_key(&(account, &units.currency)) {
+                let totals = inventory
+                    .book_value(&units.currency)
+                    .map_err(|e| overflow(&e.currency))?;
+                book_values.insert((account, &units.currency), totals);
             }
+            let held = rows.entry((&units.currency, cost_currency)).or_default();
+            *held = held
+                .checked_add(units.number)
+                .ok_or_else(|| overflow(&units.currency))?;
         }
     }
 
@@ -71,21 +75,34 @@ pub(super) fn report_holdings<W: Write>(
     // display precision.
     let mut formats = NumberFormats::new(ctx);
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
-    for (account, currencies) in &holdings {
-        for (currency, (units, cost_basis, cost_currency)) in currencies {
-            if *units == Decimal::ZERO {
+    for (account, held) in &holdings {
+        for (&(currency, cost_currency), units) in held {
+            if units.is_zero() {
                 continue;
             }
+            // A costed row is worth its lots' book value in the cost
+            // currency; an uncosted one is the units themselves.
+            let (cost_basis, cost_currency) = match cost_currency {
+                Some(cost_currency) => {
+                    let total = book_values
+                        .get(&(*account, currency))
+                        .and_then(|totals| totals.get(cost_currency))
+                        .copied()
+                        .ok_or_else(|| overflow(cost_currency))?;
+                    (total, cost_currency)
+                }
+                None => (*units, currency),
+            };
             let mut units_shown = String::new();
             formats.push_units(*units, currency, &mut units_shown);
             let mut cost_basis_shown = String::new();
-            formats.push(*cost_basis, cost_currency, &mut cost_basis_shown);
+            formats.push(cost_basis, cost_currency, &mut cost_basis_shown);
             rows.push((
                 account.to_string(),
                 units_shown,
-                currency.clone(),
+                currency.to_string(),
                 cost_basis_shown,
-                cost_currency.clone(),
+                cost_currency.to_string(),
             ));
         }
     }

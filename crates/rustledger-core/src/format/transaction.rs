@@ -85,6 +85,7 @@ fn posting_prefix(posting: &Posting, config: &FormatConfig) -> String {
 /// posting has no number to align (currency-only or amount-free postings),
 /// in which case the `rest` still holds any currency/cost/price text.
 fn posting_amount_split(posting: &Posting, config: &FormatConfig) -> (Option<String>, String) {
+    let units = posting.units.as_ref().and_then(IncompleteAmount::number);
     let (number, mut rest) = match &posting.units {
         None => (None, String::new()),
         Some(IncompleteAmount::Complete(amount)) => (
@@ -106,7 +107,7 @@ fn posting_amount_split(posting: &Posting, config: &FormatConfig) -> (Option<Str
         if !rest.is_empty() {
             rest.push(' ');
         }
-        rest.push_str(&super::format_cost_spec(cost, config));
+        rest.push_str(&super::format_cost_spec(cost, units, config));
     }
     if let Some(price) = &posting.price {
         if !rest.is_empty() {

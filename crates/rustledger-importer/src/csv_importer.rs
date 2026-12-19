@@ -544,23 +544,28 @@ impl CsvImporter {
             return Ok(());
         }
 
+        // Keyed by the setting name users write (`importers.toml` key, and
+        // the `--<key>` CLI flag), so the error can name the setting to fix.
         let columns = [
-            Some(&csv_config.date_column),
-            csv_config.narration_column.as_ref(),
-            csv_config.payee_column.as_ref(),
-            csv_config.amount_column.as_ref(),
-            csv_config.debit_column.as_ref(),
-            csv_config.credit_column.as_ref(),
-            csv_config.currency_column.as_ref(),
-            csv_config
-                .secondary_date
-                .as_ref()
-                .map(|secondary| &secondary.column),
-            csv_config.transaction_id_column.as_ref(),
+            ("date_column", Some(&csv_config.date_column)),
+            ("narration_column", csv_config.narration_column.as_ref()),
+            ("payee_column", csv_config.payee_column.as_ref()),
+            ("amount_column", csv_config.amount_column.as_ref()),
+            ("debit_column", csv_config.debit_column.as_ref()),
+            ("credit_column", csv_config.credit_column.as_ref()),
+            ("currency_column", csv_config.currency_column.as_ref()),
+            (
+                "secondary_date_column",
+                csv_config.secondary_date.as_ref().map(|s| &s.column),
+            ),
+            (
+                "transaction_id_column",
+                csv_config.transaction_id_column.as_ref(),
+            ),
         ];
 
-        for spec in columns.into_iter().flatten() {
-            let ColumnSpec::Name(name) = spec else {
+        for (key, spec) in columns {
+            let Some(ColumnSpec::Name(name)) = spec else {
                 continue;
             };
 
@@ -570,16 +575,18 @@ impl CsvImporter {
                 .filter_map(|(index, header)| (header == name).then_some(index))
                 .collect();
 
-            if positions.len() > 1 {
-                let positions = positions
+            if let [first, ..] = positions[..]
+                && positions.len() > 1
+            {
+                let listed = positions
                     .iter()
                     .map(usize::to_string)
                     .collect::<Vec<_>>()
                     .join(", ");
                 anyhow::bail!(
-                    "Column '{name}' appears more than once in the CSV header \
-                     (0-based positions: {positions}); use the corresponding \
-                     0-based `*_column_index` setting instead"
+                    "{key} {name:?} matches more than one column of the CSV header \
+                     (0-based positions {listed}); give the 0-based index of the one \
+                     you mean instead, e.g. {key} = {first}"
                 );
             }
         }
@@ -969,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_header_referenced_by_name_is_an_error() {
+    fn test_extract_duplicate_header_by_name_is_an_error() {
         let config = ImporterConfig::csv()
             .account("Assets:Bank:Checking")
             .currency("EUR")
@@ -981,13 +988,16 @@ mod tests {
             .unwrap();
         let csv = "Date,Description,Amount,Currency,Amount,Balance\n2024-01-02,Coffee,-3.50,EUR,0.00,96.50\n";
         let err = CsvImporter.extract_string(csv, &config).unwrap_err();
-        assert!(err.to_string().contains("Amount"), "{err}");
-        assert!(err.to_string().contains("2, 4"), "{err}");
-        assert!(err.to_string().contains("column_index"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "amount_column \"Amount\" matches more than one column of the CSV header \
+             (0-based positions 2, 4); give the 0-based index of the one you mean \
+             instead, e.g. amount_column = 2"
+        );
     }
 
     #[test]
-    fn duplicate_header_referenced_by_index_is_allowed() {
+    fn test_extract_duplicate_header_by_index_is_allowed() {
         let config = ImporterConfig::csv()
             .account("Assets:Bank:Checking")
             .currency("EUR")
@@ -1008,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn unreferenced_duplicate_headers_are_allowed() {
+    fn test_extract_unreferenced_duplicate_headers_are_allowed() {
         let config = ImporterConfig::csv()
             .account("Assets:Bank:Checking")
             .currency("EUR")

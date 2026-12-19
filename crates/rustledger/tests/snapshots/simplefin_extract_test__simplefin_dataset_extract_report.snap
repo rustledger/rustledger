@@ -1,0 +1,16 @@
+---
+source: crates/rustledger/tests/simplefin_extract_test.rs
+expression: report
+---
+Detected SimpleFIN (raw Bridge response, v1): 10 account(s), 185 transaction(s)
+note: the balance of Liabilities:Card:Cashback (-2991.71 USD) is dated 2026-12-08, before its newest posted transaction (2026-12-09): stale, so not checked
+note: the balance of Liabilities:Card:Travel (-2024.68 USD) is dated 2026-12-08, before its newest posted transaction (2026-12-09): stale, so not checked
+note: simplefin account "ACT-b3007f6c-7d6b-4395-88b1-60fa81f30991" (Roth IRA) maps to Assets:Invest:RothIRA, which is `simplefin-ignore: TRUE`: nothing imported
+note: the balance of Liabilities:Card:Rewards (-2105.17 USD) is dated 2026-12-08, before its newest posted transaction (2026-12-09): stale, so not checked
+note: the balance of Assets:Bank:ShareSavings (530.60 USD) is dated 2026-06-14, before its newest posted transaction (2026-12-01): stale, so not checked
+note: Assets:Bank:Checking agrees with the feed's balance of 32364.28 USD on 2026-12-09
+note: Assets:Bank:Savings agrees with the feed's balance of 12869.99 USD on 2026-12-07
+note: Assets:Invest:Brokerage agrees with the feed's balance of 48211.07 USD on 2026-12-07
+note: Assets:Bank:HolidayClub agrees with the feed's balance of 75.00 USD on 2026-12-09
+note: Liabilities:Loan:Auto agrees with the feed's balance of -8485.88 USD on 2026-12-07
+Extracted 185 transactions from <raw>

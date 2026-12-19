@@ -46,6 +46,7 @@ mod options;
 mod parallel_booking;
 mod phase;
 mod process;
+pub mod source_edit;
 mod source_map;
 mod vfs;
 

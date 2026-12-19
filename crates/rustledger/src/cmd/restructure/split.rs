@@ -195,6 +195,7 @@ pub fn run_with_outcome(
         operation: "split",
         template: file.clone(),
         mode_mask: None,
+        check: swap::RELOAD_DIFFERS,
     };
     // Targets that already exist are refused before the (slow) check runs.
     swap::preflight(&swap_plan)?;

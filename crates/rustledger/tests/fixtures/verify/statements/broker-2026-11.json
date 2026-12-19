@@ -1,0 +1,77 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "pdf",
+    "account": "BRK-0042"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": [
+    {
+      "amount": "5000.00",
+      "currency": "USD"
+    },
+    {
+      "amount": "10",
+      "currency": "AAPL"
+    },
+    {
+      "amount": "0",
+      "currency": "VTI"
+    }
+  ],
+  "closing_balance": [
+    {
+      "amount": "3262.34",
+      "currency": "USD"
+    },
+    {
+      "amount": "15",
+      "currency": "AAPL"
+    },
+    {
+      "amount": "3",
+      "currency": "VTI"
+    }
+  ],
+  "lines": [
+    {
+      "date": "2026-11-03",
+      "amount": "-1000.00",
+      "currency": "USD",
+      "description": "BUY 5 AAPL",
+      "id": "L01"
+    },
+    {
+      "date": "2026-11-03",
+      "amount": "5",
+      "currency": "AAPL",
+      "description": "BUY 5 AAPL",
+      "id": "L02"
+    },
+    {
+      "date": "2026-11-17",
+      "amount": "-750.00",
+      "currency": "USD",
+      "description": "BUY 3 VTI",
+      "id": "L03"
+    },
+    {
+      "date": "2026-11-17",
+      "amount": "3",
+      "currency": "VTI",
+      "description": "BUY 3 VTI",
+      "id": "L04"
+    },
+    {
+      "date": "2026-11-28",
+      "amount": "12.34",
+      "currency": "USD",
+      "description": "DIVIDEND AAPL",
+      "id": "L05"
+    }
+  ]
+}

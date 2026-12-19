@@ -1715,7 +1715,12 @@ fn document_dir(file_id: Option<u16>, options: &ValidationOptions) -> Option<&st
 /// nothing to resolve it against, and the process's working directory is
 /// deliberately not used (#2650). `option "documents"` is deliberately absent
 /// too: beancount never resolves a `document` path against a documents root.
-pub(crate) fn resolve_document_path(
+///
+/// Public so a command that opens a `document`'s file (the experimental
+/// `rledger verify` reads statement files) resolves it by the same rule as
+/// the existence check, instead of re-deriving it.
+#[must_use]
+pub fn resolve_document_path(
     path: &str,
     file_id: Option<u16>,
     options: &ValidationOptions,

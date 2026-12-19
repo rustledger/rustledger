@@ -1,0 +1,36 @@
+{
+  "id": "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060",
+  "name": "Auto Loan",
+  "org": {
+    "domain": "mocklending.test",
+    "name": "Mock Lending Co",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://mocklending.test",
+    "id": "www.mocklending.test"
+  },
+  "currency": "USD",
+  "balance": "-8485.88",
+  "balance-date": 1796616082,
+  "transactions": [
+    {
+      "id": "TRN-19b66d0c-e4f6-48b6-bce7-f91871465d7c",
+      "posted": "2026-12-06T12:00:00+00:00",
+      "amount": "412.38",
+      "description": "LOAN PAYMENT THANK YOU",
+      "payee": "Loan Payment",
+      "memo": "",
+      "transacted_at": "2026-12-05T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-568bb21d-a14a-460a-b297-2dac20b2998d",
+      "posted": "2026-11-18T12:00:00+00:00",
+      "amount": "412.38",
+      "description": "LOAN PAYMENT THANK YOU",
+      "payee": "LOAN PAYMENT THANK YOU",
+      "memo": "",
+      "transacted_at": "2026-11-18T12:00:00+00:00",
+      "mcc": null
+    }
+  ]
+}

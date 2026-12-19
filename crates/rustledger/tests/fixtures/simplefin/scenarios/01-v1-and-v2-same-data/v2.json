@@ -1,0 +1,47 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-0001",
+      "name": "Everyday Checking",
+      "currency": "USD",
+      "balance": "1957.90",
+      "available-balance": "1957.90",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-0001",
+          "posted": 1795176000,
+          "amount": "-42.10",
+          "description": "CORNER GROCER #12",
+          "payee": "Corner Grocer",
+          "memo": "",
+          "transacted_at": 1795089600,
+          "mcc": null
+        },
+        {
+          "id": "TRN-0002",
+          "posted": 1795348800,
+          "amount": "2500.00",
+          "description": "PAYROLL EXAMPLE CORP",
+          "payee": "Example Corp",
+          "memo": "",
+          "transacted_at": 1795348800,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

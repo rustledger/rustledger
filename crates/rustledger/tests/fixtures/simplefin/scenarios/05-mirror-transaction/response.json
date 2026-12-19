@@ -1,0 +1,57 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-CHK",
+      "name": "Business Checking",
+      "currency": "USD",
+      "balance": "8157.00",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-w-1",
+          "posted": 1794657600,
+          "amount": "3157.00",
+          "description": "WIRE IN CLIENT EXAMPLE LLC",
+          "payee": "Wire In Client Example Llc",
+          "memo": "",
+          "transacted_at": 1794657600,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    },
+    {
+      "id": "ACT-SAVINGS",
+      "name": "Business Savings",
+      "currency": "USD",
+      "balance": "1200.00",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-w-1-mirror",
+          "posted": 1794657600,
+          "amount": "3157.00",
+          "description": "WIRE IN CLIENT EXAMPLE LLC",
+          "payee": "Wire In Client Example Llc",
+          "memo": "",
+          "transacted_at": 1794657600,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

@@ -1400,6 +1400,34 @@ pub enum ImportCode {
     /// The statement describes the other side of the balance sheet from
     /// the account it is imported into, so every sign may be inverted.
     AccountKindMismatch,
+    /// The transaction is dated after today; it was imported as given.
+    FutureDate,
+    /// The transaction's id makes no link (it has no letter or digit), so
+    /// it was imported without one and a re-import matches it by date,
+    /// amount and text.
+    NoLink,
+    /// A balance the source states is dated after today.
+    BalanceFutureDate,
+    /// A balance the source states is too old to check against the ledger
+    /// (before the account's newest posted transaction, or well before the
+    /// source's newest date), so it was not checked.
+    BalanceOmittedStale,
+    /// The source reported an error alongside its (partial) result.
+    SourceError,
+    /// The source sent a message for the user.
+    SourceMessage,
+    /// Accounts of the source that no ledger account maps: one diagnostic
+    /// naming them all, the same every run until they are mapped or
+    /// ignored.
+    AccountUnmapped,
+    /// One account of the source that no ledger account maps, with what to
+    /// add to its `open` to import it.
+    AccountUnmappedDetail,
+    /// A mapped account that the source's result does not include.
+    AccountNotRefreshed,
+    /// An account of the source mapped to an ignored or closed ledger
+    /// account, so nothing of it was imported.
+    AccountExcluded,
     /// A message from an importer that gives no reason code (a WASM
     /// importer's text warning), or a code this host does not know.
     ImporterReported,
@@ -1416,7 +1444,9 @@ pub enum ImportStatus {
     Skipped,
     /// The row could not be read, so it produced nothing.
     Rejected,
-    /// About the statement as a whole, not a row.
+    /// About the statement as a whole, not a row. For a bank feed, about
+    /// the snapshot or one of its accounts as a whole (an error the source
+    /// reported, an account no ledger account maps, a balance not checked).
     Statement,
     /// Unknown: the importer gave text without a reason code.
     Reported,
@@ -1466,6 +1496,16 @@ impl ImportCode {
         Self::BalanceOmittedPartial,
         Self::BalanceOmittedNoTransactions,
         Self::AccountKindMismatch,
+        Self::FutureDate,
+        Self::NoLink,
+        Self::BalanceFutureDate,
+        Self::BalanceOmittedStale,
+        Self::SourceError,
+        Self::SourceMessage,
+        Self::AccountUnmapped,
+        Self::AccountUnmappedDetail,
+        Self::AccountNotRefreshed,
+        Self::AccountExcluded,
         Self::ImporterReported,
     ];
 
@@ -1491,6 +1531,16 @@ impl ImportCode {
             Self::BalanceOmittedPartial => "BALANCE_OMITTED_PARTIAL",
             Self::BalanceOmittedNoTransactions => "BALANCE_OMITTED_NO_TRANSACTIONS",
             Self::AccountKindMismatch => "ACCOUNT_KIND_MISMATCH",
+            Self::FutureDate => "FUTURE_DATE",
+            Self::NoLink => "NO_LINK",
+            Self::BalanceFutureDate => "BALANCE_FUTURE_DATE",
+            Self::BalanceOmittedStale => "BALANCE_OMITTED_STALE",
+            Self::SourceError => "SOURCE_ERROR",
+            Self::SourceMessage => "SOURCE_MESSAGE",
+            Self::AccountUnmapped => "ACCOUNT_UNMAPPED",
+            Self::AccountUnmappedDetail => "ACCOUNT_UNMAPPED_DETAIL",
+            Self::AccountNotRefreshed => "ACCOUNT_NOT_REFRESHED",
+            Self::AccountExcluded => "ACCOUNT_EXCLUDED",
             Self::ImporterReported => "IMPORTER_REPORTED",
         }
     }
@@ -1517,11 +1567,22 @@ impl ImportCode {
             | Self::Pending
             | Self::InformationOnly
             | Self::NoDate => ImportStatus::Skipped,
-            Self::TextNeutralized | Self::RepeatedTransactionId => ImportStatus::Accepted,
+            Self::TextNeutralized
+            | Self::RepeatedTransactionId
+            | Self::FutureDate
+            | Self::NoLink => ImportStatus::Accepted,
             Self::BalanceOmittedMultipleStatements
             | Self::BalanceOmittedPartial
             | Self::BalanceOmittedNoTransactions
-            | Self::AccountKindMismatch => ImportStatus::Statement,
+            | Self::AccountKindMismatch
+            | Self::BalanceFutureDate
+            | Self::BalanceOmittedStale
+            | Self::SourceError
+            | Self::SourceMessage
+            | Self::AccountUnmapped
+            | Self::AccountUnmappedDetail
+            | Self::AccountNotRefreshed
+            | Self::AccountExcluded => ImportStatus::Statement,
             Self::ImporterReported => ImportStatus::Reported,
         }
     }
@@ -1816,20 +1877,45 @@ pub fn id_link(prefix: &str, raw: &str) -> Option<String> {
 /// transaction on any date.
 #[must_use]
 pub fn wasm_id_link(importer: &str, raw: &str) -> Option<String> {
-    use std::fmt::Write as _;
     if importer.is_empty() {
         return None;
     }
-    let mut name = String::with_capacity(importer.len());
-    for byte in importer.bytes() {
+    let name = escape_link_component(importer);
+    id_link(&format!("{WASM_ID_LINK_PREFIX}{name}/"), raw)
+}
+
+/// `raw` encoded **injectively** in the link charset.
+///
+/// ASCII letters (case kept), digits, `-` and `.` are kept, and every other
+/// byte (of its UTF-8), `_` and `/` included, becomes `_` and two uppercase
+/// hex digits. Two different strings never encode the same, and the usual
+/// ids and names (letters, digits, `-`) read unchanged.
+///
+/// It names a [`wasm_id_link`] namespace, and the id part of a feed link
+/// (`rustledger_ops::feed::feed_id_link`), where two ids that a lossy
+/// sanitizer would map to one link would be taken for one transaction.
+///
+/// ```
+/// use rustledger_plugin_types::escape_link_component;
+///
+/// assert_eq!(escape_link_component("TRN-1.a"), "TRN-1.a");
+/// assert_eq!(escape_link_component("TRN 1"), "TRN_201");
+/// assert_eq!(escape_link_component("TRN:1"), "TRN_3A1");
+/// assert_eq!(escape_link_component("a_b/c"), "a_5Fb_2Fc");
+/// ```
+#[must_use]
+pub fn escape_link_component(raw: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
-            name.push(char::from(byte));
+            out.push(char::from(byte));
         } else {
             // Infallible: writing to a String.
-            let _ = write!(name, "_{byte:02X}");
+            let _ = write!(out, "_{byte:02X}");
         }
     }
-    id_link(&format!("{WASM_ID_LINK_PREFIX}{name}/"), raw)
+    out
 }
 
 /// Wire-format output returned from a WASM importer's
@@ -2523,6 +2609,16 @@ mod tests {
                 ("BALANCE_OMITTED_PARTIAL", "statement"),
                 ("BALANCE_OMITTED_NO_TRANSACTIONS", "statement"),
                 ("ACCOUNT_KIND_MISMATCH", "statement"),
+                ("FUTURE_DATE", "accepted"),
+                ("NO_LINK", "accepted"),
+                ("BALANCE_FUTURE_DATE", "statement"),
+                ("BALANCE_OMITTED_STALE", "statement"),
+                ("SOURCE_ERROR", "statement"),
+                ("SOURCE_MESSAGE", "statement"),
+                ("ACCOUNT_UNMAPPED", "statement"),
+                ("ACCOUNT_UNMAPPED_DETAIL", "statement"),
+                ("ACCOUNT_NOT_REFRESHED", "statement"),
+                ("ACCOUNT_EXCLUDED", "statement"),
                 ("IMPORTER_REPORTED", "reported"),
             ]
         );
@@ -2530,7 +2626,26 @@ mod tests {
             assert_eq!(ImportCode::from_code(code.code()), Some(*code));
             assert_eq!(code.to_string(), code.code());
         }
-        assert_eq!(ImportCode::from_code("FEED_ZERO_AMOUNT_SKIPPED"), None);
+        // The feed conversion's codes before they joined this list
+        // (unreleased, #3402): renamed, so none of them decodes.
+        for retired in [
+            "FEED_SOURCE_ERROR",
+            "FEED_SOURCE_MESSAGE",
+            "FEED_ACCOUNT_UNMAPPED",
+            "FEED_ACCOUNT_UNMAPPED_DETAIL",
+            "FEED_ACCOUNT_NOT_REFRESHED",
+            "FEED_ACCOUNT_EXCLUDED",
+            "FEED_PENDING_SKIPPED",
+            "FEED_ZERO_AMOUNT_SKIPPED",
+            "FEED_INFORMATION_SKIPPED",
+            "FEED_NO_DATE",
+            "FEED_FUTURE_DATE",
+            "FEED_BALANCE_STALE",
+            "FEED_NO_LINK",
+            "FEED_TEXT_NEUTRALIZED",
+        ] {
+            assert_eq!(ImportCode::from_code(retired), None, "{retired}");
+        }
         let dropped: Vec<&str> = ImportCode::ALL
             .iter()
             .filter(|c| c.status().is_row_dropped())

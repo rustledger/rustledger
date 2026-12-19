@@ -108,6 +108,23 @@ the old ledger is intact, and once it is the new one is complete. If anything
 fails before that point, nothing but the backup is left on disk. `split` refuses
 to overwrite a period file that already exists (a dangling symlink counts).
 
+When git can restore the original instead (the bytes of every file to be
+replaced or removed are exactly its version in `HEAD`, which is also its
+version in the index, with no `skip-worktree` or `assume-unchanged` flag), no
+backup is written; the output says how to undo with git, from any directory:
+`originals are in git (HEAD <sha>); undo with: git -C <repository> checkout -- <files>`,
+followed by `&& rm -- <files>` (absolute paths) for the files the run
+created. Only read-only git plumbing runs to decide this, never `git status`,
+so no program the repository's configuration names (an fsmonitor hook, a
+clean filter) runs. Otherwise (an untracked, modified, staged or flagged
+file, no git repository, or git that cannot run) the backup is written as
+above.
+
+`.rledger-backup/` ignores itself in git: whenever rledger backs files up there,
+it makes sure the folder holds a `.gitignore` with `*` (an existing one is left
+alone), so backups never show up as untracked files in a ledger kept in git.
+The same applies to [merge](merge.md) and [settle](settle.md).
+
 The ledger is loaded once more as soon as the backup exists. The backup sits in
 `FILE`'s directory, so an include pattern that matches it (`include "years/*"`
 when `FILE` is in `years/`) would read it as part of the ledger; that is refused

@@ -1,0 +1,986 @@
+{
+  "id": "ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1",
+  "name": "Everyday Checking",
+  "org": {
+    "domain": "firstexample.test",
+    "name": "First Example Bank",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://firstexample.test",
+    "id": "www.firstexample.test"
+  },
+  "currency": "USD",
+  "balance": "32364.28",
+  "balance-date": 1796780842,
+  "transactions": [
+    {
+      "id": "TRN-72b046cd-17cf-452e-90df-84031f0ad81f",
+      "posted": "2026-11-12T12:00:00+00:00",
+      "amount": "-237.02",
+      "description": "ACME HARDWARE #7558",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-11-12T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-c24a48c9-587a-4ac4-bac7-5e7cd9ad4d73",
+      "posted": "2026-11-13T12:00:00+00:00",
+      "amount": "12.15",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-12T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-caf26227-7208-496b-b13d-ec4096a25f28",
+      "posted": "2026-11-14T12:00:00+00:00",
+      "amount": "-96.34",
+      "description": "CITY UTILITIES WATER",
+      "payee": "City Utilities",
+      "memo": "",
+      "transacted_at": "2026-11-13T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-4dda6767-3a5b-47cf-b461-b2f6a6caa3a2",
+      "posted": "2026-11-14T12:00:00+00:00",
+      "amount": "-6.69",
+      "description": "BEAN THERE COFFEE 6883",
+      "payee": "BEAN THERE COFFEE 6883",
+      "memo": "",
+      "transacted_at": "2026-11-13T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-81819399-e53e-40ee-80fd-de42e5e0d8e6",
+      "posted": "2026-11-14T12:00:00+00:00",
+      "amount": "-23.62",
+      "description": "METRO TRANSIT FARE 1972",
+      "payee": "Metro Transit",
+      "memo": "",
+      "transacted_at": "2026-11-13T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-c7cff98e-0177-4430-9159-5a2532aedc88",
+      "posted": "2026-11-14T12:00:00+00:00",
+      "amount": "-25.49",
+      "description": "HARBOR PHARMACY 4749",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-11-13T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-e446485d-93a9-4c16-9c5f-c90ba1c61128",
+      "posted": "2026-11-15T12:00:00+00:00",
+      "amount": "-166.97",
+      "description": "ACME HARDWARE #2921",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-11-14T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-9ab352c4-8f6b-4eea-96d6-eecbb22fc46f",
+      "posted": "2026-11-15T12:00:00+00:00",
+      "amount": "-132.36",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-11-14T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-59b21ada-3897-4e75-9180-209830f597e7",
+      "posted": "2026-11-15T12:00:00+00:00",
+      "amount": "-46.17",
+      "description": "CORNER GROCER #6153 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-11-15T18:27:07+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-c6f17100-2058-4236-8046-e451bc722fe3",
+      "posted": "2026-11-16T12:00:00+00:00",
+      "amount": "-4.69",
+      "description": "BEAN THERE COFFEE 5314",
+      "payee": "Bean There Coffee",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-07c7c9c9-da59-4f08-b8da-e04feca193ea",
+      "posted": "2026-11-16T12:00:00+00:00",
+      "amount": "-7.92",
+      "description": "METRO TRANSIT FARE 1818",
+      "payee": "Metro Transit",
+      "memo": "",
+      "transacted_at": "2026-11-16T20:20:28+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-cc49e4b9-f2f1-47a8-bd9a-e431bf70fba7",
+      "posted": "2026-11-16T12:00:00+00:00",
+      "amount": "-89.00",
+      "description": "HARBOR PHARMACY 8632",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-11-15T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-18eb9b35-3a3f-4760-ae74-2ec4c625627d",
+      "posted": "2026-11-16T12:00:00+00:00",
+      "amount": "-8.30",
+      "description": "TACO TRUCK EXAMPLE",
+      "payee": "Taco Truck",
+      "memo": "",
+      "transacted_at": "2026-11-15T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-952db36e-e46f-4806-898a-8e306924470f",
+      "posted": "2026-11-16T18:25:37+00:00",
+      "amount": "2.99",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-14T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-baf73319-8444-40ad-a9a8-826f44b83afe",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "-134.43",
+      "description": "CORNER GROCER #7144 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-eb5841cb-dd47-4242-9a24-7bfb6ca05d67",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "-59.64",
+      "description": "NORTHWIND FUEL 4502 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-5d48a1c1-356d-40de-afe4-c50bb1ee8cfe",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "-63.53",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-cda016d0-5952-4c5a-872f-7e358cefe350",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "3778.86",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-d9c9c109-91e1-4f3d-9990-9c4f9bbaa1e5",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "-14.77",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-012243f1-76de-49d9-8258-50de9c6582c9",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "-272.69",
+      "description": "ONLINE MARKETPLACE*ALBNTK9EC",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-86a3d16d-4fbf-48d7-b532-72db66448e55",
+      "posted": "2026-11-17T12:00:00+00:00",
+      "amount": "-92.63",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-11-16T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-cdeb8f71-a140-4b37-b48a-79183d3e0e60",
+      "posted": "2026-11-18T12:00:00+00:00",
+      "amount": "3136.09",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3392ce0e-af2f-42ce-8b5a-20f2481740d3",
+      "posted": "2026-11-18T12:00:00+00:00",
+      "amount": "119.33",
+      "description": "REFUND ONLINE MARKETPLACE*DCMZCZF4U",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-18T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3586d200-d7a5-409b-8b93-336cd0d4c4e5",
+      "posted": "2026-11-19T12:00:00+00:00",
+      "amount": "-122.58",
+      "description": "CORNER GROCER #8823 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-d27819f1-31aa-4801-8e6d-25e77c8619bc",
+      "posted": "2026-11-19T12:00:00+00:00",
+      "amount": "-7.59",
+      "description": "BEAN THERE COFFEE 5564",
+      "payee": "Bean There Coffee",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-58947fa0-77a0-4246-b82e-31dd144abab2",
+      "posted": "2026-11-19T12:00:00+00:00",
+      "amount": "-44.47",
+      "description": "CITY UTILITIES WATER",
+      "payee": "City Utilities",
+      "memo": "",
+      "transacted_at": "2026-11-17T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-37102398-a1a8-481e-9479-281829e35e98",
+      "posted": "2026-11-19T12:00:00+00:00",
+      "amount": "12.01",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-19T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-ed22b015-8920-403a-b423-b6081ae44f94",
+      "posted": "2026-11-19T12:00:00+00:00",
+      "amount": "4070.72",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-18T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-2a8f4111-ce84-4d48-b9d5-301868952401",
+      "posted": "2026-11-19T12:00:00+00:00",
+      "amount": "3728.37",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-18T14:16:58+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-66d4c00a-cbc3-4bc0-a239-1ddec434dfd2",
+      "posted": "2026-11-19T17:31:34+00:00",
+      "amount": "1.89",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-19T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-83f26ac5-86e5-451b-8877-8483607d71b3",
+      "posted": "2026-11-19T22:40:26+00:00",
+      "amount": "-210.57",
+      "description": "ACME HARDWARE #9902",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-11-19T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-bbcca330-a5fd-4a00-85e5-f71f6200289e",
+      "posted": "2026-11-19T23:05:33+00:00",
+      "amount": "-52.81",
+      "description": "CITY UTILITIES WATER",
+      "payee": "City Utilities",
+      "memo": "",
+      "transacted_at": "2026-11-19T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-45558716-1488-4479-b59e-48cbe3c7d0d9",
+      "posted": "2026-11-20T12:00:00+00:00",
+      "amount": "-128.97",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-11-20T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-27fd2347-c349-4f0b-9639-eec83edae6a3",
+      "posted": "2026-11-20T12:00:00+00:00",
+      "amount": "2.25",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-19T13:36:42+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-d42dd8e9-0f7f-4ac8-b15d-410d80c5ae05",
+      "posted": "2026-11-20T12:00:00+00:00",
+      "amount": "-12.60",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-11-18T21:51:10+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6e564e39-6e03-45b6-95fa-37acc4d070b6",
+      "posted": "2026-11-21T12:00:00+00:00",
+      "amount": "-49.58",
+      "description": "CITY UTILITIES WATER",
+      "payee": "City Utilities",
+      "memo": "",
+      "transacted_at": "2026-11-21T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6e8a509e-dba1-40e1-a419-490f6bc4fd02",
+      "posted": "2026-11-21T12:00:00+00:00",
+      "amount": "-133.10",
+      "description": "ONLINE MARKETPLACE*WN5C5H6YP",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-21T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-281553ae-2c2c-4455-b9a3-3823bb7b570d",
+      "posted": "2026-11-21T12:00:00+00:00",
+      "amount": "-21.46",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-11-21T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6286d9b4-4767-4a9d-8170-24be72abcafc",
+      "posted": "2026-11-21T12:00:00+00:00",
+      "amount": "52.28",
+      "description": "REFUND ONLINE MARKETPLACE*DHR2EURWB",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-20T21:47:39+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3d136d7f-ecad-4306-8520-ca19697fe3db",
+      "posted": "2026-11-21T19:45:40+00:00",
+      "amount": "-69.98",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-11-21T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-30423f32-f659-4c0f-9730-332e1a3e9e42",
+      "posted": "2026-11-23T12:00:00+00:00",
+      "amount": "-30.26",
+      "description": "METRO TRANSIT FARE 9580",
+      "payee": "Metro Transit",
+      "memo": "",
+      "transacted_at": "2026-11-22T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-1fb59325-98cd-4c29-b6d5-c6e7dcd055e1",
+      "posted": "2026-11-23T12:00:00+00:00",
+      "amount": "-67.28",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-11-23T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3f9ba12f-207a-4ec5-87b7-d7139a355e30",
+      "posted": "2026-11-23T12:00:00+00:00",
+      "amount": "-9.29",
+      "description": "METRO TRANSIT FARE 2853",
+      "payee": "Metro Transit",
+      "memo": "",
+      "transacted_at": "2026-11-22T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-5084e366-fb5f-41c1-98f7-3a9122a7ae21",
+      "posted": "2026-11-23T13:08:01+00:00",
+      "amount": "-9.31",
+      "description": "BEAN THERE COFFEE 7341",
+      "payee": "Bean There Coffee",
+      "memo": "",
+      "transacted_at": "2026-11-22T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-b3996e80-1736-4809-b0b5-1f6032d16e82",
+      "posted": "2026-11-24T12:00:00+00:00",
+      "amount": "-213.15",
+      "description": "ONLINE MARKETPLACE*5ZQ9UUAPK",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-24T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-9cc0432c-68ca-4ec2-be5a-65cccbcb57cc",
+      "posted": "2026-11-24T12:00:00+00:00",
+      "amount": "-134.36",
+      "description": "ACME HARDWARE #517",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-11-23T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-62ed15cf-c442-4ac7-a377-7fe89a467c1c",
+      "posted": "2026-11-24T12:00:00+00:00",
+      "amount": "-38.07",
+      "description": "HARBOR PHARMACY 7375",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-11-23T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-c0709d54-4973-4bf6-94f5-0ecdf7dd1ee0",
+      "posted": "2026-11-25T12:00:00+00:00",
+      "amount": "3201.78",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-24T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-0920b438-0b8c-4c35-b4c6-979876c9280c",
+      "posted": "2026-11-25T12:00:00+00:00",
+      "amount": "-15.58",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-11-23T20:58:27+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-53d32850-7e06-4bb4-ac74-853780f73828",
+      "posted": "2026-11-26T12:00:00+00:00",
+      "amount": "-31.70",
+      "description": "METRO TRANSIT FARE 2396",
+      "payee": "Metro Transit",
+      "memo": "",
+      "transacted_at": "2026-11-25T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-8872ece4-7b89-42ce-84f7-f82b13224b30",
+      "posted": "2026-11-26T12:00:00+00:00",
+      "amount": "-7.72",
+      "description": "BEAN THERE COFFEE 4502",
+      "payee": "Bean There Coffee",
+      "memo": "",
+      "transacted_at": "2026-11-26T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-2b185108-e4d5-424d-9ba9-ebf73850d0c9",
+      "posted": "2026-11-26T17:30:03+00:00",
+      "amount": "-17.51",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-11-25T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-c7627765-f095-4f45-96b8-fcddf5a9f6f3",
+      "posted": "2026-11-26T22:27:23+00:00",
+      "amount": "-52.78",
+      "description": "NORTHWIND FUEL 7583 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-25T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-34477f07-6786-4be5-950b-bad9b84956f5",
+      "posted": "2026-11-27T12:00:00+00:00",
+      "amount": "-108.86",
+      "description": "CITY UTILITIES WATER",
+      "payee": "CITY UTILITIES WATER",
+      "memo": "",
+      "transacted_at": "2026-11-26T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-90b71aac-6ed2-4ce9-9a50-a0a84d871a62",
+      "posted": "2026-11-27T12:00:00+00:00",
+      "amount": "3904.75",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3fc9b65b-038f-45c1-ac8c-7f7f3969db62",
+      "posted": "2026-11-28T12:00:00+00:00",
+      "amount": "-69.79",
+      "description": "NORTHWIND FUEL 610 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3cac1fb0-fdda-49f5-a87b-72370cacbb44",
+      "posted": "2026-11-28T12:00:00+00:00",
+      "amount": "-151.09",
+      "description": "ACME HARDWARE #6360",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-11-26T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-e0a0b33c-5867-4cfa-891e-462a995b240e",
+      "posted": "2026-11-28T12:00:00+00:00",
+      "amount": "-71.20",
+      "description": "NORTHWIND FUEL 1709 RIVERTON",
+      "payee": "NORTHWIND FUEL 1709 RIVERTON",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6bd8714e-26c2-47ac-8e10-acc6cae2f0a8",
+      "posted": "2026-11-28T21:22:06+00:00",
+      "amount": "112.90",
+      "description": "REFUND ONLINE MARKETPLACE*H5F1TPQUU",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-28T23:18:53+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-33344c7e-9410-4e33-8e9f-b58f9db32f4e",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "-12.99",
+      "description": "BEAN THERE COFFEE 2419",
+      "payee": "Bean There Coffee",
+      "memo": "",
+      "transacted_at": "2026-11-29T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-c01c6840-4861-4e36-9e26-0bffed9c0106",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "-113.50",
+      "description": "CORNER GROCER #642 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-11-28T23:42:56+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-e8564a83-bded-42cb-adfd-03ff2401e8ce",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "-50.60",
+      "description": "NORTHWIND FUEL 9438 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-29T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-62b12391-4c5a-4b0c-a637-071a11bffb6e",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "-308.82",
+      "description": "ONLINE MARKETPLACE*9289HBDRV",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-29T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-ab61b6f4-089d-47d3-8eb9-41925af5c29e",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "88.34",
+      "description": "REFUND ONLINE MARKETPLACE*QAWU2CKT4",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-29T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-aa7f550a-0aeb-4527-9a9f-f08d0268fd12",
+      "posted": "2026-11-29T12:00:00+00:00",
+      "amount": "24.04",
+      "description": "REFUND ONLINE MARKETPLACE*NPAM16PPH",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-11-28T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-f15f62c1-01f7-41ad-a183-567595100fb7",
+      "posted": "2026-11-29T20:14:24+00:00",
+      "amount": "-24.18",
+      "description": "TACO TRUCK EXAMPLE",
+      "payee": "Taco Truck",
+      "memo": "",
+      "transacted_at": "2026-11-27T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3da97661-8bc8-42a5-b6a2-8ed5206f072e",
+      "posted": "2026-11-30T12:00:00+00:00",
+      "amount": "-30.63",
+      "description": "NORTHWIND FUEL 2376 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-30T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-585f2229-8fcf-4ce3-8ddf-94ed09d67d65",
+      "posted": "2026-11-30T12:00:00+00:00",
+      "amount": "-50.87",
+      "description": "NORTHWIND FUEL 7066 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-11-30T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-2839ea75-e17b-4da4-b8ac-b1a24d0b2807",
+      "posted": "2026-12-01T12:00:00+00:00",
+      "amount": "2951.22",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-11-30T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-18af302b-f226-46c3-8989-5e00bcaaf66f",
+      "posted": "2026-12-01T12:00:00+00:00",
+      "amount": "8.31",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-11-30T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-f512e120-99ce-4077-9535-ff01f4cebee0",
+      "posted": "2026-12-01T12:00:00+00:00",
+      "amount": "11.86",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-12-01T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-e7c3bccd-cb41-4f5c-89d7-cbb9747eb042",
+      "posted": "2026-12-01T12:00:00+00:00",
+      "amount": "-31.45",
+      "description": "METRO TRANSIT FARE 3008",
+      "payee": "METRO TRANSIT FARE 3008",
+      "memo": "",
+      "transacted_at": "2026-11-30T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-d65c4887-3b80-4da0-8f2c-21ffab855273",
+      "posted": "2026-12-02T12:00:00+00:00",
+      "amount": "61.72",
+      "description": "REFUND ONLINE MARKETPLACE*ECKE71GN1",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-12-02T21:02:23+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-1a8514e8-0eef-4507-a422-44463006499f",
+      "posted": "2026-12-03T12:00:00+00:00",
+      "amount": "-97.31",
+      "description": "CITY UTILITIES WATER",
+      "payee": "City Utilities",
+      "memo": "",
+      "transacted_at": "2026-12-03T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-984a2250-e283-45e5-88c4-a03a4ec0740f",
+      "posted": "2026-12-04T12:00:00+00:00",
+      "amount": "-134.01",
+      "description": "ACME HARDWARE #8607",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-12-03T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-cfc2aba1-9f65-4c87-8fb6-06532c457bad",
+      "posted": "2026-12-04T12:00:00+00:00",
+      "amount": "-37.56",
+      "description": "HARBOR PHARMACY 5463",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-f11d0ea2-53dc-4861-a5c9-5953b7d77a6e",
+      "posted": "2026-12-04T12:00:00+00:00",
+      "amount": "-22.76",
+      "description": "TACO TRUCK EXAMPLE",
+      "payee": "Taco Truck",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-7b479cc5-57ba-42b9-9eea-745a72f225cb",
+      "posted": "2026-12-04T12:00:00+00:00",
+      "amount": "-139.19",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-81ef86f5-855e-4e6d-91f5-94410313b42c",
+      "posted": "2026-12-04T12:00:00+00:00",
+      "amount": "5.82",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-0e98a5c7-903f-44a0-b180-e23d4d846e05",
+      "posted": "2026-12-04T23:20:25+00:00",
+      "amount": "-32.78",
+      "description": "NORTHWIND FUEL 6381 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-12-03T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-591e9aec-b98b-463e-a6c2-75f068598e6e",
+      "posted": "2026-12-05T12:00:00+00:00",
+      "amount": "3438.79",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-96ab9cb4-2344-4acb-a874-1a0d1435db64",
+      "posted": "2026-12-05T12:00:00+00:00",
+      "amount": "-130.24",
+      "description": "CORNER GROCER #2858 SPRINGFIELD ST",
+      "payee": "Corner Grocer",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6cafc3cf-ca68-4c69-8816-069f03632bd9",
+      "posted": "2026-12-05T12:00:00+00:00",
+      "amount": "-198.40",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "GRIDPOWER ELECTRIC",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-29ceb1e8-d769-4bd0-8460-58cfd80dd01f",
+      "posted": "2026-12-05T12:00:00+00:00",
+      "amount": "-85.53",
+      "description": "CLOUDNET INTERNET",
+      "payee": "Cloudnet",
+      "memo": "",
+      "transacted_at": "2026-12-05T17:21:58+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-9eebe79e-6241-4bd4-999b-9cdc97f683e2",
+      "posted": "2026-12-05T12:00:00+00:00",
+      "amount": "-86.16",
+      "description": "HARBOR PHARMACY 6291",
+      "payee": "Harbor Pharmacy",
+      "memo": "",
+      "transacted_at": "2026-12-04T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-ddd97e02-00b5-4731-b58b-6bc71cbd70df",
+      "posted": "2026-12-06T12:00:00+00:00",
+      "amount": "-20.61",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-12-05T16:40:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-60f9470b-8ff2-4066-8502-534dec7d78ff",
+      "posted": "2026-12-06T12:00:00+00:00",
+      "amount": "-4.77",
+      "description": "BEAN THERE COFFEE 5419",
+      "payee": "Bean There Coffee",
+      "memo": "BEAN THERE COFFEE 5419",
+      "transacted_at": "2026-12-05T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-304ea285-7a93-42c5-86fd-428fe1448f22",
+      "posted": "2026-12-07T12:00:00+00:00",
+      "amount": "-172.40",
+      "description": "ONLINE MARKETPLACE*6WHV8WMJ4",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-12-06T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-045c4cbf-6e19-435f-94bb-ef818757312d",
+      "posted": "2026-12-07T12:00:00+00:00",
+      "amount": "-102.38",
+      "description": "GRIDPOWER ELECTRIC",
+      "payee": "Gridpower Electric",
+      "memo": "",
+      "transacted_at": "2026-12-06T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-d87b15c2-71f1-4619-9eb3-f9e9da9efbfa",
+      "posted": "2026-12-07T12:00:00+00:00",
+      "amount": "54.56",
+      "description": "REFUND ONLINE MARKETPLACE*D2DVHJQ33",
+      "payee": "Online Marketplace",
+      "memo": "",
+      "transacted_at": "2026-12-07T20:44:24+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-3e93b833-ed19-40b9-81d3-7f17facdc826",
+      "posted": "2026-12-08T12:00:00+00:00",
+      "amount": "3196.22",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-12-08T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-6535a821-5ca7-4a6f-ba0a-08dc74384644",
+      "posted": "2026-12-08T12:00:00+00:00",
+      "amount": "-40.25",
+      "description": "NORTHWIND FUEL 7244 RIVERTON",
+      "payee": "Northwind Fuel",
+      "memo": "",
+      "transacted_at": "2026-12-08T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-be5f0aa0-33af-455d-a139-8bbf64e33baa",
+      "posted": "2026-12-09T12:00:00+00:00",
+      "amount": "-11.45",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-12-08T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-97e3525d-383f-480b-9404-74a2898227cb",
+      "posted": "2026-12-09T12:00:00+00:00",
+      "amount": "-117.29",
+      "description": "ACME HARDWARE #6519",
+      "payee": "Acme Hardware",
+      "memo": "",
+      "transacted_at": "2026-12-07T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-35fce9e4-7ecd-4d05-88a3-a51d966af55c",
+      "posted": "2026-12-09T12:00:00+00:00",
+      "amount": "2730.53",
+      "description": "PAYROLL EXAMPLE CORP DIR DEP",
+      "payee": "Example Corp",
+      "memo": "",
+      "transacted_at": "2026-12-09T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-19d1dbc0-8b0c-4961-a787-a5c26ade5137",
+      "posted": "2026-12-09T12:00:00+00:00",
+      "amount": "-32.18",
+      "description": "METRO TRANSIT FARE 2231",
+      "payee": "Metro Transit",
+      "memo": "",
+      "transacted_at": "2026-12-08T12:00:00+00:00",
+      "mcc": null
+    },
+    {
+      "id": "TRN-4aef4fd4-f1b3-43f5-a652-e456bf2d01ac",
+      "posted": "2026-12-09T12:00:00+00:00",
+      "amount": "-11.71",
+      "description": "PIXEL STREAMING SVC",
+      "payee": "Pixel Streaming",
+      "memo": "",
+      "transacted_at": "2026-12-08T22:25:00+00:00",
+      "mcc": null
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "errlist": [
+    {
+      "code": "con.auth",
+      "msg": "Authentication required",
+      "conn_id": "CON-EXAMPLE-2"
+    }
+  ],
+  "accounts": [
+    {
+      "id": "ACT-OK",
+      "name": "Checking",
+      "currency": "USD",
+      "balance": "496.50",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-o1",
+          "posted": 1794484800,
+          "amount": "-3.50",
+          "description": "BUS FARE",
+          "payee": "Bus Fare",
+          "memo": "",
+          "transacted_at": 1794484800,
+          "mcc": "4111"
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1",
+      "extra": {
+        "account_open_date": 1557835200
+      }
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    },
+    {
+      "conn_id": "CON-EXAMPLE-2",
+      "name": "Sample Credit Union - Household",
+      "org_id": "www.sampleunion.test",
+      "org_name": "Sample Credit Union",
+      "org_url": "https://sampleunion.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ],
+  "x-api-message": [
+    "Provide a 'start-date' parameter to receive transactions prior to yesterday"
+  ]
+}

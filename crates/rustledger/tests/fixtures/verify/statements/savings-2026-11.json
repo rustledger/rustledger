@@ -1,0 +1,20 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-921fac7f-8715-4130-8fa1-27c14b1da136"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": {
+    "amount": "5000.00",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "5508.68",
+    "currency": "USD"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-0001",
+      "name": "Card",
+      "currency": "USD",
+      "balance": "-19.99",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-bbbb-9",
+          "posted": 1794312000,
+          "amount": "-19.99",
+          "description": "PIXEL STREAMING SVC",
+          "payee": "Pixel Streaming Svc",
+          "memo": "",
+          "transacted_at": 1794312000,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

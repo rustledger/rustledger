@@ -1,0 +1,40 @@
+---
+source: crates/rustledger/tests/settle_test.rs
+expression: out
+---
+rledger settle (experimental, dry run): date tolerance 3 days
+
+Assets:Bank:Checking  ok
+  entries: 2 settled, 3 provisional, 0 unaccounted (1 before the first statement)
+  ^stmt-checking-2026-10  2026-10-01..2026-10-31  statements/checking-2026-10.json  2 lines  would settle (2 entries already linked)
+    matched: 2
+    balance: 4000.00 USD holds
+    account id: ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1 agrees with `simplefin-id:`
+  ^stmt-checking-2026-11  2026-11-01..2026-11-30  statements/checking-2026-11.json  3 lines  would settle
+    matched: 3
+    balance: 7028.86 USD holds
+    account id: ACT-6cc0eaf2-661c-4549-92f7-2731e2b316e1 agrees with `simplefin-id:`
+
+2 of 2 statement(s) would settle; everything verifies.
+
+^stmt-checking-2026-11: link 3 entries
+
+--- ledger.beancount
++++ ledger.beancount
+@@ -379,3 +379,3 @@
+ 
+-2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350
++2026-11-17 * "Example Corp" "Payroll" ^simplefin-checking/TRN-cda016d0-5952-4c5a-872f-7e358cefe350 ^stmt-checking-2026-11
+   rledger-transacted: 2026-11-16
+@@ -414,3 +414,3 @@
+ 
+-2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9
++2026-11-20 * "Placeholder Card Services" "Card payment" ^simplefin-cashback/TRN-337fecc4-be39-4c1b-8f3f-ed1f6c278566 ^simplefin-checking/TRN-f3077d78-3e98-434c-a631-6478d54752b9 ^stmt-checking-2026-11
+   rledger-transacted: 2026-11-20
+@@ -447,3 +447,3 @@
+ 
+-2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e
++2026-11-25 * "Transfer to savings" ^simplefin-checking/TRN-3db4b44d-9b25-4a82-a6d4-32579056faa5 ^simplefin-savings/TRN-721d9bb5-fac8-42dc-b4c3-b4ea8f5b474e ^stmt-checking-2026-11
+   rledger-transacted: 2026-11-25
+
+Dry run: nothing written. Run with --write to add these links.

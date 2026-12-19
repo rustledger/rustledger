@@ -163,7 +163,7 @@ type DiscrepancyValueKey = (
 /// the former value key covers unspanned or ambiguous assertions.
 #[derive(Default)]
 struct DiscrepancyMap {
-    by_source: FxHashMap<(u16, rustledger_core::Span), Option<Amount>>,
+    by_source: FxHashMap<(u16, usize), Option<Amount>>,
     by_value: FxHashMap<DiscrepancyValueKey, Amount>,
 }
 
@@ -329,7 +329,7 @@ fn discrepancy_map(
             amount.clone(),
         );
         if let Some(source) = discrepancy.source {
-            match result.by_source.entry(source) {
+            match result.by_source.entry((source.0, source.1.start())) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(Some(amount));
                 }

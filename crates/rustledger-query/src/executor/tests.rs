@@ -80,7 +80,50 @@ fn test_balances() {
 }
 
 #[test]
-fn unspanned_balance_assertion_uses_the_value_key_fallback() {
+fn test_discrepancy_lookup_matches_source_start_when_span_lengths_differ() {
+    use rustledger_loader::{LoadOptions, Loader, VirtualFileSystem, process};
+
+    let mut vfs = VirtualFileSystem::new();
+    vfs.add_file(
+        "main.beancount",
+        "2024-01-01 open Assets:Cash\n2024-01-01 open Equity:Opening\n2024-01-02 *\n  Assets:Cash 10 USD\n  Equity:Opening\n\n2024-01-03 balance Assets:Cash 999 USD\n",
+    );
+    let raw = Loader::new()
+        .with_filesystem(Box::new(vfs))
+        .load(std::path::Path::new("main.beancount"))
+        .expect("loads");
+    let ledger = process(raw, &LoadOptions::default()).expect("processes");
+    let source = ledger
+        .directives
+        .iter()
+        .find(|spanned| matches!(spanned.value, Directive::Balance(_)))
+        .map(|spanned| {
+            (
+                spanned.file_id,
+                rustledger_core::Span::new(spanned.span.start(), spanned.span.start()),
+            )
+        })
+        .expect("balance source");
+    let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+    executor.set_balance_discrepancies([rustledger_loader::BalanceDiscrepancy {
+        source: Some(source),
+        date: date(2024, 1, 3),
+        account: "Assets:Cash".into(),
+        amount: Amount::new(dec!(-10), "USD"),
+        asserted: dec!(999),
+    }]);
+
+    let result = executor
+        .execute(&parse("SELECT discrepancy FROM #balances").unwrap())
+        .unwrap();
+    assert_eq!(
+        result.rows,
+        vec![vec![Value::Amount(Amount::new(dec!(-10), "USD"))]]
+    );
+}
+
+#[test]
+fn test_discrepancy_lookup_uses_value_key_fallback_when_unspanned() {
     let date = date(2024, 1, 2);
     let directives = vec![Directive::Balance(rustledger_core::Balance::new(
         date,

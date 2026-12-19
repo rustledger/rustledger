@@ -230,6 +230,22 @@ pub struct BalanceDiscrepancy {
     pub asserted: rustledger_core::Decimal,
 }
 
+fn failing_balance_discrepancies(
+    actuals: &[rustledger_validate::BalanceActual],
+) -> Vec<BalanceDiscrepancy> {
+    actuals
+        .iter()
+        .filter(|actual| actual.exceeds_tolerance)
+        .map(|actual| BalanceDiscrepancy {
+            source: actual.source,
+            date: actual.date,
+            account: actual.account.clone(),
+            amount: rustledger_core::Amount::new(actual.diff, actual.currency.clone()),
+            asserted: actual.asserted,
+        })
+        .collect()
+}
+
 /// A fully processed ledger.
 ///
 /// This is the result of loading and processing a beancount file,
@@ -1488,18 +1504,7 @@ impl crate::Directives<crate::RegularPluginsApplied> {
             // Harvested BEFORE `finalize()` consumes the session. Only the
             // failing assertions: a passing one has no discrepancy to report,
             // which is what beancount's `diff_amount` does too (#2180).
-            discrepancies = session
-                .balance_actuals()
-                .iter()
-                .filter(|a| a.exceeds_tolerance)
-                .map(|a| BalanceDiscrepancy {
-                    source: a.source,
-                    date: a.date,
-                    account: a.account.clone(),
-                    amount: rustledger_core::Amount::new(a.diff, a.currency.clone()),
-                    asserted: a.asserted,
-                })
-                .collect();
+            discrepancies = failing_balance_discrepancies(session.balance_actuals());
             let finalize_errors = session.finalize();
             ledger_errors_extend(errors, &finalize_errors, source_map);
         }

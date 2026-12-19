@@ -2182,12 +2182,10 @@ fn spans_from_lines(
         .map(|(&line, file)| {
             ids.get(file)
                 .and_then(|&id| {
-                    let source = source_map.get(id)?;
-                    let line_start = source.line_start(line as usize)?;
-                    let text = source.line(line as usize)?;
-                    // Parser and validator spans start at the directive token,
-                    // not at indentation; keep FFI's side-span on that same key.
-                    let start = line_start + text.len() - text.trim_start().len();
+                    // The line's start is the parser's `span.start()`: a
+                    // directive must begin at column 0 (P0012), so this
+                    // side-span keys `#balances.discrepancy` as the loader does.
+                    let start = source_map.get(id)?.line_start(line as usize)?;
                     Some((
                         rustledger_core::Span::new(start, start),
                         u16::try_from(id).ok()?,

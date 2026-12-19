@@ -159,11 +159,21 @@ type DiscrepancyValueKey = (
     rustledger_core::Decimal,
 );
 
+/// A directive's source identity for `#balances.discrepancy`: its file and the
+/// start of its span. Both sides of the lookup (the loader's discrepancies and
+/// the `#balances` rows) key through this one function, so they cannot drift.
+pub(super) const fn source_key(file_id: u16, span: rustledger_core::Span) -> SourceKey {
+    (file_id, span.start())
+}
+
+/// See [`source_key`].
+pub(super) type SourceKey = (u16, usize);
+
 /// The lookup for `#balances.discrepancy`: a unique source location wins;
 /// the former value key covers unspanned or ambiguous assertions.
 #[derive(Default)]
 struct DiscrepancyMap {
-    by_source: FxHashMap<(u16, usize), Option<Amount>>,
+    by_source: FxHashMap<SourceKey, Option<Amount>>,
     by_value: FxHashMap<DiscrepancyValueKey, Amount>,
 }
 
@@ -329,7 +339,7 @@ fn discrepancy_map(
             amount.clone(),
         );
         if let Some(source) = discrepancy.source {
-            match result.by_source.entry((source.0, source.1.start())) {
+            match result.by_source.entry(source_key(source.0, source.1)) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(Some(amount));
                 }

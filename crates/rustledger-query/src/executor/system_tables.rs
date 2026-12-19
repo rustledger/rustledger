@@ -348,11 +348,11 @@ impl Executor<'_> {
         // example, one per currency). Such locations are ambiguous; use the
         // former value-based key for those rows instead of overwriting one
         // plugin result with another.
-        let mut source_occurrences: FxHashMap<(u16, usize), usize> = FxHashMap::default();
+        let mut source_occurrences: FxHashMap<super::SourceKey, usize> = FxHashMap::default();
         for (source, ..) in &balances {
             if let Some((file_id, span)) = source {
                 *source_occurrences
-                    .entry((*file_id, span.start()))
+                    .entry(super::source_key(*file_id, *span))
                     .or_insert(0) += 1;
             }
         }
@@ -367,7 +367,7 @@ impl Executor<'_> {
                 amount.number,
             );
             let unique_source = source
-                .map(|(file_id, span)| (file_id, span.start()))
+                .map(|(file_id, span)| super::source_key(file_id, span))
                 .filter(|source| source_occurrences.get(source) == Some(&1));
             let discrepancy = if let Some(source) = unique_source {
                 match discrepancies.by_source.get(&source) {

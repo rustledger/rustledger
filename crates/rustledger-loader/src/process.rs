@@ -230,6 +230,7 @@ pub struct BalanceDiscrepancy {
     pub asserted: rustledger_core::Decimal,
 }
 
+#[cfg(feature = "validation")]
 fn failing_balance_discrepancies(
     actuals: &[rustledger_validate::BalanceActual],
 ) -> Vec<BalanceDiscrepancy> {

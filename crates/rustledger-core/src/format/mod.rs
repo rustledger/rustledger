@@ -431,7 +431,7 @@ mod tests {
             merge: false,
         };
         assert_eq!(
-            format_cost_spec(&spec, &FormatConfig::default()),
+            format_cost_spec(&spec, None, &FormatConfig::default()),
             "{150.00 USD}"
         );
     }
@@ -448,7 +448,7 @@ mod tests {
             merge: false,
         };
         assert_eq!(
-            format_cost_spec(&spec, &FormatConfig::default()),
+            format_cost_spec(&spec, None, &FormatConfig::default()),
             "{{1500.00 USD}}"
         );
     }
@@ -465,7 +465,7 @@ mod tests {
             merge: false,
         };
         assert_eq!(
-            format_cost_spec(&spec, &FormatConfig::default()),
+            format_cost_spec(&spec, None, &FormatConfig::default()),
             "{150.00 USD, 2024-01-15}"
         );
     }
@@ -482,7 +482,7 @@ mod tests {
             merge: false,
         };
         assert_eq!(
-            format_cost_spec(&spec, &FormatConfig::default()),
+            format_cost_spec(&spec, None, &FormatConfig::default()),
             "{150.00 USD, \"lot-a\"}"
         );
     }
@@ -499,7 +499,7 @@ mod tests {
             merge: true,
         };
         assert_eq!(
-            format_cost_spec(&spec, &FormatConfig::default()),
+            format_cost_spec(&spec, None, &FormatConfig::default()),
             "{150.00 USD, *}"
         );
     }
@@ -516,7 +516,7 @@ mod tests {
             merge: true,
         };
         assert_eq!(
-            format_cost_spec(&spec, &FormatConfig::default()),
+            format_cost_spec(&spec, None, &FormatConfig::default()),
             "{150.00 USD, 2024-01-15, \"lot-a\", *}"
         );
     }
@@ -530,7 +530,10 @@ mod tests {
             label: None,
             merge: false,
         };
-        assert_eq!(format_cost_spec(&spec, &FormatConfig::default()), "{}");
+        assert_eq!(
+            format_cost_spec(&spec, None, &FormatConfig::default()),
+            "{}"
+        );
     }
 
     #[test]

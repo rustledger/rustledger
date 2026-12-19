@@ -457,11 +457,25 @@ skips the `NULL` ones; and, deliberately unlike bean-query, `convert` refuses a
 date (it usually means an aggregate found no rows), and a `NULL` date in
 `convert` or `getprice` means the latest price.
 
-`convert`, `value` and `getprice` read the ledger's `price` directives, as
-bean-query does: a posting's `@` or `@@` price, or its cost, is not a price
+`convert`, `value` and `getprice` read only the ledger's `price` directives,
+like bean-query's: a posting's `@` or `@@` price, or its cost, is not a price
 until `plugin "beancount.plugins.implicit_prices"` turns it into one. Without
 the plugin, `100 EUR @ 1.10 USD` alone leaves `convert(position, 'USD')` at
 `100 EUR`; with it, the result is `110.00 USD`.
+
+Which price they use: the pair's own, in either direction (`getprice('EUR',
+'USD')` finds a `price USD 0.90 EUR` too, as its reciprocal), as of the date
+argument, or the latest one without it. `convert` of a position or inventory
+that has no such price goes through the position's cost currency, `number ×
+rate1 × rate2`, as bean-query does. Where all of that finds nothing,
+bean-query gives up (`getprice` is `NULL`, `convert` leaves the amount
+unconverted) and rustledger goes further, chaining through one other currency:
+with `price GBP 4.80 SAR` and `price USD 3.75 SAR` only, `getprice('GBP',
+'USD')` is `1.28` and `100.00 GBP` converts to `128.00 USD`. Of several such
+paths it takes the one whose older price is the more recent. That chaining is
+a rustledger extension, `Q-25` in the
+[compatibility report](compatibility.md); everywhere else the answer is
+bean-query's, to the digit.
 
 `str(x)` renders any value as text. A position or inventory reads as Python
 prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,

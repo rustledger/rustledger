@@ -691,7 +691,7 @@ version = "1.40.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustc-hash]]
-version = "2.1.4"
+version = "2.1.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
@@ -1023,5 +1023,5 @@ version = "9.9.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zlib-rs]]
-version = "0.6.9"
+version = "0.6.10"
 criteria = "safe-to-deploy"

@@ -149,11 +149,27 @@ fn stub_wasm_module_round_trips_every_entry_point() {
 
     // The stub pushes a warning to prove the host's warning-forwarding
     // path actually moves bytes across the ABI boundary.
+    let messages: Vec<&str> = result
+        .diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
     assert_eq!(
-        result.warnings,
-        vec!["stub: synthetic single directive".to_string()],
+        messages,
+        ["stub: synthetic single directive"],
         "stub's single warning should round-trip verbatim"
     );
+    assert_eq!(
+        result.diagnostics[0].code,
+        rustledger_importer::ImportCode::ImporterReported
+    );
+    // The stub gives no row outcomes, so the result must not claim it
+    // accounted for every row.
+    assert_eq!(
+        result.coverage,
+        rustledger_importer::RowCoverage::NotTracked
+    );
+    assert_eq!(result.sources, [None]);
 
     // ---- extract_enriched: macro short-form auto-generates a
     // passthrough via `default_enriched_from`. The host's `parse_method`
@@ -187,8 +203,14 @@ fn stub_wasm_module_round_trips_every_entry_point() {
     // Warning forwarding survives the enriched path too. (Bridge
     // warnings would be appended first if any; here the "default"
     // method is recognized so the bridge stays quiet.)
+    let messages: Vec<&str> = enriched
+        .diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(messages, ["stub: synthetic single directive"]);
     assert_eq!(
-        enriched.warnings,
-        vec!["stub: synthetic single directive".to_string()],
+        enriched.coverage,
+        rustledger_importer::RowCoverage::NotTracked
     );
 }

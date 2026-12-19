@@ -340,8 +340,6 @@ pub struct Executor<'a> {
     price_db: std::sync::OnceLock<crate::price::PriceDatabase>,
     /// Target currency for `VALUE()` conversions.
     target_currency: Option<String>,
-    /// Query date for price lookups (defaults to today).
-    query_date: rustledger_core::NaiveDate,
     /// Config-aware account-type classifier (honors `name_*` renames).
     /// `POSSIGN` and `ACCOUNT_SORTKEY` must classify against this — hardcoded
     /// roots diverge from beanquery on renamed ledgers (L5). Defaults to
@@ -809,7 +807,6 @@ impl<'a> Executor<'a> {
             spanned_directives: None,
             price_db: std::sync::OnceLock::new(),
             target_currency: None,
-            query_date: jiff::ZonedDateTime::now().date(),
             account_types: rustledger_core::AccountTypes::default(),
             booking_method: rustledger_core::BookingMethod::Strict,
             summary_accounts: SummaryAccounts::default(),
@@ -945,7 +942,6 @@ impl<'a> Executor<'a> {
             spanned_directives: Some(spanned_directives),
             price_db: std::sync::OnceLock::new(),
             target_currency: None,
-            query_date: jiff::ZonedDateTime::now().date(),
             account_types: rustledger_core::AccountTypes::default(),
             booking_method: rustledger_core::BookingMethod::Strict,
             summary_accounts: SummaryAccounts::default(),
@@ -2598,19 +2594,18 @@ impl<'a> Executor<'a> {
                         ));
                     }
                 };
-                let date = if args.len() == 3 {
-                    match &args[2] {
-                        Value::Date(d) => *d,
-                        Value::Null => self.query_date,
-                        _ => self.query_date,
-                    }
-                } else {
-                    self.query_date
+                // No date is bean-query's `date=None`: the pair's latest rate,
+                // even one dated after today (it was today's rate, #3453). A
+                // NULL date means the same, deliberately (see `bql.md`).
+                let date = match args.get(2) {
+                    Some(Value::Date(d)) => Some(*d),
+                    _ => None,
                 };
-                match self.price_db().get_price(&base, &quote, date) {
-                    Some(price) => Ok(Value::Number(price)),
-                    None => Ok(Value::Null),
-                }
+                let price = match date {
+                    Some(d) => self.price_db().get_price(&base, &quote, d),
+                    None => self.price_db().get_latest_price(&base, &quote),
+                };
+                Ok(price.map_or(Value::Null, Value::Number))
             }
             // Inventory functions
             "EMPTY" => {
@@ -2759,20 +2754,23 @@ impl<'a> Executor<'a> {
                     None
                 };
 
-                // Helper closure to convert an amount
-                let convert_amount = |amt: &Amount| -> Option<Amount> {
-                    if let Some(d) = date {
-                        self.price_db().convert(amt, &target_currency, d)
-                    } else {
-                        self.price_db().convert_latest(amt, &target_currency)
-                    }
+                // Convert units, through `via` (a position's cost currency)
+                // where the pair itself has no price, as bean-query's
+                // `convert_position` does; an amount has none (#3453).
+                let convert_via = |amt: &Amount, via: Option<&str>| -> Option<Amount> {
+                    self.price_db()
+                        .convert_via(amt, via, &target_currency, date)
                 };
+                let convert_amount = |amt: &Amount| convert_via(amt, None);
+                let cost_currency = |p: &Position| p.cost.as_ref().map(|c| c.currency.clone());
 
                 match &args[0] {
                     Value::Position(p) => {
                         if p.units.currency == target_currency {
                             Ok(Value::Amount(p.units.clone()))
-                        } else if let Some(converted) = convert_amount(&p.units) {
+                        } else if let Some(converted) =
+                            convert_via(&p.units, cost_currency(p).as_deref())
+                        {
                             Ok(Value::Amount(converted))
                         } else {
                             Ok(Value::Amount(p.units.clone()))
@@ -2796,7 +2794,9 @@ impl<'a> Executor<'a> {
                                 result
                                     .add(Position::simple(pos.units.clone()))
                                     .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                            } else if let Some(converted) = convert_amount(&pos.units) {
+                            } else if let Some(converted) =
+                                convert_via(&pos.units, cost_currency(pos).as_deref())
+                            {
                                 result
                                     .add(Position::simple(converted))
                                     .map_err(|e| QueryError::Evaluation(e.to_string()))?;
@@ -3621,18 +3621,23 @@ impl<'a> Executor<'a> {
         // - When `at_date` is None, use the latest price (which may be future-dated).
         // - When `at_date` is Some, use the most recent price on or before that date;
         //   if no such price exists, the conversion silently returns the raw units.
-        let convert_one = |amount: &Amount| -> Option<Amount> {
-            match at_date {
-                Some(d) => self.price_db().convert(amount, &target_currency, d),
-                None => self.price_db().convert_latest(amount, &target_currency),
-            }
+        //
+        // A position converts through its cost currency where the pair itself
+        // has no price, as `convert(position, …)` does (#3453). In the
+        // one-argument form that IS the target, so only the pair is read, as
+        // in bean-query's `get_value`.
+        let convert_one = |amount: &Amount, via: Option<&str>| -> Option<Amount> {
+            self.price_db()
+                .convert_via(amount, via, &target_currency, at_date)
         };
+        let cost_currency =
+            |p: &rustledger_core::Position| p.cost.as_ref().map(|c| c.currency.clone());
 
         match val {
             Value::Position(p) => {
                 if p.units.currency == target_currency {
                     Ok(Value::Amount(p.units.clone()))
-                } else if let Some(converted) = convert_one(&p.units) {
+                } else if let Some(converted) = convert_one(&p.units, cost_currency(p).as_deref()) {
                     Ok(Value::Amount(converted))
                 } else {
                     Ok(Value::Amount(p.units.clone()))
@@ -3641,7 +3646,7 @@ impl<'a> Executor<'a> {
             Value::Amount(a) => {
                 if a.currency == target_currency {
                     Ok(Value::Amount(a.clone()))
-                } else if let Some(converted) = convert_one(a) {
+                } else if let Some(converted) = convert_one(a, None) {
                     Ok(Value::Amount(converted))
                 } else {
                     Ok(Value::Amount(a.clone()))
@@ -3658,7 +3663,9 @@ impl<'a> Executor<'a> {
                 for pos in inv.positions() {
                     if pos.units.currency == target_currency {
                         total += pos.units.number;
-                    } else if let Some(converted) = convert_one(&pos.units) {
+                    } else if let Some(converted) =
+                        convert_one(&pos.units, cost_currency(pos).as_deref())
+                    {
                         total += converted.number;
                     }
                 }

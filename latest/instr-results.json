@@ -7,162 +7,162 @@
   "workloads": {
     "check/simple": {
       "status": "ok",
-      "instructions": 112023937,
-      "seconds": 2.4
+      "instructions": 112027552,
+      "seconds": 2.5
     },
     "check/investment": {
       "status": "ok",
-      "instructions": 245692788,
-      "seconds": 3.5
+      "instructions": 245690468,
+      "seconds": 4.0
     },
     "check/tagged": {
       "status": "ok",
-      "instructions": 186710590,
-      "seconds": 2.7
+      "instructions": 186707850,
+      "seconds": 2.9
     },
     "check/multicurrency": {
       "status": "ok",
-      "instructions": 187245620,
-      "seconds": 2.8
+      "instructions": 187243246,
+      "seconds": 3.1
     },
     "check/fifo": {
       "status": "ok",
-      "instructions": 247009555,
-      "seconds": 3.7
+      "instructions": 247011971,
+      "seconds": 3.9
     },
     "check/metadata": {
       "status": "ok",
-      "instructions": 314955101,
-      "seconds": 3.2
+      "instructions": 314956269,
+      "seconds": 3.5
     },
     "check/hledger": {
       "status": "ok",
-      "instructions": 1527722641,
-      "seconds": 7.5
+      "instructions": 1527690960,
+      "seconds": 10.8
     },
     "check/booking-fifo": {
       "status": "ok",
-      "instructions": 304649019,
-      "seconds": 4.0
+      "instructions": 304649313,
+      "seconds": 4.5
     },
     "check/booking-strict": {
       "status": "ok",
-      "instructions": 368393199,
-      "seconds": 4.2
+      "instructions": 368393264,
+      "seconds": 5.0
     },
     "check/booking-average": {
       "status": "ok",
-      "instructions": 369833963,
-      "seconds": 4.8
+      "instructions": 369835088,
+      "seconds": 5.2
     },
     "check-warm/simple": {
       "status": "ok",
-      "instructions": 39696003,
-      "seconds": 2.1
+      "instructions": 39693292,
+      "seconds": 1.7
     },
     "format/simple": {
       "status": "ok",
-      "instructions": 551822301,
-      "seconds": 3.6
+      "instructions": 551526214,
+      "seconds": 5.0
     },
     "format/metadata": {
       "status": "ok",
-      "instructions": 1296592910,
-      "seconds": 5.9
+      "instructions": 1294631401,
+      "seconds": 8.4
     },
     "format/errors": {
       "status": "ok",
-      "instructions": 88583319,
-      "seconds": 2.5
+      "instructions": 88579477,
+      "seconds": 2.4
     },
     "check/errors": {
       "status": "ok",
-      "instructions": 240298368,
+      "instructions": 240291230,
       "seconds": 3.6
     },
     "check-json/errors": {
       "status": "ok",
-      "instructions": 115636507,
-      "seconds": 3.3
+      "instructions": 115639112,
+      "seconds": 3.0
     },
     "check/junkline": {
       "status": "ok",
-      "instructions": 29246238,
-      "seconds": 2.1
+      "instructions": 29301285,
+      "seconds": 1.9
     },
     "check-json/junkline": {
       "status": "ok",
-      "instructions": 37368071,
+      "instructions": 37372587,
       "seconds": 1.9
     },
     "query/journal/simple": {
       "status": "ok",
-      "instructions": 229644958,
-      "seconds": 3.3
+      "instructions": 227172821,
+      "seconds": 3.5
     },
     "query/groupby/simple": {
       "status": "ok",
-      "instructions": 164474561,
+      "instructions": 161279743,
       "seconds": 2.8
     },
     "query/groupby/investment": {
       "status": "ok",
-      "instructions": 332603687,
-      "seconds": 4.3
+      "instructions": 326906060,
+      "seconds": 4.4
     },
     "query-json/journal/investment": {
       "status": "ok",
-      "instructions": 6310918655,
-      "seconds": 20.3
+      "instructions": 6308797385,
+      "seconds": 27.2
     },
     "query-csv/journal/investment": {
       "status": "ok",
-      "instructions": 2451210097,
-      "seconds": 9.9
+      "instructions": 2449105224,
+      "seconds": 10.8
     },
     "query-text/journal/investment": {
       "status": "ok",
-      "instructions": 3526145009,
-      "seconds": 12.3
+      "instructions": 3524047053,
+      "seconds": 13.8
     },
     "report/register/hledger": {
       "status": "ok",
-      "instructions": 2003966860,
-      "seconds": 8.7
+      "instructions": 2003949719,
+      "seconds": 14.8
     },
     "report/balances/hledger": {
       "status": "ok",
-      "instructions": 1599955667,
-      "seconds": 7.8
+      "instructions": 1599910940,
+      "seconds": 12.5
     },
     "lsp/open-diagnostics/simple": {
       "status": "ok",
-      "instructions": 314076151,
-      "seconds": 2.3,
+      "instructions": 314074760,
+      "seconds": 2.7,
       "detail": ""
     },
     "lsp/open-diagnostics/metadata": {
       "status": "ok",
-      "instructions": 867449394,
-      "seconds": 3.9,
+      "instructions": 867448787,
+      "seconds": 5.1,
       "detail": ""
     },
     "lsp/format/simple": {
       "status": "ok",
-      "instructions": 958674345,
-      "seconds": 4.5,
+      "instructions": 958097532,
+      "seconds": 6.0,
       "detail": "9792 edit(s)"
     },
     "lsp/format/metadata": {
       "status": "ok",
-      "instructions": 2352546054,
-      "seconds": 8.4,
+      "instructions": 2353310227,
+      "seconds": 11.8,
       "detail": "17604 edit(s)"
     },
     "lsp/edit/simple": {
       "status": "ok",
-      "instructions": 625440257,
-      "seconds": 3.2,
+      "instructions": 625457963,
+      "seconds": 4.4,
       "detail": "edited line 15007"
     },
     "wasm/validate/simple": {
@@ -175,7 +175,7 @@
         777789352
       ],
       "detail": "valid=true",
-      "seconds": 11.5
+      "seconds": 10.0
     },
     "wasm/validate/metadata": {
       "status": "ok",
@@ -187,7 +187,7 @@
         2136345484
       ],
       "detail": "valid=true",
-      "seconds": 12.5
+      "seconds": 10.8
     },
     "wasm/format/simple": {
       "status": "ok",
@@ -199,7 +199,7 @@
         1273877440
       ],
       "detail": "1138088 bytes formatted",
-      "seconds": 12.1
+      "seconds": 10.4
     },
     "wasm/format/metadata": {
       "status": "ok",
@@ -211,79 +211,79 @@
         3154923002
       ],
       "detail": "3338012 bytes formatted",
-      "seconds": 12.9
+      "seconds": 11.2
     },
     "wasm/query/simple": {
       "status": "ok",
       "metric": "fuel",
-      "fuel": 925020224,
+      "fuel": 924184212,
       "fuel_runs": [
-        925020224,
-        925020224,
-        925020224
+        924184212,
+        924184212,
+        924184212
       ],
       "detail": "6714 rows",
-      "seconds": 12.0
+      "seconds": 10.3
     },
     "ffi/load/simple": {
       "status": "ok",
       "metric": "fuel",
-      "fuel": 1358667045,
+      "fuel": 1358100809,
       "fuel_runs": [
-        1358667045,
-        1358667045,
-        1358667045
+        1358100809,
+        1358100809,
+        1358100809
       ],
       "detail": "10006 entries",
-      "seconds": 15.2
+      "seconds": 13.3
     },
     "ffi/load/metadata": {
       "status": "ok",
       "metric": "fuel",
-      "fuel": 3350944650,
+      "fuel": 3351631347,
       "fuel_runs": [
-        3350944650,
-        3350944650,
-        3350944650
+        3351631347,
+        3351631347,
+        3351631347
       ],
       "detail": "10006 entries",
-      "seconds": 16.3
+      "seconds": 14.2
     },
     "ffi/query/simple": {
       "status": "ok",
       "metric": "fuel",
-      "fuel": 997940202,
+      "fuel": 997704637,
       "fuel_runs": [
-        997940202,
-        997940202,
-        997940202
+        997704637,
+        997704637,
+        997704637
       ],
       "detail": "6714 rows",
-      "seconds": 15.0
+      "seconds": 11.7
     },
     "ffi/validate/simple": {
       "status": "ok",
       "metric": "fuel",
-      "fuel": 827175689,
+      "fuel": 827199200,
       "fuel_runs": [
-        827175689,
-        827175689,
-        827175689
+        827199200,
+        827199200,
+        827199200
       ],
       "detail": "valid=true",
-      "seconds": 12.7
+      "seconds": 12.4
     },
     "ffi/format/simple": {
       "status": "ok",
       "metric": "fuel",
-      "fuel": 1323623556,
+      "fuel": 1323658775,
       "fuel_runs": [
-        1323623556,
-        1323623556,
-        1323623556
+        1323658775,
+        1323658775,
+        1323658775
       ],
       "detail": "1138088 bytes formatted",
-      "seconds": 12.4
+      "seconds": 10.8
     }
   }
 }

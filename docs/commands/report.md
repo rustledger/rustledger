@@ -581,6 +581,13 @@ I closed in this window earn, annualized", not "what did this window earn".
   with `rledger check`. A transaction the ledger cannot book is reported as a normal
   load error on stderr, so an incomplete report is never silently mistaken for a
   complete one.
+- **Sales without an `@` price.** A reduction at cost with no sale price is a sale
+  when its units are not re-acquired at cost in the same transaction; its gain is
+  what the transaction's one Income account records. When there is no Income
+  posting in the cost currency, or two or more Income accounts book an amount (a
+  dividend received in the same transaction as the sale), the gain cannot be told
+  apart without a guess: the sale is omitted from the rows and a `warning:` with
+  the count is printed to stderr.
 - **Total prices split exactly.** For a multi-lot `@@` (total) sale, each lot gets
   its exact pro-rata share (`total × units ÷ total_units`), unrounded — so the split
   is faithful (matching Python beancount) and never distorts or goes negative.

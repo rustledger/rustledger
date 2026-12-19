@@ -849,7 +849,7 @@ fn test_capgains_total_equals_income_gain_accounts_3358() {
 }
 
 #[test]
-fn test_capgains_renamed_income_root_is_honoured_3358() {
+fn test_capgains_renamed_income_root_is_honored_3358() {
     let source = LEDGER_PRICELESS_3358
         .replace("Income:", "Revenue:")
         .replacen(
@@ -892,4 +892,80 @@ fn test_capgains_unattributable_priceless_sale_is_counted_3358() {
         stderr.contains("1 sale(s) without a sale price omitted"),
         "the omission is reported: {stderr}"
     );
+}
+
+#[test]
+fn test_capgains_priceless_sale_beside_dividend_is_omitted_3461() {
+    // Two Income accounts book an amount: which one is the gain is a guess
+    // (summing them would report proceeds 20 and gain 10, where the sale was
+    // proceeds 15 and gain 5 beside a 5 EUR dividend). Left out of the rows,
+    // and counted on stderr.
+    let (_dir, path) = write_ledger(
+        r#"2020-01-01 open Assets:A "FIFO"
+2020-01-01 open Assets:Cash
+2020-01-01 open Income:Gain
+2020-01-01 open Income:Div
+
+2023-01-01 * "buy"
+  Assets:A 3 ABC {10 EUR}
+  Assets:Cash -30 EUR
+
+2023-01-02 * "sell and receive dividend"
+  Assets:A -1 ABC {}
+  Assets:Cash 20 EUR
+  Income:Gain -5 EUR
+  Income:Div -5 EUR
+"#,
+    );
+    let (out, stderr) = capgains(&path, &["--format", "csv"]);
+    assert_eq!(out.lines().count(), 1, "no row: {out}");
+    assert!(
+        stderr.contains("1 sale(s) without a sale price omitted"),
+        "the omission is reported: {stderr}"
+    );
+}
+
+#[test]
+fn test_capgains_priceless_sale_one_income_account_is_reported_3461() {
+    // Two postings to the same Income account are one gain, and a zero
+    // posting to another Income account cannot change it: the sale is
+    // reported, with the whole gain.
+    let (_dir, path) = write_ledger(
+        r#"2020-01-01 open Assets:A "FIFO"
+2020-01-01 open Assets:Cash
+2020-01-01 open Income:Gain
+2020-01-01 open Income:Div
+
+2023-01-01 * "buy"
+  Assets:A 3 ABC {10 EUR}
+  Assets:Cash -30 EUR
+
+2023-01-02 * "sell, gain in two postings"
+  Assets:A -1 ABC {}
+  Assets:Cash 20 EUR
+  Income:Gain -4 EUR
+  Income:Gain -6 EUR
+  Income:Div 0 EUR
+"#,
+    );
+    let (out, stderr) = capgains(&path, &["--format", "csv"]);
+    assert_eq!(out.lines().count(), 2, "one row: {out}");
+    assert!(!stderr.contains("omitted"), "nothing left out: {stderr}");
+    assert_eq!(
+        report_gain_by_currency(&path),
+        income_gain_by_currency(&path, "Income"),
+    );
+    let (json, _) = capgains(&path, &["--format", "json"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&json).unwrap_or_else(|e| panic!("invalid JSON ({e}): {json}"));
+    let d = &v["disposals"][0];
+    let num = |key: &str| -> rust_decimal::Decimal {
+        d[key]
+            .as_str()
+            .unwrap_or_default()
+            .parse()
+            .unwrap_or_default()
+    };
+    assert_eq!(num("proceeds"), rust_decimal::Decimal::from(20), "{json}");
+    assert_eq!(num("gain"), rust_decimal::Decimal::from(10), "{json}");
 }

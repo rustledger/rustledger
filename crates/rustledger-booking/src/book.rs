@@ -329,13 +329,14 @@ pub struct AppliedTransaction {
 /// without one (the price is optional on a sale in beancount, and the gain
 /// posting is often left to interpolation) is a disposal when the units are
 /// not re-acquired at cost anywhere in the same transaction; then its realized
-/// gain is what the transaction's Income postings record, and its proceeds are
+/// gain is what the transaction's one Income account records, and its proceeds are
 /// that gain plus the cost basis, shared among the lots by units (#3358). When
 /// the units ARE re-acquired at cost (a transfer between accounts, or a re-lot
 /// in place), the reduction is not a disposal and records nothing. A
 /// reduction without a price whose gain cannot be attributed (no Income
-/// posting, an Income posting in another currency than the cost, priced and
-/// unpriced sales in one transaction, a transfer that also books a gain) is an
+/// posting, amounts on several Income accounts (#3461), an Income posting in
+/// another currency than the cost, priced and unpriced sales in one
+/// transaction, a transfer that also books a gain) is an
 /// [`UnclassifiedDisposal`] instead, for a report to count.
 #[derive(Debug, Clone)]
 pub struct CapitalGain {

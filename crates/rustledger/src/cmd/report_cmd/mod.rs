@@ -1138,7 +1138,7 @@ fn render<W: io::Write>(
         Report::Holdings { account, window } => {
             let clamped = windowed(window, warnings)?;
             holdings::report_holdings(
-                clamped.as_deref().unwrap_or(balance_input),
+                &*report_balances_of(loaded, clamped.as_deref(), balance_input)?,
                 &loaded.account_types,
                 account.as_deref(),
                 &display_context,

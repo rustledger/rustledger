@@ -494,6 +494,90 @@ fn test_print_one_letter_currency_reads_back() {
     assert_eq!(print_ledger(&reloaded), printed);
 }
 
+/// A booked `{{total}}` lot whose total does not divide evenly by its units
+/// printed as its rounded per-unit cost: `3 ABC {{100 EUR}}` became
+/// `{33.33333333333333333333333333 EUR, …}`, which read back weighs
+/// `99.99999999999999999999999999 EUR` and fails `check` (`E3001 … residual
+/// -1E-26 EUR`) where the printed ledger passed (#3462). Such a lot (bought at
+/// a total, a cost solved from the residual, a compound cost, a sale that
+/// takes the lot whole) now prints as its total, which books the same lot.
+/// A lot that divides evenly prints per-unit as beancount prints it, and so
+/// does a sale's rounded share of a lot, the form that names its lot.
+///
+/// Stricter than bean-query 0.2.0 (beancount 3.2.3), which prints the
+/// per-unit form for every booked lot; bean-check rejects the uneven
+/// purchases with whole-number amounts in the first place.
+#[test]
+fn test_print_uneven_total_cost_reads_back() {
+    let opens = "2023-01-01 open Assets:A \"FIFO\"\n\
+                 2023-01-01 open Assets:Avg \"AVERAGE\"\n\
+                 2023-01-01 open Assets:Cash\n\
+                 2023-01-01 open Income:Gains\n";
+    let ledger = load(&format!(
+        "{opens}\
+         2023-01-02 * \"uneven\"\n  Assets:A  3 ABC {{{{100 EUR}}}}\n  Assets:Cash  -100 EUR\n\
+         2023-01-03 * \"even\"\n  Assets:A  4 DEF {{{{100 EUR, \"lot\"}}}}\n  Assets:Cash  -100 EUR\n\
+         2023-01-04 * \"solved\"\n  Assets:A  3 Y {{EUR}}\n  Assets:Cash  -10 EUR\n\
+         2023-01-05 * \"compound\"\n  Assets:A  17.125 ACME {{286.04 # 2.75 EUR}}\n  Assets:Cash\n\
+         2023-01-06 * \"averaged\"\n  Assets:Avg  3 W {{{{100 EUR}}}}\n  Assets:Cash  -100 EUR\n\
+         2023-02-01 * \"share\"\n  Assets:A  -1 ABC {{}}\n  Assets:Cash  40 EUR\n  Income:Gains\n\
+         2023-02-02 * \"whole\"\n  Assets:A  -3 Y {{}}\n  Assets:Cash  12 EUR\n  Income:Gains\n\
+         2023-02-03 * \"average sale\"\n  Assets:Avg  -2 W {{}}\n  Assets:Cash  70 EUR\n  Income:Gains\n"
+    ));
+    assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+    let printed = print_ledger(&ledger);
+    let costs: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.contains('{'))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        costs,
+        [
+            "Assets:A        3 ABC {{100 EUR, 2023-01-02}}",
+            "Assets:A        4 DEF {25 EUR, 2023-01-03, \"lot\"}",
+            "Assets:A       3 Y {{10 EUR, 2023-01-04}}",
+            "Assets:A          17.125 ACME {{4901.18500 EUR, 2023-01-05}}",
+            "Assets:Avg      3 W {{100 EUR, 2023-01-06}}",
+            "Assets:A                                -1 ABC {33.33333333333333333333333333 EUR, 2023-01-02}",
+            "Assets:A      -3 Y {{10 EUR, 2023-01-04}}",
+            "Assets:Avg                              -2 W {33.33333333333333333333333333 EUR}",
+        ]
+    );
+
+    let reloaded = load(&printed);
+    assert!(reloaded.errors.is_empty(), "{:?}", reloaded.errors);
+    assert_eq!(print_ledger(&reloaded), printed);
+
+    // The same lots: every posting's per-unit cost, and every purchase's
+    // total. (A share's printed per-unit weighs `per_unit × units`, which
+    // is within the tolerance of the share it was booked at, not equal.)
+    let lots = |ledger: &rustledger_loader::Ledger| -> Vec<(String, String, Option<String>)> {
+        ledger
+            .directives
+            .iter()
+            .filter_map(|d| match &d.value {
+                rustledger_core::Directive::Transaction(t) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| t.postings.iter().map(|p| &p.value))
+            .filter_map(|p| {
+                let units = p.amount()?.number;
+                let number = p.cost.as_ref()?.number.as_ref()?;
+                let total = (units > rust_decimal::Decimal::ZERO)
+                    .then(|| number.total_for(units).map(|t| t.normalize().to_string()))
+                    .flatten();
+                Some((
+                    format!("{} {units}", p.account),
+                    number.per_unit()?.normalize().to_string(),
+                    total,
+                ))
+            })
+            .collect()
+    };
+    assert_eq!(lots(&reloaded), lots(&ledger));
+}
+
 /// A `custom` directive's string values are escape-decoded on read (as
 /// beancount 3.2.3 does), so `PRINT` re-escapes them and the printed text
 /// reads back to the same values. They were read with the backslashes kept,

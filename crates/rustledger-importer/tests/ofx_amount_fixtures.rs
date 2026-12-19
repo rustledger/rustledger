@@ -68,9 +68,9 @@ fn assert_ofx_amounts(amounts: &[&str]) {
         .expect("OFX content should parse");
 
     assert!(
-        result.warnings.is_empty(),
+        result.diagnostics.is_empty(),
         "expected no warnings, got: {:?}",
-        result.warnings
+        result.diagnostics
     );
     assert_eq!(
         txn_count(&result),
@@ -119,9 +119,9 @@ fn ofx_preserves_zero_amount() {
         .extract_from_string(&content, &ofx_cfg("Assets:Bank:Checking", "USD"))
         .expect("OFX should parse");
     assert!(
-        result.warnings.is_empty(),
+        result.diagnostics.is_empty(),
         "warnings: {:?}",
-        result.warnings
+        result.diagnostics
     );
     assert_eq!(txn_count(&result), 1);
     let posting = result.directives[0]
@@ -146,9 +146,9 @@ fn ofx_negative_routes_to_expenses_positive_to_income() {
         .extract_from_string(&content, &ofx_cfg("Assets:Bank:Checking", "USD"))
         .unwrap();
     assert!(
-        result.warnings.is_empty(),
+        result.diagnostics.is_empty(),
         "warnings: {:?}",
-        result.warnings
+        result.diagnostics
     );
     assert_eq!(txn_count(&result), 2);
 

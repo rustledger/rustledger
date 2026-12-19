@@ -59,15 +59,19 @@ mod config;
 mod duplicate;
 mod ledger_profile;
 mod ledgers;
+mod outcomes;
 mod suggest;
 
 /// The codes `extract`'s warnings carry when the caller collects them as
 /// records (`ag-rledger`'s `warnings`; see [`run_with_writer`]). `rledger`
 /// prints the same warnings as lines, without the code.
 pub mod warning_codes {
-    /// A row or record the importer could not read, or a warning a WASM
-    /// importer reported. The message is the importer's own (escaped).
-    pub const IMPORTER_WARNING: &str = "IMPORTER_WARNING";
+    // The importer's own diagnostics (a row it skipped or could not read,
+    // text it replaced, a balance assertion it left out) carry the codes of
+    // `rustledger_importer::ImportCode` instead (`ZERO_AMOUNT`,
+    // `INVALID_DATE`, `IMPORTER_REPORTED`, ...), one record per row (#3398).
+    // They replaced the single `IMPORTER_WARNING` code, which is retired.
+
     /// The summary of the transactions `--existing` dedup skipped.
     pub const DUPLICATES_SKIPPED: &str = "DUPLICATES_SKIPPED";
     /// One transaction `--existing` dedup skipped, and why.
@@ -2348,13 +2352,18 @@ fn run_with_ledgers<W: Write>(
     // and WASM statement are ordered by the same rule, and before dedup, so
     // the skip report lists rows in the order they are written. The
     // `--balance` assertion is appended after both and so stays last.
-    result.directives = rustledger_importer::order::chronological(result.directives);
+    // Through the result, so each directive's source row moves with it.
+    result.order_chronologically();
 
-    // The importer's own warnings: rows it could not read, and whatever a
-    // WASM importer reports (already escaped by the importer crate).
-    for warning in &result.warnings {
-        err_out.warn(warning_codes::IMPORTER_WARNING, warning.as_str());
-    }
+    // The importer's own diagnostics: rows it skipped or could not read,
+    // and whatever a WASM importer reports (already escaped by the
+    // importer crate). Their lines are lines of the file the user named,
+    // unless a preprocessor's output was read instead.
+    outcomes::report(
+        &result.diagnostics,
+        preprocessed.is_none().then_some(source_file),
+        err_out,
+    );
 
     // Fail loudly when the importer produced no transactions — before
     // duplicate filtering (`--existing`) or `--balance` augmentation, either of

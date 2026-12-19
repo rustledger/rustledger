@@ -204,10 +204,14 @@ fn find_matches_between(
                 continue;
             }
 
-            // Must be opposite signs and similar absolute amounts
-            let sum = (amount1 + amount2).abs();
-            if sum > config.amount_tolerance {
+            // Must be non-zero, opposite signs and similar absolute amounts.
+            // The sum is checked: an overflow means no match, never a panic.
+            if !is_opposite_nonzero_pair(amount1, amount2) {
                 continue;
+            }
+            match amount1.checked_add(amount2) {
+                Some(sum) if sum.abs() <= config.amount_tolerance => {}
+                _ => continue,
             }
 
             // Must be within date window
@@ -281,9 +285,16 @@ fn find_matches_between(
     }
 }
 
+/// True if both amounts are non-zero and of opposite signs, as the two legs
+/// of a transfer are: one account's outflow is the other's inflow. Two
+/// inflows, two outflows, or a zero leg is never a transfer.
+const fn is_opposite_nonzero_pair(a: Decimal, b: Decimal) -> bool {
+    !a.is_zero() && !b.is_zero() && a.is_sign_negative() != b.is_sign_negative()
+}
+
 /// Extract the first posting's amount, currency, and the transaction date.
 ///
-/// Mirrors the previous wire behaviour exactly: a `Complete` first posting
+/// Mirrors the previous wire behavior exactly: a `Complete` first posting
 /// yields its number and currency; a `NumberOnly` posting yields its number
 /// with an empty currency (the wire serialized currency to `""`); a
 /// `CurrencyOnly` first posting is skipped (its wire number was `""`, which
@@ -867,5 +878,68 @@ mod tests {
             "strong keyword + different dates: expect 0.9, got {}",
             matches[0].confidence
         );
+    }
+
+    /// Two inflows are not a transfer, even when they sum within tolerance
+    /// (#3457: `0.002 BTC` and `0.003 BTC` paired at confidence 1.00).
+    #[test]
+    fn test_find_transfers_in_ledger_same_sign_legs_do_not_match() {
+        for (a, b) in [("0.002", "0.003"), ("-0.002", "-0.003")] {
+            let directives = vec![
+                make_txn_with("2024-01-15", "Transfer", a, "BTC", "Assets:A", vec![]),
+                make_txn_with("2024-01-15", "Transfer", b, "BTC", "Assets:B", vec![]),
+            ];
+            let matches = find_in_ledger(&directives, &TransferConfig::default());
+            assert!(matches.is_empty(), "{a} and {b} paired: {matches:?}");
+        }
+    }
+
+    /// A zero leg is never a transfer: neither two zeros nor a zero against a
+    /// non-zero amount inside the tolerance.
+    #[test]
+    fn test_find_transfers_in_ledger_zero_legs_do_not_match() {
+        for (a, b) in [("0", "0"), ("0", "-0.005"), ("0.005", "0")] {
+            let directives = vec![
+                make_txn_with("2024-01-15", "Transfer", a, "EUR", "Assets:A", vec![]),
+                make_txn_with("2024-01-15", "Transfer", b, "EUR", "Assets:B", vec![]),
+            ];
+            let matches = find_in_ledger(&directives, &TransferConfig::default());
+            assert!(matches.is_empty(), "{a} and {b} paired: {matches:?}");
+        }
+    }
+
+    /// Amounts whose sum overflows `Decimal` mean no match, not a panic.
+    #[test]
+    fn test_find_transfers_in_ledger_overflowing_sum_does_not_panic() {
+        let big = "50000000000000000000000000000";
+        let neg_big = "-50000000000000000000000000000";
+        for (a, b) in [(big, big), (neg_big, neg_big)] {
+            let directives = vec![
+                make_txn_with("2024-01-15", "Transfer", a, "USD", "Assets:A", vec![]),
+                make_txn_with("2024-01-15", "Transfer", b, "USD", "Assets:B", vec![]),
+            ];
+            let matches = find_in_ledger(&directives, &TransferConfig::default());
+            assert!(matches.is_empty(), "{a} and {b} paired: {matches:?}");
+        }
+        // Opposite huge legs still pair: the sum is exactly zero.
+        let directives = vec![
+            make_txn_with("2024-01-15", "Transfer", neg_big, "USD", "Assets:A", vec![]),
+            make_txn_with("2024-01-15", "Transfer", big, "USD", "Assets:B", vec![]),
+        ];
+        let matches = find_in_ledger(&directives, &TransferConfig::default());
+        assert_eq!(matches.len(), 1, "{matches:?}");
+        assert_eq!(matches[0].from_account.as_deref(), Some("Assets:A"));
+    }
+
+    #[test]
+    fn test_is_opposite_nonzero_pair_cases() {
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        assert!(is_opposite_nonzero_pair(d("-1"), d("1")));
+        assert!(is_opposite_nonzero_pair(d("1"), d("-0.99")));
+        assert!(!is_opposite_nonzero_pair(d("1"), d("1")));
+        assert!(!is_opposite_nonzero_pair(d("-1"), d("-1")));
+        assert!(!is_opposite_nonzero_pair(d("0"), d("0")));
+        assert!(!is_opposite_nonzero_pair(d("-0"), d("0")));
+        assert!(!is_opposite_nonzero_pair(d("0"), d("-1")));
     }
 }

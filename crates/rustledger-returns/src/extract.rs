@@ -108,8 +108,9 @@ use crate::CashFlow;
 /// return over flows in mixed currencies is meaningless — so every flow and the
 /// terminal valuation are converted through this trait before the math runs.
 ///
-/// The method mirrors the signature of the consumer's price-database
-/// `convert`, so wiring a real price index to this trait is a pass-through.
+/// The methods mirror the signatures of the consumer's price-database
+/// `convert` and `convert_via`, so wiring a real price index to this trait is a
+/// pass-through.
 pub trait PriceOracle {
     /// Convert `amount` into `to_currency` using the rate in effect on `date`
     /// (conventionally the most recent rate on or before it).
@@ -123,6 +124,26 @@ pub trait PriceOracle {
     /// flow; an implementation that clamped or took the absolute value would
     /// invert a short position's contribution.
     fn convert(&self, amount: &Amount, to_currency: &str, date: NaiveDate) -> Option<Amount>;
+
+    /// Convert a holding's `amount` into `to_currency`, trying its
+    /// `value_currency` (the cost currency it was bought in, or a posting's
+    /// price currency) as the one intermediate when the pair itself has no
+    /// rate, as beancount's `convert_position` does and as BQL's
+    /// `convert(position, …)` does (#3453).
+    ///
+    /// The same contract as [`Self::convert`]. The default ignores
+    /// `value_currency`, which is right for an oracle that has no
+    /// intermediate rates to choose between (a hand-specified rate table).
+    fn convert_via(
+        &self,
+        amount: &Amount,
+        value_currency: Option<&str>,
+        to_currency: &str,
+        date: NaiveDate,
+    ) -> Option<Amount> {
+        let _ = value_currency;
+        self.convert(amount, to_currency, date)
+    }
 }
 
 /// The role an account plays in a returns computation.
@@ -369,8 +390,23 @@ pub fn extract_flows(
                     posting.account, txn.date
                 )));
             };
+            // A posting converts through its value currency, as beancount's
+            // `convert_position` converts one: its cost currency, else its
+            // price currency.
+            let value_currency = posting
+                .cost
+                .as_ref()
+                .and_then(|c| c.currency.as_ref())
+                .map(rustledger_core::Currency::as_str)
+                .or_else(|| {
+                    posting
+                        .price
+                        .as_ref()
+                        .and_then(|p| p.amount.as_ref())
+                        .and_then(IncompleteAmount::currency)
+                });
             let converted = prices
-                .convert(amount, reporting_currency, txn.date)
+                .convert_via(amount, value_currency, reporting_currency, txn.date)
                 .ok_or_else(|| ExtractError::MissingPrice {
                     currency: amount.currency.to_string(),
                     date: txn.date,
@@ -484,11 +520,15 @@ fn investment_value_at(
 /// validator; the returns report computes over what loaded, like beancount +
 /// beangrow (see #1850). `BTreeMap`s keep `MissingPrice` selection deterministic
 /// across runs and target word sizes.
+///
+/// Each holding also remembers the cost currency its postings name, so it is
+/// valued through that currency where the pair itself has no price, as BQL's
+/// `convert(position, …)` values a lot (#3453; see [`CostCurrency`]).
 #[derive(Default)]
 struct NetUnits {
     per_account: std::collections::BTreeMap<
         rustledger_core::Account,
-        std::collections::BTreeMap<rustledger_core::Currency, Decimal>,
+        std::collections::BTreeMap<rustledger_core::Currency, (Decimal, CostCurrency)>,
     >,
     /// Accounts with an elided/uninterpolated posting: a leg's units are unknown,
     /// so the account's net units are incomplete. This is the ONE input the
@@ -501,15 +541,58 @@ impl NetUnits {
     fn apply(&mut self, txn: &rustledger_core::Transaction) {
         for posting in &txn.postings {
             if let Some(IncompleteAmount::Complete(amount)) = &posting.units {
-                *self
+                let (units, cost_currency) = self
                     .per_account
                     .entry(posting.account.clone())
                     .or_default()
                     .entry(amount.currency.clone())
-                    .or_default() += amount.number;
+                    .or_default();
+                *units += amount.number;
+                if let Some(currency) = posting.cost.as_ref().and_then(|c| c.currency.as_ref()) {
+                    cost_currency.observe(currency);
+                }
             } else {
                 self.unvaluable.insert(posting.account.clone());
             }
+        }
+    }
+}
+
+/// The cost currency one account holds one commodity in, as far as its
+/// postings say.
+///
+/// BQL's `convert` of a position goes through the position's own cost currency
+/// when the pair itself has no price (beancount's `convert_position`). Net
+/// units have no lots, so the holding takes the cost currency its postings
+/// name: the one currency every cost spec on it names. A posting with no cost,
+/// or a cost with no currency (a `{}` sale in an unbooked stream), says
+/// nothing. Two different currencies leave no single one to go through, and
+/// the holding is converted as a bare amount (BQL, which has the lots, takes
+/// each lot's own).
+#[derive(Debug, Default, Clone)]
+enum CostCurrency {
+    /// No posting named one.
+    #[default]
+    Unknown,
+    /// Every posting that named one named this.
+    One(rustledger_core::Currency),
+    /// Postings named different ones.
+    Several,
+}
+
+impl CostCurrency {
+    fn observe(&mut self, currency: &rustledger_core::Currency) {
+        *self = match std::mem::take(self) {
+            Self::Unknown => Self::One(currency.clone()),
+            Self::One(seen) if seen == *currency => Self::One(seen),
+            Self::One(_) | Self::Several => Self::Several,
+        };
+    }
+
+    fn get(&self) -> Option<&str> {
+        match self {
+            Self::One(currency) => Some(currency.as_str()),
+            Self::Unknown | Self::Several => None,
         }
     }
 }
@@ -551,13 +634,14 @@ fn value_investment_scope(
         if scope.classify(account.as_str()) != AccountRole::Investment {
             continue;
         }
-        for (commodity, units) in commodities {
+        for (commodity, (units, cost_currency)) in commodities {
             if units.is_zero() {
                 continue;
             }
             let converted = prices
-                .convert(
+                .convert_via(
                     &Amount::new(*units, commodity.clone()),
+                    cost_currency.get(),
                     reporting_currency,
                     date,
                 )
@@ -2700,5 +2784,70 @@ mod tests {
         assert_eq!(empty.cash_flows, 0);
         assert_eq!(empty.money_weighted, None);
         assert_eq!(empty.time_weighted, None);
+    }
+
+    /// A [`MockPrices`] that also hops through the value currency it is given,
+    /// as `PriceDatabase::convert_via` does, so a test can see which value
+    /// currency the extraction passed.
+    struct HopPrices(MockPrices);
+
+    impl PriceOracle for HopPrices {
+        fn convert(&self, amount: &Amount, to_currency: &str, date: NaiveDate) -> Option<Amount> {
+            self.0.convert(amount, to_currency, date)
+        }
+
+        fn convert_via(
+            &self,
+            amount: &Amount,
+            value_currency: Option<&str>,
+            to_currency: &str,
+            date: NaiveDate,
+        ) -> Option<Amount> {
+            self.0.convert(amount, to_currency, date).or_else(|| {
+                let via = self.0.convert(amount, value_currency?, date)?;
+                self.0.convert(&via, to_currency, date)
+            })
+        }
+    }
+
+    /// A holding is valued through the one cost currency its postings name,
+    /// as BQL's `convert(position, …)` values a lot (#3453). A `{}` sale names
+    /// none and changes nothing; lots in two cost currencies leave no single
+    /// one to go through.
+    #[test]
+    fn holding_is_valued_through_its_cost_currency() {
+        use rustledger_core::{CostNumber, CostSpec};
+        let at = |currency: &str| {
+            CostSpec::empty()
+                .with_number(CostNumber::PerUnit { value: dec!(100) })
+                .with_currency(currency)
+        };
+        let end = d(2020, 12, 31);
+        let prices = HopPrices(
+            MockPrices::default()
+                .with("HOOL", "USD", end, dec!(100))
+                .with("USD", "EUR", end, dec!(0.90))
+                .with("HOOL", "GBP", end, dec!(80)),
+        );
+        let buy = |units, cost: CostSpec| {
+            txn(
+                d(2020, 1, 1),
+                vec![
+                    Posting::new("Assets:Broker", amt(units, "HOOL")).with_cost(cost),
+                    Posting::new("Equity:Opening", amt(-units * dec!(100), "USD")),
+                ],
+            )
+        };
+        let mut dirs = vec![buy(dec!(10), at("USD")), buy(dec!(-4), CostSpec::empty())];
+        let value = terminal_value(&dirs, &invest_scope(), "EUR", &prices, end)
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.amount, dec!(540.00));
+
+        dirs.push(buy(dec!(1), at("GBP")));
+        assert!(matches!(
+            terminal_value(&dirs, &invest_scope(), "EUR", &prices, end),
+            Err(ExtractError::MissingPrice { .. })
+        ));
     }
 }

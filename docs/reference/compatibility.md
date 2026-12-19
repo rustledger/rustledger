@@ -87,6 +87,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | F-1 | Alignment with wide characters | F | pads by code points, or leaves the line | aligns by display width | #2852, §19 | `tests/format_display_width.rs` | yes |
 | F-2 | One canonical form | O | realigns amounts, keeps the rest | drops `,` separators and unary `+`, normalizes header spacing and cost braces | #1262 | `tests/format_compat.rs` `REQUIRED_FIXTURES` | yes |
 | F-3 | Dated `balance` and `price` lines | O | aligned with postings, widening the column | not aligned | §19 | none | yes |
+| F-4 | A booked total-cost lot whose total does not divide evenly by its units (<span v-pre>`3 ABC {{100 EUR}}`</span>), printed by BQL `PRINT` | F | the per-unit cost, rounded (`{33.33333333333333333333333333 EUR, 2023-01-01}`) | the total (<span v-pre>`{{100 EUR, 2023-01-01}}`</span>), the same lot read back | #3462, #3382, §18 | `test_print_uneven_total_cost_reads_back` | yes |
 
 ### Booking
 
@@ -112,6 +113,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | B-18 | Pad running totals past 28 digits | F | pads the rounded-away difference | exact, pads nothing | pad.rs | `test_plan_pads_keeps_an_overflowed_total_exact` | test |
 | B-19 | Pro-rated shares in `report capgains` exports | F | 28 digits, exponent form (`6.0E+2`) | 29 digits, `600` | #2349 | `prorate.rs` | test |
 | B-20 | An interpolated number whose rounding would not balance | F | rounds it, then rejects its own transaction (`does not balance (0.0044 USD)`) | books the exact number | #2591, #3413, #3414 | `interpolation_guard_balance_check_test.rs`, `interpolation_tolerance_agreement.rs` | yes |
+| B-21 | An elided posting whose residual is below `1e-28` (`0.000000000000000001 BTC @ 0.00000000001 EUR` against an elided `Assets:B`) | N | fills `-1E-29 EUR` | booking error: the value would round to zero (the P-10 rule) | #3460, #3229 | `test_check_elided_leg_of_rounded_residual_is_refused` | yes |
 
 ### Validation and Loading
 
@@ -160,6 +162,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-22 | `MAX` across currencies | F | tuple fallback | `ORDER BY`'s last | #2447, §15 | `min_max_amounts_test.rs` | yes |
 | Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
 | Q-24 | `x$` against a string ending in a newline | N | matches | no match | py_regex.rs | none | yes |
+| Q-25 | A pair with no price, directly or through a position's cost currency | F | `getprice` is NULL and `convert` leaves the amount unconverted | chained through one other currency, ranked by the most recent oldest leg | #3453, #2158 | `test_price_lookup_chained_path_only_where_bean_query_has_none` | yes |
 
 ### Reports
 
@@ -314,6 +317,35 @@ in bean-query, and `1.1E-26` and `-1.1E-26` here. `clamp_opt`, which
 `rledger report --from` mirrors, moves `1E-25` to earnings in beancount and
 `-1.1E-26` here. An income or expense lot held at cost (`-2 XYZ {5.25 USD}`)
 rolls into earnings at cost, `-10.50 USD`, in both.
+
+**Q-25.** rustledger answers with the price bean-query would use wherever
+bean-query finds one: `getprice` and `convert` of an amount read the pair
+itself (either direction), and `convert` of a position reads the pair, then
+one hop through the position's cost currency, as beancount's
+`convert_position` does. Only where both come up empty does it chain through
+another currency. With
+
+```beancount
+2024-01-01 price GBP 4.80 SAR
+2024-01-01 price USD 3.75 SAR
+```
+
+`getprice('GBP', 'USD')` is NULL in bean-query and `1.28` here, and
+`convert` of `100.00 GBP` to USD is `100.00 GBP` there and `128.00 USD`
+here. With
+
+```beancount
+2024-01-01 price HOOL 100 USD
+2024-01-01 price USD 0.90 EUR
+2024-01-01 price HOOL 80 GBP
+2024-01-01 price GBP 1.20 EUR
+```
+
+`convert` of `10 HOOL {100 USD}` to EUR is `900.00 EUR` in both, through the
+cost currency USD; `convert(units(position), 'EUR')` of the same lot, which
+has no cost currency to go through, is `10 HOOL` in bean-query and
+`960.00 EUR` here (through GBP, which ties with USD on date and sorts first).
+`rledger report returns` values a holding by the same rule.
 
 **G-1 to G-6.** Each built-in plugin reports or skips the case named in its
 row, with that ledger and the plugin declared; for example
@@ -925,6 +957,16 @@ Two consequences:
   semantic differential counts such a ledger as this deviation.
 
 Pinned by `crates/rustledger-loader/tests/exact_lot_total_test.rs`.
+
+Printing such a lot (BQL `PRINT`, or any caller of the core printer that
+hands it booked directives) writes its total, <span v-pre>`{{100 EUR, 2023-01-01}}`</span>, where beancount's printer writes the
+rounded per-unit cost. Read back, the per-unit form is a different lot: it
+weighs `99.99999999999999999999999999 EUR`, so a transaction with whole-number
+amounts fails `check` (`E3001 … residual -1E-26 EUR`), and with a tolerance it
+passes but its lot's total is no longer the written one. The total form books
+the same lot again (#3462). A lot whose per-unit cost times its units is the
+total exactly prints per-unit, as beancount prints it. beancount never meets
+the zero-tolerance case, because it rejects the purchase.
 
 The semantic differential compares numbers to 20 significant digits, so
 the digits where the two part (21 to 28) are guarded by

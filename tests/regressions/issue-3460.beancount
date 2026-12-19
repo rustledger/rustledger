@@ -1,0 +1,32 @@
+; Issue: https://github.com/rustledger/rustledger/issues/3460
+; Description: `0.000000000000000001 BTC @ 0.00000000001 EUR` weighs
+;              `1E-29 EUR`, which rust_decimal's multiplication rounds to
+;              zero. The balance check's fast tier took the resulting zero
+;              residual as balanced and never ran the exact tier.
+; Expected: bean-check 3.2.3 reports `Transaction does not balance:
+;           (0.00000000000000000000000000001 EUR)` for the first and second
+;           transactions; rledger reports the same residual. Beancount fills
+;           the third's elided leg with `-1E-29 EUR`, which a decimal cannot
+;           hold; rledger refuses it (the #3229 rule). The fourth's rounded
+;           products cancel exactly and pass in both.
+; ASSERT: error_count == 3
+
+2020-01-01 open Assets:A
+2020-01-01 open Assets:B
+
+2023-01-01 * "price"
+  Assets:A 0.000000000000000001 BTC @ 0.00000000001 EUR
+  Assets:B 0 EUR
+
+2023-01-02 * "cost"
+  Assets:A 0.000000000000000001 BTC {0.00000000001 EUR}
+  Assets:B 0 EUR
+
+2023-01-03 * "elided"
+  Assets:A 0.000000000000000001 BTC @ 0.00000000001 EUR
+  Assets:B
+
+2023-01-04 * "cancels"
+  Assets:A  0.000000000000000001 BTC @ 0.00000000001 EUR
+  Assets:A -0.000000000000000001 BTC @ 0.00000000001 EUR
+  Assets:B 0 EUR

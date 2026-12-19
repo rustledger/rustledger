@@ -180,9 +180,12 @@ fn test_solved_units_of_an_elided_sale_balance() {
 "
     ));
     assert_eq!(errors(&ledger), Vec::<String>::new());
+    // beancount's quotient, `-0.05755726948313572004144123403` (28
+    // significant digits, #3452), needs 29 places; a `Decimal` holds it at
+    // 28, rounded once (`py_div`).
     assert_eq!(
         units(transaction(&ledger, "t"), "Assets:Lot"),
-        "-0.057557269483135720041441234 LOT"
+        "-0.0575572694831357200414412340 LOT"
     );
 }
 
@@ -217,9 +220,10 @@ fn test_solved_numbers_near_the_decimal_limits_balance() {
 "
     ));
     assert_eq!(errors(&ledger), Vec::<String>::new());
+    // beancount's 28 significant digits (#3452), and still balanced.
     assert_eq!(
         units(transaction(&ledger, "huge"), "Assets:Eur"),
-        "1428571428571428571428571428.6 EUR"
+        "1428571428571428571428571429 EUR"
     );
 }
 

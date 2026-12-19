@@ -267,3 +267,61 @@ fn lot_matching_is_by_value() {
     );
     no_errors(&ledger);
 }
+
+/// A units number solved through a price or a per-unit cost is divided as
+/// beancount divides it (`weight / price.number`, 28 significant digits), not
+/// with `rust_decimal`'s 29 (#3452).
+///
+/// `859.65 / 0.2666666666666666666666666667` is
+/// `3223.687499999999999999999999597…`. Python's 28 digits round it to the
+/// tie `3223.687500000000000000000000`, which the `0.001` grid books (half to
+/// even) as `3223.688`; with a 29th digit the quotient stayed below the tie
+/// and booked `3223.687`. Every expected string is beancount 3.2.3's
+/// (`beancount.loader.load_file`, `str(p.units.number)`), each with no error.
+#[test]
+fn units_solved_through_a_price_or_cost_are_beancounts() {
+    let head = r#"option "inferred_tolerance_default" "*:0.001"
+2024-01-01 open Assets:Cash        EUR
+2024-01-01 open Assets:Stock       HOOL
+2024-01-01 open Assets:Fund
+2024-01-01 open Assets:Bank
+2024-01-01 open Equity:Opening
+2024-01-02 * "Fund the account"
+  Assets:Cash        10000.00 EUR
+  Equity:Opening
+"#;
+    let cases = [
+        // The issue's ledger: the units currency comes from the account.
+        (
+            "  Assets:Stock  11 HOOL {78.15 USD}\n  Assets:Cash  @ (1 / 3.75) USD\n",
+            "Assets:Cash",
+            "-3223.688",
+        ),
+        // The units currency written.
+        (
+            "  Assets:Stock  11 HOOL {78.15 USD}\n  Assets:Cash  EUR @ (1 / 3.75) USD\n",
+            "Assets:Cash",
+            "-3223.688",
+        ),
+        // Through a per-unit cost.
+        (
+            "  Assets:Bank  -859.65 USD\n  Assets:Fund  EUR {(1 / 3.75) USD}\n",
+            "Assets:Fund",
+            "3223.688",
+        ),
+    ];
+    for (postings, account, units) in cases {
+        let ledger = load_source(&format!("{head}2024-01-03 * \"Buy\"\n{postings}"));
+        no_errors(&ledger);
+        let booked = transactions(&ledger)
+            .find(|t| t.narration.as_str() == "Buy")
+            .and_then(|t| t.postings.iter().find(|p| p.account.as_str() == account))
+            .and_then(|p| p.amount())
+            .map(|a| (a.number.to_string(), a.currency.to_string()));
+        assert_eq!(
+            booked,
+            Some((units.to_string(), "EUR".to_string())),
+            "{postings}"
+        );
+    }
+}

@@ -39,14 +39,17 @@ use std::sync::Arc;
 use rustledger_ops::fingerprint::Fingerprint;
 use rustledger_plugin::sandbox::{self, StoreState};
 use rustledger_plugin_types::{
-    EnrichedImporterOutput, IdentifyInput, IdentifyOutput, ImporterInput, ImporterOutput,
-    MetadataOutput, PluginError, PluginErrorSeverity,
+    EnrichedImporterOutput, IdentifyInput, IdentifyOutput, ImporterDiagnostic, ImporterInput,
+    ImporterOutput, MetadataOutput, PluginError, PluginErrorSeverity,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use wasmtime::{Engine, Linker, Module, Store};
 
 use crate::config::{CsvConfig, ImporterType};
-use crate::{EnrichedImportResult, ImportResult, Importer, ImporterConfig};
+use crate::{
+    EnrichedImportResult, ImportCode, ImportDiagnostic, ImportResult, Importer, ImporterConfig,
+    RowCoverage, SourceRef,
+};
 
 // NOTE on hardcoded caps below: `MAX_OUTPUT_BYTES` and `MAX_INPUT_BYTES`
 // are per-process constants, not per-importer config. They're sized
@@ -689,48 +692,157 @@ fn format_plugin_error(e: &PluginError) -> String {
 /// host-side [`ImportResult`]. Delegates wrapper→directive conversion
 /// to `rustledger_plugin::convert::wrapper_to_directive` so the WASM
 /// importer path and the directive-plugin path share a single
-/// converter — improvements there land here for free.
-///
-/// # Warning ordering
-///
-/// Warnings are appended in this order:
-///
-/// 0. **Neutralized text** — one per entry whose text held a control
-///    character, which is replaced before it reaches the ledger (#2538).
-/// 1. **Output warnings** — `output.warnings` forwarded verbatim.
-/// 2. **Output errors** — `output.errors`, formatted via
-///    [`format_plugin_error`] so the severity prefix is preserved.
-///
-/// (The enriched analogue [`bridge_enriched_output`] additionally
-/// emits *bridge warnings* first, for per-entry lossy paths that have
-/// no analogue here.)
+/// converter — improvements there land here for free. The row outcomes
+/// go through [`bridge_outcomes`], shared with [`bridge_enriched_output`].
 fn output_to_import_result(out: ImporterOutput) -> anyhow::Result<ImportResult> {
-    let mut directives = Vec::with_capacity(out.directives.len());
+    let mut result = ImportResult::empty();
     let mut neutralized = Vec::new();
     for (index, w) in out.directives.iter().enumerate() {
         let mut d = rustledger_plugin::convert::wrapper_to_directive(w)
             .map_err(|e| anyhow::anyhow!("WASM importer returned invalid directive: {e:?}"))?;
         neutralize_entry(&mut d, index, &mut neutralized);
-        directives.push(d);
+        result.directives.push(d);
     }
-    let mut result = ImportResult::new(directives);
-    for w in neutralized {
-        result = result.with_warning(w);
-    }
-    // An importer's text is shown to the user: escape its control
-    // characters (see `rustledger_plugin::untrusted`).
-    for w in out.warnings {
-        result = result.with_warning(rustledger_plugin::escape_untrusted_text(&w).into_owned());
-    }
-    // Errors and warnings flow through the same `warnings` channel,
-    // but the formatted string preserves the severity prefix so a
-    // fatal-but-recoverable importer error is still distinguishable
-    // from informational chatter. The structured error path
-    // (`LedgerError::location`) is reserved for the loader layer.
-    for e in &out.errors {
-        result = result.with_warning(format_plugin_error(e));
-    }
+    let (sources, diagnostics, coverage) = bridge_outcomes(
+        result.directives.len(),
+        WireOutcomes {
+            warnings: out.warnings,
+            errors: out.errors,
+            sources: out.sources,
+            diagnostics: out.diagnostics,
+            rows_accounted: out.rows_accounted,
+        },
+        neutralized,
+        Vec::new(),
+    )?;
+    result.sources = sources;
+    result.diagnostics = diagnostics;
+    result.coverage = coverage;
     Ok(result)
+}
+
+/// The row-outcome half of a WASM importer's output (ABI 4), the same in
+/// `ImporterOutput` and `EnrichedImporterOutput`.
+struct WireOutcomes {
+    warnings: Vec<String>,
+    errors: Vec<PluginError>,
+    sources: Vec<Option<SourceRef>>,
+    diagnostics: Vec<ImporterDiagnostic>,
+    rows_accounted: bool,
+}
+
+/// Turn a WASM importer's row outcomes into the host's `sources`,
+/// diagnostics and coverage, for an output of `directives` directives.
+/// One function for `extract` and `extract_enriched`, so the two cannot
+/// drift.
+///
+/// # Diagnostic ordering
+///
+/// Part of the contract for any consumer that surfaces them in order:
+///
+/// 1. **Neutralized text**: one `TEXT_NEUTRALIZED` per entry whose text
+///    held a control character, which is replaced before it reaches the
+///    ledger (#2538).
+/// 2. **Bridge warnings** (`extract_enriched` only: an unknown method
+///    string, a malformed fingerprint), as `IMPORTER_REPORTED`.
+/// 3. **The importer's coded diagnostics**, in its order. A code this host
+///    does not know is reported as `IMPORTER_REPORTED`, the guest's code
+///    leading its message.
+/// 4. **The importer's text warnings**, as `IMPORTER_REPORTED`.
+/// 5. **The importer's errors**, formatted via [`format_plugin_error`] so
+///    the severity prefix is preserved, as `IMPORTER_REPORTED`.
+///
+/// Everything the importer wrote is escaped (`rustledger_plugin::untrusted`)
+/// before a terminal can show it.
+///
+/// # Errors
+///
+/// A `sources` list that is neither empty nor as long as the directives,
+/// or a diagnostic naming a directive the output does not have: the
+/// importer broke the ABI's contract, so its output is refused rather than
+/// guessed at, like an invalid directive.
+fn bridge_outcomes(
+    directives: usize,
+    wire: WireOutcomes,
+    neutralized: Vec<(usize, String)>,
+    bridge_warnings: Vec<String>,
+) -> anyhow::Result<(Vec<Option<SourceRef>>, Vec<ImportDiagnostic>, RowCoverage)> {
+    let sources = if wire.sources.is_empty() {
+        vec![None; directives]
+    } else if wire.sources.len() == directives {
+        wire.sources
+    } else {
+        anyhow::bail!(
+            "WASM importer returned {} sources for {directives} directives; `sources` must be \
+             empty or parallel to the directives",
+            wire.sources.len()
+        );
+    };
+    let escape = |s: &str| rustledger_plugin::escape_untrusted_text(s).into_owned();
+    let mut diagnostics = Vec::new();
+    for (index, message) in neutralized {
+        diagnostics.push(
+            ImportDiagnostic::new(ImportCode::TextNeutralized, message)
+                .at_source(sources[index].clone())
+                .for_directive(index),
+        );
+    }
+    for w in bridge_warnings {
+        diagnostics.push(ImportDiagnostic::new(
+            ImportCode::ImporterReported,
+            escape(&w),
+        ));
+    }
+    for d in wire.diagnostics {
+        let directive = match d.directive {
+            Some(i) => {
+                let index = usize::try_from(i).unwrap_or(usize::MAX);
+                if index >= directives {
+                    anyhow::bail!(
+                        "WASM importer returned a {} diagnostic for directive {i}, but it \
+                         returned {directives} directives",
+                        escape(&d.code)
+                    );
+                }
+                Some(index)
+            }
+            None => None,
+        };
+        let (code, message) = match ImportCode::from_code(&d.code) {
+            Some(code) => (code, escape(&d.message)),
+            None => (
+                ImportCode::ImporterReported,
+                format!("{}: {}", escape(&d.code), escape(&d.message)),
+            ),
+        };
+        let mut diagnostic = ImportDiagnostic::new(code, message).at_source(d.source);
+        diagnostic.directive = directive;
+        diagnostic.count = d.count.map(|c| usize::try_from(c).unwrap_or(usize::MAX));
+        diagnostics.push(diagnostic);
+    }
+    for w in wire.warnings {
+        diagnostics.push(ImportDiagnostic::new(
+            ImportCode::ImporterReported,
+            escape(&w),
+        ));
+    }
+    // Errors and warnings flow through the same channel, but the formatted
+    // string preserves the severity prefix so a fatal-but-recoverable
+    // importer error is still distinguishable from informational chatter.
+    for e in &wire.errors {
+        diagnostics.push(ImportDiagnostic::new(
+            ImportCode::ImporterReported,
+            format_plugin_error(e),
+        ));
+    }
+    // Only the importer can say it accounted for every row; an absent
+    // report must not read as "nothing was skipped".
+    let coverage = if wire.rows_accounted {
+        RowCoverage::Complete
+    } else {
+        RowCoverage::NotTracked
+    };
+    Ok((sources, diagnostics, coverage))
 }
 
 impl Importer for WasmImporter {
@@ -809,18 +921,9 @@ impl Importer for WasmImporter {
 /// paths (unknown method strings, malformed fingerprint hex) can be
 /// unit-tested without standing up wasmtime.
 ///
-/// # Warning ordering
-///
-/// Warnings are emitted in this order, which is part of the contract
-/// for any downstream consumer that filters or surfaces them:
-///
-/// 1. **Bridge warnings** (per-entry lossy paths: unknown method,
-///    malformed fingerprint hex) — host-side issues with the wire
-///    data, surface first so the importer author sees them prominently.
-/// 2. **Output warnings** (importer's own informational warnings),
-///    forwarded verbatim from `output.warnings`.
-/// 3. **Output errors** (importer's structured errors), formatted via
-///    [`format_plugin_error`] which preserves severity prefix.
+/// The bridge warnings (per-entry lossy paths: an unknown method, a
+/// malformed fingerprint hex) and the importer's row outcomes go through
+/// [`bridge_outcomes`], whose doc gives their order.
 fn bridge_enriched_output(output: EnrichedImporterOutput) -> anyhow::Result<EnrichedImportResult> {
     let mut entries = Vec::with_capacity(output.entries.len());
     let mut bridge_warnings: Vec<String> = Vec::new();
@@ -873,37 +976,39 @@ fn bridge_enriched_output(output: EnrichedImporterOutput) -> anyhow::Result<Enri
         };
         entries.push((dir, enrichment));
     }
-    let mut enriched = EnrichedImportResult::new(entries);
-    for w in neutralized {
-        enriched = enriched.with_warning(w);
-    }
-    // These quote the importer's own strings (a method name, a
-    // fingerprint), so they are escaped like its warnings.
-    for w in bridge_warnings {
-        enriched = enriched.with_warning(rustledger_plugin::escape_untrusted_text(&w).into_owned());
-    }
-    for w in output.warnings {
-        enriched = enriched.with_warning(rustledger_plugin::escape_untrusted_text(&w).into_owned());
-    }
-    for e in &output.errors {
-        enriched = enriched.with_warning(format_plugin_error(e));
-    }
+    // The bridge warnings quote the importer's own strings (a method name,
+    // a fingerprint), so `bridge_outcomes` escapes them like its warnings.
+    let (sources, diagnostics, coverage) = bridge_outcomes(
+        entries.len(),
+        WireOutcomes {
+            warnings: output.warnings,
+            errors: output.errors,
+            sources: output.sources,
+            diagnostics: output.diagnostics,
+            rows_accounted: output.rows_accounted,
+        },
+        neutralized,
+        bridge_warnings,
+    )?;
+    let mut enriched = EnrichedImportResult::new(entries).with_coverage(coverage);
+    enriched.sources = sources;
+    enriched.diagnostics = diagnostics;
     Ok(enriched)
 }
 
 /// Neutralize the control characters in the text of the importer's entry
-/// `index` (0-based) before it reaches the ledger, recording a warning in
-/// `warnings` when there were any (#2538).
+/// `index` (0-based) before it reaches the ledger, recording the entry and
+/// a warning in `warnings` when there were any (#2538).
 fn neutralize_entry(
     directive: &mut rustledger_core::Directive,
     index: usize,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<(usize, String)>,
 ) {
     let fields = crate::imported_text::neutralize_directive(directive);
     if !fields.is_empty() {
-        warnings.push(crate::imported_text::warning(
-            &format!("Entry {}", index + 1),
-            &fields,
+        warnings.push((
+            index,
+            crate::imported_text::warning(&format!("Entry {}", index + 1), &fields),
         ));
     }
 }
@@ -1219,12 +1324,13 @@ mod tests {
             ;; 0x91 fixarray-1, 0xc3 true
             (data (i32.const 16) "\91\c3")
 
-            ;; ImporterOutput { directives: [], warnings: [], errors: [] }
-            ;; 0x93 fixarray-3, then three 0x90 fixarray-0
-            (data (i32.const 24) "\93\90\90\90")
+            ;; ImporterOutput { directives: [], warnings: [], errors: [],
+            ;;   sources: [], diagnostics: [], rows_accounted: false } (ABI 4)
+            ;; 0x96 fixarray-6, five 0x90 fixarray-0, 0xc2 false
+            (data (i32.const 24) "\96\90\90\90\90\90\c2")
 
-            ;; EnrichedImporterOutput { entries: [], warnings: [], errors: [] }
-            (data (i32.const 32) "\93\90\90\90")
+            ;; EnrichedImporterOutput, the same six fields with `entries`
+            (data (i32.const 32) "\96\90\90\90\90\90\c2")
 
             ;; bump allocator: hand out at $bump, advance by $size.
             ;; NOTE: real importers MUST bounds-check $bump+$size
@@ -1252,21 +1358,21 @@ mod tests {
             (func (export "identify") (param i32 i32) (result i64)
                 i64.const 0x10_0000_0002)
 
-            ;; extract: ptr=24, len=4 → (24<<32) | 4
+            ;; extract: ptr=24, len=7 → (24<<32) | 7
             (func (export "extract") (param i32 i32) (result i64)
-                i64.const 0x18_0000_0004)
+                i64.const 0x18_0000_0007)
 
-            ;; extract_enriched: ptr=32, len=4 → (32<<32) | 4
+            ;; extract_enriched: ptr=32, len=7 → (32<<32) | 7
             (func (export "extract_enriched") (param i32 i32) (result i64)
-                i64.const 0x20_0000_0004)
+                i64.const 0x20_0000_0007)
 
             ;; ABI handshake export. Must equal sandbox::HOST_ABI_VERSION
-            ;; (rustledger_plugin_types::ABI_VERSION = 3). If the ABI
+            ;; (rustledger_plugin_types::ABI_VERSION = 4). If the ABI
             ;; version is ever bumped, this literal moves in lockstep —
             ;; the deliberate test update that proves a real guest would
             ;; need rebuilding too.
             (func (export "__rustledger_abi_version") (result i32)
-                i32.const 3)
+                i32.const 4)
         )
         "#
     }
@@ -1371,13 +1477,17 @@ mod tests {
             .extract(tmp.path(), &config)
             .expect("extract round-trip");
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.warnings, [] as [std::string::String; 0]);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
 
         let enriched = importer
             .extract_enriched(tmp.path(), &config)
             .expect("extract_enriched round-trip");
         assert!(enriched.entries.is_empty());
-        assert_eq!(enriched.warnings, [] as [std::string::String; 0]);
+        assert!(
+            enriched.diagnostics.is_empty(),
+            "{:?}",
+            enriched.diagnostics
+        );
     }
 
     #[test]
@@ -1397,7 +1507,7 @@ mod tests {
                 (func (export "extract_enriched") (param i32 i32) (result i64) i64.const 0)
                 ;; ABI handshake passes so the oversized-metadata check
                 ;; downstream is what rejects this module (issue #1234).
-                (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+                (func (export "__rustledger_abi_version") (result i32) i32.const 4)
             )
         "#;
         let bytes = wat::parse_str(wat).expect("WAT parses");
@@ -1599,7 +1709,7 @@ mod tests {
                 (func (export "extract_enriched") (param i32 i32) (result i64) i64.const 0)
                 ;; Correct ABI so the check passes and the metadata
                 ;; signature mismatch is what surfaces (issue #1234).
-                (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+                (func (export "__rustledger_abi_version") (result i32) i32.const 4)
             )
         "#;
         let bytes = wat::parse_str(wat).expect("WAT parses");
@@ -1707,8 +1817,7 @@ mod tests {
                 open_wrapper("Assets:Bank"),
                 enrichment_wrapper("rule", Some(hex)),
             )],
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         };
         let bridged = bridge_enriched_output(out).expect("bridge succeeds");
         assert_eq!(bridged.entries.len(), 1);
@@ -1717,7 +1826,7 @@ mod tests {
             Some(fp),
             "fingerprint should round-trip"
         );
-        assert!(bridged.warnings.is_empty(), "no warnings expected");
+        assert!(bridged.diagnostics.is_empty(), "no warnings expected");
     }
 
     #[test]
@@ -1727,19 +1836,18 @@ mod tests {
                 open_wrapper("Assets:Bank"),
                 enrichment_wrapper("rule", Some("not-a-valid-hex".to_string())),
             )],
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         };
         let bridged = bridge_enriched_output(out).expect("bridge succeeds");
         assert_eq!(bridged.entries.len(), 1);
         assert_eq!(bridged.entries[0].1.fingerprint, None);
         // Warning text names the bad hex so the importer author can
         // find the bug quickly.
-        assert_eq!(bridged.warnings.len(), 1);
+        assert_eq!(bridged.diagnostics.len(), 1);
         assert!(
-            bridged.warnings[0].contains("not-a-valid-hex"),
+            bridged.diagnostics[0].message.contains("not-a-valid-hex"),
             "warning should name the bad hex: {}",
-            bridged.warnings[0]
+            bridged.diagnostics[0].message
         );
     }
 
@@ -1751,16 +1859,15 @@ mod tests {
                 open_wrapper("Assets:Bank"),
                 enrichment_wrapper("merchant_dict", None), // underscore typo, exact #1130 bug shape
             )],
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         };
         let bridged = bridge_enriched_output(out).expect("bridge succeeds");
         assert_eq!(bridged.entries[0].1.method, CategorizationMethod::Default);
-        assert_eq!(bridged.warnings.len(), 1);
+        assert_eq!(bridged.diagnostics.len(), 1);
         assert!(
-            bridged.warnings[0].contains("merchant_dict"),
+            bridged.diagnostics[0].message.contains("merchant_dict"),
             "warning should name the unknown method: {}",
-            bridged.warnings[0]
+            bridged.diagnostics[0].message
         );
     }
 
@@ -1774,21 +1881,20 @@ mod tests {
                 open_wrapper("Assets:Bank"),
                 enrichment_wrapper("x\u{1b}[2J", Some("zz\u{1b}]0;pwned\u{7}".to_string())),
             )],
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         };
         let bridged = bridge_enriched_output(out).expect("bridge succeeds");
-        assert_eq!(bridged.warnings.len(), 2, "{:?}", bridged.warnings);
-        for w in &bridged.warnings {
+        assert_eq!(bridged.diagnostics.len(), 2, "{:?}", bridged.diagnostics);
+        for w in &bridged.diagnostics {
             assert!(
-                !w.contains('\u{1b}') && !w.contains('\u{7}'),
+                !w.message.contains('\u{1b}') && !w.message.contains('\u{7}'),
                 "raw control: {w:?}"
             );
         }
         assert!(
-            bridged.warnings[0].contains("x\\u{1b}[2J"),
+            bridged.diagnostics[0].message.contains("x\\u{1b}[2J"),
             "{:?}",
-            bridged.warnings
+            bridged.diagnostics
         );
     }
 
@@ -1803,18 +1909,17 @@ mod tests {
         }];
         let out = EnrichedImporterOutput {
             entries: vec![(open_wrapper("Assets:Bank"), enr)],
-            warnings: vec![],
-            errors: vec![],
+            ..EnrichedImporterOutput::default()
         };
         let bridged = bridge_enriched_output(out).expect("bridge succeeds");
         let alt = &bridged.entries[0].1.alternatives[0];
         assert_eq!(alt.method, CategorizationMethod::Default);
-        assert_eq!(bridged.warnings.len(), 1);
-        assert!(bridged.warnings[0].contains("future-method"));
+        assert_eq!(bridged.diagnostics.len(), 1);
+        assert!(bridged.diagnostics[0].message.contains("future-method"));
         assert!(
-            bridged.warnings[0].contains("alternative"),
+            bridged.diagnostics[0].message.contains("alternative"),
             "warning should distinguish the alternative slot: {}",
-            bridged.warnings[0]
+            bridged.diagnostics[0].message
         );
     }
 
@@ -1830,20 +1935,21 @@ mod tests {
             )],
             warnings: vec!["informational warning".to_string()],
             errors: vec![PluginError::error("structured error").at("foo.csv", 7)],
+            ..EnrichedImporterOutput::default()
         };
         let bridged = bridge_enriched_output(out).expect("bridge succeeds");
-        assert_eq!(bridged.warnings.len(), 3);
+        assert_eq!(bridged.diagnostics.len(), 3);
         assert!(
-            bridged.warnings[0].contains("nonsense"),
+            bridged.diagnostics[0].message.contains("nonsense"),
             "first: bridge warning, got {}",
-            bridged.warnings[0]
+            bridged.diagnostics[0].message
         );
         assert_eq!(
-            bridged.warnings[1], "informational warning",
-            "second: output.warnings forwarded verbatim"
+            bridged.diagnostics[1].message, "informational warning",
+            "second: output.diagnostics forwarded verbatim"
         );
         assert_eq!(
-            bridged.warnings[2], "error foo.csv:7: structured error",
+            bridged.diagnostics[2].message, "error foo.csv:7: structured error",
             "third: output.errors via format_plugin_error"
         );
     }
@@ -1861,16 +1967,159 @@ mod tests {
                 PluginError::error("bad row").at("foo.csv", 42),
                 PluginError::warning("weird value"),
             ],
+            ..ImporterOutput::default()
         };
         let result = output_to_import_result(out).expect("succeeds");
+        let messages: Vec<&str> = result
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
         assert_eq!(
-            result.warnings,
-            vec![
-                "plain warning".to_string(),
-                "error foo.csv:42: bad row".to_string(),
-                "warning: weird value".to_string(),
+            messages,
+            [
+                "plain warning",
+                "error foo.csv:42: bad row",
+                "warning: weird value",
             ]
         );
+        // Text with no code is reported as such, and does not claim the
+        // rows were accounted for.
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .all(|d| d.code == ImportCode::ImporterReported)
+        );
+        assert_eq!(result.coverage, RowCoverage::NotTracked);
+    }
+
+    // ===== Row outcomes (ABI 4, #3398) =====
+
+    /// A guest's sources, coded diagnostics and `rows_accounted` reach the
+    /// host's result as they were sent: sources parallel to the
+    /// directives, each code as the enum, a code the host does not know as
+    /// `IMPORTER_REPORTED` with the guest's code kept, and every message
+    /// escaped.
+    #[test]
+    fn output_row_outcomes_are_bridged() {
+        let out = ImporterOutput {
+            directives: vec![open_wrapper("Assets:A"), open_wrapper("Assets:B")],
+            sources: vec![
+                Some(SourceRef::row(1, Some(2))),
+                Some(SourceRef::transaction(3, Some("F".to_string()))),
+            ],
+            diagnostics: vec![
+                ImporterDiagnostic::new(ImportCode::ZeroAmount, "row 2 is zero")
+                    .at(SourceRef::row(2, Some(3))),
+                ImporterDiagnostic::new(ImportCode::TextNeutralized, "cleaned\u{1b}[2J")
+                    .at(SourceRef::row(1, Some(2)))
+                    .for_directive(0),
+                ImporterDiagnostic {
+                    code: "FROM_THE_FUTURE".to_string(),
+                    ..ImporterDiagnostic::new(ImportCode::ImporterReported, "newer guest")
+                },
+                ImporterDiagnostic::new(ImportCode::BalanceOmittedMultipleStatements, "two")
+                    .with_count(2),
+            ],
+            rows_accounted: true,
+            ..ImporterOutput::default()
+        };
+        let result = output_to_import_result(out).expect("succeeds");
+        assert_eq!(result.coverage, RowCoverage::Complete);
+        assert_eq!(
+            result.sources,
+            [
+                Some(SourceRef::row(1, Some(2))),
+                Some(SourceRef::transaction(3, Some("F".to_string()))),
+            ]
+        );
+        let d = &result.diagnostics;
+        assert_eq!(d.len(), 4, "{d:?}");
+        assert_eq!(d[0].code, ImportCode::ZeroAmount);
+        assert_eq!(d[0].source, Some(SourceRef::row(2, Some(3))));
+        assert_eq!(d[1].code, ImportCode::TextNeutralized);
+        assert_eq!(d[1].directive, Some(0));
+        assert!(!d[1].message.contains('\u{1b}'), "{:?}", d[1].message);
+        assert_eq!(d[2].code, ImportCode::ImporterReported);
+        assert_eq!(d[2].message, "FROM_THE_FUTURE: newer guest");
+        assert_eq!(d[3].count, Some(2));
+        assert_eq!(result.dropped_rows().count(), 1);
+    }
+
+    /// The enriched path bridges the same fields, through the same function.
+    #[test]
+    fn enriched_output_row_outcomes_are_bridged() {
+        let out = EnrichedImporterOutput {
+            entries: vec![(
+                open_wrapper("Assets:Bank"),
+                enrichment_wrapper("rule", None),
+            )],
+            sources: vec![Some(SourceRef::row(4, None))],
+            diagnostics: vec![
+                ImporterDiagnostic::new(ImportCode::InvalidDate, "bad").at(SourceRef::row(5, None)),
+            ],
+            rows_accounted: true,
+            ..EnrichedImporterOutput::default()
+        };
+        let bridged = bridge_enriched_output(out).expect("bridge succeeds");
+        assert_eq!(bridged.sources, [Some(SourceRef::row(4, None))]);
+        assert_eq!(bridged.diagnostics.len(), 1);
+        assert_eq!(bridged.diagnostics[0].code, ImportCode::InvalidDate);
+        assert_eq!(bridged.coverage, RowCoverage::Complete);
+    }
+
+    /// A neutralized entry's diagnostic names the row the guest said the
+    /// entry came from.
+    #[test]
+    fn neutralized_entry_diagnostic_carries_its_source() {
+        let mut open = open_wrapper("Assets:Bank");
+        if let DirectiveData::Open(o) = &mut open.data {
+            o.metadata = vec![(
+                "note".to_string(),
+                rustledger_plugin_types::MetaValueData::String("a\u{1b}b".to_string()),
+            )];
+        }
+        let out = ImporterOutput {
+            directives: vec![open],
+            sources: vec![Some(SourceRef::row(7, Some(8)))],
+            ..ImporterOutput::default()
+        };
+        let result = output_to_import_result(out).expect("succeeds");
+        assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+        assert_eq!(result.diagnostics[0].code, ImportCode::TextNeutralized);
+        assert_eq!(
+            result.diagnostics[0].source,
+            Some(SourceRef::row(7, Some(8)))
+        );
+        assert_eq!(result.diagnostics[0].directive, Some(0));
+    }
+
+    /// Sources that are not parallel to the directives, or a diagnostic
+    /// naming a directive the output lacks, break the ABI's contract: the
+    /// output is refused rather than guessed at.
+    #[test]
+    fn output_row_outcomes_contract_violations_are_refused() {
+        let out = ImporterOutput {
+            directives: vec![open_wrapper("Assets:A")],
+            sources: vec![None, None],
+            ..ImporterOutput::default()
+        };
+        let err = output_to_import_result(out).expect_err("mismatched sources");
+        assert!(
+            err.to_string().contains("2 sources for 1 directives"),
+            "{err}"
+        );
+
+        let out = ImporterOutput {
+            directives: vec![open_wrapper("Assets:A")],
+            diagnostics: vec![
+                ImporterDiagnostic::new(ImportCode::TextNeutralized, "x").for_directive(1),
+            ],
+            ..ImporterOutput::default()
+        };
+        let err = output_to_import_result(out).expect_err("directive out of range");
+        assert!(err.to_string().contains("directive 1"), "{err}");
     }
 
     // ===== Accessor / constructor tests =====

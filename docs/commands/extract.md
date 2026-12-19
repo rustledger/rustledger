@@ -294,6 +294,22 @@ Rules worth knowing:
 - **`--ledger` is separate from `--existing`.** The latter is only about
   duplicate detection. Passing both is fine, and they may name the same file.
 
+### Rows Left Out
+
+Every row of the statement is accounted for: imported, skipped on purpose,
+or rejected because it could not be read. Skipped rows print one `note:` per
+reason, with the first few row numbers; a row that could not be read is a
+`warning:` of its own:
+
+```text
+note: skipped 3 zero-amount rows (4, 9, 12); --include-zero-amounts keeps them
+warning: Row 7: failed to parse date '2024-13-01' with format '%Y-%m-%d'
+```
+
+`ag-rledger extract` reports one record per row, with a stable code
+(`ZERO_AMOUNT`, `INVALID_DATE`, ...), the file and the row's line. The codes
+are listed in [Importing: What Happens to Each Row](../guides/importing.md#what-happens-to-each-row).
+
 ### Duplicate Detection
 
 ```bash

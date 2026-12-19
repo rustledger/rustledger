@@ -666,14 +666,13 @@ pub fn validate_transaction_balance<'t>(
     // calculation. We only skip on exact zero (not "within tolerance")
     // because Decimal arithmetic can lose precision during cost/price
     // multiplication, potentially under-reporting a non-zero residual.
-    // `None` = the fast tier's arithmetic left `rust_decimal`'s range, so it
-    // has no opinion; fall through to the exact tier rather than skipping.
-    // Short-circuiting on `None` here would pass an arbitrarily unbalanced
-    // transaction (#1863).
-    let all_zero = rustledger_booking::calculate_residual(txn)
-        .is_some_and(|residuals| residuals.values().all(|r| *r == Decimal::ZERO));
-
-    if all_zero {
+    // An exact zero is only a zero if no product was rounded to reach it:
+    // `1e-18 BTC @ 1e-11 EUR` weighs `1E-29 EUR`, which `rust_decimal` rounds
+    // to `0`, so a residual of exactly zero passed a transaction bean-check
+    // reports (#3460). `residual_is_zero` counts a rounded product as
+    // "unknown", as it does a sum that left `rust_decimal`'s range (#1863),
+    // and either falls through to the exact tier rather than skipping.
+    if rustledger_booking::residual_is_zero(txn) {
         return;
     }
 
@@ -686,8 +685,8 @@ pub fn validate_transaction_balance<'t>(
     // weighs in it, times its weight factor
     // (`rustledger_booking::calculate_residual_precise_with_allowance`).
     // Written numbers add nothing, so an over-precise imbalance among them
-    // (#1240) is reported as before. Only reached off a zero fast-tier
-    // residual, so a balanced transaction pays nothing for it, and the
+    // (#1240) is reported as before. Only reached off a non-zero (or
+    // rounded) fast-tier residual, so a balanced transaction pays nothing for it, and the
     // booking-reuse skip in `validate_transaction_late` (a zero residual) is
     // a pass either way.
     let rustledger_booking::PreciseResidual {
@@ -858,8 +857,7 @@ fn check_skipped_updates(
 fn check_booked_zero_residual(txn: &Transaction) {
     rustledger_core::verify_assert!(
         rustledger_core::fast_paths::FastPath::ValidateBookingReuse,
-        rustledger_booking::calculate_residual(txn)
-            .is_some_and(|residuals| residuals.values().all(rust_decimal::Decimal::is_zero)),
+        rustledger_booking::residual_is_zero(txn),
         "booking recorded a zero residual the balance check does not find \
          (the drift guard of rustledger_booking::Rollback::residual_zero): \
          the transaction of {} {:?}\n  {txn:?}",

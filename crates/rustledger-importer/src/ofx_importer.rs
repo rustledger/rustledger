@@ -15,11 +15,13 @@
 //! nor `chrono`.
 
 use crate::config::ImporterConfig;
-use crate::{EnrichedImportResult, ImportResult, Importer};
+use crate::{
+    EnrichedImportResult, ImportCode, ImportDiagnostic, ImportResult, Importer, RowCoverage,
+    SourceRef,
+};
 use anyhow::{Context, Result};
 use rustledger_core::NaiveDate;
 use rustledger_core::{Amount, Directive, Posting, Transaction};
-use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs;
 use std::path::Path;
 
@@ -60,8 +62,7 @@ impl OfxImporter {
 
         let transactions = parse_ofx(content).with_context(|| "Failed to parse OFX content")?;
 
-        let mut directives = Vec::new();
-        let mut warnings = Vec::new();
+        let mut result = ImportResult::empty().with_coverage(RowCoverage::Complete);
 
         // Statement-level sanity check before any transaction is built: the
         // file states which side of the balance sheet it describes, and a
@@ -69,12 +70,27 @@ impl OfxImporter {
         if let Some(kind) = detect_statement_kind(content)
             && let Some(warning) = account_kind_mismatch(&config.account, kind)
         {
-            warnings.push(warning);
+            result.push_diagnostic(ImportDiagnostic::new(
+                ImportCode::AccountKindMismatch,
+                warning,
+            ));
         }
 
         // Bank and credit-card transactions are imported identically: every
-        // transaction posts to `config.account`.
+        // transaction posts to `config.account`. Every `STMTTRN` ends up as
+        // a transaction (its `sources` entry names it) or as one rejected
+        // diagnostic at it: `parse_ofx` drops no block.
         for (index, txn) in transactions.iter().enumerate() {
+            let source = SourceRef::transaction(
+                u32::try_from(index + 1).unwrap_or(u32::MAX),
+                txn.fitid.clone(),
+            );
+            let name = match txn.fitid.as_deref() {
+                Some(fitid) => {
+                    format!("Transaction {} (FITID {})", index + 1, fitid.escape_debug())
+                }
+                None => format!("Transaction {}", index + 1),
+            };
             let statement_currency = txn.statement_currency.as_deref().unwrap_or("");
             match Self::build_transaction(
                 txn,
@@ -88,66 +104,86 @@ impl OfxImporter {
                     // before they reach the ledger (#2538).
                     let fields = crate::imported_text::neutralize_directive(&mut directive);
                     if !fields.is_empty() {
-                        let row = match txn.fitid.as_deref() {
-                            Some(fitid) => format!(
-                                "Transaction {} (FITID {})",
-                                index + 1,
-                                fitid.escape_debug()
-                            ),
-                            None => format!("Transaction {}", index + 1),
-                        };
-                        warnings.push(crate::imported_text::warning(&row, &fields));
+                        result.push_diagnostic(
+                            ImportDiagnostic::new(
+                                ImportCode::TextNeutralized,
+                                crate::imported_text::warning(&name, &fields),
+                            )
+                            .at(source.clone())
+                            .for_directive(result.directives.len()),
+                        );
                     }
-                    directives.push(directive);
+                    result.push(directive, Some(source));
                 }
-                Err(e) => warnings.push(format!("Skipped transaction: {e}")),
+                // Named by its position and FITID: the message used to be a
+                // bare "Skipped transaction: ...", which did not say which.
+                Err((code, e)) => result.push_diagnostic(
+                    ImportDiagnostic::new(code, format!("Skipped {name}: {e}")).at(source),
+                ),
             }
         }
+        let transaction_count = result.directives.len();
 
         // The statement's own closing balance, as an assertion. This is what
         // turns an import from "hope it is complete" into "proven complete":
-        // if a transaction were dropped, the assertion fails.
+        // if a transaction were dropped, the assertion fails. Each way of
+        // not writing one is a statement-level diagnostic.
+        //
         // Ambiguous: several statements, one configured account. Taking the
         // first would emit an assertion describing only part of what was
         // imported, and a wrong assertion is worse than none — but declining
         // in silence would be its own bug, so say so.
-        if ledgerbal_count(content) > 1 {
-            warnings.push(format!(
-                "{} statements carry a LEDGERBAL; no balance assertion was emitted \
-                 because they cannot be attributed to one account. Split the file \
-                 per account to get assertions.",
-                ledgerbal_count(content)
+        let statements = ledgerbal_count(content);
+        if statements > 1 {
+            result.push_diagnostic(
+                ImportDiagnostic::new(
+                    ImportCode::BalanceOmittedMultipleStatements,
+                    format!(
+                        "{statements} statements carry a LEDGERBAL; no balance assertion was \
+                         emitted because they cannot be attributed to one account. Split the \
+                         file per account to get assertions."
+                    ),
+                )
+                .with_count(statements),
+            );
+        } else if statements == 1 && transaction_count == 0 {
+            // Only alongside transactions. The assertion's job is to prove the
+            // transaction set is complete; with nothing extracted there is
+            // nothing to prove, and a lone balance from an empty statement
+            // reads as an import that did something when it did not.
+            result.push_diagnostic(ImportDiagnostic::new(
+                ImportCode::BalanceOmittedNoTransactions,
+                "the statement's LEDGERBAL was not emitted as a balance assertion: no \
+                 transaction was imported, so there is nothing for it to prove complete",
             ));
+        } else if statements == 1 {
+            if let Some(balance) = parse_statement_balance(content) {
+                // An empty `<CURDEF>` is `Some("")`, not `None`, so it has to be
+                // filtered rather than left to `unwrap_or`: otherwise the
+                // assertion carries an empty currency, which is not a currency.
+                // `build_transaction` rejects the same value for the same reason.
+                let currency = transactions
+                    .first()
+                    .and_then(|t| t.statement_currency.as_deref())
+                    .filter(|c| !c.trim().is_empty())
+                    .unwrap_or(default_currency);
+                result.push(
+                    Directive::Balance(rustledger_core::Balance::new(
+                        balance.assert_on,
+                        config.account.as_str(),
+                        Amount::new(balance.amount, currency),
+                    )),
+                    None,
+                );
+            } else {
+                result.push_diagnostic(ImportDiagnostic::new(
+                    ImportCode::BalanceOmittedPartial,
+                    "the statement's LEDGERBAL lacks a readable BALAMT or DTASOF, so no \
+                     balance assertion was emitted",
+                ));
+            }
         }
 
-        // Only alongside transactions. The assertion's job is to prove the
-        // transaction set is complete; with nothing extracted there is nothing
-        // to prove, and a lone balance from an empty statement reads as an
-        // import that did something when it did not.
-        if ledgerbal_count(content) == 1
-            && !directives.is_empty()
-            && let Some(balance) = parse_statement_balance(content)
-        {
-            // An empty `<CURDEF>` is `Some("")`, not `None`, so it has to be
-            // filtered rather than left to `unwrap_or`: otherwise the
-            // assertion carries an empty currency, which is not a currency.
-            // `build_transaction` rejects the same value for the same reason.
-            let currency = transactions
-                .first()
-                .and_then(|t| t.statement_currency.as_deref())
-                .filter(|c| !c.trim().is_empty())
-                .unwrap_or(default_currency);
-            directives.push(Directive::Balance(rustledger_core::Balance::new(
-                balance.assert_on,
-                config.account.as_str(),
-                Amount::new(balance.amount, currency),
-            )));
-        }
-
-        let mut result = ImportResult::new(directives);
-        for warning in warnings {
-            result = result.with_warning(warning);
-        }
         Ok(result)
     }
 
@@ -162,29 +198,7 @@ impl OfxImporter {
         config: &ImporterConfig,
     ) -> Result<EnrichedImportResult> {
         let result = self.extract_from_string(content, config)?;
-        let entries = result
-            .directives
-            .into_iter()
-            .enumerate()
-            .map(|(i, directive)| {
-                let fingerprint = crate::directive_fingerprint(&directive);
-
-                let enrichment = Enrichment {
-                    directive_index: i,
-                    confidence: 0.0,
-                    method: CategorizationMethod::Default,
-                    alternatives: vec![],
-                    fingerprint,
-                };
-                (directive, enrichment)
-            })
-            .collect();
-
-        let mut enriched = EnrichedImportResult::new(entries);
-        for warning in result.warnings {
-            enriched = enriched.with_warning(warning);
-        }
-        Ok(enriched)
+        Ok(result.enrich_with(crate::default_enrichment))
     }
 
     fn build_transaction(
@@ -192,12 +206,13 @@ impl OfxImporter {
         statement_currency: &str,
         account: &str,
         default_currency: &str,
-    ) -> Result<Transaction> {
-        let date = ofx_date_to_naive(&txn.date_posted)?;
+    ) -> std::result::Result<Transaction, (ImportCode, anyhow::Error)> {
+        let date = ofx_date_to_naive(&txn.date_posted).map_err(|e| (ImportCode::InvalidDate, e))?;
         let amount: rust_decimal::Decimal = txn
             .amount
             .parse()
-            .with_context(|| format!("invalid amount: {:?}", txn.amount))?;
+            .with_context(|| format!("invalid amount: {:?}", txn.amount))
+            .map_err(|e| (ImportCode::InvalidAmount, e))?;
 
         // Build narration from name and memo
         let name = txn.name.as_deref().unwrap_or("");
@@ -843,9 +858,12 @@ mod tests {
             "an unattributable balance must not be guessed at"
         );
         assert!(
-            result.warnings.iter().any(|w| w.contains("LEDGERBAL")),
+            result
+                .diagnostics
+                .iter()
+                .any(|w| w.message.contains("LEDGERBAL")),
             "declining must not be silent; got {:?}",
-            result.warnings
+            result.diagnostics
         );
     }
 
@@ -982,7 +1000,10 @@ mod tests {
         OfxImporter
             .extract_from_string(content, &ofx_cfg(account, "USD"))
             .expect("import succeeds")
-            .warnings
+            .diagnostics
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
     }
 
     #[test]
@@ -1111,7 +1132,7 @@ mod tests {
         let result = OfxImporter
             .extract_from_string(&cc_statement(), &ofx_cfg("Assets:Bank:Checking", "USD"))
             .expect("import succeeds despite the mismatch");
-        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(
             result.directives.len(),
             1,
@@ -1240,7 +1261,11 @@ NEWFILEUID:NONE
             1,
             "LEDGERBAL yields one assertion"
         );
-        assert_eq!(import_result.warnings, [] as [std::string::String; 0]);
+        assert!(
+            import_result.diagnostics.is_empty(),
+            "{:?}",
+            import_result.diagnostics
+        );
     }
 
     #[test]
@@ -1797,8 +1822,8 @@ NEWFILEUID:NONE
             .extract_from_string(ofx, &ofx_cfg("Assets:Bank", "USD"))
             .expect("parse succeeds; the bad txn is skipped");
         assert_eq!(r.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].contains("invalid amount"));
+        assert_eq!(r.diagnostics.len(), 1);
+        assert!(r.diagnostics[0].message.contains("invalid amount"));
     }
 
     /// The civil date is the bank-stated date, not a UTC-shifted one: a late

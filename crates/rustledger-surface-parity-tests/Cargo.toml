@@ -17,6 +17,9 @@ rustledger-lsp = { path = "../rustledger-lsp" }
 rustledger-core.workspace = true
 rustledger-loader = { workspace = true, features = ["plugins", "validation"] }
 rustledger-parser.workspace = true
+# The import codes, to tell the importer's diagnostics from the command's
+# other warnings (`import_outcomes_parity`).
+rustledger-importer.workspace = true
 clap.workspace = true
 lsp-types.workspace = true
 # The LSP protocol harness (`rustledger-lsp/tests/lsp_protocol/harness.rs`),

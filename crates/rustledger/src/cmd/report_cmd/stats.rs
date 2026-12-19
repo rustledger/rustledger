@@ -3,6 +3,7 @@
 use super::{LedgerStats, OutputFormat};
 use anyhow::Result;
 use rustledger_core::Directive;
+use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -41,54 +42,43 @@ pub(super) fn report_stats<W: Write>(
         }
     }
 
+    // The one ordered key list JSON and CSV both render, so they cannot drift.
+    // `serde_json::Map` would sort keys (no `preserve_order`), so JSON is joined by hand.
+    let rows: [(&str, Value); 15] = [
+        ("transactions", stats.transactions.into()),
+        ("postings", stats.postings.into()),
+        ("accounts", stats.accounts.into()),
+        ("commodities", stats.commodities.into()),
+        ("balance_assertions", stats.balance_assertions.into()),
+        ("prices", stats.prices.into()),
+        ("pads", stats.pads.into()),
+        ("events", stats.events.into()),
+        ("notes", stats.notes.into()),
+        ("documents", stats.documents.into()),
+        ("queries", stats.queries.into()),
+        ("custom", stats.custom.into()),
+        ("total_directives", directives.len().into()),
+        ("first_date", stats.first_date.map(|d| d.to_string()).into()),
+        ("last_date", stats.last_date.map(|d| d.to_string()).into()),
+    ];
+
     match format {
         OutputFormat::Json => {
-            let first_date = stats.first_date.map(|date| date.to_string());
-            let last_date = stats.last_date.map(|date| date.to_string());
-            let output = serde_json::json!({
-                "transactions": stats.transactions,
-                "postings": stats.postings,
-                "accounts": stats.accounts,
-                "commodities": stats.commodities,
-                "balance_assertions": stats.balance_assertions,
-                "prices": stats.prices,
-                "pads": stats.pads,
-                "events": stats.events,
-                "notes": stats.notes,
-                "documents": stats.documents,
-                "queries": stats.queries,
-                "custom": stats.custom,
-                "total_directives": directives.len(),
-                "first_date": first_date,
-                "last_date": last_date,
-            });
-            writeln!(writer, "{output}")?;
+            let fields: Vec<String> = rows
+                .iter()
+                .map(|(key, value)| format!("\"{key}\":{value}"))
+                .collect();
+            writeln!(writer, "{{{}}}", fields.join(","))?;
         }
         OutputFormat::Csv => {
             writeln!(writer, "key,value")?;
-            writeln!(writer, "transactions,{}", stats.transactions)?;
-            writeln!(writer, "postings,{}", stats.postings)?;
-            writeln!(writer, "accounts,{}", stats.accounts)?;
-            writeln!(writer, "commodities,{}", stats.commodities)?;
-            writeln!(writer, "balance_assertions,{}", stats.balance_assertions)?;
-            writeln!(writer, "prices,{}", stats.prices)?;
-            writeln!(writer, "pads,{}", stats.pads)?;
-            writeln!(writer, "events,{}", stats.events)?;
-            writeln!(writer, "notes,{}", stats.notes)?;
-            writeln!(writer, "documents,{}", stats.documents)?;
-            writeln!(writer, "queries,{}", stats.queries)?;
-            writeln!(writer, "custom,{}", stats.custom)?;
-            writeln!(writer, "total_directives,{}", directives.len())?;
-            writeln!(
-                writer,
-                "first_date,{}",
-                stats.first_date.map_or(String::new(), |d| d.to_string())
-            )?;
-            writeln!(
-                writer,
-                "last_date,{}",
-                stats.last_date.map_or(String::new(), |d| d.to_string())
-            )?;
+            for (key, value) in &rows {
+                match value {
+                    Value::Null => writeln!(writer, "{key},")?,
+                    Value::String(text) => writeln!(writer, "{key},{text}")?,
+                    other => writeln!(writer, "{key},{other}")?,
+                }
+            }
         }
         OutputFormat::Text => {
             writeln!(writer, "Ledger Statistics")?;

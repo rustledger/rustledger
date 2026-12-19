@@ -141,16 +141,12 @@ pub enum NetworthPeriod {
     Yearly,
 }
 
-impl NetworthPeriod {
-    /// Return the CLI spelling of this period.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Daily => "daily",
-            Self::Weekly => "weekly",
-            Self::Monthly => "monthly",
-            Self::Yearly => "yearly",
-        }
+/// The CLI spelling (clap's name), used for the report heading and the default.
+impl std::fmt::Display for NetworthPeriod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use clap::ValueEnum as _;
+        self.to_possible_value()
+            .map_or(Ok(()), |p| f.write_str(p.get_name()))
     }
 }
 
@@ -234,7 +230,7 @@ pub enum Report {
     /// Net worth over time
     Networth {
         /// Group by period (daily, weekly, monthly, yearly)
-        #[arg(short, long, default_value = "monthly")]
+        #[arg(short, long, default_value_t = NetworthPeriod::default())]
         period: NetworthPeriod,
         /// Filter to specific currency (e.g., USD, EUR)
         #[arg(short, long)]

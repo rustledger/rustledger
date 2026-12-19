@@ -292,7 +292,15 @@ plugin "beancount.plugins.auto_accounts"
   Assets:Cash           -5.00 USD
 ```
 
-Options: None
+To keep checking for missing opens outside selected accounts, pass a nonempty list of account prefixes:
+
+```beancount
+plugin "auto_accounts" "['Expenses:Food', 'Income']"
+```
+
+This opens `Expenses:Food`, its descendants such as `Expenses:Food:Coffee`, and accounts under `Income` when used, but not `Expenses:Foodie` or `Assets:Cash`. Explicit opens are preserved. An empty or invalid configuration reports an error and opens nothing. The list applies only to that invocation: adding an unconfigured `auto_accounts`, `auto` or `--auto` still opens all missing accounts.
+
+**Compatibility:** A ledger using this scoped form checks only under `rledger`. Beancount's `auto_accounts` takes no configuration. If given one, `bean-check` reports a plugin failure and opens no accounts.
 
 It runs where it is declared, after booking, as in beancount: a plugin declared before it does not see the accounts it opens. `plugin "beancount.plugins.auto"` runs `auto_accounts` and then `implicit_prices`, as beancount's `auto` does, and so does `rledger check --auto` (as `bean-check --auto`).
 

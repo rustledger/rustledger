@@ -125,7 +125,7 @@ fn parse_rules(config: &str, plugin: &str, first_only: bool) -> Result<Vec<Rule>
     }
     let mut rules = Vec::with_capacity(merged.len());
     for (key, value) in merged {
-        let PyValue::Seq(items) = value else {
+        let PyValue::Seq(_, items) = value else {
             return Err(invalid(&format!(
                 "the value for '{key}' must be a list of three strings"
             )));

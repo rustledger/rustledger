@@ -1,0 +1,1 @@
+- **Scoped automatic opens**: The native `auto_accounts` plugin accepts a list of account prefixes so missing opens elsewhere still trigger validation errors. Without configuration it continues to open all used accounts.

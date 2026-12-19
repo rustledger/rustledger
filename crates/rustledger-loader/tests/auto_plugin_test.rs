@@ -34,6 +34,54 @@ const LEDGER: &str = "2024-01-02 * \"buy\"\n  Assets:Stock  2 HOOL {10 USD} @ 11
     Assets:Cash  -20 USD\n  Income:Gains\n";
 
 #[test]
+fn test_invalid_auto_accounts_reports_the_included_declaration_once() {
+    let mut vfs = VirtualFileSystem::new();
+    vfs.add_file("main.beancount", "include \"plugins.beancount\"\n");
+    vfs.add_file("plugins.beancount", "\nplugin \"auto_accounts\" \"[]\"\n");
+    let ledger = load_with_fs(
+        Path::new("main.beancount"),
+        &LoadOptions::default(),
+        Box::new(vfs),
+    )
+    .expect("loads");
+
+    assert_eq!(ledger.errors.len(), 1);
+    let error = &ledger.errors[0];
+    assert!(error.is_plugin_failure());
+    assert!(
+        error
+            .message
+            .contains("Invalid auto_accounts configuration")
+    );
+    let location = error.location.as_ref().expect("declaration location");
+    assert!(location.file.ends_with("plugins.beancount"));
+    assert_eq!((location.line, location.column), (2, 1));
+}
+
+#[test]
+fn test_scoped_auto_accounts_limits_early_and_booked_opens() {
+    // Booking drops Income:Gains, so only Early can report its missing open.
+    let scoped = "plugin \"auto_accounts\" \"['Assets:Stock']\"\n";
+    let ledger = load_source(&format!("{scoped}{LEDGER}"));
+    let mut missing = Vec::new();
+    for error in &ledger.errors {
+        assert_eq!(error.code, "E1001", "{error:?}");
+        missing.push(error.message.as_str());
+    }
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    for account in ["Assets:Cash", "Income:Gains"] {
+        assert!(missing.iter().any(|message| message.contains(account)));
+    }
+    assert_eq!(opened(&ledger), ["Assets:Stock"]);
+
+    let mixed = load_source(&format!("{scoped}plugin \"auto_accounts\"\n{LEDGER}"));
+    assert!(mixed.errors.is_empty(), "{:?}", mixed.errors);
+    let mut accounts = opened(&mixed);
+    accounts.sort_unstable();
+    assert_eq!(accounts, ["Assets:Cash", "Assets:Stock"]);
+}
+
+#[test]
 fn test_auto_plugin_runs_auto_accounts_and_implicit_prices() {
     for name in ["beancount.plugins.auto", "auto"] {
         let ledger = load_source(&format!("plugin \"{name}\"\n{LEDGER}"));

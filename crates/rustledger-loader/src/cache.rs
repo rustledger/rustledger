@@ -51,6 +51,8 @@ pub struct CachedPlugin {
     /// hit runs each plugin from the file a load runs it from, in the same
     /// order ([`crate::plugins_in_run_order`]).
     pub file_id: u16,
+    /// Declaration span for plugin failures without a more specific location.
+    pub span: rustledger_parser::Span,
 }
 
 /// Cached options - a serializable subset of Options.
@@ -413,7 +415,7 @@ impl CacheEntry {
             .map(|p| crate::Plugin {
                 name: p.name.clone(),
                 config: p.config.clone(),
-                span: rustledger_parser::Span::ZERO,
+                span: p.span,
                 // Its file's id in the rebuilt map; a file left out (no
                 // longer readable) leaves it at 0.
                 file_id: ids
@@ -1040,13 +1042,16 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     clean before, so an older entry for such a file replays no error. Such
 ///     a file has a parse error and is never cached now. The layout is
 ///     unchanged. `rustledger-wasm` bumps its own version too.
+/// v96: LAYOUT moved. `CachedPlugin` gains the declaration span so a cache
+///     hit reports plugin failures at the same location as a fresh load.
+///     `rustledger-wasm` archives no `CachedPlugin`, so only its pin moves.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 95;
+pub const CACHE_VERSION: u32 = 96;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -2030,6 +2035,7 @@ mod tests {
                 config: Some("config".to_string()),
                 force_python: false,
                 file_id: 0,
+                span: Span::ZERO,
             }],
             files: vec![beancount_file.to_string_lossy().to_string()],
             includes: Vec::new(),
@@ -2079,6 +2085,7 @@ mod tests {
                 config: Some("c".to_string()),
                 force_python: false,
                 file_id: 0,
+                span: Span::ZERO,
             }],
             files: vec![file.to_string_lossy().into_owned()],
             includes: vec![Vec::new()],
@@ -2419,7 +2426,8 @@ mod tests {
         // posting fields; a `CostNumber` holds none, so the arrays still hold.
         // v94 interns `Open::booking`; a `CostNumber` holds none, so the
         // arrays still hold.
-        const FIXTURE_VERSION: u32 = 95;
+        // v96 adds `CachedPlugin::span`; the `CostNumber` encoding is unchanged.
+        const FIXTURE_VERSION: u32 = 96;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2615,7 +2623,8 @@ mod tests {
         // posting fields; a `MetaValue` holds none, so the hash is unchanged.
         // v94 interns `Open::booking`; a `MetaValue` holds none, so the hash
         // is unchanged.
-        const FIXTURE_VERSION: u32 = 95;
+        // v96 adds `CachedPlugin::span`; the `MetaValue` layout is unchanged.
+        const FIXTURE_VERSION: u32 = 96;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(

@@ -2022,7 +2022,8 @@ pub enum PluginPass {
 /// resolution; `config` is the plugin-specific string passed to
 /// `PluginInput.config`.
 #[cfg(feature = "plugins")]
-struct PluginInvocation {
+struct PluginInvocation<'a> {
+    declaration: Option<&'a Plugin>,
     name: String,
     config: Option<String>,
     force_python: bool,
@@ -2195,7 +2196,7 @@ pub fn early_validation_view(
         return None;
     }
     let mut view = directives.to_vec();
-    // The plugin's diagnostics (it gives none) belong to its real run.
+    // The plugin's diagnostics belong to its real run.
     let mut discarded = Vec::new();
     dispatch_plugins(
         &mut view,
@@ -2291,6 +2292,7 @@ fn dispatch_plugins(
                 })
                 .collect();
             entries.push(PluginInvocation {
+                declaration: None,
                 name: rustledger_plugin::DOCUMENT_DISCOVERY_NAME.to_string(),
                 config: Some(rustledger_plugin::document_discovery_config_with_main_file(
                     base_dir, main_file, &resolved,
@@ -2353,6 +2355,7 @@ fn dispatch_plugins(
             for name in rustledger_plugin::plugin_parts(&plugin.name, plugin.force_python) {
                 if selected(name, plugin.force_python) {
                     entries.push(PluginInvocation {
+                        declaration: Some(plugin),
                         name: name.to_string(),
                         config: plugin.config.clone(),
                         force_python: plugin.force_python,
@@ -2367,6 +2370,7 @@ fn dispatch_plugins(
         for name in rustledger_plugin::plugin_parts(&extra.name, false) {
             if selected(name, false) {
                 entries.push(PluginInvocation {
+                    declaration: None,
                     name: name.to_string(),
                     config: extra.config.clone(),
                     force_python: false,
@@ -2387,6 +2391,7 @@ fn dispatch_plugins(
         for name in rustledger_plugin::plugin_parts("beancount.plugins.auto", false) {
             if selected(name, false) {
                 entries.push(PluginInvocation {
+                    declaration: None,
                     name: name.to_string(),
                     config: None,
                     force_python: false,
@@ -2504,7 +2509,7 @@ fn dispatch_plugins(
             ),
         ) {
             Ok(output) => {
-                record_plugin_errors(errors, &output.errors, source_map);
+                record_plugin_errors(errors, &output.errors, source_map, invocation.declaration);
                 changed |= apply_plugin_ops(
                     directives,
                     output.ops,
@@ -2571,12 +2576,22 @@ fn record_plugin_errors(
     errors: &mut Vec<LedgerError>,
     plugin_errors: &[rustledger_plugin::PluginError],
     source_map: &SourceMap,
+    declaration: Option<&Plugin>,
 ) {
-    errors.extend(
-        plugin_errors
-            .iter()
-            .map(|err| plugin_error_to_ledger_error(err, source_map)),
-    );
+    errors.extend(plugin_errors.iter().map(|err| {
+        let mut error = plugin_error_to_ledger_error(err, source_map);
+        // A rejected config belongs to its declaration, not a ledger entry.
+        if err.failed
+            && error.location.is_none()
+            && let Some(plugin) = declaration
+            && let Ok(file_id) = u16::try_from(plugin.file_id)
+        {
+            let span = plugin.span;
+            error = error.with_source_span((span.start(), span.end()), file_id);
+            error.location = source_map.locate(file_id, span.start());
+        }
+        error
+    }));
 }
 
 /// One plugin error as a [`LedgerError`], as the loader records it.
@@ -4166,6 +4181,7 @@ mod plugin_decision_tests {
                 rustledger_plugin::PluginError::error("a finding"),
             ],
             &SourceMap::new(),
+            None,
         );
         assert!(errors[0].is_plugin_failure(), "{errors:?}");
         assert!(!errors[1].is_plugin_failure(), "{errors:?}");

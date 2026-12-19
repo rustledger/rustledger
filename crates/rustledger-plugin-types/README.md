@@ -36,7 +36,7 @@ rustledger-plugin-types = "0.25"
 rmp-serde = "1"
 ```
 
-**Version compatibility**: Use the same minor version as your target rustledger host (e.g., `0.25.x` types for rustledger `0.25.x`). What must match is the wire ABI, `ABI_VERSION`, which the host checks before it runs the plugin: it is 3 since rustledger 0.25 (notes carry tags and links, and `PluginOptions` carries the ledger's tolerance options), so a guest built against `0.24` or older types is refused with an error asking for a rebuild.
+**Version compatibility**: Use the same minor version as your target rustledger host (e.g., `0.25.x` types for rustledger `0.25.x`). What must match is the wire ABI, `ABI_VERSION`, which the host checks before it runs the plugin: it is 4 since the release after 0.25 (a WASM importer's output carries `sources`, coded `diagnostics` and `rows_accounted`; 3 gave `PluginOptions` the ledger's tolerance options, 2 gave notes tags and links). It is one version for directive plugins and importers alike, so every guest built against `0.25` or older types is refused with an error asking for a rebuild.
 
 ## Directive Plugin Quick Start
 
@@ -329,8 +329,11 @@ repo for a complete reference implementation.
 |------|-------------|
 | `ImporterInput` | Input to `extract`/`extract_enriched`: path, content bytes, account, currency, options map |
 | `IdentifyInput` | Input to `identify`: path only (content isn't read until extract) |
-| `ImporterOutput` | Result of `extract`: directives + warnings + structured errors |
-| `EnrichedImporterOutput` | Result of `extract_enriched`: `(DirectiveWrapper, EnrichmentWrapper)` pairs |
+| `ImporterOutput` | Result of `extract`: directives, each one's `sources` row, coded `diagnostics`, `rows_accounted`, plus text warnings and structured errors |
+| `EnrichedImporterOutput` | Result of `extract_enriched`: `(DirectiveWrapper, EnrichmentWrapper)` pairs, with the same row-outcome fields |
+| `ImportCode` | Why a row produced nothing (or was imported with a warning): stable `SCREAMING_SNAKE` codes, each with a fixed `ImportStatus` |
+| `SourceRef` | Where a directive or diagnostic comes from: a data row (`row`, physical `line`) or a statement transaction (`index`, bank `id`) |
+| `ImporterDiagnostic` | One coded diagnostic: code string, source, directive index, count, message |
 | `IdentifyOutput` | Result of `identify`: `bool` |
 | `MetadataOutput` | Result of `metadata`: name + description, called once at load |
 | `EnrichmentWrapper` | Per-directive categorization metadata (method, confidence, fingerprint, alternatives) |

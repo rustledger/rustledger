@@ -74,6 +74,26 @@ impl<'a> Messages<'a> {
     }
 }
 
+impl Messages<'_> {
+    /// Several warnings that the terminal shows as one `line` (a summary,
+    /// such as one note for every skipped zero-amount row) and a caller
+    /// collecting records receives one by one.
+    pub fn emit_group(&mut self, diagnostics: Vec<Diagnostic>, line: impl Display) {
+        if let Some(sink) = self.warnings.as_deref_mut() {
+            for diagnostic in diagnostics {
+                sink.emit(diagnostic);
+            }
+        } else {
+            let line = line.to_string();
+            let _ = writeln!(
+                self.err,
+                "{}",
+                rustledger_plugin::escape_untrusted_text(&line)
+            );
+        }
+    }
+}
+
 /// Progress: what is written with `write!` goes to stderr as before.
 impl io::Write for Messages<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -102,6 +122,31 @@ mod tests {
             String::from_utf8(err).unwrap(),
             "progress\nwarning: something is off\n  skipped y\n"
         );
+    }
+
+    #[test]
+    fn a_group_is_one_line_on_the_terminal_and_records_in_a_sink() {
+        let group = || {
+            vec![
+                Diagnostic {
+                    code: Some("C".to_string()),
+                    ..Diagnostic::message("one")
+                },
+                Diagnostic {
+                    code: Some("C".to_string()),
+                    ..Diagnostic::message("two")
+                },
+            ]
+        };
+        let mut err = Vec::new();
+        Messages::new(&mut err, None).emit_group(group(), "note: both");
+        assert_eq!(String::from_utf8(err).unwrap(), "note: both\n");
+
+        let mut err = Vec::new();
+        let mut sink = CollectedDiagnostics::default();
+        Messages::new(&mut err, Some(&mut sink)).emit_group(group(), "note: both");
+        assert!(err.is_empty());
+        assert_eq!(sink.0, group());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Net worth report - Net worth over time.
 
-use super::{OutputFormat, csv_escape};
+use super::{NetworthPeriod, OutputFormat, csv_escape};
 use anyhow::Result;
 use rust_decimal::Decimal;
 use rustledger_core::Directive;
@@ -26,7 +26,7 @@ pub(super) fn report_networth<W: Write>(
     directives: &[Directive],
     account_types: &rustledger_core::AccountTypes,
     ctx: &rustledger_core::DisplayContext,
-    period: &str,
+    period: NetworthPeriod,
     currency_filter: Option<&str>,
     account_filter: Option<&str>,
     no_zero: bool,
@@ -60,9 +60,9 @@ pub(super) fn report_networth<W: Write>(
     let mut period_results: Vec<(String, BTreeMap<rustledger_core::Currency, Decimal>)> =
         Vec::new();
 
-    let format_period = |date: rustledger_core::NaiveDate, period: &str| -> String {
+    let format_period = |date: rustledger_core::NaiveDate, period: NetworthPeriod| -> String {
         match period {
-            "daily" => date.to_string(),
+            NetworthPeriod::Daily => date.to_string(),
             // Bucket by the ISO week's Monday, then label from THAT date.
             //
             // Two bugs lived in the previous spelling. It paired the ISO week
@@ -78,13 +78,13 @@ pub(super) fn report_networth<W: Write>(
             // this", already used by BQL's `DATE_TRUNC('WEEK', ...)`. Deriving
             // both the bucket and its label from one `start_of` makes them
             // agree by construction rather than by coincidence.
-            "weekly" => {
+            NetworthPeriod::Weekly => {
                 let start = rustledger_core::CalendarPeriod::Week.start_of(date);
                 let iso = start.iso_week_date();
                 format!("{}-W{:02}", iso.year(), iso.week())
             }
-            "yearly" => format!("{}", date.year()),
-            _ => format!("{}-{:02}", date.year(), date.month()),
+            NetworthPeriod::Yearly => format!("{}", date.year()),
+            NetworthPeriod::Monthly => format!("{}-{:02}", date.year(), date.month()),
         }
     };
 
@@ -186,7 +186,7 @@ pub(super) fn report_networth<W: Write>(
             writeln!(writer, "]")?;
         }
         OutputFormat::Text => {
-            writeln!(writer, "Net Worth Over Time ({period})")?;
+            writeln!(writer, "Net Worth Over Time ({})", period.as_str())?;
             writeln!(writer, "{}", "=".repeat(60))?;
             writeln!(writer)?;
 

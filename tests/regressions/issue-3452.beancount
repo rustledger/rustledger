@@ -1,0 +1,25 @@
+; Issue: https://github.com/rustledger/rustledger/issues/3452
+; Description: Units solved through a price (`Assets:Cash  @ (1 / 3.75) USD`)
+;              were divided with rust_decimal's 29 digits, which kept
+;              `859.65 / 0.2666666666666666666666666667` just below the tie
+;              `3223.6875`, so the `0.001` grid booked `-3223.687`. Beancount
+;              divides with Python's 28 digits, which rounds the quotient to
+;              the tie, and half-even then books `-3223.688`.
+; Expected: No errors, Assets:Cash booked -3223.688 EUR (bean-check and
+;           beancount.loader, beancount 3.2.3).
+; ASSERT: no_errors
+; ASSERT: query "SELECT str(number) WHERE account = 'Assets:Cash' AND date = 2024-01-03" contains "-3223.688"
+
+option "inferred_tolerance_default" "*:0.001"
+
+2024-01-01 open Assets:Cash        EUR
+2024-01-01 open Assets:Stock       HOOL
+2024-01-01 open Equity:Opening
+
+2024-01-02 * "Fund the account"
+  Assets:Cash        10000.00 EUR
+  Equity:Opening
+
+2024-01-03 * "Buy"
+  Assets:Stock       11 HOOL {78.15 USD}
+  Assets:Cash           @ (1 / 3.75) USD

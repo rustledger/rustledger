@@ -22,7 +22,7 @@
 //! and what `rledger query` prints (`PRINT`, and `str()` of the BQL columns,
 //! which shows every digit where the default table display rounds).
 //!
-//! Neighbouring pins: `rustledger-loader/tests/per_unit_python_division_test.rs`
+//! Neighboring pins: `rustledger-loader/tests/per_unit_python_division_test.rs`
 //! (per-unit quotients from totals), `total_price_face_value_test.rs` and
 //! `exact_lot_total_test.rs` (the balance verdicts and the half-cent gain).
 
@@ -34,13 +34,17 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-/// Whole-number legs throughout, so the tolerance is zero and beancount's
-/// rounding shows (it reports the first two as unbalanced).
+/// Whole-number legs in the first six, so the tolerance is zero and
+/// beancount's rounding shows (it reports the first two as unbalanced). The
+/// two units solves are the shape of #3452 without its grid, so no grid
+/// rounds their quotients.
 const LEDGER: &str = r#"2024-01-01 open Assets:Bank
 2024-01-01 open Assets:X
 2024-01-01 open Assets:Stock
 2024-01-01 open Assets:Avg "AVERAGE"
 2024-01-01 open Income:Gains
+2024-01-01 open Assets:Cash
+2024-01-01 open Assets:Fund
 
 2024-01-02 * "interpolated price"
   Assets:X  3 X @ USD
@@ -66,6 +70,14 @@ const LEDGER: &str = r#"2024-01-01 open Assets:Bank
   Assets:Stock  -3 Z {} @ 400.00 USD
   Assets:Bank  1200.00 USD
   Income:Gains
+
+2024-01-08 * "units through price"
+  Assets:Stock  11 HOOL {78.15 USD}
+  Assets:Cash  EUR @ (1 / 3.75) USD
+
+2024-01-09 * "units through cost"
+  Assets:Bank  -859.65 USD
+  Assets:Fund  EUR {(1 / 3.75) USD}
 
 2024-02-01 * "average buy 1"
   Assets:Avg  1 W {10.00 USD}
@@ -216,6 +228,37 @@ const BOOKED: &[Row] = &[
         None,
         "-200.00",
     ),
+    // Units solved through a price, `859.65 / 0.2666666666666666666666666667`,
+    // divided as beancount divides it: 28 significant digits (#3452). The
+    // same units and weight in beancount, which then reports `Transaction does
+    // not balance: (-1E-25 USD)`; the exact balance check allows a solved
+    // number half its last place (B-4), so rledger does not.
+    (
+        "units through price",
+        "Assets:Cash",
+        "-3223.687500000000000000000000",
+        None,
+        Some("0.2666666666666666666666666667"),
+        "-859.6500000000000000000000001",
+    ),
+    // Units solved through a per-unit cost, the same division. beancount: the
+    // same units and weight, and no error.
+    (
+        "units through cost",
+        "Assets:Fund",
+        "3223.687500000000000000000000",
+        Some("0.2666666666666666666666666667"),
+        None,
+        "859.6500000000000000000000001",
+    ),
+    (
+        "units through cost",
+        "Assets:Bank",
+        "-859.65",
+        None,
+        None,
+        "-859.65",
+    ),
     // AVERAGE booking divides the pool's cost by its units, `32.00 / 3`.
     // beancount 3.2.3 refuses the sale (`AVERAGE method is not supported`,
     // §20), so it has no number here; Python's 28-digit division gives
@@ -286,7 +329,8 @@ fn cost_string(number: &CostNumber) -> String {
 fn test_booked_quotients_keep_every_digit() {
     let file = write_ledger();
     let ledger = load(file.path(), &LoadOptions::default()).expect("the ledger loads");
-    // Both interpolations balance here; beancount refuses them (above).
+    // These interpolations balance here; beancount refuses the first two and
+    // the units solved through a price (above).
     let errors: Vec<String> = ledger.errors.iter().map(|e| format!("{e:?}")).collect();
     assert!(errors.is_empty(), "{errors:#?}");
 
@@ -364,6 +408,9 @@ fn test_query_prints_every_digit_of_the_quotients() {
          total cost,Assets:Stock,3,333.3333333333333333333333333,,1000.00\n\
          compound cost,Assets:Stock,17.125,286.2005839416058394160583942,,4901.18500\n\
          total-cost lot sold whole,Assets:Stock,-3,333.3333333333333333333333333,400.00,-1000.00\n\
+         units through price,Assets:Stock,11,78.15,,859.65\n\
+         units through price,Assets:Cash,-3223.687500000000000000000000,,0.2666666666666666666666666667,-859.6500000000000000000000001\n\
+         units through cost,Assets:Fund,3223.687500000000000000000000,0.2666666666666666666666666667,,859.6500000000000000000000001\n\
          average buy 1,Assets:Avg,1,10.00,,10.00\n\
          average buy 2,Assets:Avg,2,11.00,,22.00\n\
          average sell,Assets:Avg,-1,10.666666666666666666666666667,,-10.66666666666666666666666667\n\
@@ -374,7 +421,10 @@ fn test_query_prints_every_digit_of_the_quotients() {
 /// `PRINT` renders the booked transactions with every digit of the quotients
 /// and the elided legs rledger interpolated exactly (beancount books those
 /// three legs at `-999.9999999999999999999999999 USD` twice and
-/// `-4901.185000000000000000000001 USD`).
+/// `-4901.185000000000000000000001 USD`). A lot whose per-unit cost times its
+/// units is not its total prints as the total, the form that reads back as
+/// the same lot (#3462); beancount prints the rounded per-unit cost
+/// (`{333.3333333333333333333333333 USD, 2024-01-05}`).
 #[test]
 fn test_print_renders_every_digit_of_the_quotients() {
     let file = write_ledger();
@@ -393,13 +443,13 @@ fn test_print_renders_every_digit_of_the_quotients() {
         [
             "Assets:X       3 X @ 3.3333333333333333333333333333 USD",
             "Assets:Bank  -10 USD",
-            "Assets:Stock    3 Y {3.333333333333333333333333333 USD, 2024-01-03}",
+            "Assets:Stock    3 Y {{10 USD, 2024-01-03}}",
             "Assets:Bank   -10 USD",
             "Assets:X            3 HOOL @ 333.3333333333333333333333333 USD",
             "Assets:Bank  -1000.00 USD",
-            "Assets:Stock         3 Z {333.3333333333333333333333333 USD, 2024-01-05}",
+            "Assets:Stock         3 Z {{1000.00 USD, 2024-01-05}}",
             "Assets:Bank   -1000.00 USD",
-            "Assets:Stock       17.125 ACME {286.2005839416058394160583942 USD, 2024-01-06}",
+            "Assets:Stock       17.125 ACME {{4901.18500 USD, 2024-01-06}}",
             "Assets:Bank   -4901.18500 USD",
         ]
     );

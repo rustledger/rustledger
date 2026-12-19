@@ -393,8 +393,8 @@ pub(super) fn report_capgains<W: Write>(
     if !unclassified.is_empty() {
         warnings.emit(super::Diagnostic::message(format!(
             "{} sale(s) without a sale price omitted (their realized gain could not \
-             be attributed: no Income posting in the cost currency, or several sales \
-             sharing one)",
+             be attributed: no Income posting in the cost currency, amounts on \
+             several Income accounts, or several sales sharing one)",
             unclassified.len()
         )));
     }

@@ -3364,6 +3364,7 @@ dependencies = [
  "rustledger",
  "rustledger-core",
  "rustledger-ffi-component",
+ "rustledger-importer",
  "rustledger-loader",
  "rustledger-lsp",
  "rustledger-parser",

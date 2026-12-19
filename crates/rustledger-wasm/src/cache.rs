@@ -893,7 +893,15 @@ use crate::types::{Error, LedgerOptions};
 /// booking solves by a division that does not terminate is allowed its own
 /// rounding by the exact balance check, so an older entry replays the
 /// `E3001` a fresh load no longer reports.
-pub const CACHE_VERSION: u32 = 182;
+/// v183: loader v95, unchanged; a `Ledger`'s booked directives move (#3452):
+/// a units number solved through a price or a per-unit cost is divided to 28
+/// significant digits, as beancount does, where it kept a 29th, so a grid can
+/// round it the other way.
+/// v184: loader v95, unchanged; a `Ledger`'s errors and booked directives
+/// move (#3460): a transaction whose residual is zero only because a product
+/// was rounded is reported (`E3001`), and an elided posting solved from such a
+/// residual is a booking error, where it was filled as zero and dropped.
+pub const CACHE_VERSION: u32 = 184;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

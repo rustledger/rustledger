@@ -797,6 +797,7 @@ mod tests {
                 total: rust_decimal::Decimal::ONE,
                 units: rust_decimal::Decimal::TEN,
             },
+            I::ResidualUnderflow { currency: usd() },
         ];
         for e in interpolation {
             let err = B::Interpolation(e);

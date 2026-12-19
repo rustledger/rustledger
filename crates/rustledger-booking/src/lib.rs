@@ -830,6 +830,36 @@ impl WeightNum for Decimal {
     }
 }
 
+/// The balance check's fast tier (#3460): `Decimal`, except that a product
+/// `rust_decimal` would have to ROUND is "cannot represent", as an overflow
+/// is, so the caller escalates to `BigDecimal`.
+///
+/// `Decimal`'s `checked_mul` does not fail when the product needs more than
+/// 28 decimal places: it rounds, and at the bottom of the range it rounds to
+/// zero (`1e-18 × 1e-11` is `0`, where beancount, whose context counts
+/// significant digits, keeps `1E-29`). A residual summed from such a product
+/// can come out exactly zero and pass an unbalanced transaction. The
+/// residual's own SUMS still round, as beancount's 28-digit context rounds
+/// them: `1e28 + 0.01 - 1e28` passes bean-check 3.2.3 too.
+///
+/// Costs nothing measurable: an exact product keeps the sum of its factors'
+/// scales, so [`rustledger_core::checked_mul_exact`] compares two scales and
+/// reaches `BigDecimal` only for a product whose scale dropped.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ExactProductDecimal(pub(crate) Decimal);
+
+impl WeightNum for ExactProductDecimal {
+    fn from_decimal(d: Decimal) -> Self {
+        Self(d)
+    }
+    fn checked_mul(self, rhs: Self) -> Option<Self> {
+        rustledger_core::checked_mul_exact(self.0, rhs.0).map(Self)
+    }
+    fn checked_add(self, rhs: Self) -> Option<Self> {
+        self.0.checked_add(rhs.0).map(Self)
+    }
+}
+
 impl WeightNum for BigDecimal {
     fn from_decimal(d: Decimal) -> Self {
         to_big(d)
@@ -891,6 +921,32 @@ fn cost_weight<D: WeightNum>(
         return Ok(None);
     };
     Ok(Some((cost_curr, weight)))
+}
+
+/// [`cost_weight`] at `Decimal`, as interpolation sums it, with how far the
+/// exact weight is from it when `Decimal` had to round the product (#3460):
+/// `exact - rounded`, `None` when the product is exact. The rounded weight is
+/// still the one summed (beancount's 28-digit context rounds it too); the
+/// difference tells interpolation that a residual of exactly zero is not one
+/// (`InterpolationError::ResidualUnderflow`), and that the balance check's
+/// fast tier ([`residual_is_zero`]) will not find it zero either.
+///
+/// The exact attempt comes first, so an ordinary posting computes its weight
+/// once; only a rounded product computes it three times.
+fn cost_weight_noting_rounding(
+    posting: &rustledger_core::Posting,
+    units: &Amount,
+    infer_currency: impl Fn() -> Option<Currency>,
+) -> Result<(Option<(Currency, Decimal)>, Option<BigDecimal>), Overflow> {
+    if let Ok(exact) = cost_weight::<ExactProductDecimal>(posting, units, &infer_currency) {
+        return Ok((exact.map(|(currency, weight)| (currency, weight.0)), None));
+    }
+    let rounded = cost_weight::<Decimal>(posting, units, &infer_currency)?;
+    let shortfall = rounded.as_ref().and_then(|(_, weight)| {
+        let (_, exact) = cost_weight::<BigDecimal>(posting, units, &infer_currency).ok()??;
+        Some(exact - to_big(*weight))
+    });
+    Ok((rounded, shortfall))
 }
 
 /// The `CostNumber`-variant weight arithmetic, generic over the numeric
@@ -1272,22 +1328,35 @@ fn residual_weight_observed<'t, D: WeightNum>(
 /// range. `None` means "unknown", NOT "balanced" — a caller must escalate to
 /// [`calculate_residual_precise`], which cannot fail. Treating `None` as an
 /// empty map would certify an arbitrarily unbalanced transaction as clean.
+///
+/// A product that needs more than 28 decimal places is ROUNDED here, to zero
+/// at the bottom of the range, so an all-zero map is not proof of balance
+/// either (#3460). The balance check's fast tier is [`residual_is_zero`],
+/// which counts such a product as unknown.
 pub fn calculate_residual(transaction: &Transaction) -> Option<FxHashMap<Currency, Decimal>> {
     residual_weight::<Decimal>(transaction)
 }
 
-/// Whether [`calculate_residual`] finds every currency's residual exactly
-/// zero (`Some`, every value zero): the balance check's fast tier, which
-/// reports nothing for such a transaction. `false` when the residual leaves
-/// `Decimal`'s range, which is "unknown", never "balanced".
+/// Whether the residual is exactly zero in every currency, every product exact.
 ///
-/// The same computation as `calculate_residual`, summed on the stack rather
-/// than into a map, since only the verdict is read.
+/// The balance check's fast tier, computed in `Decimal`: it reports nothing
+/// for such a transaction, and a `true` here needs no
+/// [`calculate_residual_precise`].
+///
+/// `false` means "unknown", never "unbalanced": the residual is not zero, or
+/// its arithmetic left `Decimal`'s range, or a posting's weight is a product
+/// `Decimal` could only round (#3460: `1e-18 BTC @ 1e-11 EUR` weighs `1E-29
+/// EUR`, which `rust_decimal` rounds to zero, so [`calculate_residual`] finds
+/// a transaction balanced that beancount reports). The caller escalates to
+/// [`calculate_residual_precise`] on `false`.
+///
+/// The weights are [`calculate_residual`]'s, by the same weight rule, summed
+/// on the stack rather than into a map, since only the verdict is read.
 #[must_use]
-pub(crate) fn residual_is_zero(transaction: &Transaction) -> bool {
-    let mut residuals = InlineResiduals::<Decimal>(smallvec::SmallVec::new());
+pub fn residual_is_zero(transaction: &Transaction) -> bool {
+    let mut residuals = InlineResiduals::<ExactProductDecimal>(smallvec::SmallVec::new());
     residual_weight_into(transaction, &mut residuals).is_some()
-        && residuals.0.iter().all(|(_, residual)| residual.is_zero())
+        && residuals.0.iter().all(|(_, residual)| residual.0.is_zero())
 }
 
 /// Convert a `rust_decimal::Decimal` to `BigDecimal` for arbitrary-precision arithmetic.
@@ -1985,6 +2054,72 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         rustledger_core::naive_date(year, month, day).unwrap()
+    }
+
+    /// #3460: `1e-18 BTC @ 1e-11 EUR` weighs `1E-29 EUR`, which `Decimal`'s
+    /// multiplication rounds to zero, so the rounded residual is exactly zero
+    /// against `0 EUR`. The fast tier must call that unknown, not balanced,
+    /// so the check escalates and finds the residual bean-check reports.
+    #[test]
+    fn test_residual_is_zero_rounded_product_is_unknown() {
+        use std::str::FromStr;
+
+        let tiny = |sign: Decimal| {
+            Posting::new(
+                "Assets:A",
+                Amount::new(sign * dec!(0.000000000000000001), "BTC"),
+            )
+            .with_price(PriceAnnotation::unit(Amount::new(
+                dec!(0.00000000001),
+                "EUR",
+            )))
+        };
+        let txn = Transaction::new(date(2023, 1, 1), "tiny")
+            .with_synthesized_posting(tiny(Decimal::ONE))
+            .with_synthesized_posting(Posting::new("Assets:B", Amount::new(dec!(0), "EUR")));
+        // The rounded residual is zero; that is the bug's whole mechanism.
+        let rounded = calculate_residual(&txn).expect("fixture fits in Decimal");
+        assert!(rounded.values().all(Decimal::is_zero), "{rounded:?}");
+        assert!(!residual_is_zero(&txn));
+        assert_eq!(
+            calculate_residual_precise(&txn).get("EUR"),
+            Some(&BigDecimal::from_str("1E-29").unwrap())
+        );
+
+        // The same at a per-unit cost.
+        let at_cost = Transaction::new(date(2023, 1, 1), "tiny cost")
+            .with_synthesized_posting(
+                Posting::new("Assets:A", Amount::new(dec!(0.000000000000000001), "BTC")).with_cost(
+                    CostSpec::empty()
+                        .with_number(rustledger_core::CostNumber::PerUnit {
+                            value: dec!(0.00000000001),
+                        })
+                        .with_currency("EUR"),
+                ),
+            )
+            .with_synthesized_posting(Posting::new("Assets:B", Amount::new(dec!(0), "EUR")));
+        assert!(!residual_is_zero(&at_cost));
+
+        // Two rounded products that cancel exactly: unknown to the fast tier,
+        // zero to the exact one, so the check still passes it.
+        let cancels = Transaction::new(date(2023, 1, 1), "cancels")
+            .with_synthesized_posting(tiny(Decimal::ONE))
+            .with_synthesized_posting(tiny(Decimal::NEGATIVE_ONE));
+        assert!(!residual_is_zero(&cancels));
+        assert!(
+            calculate_residual_precise(&cancels)
+                .values()
+                .all(bigdecimal::Zero::is_zero)
+        );
+
+        // An exact product is decided by the fast tier alone.
+        let exact = Transaction::new(date(2023, 1, 1), "exact")
+            .with_synthesized_posting(
+                Posting::new("Assets:A", Amount::new(dec!(1.5), "BTC"))
+                    .with_price(PriceAnnotation::unit(Amount::new(dec!(2.25), "EUR"))),
+            )
+            .with_synthesized_posting(Posting::new("Assets:B", Amount::new(dec!(-3.375), "EUR")));
+        assert!(residual_is_zero(&exact));
     }
 
     // =========================================================================

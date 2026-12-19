@@ -66,7 +66,8 @@ pub(super) fn report_stats<W: Write>(
         OutputFormat::Json => {
             let fields: Vec<String> = rows
                 .iter()
-                .map(|(key, value)| format!("\"{key}\":{value}"))
+                // The key goes through `Value` so it is JSON-escaped.
+                .map(|(key, value)| format!("{}:{value}", Value::from(*key)))
                 .collect();
             writeln!(writer, "{{{}}}", fields.join(","))?;
         }

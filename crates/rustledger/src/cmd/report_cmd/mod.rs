@@ -229,7 +229,7 @@ pub enum Report {
     },
     /// Net worth over time
     Networth {
-        /// Group by period (daily, weekly, monthly, yearly)
+        /// Group by period
         #[arg(short, long, default_value_t = NetworthPeriod::default())]
         period: NetworthPeriod,
         /// Filter to specific currency (e.g., USD, EUR)

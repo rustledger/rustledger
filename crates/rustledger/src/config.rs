@@ -368,8 +368,15 @@ pub struct CommandsConfig {
 }
 
 /// Price command settings.
+///
+/// Unknown keys are refused (as in [`PluginsConfig`]): this section exists
+/// so a script can rely on the exit status, and a misspelt
+/// `fail_on_fetch_error` that loaded silently would leave a failed fetch
+/// exiting 0. [`ProfileCommandsConfig`] stays lax on purpose: before it
+/// existed, `[profiles.<name>.commands.*]` keys were ignored, and refusing
+/// them would break configs that load today.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PriceCommandConfig {
     /// Exit with status 1 if any requested price fetch ultimately fails.
     pub fail_on_fetch_error: Option<bool>,
@@ -1318,6 +1325,31 @@ fail_on_fetch_error = false
         // A misspelled budget must fail loudly, not fall back to 30 s.
         let err = toml::from_str::<Config>("[plugins]\nmax_time_sec = 120\n").unwrap_err();
         assert!(err.to_string().contains("max_time_sec"), "{err}");
+    }
+
+    #[test]
+    fn test_price_command_config_rejects_unknown_keys() {
+        // A misspelt key must fail loudly, not leave a failed fetch exiting 0,
+        // both command-wide and in a profile.
+        for content in [
+            "[commands.price]\nfail_on_fetch_errors = true\n",
+            "[profiles.x.commands.price]\nfail_on_fetch_errors = true\n",
+        ] {
+            let err = toml::from_str::<Config>(content).unwrap_err();
+            assert!(err.to_string().contains("fail_on_fetch_errors"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_profile_commands_config_ignores_other_commands() {
+        // Before profiles had a `commands` section these keys were ignored;
+        // keep loading them so existing configs do not break.
+        let config: Config =
+            toml::from_str("[profiles.x.commands.check.output]\nformat = \"json\"\n").unwrap();
+        assert_eq!(
+            config.profiles["x"].commands.price.fail_on_fetch_error,
+            None
+        );
     }
 
     #[test]

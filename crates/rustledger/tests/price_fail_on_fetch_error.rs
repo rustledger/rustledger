@@ -238,6 +238,37 @@ fn test_price_fail_on_fetch_error_invalid_date_exits_2() {
 }
 
 #[test]
+fn test_price_fail_on_fetch_error_command_error_exits_2_without_flag() {
+    // A command error exits 2 whatever the flag; 1 means only a failed fetch.
+    let dir = tempfile::tempdir().unwrap();
+    let result = run(dir.path(), &["price", "AAPL", "--date", "notadate"]);
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn test_price_fail_on_fetch_error_misspelt_config_key_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[commands.price]\nfail_on_fetch_errors = true\n",
+    )
+    .unwrap();
+    let result = run(
+        dir.path(),
+        &[
+            "price",
+            "BAD",
+            "--source-cmd",
+            "sh -c 'exit 1' sh",
+            "--date",
+            "2024-01-01",
+            "--no-cache",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
 fn test_price_fail_on_fetch_error_empty_source_command_exits_2() {
     let dir = tempfile::tempdir().unwrap();
     let result = run(

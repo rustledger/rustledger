@@ -83,7 +83,7 @@ file = "~/finances/personal.beancount"
 file = "~/finances/business.beancount"
 
 [profiles.business.commands.price]
-fail_on_fetch_error = false # override the command-wide setting for this profile
+fail_on_fetch_error = true # override the command-wide setting for this profile
 
 # Command aliases
 [aliases]

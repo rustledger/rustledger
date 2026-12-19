@@ -97,3 +97,4 @@ When adding a test from a new issue:
 | [#3413](https://github.com/rustledger/rustledger/issues/3413) | Price-only posting takes its units currency from the account | Fixed |
 | [#3414](https://github.com/rustledger/rustledger/issues/3414) | Rounded auto-posting under a `tolerance_multiplier` below 0.5 | Fixed |
 | [#3452](https://github.com/rustledger/rustledger/issues/3452) | Units solved through a price divided with beancount's 28 digits | Fixed |
+| [#3460](https://github.com/rustledger/rustledger/issues/3460) | A product rounded to zero no longer passes the balance check | Fixed |

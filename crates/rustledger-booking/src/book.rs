@@ -311,7 +311,7 @@ pub struct AppliedTransaction {
     /// ([`crate::Rollback::residual_zero`]): the balance check's fast tier,
     /// already answered. A transaction booked by the simple fast path skips
     /// interpolation, which would write nothing to it, and answers the same
-    /// question directly: [`crate::calculate_residual`] all zero.
+    /// question directly: [`crate::residual_is_zero`].
     pub residual_zero: bool,
     /// The reductions without a sale price that are not transfers but whose
     /// gain could not be attributed (#3358): reported, never silently left
@@ -4024,7 +4024,7 @@ fn pre_book_with(
 ///   nothing either: every refusal it can make names an unknown, a cost
 ///   spec, or a currency-less number. What it hands on is only its verdict,
 ///   [`crate::Rollback::residual_zero`], which for an untouched transaction
-///   is defined as [`crate::calculate_residual`] all zero; that is computed
+///   is defined as the balance check's fast tier; that is computed
 ///   instead, once, by [`crate::residual_is_zero`].
 /// - **Booking** (`book_with`) is skipped by the general path too for a
 ///   transaction without a cost spec, which realizes no gain.

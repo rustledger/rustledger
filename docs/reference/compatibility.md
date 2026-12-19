@@ -112,6 +112,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | B-18 | Pad running totals past 28 digits | F | pads the rounded-away difference | exact, pads nothing | pad.rs | `test_plan_pads_keeps_an_overflowed_total_exact` | test |
 | B-19 | Pro-rated shares in `report capgains` exports | F | 28 digits, exponent form (`6.0E+2`) | 29 digits, `600` | #2349 | `prorate.rs` | test |
 | B-20 | An interpolated number whose rounding would not balance | F | rounds it, then rejects its own transaction (`does not balance (0.0044 USD)`) | books the exact number | #2591, #3413, #3414 | `interpolation_guard_balance_check_test.rs`, `interpolation_tolerance_agreement.rs` | yes |
+| B-21 | An elided posting whose residual is below `1e-28` (`0.000000000000000001 BTC @ 0.00000000001 EUR` against an elided `Assets:B`) | N | fills `-1E-29 EUR` | booking error: the value would round to zero (the P-10 rule) | #3460, #3229 | `test_check_elided_leg_of_rounded_residual_is_refused` | yes |
 
 ### Validation and Loading
 

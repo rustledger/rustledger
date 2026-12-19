@@ -82,7 +82,7 @@ pub use decimal::{
     checked_div_python_scale, checked_exact_sum_python_scale, checked_mul_exact,
     checked_mul_python_scale, checked_sub_exact, checked_sub_python_scale, decimal_from_big_exact,
     decimal_from_big_python_scale, fills_decimal, half_unit_in_last_place, negate_python,
-    py_compound_per_unit, py_div, round_dp_python, sub_python_scale, to_bigdecimal,
+    py_compound_per_unit, py_div, py_mul, round_dp_python, sub_python_scale, to_bigdecimal,
     with_ideal_scale, written_allowance,
 };
 pub use directive::{

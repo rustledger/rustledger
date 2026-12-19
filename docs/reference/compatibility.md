@@ -160,6 +160,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-22 | `MAX` across currencies | F | tuple fallback | `ORDER BY`'s last | #2447, §15 | `min_max_amounts_test.rs` | yes |
 | Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
 | Q-24 | `x$` against a string ending in a newline | N | matches | no match | py_regex.rs | none | yes |
+| Q-25 | A pair with no price, directly or through a position's cost currency | F | `getprice` is NULL and `convert` leaves the amount unconverted | chained through one other currency, ranked by the most recent oldest leg | #3453, #2158 | `test_price_lookup_chained_path_only_where_bean_query_has_none` | yes |
 
 ### Reports
 
@@ -314,6 +315,35 @@ in bean-query, and `1.1E-26` and `-1.1E-26` here. `clamp_opt`, which
 `rledger report --from` mirrors, moves `1E-25` to earnings in beancount and
 `-1.1E-26` here. An income or expense lot held at cost (`-2 XYZ {5.25 USD}`)
 rolls into earnings at cost, `-10.50 USD`, in both.
+
+**Q-25.** rustledger answers with the price bean-query would use wherever
+bean-query finds one: `getprice` and `convert` of an amount read the pair
+itself (either direction), and `convert` of a position reads the pair, then
+one hop through the position's cost currency, as beancount's
+`convert_position` does. Only where both come up empty does it chain through
+another currency. With
+
+```beancount
+2024-01-01 price GBP 4.80 SAR
+2024-01-01 price USD 3.75 SAR
+```
+
+`getprice('GBP', 'USD')` is NULL in bean-query and `1.28` here, and
+`convert` of `100.00 GBP` to USD is `100.00 GBP` there and `128.00 USD`
+here. With
+
+```beancount
+2024-01-01 price HOOL 100 USD
+2024-01-01 price USD 0.90 EUR
+2024-01-01 price HOOL 80 GBP
+2024-01-01 price GBP 1.20 EUR
+```
+
+`convert` of `10 HOOL {100 USD}` to EUR is `900.00 EUR` in both, through the
+cost currency USD; `convert(units(position), 'EUR')` of the same lot, which
+has no cost currency to go through, is `10 HOOL` in bean-query and
+`960.00 EUR` here (through GBP, which ties with USD on date and sorts first).
+`rledger report returns` values a holding by the same rule.
 
 **G-1 to G-6.** Each built-in plugin reports or skips the case named in its
 row, with that ledger and the plugin declared; for example

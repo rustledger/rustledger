@@ -661,7 +661,7 @@ fn py_fix(mut n: PyNum) -> PyNum {
 }
 
 /// `a × b` as Python computes it: exact, then rounded to the context.
-fn py_mul(a: &PyNum, b: &PyNum) -> PyNum {
+fn py_mul_num(a: &PyNum, b: &PyNum) -> PyNum {
     py_fix(PyNum {
         neg: a.neg != b.neg,
         coeff: &a.coeff * &b.coeff,
@@ -837,6 +837,80 @@ pub fn py_div(a: Decimal, b: Decimal) -> Option<Decimal> {
     py_div_by_pow10(a, b)
         .or_else(|| py_div_u128(a, b))
         .or_else(|| py_div_big(a, b))
+}
+
+/// Multiply exactly as Python's `decimal` does under beancount's context.
+///
+/// The exact product, rounded half-even to 28 SIGNIFICANT digits, at the
+/// exponent `exp(a) + exp(b)` when nothing is rounded (Python keeps a
+/// product's trailing zeros: `1.10 × 2` is `2.20`). `rust_decimal`'s own
+/// `checked_mul` keeps up to 29 digits instead, so a product needing more
+/// lands on a different last digit: `4.80 × 0.2666666666666666666666666667`
+/// is `1.280000000000000000000000000` here and in Python, and
+/// `1.2800000000000000000000000002` from `checked_mul`.
+///
+/// beancount's price conversions multiply like this (`convert_amount`'s
+/// `amt.number * rate`, and `amt.number * rate1 * rate2` through a position's
+/// cost currency), so BQL's `convert` uses it to give bean-query's digits
+/// (#3453).
+///
+/// # Where a `Decimal` cannot hold Python's answer
+///
+/// * **A positive exponent** (`2E+1`): the same value at scale 0; `None` past
+///   `Decimal::MAX`.
+/// * **An exponent below −28** (`1E-20 × 3E-20`): the EXACT product rounded
+///   once, half-even, to 28 places. When that is zero for a nonzero product
+///   the result is `None`, not a zero nobody wrote (as [`py_div`]).
+/// * **A negative zero** comes back unsigned (see [`negate_python`]).
+#[must_use]
+pub fn py_mul(a: Decimal, b: Decimal) -> Option<Decimal> {
+    // The common case: an exact product of at most 28 digits at a scale a
+    // `Decimal` holds is Python's answer as it stands, mantissa and scale.
+    let scale = a.scale() + b.scale();
+    if scale <= Decimal::MAX_SCALE
+        && let Some(m) = a.mantissa().checked_mul(b.mantissa())
+        && m.unsigned_abs() < 10u128.pow(PY_PREC as u32)
+    {
+        let d = Decimal::try_from_i128_with_scale(m, scale).ok()?;
+        return Some(if d.is_zero() { d.abs() } else { d });
+    }
+    py_mul_big(a, b)
+}
+
+/// [`py_mul`] on `BigUint` coefficients: every case.
+fn py_mul_big(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let (a, b) = (PyNum::from_decimal(a), PyNum::from_decimal(b));
+    let exact = PyNum {
+        neg: a.neg != b.neg,
+        coeff: &a.coeff * &b.coeff,
+        exp: a.exp + b.exp,
+    };
+    let q = py_fix(exact.clone());
+    if q.exp > 0 {
+        let value = &q.coeff * pow10(q.exp.unsigned_abs());
+        return to_decimal_parts(q.neg, &value, 0);
+    }
+    let q_scale = u32::try_from(q.exp.unsigned_abs()).unwrap_or(u32::MAX);
+    if q_scale <= Decimal::MAX_SCALE {
+        return to_decimal_parts(q.neg, &q.coeff, q_scale);
+    }
+    if exact.is_zero() {
+        return Some(Decimal::new(0, Decimal::MAX_SCALE));
+    }
+    // Python keeps 28 digits further down than a `Decimal` reaches: round the
+    // EXACT product once to `MAX_SCALE` places, never Python's rounded one.
+    let drop = u64::try_from(-exact.exp - i64::from(Decimal::MAX_SCALE)).ok()?;
+    let unit = pow10(drop);
+    let mut kept = &exact.coeff / &unit;
+    let twice_rest = (&exact.coeff % &unit) * 2u32;
+    let kept_is_odd = (&kept % 2u32) == bigdecimal::num_bigint::BigUint::from(1u32);
+    if twice_rest > unit || (twice_rest == unit && kept_is_odd) {
+        kept += 1u32;
+    }
+    if kept == bigdecimal::num_bigint::BigUint::ZERO {
+        return None;
+    }
+    to_decimal_parts(exact.neg, &kept, Decimal::MAX_SCALE)
 }
 
 /// [`py_div`] for a divisor that is a power of ten (`1`, `10`, `1.00`,
@@ -1031,7 +1105,7 @@ fn py_div_u128(a: Decimal, b: Decimal) -> Option<Decimal> {
 #[must_use]
 pub fn py_compound_per_unit(per_unit: Decimal, total: Decimal, units: Decimal) -> Option<Decimal> {
     let n = PyNum::from_decimal(units.abs());
-    let product = py_mul(&PyNum::from_decimal(per_unit), &n);
+    let product = py_mul_num(&PyNum::from_decimal(per_unit), &n);
     let cost_total = py_add(&PyNum::from_decimal(total), &product);
     let q = py_div_num(&cost_total, &n)?;
     py_to_decimal(&q, &cost_total, &n)
@@ -1153,6 +1227,72 @@ mod tests {
             }
         }
         assert_eq!(strip_zeros(0, 5), one_at_a_time(0, 5));
+    }
+
+    /// `py_mul` against Python's own products (`Decimal(a) * Decimal(b)` in the
+    /// default context, printed with `format(p, "f")`), mantissa and scale.
+    #[test]
+    fn test_py_mul_matches_python() {
+        let lit = |text: &str| Decimal::from_str_exact(text).expect("literal");
+        let repr = |q: Option<Decimal>| q.map(|q| (q.mantissa(), q.scale()));
+        for (a, b, python) in [
+            // The #3453 noise: 29 digits from `checked_mul`, 28 here.
+            (
+                "4.80",
+                "0.2666666666666666666666666667",
+                Some("1.280000000000000000000000000"),
+            ),
+            (
+                "3",
+                "0.3333333333333333333333333333",
+                Some("0.9999999999999999999999999999"),
+            ),
+            (
+                "1100",
+                "0.9090909090909090909090909091",
+                Some("1000.000000000000000000000000"),
+            ),
+            ("1.10", "2", Some("2.20")),
+            ("0.00", "1.5", Some("0.000")),
+            // Python's `-0.0`, unsigned.
+            ("0", "-1.5", Some("0.0")),
+            // `3.961408125713216879677197517E+28`.
+            (
+                "79228162514264337593543950335",
+                "0.5",
+                Some("39614081257132168796771975170"),
+            ),
+            (
+                "123456789012345678901234567.8",
+                "10",
+                Some("1234567890123456789012345678"),
+            ),
+            // Below 28 places: the exact product rounded once to 28 places.
+            (
+                "-0.005",
+                "1.23456789012345678901234567",
+                Some("-0.0061728394506172839450617284"),
+            ),
+            (
+                "0.000000000000015",
+                "0.00000000000001",
+                Some("0.0000000000000000000000000002"),
+            ),
+            // Nonzero products a `Decimal` can only round to zero.
+            ("0.00000000000000000001", "0.00000000000000000003", None),
+            ("0.0000000000000025", "0.00000000000002", None),
+        ] {
+            let (a, b) = (lit(a), lit(b));
+            assert_eq!(repr(py_mul(a, b)), repr(python.map(lit)), "{a} × {b}");
+            assert_eq!(repr(py_mul(a, b)), repr(py_mul(b, a)), "{a} × {b} commutes");
+        }
+        // The fast path never answers differently from the general one.
+        for (a, b) in [("1.10", "2"), ("0.00", "1.5"), ("12345.678", "0.001")] {
+            assert_eq!(
+                repr(py_mul(lit(a), lit(b))),
+                repr(py_mul_big(lit(a), lit(b)))
+            );
+        }
     }
 
     #[test]

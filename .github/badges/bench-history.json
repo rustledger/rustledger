@@ -28509,5 +28509,333 @@
    }
   },
   "run_id": "50273585398"
+ },
+ {
+  "schema": 2,
+  "timestamp": "2026-12-19T04:56:47Z",
+  "versions": {
+   "rustledger": "rledger 0.25.0",
+   "rustledger_commit": "1b7e7fbc0839",
+   "rustledger_release": "",
+   "ledger": "Ledger 3.4.1-20251025, the command-line accounting tool",
+   "hledger": "hledger 2.0, linux-x86_64",
+   "tackler": "tackler 26.12.1",
+   "beancount": "3.2.3",
+   "beanquery": "0.2.0",
+   "python": "Python 3.11.18",
+   "hyperfine": "hyperfine 2.0.0",
+   "rustledger_build": "release-linux (fat LTO) + mimalloc + PGO, as shipped"
+  },
+  "runner": {
+   "os": "ubuntu26 20261214.36.1",
+   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cpus": 4,
+   "mem_gb": 15.3
+  },
+  "caps": {
+   "seconds": 300,
+   "gb": 10
+  },
+  "datasets": {
+   "hledger": "hledger's synthetic journals, generatejournal N 1000 10 (examples/*txns-1kaccts.journal); beancount and Tackler read conversions",
+   "native": "scripts/gen-profile-workload.py native N: lots, metadata, balance assertions, prices (rledger and beancount only)",
+   "booking": ".github/bench/gen_booking.py N METHOD --seed S [--hledger]: lot-heavy buys and partial sells, one variant per booking method (rledger, beancount and hledger)"
+  },
+  "families": {
+   "hledger": {
+    "1000000": {
+     "commands": {
+      "balance": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 821.2,
+         "ms": 1260.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 868.6,
+         "ms": 680.0,
+         "runs": 1
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "killed",
+         "rss_mb": 3359.7,
+         "reason": "over 5 min"
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 5356.4,
+         "ms": 24340.0,
+         "runs": 1
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 1124.3,
+         "ms": 1570.0,
+         "runs": 1
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 3317.9,
+         "ms": 91330.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 4768.9,
+         "ms": 48130.0,
+         "runs": 1
+        }
+       }
+      },
+      "print": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 803.0,
+         "ms": 1260.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 866.6,
+         "ms": 650.0,
+         "runs": 1
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "killed",
+         "rss_mb": 10409.4,
+         "reason": "over 10 GB"
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 5352.2,
+         "ms": 33810.0,
+         "runs": 1
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 1120.4,
+         "ms": 2000.0,
+         "runs": 1
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 3589.9,
+         "ms": 116200.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 4768.4,
+         "ms": 75410.0,
+         "runs": 1
+        }
+       }
+      },
+      "register": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 830.9,
+         "ms": 1470.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 868.7,
+         "ms": 840.0,
+         "runs": 1
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "killed",
+         "rss_mb": 10291.6,
+         "reason": "over 10 GB"
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 6094.2,
+         "ms": 146060.0,
+         "runs": 1
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 1141.0,
+         "ms": 2960.0,
+         "runs": 1
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "killed",
+         "rss_mb": 6797.0,
+         "reason": "over 5 min"
+        },
+        "warm": {
+         "status": "killed",
+         "reason": "not run: killed cold"
+        }
+       }
+      },
+      "check": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 835.0,
+         "ms": 1200.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 868.7,
+         "ms": 610.0,
+         "runs": 1
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 2942.2,
+         "ms": 10040.0,
+         "runs": 1
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 5347.9,
+         "ms": 20800.0,
+         "runs": 1
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 1120.4,
+         "ms": 1350.0,
+         "runs": 1
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 3308.3,
+         "ms": 74200.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 4760.8,
+         "ms": 23180.0,
+         "runs": 1
+        }
+       }
+      }
+     },
+     "elapsed_s": 1596
+    }
+   },
+   "native": {
+    "100000": {
+     "commands": {
+      "balance": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 177.9,
+         "ms": 187.5,
+         "min_ms": 185.9,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 159.8,
+         "ms": 126.3,
+         "min_ms": 124.9,
+         "runs": 2
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 426.3,
+         "ms": 21100.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 574.0,
+         "ms": 5339.3,
+         "min_ms": 5307.8,
+         "runs": 2
+        }
+       }
+      },
+      "check": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 181.8,
+         "ms": 196.1,
+         "min_ms": 195.5,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 161.7,
+         "ms": 134.4,
+         "min_ms": 133.2,
+         "runs": 2
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 418.9,
+         "ms": 19130.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 566.1,
+         "ms": 2549.0,
+         "min_ms": 2548.5,
+         "runs": 2
+        }
+       }
+      }
+     },
+     "elapsed_s": 95
+    }
+   }
+  },
+  "crosscheck": {},
+  "failures": [],
+  "load_errors": [],
+  "run_id": "50444553776"
  }
 ]

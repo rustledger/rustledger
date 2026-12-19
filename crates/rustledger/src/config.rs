@@ -328,12 +328,28 @@ pub struct ProfileConfig {
     /// Output settings for this profile.
     #[serde(default)]
     pub output: OutputConfig,
+
+    /// Price command settings for this profile.
+    #[serde(default)]
+    pub commands: ProfileCommandsConfig,
+}
+
+/// Command settings supported by profiles.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileCommandsConfig {
+    /// Price command settings.
+    pub price: PriceCommandConfig,
 }
 
 /// Command-specific configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommandsConfig {
+    /// Price command settings.
+    #[serde(default)]
+    pub price: PriceCommandConfig,
+
     /// Query command settings.
     #[serde(default)]
     pub query: CommandConfig,
@@ -349,6 +365,14 @@ pub struct CommandsConfig {
     /// Format command settings.
     #[serde(default)]
     pub format: FormatCommandConfig,
+}
+
+/// Price command settings.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PriceCommandConfig {
+    /// Exit with status 1 if any requested price fetch ultimately fails.
+    pub fail_on_fetch_error: Option<bool>,
 }
 
 /// Generic command configuration.
@@ -566,6 +590,15 @@ impl Config {
         self
     }
 
+    /// Whether price fetch failures should produce exit status 1, applying a profile override.
+    pub fn effective_price_fail_on_fetch_error(&self, profile: Option<&str>) -> bool {
+        profile
+            .and_then(|name| self.profiles.get(name))
+            .and_then(|profile| profile.commands.price.fail_on_fetch_error)
+            .or(self.commands.price.fail_on_fetch_error)
+            .unwrap_or(false)
+    }
+
     /// Get the effective file path, optionally applying a profile.
     pub fn effective_file(&self, profile: Option<&str>) -> Option<String> {
         if let Some(profile_name) = profile
@@ -685,10 +718,22 @@ impl CommandConfig {
     }
 }
 
+impl PriceCommandConfig {
+    /// Merge another price command config into this one.
+    #[must_use]
+    const fn merge(mut self, other: Self) -> Self {
+        if other.fail_on_fetch_error.is_some() {
+            self.fail_on_fetch_error = other.fail_on_fetch_error;
+        }
+        self
+    }
+}
+
 impl CommandsConfig {
     /// Merge another commands config into this one.
     #[must_use]
     fn merge(mut self, other: Self) -> Self {
+        self.price = self.price.merge(other.price);
         self.query = self.query.merge(other.query);
         self.check = self.check.merge(other.check);
         self.report = self.report.merge(other.report);
@@ -1181,6 +1226,24 @@ backup = true
         assert_eq!(config.commands.query.output.format, Some("csv".to_string()));
         assert_eq!(config.commands.query.verbose, Some(true));
         assert_eq!(config.commands.format.backup, Some(true));
+    }
+
+    #[test]
+    fn test_price_fetch_failure_setting_and_profile_override() {
+        let config: Config = toml::from_str(
+            r"
+[commands.price]
+fail_on_fetch_error = true
+
+[profiles.personal.commands.price]
+fail_on_fetch_error = false
+",
+        )
+        .unwrap();
+
+        assert!(config.effective_price_fail_on_fetch_error(None));
+        assert!(config.effective_price_fail_on_fetch_error(Some("business")));
+        assert!(!config.effective_price_fail_on_fetch_error(Some("personal")));
     }
 
     #[test]

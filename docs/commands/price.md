@@ -36,9 +36,28 @@ rledger price [OPTIONS] [SYMBOL]...
 | `--list-sources` | List configured sources and exit |
 | `-n, --dry-run` | Print resolved fetch plan and exit; no network. Matches `bean-price --dry-run`. |
 | `-C, --clobber` | Re-fetch prices even when the input file already has a `price` directive for that `(symbol, currency, date)`. Requires `-f`. Matches `bean-price --clobber`. |
+| `--fail-on-fetch-error` | Exit with status 1 after the batch if any requested price ultimately failed; successful prices are still written. Can also be enabled in `[commands.price]` config. |
 | `--no-cache` | Disable the price cache for this run |
 | `--clear-cache` | Clear the price cache before fetching |
 | `-v, --verbose` | Show verbose output |
+
+Price source settings belong under `[price]`; command behavior settings such as `fail_on_fetch_error` belong under `[commands.price]`.
+
+## Fetch failure exit status (`--fail-on-fetch-error`)
+
+By default, failed fetches remain warnings and the command exits successfully. Pass `--fail-on-fetch-error` (or set `fail_on_fetch_error = true` under `[commands.price]` in config) to exit with status 1 if any requested symbol ends without a price after its full fallback chain. Existing-price skips do not count as failures. A price refused by `-b` currency validation does count. The command finishes the whole batch and writes successful quotes before deciding the status, so status 1 can come with partial price output on stdout. `--dry-run` and `--list-sources` ignore this setting.
+
+Exit status:
+
+| Status | Meaning |
+|--------|---------|
+| 0 | Every requested price was fetched or skipped. |
+| 1 | At least one fetch failed and `--fail-on-fetch-error` (or the config setting) is on. |
+| 2 | Any other error, whatever the flag: invalid `--date`, empty `--source-cmd`, missing file, bad config. |
+
+Behavior change: these other errors previously exited 1. Scripts that tested for status 1 to catch them should now expect 2; status 1 is reserved for fetch failures under the flag.
+
+`ag-rledger price` keeps its JSON envelope. A command error is `ok: false` with code `COMMAND_FAILED` and exit 1. A fetch failure under the flag is an answered result, `ok: true` with code `PRICE_FETCH_FAILED`, and also exits 1.
 
 ## Recording the price source (`--source-meta`)
 

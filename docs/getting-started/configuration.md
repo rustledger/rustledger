@@ -71,12 +71,19 @@ format = "text"
 [commands.report.output]
 format = "text"
 
+[commands.price]
+# Exit 1 after the batch if any requested price fetch ultimately failed.
+fail_on_fetch_error = false
+
 # Profiles for different ledgers
 [profiles.personal]
 file = "~/finances/personal.beancount"
 
 [profiles.business]
 file = "~/finances/business.beancount"
+
+[profiles.business.commands.price]
+fail_on_fetch_error = false # override the command-wide setting for this profile
 
 # Command aliases
 [aliases]
@@ -91,6 +98,8 @@ max_time_secs = 120
 # Memory cap for each plugin or importer call, in MiB (default: 256)
 max_memory_mb = 1024
 ```
+
+`[commands.price].fail_on_fetch_error` is false by default; set it to `true` to make `rledger price` and `ag-rledger price` exit 1 when any requested price ultimately fails. A profile can override it with `[profiles.<name>.commands.price]`. Pass `--fail-on-fetch-error` to enable it for one run. The command completes the batch and retains successful output, so status 1 may accompany partial stdout; `--dry-run` and `--list-sources` ignore the setting.
 
 ### Plugin Time Budget
 

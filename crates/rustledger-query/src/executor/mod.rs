@@ -150,17 +150,22 @@ pub(super) fn compute_posting_cost(
     )
 }
 
-/// `#balances.discrepancy` values keyed by `(date, account, currency,
-/// asserted)`; see [`Executor::set_balance_discrepancies`].
-type DiscrepancyMap = FxHashMap<
-    (
-        rustledger_core::NaiveDate,
-        String,
-        String,
-        rustledger_core::Decimal,
-    ),
-    Amount,
->;
+/// The former `#balances.discrepancy` key, retained when an assertion has no
+/// source identity or multiple assertions share one source location.
+type DiscrepancyValueKey = (
+    rustledger_core::NaiveDate,
+    String,
+    String,
+    rustledger_core::Decimal,
+);
+
+/// The lookup for `#balances.discrepancy`: a unique source location wins;
+/// the former value key covers unspanned or ambiguous assertions.
+#[derive(Default)]
+struct DiscrepancyMap {
+    by_source: FxHashMap<(u16, usize), Option<Amount>>,
+    by_value: FxHashMap<DiscrepancyValueKey, Amount>,
+}
 
 /// A deferred computation of a ledger's balance discrepancies.
 type LazyDiscrepancies<'a> =
@@ -306,25 +311,35 @@ fn location_in(source_map: &SourceMap, file_id: u16, span_start: usize) -> Optio
     })
 }
 
-/// Key a list of discrepancies the way [`Executor::set_balance_discrepancies`]
-/// does.
+/// Key discrepancies by source where unambiguous and retain the former
+/// value-based lookup for unspanned or colliding source locations.
 fn discrepancy_map(
     discrepancies: impl IntoIterator<Item = rustledger_loader::BalanceDiscrepancy>,
 ) -> DiscrepancyMap {
-    discrepancies
-        .into_iter()
-        .map(|d| {
+    let mut result = DiscrepancyMap::default();
+    for discrepancy in discrepancies {
+        let amount = discrepancy.amount;
+        result.by_value.insert(
             (
-                (
-                    d.date,
-                    d.account.to_string(),
-                    d.amount.currency.to_string(),
-                    d.asserted,
-                ),
-                d.amount,
-            )
-        })
-        .collect()
+                discrepancy.date,
+                discrepancy.account.to_string(),
+                amount.currency.to_string(),
+                discrepancy.asserted,
+            ),
+            amount.clone(),
+        );
+        if let Some(source) = discrepancy.source {
+            match result.by_source.entry((source.0, source.1.start())) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(Some(amount));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    slot.insert(None);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Query executor.
@@ -390,29 +405,16 @@ pub struct Executor<'a> {
     /// In-memory tables created by CREATE TABLE.
     tables: CreatedTables,
     /// The difference the balance checker computed for each FAILING assertion,
-    /// keyed by `(date, account, currency, asserted)`. Backs
+    /// keyed by a unique source identity with a value-key fallback. Backs
     /// `#balances.discrepancy`.
-    ///
-    /// The asserted amount is part of the key because the other three do not
-    /// identify an assertion: a ledger may assert the same account and
-    /// currency twice on one date, and those rows can fail differently.
-    /// Keying without it made both rows report the second one's difference.
     ///
     /// Supplied by the host rather than computed here: the value belongs to
     /// the checker, and re-deriving it in the query layer would be a second
     /// implementation of balance accumulation AND of the tolerance rule that
     /// decides whether an assertion failed at all. A host that did not
     /// validate supplies nothing, and the column reports NULL rather than a
-    /// wrong number (#2180).
-    balance_discrepancies: FxHashMap<
-        (
-            rustledger_core::NaiveDate,
-            String,
-            String,
-            rustledger_core::Decimal,
-        ),
-        Amount,
-    >,
+    /// wrong number (#2180, #3433).
+    balance_discrepancies: DiscrepancyMap,
     /// Computes [`Self::balance_discrepancies`] on demand, for a host that
     /// loaded without validation: called at most once, and only when a query
     /// reads `#balances.discrepancy`, so a query that does not pays nothing
@@ -817,7 +819,7 @@ impl<'a> Executor<'a> {
             source_locations: std::sync::OnceLock::new(),
             source_map: None,
             tables: CreatedTables::default(),
-            balance_discrepancies: FxHashMap::default(),
+            balance_discrepancies: DiscrepancyMap::default(),
             lazy_balance_discrepancies: None,
             lazy_discrepancy_cache: std::sync::OnceLock::new(),
         }
@@ -871,7 +873,8 @@ impl<'a> Executor<'a> {
     }
 
     /// Supply the balance checker's computed differences, one per FAILING
-    /// assertion, keyed by `(date, account, currency, asserted_number)`.
+    /// assertion. A unique source identity is preferred; unspanned or
+    /// colliding locations use the former value-based key.
     ///
     /// Backs `#balances.discrepancy`. Pass only failures: a passing assertion
     /// has no discrepancy, and beancount likewise leaves `diff_amount` unset
@@ -880,22 +883,9 @@ impl<'a> Executor<'a> {
     /// schema matching bean-query's rather than a missing column (#2180).
     pub fn set_balance_discrepancies(
         &mut self,
-        discrepancies: impl IntoIterator<
-            Item = (
-                rustledger_core::NaiveDate,
-                String,
-                String,
-                rustledger_core::Decimal,
-                Amount,
-            ),
-        >,
+        discrepancies: impl IntoIterator<Item = rustledger_loader::BalanceDiscrepancy>,
     ) {
-        self.balance_discrepancies = discrepancies
-            .into_iter()
-            .map(|(date, account, currency, asserted, amount)| {
-                ((date, account, currency, asserted), amount)
-            })
-            .collect();
+        self.balance_discrepancies = discrepancy_map(discrepancies);
     }
 
     /// Create a new executor with source location support.
@@ -952,7 +942,7 @@ impl<'a> Executor<'a> {
             source_locations: std::sync::OnceLock::new(),
             source_map: Some(source_map),
             tables: CreatedTables::default(),
-            balance_discrepancies: FxHashMap::default(),
+            balance_discrepancies: DiscrepancyMap::default(),
             lazy_balance_discrepancies: None,
             lazy_discrepancy_cache: std::sync::OnceLock::new(),
         }

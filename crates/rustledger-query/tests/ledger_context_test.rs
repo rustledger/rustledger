@@ -36,7 +36,13 @@ fn directives() -> Vec<rustledger_core::Spanned<rustledger_core::Directive>> {
 /// The failing assertion in [`LEDGER`], as the balance checker reports it
 /// (bean-query: `-989.00 USD`).
 fn discrepancy() -> BalanceDiscrepancy {
+    let source = directives()
+        .into_iter()
+        .find(|directive| matches!(&directive.value, rustledger_core::Directive::Balance(_)))
+        .map(|directive| (directive.file_id, directive.span))
+        .expect("balance source");
     BalanceDiscrepancy {
+        source: Some(source),
         date: rustledger_core::naive_date(2024, 1, 5).expect("date"),
         account: "Assets:Bank".into(),
         amount: rustledger_core::Amount::new(rust_decimal_macros::dec!(-989.00), "USD"),

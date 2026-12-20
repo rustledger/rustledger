@@ -237,7 +237,11 @@ narration. Longer patterns are matched first, so more specific patterns take
 priority over shorter ones. Patterns of the same length are tried in the order
 the file lists them, so when two equally long patterns both match (`"foo"` and
 `"bar"` against `FOOBAR`), the one written first wins, on every run. The first
-match wins.
+match wins. A mapping table can also select `field = "payee"` or
+`field = "narration"`, require `mode = "exact"`, and use separate `outflow` and
+`inflow` accounts; direction is based on the amount after sign inversion, with
+zero treated as inflow. See the [account mapping reference](../commands/extract.md#account-mappings)
+for the complete TOML forms and fallback behavior.
 
 To change the payee itself, say from the bank's `Hofer Dankt` to the `Hofer`
 your ledger uses, add a `[payees]` table. Account mappings still match the

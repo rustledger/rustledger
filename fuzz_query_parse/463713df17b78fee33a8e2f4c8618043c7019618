@@ -1,1 +1,0 @@
-SELECT yr AS a,h(date) AS nth, m() AS 

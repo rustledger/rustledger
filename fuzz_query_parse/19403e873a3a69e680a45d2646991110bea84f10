@@ -1,0 +1,2 @@
+
+SELECT	(N) FROM (SELECT n0 GROUP BY coon) GROUP BY a4

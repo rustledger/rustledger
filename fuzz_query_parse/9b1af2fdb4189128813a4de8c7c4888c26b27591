@@ -1,0 +1,1 @@
+SELECT	-(LCB OVER (PARTITION BY au ORDER BY dô(

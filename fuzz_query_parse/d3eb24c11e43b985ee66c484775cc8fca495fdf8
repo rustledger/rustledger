@@ -1,0 +1,1 @@
+SELECT accAoun OVER (PARTITION BY accot, int,	gSERTount,	*										,cghtI0SERALTount,	*					,cco,unp,	*					,cco,ccoY		,c,unt,	*				,cco,cRTount,	*		,cco,ccoY		,c,cghtI0SERTount,	*						,ct,	*						,ccoRTount,	*	,cco,ccght										,cgTount,	*						,cco,ccoYI0SERTount,	*						,cco,ccoY		,cco,ccoYaccount YBdte)

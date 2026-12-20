@@ -1,0 +1,1 @@
+SELECT IN() OVER (), MAX(u()) OVER (), MI(positi) OVER() WHERE 'Åd'

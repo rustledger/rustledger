@@ -1,2 +1,0 @@
-SELECT iA OVER (ORDER BY d,w
-

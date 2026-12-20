@@ -1,2 +1,0 @@
-
-	SELECT(z OVER (ORDER BY d) c

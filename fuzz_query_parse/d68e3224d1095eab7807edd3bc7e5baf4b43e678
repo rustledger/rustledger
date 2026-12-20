@@ -1,0 +1,1 @@
+SELECT da() OVER (ORDER BY ate), MIN(number) OVER (ORDER BY date), MAX(numer) OVER (ORDER BY daten), RNz() OVER (ORDER BY dat), MAX( WHEte,ber

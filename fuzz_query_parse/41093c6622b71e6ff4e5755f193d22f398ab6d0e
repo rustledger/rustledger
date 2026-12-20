@@ -1,1 +1,0 @@
-SELECT	(SL OVER (PARTITION BY acc ORDER BY d, 			S

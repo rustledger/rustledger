@@ -1,0 +1,2 @@
+SELECT A OVER (ORDER BY d,w
+

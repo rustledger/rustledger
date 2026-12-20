@@ -3323,17 +3323,23 @@ fn test_auto_accounts_invalid_config_keeps_input_without_opening_anything() {
     let plugin = NativePluginRegistry::global()
         .find_regular("auto_accounts")
         .unwrap();
-    for config in [
-        "",
-        "[",
-        "[]",
-        "'Assets'",
-        "('Assets',)",
-        "{'Assets'}",
-        "['']",
-        "['Assets', 1]",
-        "['Assets', 'Assets:']",
-        "['assets']",
+    // Each error quotes the configuration and says what is wrong with it.
+    for (config, why) in [
+        ("", "not a Python literal"),
+        ("[", "not a Python literal"),
+        ("[]", "the list is empty"),
+        ("()", "the list is empty"),
+        ("'Assets'", "a single string, not a list; write ['Assets']"),
+        // No comma: a parenthesized string, as in Python.
+        (
+            "('Assets')",
+            "a single string, not a list; write ['Assets']",
+        ),
+        ("{'Assets': 1}", "expected a list of account prefixes"),
+        ("['']", "'' is not an account name"),
+        ("['Assets', 1]", "item 2 is not a string"),
+        ("['Assets', 'Assets:']", "'Assets:' is not an account name"),
+        ("['assets']", "'assets' is not an account name"),
     ] {
         let output = plugin.process(make_input_with_config(
             vec![make_close("2024-01-01", "Assets:Cash")],
@@ -3345,6 +3351,52 @@ fn test_auto_accounts_invalid_config_keeps_input_without_opening_anything() {
         );
         assert_eq!(output.errors.len(), 1, "{config}");
         assert!(output.errors[0].failed, "{config}");
+        let message = &output.errors[0].message;
+        assert!(
+            message.starts_with(&format!(
+                "Invalid auto_accounts configuration \"{config}\": "
+            )),
+            "{config}: {message}"
+        );
+        assert!(message.contains(why), "{config}: {message}");
+    }
+}
+
+/// Any Python sequence selects the same prefixes: a list, a tuple (one item
+/// with its trailing comma) or a set.
+#[test]
+fn test_auto_accounts_config_accepts_any_sequence() {
+    let plugin = NativePluginRegistry::global()
+        .find_regular("auto_accounts")
+        .unwrap();
+    for config in [
+        "['Expenses']",
+        "('Expenses',)",
+        "{'Expenses'}",
+        "('Expenses', 'Income:Salary')",
+        "{'Income:Salary', 'Expenses'}",
+    ] {
+        let output = plugin.process(make_input_with_config(
+            vec![make_transaction(
+                "2024-01-02",
+                "Test",
+                vec![("Expenses:Food", "1", "USD"), ("Assets:Cash", "-1", "USD")],
+            )],
+            config,
+        ));
+        assert!(output.errors.is_empty(), "{config}: {:?}", output.errors);
+        let opened: Vec<_> = output
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                PluginOp::Insert(d) => match &d.data {
+                    DirectiveData::Open(open) => Some(open.account.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, ["Expenses:Food"], "{config}");
     }
 }
 

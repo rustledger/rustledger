@@ -13,14 +13,6 @@
 //! Not covered, and so rejected though `literal_eval` would accept them:
 //! `\N{...}` escapes, complex numbers, and arithmetic between number literals.
 
-/// The container a sequence literal evaluates to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeqKind {
-    List,
-    Tuple,
-    Set,
-}
-
 /// A parsed Python literal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PyValue {
@@ -40,7 +32,7 @@ pub enum PyValue {
     /// A `bytes` literal.
     Bytes(Vec<u8>),
     /// A list, tuple or set.
-    Seq(SeqKind, Vec<Self>),
+    Seq(Vec<Self>),
     /// A dict, its entries in source order, repeated keys included (the
     /// caller decides, as Python does, that the last value wins).
     Dict(Vec<(Self, Self)>),
@@ -56,7 +48,7 @@ impl PyValue {
             Self::Number { zero, .. } => !zero,
             Self::Str(s) => !s.is_empty(),
             Self::Bytes(b) => !b.is_empty(),
-            Self::Seq(_, items) => !items.is_empty(),
+            Self::Seq(items) => !items.is_empty(),
             Self::Dict(entries) => !entries.is_empty(),
         }
     }
@@ -289,7 +281,7 @@ impl Parser {
         Ok(if items.is_empty() {
             PyValue::Dict(entries)
         } else {
-            PyValue::Seq(SeqKind::Set, items)
+            PyValue::Seq(items)
         })
     }
 
@@ -323,12 +315,7 @@ impl Parser {
         if close == ')' && items.len() == 1 && !saw_comma {
             return Ok(items.pop().unwrap_or(PyValue::None));
         }
-        let kind = if close == ']' {
-            SeqKind::List
-        } else {
-            SeqKind::Tuple
-        };
-        Ok(PyValue::Seq(kind, items))
+        Ok(PyValue::Seq(items))
     }
 
     fn number(&mut self) -> Result<PyValue, String> {
@@ -595,7 +582,7 @@ mod tests {
                     out
                 })
             }
-            Ok(PyValue::Seq(_, items)) => format!("seq{}", items.len()),
+            Ok(PyValue::Seq(items)) => format!("seq{}", items.len()),
             Ok(PyValue::Dict(entries)) => format!("dict{}", entries.len()),
         }
     }
@@ -746,17 +733,15 @@ mod tests {
     }
 
     #[test]
-    fn test_sequence_kind_and_truthiness() {
-        for (source, kind, truthy) in [
-            ("[]", SeqKind::List, false),
-            ("()", SeqKind::Tuple, false),
-            ("[False]", SeqKind::List, true),
-            ("(False,)", SeqKind::Tuple, true),
-            ("{False}", SeqKind::Set, true),
+    fn test_sequence_truthiness() {
+        for (source, truthy) in [
+            ("[]", false),
+            ("()", false),
+            ("[False]", true),
+            ("(False,)", true),
+            ("{False}", true),
         ] {
-            let value = parse(source).unwrap();
-            assert!(matches!(value, PyValue::Seq(k, _) if k == kind), "{source}");
-            assert_eq!(value.is_truthy(), truthy, "{source}");
+            assert_eq!(parse(source).unwrap().is_truthy(), truthy, "{source}");
         }
         assert!(!parse("b''").unwrap().is_truthy());
         assert!(parse("b'x'").unwrap().is_truthy());

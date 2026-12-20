@@ -901,7 +901,14 @@ use crate::types::{Error, LedgerOptions};
 /// move (#3460): a transaction whose residual is zero only because a product
 /// was rounded is reported (`E3001`), and an elided posting solved from such a
 /// residual is a booking error, where it was filled as zero and dropped.
-pub const CACHE_VERSION: u32 = 184;
+/// v185: loader v96 (a loader-side `CachedPlugin` layout change, not ours); a
+/// `Ledger`'s processed directives and plugin errors move (#3432): a
+/// configured `auto_accounts` opens only the subtrees it names, where it
+/// opened every used account, so the others get `E1001`; a configured
+/// `auto` or `beancount.plugins.auto_accounts` is an error that runs
+/// nothing; and a plugin's configuration error with no location of its own
+/// is now located at its declaration.
+pub const CACHE_VERSION: u32 = 185;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

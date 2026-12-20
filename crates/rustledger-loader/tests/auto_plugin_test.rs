@@ -81,6 +81,110 @@ fn test_scoped_auto_accounts_limits_early_and_booked_opens() {
     assert_eq!(accounts, ["Assets:Cash", "Assets:Stock"]);
 }
 
+/// The one plugin error a load with a refused configuration reports, after
+/// checking that nothing ran: no opens, no prices, and every account the
+/// ledger names reported as never opened.
+fn refused_configuration(declaration: &str) -> String {
+    let ledger = load_source(&format!("{declaration}\n{LEDGER}"));
+    assert!(opened(&ledger).is_empty(), "{declaration}");
+    assert!(
+        !ledger
+            .directives
+            .iter()
+            .any(|d| matches!(d.value, Directive::Price(_))),
+        "{declaration}"
+    );
+    let (plugin, others): (Vec<_>, Vec<_>) = ledger.errors.iter().partition(|e| e.code == "PLUGIN");
+    assert!(
+        others.iter().all(|e| e.code == "E1001"),
+        "{declaration}: {others:?}"
+    );
+    let [error] = plugin.as_slice() else {
+        panic!("{declaration}: {plugin:?}");
+    };
+    assert!(error.is_plugin_failure(), "{declaration}");
+    let location = error.location.as_ref().expect("declaration location");
+    assert_eq!((location.line, location.column), (1, 1), "{declaration}");
+    error.message.clone()
+}
+
+/// beancount's `auto` passes its configuration to both its parts, neither of
+/// which takes one (a `TypeError` in bean-check 3.2.3), so a configured
+/// `auto` is an error at the declaration and runs neither part, under either
+/// name, instead of scoping one part and being dropped by the other.
+#[test]
+fn test_configured_auto_is_refused_at_the_declaration() {
+    for name in ["beancount.plugins.auto", "auto"] {
+        let message = refused_configuration(&format!("plugin \"{name}\" \"['Assets']\""));
+        assert_eq!(
+            message,
+            format!(
+                "Invalid configuration for plugin \"{name}\": it takes no configuration; to \
+                 scope account opening, declare `plugin \"auto_accounts\" \"[...]\"` and \
+                 `plugin \"implicit_prices\"` separately"
+            )
+        );
+    }
+}
+
+/// A scope is an rledger extension, accepted on the bare `auto_accounts`
+/// name only: `beancount.plugins.auto_accounts` behaves as beancount's, which
+/// takes no configuration, and the error names the bare name.
+#[test]
+fn test_configured_beancount_auto_accounts_path_is_refused() {
+    let message =
+        refused_configuration("plugin \"beancount.plugins.auto_accounts\" \"['Assets:Stock']\"");
+    assert_eq!(
+        message,
+        "Invalid configuration for plugin \"beancount.plugins.auto_accounts\": it takes no \
+         configuration, as in beancount; to scope account opening, declare \
+         `plugin \"auto_accounts\" \"[...]\"`"
+    );
+}
+
+/// The bare name takes the scope; unconfigured, both names open every
+/// account the booked ledger names.
+#[test]
+fn test_auto_accounts_names_without_configuration_are_unchanged() {
+    let bare = load_source(&format!(
+        "plugin \"auto_accounts\" \"['Assets']\"\n{LEDGER}"
+    ));
+    let mut accounts = opened(&bare);
+    accounts.sort_unstable();
+    assert_eq!(accounts, ["Assets:Cash", "Assets:Stock"]);
+    assert!(
+        bare.errors.iter().all(|e| e.code == "E1001"),
+        "{:?}",
+        bare.errors
+    );
+    for name in ["auto_accounts", "beancount.plugins.auto_accounts"] {
+        let ledger = load_source(&format!("plugin \"{name}\"\n{LEDGER}"));
+        assert!(ledger.errors.is_empty(), "{name}: {:?}", ledger.errors);
+        let mut accounts = opened(&ledger);
+        accounts.sort_unstable();
+        assert_eq!(accounts, ["Assets:Cash", "Assets:Stock"], "{name}");
+    }
+}
+
+/// The declaration fallback is not specific to `auto_accounts`: any
+/// plugin's configuration error that carries no location of its own is
+/// reported at the declaration.
+#[test]
+fn test_other_plugin_config_error_points_at_its_declaration() {
+    let ledger = load_source("\n\nplugin \"zerosum\" \"garbage\"\n");
+    let failures: Vec<_> = ledger
+        .errors
+        .iter()
+        .filter(|e| e.is_plugin_failure())
+        .collect();
+    let [error] = failures.as_slice() else {
+        panic!("{:?}", ledger.errors);
+    };
+    let location = error.location.as_ref().expect("declaration location");
+    assert!(location.file.ends_with("main.beancount"), "{location:?}");
+    assert_eq!((location.line, location.column), (3, 1), "{error:?}");
+}
+
 #[test]
 fn test_auto_plugin_runs_auto_accounts_and_implicit_prices() {
     for name in ["beancount.plugins.auto", "auto"] {

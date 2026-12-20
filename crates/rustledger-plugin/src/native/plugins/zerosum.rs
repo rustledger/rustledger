@@ -410,7 +410,7 @@ fn parse_config(
             };
             let unpack = || format!("the entry for '{account}' must be ('target account', days)");
             // `(target_account, date_range) = ...`: exactly two values.
-            let PyValue::Seq(_, items) = entry else {
+            let PyValue::Seq(items) = entry else {
                 return Err(unpack());
             };
             let [target, days] = items.as_slice() else {
@@ -439,7 +439,7 @@ fn parse_config(
 
     let account_replace = match get("account_name_replace") {
         None => None,
-        Some(PyValue::Seq(_, items)) => match items.as_slice() {
+        Some(PyValue::Seq(items)) => match items.as_slice() {
             [PyValue::Str(from), PyValue::Str(to)] => Some((from.clone(), to.clone())),
             _ => return Err("'account_name_replace' must be ('from', 'to')".to_string()),
         },

@@ -49,7 +49,7 @@ impl CommodityAttrPlugin {
             let PyValue::Str(key) = key else { return None };
             let allowed = match value {
                 PyValue::None => None,
-                PyValue::Seq(_, items) => {
+                PyValue::Seq(items) => {
                     let mut allowed: Vec<String> = Vec::new();
                     for item in items {
                         let PyValue::Str(item) = item else {

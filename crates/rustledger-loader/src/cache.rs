@@ -1044,7 +1044,8 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     unchanged. `rustledger-wasm` bumps its own version too.
 /// v96: LAYOUT moved. `CachedPlugin` gains the declaration span so a cache
 ///     hit reports plugin failures at the same location as a fresh load.
-///     `rustledger-wasm` archives no `CachedPlugin`, so only its pin moves.
+///     `rustledger-wasm` archives no `CachedPlugin`, so only its pin moves
+///     (its own version moves, v185, for the plugins' output).
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that

@@ -1,0 +1,2 @@
+{"id":"ACT-dddd","name":"Checking (0004)","org":{"name":"Bank D"},"currency":"USD","balance":"500.00","balance-date":1796839374,"transactions":[
+ {"id":"TRN-d1","posted":"2026-11-30T12:00:00+00:00","amount":"-300.00","description":"CARD E EPAYMENT ACH PMT","payee":"Card E","memo":"","transacted_at":"2026-11-30T12:00:00+00:00","mcc":null}]}

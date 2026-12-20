@@ -1,0 +1,24 @@
+;; FAKE data for `rledger verify` tests (decision 57): a statement `document`
+;; whose file also lies inside the `option "documents"` folder, which
+;; Beancount's document discovery may find a second time. `verify` warns.
+;; `rledger check` passes.
+
+option "documents" "documents"
+
+2026-01-01 open Liabilities:Card USD
+2026-01-01 open Expenses:Food
+2026-01-01 open Equity:Opening-Balances
+
+2026-10-31 * "Opening balance"
+  Liabilities:Card  -100.00 USD
+  Equity:Opening-Balances
+
+2026-11-05 * "Corner Grocer" ""
+  Liabilities:Card  -20.00 USD
+  Expenses:Food
+
+2026-11-30 document Liabilities:Card "documents/card-2026-11.json" ^stmt-card-2026-11
+  rledger-statement-start: 2026-11-01
+
+2026-12-01 balance Liabilities:Card  -120.00 USD
+  rledger-statement: "stmt-card-2026-11"

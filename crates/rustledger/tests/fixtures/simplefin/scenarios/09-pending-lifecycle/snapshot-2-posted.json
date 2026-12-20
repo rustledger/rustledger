@@ -1,0 +1,36 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-CC",
+      "name": "Card",
+      "currency": "USD",
+      "balance": "-88.00",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-post-77",
+          "posted": 1796817600,
+          "amount": "-88.00",
+          "description": "NORTHWIND FUEL 42",
+          "payee": "Northwind Fuel 42",
+          "memo": "",
+          "transacted_at": 1796678040,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Card:Generated\", &[], 0)"
+---
+{
+  "ok": true,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Card:Generated",
+      "ok": true,
+      "status": {
+        "settled": 2,
+        "provisional": 0,
+        "unaccounted": 2,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-generated-2026-10",
+          "document": "statements/generated-2026-10.json",
+          "declared_by": "custom",
+          "pdf": "statements/generated-2026-10.pdf",
+          "pdf_present": true,
+          "start": "2026-10-01",
+          "end": "2026-10-31",
+          "error": null,
+          "lines": 2,
+          "already_linked": 2,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-10-08",
+                "amount": "-31.40",
+                "commodity": "USD",
+                "description": "CORNER GROCER",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:143",
+                "date": "2026-10-08",
+                "amount": "-31.40",
+                "commodity": "USD",
+                "description": "Corner Grocer",
+                "links": [
+                  "stmt-generated-2026-10"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-10-22",
+                "amount": "-44.00",
+                "commodity": "USD",
+                "description": "NORTHWIND FUEL",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:168",
+                "date": "2026-10-22",
+                "amount": "-44.00",
+                "commodity": "USD",
+                "description": "Northwind Fuel",
+                "links": [
+                  "stmt-generated-2026-10"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-20.00",
+              "ledger_opening": "-20.00",
+              "expected": "-95.40",
+              "actual": "-95.40",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "skipped",
+            "reason": "the statement names no account id"
+          },
+          "issues": [],
+          "would_settle": true
+        },
+        {
+          "link": "stmt-generated-2026-11",
+          "document": "statements/generated-2026-11.json",
+          "declared_by": "custom",
+          "pdf": "private/generated-2026-11.pdf",
+          "pdf_present": false,
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 2,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-09",
+                "amount": "-12.75",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:295",
+                "date": "2026-11-09",
+                "amount": "-12.75",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": []
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-21",
+                "amount": "-63.37",
+                "commodity": "USD",
+                "description": "CLOUDNET",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:429",
+                "date": "2026-11-21",
+                "amount": "-63.37",
+                "commodity": "USD",
+                "description": "Cloudnet",
+                "links": []
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-95.40",
+              "ledger_opening": "-95.40",
+              "expected": "-171.52",
+              "actual": "-171.52",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "skipped",
+            "reason": "the statement names no account id"
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

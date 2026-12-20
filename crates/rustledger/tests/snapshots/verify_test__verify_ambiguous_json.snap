@@ -1,0 +1,166 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: "account_json(\"Liabilities:Card:Rewards\", &[], 1)"
+---
+{
+  "ok": false,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [],
+  "accounts": [
+    {
+      "account": "Liabilities:Card:Rewards",
+      "ok": false,
+      "status": {
+        "settled": 0,
+        "provisional": 5,
+        "unaccounted": 0,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-rewards-2026-11",
+          "document": "statements/rewards-2026-11.json",
+          "declared_by": "document",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 4,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-12",
+                "amount": "-30.83",
+                "commodity": "USD",
+                "description": "TACO TRUCK",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:313",
+                "date": "2026-11-12",
+                "transacted": "2026-11-12",
+                "amount": "-30.83",
+                "commodity": "USD",
+                "description": "Taco Truck",
+                "links": [
+                  "simplefin-rewards/TRN-4beeb030-ad9b-46ad-9a64-7474a21ad27f"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 2,
+                "date": "2026-11-14",
+                "amount": "-61.73",
+                "commodity": "USD",
+                "description": "CLOUDNET",
+                "id": "L02"
+              },
+              "entry": {
+                "location": "ledger.beancount:344",
+                "date": "2026-11-14",
+                "transacted": "2026-11-13",
+                "amount": "-61.73",
+                "commodity": "USD",
+                "description": "Cloudnet",
+                "links": [
+                  "simplefin-rewards/TRN-3a8f15bc-c019-4be1-b502-9e6a228a7dfc"
+                ]
+              },
+              "days_apart": 0
+            },
+            {
+              "line": {
+                "line": 4,
+                "date": "2026-11-22",
+                "amount": "-32.86",
+                "commodity": "USD",
+                "description": "NORTHWIND FUEL",
+                "id": "L04"
+              },
+              "entry": {
+                "location": "ledger.beancount:438",
+                "date": "2026-11-22",
+                "transacted": "2026-11-22",
+                "amount": "-32.86",
+                "commodity": "USD",
+                "description": "Northwind Fuel",
+                "links": [
+                  "simplefin-rewards/TRN-099ec1a0-953a-49cb-806c-4e505618982f"
+                ]
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [
+            {
+              "lines": [
+                {
+                  "line": 3,
+                  "date": "2026-11-18",
+                  "amount": "-2.90",
+                  "commodity": "USD",
+                  "description": "METRO TRANSIT",
+                  "id": "L03"
+                }
+              ],
+              "entries": [
+                {
+                  "location": "ledger.beancount:400",
+                  "date": "2026-11-18",
+                  "transacted": "2026-11-18",
+                  "amount": "-2.90",
+                  "commodity": "USD",
+                  "description": "Metro Transit",
+                  "links": [
+                    "simplefin-rewards/TRN-7fd6ac5e-c825-489e-87fb-66ed3f48c852"
+                  ]
+                },
+                {
+                  "location": "ledger.beancount:405",
+                  "date": "2026-11-18",
+                  "transacted": "2026-11-18",
+                  "amount": "-2.90",
+                  "commodity": "USD",
+                  "description": "Metro Transit",
+                  "links": [
+                    "simplefin-rewards/TRN-822c599d-f1fa-4bc7-8868-dbcd184843b9"
+                  ]
+                }
+              ]
+            }
+          ],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-95.00",
+              "ledger_opening": "-95.00",
+              "expected": "-223.32",
+              "actual": "-226.22",
+              "difference": "-2.90",
+              "tolerance": "0.010",
+              "holds": false
+            }
+          ],
+          "account_id": {
+            "status": "agrees",
+            "key": "simplefin-id",
+            "id": "ACT-b8ab95d1-096e-4854-8c3d-589dae58bd91"
+          },
+          "issues": [],
+          "would_settle": false
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

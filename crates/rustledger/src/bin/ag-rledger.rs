@@ -119,10 +119,20 @@ async fn handler_panic(args: Vec<String>, error: tokio::task::JoinError) -> agcl
 ///
 /// The drift guard in `tests/ag_rledger_test.rs` fails when `rledger` has a
 /// command that is neither offered here nor listed in this table (#2567).
-const UNSUPPORTED_COMMANDS: &[(&str, &str)] = &[(
-    "completions",
-    "it writes a shell completion script, which is for an interactive shell, not an agent",
-)];
+const UNSUPPORTED_COMMANDS: &[(&str, &str)] = &[
+    (
+        "completions",
+        "it writes a shell completion script, which is for an interactive shell, not an agent",
+    ),
+    (
+        "verify",
+        "it is an experimental prototype (#3399) whose flags and output may still change",
+    ),
+    (
+        "settle",
+        "it is an experimental prototype (#3399) that rewrites ledger files, and its flags and output may still change",
+    ),
+];
 
 fn build_cli() -> AgentCli {
     build_cli_with(&|command| command)
@@ -665,7 +675,7 @@ fn extract_command(name: &'static str, description: &'static str) -> Command {
             name,
             "ag-rledger extract [<file>] [--file <file>] [--list-importers] [--importer <name>] [-i <name>] \
              [--config <file>] [--account <account>] [-a <account>] [--currency <currency>] [-c <currency>] [--auto] \
-             [--invert-sign] [--include-zero-amounts] [--no-header] \
+             [--invert-sign] [--include-zero-amounts] [--include-pending] [--timezone <tz>] [--today <date>] [--update-existing] [--date-tolerance <days>] [--force-import <id>] [--transfer-account <account>] [--transfer-window <days>] [--verbose] [-v] [--no-header] \
              [--output <file>] [-o <file>] [--existing <file>] [--suggest-categories] [--balance <amount>] \
              [--wasm-importer <path>] [--wasm-importer-dir <dir>] [--delimiter <char>] \
              [--importers-config <file>] [--date-column <col>] [--date-format <fmt>] \
@@ -1974,6 +1984,16 @@ fn build_extract_args(req: &Req<'_>) -> Result<rustledger::cmd::extract_cmd::Arg
         skip_rows: optional_parse_flag(req, "skip-rows", None)?,
         invert_sign: bool_flag(req, "invert-sign", None),
         include_zero_amounts: bool_flag(req, "include-zero-amounts", None),
+        include_pending: bool_flag(req, "include-pending", None),
+        timezone: string_flag(req, "timezone", None),
+        update_existing: bool_flag(req, "update-existing", None),
+        date_tolerance: optional_parse_flag(req, "date-tolerance", None)?
+            .unwrap_or(rustledger_ops::matching::DEFAULT_DATE_TOLERANCE_DAYS),
+        force_import: flag_values(req, "force-import", None),
+        transfer_account: string_flag(req, "transfer-account", None),
+        transfer_window: optional_parse_flag(req, "transfer-window", None)?,
+        verbose: bool_flag(req, "verbose", Some("v")),
+        today: optional_parse_flag(req, "today", None)?,
         auto: bool_flag(req, "auto", None),
         no_header: bool_flag(req, "no-header", None),
         use_merchant_dict: bool_flag(req, "use-merchant-dict", None),
@@ -2880,6 +2900,7 @@ const MULTI_VALUE_COMMAND_FLAGS: &[(&[&str], &str)] = &[
     (&["lint"], "group"),
     (&["lint"], "fail-on"),
     (&["check", "c"], "lint"),
+    (&["extract", "x"], "force-import"),
 ];
 
 /// Merge every repeated [`MULTI_VALUE_FLAGS`] flag (and each
@@ -3059,6 +3080,8 @@ const COMMAND_NAMES: &[&str] = &[
     "lint",
     "split",
     "merge",
+    "verify",
+    "settle",
     "completions",
 ];
 
@@ -3576,6 +3599,14 @@ mod tests {
             (&["lint"], cmd::lint::Args::augment_args(command("lint"))),
             (&["split"], split_definition()),
             (&["merge"], merge_definition()),
+            (
+                &["verify"],
+                cmd::verify::Args::augment_args(command("verify")),
+            ),
+            (
+                &["settle"],
+                cmd::settle::Args::augment_args(command("settle")),
+            ),
         ]
     }
 

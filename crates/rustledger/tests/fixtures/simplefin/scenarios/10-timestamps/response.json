@@ -1,0 +1,66 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-0001",
+      "name": "Checking",
+      "currency": "USD",
+      "balance": "974.00",
+      "balance-date": 1797033600,
+      "transactions": [
+        {
+          "id": "TRN-ts1",
+          "posted": 1796040000,
+          "amount": "-5.00",
+          "description": "DATE ONLY NOON",
+          "payee": "Date Only Noon",
+          "memo": "",
+          "transacted_at": 1796040000,
+          "mcc": null
+        },
+        {
+          "id": "TRN-ts2",
+          "posted": 1796097600,
+          "amount": "-6.00",
+          "description": "FOUR AM UTC",
+          "payee": "Four Am Utc",
+          "memo": "",
+          "transacted_at": 1796097600,
+          "mcc": null
+        },
+        {
+          "id": "TRN-ts3",
+          "posted": 1796167800,
+          "amount": "-7.00",
+          "description": "LATE UTC",
+          "payee": "Late Utc",
+          "memo": "",
+          "transacted_at": 1796167800,
+          "mcc": null
+        },
+        {
+          "id": "TRN-ts4",
+          "posted": 1797004800,
+          "amount": "-8.00",
+          "description": "FUTURE DATED",
+          "payee": "Future Dated",
+          "memo": "",
+          "transacted_at": 1797004800,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-CC",
+      "name": "Card",
+      "currency": "USD",
+      "balance": "-89.00",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-pend-1",
+          "posted": 0,
+          "amount": "-88.00",
+          "description": "NORTHWIND FUEL 42",
+          "payee": "Northwind Fuel 42",
+          "memo": "",
+          "transacted_at": 1796678040,
+          "mcc": null,
+          "pending": true
+        },
+        {
+          "id": "TRN-hold-1",
+          "posted": 0,
+          "amount": "-1.00",
+          "description": "HOTEL EXAMPLE AUTH HOLD",
+          "payee": "Hotel Example Auth Hold",
+          "memo": "",
+          "transacted_at": 1795215600,
+          "mcc": null,
+          "pending": true
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

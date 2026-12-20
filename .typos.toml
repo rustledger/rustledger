@@ -38,6 +38,8 @@ qeury = "qeury"
 cusotm = "cusotm"
 # Intentional typo for testing --lint argument validation (#1099 / #1111)
 tranfsers = "tranfsers"
+# Intentional typo for testing an unknown mapping option is refused (#3440)
+feild = "feild"
 # Unicode general category "Decimal Number" (regex `\p{Nd}`)
 Nd = "Nd"
 # Upstream beancount example text, kept verbatim

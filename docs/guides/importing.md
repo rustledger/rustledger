@@ -260,6 +260,350 @@ rledger extract statement.ofx -a Assets:Bank:Checking
 
 OFX files contain structured data, so no column mapping is needed.
 
+## SimpleFIN Import
+
+> **Experimental.** The SimpleFIN converter and the feed-snapshot record it
+> goes through (#3398) may change.
+
+[SimpleFIN](https://www.simplefin.org/protocol.html) syncs recent activity
+from many accounts at once. `rledger extract` reads a **saved** response; it
+never fetches one, because a SimpleFIN access URL embeds your credentials.
+Fetch with the `simplefin` CLI or `curl`, then extract:
+
+```bash
+curl -L "$ACCESS_URL/accounts?version=2&start-date=..." > simplefin.json
+rledger extract simplefin.json --existing ledger.beancount -o new.beancount
+# Detected SimpleFIN (raw Bridge response, v2): 3 account(s), 214 transaction(s)
+```
+
+### Input shapes
+
+Both shapes are recognized by their structure, not their name or extension,
+and `extract` always says what it found:
+
+- **The raw Bridge response** to `GET /accounts`, protocol v1 or v2: one
+  JSON document with every account, epoch timestamps, and the `errors` (v1)
+  or `errlist` (v2) list.
+- **The `simplefin` CLI layout**: one `transactions_<account-id>.json` per
+  account, an `accounts.json` from `simplefin accounts --format json`, or a
+  directory holding them. Point `extract` at one file or at the directory.
+  `accounts.json` adds each account's `available-balance`.
+
+The `simplefin` CLI can write a line break inside a JSON string, which strict
+JSON refuses. `extract` reads it as a space and names the file and line in a
+warning. Any other JSON error names the file, line and column.
+
+`-i simplefin`, an `importers.toml` entry with `type = "simplefin"`, or an
+`open` with `importer: "simplefin"` (read with `--ledger`) forces SimpleFIN on
+a file it would not recognize, so the error says what is wrong with it.
+
+### Mapping accounts
+
+One file holds several accounts, so the accounts come from the ledger: each
+ledger account names its SimpleFIN account with metadata on its `open`. The
+ledger is `--ledger`, or `--existing` when there is no `--ledger`.
+
+```beancount
+2024-01-01 open Liabilities:Card USD
+  simplefin-id: "ACT-2c177bd4-4023-46f9-84a9-9a659efbb136"
+  simplefin-key: "card"
+```
+
+| Key | Meaning |
+|---|---|
+| `simplefin-id:` | The SimpleFIN account id, matched exactly. Ids can contain spaces (`"Demo Savings"`). |
+| `simplefin-connection:` | The SimpleFIN connection (`conn_id`, protocol v2) the account is on. Optional: needed only when the file lists the account's id under more than one connection, since an account id is unique only within its connection. Then an `open` without it is an error naming the connections, and the account is imported only from the connection it names. |
+| `simplefin-key:` | **Required.** The account's short key in its links, `^simplefin-<key>/<id>`: letters, digits, `-`, `_` and `.`. A link is permanent once written, so the key is never derived: an account mapped without one is refused, and the error suggests one from the account's last component. Two accounts with the same key are an error. |
+| `simplefin-invert: TRUE` | Negate every amount and the balance. For institutions that report the wrong sign (a card's charges as positive). |
+| `simplefin-currency:` | The commodity for an account whose SimpleFIN currency is empty or a custom-currency URL. Without it, such an account is an error naming it: there is no default currency. |
+| `simplefin-ignore: TRUE` | Import nothing for this account. A `close` directive does the same. |
+| `simplefin-default-credit:` | The contra account for money coming in to this account (a positive amount) when no rule categorizes it, e.g. `Income:Interest` on a savings account. The ledger must open it. |
+| `simplefin-default-debit:` | The contra account for money going out (a negative amount) when no rule categorizes it. The ledger must open it. |
+
+Two accounts with the same `simplefin-key:` are an error, and so are two with
+the same `simplefin-id:`, unless each names a different `simplefin-connection:`.
+
+**How the keys are named.** A key whose meaning is the source's own keeps
+the source's name: `simplefin-id:` is the id SimpleFIN gives the account, so
+it is spelled as SimpleFIN tools spell it, and the other `simplefin-…` keys
+above describe how to read that source. A key that is rledger's own
+bookkeeping takes the `rledger-` prefix, so it is never mistaken for a note
+of yours: `rledger-transacted:` (the purchase date) and `rledger-pending:`
+(the pending marker) on the entries `extract` writes.
+The SimpleFIN accounts no `open` maps are reported on one line, the same every
+run (`3 simplefin account(s) not mapped: "ACT-…" (Brokerage), …`); `-v` lists
+each with the line to add to import it. A mapped
+account missing from the file is reported as *not refreshed*, not as closed:
+accounts drop out of a feed, and a failed connection leaves its accounts out.
+The note names the failed connection the account is on, when its
+`simplefin-connection:` or the error says which; otherwise it lists the
+failed connections the account may be on.
+
+### What it produces
+
+```beancount
+2026-11-14 * "Corner Grocer" "CORNER GROCER #12" ^simplefin-card/TRN-0001
+  rledger-transacted: 2026-11-12
+  Liabilities:Card  -42.10 USD
+  Expenses:Unknown
+```
+
+- **Link**: `^simplefin-<key>/<id>`, the bank's whole transaction id.
+  Letters, digits, `-` and `.` are kept as they are; any other character is
+  written as `_` and its two hex digits (`TRN 1` is `TRN_201`, `TRN:1` is
+  `TRN_3A1`), so two different ids never share a link.
+- **Date**: the bank's posting date; the purchase date goes in `rledger-transacted:`.
+  A statement's closing balance counts posting dates, so this is what keeps
+  boundary purchases in the right period when the statement arrives
+  (`rledger verify`).
+- **Time zones.** Bridge sends a date with no time as exactly `12:00:00` UTC;
+  that date is taken as is, in every time zone. Any other timestamp is a real
+  moment, and its date is taken in `--timezone` (an IANA name such as
+  `America/New_York`, `UTC`, or an offset such as `-05:00`), else the entry's
+  `timezone =`, else the system's time zone.
+- **Link**: `^simplefin-<key>/<transaction-id>`, scoped to the account, since
+  SimpleFIN ids are unique only within an account. It is a feed link, not a
+  statement link: the entry stays provisional until a statement settles it.
+- **Narration** is the description; **payee** is the cleaned payee when
+  SimpleFIN sends one.
+- **Memo** becomes `memo:` metadata only when it adds something: non-empty and
+  different from both the description and the payee (ignoring case).
+- **Contra account**, the first that applies:
+  1. a rule: the `importers.toml` entry's `mappings` or `use_merchant_dict`;
+  2. a transfer between two mapped accounts (below): the transfer account;
+  3. the account's `simplefin-default-credit:` (money in) or
+     `simplefin-default-debit:` (money out);
+  4. by the account's type: money coming in to a liability is a payment, so
+     it goes to the transfer account (`Assets:Transfers`); any other money in
+     to `Income:Unknown`, and money out to `Expenses:Unknown` (or the entry's
+     `default_income` / `default_expense`).
+
+  `--suggest-categories` and `[payees]` work as for any import.
+- **Order**: by posting date, then id, whatever order the file lists them in.
+- **Transfers between mapped accounts.** A payment from checking to a card
+  shows up on both accounts, often days apart and in either order. The two
+  legs are paired by the matcher `rledger lint transfers` uses: the same
+  amount with opposite signs, the same currency, dated at most 5 days apart
+  (`--transfer-window`, or `transfer_window_days` in the entry). Each leg
+  stays its own transaction on its own posting date, its contra is the
+  transfer account instead of `Income:Unknown` / `Expenses:Unknown`, and both
+  carry one shared link, `^transfer-<id>`, computed from the two feed ids, so
+  it is the same whichever leg arrives first:
+
+  ```beancount
+  2026-11-26 * "Payment" "ONLINE PAYMENT - THANK YOU" ^simplefin-card/TRN-e1 ^transfer-6ed7cc348f87
+    rledger-transacted: 2026-11-26
+    Liabilities:Card       300.00 USD
+    Assets:Transfers
+  2026-11-30 * "Card" "CARD EPAYMENT ACH PMT" ^simplefin-checking/TRN-d1 ^transfer-6ed7cc348f87
+    rledger-transacted: 2026-11-30
+    Assets:Bank:Checking  -300.00 USD
+    Assets:Transfers
+  ```
+
+  When the other leg is already in the ledger (an earlier import, with its
+  feed link), it gains the link in place, like any update below: shown as a
+  diff, written only with `--update-existing`. If that entry's contra is not
+  the transfer account, a warning says so; `extract` never rewrites
+  postings. A hand-entered transaction (no feed link) is never taken for a
+  leg. A leg a rule categorized is left alone. `rledger lint linked-transit
+  ledger.beancount --link-prefix transfer- --account Assets:Transfers`
+  checks that the transfer account nets to zero over every pair.
+
+  The transfer account is `Assets:Transfers` unless `--transfer-account` or
+  the entry's `transfer_account` names another. The ledger must open it: an
+  import that would post to an account it does not open stops with the
+  `open` line to add.
+- **Pending** transactions are skipped. `--include-pending` keeps them,
+  flagged `!` and dated by the purchase, since they have not posted; when
+  they post, the next import updates them in place (see below).
+- **Zero-amount** transactions are skipped with a note.
+- Skipped transactions print as a CSV's skipped rows do: one `note:` per
+  reason, naming the first few by their transaction ids
+  (`note: skipped 2 pending transactions (TRN-101, TRN-102); …`), under the
+  codes of [What Happens to Each Row](#what-happens-to-each-row).
+- **Future dates** are imported with a warning.
+- **Errors** in `errlist` (or, in a v1 response with no `errlist`, `errors`),
+  and the undocumented `x-api-message`, are shown with their connection and
+  account; the accounts that did come back are still imported.
+- **Text from the feed** (names, descriptions, payees, memos, error and API
+  messages) loses any control character, bidirectional override or line
+  separator on reading, so a bridge cannot write terminal escapes to your
+  screen or ledger.
+
+**The balance is checked, never asserted.** SimpleFIN's balance was true at one
+moment and the feed is provisional, so `extract` writes no `balance`
+directive. Instead it compares the feed's balance with the ledger plus this
+import, using the tolerance a `balance` assertion would get, and warns on a
+mismatch. A balance dated before the account's newest posted transaction, or
+more than 7 days before the newest date in the file that is not after today,
+is stale: noted, not checked. A future-dated balance is warned about and never
+taken for today, so it cannot make the other accounts' balances stale. Only a
+bank statement asserts a balance (see `rledger verify`).
+
+Whether a bank's balance counts pending transactions varies, and the feed
+does not say. The balance therefore agrees when it matches the ledger as it
+is, the ledger without its pending entries (those marked
+`rledger-pending: TRUE`), or the ledger without them plus every pending
+transaction the feed reports, with or without `--include-pending`. The note
+says which reading agreed; a mismatch says that pending transactions were
+counted both ways.
+
+A mismatch also says where it arises. The feed's balance less every posted
+transaction it reports is what the account held the day before the feed's
+window (its earliest posted transaction); the ledger's balance that day tells
+the two cases apart:
+
+```text
+warning: Assets:Bank:Checking holds 975.00 USD at the end of 2026-12-09 with this import, but the feed says 1000.00 USD (difference -25.00); a feed balance is only checked, never asserted. The -25.00 USD difference is before the feed window (entries before 2026-11-27 are missing; only a statement can settle this: the ledger holds 1000.00 USD on 2026-11-26, the feed implies 1025.00 USD)
+```
+
+or `The difference arises inside the feed window, from 2026-11-27 (an import
+or matching problem)`, or, when it is both, how much of it is each.
+
+### Reporting by purchase date
+
+Entries are dated by the bank's **posting** date, always: that is the date a
+bank statement counts, so an account stays verifiable against its statements
+(`rledger verify`), and a purchase on the 30th that posts on the 2nd lands in
+the statement period that shows it. The purchase date is kept in
+`rledger-transacted:`. There is deliberately no per-account switch to date
+entries by purchase: it would make that account permanently unverifiable.
+
+To report by purchase date, read the metadata in BQL and fall back to the
+entry's date where there is none (a hand entry, or a bank that sends no
+purchase date). The key is on the transaction, so use `entry_meta()`;
+`meta()` reads a posting's metadata, as in beancount:
+
+```sql
+SELECT date,
+       COALESCE(entry_meta('rledger-transacted'), date) AS purchased,
+       narration, position
+WHERE account ~ '^Expenses:'
+```
+
+Monthly spending by purchase date:
+
+```sql
+SELECT year(COALESCE(entry_meta('rledger-transacted'), date)) AS year,
+       month(COALESCE(entry_meta('rledger-transacted'), date)) AS month,
+       account, sum(position) AS total
+WHERE account ~ '^Expenses:'
+GROUP BY year, month, account
+ORDER BY year, month, account
+```
+
+```text
+year  mo     account       total
+----  --  -------------  ----------
+2026  10  Expenses:Food   40.00 USD
+2026  11  Expenses:Food   10.00 USD
+```
+
+Here a purchase on 2026-10-30 that posted on 2026-11-02 counts in October.
+
+### Re-importing and in-place updates
+
+SimpleFIN returns a rolling window, so consecutive downloads overlap. With
+`--existing`, each transaction is matched first by its link, then by date,
+amount and text, per ledger account. Every skip is reported; nothing is
+dropped silently. A re-run reports the certain matches, those by id link, as
+one line per account (`Liabilities:Card: 24 already imported (id link)`);
+`-v` / `--verbose` lists each one. Every other match is listed.
+
+- **A near-dated entry.** A transaction with the same account and amount as
+  an existing entry whose date is within `--date-tolerance` days (default 3)
+  of it is taken for the same purchase, by the same rule `rledger verify`
+  pairs statement lines with: each side's own date and its `rledger-transacted:`
+  date are compared, and the text plays no part. It is **not imported**, and
+  a check line says where the existing entry is:
+
+  ```text
+  2026-11-18 "Bookstore" "BOOKSTORE 3" -60.00 USD -- check: possible duplicate of 2026-11-20 "Bookstore purchase" ledger.beancount:12 (dates 2 day(s) apart) — not imported; use --force-import TRN-b2 to import it
+  ```
+
+  A hand entry or a statement-derived entry is often dated a day or two from
+  the feed's posting date; importing the feed's copy would count the purchase
+  twice, which the totals hide. If it really is a second charge, import it
+  with `--force-import <id>` (repeatable). `--date-tolerance 0` keeps to
+  same-date matching.
+
+- **The same id on another account** is a different transaction.
+- **A reissued id** (the same charge under a new id, as some institutions
+  do): matched by date, amount and text, and skipped. The existing entry gains
+  the new feed link next to the old one, and nothing else changes.
+- **An unlinked entry** (entered by hand, or imported before links existed)
+  matched by date, amount and text gains the feed link, and nothing else
+  changes, so the next run matches it by id and `rledger verify` counts it
+  as provisional. Only when the match is clean: no other entry or new
+  transaction has the same date, account and amount. A near-dated match, a
+  match on the amount alone, or an ambiguous one is never linked.
+- **A pending charge that posts.** With `--include-pending` a pending charge
+  is imported flagged `!`, dated by its purchase, and marked
+  `rledger-pending: TRUE`. When it posts, SimpleFIN sends it again with its
+  posting date, under the same id or a new one, depending on the
+  institution. Under the same id it is matched by its feed link; under a new
+  id, by the marker, the account, the amount and the `rledger-transacted:`
+  date. Either way it is never matched by the flag, which is yours to change,
+  and the pending entry is updated in place:
+  - its date becomes the posting date;
+  - its flag goes from `!` to `*`, but only while it is still the importer's
+    `!`: a flag you set is kept;
+  - under a new id, the new feed link is added next to the old one;
+  - the `rledger-pending: TRUE` line is removed.
+
+  A hold that never posts stays pending, and `rledger verify` reports it as
+  extra once a statement covers its dates. If the amount changed when it
+  posted (a tip), it does not match: the posted charge is imported as a new
+  entry and the pending one is left for you to remove.
+
+  Only an entry carrying the marker is ever taken for a pending one. An
+  entry imported already posted has no marker, so it is never updated this
+  way, even beside an identical charge from the same day.
+
+An in-place update changes only those facts, which the bank owns (and a
+transfer's shared link), and
+removes the marker, which the importer owns. Your categorization and every
+posting (splits, accounts, amounts), the payee and narration, tags, other
+links, metadata (`rledger-transacted:` included, every key but the marker),
+comments and formatting are kept byte for byte.
+
+Updates are a **dry run by default**: `extract` prints them as a diff on
+stderr, next to its usual output of new entries, and changes nothing.
+`--update-existing` writes them, all or nothing across every file of the
+ledger: each file is re-checked against the bytes it was read from, and the
+ledger is loaded again afterwards; any failure restores every original. When
+every file is tracked and unmodified in git, no backup is written and
+`extract` prints the `git -C <repository> checkout -- <files>` command that
+undoes the update; otherwise the originals are backed up under
+`.rledger-backup/` and `extract` prints where. Running it again changes
+nothing.
+
+```diff
+-2026-12-07 ! "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ; my note
++2026-12-09 * "Northwind" "NORTHWIND FUEL 42" #roadtrip ^simplefin-card/TRN-pend-1 ^simplefin-card/TRN-post-77 ; my note
+   rledger-transacted: 2026-12-07
+-  rledger-pending: TRUE
+   receipt: "scanned"
+```
+
+### `importers.toml`
+
+An entry with `type = "simplefin"` applies to every SimpleFIN file when it is
+the only one, or when named with `-i`:
+
+```toml
+[[importers]]
+name = "simplefin"
+type = "simplefin"
+timezone = "America/New_York"
+transfer_account = "Assets:Transfers"   # the default
+transfer_window_days = 5                # the default
+
+[importers.mappings]
+"GROCER" = "Expenses:Food"
+```
+
 ## WASM Importers (custom formats)
 
 For bank formats CSV and OFX don't cover — proprietary `.dat` files, PDF, MT940, FinTS, vendor-specific JSON — you can load a sandboxed `.wasm` module that implements the `Importer` trait. WASM importers participate in the same `identify`-then-`extract` dispatch as the built-ins; they're indistinguishable to the CLI once loaded.
@@ -468,9 +812,20 @@ messages are not stable, so match on the code.
 | `BALANCE_OMITTED_PARTIAL` | The OFX `LEDGERBAL` lacks a readable `BALAMT` or `DTASOF`, so no balance assertion was written |
 | `BALANCE_OMITTED_NO_TRANSACTIONS` | The OFX statement has a `LEDGERBAL` but no transaction was imported, so no balance assertion was written |
 | `ACCOUNT_KIND_MISMATCH` | The OFX statement describes the other side of the balance sheet from `--account` |
+| `FUTURE_DATE` | Imported: the feed transaction is dated after today |
+| `NO_LINK` | Imported: the feed transaction's id has no letter or digit, so it gets no link |
+| `BALANCE_FUTURE_DATE` | A feed balance is dated after today |
+| `BALANCE_OMITTED_STALE` | A feed balance is too old to check, so it was not checked |
+| `SOURCE_ERROR` | The feed reported an error alongside its (partial) result |
+| `SOURCE_MESSAGE` | The feed sent a message for you |
+| `ACCOUNT_UNMAPPED` | Feed accounts that no ledger account maps (one line naming them all) |
+| `ACCOUNT_UNMAPPED_DETAIL` | One unmapped feed account, with what to add to its `open` (`-v`) |
+| `ACCOUNT_NOT_REFRESHED` | A mapped account the feed did not include |
+| `ACCOUNT_EXCLUDED` | A feed account mapped to an ignored or closed ledger account |
 | `IMPORTER_REPORTED` | A WASM importer's message with no code |
 
-The last four are about the statement, not a row. The codes are the same
+The `BALANCE_*`, `ACCOUNT_*` and `SOURCE_*` codes are about the statement (or a
+bank feed's snapshot, or one of its accounts), not a row. The codes are the same
 everywhere: `ag-rledger`, the WIT component (`importer.extract` warnings carry
 them in `code`, and `importer.extract-outcomes` returns every row's outcome),
 and the Rust API (`ImportResult::diagnostics`, with each directive's row in
@@ -503,6 +858,28 @@ are compared. A new transaction is a duplicate when:
 1. it has the same date and amount as an existing transaction and the same
    or a similar payee/narration — unless both carry ids of the same kind and
    those ids differ, which makes them two different transactions.
+
+A transaction with the same amount as an existing one dated **within
+`--date-tolerance` days** (default 3) is not imported either, whatever its
+text: a bank's posting date, a statement's date and a hand entry often differ
+by a day or two, and importing it again would count the purchase twice. Both
+dates of each side count, its date and its `rledger-transacted:`. This is the rule
+`rledger verify` matches statement lines with. Such a row is reported with
+the entry it matches and how to import it anyway:
+
+```text
+2024-01-15 "BOOKSTORE 3" -60.00 USD -- check: possible duplicate of 2024-01-17 "Bookstore purchase" ledger.beancount:4 (dates 2 day(s) apart) — not imported; use --force-import row:2 to import it
+```
+
+`--force-import` takes the row's id as printed: its id link (`ofx-…`,
+`csv-…`, `wasm-<importer>/…`, a SimpleFIN `TRN-…`), or `row:<n>` for a row
+with no id, `<n>` being the input row as the importer's warnings count them
+(the data row of a CSV file, the Nth OFX transaction). It is repeatable. A
+SimpleFIN transaction id is unique only within its account: when one file has
+the same id on two accounts, each is printed, and must be given, as its whole
+link (`simplefin-<key>/<id>`); a bare id that names transactions on more than
+one account forces none of them, and the warning lists the links to use.
+`--date-tolerance 0` keeps to same-date matching.
 
 A ledger entry that splits the account's leg over several postings is
 compared by its net movement too, and a transfer you already imported from the

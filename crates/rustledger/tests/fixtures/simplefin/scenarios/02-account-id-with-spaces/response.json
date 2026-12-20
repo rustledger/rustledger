@@ -1,0 +1,36 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "Demo Savings",
+      "name": "Example Savings",
+      "currency": "USD",
+      "balance": "950.00",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "1796889600",
+          "posted": 1796112000,
+          "amount": "-50.00",
+          "description": "Fishing bait",
+          "payee": "Fishing Bait",
+          "memo": "",
+          "transacted_at": 1796112000,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

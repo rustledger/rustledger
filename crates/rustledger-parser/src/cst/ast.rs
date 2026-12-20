@@ -1241,6 +1241,85 @@ impl Transaction {
             .filter_map(Link::cast)
     }
 
+    /// Whether the header has beancount's shape: its date, one flag, then
+    /// strings, then tags and links, with no defect by `txn_header`'s rule
+    /// (the one the parser reports header errors by). Every narrow header
+    /// edit (`header_edit`) requires it: in a recovered, malformed header no
+    /// token is sure to mean what it would in a well-formed one.
+    #[must_use]
+    pub fn has_well_formed_header(&self) -> bool {
+        let tokens = self
+            .header_kinds()
+            .map(|(k, r, _)| (k, usize::from(r.start())..usize::from(r.end())));
+        super::txn_header::first_header_defect(tokens).is_none()
+            && self.date_text().is_some()
+            && self.flag_found().is_some()
+    }
+
+    /// Where a link added to this transaction goes: the end of the header
+    /// line's last token (its narration, payee, last tag or link, or its flag
+    /// when nothing follows the flag), so before any blanks, a trailing `;`
+    /// comment and the line end.
+    ///
+    /// `None` unless the header has beancount's shape (its date, one flag,
+    /// then strings, then tags and links: `txn_header`'s rule, the one the
+    /// parser reports header errors by) and ends in one of those tokens. A
+    /// recovered, malformed header has no position where an added link is
+    /// sure to read back as a link of this transaction.
+    #[must_use]
+    pub fn link_insertion_offset(&self) -> Option<rowan::TextSize> {
+        if !self.has_well_formed_header() {
+            return None;
+        }
+        let tokens: Vec<_> = self
+            .header_kinds()
+            .map(|(k, r, _)| (k, usize::from(r.start())..usize::from(r.end())))
+            .collect();
+        let flag = self.flag_found().map(|((_, range, _), _)| range);
+        let (kind, range) = tokens.iter().rev().find(|(k, _)| {
+            !matches!(
+                k,
+                SyntaxKind::WHITESPACE | SyntaxKind::CR_BLANK | SyntaxKind::COMMENT
+            )
+        })?;
+        let end = rowan::TextSize::try_from(range.end).ok()?;
+        let ends_header = matches!(
+            kind,
+            SyntaxKind::STRING | SyntaxKind::TAG | SyntaxKind::LINK
+        ) || flag.is_some_and(|f| f.end() == end);
+        ends_header.then_some(end)
+    }
+
+    /// The byte ranges that removing link `^name` from the header line takes
+    /// out: each occurrence of the link token on the header, with the blank
+    /// run right before it (so `"x" ^a ^b` loses ` ^a` and keeps `"x" ^b`).
+    /// Links on tag-and-link continuation lines are not included: removing
+    /// one could leave a blank line, which ends the transaction.
+    #[must_use]
+    pub fn header_link_ranges(&self, name: &str) -> Vec<rowan::TextRange> {
+        let mut out = Vec::new();
+        let mut blank: Option<rowan::TextRange> = None;
+        for (kind, range, text) in self.header_kinds() {
+            if kind == SyntaxKind::LINK && text.strip_prefix('^') == Some(name) {
+                let start = blank.map_or(range.start(), rowan::TextRange::start);
+                out.push(rowan::TextRange::new(start, range.end()));
+            }
+            blank = (kind == SyntaxKind::WHITESPACE).then_some(range);
+        }
+        out
+    }
+
+    /// Every `^LINK` of the transaction itself: on its header line and on
+    /// its tag-and-link continuation lines, but not a link-valued metadata
+    /// entry (`key: ^x`), which is a value, not one of its links.
+    pub fn all_links(&self) -> impl Iterator<Item = Link> + '_ {
+        self.syntax()
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|t| t.kind() == SyntaxKind::LINK)
+            .filter_map(Link::cast)
+    }
+
     /// All `POSTING` sub-lines, in source order.
     pub fn postings(&self) -> impl Iterator<Item = Posting> + '_ {
         children(self.syntax())

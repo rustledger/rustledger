@@ -11,6 +11,11 @@
 //! - one `warning:` line for all the rows whose transaction id repeats;
 //! - every other diagnostic (a row it could not read, text it replaced, a
 //!   balance assertion it left out) as its own `warning:` line, as before.
+//!
+//! A bank feed's notes (`SimpleFIN`) go through the same path
+//! ([`report_outcomes`]), with the account and date each concerns on its
+//! record, so a feed's skipped transactions print as a CSV's skipped rows
+//! do.
 
 use crate::cmd::messages::Messages;
 use crate::cmd::report_cmd::Diagnostic;
@@ -20,26 +25,67 @@ use std::path::Path;
 /// How many row numbers a summary line lists before `…`.
 const LISTED: usize = 5;
 
+/// What the diagnostics are about, for the hints a summary line gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    /// A statement file: CSV, OFX, or a WASM importer's.
+    Statement,
+    /// A bank feed's snapshot (`SimpleFIN`).
+    Feed,
+}
+
+/// One diagnostic to report: the importer's, the record `ag-rledger`
+/// receives for it, and whether the terminal shows it as a `warning:`
+/// (else a `note:`) when it is not summarized.
+pub(super) struct Outcome<'a> {
+    /// The diagnostic.
+    pub diagnostic: &'a ImportDiagnostic,
+    /// Its record.
+    pub record: Diagnostic,
+    /// A warning, rather than information about what was done.
+    pub warning: bool,
+}
+
 /// Report `diagnostics`, the importer's own, about rows of `file` (`None`
 /// when the rows are of something else, such as a preprocessor's output).
 pub(super) fn report(diagnostics: &[ImportDiagnostic], file: Option<&Path>, out: &mut Messages) {
-    let mut summarized: Vec<ImportCode> = Vec::new();
-    for diagnostic in diagnostics {
-        let code = diagnostic.code;
+    let outcomes: Vec<Outcome<'_>> = diagnostics
+        .iter()
+        .map(|diagnostic| Outcome {
+            diagnostic,
+            record: record(diagnostic, file),
+            warning: true,
+        })
+        .collect();
+    report_outcomes(outcomes, Input::Statement, out);
+}
+
+/// Report `outcomes`, in their order: each summarized reason as one line
+/// where its first diagnostic is, every other diagnostic as its own line.
+pub(super) fn report_outcomes(outcomes: Vec<Outcome<'_>>, input: Input, out: &mut Messages) {
+    let mut slots: Vec<Option<Outcome<'_>>> = outcomes.into_iter().map(Some).collect();
+    for i in 0..slots.len() {
+        let Some(outcome) = slots[i].take() else {
+            continue;
+        };
+        let code = outcome.diagnostic.code;
         if !summarizes(code) {
+            let level = if outcome.warning { "warning" } else { "note" };
             out.emit_as(
-                record(diagnostic, file),
-                format_args!("warning: {}", diagnostic.message),
+                outcome.record,
+                format_args!("{level}: {}", outcome.diagnostic.message),
             );
             continue;
         }
-        if summarized.contains(&code) {
-            continue;
+        let mut group = vec![outcome];
+        for slot in &mut slots[i + 1..] {
+            if slot.as_ref().is_some_and(|o| o.diagnostic.code == code) {
+                group.extend(slot.take());
+            }
         }
-        summarized.push(code);
-        let group: Vec<&ImportDiagnostic> = diagnostics.iter().filter(|d| d.code == code).collect();
-        let line = summary(code, &group);
-        out.emit_group(group.iter().map(|d| record(d, file)).collect(), line);
+        let diagnostics: Vec<&ImportDiagnostic> = group.iter().map(|o| o.diagnostic).collect();
+        let line = summary(code, &diagnostics, input);
+        out.emit_group(group.into_iter().map(|o| o.record).collect(), line);
     }
 }
 
@@ -51,7 +97,7 @@ fn summarizes(code: ImportCode) -> bool {
 }
 
 /// The record `ag-rledger` receives for one diagnostic.
-fn record(diagnostic: &ImportDiagnostic, file: Option<&Path>) -> Diagnostic {
+pub(super) fn record(diagnostic: &ImportDiagnostic, file: Option<&Path>) -> Diagnostic {
     let line = file
         .and(diagnostic.source.as_ref())
         .and_then(SourceRef::line)
@@ -66,7 +112,7 @@ fn record(diagnostic: &ImportDiagnostic, file: Option<&Path>) -> Diagnostic {
 
 /// The one terminal line for a group of diagnostics with `code`:
 /// `note: skipped 3 zero-amount rows (4, 9, 12); …`.
-fn summary(code: ImportCode, group: &[&ImportDiagnostic]) -> String {
+fn summary(code: ImportCode, group: &[&ImportDiagnostic], input: Input) -> String {
     let n = group.len();
     // Rows of a CSV, transactions of a statement.
     let transactions = matches!(
@@ -79,12 +125,21 @@ fn summary(code: ImportCode, group: &[&ImportDiagnostic]) -> String {
         (true, 1) => "transaction",
         (true, _) => "transactions",
     };
-    let list = listed(group);
+    let list = listed(group, input);
     match code {
+        // A feed's zero amounts move no money and are always skipped; the
+        // flag is a statement importer's.
+        ImportCode::ZeroAmount if input == Input::Feed => {
+            format!("note: skipped {n} zero-amount {noun}{list}: they move no money")
+        }
         ImportCode::ZeroAmount => {
             format!("note: skipped {n} zero-amount {noun}{list}; --include-zero-amounts keeps them")
         }
         ImportCode::BlankDate => format!("note: skipped {n} {noun} with a blank date{list}"),
+        // `--include-pending` is the feed's.
+        ImportCode::Pending if input == Input::Feed => format!(
+            "note: skipped {n} pending {noun}{list}; --include-pending keeps them, flagged `!`"
+        ),
         ImportCode::Pending => format!("note: skipped {n} pending {noun}{list}"),
         ImportCode::InformationOnly => {
             format!("note: skipped {n} information-only {noun}{list}")
@@ -100,20 +155,27 @@ fn summary(code: ImportCode, group: &[&ImportDiagnostic]) -> String {
 }
 
 /// ` (4, 9, 12)`: the row numbers (or transaction indices) of the group,
-/// the first [`LISTED`] of them, or nothing when none has a source.
-fn listed(group: &[&ImportDiagnostic]) -> String {
-    let numbers: Vec<String> = group
+/// in ascending order, the first [`LISTED`] of them, or nothing when none
+/// has a source. A feed's transactions are named by their ids instead
+/// (` (TRN-101, TRN-102)`), which the user can find in the bank's data,
+/// where a position in the snapshot is not; one with no id falls back to
+/// its position. Both follow the input's order, not the order the
+/// diagnostics came in (a feed's are by account, then id).
+fn listed(group: &[&ImportDiagnostic], input: Input) -> String {
+    let mut sources: Vec<&SourceRef> = group.iter().filter_map(|d| d.source.as_ref()).collect();
+    sources.sort_by_key(|s| s.ordinal());
+    let names: Vec<String> = sources
         .iter()
-        .filter_map(|d| d.source.as_ref().map(|s| s.ordinal().to_string()))
+        .map(|s| match s {
+            SourceRef::Transaction { id: Some(id), .. } if input == Input::Feed => id.clone(),
+            other => other.ordinal().to_string(),
+        })
         .collect();
-    if numbers.is_empty() {
+    if names.is_empty() {
         return String::new();
     }
-    let more = if numbers.len() > LISTED { ", …" } else { "" };
-    format!(
-        " ({}{more})",
-        numbers[..numbers.len().min(LISTED)].join(", ")
-    )
+    let more = if names.len() > LISTED { ", …" } else { "" };
+    format!(" ({}{more})", names[..names.len().min(LISTED)].join(", "))
 }
 
 #[cfg(test)]
@@ -173,6 +235,129 @@ mod tests {
         assert_eq!(
             terminal(&diagnostics),
             "note: skipped 1 pending transaction (2)\n"
+        );
+    }
+
+    /// A feed transaction is listed by its id, in the input's order, the
+    /// first few of them; one without an id by its position. A statement's
+    /// transactions keep their indices.
+    #[test]
+    fn test_report_lists_feed_ids_or_positions() {
+        let pending = |index: u32, id: Option<&str>| {
+            ImportDiagnostic::new(ImportCode::Pending, "skipped pending")
+                .at(SourceRef::transaction(index, id.map(str::to_string)))
+        };
+        let terminal_of = |diagnostics: &[ImportDiagnostic], input: Input| {
+            let outcomes: Vec<Outcome<'_>> = diagnostics
+                .iter()
+                .map(|diagnostic| Outcome {
+                    diagnostic,
+                    record: Diagnostic::message(diagnostic.message.clone()),
+                    warning: true,
+                })
+                .collect();
+            let mut err = Vec::new();
+            report_outcomes(outcomes, input, &mut Messages::new(&mut err, None));
+            String::from_utf8(err).unwrap()
+        };
+        let diagnostics: Vec<ImportDiagnostic> = [
+            (6, Some("TRN-106")),
+            (2, Some("TRN-102")),
+            (4, None),
+            (1, Some("TRN-101")),
+            (5, Some("TRN-105")),
+            (3, Some("TRN-103")),
+        ]
+        .into_iter()
+        .map(|(index, id)| pending(index, id))
+        .collect();
+        assert_eq!(
+            terminal_of(&diagnostics, Input::Feed),
+            "note: skipped 6 pending transactions (TRN-101, TRN-102, TRN-103, 4, TRN-105, …); \
+             --include-pending keeps them, flagged `!`\n"
+        );
+        assert_eq!(
+            terminal_of(&diagnostics, Input::Statement),
+            "note: skipped 6 pending transactions (1, 2, 3, 4, 5, …)\n"
+        );
+    }
+
+    /// A feed's notes: skips summarized with the feed's hints and their
+    /// positions in ascending order, information as `note:`, the rest as
+    /// `warning:`; each record keeps what the caller put on it.
+    #[test]
+    fn test_report_outcomes_of_a_feed() {
+        fn outcomes(diagnostics: &[ImportDiagnostic]) -> Vec<Outcome<'_>> {
+            diagnostics
+                .iter()
+                .map(|diagnostic| Outcome {
+                    diagnostic,
+                    record: Diagnostic {
+                        code: Some(diagnostic.code.code().to_string()),
+                        account: Some("Assets:Bank".to_string()),
+                        ..Diagnostic::message(diagnostic.message.clone())
+                    },
+                    warning: diagnostic.code != ImportCode::BalanceOmittedStale,
+                })
+                .collect()
+        }
+        let pending = |index: u32, id: &str| {
+            ImportDiagnostic::new(ImportCode::Pending, format!("skipped pending {id}"))
+                .at(SourceRef::transaction(index, Some(id.to_string())))
+        };
+        let diagnostics = [
+            pending(7, "B"),
+            ImportDiagnostic::new(ImportCode::BalanceOmittedStale, "stale balance"),
+            pending(3, "A"),
+            ImportDiagnostic::new(ImportCode::ZeroAmount, "zero")
+                .at(SourceRef::transaction(5, Some("Z".to_string()))),
+            ImportDiagnostic::new(ImportCode::SourceError, "the bank said no"),
+        ];
+        let mut err = Vec::new();
+        report_outcomes(
+            outcomes(&diagnostics),
+            Input::Feed,
+            &mut Messages::new(&mut err, None),
+        );
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "note: skipped 2 pending transactions (A, B); --include-pending keeps them, \
+             flagged `!`\n\
+             note: stale balance\n\
+             note: skipped 1 zero-amount transaction (Z): they move no money\n\
+             warning: the bank said no\n"
+        );
+
+        let mut err = Vec::new();
+        let mut sink = CollectedDiagnostics::default();
+        report_outcomes(
+            outcomes(&diagnostics),
+            Input::Feed,
+            &mut Messages::new(&mut err, Some(&mut sink)),
+        );
+        assert!(err.is_empty());
+        let got: Vec<(Option<&str>, Option<&str>, &str)> = sink
+            .0
+            .iter()
+            .map(|d| (d.code.as_deref(), d.account.as_deref(), d.message.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some("PENDING"), Some("Assets:Bank"), "skipped pending B"),
+                (Some("PENDING"), Some("Assets:Bank"), "skipped pending A"),
+                (
+                    Some("BALANCE_OMITTED_STALE"),
+                    Some("Assets:Bank"),
+                    "stale balance"
+                ),
+                (Some("ZERO_AMOUNT"), Some("Assets:Bank"), "zero"),
+                (
+                    Some("SOURCE_ERROR"),
+                    Some("Assets:Bank"),
+                    "the bank said no"
+                ),
+            ]
         );
     }
 

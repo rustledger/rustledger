@@ -1,0 +1,57 @@
+{
+  "errlist": [],
+  "accounts": [
+    {
+      "id": "ACT-NOCUR",
+      "name": "Spending",
+      "currency": "",
+      "balance": "91.00",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-n1",
+          "posted": 1793880000,
+          "amount": "-9.00",
+          "description": "SNACK BAR",
+          "payee": "Snack Bar",
+          "memo": "",
+          "transacted_at": 1793880000,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    },
+    {
+      "id": "ACT-PTS",
+      "name": "Rewards Points",
+      "currency": "https://example-bank.test/currency/points",
+      "balance": "4520",
+      "balance-date": 1796752800,
+      "transactions": [
+        {
+          "id": "TRN-p1",
+          "posted": 1793880000,
+          "amount": "120",
+          "description": "POINTS EARNED",
+          "payee": "Points Earned",
+          "memo": "",
+          "transacted_at": 1793880000,
+          "mcc": null
+        }
+      ],
+      "holdings": [],
+      "conn_id": "CON-EXAMPLE-1"
+    }
+  ],
+  "connections": [
+    {
+      "conn_id": "CON-EXAMPLE-1",
+      "name": "Example Bank - Household",
+      "org_id": "www.example-bank.test",
+      "org_name": "Example Bank",
+      "org_url": "https://example-bank.test",
+      "sfin_url": "https://beta-bridge.simplefin.org/simplefin"
+    }
+  ]
+}

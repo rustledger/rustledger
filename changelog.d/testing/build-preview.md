@@ -1,0 +1,1 @@
+- **`just build-preview` builds binaries that name their commit**: `rledger --version` prints `<version>+<short sha>` (`.dirty` with uncommitted changes), so a bug report against a preview build can quote it. It sets `RLEDGER_BUILD_VERSION`, the variable the nightlies use; release builds are unchanged.

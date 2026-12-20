@@ -1,0 +1,36 @@
+{
+  "version": "rustledger-record/0.1-draft",
+  "kind": "statement",
+  "account": {
+    "source": "simplefin",
+    "account": "ACT-b3a66a14-1cde-4717-9dc4-4011c01a9060"
+  },
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30"
+  },
+  "opening_balance": {
+    "amount": "-8600.12",
+    "currency": "USD"
+  },
+  "closing_balance": {
+    "amount": "-8224.64",
+    "currency": "USD"
+  },
+  "lines": [
+    {
+      "date": "2026-11-18",
+      "amount": "412.38",
+      "currency": "USD",
+      "description": "MOCK LENDING CO",
+      "id": "L01"
+    },
+    {
+      "date": "2026-11-30",
+      "amount": "-36.90",
+      "currency": "USD",
+      "description": "MOCK LENDING CO",
+      "id": "L02"
+    }
+  ]
+}

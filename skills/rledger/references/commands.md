@@ -218,13 +218,15 @@ consumes everything after it.
 
 ## extract
 
-Turns a bank statement (CSV, OFX/QFX) into Beancount transactions on stdout.
+Turns a bank statement (CSV, OFX/QFX) or a saved SimpleFIN feed into Beancount
+transactions on stdout.
 
 ```bash
 rledger extract bank.csv -a Assets:Bank:Checking
 rledger extract bank.csv --auto -a Assets:Bank:Checking --existing ledger.beancount
 rledger extract bank.csv -a Assets:Bank:Checking --balance 1234.56 --balance-date 2024-03-04
 rledger extract statement.ofx -a Liabilities:CreditCard -o new.beancount
+rledger extract simplefin.json --existing ledger.beancount --timezone America/New_York
 ```
 
 | Flag | Meaning |
@@ -242,6 +244,28 @@ rledger extract statement.ofx -a Liabilities:CreditCard -o new.beancount
 | `--balance <AMOUNT>`, `--balance-date <DATE>` | append a balance assertion |
 | `-o, --output <FILE>` | write to a file; refuses a non-empty one unless `--force` |
 | `-i, --importer <NAME>`, `--config <FILE>`, `--list-importers` | named importers from `importers.toml` |
+| `--include-pending`, `--timezone <TZ>` | SimpleFIN: keep pending transactions; time zone for timestamps |
+| `--update-existing` | SimpleFIN: write the in-place updates of `--existing` entries (shown as a diff otherwise) |
+| `--transfer-account <ACCOUNT>`, `--transfer-window <DAYS>` | SimpleFIN: contra of paired transfer legs and liability payments (default `Assets:Transfers`, must be opened); days apart the legs may be (default 5) |
+| `--date-tolerance <DAYS>`, `--force-import <ID>` | with `--existing`, any importer: same amount within N days (default 3) of an existing entry is not imported but flagged; import a flagged one anyway (its id, or `row:<n>`) |
+| `-v, --verbose` | list every already-imported transaction, not one count per account, and each unmapped SimpleFIN account |
+
+A SimpleFIN file (raw `/accounts` response, or the `simplefin` CLI's files or
+directory) is detected by its structure. Its accounts map from `simplefin-id:`
+plus a required `simplefin-key:` on each `open` in the `--existing` (or
+`--ledger`) ledger; `simplefin-invert: TRUE`, `simplefin-currency:` and
+`simplefin-ignore: TRUE` refine that. Entries carry `^simplefin-<key>/<id>` links and `rledger-transacted:`
+dates; the feed balance is a warning-only check, never a `balance` directive.
+A pending entry (marked `rledger-pending: TRUE`) that posted, or whose id
+rotated, is updated in place (date, `!` to `*`, new link, marker removed)
+only with `--update-existing`; otherwise the diff is shown. An unlinked entry
+cleanly matched by date, amount and text gains the feed link the same way.
+Two legs of a transfer between mapped accounts (same amount, opposite signs,
+within 5 days either order) both post to the transfer account and share a
+`^transfer-<id>` link; a leg already in the ledger gains the link in place.
+Unpaired, money into a liability goes to the transfer account;
+`simplefin-default-credit:` / `simplefin-default-debit:` on an `open` set an
+account's own defaults; rules win over all of these.
 
 Uncategorized rows go to `Expenses:Unknown` or `Income:Unknown`, which the
 ledger usually has not opened. Review the output, replace those accounts, then
@@ -286,6 +310,54 @@ rledger explain           # list codes
 It knows every code `check` prints: the validator's `E` codes, the parse (`P`)
 codes, the loader's `E0xxx` include codes, the option (`E7xxx`) and plugin
 (`E8xxx`) codes, and `BOOK`, `PLUGIN` and `LOAD`.
+
+## verify (experimental)
+
+```bash
+rledger verify ledger.beancount --account Liabilities:Card -f json
+```
+
+Read-only and experimental: checks each statement (a `document` with
+`rledger-statement-start:` whose file is a draft statement-record JSON file) against
+the period's entries on its account, per commodity, and reports matched,
+missing, extra, ambiguous and not-covered entries, the balance difference,
+the account-id check, and whether the statement would settle. Also checks the statement chain, and with `--feed <simplefin file or
+dir>` the days the feed does not reach. Exits 0 when everything verifies, 1
+when anything does not, 2 when it cannot run. `ag-rledger` does not offer it
+yet.
+
+| Flag | Meaning |
+|------|---------|
+| `--account A` | only this account's statements |
+| `--statement FILE` | read this statement-record file instead of the document's |
+| `--feed PATH` | a saved SimpleFIN feed, for the feed-gap check |
+| `--date-tolerance N` | days a line may be from its entry (default 3) |
+| `-f, --format text\|json` | output format |
+
+## settle (experimental)
+
+```bash
+rledger settle ledger.beancount --account Liabilities:Card          # dry run: prints a diff
+rledger settle ledger.beancount --account Liabilities:Card --write  # adds the links
+```
+
+Experimental: runs `verify`'s check and, for each statement in scope that
+would settle (all or nothing), adds the statement's `^link` to the header
+line of every entry it settles that lacks it, keeping every other byte of
+every file. Without `--write` it prints a unified diff per file and writes
+nothing. `--write` changes every file or none (backup, staged writes, a
+content-hash re-check, rollback on any failure) and re-verifies. It never writes a statement's
+`document` or closing `balance`; when one is missing it prints what to add.
+Exit codes as `verify`'s (2 also when a write is refused or fails).
+`ag-rledger` does not offer it.
+
+| Flag | Meaning |
+|------|---------|
+| `--account A` | only this account's statements |
+| `--statement FILE` | only the statement this statement-record file stands for |
+| `--date-tolerance N` | days a line may be from its entry (default 3) |
+| `--prune-feed-links` | also remove `^simplefin-…` links from the settled entries (only where settled for every feed account) |
+| `--write` | add the links (default: dry run) |
 
 ## config, compat, completions
 

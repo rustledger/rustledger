@@ -1495,6 +1495,72 @@ fn assert_warnings(
     envelope
 }
 
+/// #3398 for a bank feed (#3402): each transaction the conversion skipped is
+/// its own record under the code a CSV row gets for the same reason, with
+/// the account and the transaction's locator, where `rledger`
+/// prints one note per reason. The feed's notes used to have codes of their
+/// own (`FEED_PENDING_SKIPPED`), and one note per account.
+#[test]
+fn extract_feed_skips_are_coded_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let ledger = write_fixture(
+        dir,
+        "ledger.beancount",
+        "2020-01-01 open Liabilities:Card USD\n  simplefin-id: \"ACT-CC\"\n  simplefin-key: \"card\"\n",
+    );
+    let feed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/simplefin/scenarios/09-pending-lifecycle/snapshot-1-pending.json");
+    let args = [
+        "extract",
+        feed.to_str().unwrap(),
+        "--existing",
+        ledger.to_str().unwrap(),
+        "--today",
+        "2026-12-10",
+        "--timezone",
+        "UTC",
+    ];
+    let env = assert_warnings(dir, &args, &[], &["PENDING", "PENDING"]);
+    let records: Vec<(String, String)> = envelope_warnings(&env)
+        .iter()
+        .map(|w| {
+            (
+                w["account"]
+                    .as_str()
+                    .expect("a feed record names its account")
+                    .to_string(),
+                w["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (
+                "Liabilities:Card".to_string(),
+                "skipped pending transaction \"TRN-hold-1\" on Liabilities:Card; \
+                 --include-pending keeps it, flagged `!`"
+                    .to_string()
+            ),
+            (
+                "Liabilities:Card".to_string(),
+                "skipped pending transaction \"TRN-pend-1\" on Liabilities:Card; \
+                 --include-pending keeps it, flagged `!`"
+                    .to_string()
+            ),
+        ],
+        "{env}"
+    );
+    let printed = rledger_stderr(dir, &args, &[]);
+    assert!(
+        printed.contains(
+            "note: skipped 2 pending transactions (TRN-pend-1, TRN-hold-1); --include-pending keeps them, flagged `!`\n"
+        ),
+        "{printed}"
+    );
+}
+
 /// #3398: every row the importer skipped or could not read is its own
 /// record, with the row's code, file and physical line, where `rledger`
 /// prints one note per reason. The importer's warnings used to share one

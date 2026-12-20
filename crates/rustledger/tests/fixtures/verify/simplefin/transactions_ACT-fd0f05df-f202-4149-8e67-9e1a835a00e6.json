@@ -1,0 +1,26 @@
+{
+  "id": "ACT-fd0f05df-f202-4149-8e67-9e1a835a00e6",
+  "name": "Share Savings",
+  "org": {
+    "domain": "sampleunion.test",
+    "name": "Sample Credit Union",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://sampleunion.test",
+    "id": "www.sampleunion.test"
+  },
+  "currency": "USD",
+  "balance": "530.60",
+  "balance-date": 1781430067,
+  "transactions": [
+    {
+      "id": "TRN-03b712ce-609c-4aab-940d-349ad11991e9",
+      "posted": "2026-12-01T12:00:00+00:00",
+      "amount": "10.27",
+      "description": "INTEREST PAYMENT",
+      "payee": "Interest",
+      "memo": "",
+      "transacted_at": "2026-12-01T12:00:00+00:00",
+      "mcc": null
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "ACT-aa6ae605-8709-420a-ad67-732025c7136f",
+  "name": "Holiday Club",
+  "org": {
+    "domain": "sampleunion.test",
+    "name": "Sample Credit Union",
+    "sfin-url": "https://beta-bridge.simplefin.org/simplefin",
+    "url": "https://sampleunion.test",
+    "id": "www.sampleunion.test"
+  },
+  "currency": "USD",
+  "balance": "75.00",
+  "balance-date": 1796792002,
+  "transactions": []
+}

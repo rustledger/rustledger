@@ -1745,6 +1745,22 @@ pub fn is_valid_currency(name: &str) -> bool {
     lexer.span() == (0..name.len()) && lexer.next().is_none()
 }
 
+/// Whether `name` (without its `^`) is a valid link name: `^name` lexes as
+/// exactly one link token.
+///
+/// Implemented by running the lexer, as [`is_valid_currency`] is, so a link
+/// written into a ledger (`rledger settle` adds statement links) is one the
+/// parser reads back as the same link.
+#[must_use]
+pub fn is_valid_link(name: &str) -> bool {
+    let text = format!("^{name}");
+    let mut lexer = Token::lexer(&text);
+    let Some(Ok(Token::Link(_))) = lexer.next() else {
+        return false;
+    };
+    lexer.span() == (0..text.len()) && lexer.next().is_none()
+}
+
 /// Tokenize source code into a vector of (Token, Span) pairs for the
 /// AST-style parser.
 ///

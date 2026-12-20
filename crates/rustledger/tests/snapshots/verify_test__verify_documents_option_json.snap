@@ -1,0 +1,87 @@
+---
+source: crates/rustledger/tests/verify_test.rs
+expression: out
+---
+{
+  "ok": true,
+  "date_tolerance_days": 3,
+  "feed_start": null,
+  "problems": [],
+  "warnings": [
+    {
+      "location": "ledger.beancount:20",
+      "account": "Liabilities:Card",
+      "message": "the statement file documents/card-2026-11.json is referenced by this `document` and also lies inside an `option \"documents\"` folder, so Beancount may discover it as a second `document`; move the file out of that folder, or drop this `document` and declare the statement with `custom \"rledger-statement\"` instead"
+    }
+  ],
+  "accounts": [
+    {
+      "account": "Liabilities:Card",
+      "ok": true,
+      "status": {
+        "settled": 0,
+        "provisional": 0,
+        "unaccounted": 1,
+        "before_statements": 1
+      },
+      "statements": [
+        {
+          "link": "stmt-card-2026-11",
+          "document": "documents/card-2026-11.json",
+          "declared_by": "document",
+          "start": "2026-11-01",
+          "end": "2026-11-30",
+          "error": null,
+          "lines": 1,
+          "already_linked": 0,
+          "matched": [
+            {
+              "line": {
+                "line": 1,
+                "date": "2026-11-05",
+                "amount": "-20.00",
+                "commodity": "USD",
+                "description": "CORNER GROCER",
+                "id": "L01"
+              },
+              "entry": {
+                "location": "ledger.beancount:16",
+                "date": "2026-11-05",
+                "amount": "-20.00",
+                "commodity": "USD",
+                "description": "Corner Grocer",
+                "links": []
+              },
+              "days_apart": 0
+            }
+          ],
+          "missing": [],
+          "extra": [],
+          "ambiguous": [],
+          "not_covered": [],
+          "near_misses": [],
+          "balances": [
+            {
+              "currency": "USD",
+              "statement_opening": "-100.00",
+              "ledger_opening": "-100.00",
+              "expected": "-120.00",
+              "actual": "-120.00",
+              "difference": "0.00",
+              "tolerance": "0.010",
+              "holds": true
+            }
+          ],
+          "account_id": {
+            "status": "skipped",
+            "reason": "the account's `open` has no `rledger-statement-id:`"
+          },
+          "issues": [],
+          "would_settle": true
+        }
+      ],
+      "chain": [],
+      "feed": null
+    }
+  ]
+}

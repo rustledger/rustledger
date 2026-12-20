@@ -17,6 +17,22 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+/// A column setting names a column the file doesn't have.
+///
+/// That is a header that isn't there, or an index past the last column.
+/// It is raised once, before any row is read. Callers can downcast an
+/// extraction error to it, e.g. to suggest another importer or column flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnNotInFile(String);
+
+impl std::fmt::Display for ColumnNotInFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ColumnNotInFile {}
+
 /// CSV file importer.
 ///
 /// True unit struct — all parser state derives from the [`CsvConfig`]
@@ -124,6 +140,7 @@ impl CsvImporter {
             .map(|(i, h)| (h, i))
             .collect();
 
+        Self::check_columns_present(csv_config, &header_map)?;
         if let Some(id_col) = &csv_config.transaction_id_column {
             Self::check_transaction_id_column(id_col, csv_config, &header_map)?;
         }
@@ -561,7 +578,7 @@ impl CsvImporter {
             ("date_column", Some(&csv_config.date_column)),
             ("narration_column", csv_config.narration_column.as_ref()),
             ("payee_column", csv_config.payee_column.as_ref()),
-            ("amount_column", csv_config.amount_column.as_ref()),
+            ("amount_column", Self::amount_column_in_use(csv_config)),
             ("debit_column", csv_config.debit_column.as_ref()),
             ("credit_column", csv_config.credit_column.as_ref()),
             ("currency_column", csv_config.currency_column.as_ref()),
@@ -605,6 +622,76 @@ impl CsvImporter {
         Ok(())
     }
 
+    /// The `amount_column` the importer actually reads: none when a debit or
+    /// credit column is configured, since `parse_amount` then ignores it (the
+    /// builder's default `"Amount"` included).
+    const fn amount_column_in_use(csv_config: &CsvConfig) -> Option<&ColumnSpec> {
+        if csv_config.debit_column.is_some() || csv_config.credit_column.is_some() {
+            None
+        } else {
+            csv_config.amount_column.as_ref()
+        }
+    }
+
+    /// A configured column that a file with a header doesn't have: the
+    /// setting `key` names a header that isn't there, or an index past the
+    /// last column. `None` when the column exists.
+    fn missing_column(key: &str, spec: &ColumnSpec, names: &[&str]) -> Option<anyhow::Error> {
+        match spec {
+            ColumnSpec::Name(name) if !names.contains(&name.as_str()) => {
+                let close = names
+                    .iter()
+                    .find(|h| h.trim().eq_ignore_ascii_case(name.trim()));
+                let hint = close.map_or(String::new(), |h| format!("; did you mean {h:?}?"));
+                Some(anyhow::Error::new(ColumnNotInFile(format!(
+                    "{key} {name:?} is not a column of this file (its columns: {}){hint}",
+                    names.join(", ")
+                ))))
+            }
+            ColumnSpec::Index(i) if *i >= names.len() => {
+                Some(anyhow::Error::new(ColumnNotInFile(format!(
+                    "{key} {i} is past the last column of this file \
+                     (it has {} columns, numbered from 0)",
+                    names.len()
+                ))))
+            }
+            _ => None,
+        }
+    }
+
+    /// A column the config needs on every row (date, amount, debit, credit,
+    /// currency) that the header lacks, caught once, up front: nothing in the
+    /// file could import, so one error naming the setting beats rejecting
+    /// every row with the same `COLUMN_UNREADABLE`, like the other
+    /// configuration checks here (a duplicate header, `transaction_id_column`,
+    /// no currency). The optional text columns (narration, payee, secondary
+    /// date) still read as blank when missing. A headerless file has no names
+    /// to check; its out-of-range indices stay per-row.
+    fn check_columns_present(
+        csv_config: &CsvConfig,
+        header_map: &HashMap<String, usize>,
+    ) -> Result<()> {
+        if !csv_config.has_header {
+            return Ok(());
+        }
+        let mut columns: Vec<(&String, &usize)> = header_map.iter().collect();
+        columns.sort_by_key(|(_, i)| **i);
+        let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+        let required = [
+            ("date_column", Some(&csv_config.date_column)),
+            ("amount_column", Self::amount_column_in_use(csv_config)),
+            ("debit_column", csv_config.debit_column.as_ref()),
+            ("credit_column", csv_config.credit_column.as_ref()),
+            ("currency_column", csv_config.currency_column.as_ref()),
+        ];
+        for (key, spec) in required {
+            if let Some(error) = spec.and_then(|spec| Self::missing_column(key, spec, &names)) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Misconfigurations of `transaction_id_column` caught once, up front,
     /// with a message naming the key, rather than as one context-free warning
     /// per row followed by "no transactions were extracted" (or, worse, as
@@ -628,31 +715,12 @@ impl CsvImporter {
         let mut columns: Vec<(&String, &usize)> = header_map.iter().collect();
         columns.sort_by_key(|(_, i)| **i);
         let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+        if let Some(error) = Self::missing_column("transaction_id_column", id_col, &names) {
+            return Err(error);
+        }
         let index = match id_col {
-            ColumnSpec::Name(name) => {
-                let Some(i) = header_map.get(name) else {
-                    let close = names
-                        .iter()
-                        .find(|h| h.trim().eq_ignore_ascii_case(name.trim()));
-                    let hint = close.map_or(String::new(), |h| format!("; did you mean {h:?}?"));
-                    anyhow::bail!(
-                        "transaction_id_column {name:?} is not a column of this file \
-                         (its columns: {}){hint}",
-                        names.join(", ")
-                    );
-                };
-                *i
-            }
-            ColumnSpec::Index(i) => {
-                if *i >= names.len() {
-                    anyhow::bail!(
-                        "transaction_id_column {i} is past the last column of this file \
-                         (it has {} columns, numbered from 0)",
-                        names.len()
-                    );
-                }
-                *i
-            }
+            ColumnSpec::Name(name) => header_map[name],
+            ColumnSpec::Index(i) => *i,
         };
         let resolve = |spec: &ColumnSpec| match spec {
             ColumnSpec::Name(n) => header_map.get(n).copied(),
@@ -660,7 +728,7 @@ impl CsvImporter {
         };
         let others = [
             ("date_column", Some(&csv_config.date_column)),
-            ("amount_column", csv_config.amount_column.as_ref()),
+            ("amount_column", Self::amount_column_in_use(csv_config)),
             ("debit_column", csv_config.debit_column.as_ref()),
             ("credit_column", csv_config.credit_column.as_ref()),
             ("narration_column", csv_config.narration_column.as_ref()),
@@ -1391,14 +1459,26 @@ mod tests {
     }
 
     #[test]
-    fn test_csv_import_missing_debit_or_credit_header_is_unreadable() {
-        // A configured debit/credit column absent from the header is a
-        // misconfiguration (COLUMN_UNREADABLE), whichever side is missing,
-        // even when the other side holds a value or zeros are kept.
-        for (header, row) in [
-            ("Date,Description,Credit", "2024-01-15,Missing debit,100.00"),
-            ("Date,Description,Debit", "2024-01-15,Missing credit,100.00"),
-            ("Date,Description,Credit", "2024-01-15,Missing debit,"),
+    fn test_csv_import_missing_debit_or_credit_header_is_a_config_error() {
+        // A configured debit/credit column absent from the header fails the
+        // file once, naming the setting, whichever side is missing, even when
+        // the other side holds a value or zeros are kept.
+        for (header, row, expected) in [
+            (
+                "Date,Description,Credit",
+                "2024-01-15,Missing debit,100.00",
+                r#"debit_column "Debit" is not a column of this file (its columns: Date, Description, Credit)"#,
+            ),
+            (
+                "Date,Description,Debit",
+                "2024-01-15,Missing credit,100.00",
+                r#"credit_column "Credit" is not a column of this file (its columns: Date, Description, Debit)"#,
+            ),
+            (
+                "Date,Description,Credit",
+                "2024-01-15,Missing debit,",
+                r#"debit_column "Debit" is not a column of this file (its columns: Date, Description, Credit)"#,
+            ),
         ] {
             for skip_zero in [true, false] {
                 let config = ImporterConfig::csv()
@@ -1412,17 +1492,51 @@ mod tests {
                     .build()
                     .unwrap();
                 let csv = format!("{header}\n{row}\n");
-                let result = CsvImporter.extract_string(&csv, &config).unwrap();
-                assert!(result.directives.is_empty(), "{csv}");
-                let codes: Vec<ImportCode> = result.diagnostics.iter().map(|d| d.code).collect();
-                assert_eq!(codes, [ImportCode::ColumnUnreadable], "{csv}");
-                assert!(
-                    result.diagnostics[0]
-                        .message
-                        .contains("not found in header")
-                );
+                let err = CsvImporter.extract_string(&csv, &config).unwrap_err();
+                assert_eq!(err.to_string(), expected, "{csv}");
             }
         }
+    }
+
+    #[test]
+    fn test_csv_import_missing_required_column_suggests_a_close_header() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank")
+            .currency("USD")
+            .date_column("Date")
+            .narration_column("Description")
+            .amount_column("amount")
+            .build()
+            .unwrap();
+        let err = CsvImporter
+            .extract_string(
+                "Date,Description,Amount\n2024-01-15,Coffee,-4.50\n",
+                &config,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"amount_column "amount" is not a column of this file (its columns: Date, Description, Amount); did you mean "Amount"?"#
+        );
+    }
+
+    #[test]
+    fn test_csv_import_missing_optional_text_column_still_reads_blank() {
+        // Narration and payee are optional text: a missing one reads as blank,
+        // as before, rather than failing the file.
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank")
+            .currency("USD")
+            .date_column("Date")
+            .narration_column("Memo")
+            .payee_column("Payee")
+            .amount_column("Amount")
+            .build()
+            .unwrap();
+        let result = CsvImporter
+            .extract_string("Date,Amount\n2024-01-15,-4.50\n", &config)
+            .unwrap();
+        assert_eq!(result.directives.len(), 1);
     }
 
     #[test]
@@ -1743,18 +1857,14 @@ More info
             .unwrap();
 
         let csv_content = "Date,Description,Amount,Currency\n2024-01-02,Coffee,-5.00,EUR\n";
-        let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-
         // A misconfigured currency column must NOT silently fall back to the
-        // default currency; the row is rejected with a warning instead.
-        assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert!(
-            result
-                .diagnostics
-                .iter()
-                .any(|w| w.message.to_lowercase().contains("currency")),
-            "expected a currency-column warning, got {:?}",
-            result.diagnostics
+        // default currency: the file fails once, naming the setting.
+        let err = CsvImporter
+            .extract_string(csv_content, &config)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"currency_column "Nonexistent" is not a column of this file (its columns: Date, Description, Amount, Currency)"#
         );
     }
 
@@ -2060,23 +2170,13 @@ not-a-date,Coffee,-5.00
 2024-01-15,Coffee,-5.00
 ";
 
-        let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-        // Row should fail with a warning
-        assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.diagnostics.len(), 1);
-        // The error propagates the "missing date column" context
-        assert!(
-            result.diagnostics[0]
-                .message
-                .contains("missing date column")
-        );
-        // ...with exactly one `Row N:` prefix, not the doubled
-        // `Row 1: Row 1: ...` the inner+outer prefixes used to produce.
+        // A date column the header lacks fails the file once, naming the setting.
+        let err = CsvImporter
+            .extract_string(csv_content, &config)
+            .unwrap_err();
         assert_eq!(
-            result.diagnostics[0].message.matches("Row ").count(),
-            1,
-            "row prefix must not be doubled: {:?}",
-            result.diagnostics[0].message
+            err.to_string(),
+            r#"date_column "NonExistentColumn" is not a column of this file (its columns: Date, Description, Amount)"#
         );
     }
 

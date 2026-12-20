@@ -460,7 +460,7 @@ messages are not stable, so match on the code.
 | `INVALID_AMOUNT` | Rejected: the amount, debit or credit does not parse (OFX: `TRNAMT`) |
 | `INVALID_CURRENCY` | Rejected: the `currency_column` cell is not a commodity |
 | `NO_CURRENCY` | Rejected: the currency cell is blank and the importer sets no `currency` |
-| `COLUMN_UNREADABLE` | Rejected: a configured column is not in the header, or past the row's last cell |
+| `COLUMN_UNREADABLE` | Rejected: a configured column is past the row's last cell (a headerless file). A required column (date, amount, debit, credit, currency) that the header lacks fails the whole file instead, naming the setting |
 | `BLANK_DATE` | Skipped: the date cell is blank (a footer, a total, a separator; also where a wrong `date_column` shows) |
 | `ZERO_AMOUNT` | Skipped: the amount is zero (`--include-zero-amounts` keeps such rows) |
 | `PENDING` | Skipped: the source marks the transaction pending (bank feeds) |

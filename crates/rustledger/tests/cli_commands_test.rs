@@ -1806,9 +1806,12 @@ fn test_extract_empty_result_exits_nonzero() {
         "extract on a non-importable file should exit non-zero, got {:?}",
         output.status
     );
+    // The default columns (`Date`, `Amount`) aren't in this file's header,
+    // so it fails before reading a row, naming the setting and the ways out.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("no transactions were extracted"),
+        stderr.contains(r#"date_column "Date" is not a column of this file"#)
+            && stderr.contains("try: --auto"),
         "should explain why nothing was extracted; stderr: {stderr}"
     );
 }

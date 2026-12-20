@@ -306,9 +306,15 @@ impl Executor<'_> {
         // Collect balance directives from either spanned or unspanned directives
         let mut balances: Vec<_> = self
             .resolved_directives()
-            .filter_map(|d| {
+            .enumerate()
+            .filter_map(|(index, d)| {
                 if let Directive::Balance(b) = d {
+                    let source = self
+                        .spanned_directives
+                        .and_then(|spanned| spanned.get(index))
+                        .map(|spanned| (spanned.file_id, spanned.span));
                     Some((
+                        source,
                         b.date,
                         b.account.as_ref(),
                         b.amount.clone(),
@@ -338,18 +344,42 @@ impl Executor<'_> {
         // adding two comment lines to an included file reorders query results;
         // measured, not assumed (#2166). We keep each file's directives
         // together, which is stable under that edit. Divergence by choice.
-        balances.sort_by_key(|(date, ..)| *date);
+        // A plugin can synthesize multiple balances at one location (for
+        // example, one per currency). Such locations are ambiguous; use the
+        // former value-based key for those rows instead of overwriting one
+        // plugin result with another.
+        let mut source_occurrences: FxHashMap<super::SourceKey, usize> = FxHashMap::default();
+        for (source, ..) in &balances {
+            if let Some((file_id, span)) = source {
+                *source_occurrences
+                    .entry(super::source_key(*file_id, *span))
+                    .or_insert(0) += 1;
+            }
+        }
 
-        for (date, account, amount, tolerance, meta) in balances {
-            let discrepancy = discrepancies
-                .get(&(
-                    date,
-                    account.to_string(),
-                    amount.currency.to_string(),
-                    amount.number,
-                ))
-                .cloned()
-                .map_or(Value::Null, Value::Amount);
+        balances.sort_by_key(|(_, date, ..)| *date);
+
+        for (source, date, account, amount, tolerance, meta) in balances {
+            let value_key = (
+                date,
+                account.to_string(),
+                amount.currency.to_string(),
+                amount.number,
+            );
+            let unique_source = source
+                .map(|(file_id, span)| super::source_key(file_id, span))
+                .filter(|source| source_occurrences.get(source) == Some(&1));
+            let discrepancy = if let Some(source) = unique_source {
+                match discrepancies.by_source.get(&source) {
+                    Some(Some(discrepancy)) => Some(discrepancy),
+                    Some(None) => discrepancies.by_value.get(&value_key),
+                    None => None,
+                }
+            } else {
+                discrepancies.by_value.get(&value_key)
+            }
+            .cloned()
+            .map_or(Value::Null, Value::Amount);
             let row = vec![
                 Value::Date(date),
                 Value::String(account.to_string()),

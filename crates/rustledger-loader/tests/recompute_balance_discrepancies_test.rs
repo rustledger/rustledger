@@ -118,6 +118,14 @@ fn test_recompute_balance_discrepancies_reads_included_files() {
         render(&recomputed),
         vec!["2024-01-05 Assets:Bank 999.00 -989.00 USD".to_string()]
     );
+    let (file_id, span) = recomputed[0].source.expect("assertion source identity");
+    let source = ledger
+        .source_map
+        .get(file_id as usize)
+        .expect("assertion source file");
+    assert_eq!(source.path.file_name().unwrap(), "assert.beancount");
+    assert_eq!(source.line_col(span.start()).0, 1);
+    assert!(source.span_text(&span).contains("balance"));
 }
 
 /// No file, nothing to validate: an empty list, so the column reads NULL.

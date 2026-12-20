@@ -2182,6 +2182,9 @@ fn spans_from_lines(
         .map(|(&line, file)| {
             ids.get(file)
                 .and_then(|&id| {
+                    // The line's start is the parser's `span.start()`: a
+                    // directive must begin at column 0 (P0012), so this
+                    // side-span keys `#balances.discrepancy` as the loader does.
                     let start = source_map.get(id)?.line_start(line as usize)?;
                     Some((
                         rustledger_core::Span::new(start, start),
@@ -4742,6 +4745,7 @@ mod query_sources_tests {
 2024-01-02 *
   Assets:Bank     10 USD
   Equity:Opening
+2024-01-05 balance Assets:Bank 10.00 USD
 2024-01-05 balance Assets:Bank 999.00 USD
 ";
 
@@ -4779,7 +4783,10 @@ mod query_sources_tests {
                 format!("{name}:4:"),
             ]],
             vec![vec!["4".to_string(), name.to_string()]],
-            vec![vec!["Assets:Bank".to_string(), "-989.00 USD".to_string()]],
+            vec![
+                vec!["Assets:Bank".to_string(), "NULL".to_string()],
+                vec!["Assets:Bank".to_string(), "-989.00 USD".to_string()],
+            ],
         ]
     }
 
@@ -4891,7 +4898,10 @@ mod query_sources_tests {
         let got = rows(&super::query_entries(&entries, QUERIES[0], false));
         assert_eq!(got, vec![vec!["NULL", "NULL", "NULL"]]);
         let got = rows(&super::query_entries(&entries, QUERIES[2], false));
-        assert_eq!(got, vec![vec!["Assets:Bank", "NULL"]]);
+        assert_eq!(
+            got,
+            vec![vec!["Assets:Bank", "NULL"], vec!["Assets:Bank", "NULL"]]
+        );
     }
 
     /// Drift guard: the FFI answers what the CLI's query path answers on the

@@ -783,23 +783,30 @@ impl CsvImporter {
             // transaction once `--include-zero-amounts` is set).
             let mut any_parse_failure = false;
 
-            if let Some(debit_col) = &csv_config.debit_column
-                && let Ok(debit_str) = self.get_column(record, debit_col, header_map)
-                && !debit_str.trim().is_empty()
-            {
-                match amount_format.parse(debit_str) {
-                    Ok(val) => amount -= val, // Debits are negative
-                    Err(_) => any_parse_failure = true,
+            // A configured column that is missing from the header or the row
+            // is a misconfiguration (`COLUMN_UNREADABLE`, as for a single
+            // amount column), not a blank cell: reading it as 0 would hide it.
+            if let Some(debit_col) = &csv_config.debit_column {
+                let debit_str = self
+                    .get_column(record, debit_col, header_map)
+                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+                if !debit_str.trim().is_empty() {
+                    match amount_format.parse(debit_str) {
+                        Ok(val) => amount -= val, // Debits are negative
+                        Err(_) => any_parse_failure = true,
+                    }
                 }
             }
 
-            if let Some(credit_col) = &csv_config.credit_column
-                && let Ok(credit_str) = self.get_column(record, credit_col, header_map)
-                && !credit_str.trim().is_empty()
-            {
-                match amount_format.parse(credit_str) {
-                    Ok(val) => amount += val, // Credits are positive
-                    Err(_) => any_parse_failure = true,
+            if let Some(credit_col) = &csv_config.credit_column {
+                let credit_str = self
+                    .get_column(record, credit_col, header_map)
+                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+                if !credit_str.trim().is_empty() {
+                    match amount_format.parse(credit_str) {
+                        Ok(val) => amount += val, // Credits are positive
+                        Err(_) => any_parse_failure = true,
+                    }
                 }
             }
 
@@ -1356,6 +1363,58 @@ mod tests {
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
         let codes: Vec<ImportCode> = result.diagnostics.iter().map(|d| d.code).collect();
         assert_eq!(codes, [ImportCode::ZeroAmount], "blank cells must not warn");
+    }
+
+    #[test]
+    fn test_csv_import_missing_debit_or_credit_header_is_unreadable() {
+        // A configured debit/credit column absent from the header is a
+        // misconfiguration (COLUMN_UNREADABLE), whichever side is missing,
+        // even when the other side holds a value or zeros are kept.
+        for (header, row) in [
+            ("Date,Description,Credit", "2024-01-15,Missing debit,100.00"),
+            ("Date,Description,Debit", "2024-01-15,Missing credit,100.00"),
+            ("Date,Description,Credit", "2024-01-15,Missing debit,"),
+        ] {
+            for skip_zero in [true, false] {
+                let config = ImporterConfig::csv()
+                    .account("Assets:Bank")
+                    .currency("USD")
+                    .date_column("Date")
+                    .narration_column("Description")
+                    .debit_column("Debit")
+                    .credit_column("Credit")
+                    .skip_zero_amounts(skip_zero)
+                    .build()
+                    .unwrap();
+                let csv = format!("{header}\n{row}\n");
+                let result = CsvImporter.extract_string(&csv, &config).unwrap();
+                assert!(result.directives.is_empty(), "{csv}");
+                let codes: Vec<ImportCode> = result.diagnostics.iter().map(|d| d.code).collect();
+                assert_eq!(codes, [ImportCode::ColumnUnreadable], "{csv}");
+                assert!(
+                    result.diagnostics[0]
+                        .message
+                        .contains("not found in header")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_csv_import_blank_debit_or_credit_cell_with_both_headers_still_works() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank")
+            .currency("USD")
+            .date_column("Date")
+            .narration_column("Description")
+            .debit_column("Debit")
+            .credit_column("Credit")
+            .build()
+            .unwrap();
+        let csv = "Date,Description,Debit,Credit\n2024-01-15,Out,5.00,\n2024-01-16,In,,7.00\n";
+        let result = CsvImporter.extract_string(csv, &config).unwrap();
+        assert_eq!(result.directives.len(), 2);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     }
 
     #[test]

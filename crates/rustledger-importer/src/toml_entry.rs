@@ -236,17 +236,7 @@ const fn any_field() -> RuleField {
     RuleField::Any
 }
 
-#[derive(Deserialize)]
-#[serde(
-    untagged,
-    expecting = "an account string or a table { account | outflow and/or inflow, \
-field = any|payee|narration, mode = contains|exact }"
-)]
-enum MappingValue {
-    Plain(String),
-    Detailed(DetailedMapping),
-}
-
+/// The table form of a mapping entry. Unknown keys are refused by name.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DetailedMapping {
@@ -262,59 +252,98 @@ struct DetailedMapping {
     mode: MappingMode,
 }
 
-impl MappingValue {
-    fn into_mapping(self, pattern: String) -> std::result::Result<AccountMapping, String> {
-        let (outflow, inflow, field, mode) = match self {
-            Self::Plain(account) => (
-                Some(account.clone()),
-                Some(account),
-                RuleField::Any,
-                MappingMode::Contains,
-            ),
-            Self::Detailed(mapping) => {
-                let has_directions = mapping.outflow.is_some() || mapping.inflow.is_some();
-                let (outflow, inflow) = match mapping.account {
-                    Some(_) if has_directions => {
-                        return Err(format!(
-                            "mapping {pattern:?}: `account` cannot be combined with `outflow` or `inflow`"
-                        ));
-                    }
-                    Some(account) => (Some(account.clone()), Some(account)),
-                    None if has_directions => (mapping.outflow, mapping.inflow),
-                    None => {
-                        return Err(format!(
-                            "mapping {pattern:?} must set `account`, `outflow`, or `inflow`"
-                        ));
-                    }
-                };
-                (outflow, inflow, mapping.field, mapping.mode)
+/// Reads one `pattern = …` entry's value and validates it on the spot, so a
+/// bad entry is reported at its own line (not at the table header) and an
+/// unknown key or value is named, rather than lost behind an untagged enum's
+/// generic "expecting" message.
+struct MappingSeed<'a>(&'a str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for MappingSeed<'_> {
+    type Value = AccountMapping;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for MappingSeed<'_> {
+    type Value = AccountMapping;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "mapping {:?}: an account string or a table {{ account | outflow and/or inflow, \
+             field = any|payee|narration, mode = contains|exact }}",
+            self.0
+        )
+    }
+
+    fn visit_str<E: serde::de::Error>(self, account: &str) -> Result<Self::Value, E> {
+        Ok(AccountMapping {
+            pattern: self.0.to_owned(),
+            outflow: Some(account.to_owned()),
+            inflow: Some(account.to_owned()),
+            field: RuleField::Any,
+            mode: MappingMode::Contains,
+        })
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let pattern = self.0;
+        let mapping =
+            DetailedMapping::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                .map_err(|e| serde::de::Error::custom(format!("mapping {pattern:?}: {e}")))?;
+        let has_directions = mapping.outflow.is_some() || mapping.inflow.is_some();
+        let (outflow, inflow) = match mapping.account {
+            Some(_) if has_directions => {
+                return Err(serde::de::Error::custom(format!(
+                    "mapping {pattern:?}: `account` cannot be combined with `outflow` or `inflow`"
+                )));
+            }
+            Some(account) => (Some(account.clone()), Some(account)),
+            None if has_directions => (mapping.outflow, mapping.inflow),
+            None => {
+                return Err(serde::de::Error::custom(format!(
+                    "mapping {pattern:?} must set `account`, `outflow`, or `inflow`"
+                )));
             }
         };
         Ok(AccountMapping {
-            pattern,
+            pattern: pattern.to_owned(),
             outflow,
             inflow,
-            field,
-            mode,
+            field: mapping.field,
+            mode: mapping.mode,
         })
     }
 }
 
 impl<'de> Deserialize<'de> for Mappings {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let pairs = deserialize_ordered_pairs::<D, MappingValue>(
-            deserializer,
-            "a table of account mappings",
-        )?;
-        let mappings = pairs
-            .into_iter()
-            .map(|(pattern, value)| {
-                value
-                    .into_mapping(pattern)
-                    .map_err(serde::de::Error::custom)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self(mappings))
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Mappings;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table of account mappings")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some(key) = map.next_key::<toml::Spanned<String>>()? {
+                    let mapping = map.next_value_seed(MappingSeed(key.get_ref()))?;
+                    entries.push((key.span().start, mapping));
+                }
+                // File order, whatever order the TOML spelling yields (#2423).
+                entries.sort_by_key(|(start, _)| *start);
+                Ok(Mappings(entries.into_iter().map(|(_, m)| m).collect()))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
     }
 }
 
@@ -715,25 +744,23 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
         let mut rules = entry.mappings.0.clone();
         rules.sort_by_key(|rule| std::cmp::Reverse(rule.pattern.len()));
         // Don't split a mixed table into two lists: that would reorder ties.
-        let legacy_mappings = rules
-            .iter()
-            .map(|rule| {
-                rule.outflow
-                    .as_ref()
-                    .map(|account| (rule.pattern.clone(), account.clone()))
-            })
-            .collect::<Option<Vec<_>>>();
-        builder = match legacy_mappings {
-            Some(mappings)
-                if rules.iter().all(|rule| {
-                    rule.field == RuleField::Any
-                        && rule.mode == MappingMode::Contains
-                        && rule.outflow == rule.inflow
-                }) =>
-            {
-                builder.mappings(mappings)
-            }
-            _ => builder.mapping_rules(rules),
+        // Plain `pattern = "Account"` rules keep the legacy pair list; any
+        // field, mode or direction makes the whole table rules.
+        let all_plain = rules.iter().all(|rule| {
+            rule.field == RuleField::Any
+                && rule.mode == MappingMode::Contains
+                && rule.outflow.is_some()
+                && rule.outflow == rule.inflow
+        });
+        builder = if all_plain {
+            builder.mappings(
+                rules
+                    .into_iter()
+                    .filter_map(|rule| rule.outflow.map(|account| (rule.pattern, account)))
+                    .collect(),
+            )
+        } else {
+            builder.mapping_rules(rules)
         };
     }
 
@@ -1112,7 +1139,7 @@ amount_column = "Amount"
     #[test]
     fn test_mappings_reject_unknown_options_and_missing_account() {
         for options in [
-            r#"account = "Expenses:Art", feild = "payee""#,
+            r#"account = "Expenses:Art", direction = "out""#,
             r#"account = "Expenses:Art", field = "memo""#,
             r#"account = "Expenses:Art", mode = "regex""#,
             r#"field = "any""#,
@@ -1153,27 +1180,32 @@ amount_column = "Amount"
             none.contains(r#"mapping "x" must set `account`, `outflow`, or `inflow`"#),
             "{none}"
         );
-        // An unknown key or value is reported with the valid choices.
-        for options in [
-            r#"account = "Expenses:Art", feild = "payee""#,
-            r#"account = "Expenses:Art", field = "memo""#,
-        ] {
-            let unknown = message(options);
-            for valid in [
-                "account",
-                "outflow",
-                "inflow",
-                "field",
-                "mode",
-                "any",
-                "payee",
-                "narration",
-                "contains",
-                "exact",
-            ] {
-                assert!(unknown.contains(valid), "{valid} missing: {unknown}");
-            }
+        // An unknown key is named, with the valid keys.
+        let key = message(r#"account = "Expenses:Art", direction = "out""#);
+        assert!(key.contains(r#"mapping "x""#), "{key}");
+        assert!(key.contains("`direction`"), "{key}");
+        for valid in ["account", "outflow", "inflow", "field", "mode"] {
+            assert!(key.contains(valid), "{valid} missing: {key}");
         }
+        // An unknown value is named, with the valid values.
+        let value = message(r#"account = "Expenses:Art", field = "memo""#);
+        assert!(value.contains("memo"), "{value}");
+        for valid in ["any", "payee", "narration"] {
+            assert!(value.contains(valid), "{valid} missing: {value}");
+        }
+    }
+
+    /// A bad entry is reported at its own line, not at the table header.
+    #[test]
+    fn test_mapping_error_points_at_the_entry_line() {
+        let config = "[[importers]]\nname = \"t\"\n[importers.mappings]\n\
+                      ok = \"Expenses:Ok\"\n\
+                      bad = { account = \"Expenses:Art\", outflow = \"Expenses:Out\" }\n";
+        let err = toml::from_str::<EntriesWrapper>(config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("line 5"), "{err}");
+        assert!(err.contains(r#"mapping "bad""#), "{err}");
     }
 
     /// File order must survive every TOML spelling of the table, in an

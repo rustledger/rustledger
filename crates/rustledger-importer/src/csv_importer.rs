@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
-use rustledger_core::{Amount, Directive, IncompleteAmount, Posting, Transaction};
+use rustledger_core::{Amount, Directive, Posting, Transaction};
 use rustledger_ops::categorize::{Rule, RuleDirection, RulePattern};
 use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs::File;
@@ -298,19 +298,16 @@ impl CsvImporter {
     ) -> Enrichment {
         let (confidence, method) = if let Directive::Transaction(txn) = directive {
             let payee = txn.payee.as_ref().map(rustledger_core::InternedStr::as_str);
-            let signed_amount = txn
-                .postings
-                .first()
-                .and_then(|posting| posting.units.as_ref())
-                .and_then(|units| match units {
-                    IncompleteAmount::Complete(amount) => Some(amount.number),
-                    IncompleteAmount::NumberOnly(number) => Some(*number),
-                    IncompleteAmount::CurrencyOnly(_) => None,
-                })
-                .unwrap_or(Decimal::ZERO);
-            if let Some(rule_match) =
-                engine.categorize_with_signed_amount(payee, txn.narration.as_str(), signed_amount)
-            {
+            // The first posting is the bank leg, already sign-adjusted for
+            // `invert_amounts`, so its number is the row's signed amount.
+            let narration = txn.narration.as_str();
+            let rule_match = match txn.postings.first().and_then(|posting| posting.amount()) {
+                Some(amount) => {
+                    engine.categorize_with_signed_amount(payee, narration, amount.number)
+                }
+                None => engine.categorize(payee, narration),
+            };
+            if let Some(rule_match) = rule_match {
                 (rule_match.confidence, rule_match.method)
             } else {
                 (0.0, CategorizationMethod::Default)

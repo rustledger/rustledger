@@ -2766,7 +2766,9 @@ fn release_build_names_the_wasm_importers_it_did_not_try() {
 
     // Nothing extracted, with the importers.toml found implicitly.
     std::fs::write(dir.join("importers.toml"), "wasm_importer_dir = \"imp\"\n").expect("write");
-    let (ok, text) = run(&["extract", "-a", "Assets:Bank", "statement.dat"]);
+    // Header-only: the columns resolve, so the empty arm is reached.
+    std::fs::write(dir.join("empty.csv"), "Date,Description,Amount\n").expect("write");
+    let (ok, text) = run(&["extract", "-a", "Assets:Bank", "empty.csv"]);
     assert!(!ok, "{text}");
     assert!(text.contains("no transactions were extracted"), "{text}");
     assert!(text.contains(note), "{text}");

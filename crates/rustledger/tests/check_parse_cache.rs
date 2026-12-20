@@ -119,6 +119,37 @@ fn test_check_option_warning_is_cached_and_replayed() {
     }
 }
 
+#[test]
+fn test_check_cache_hit_keeps_the_plugin_declaration_location() {
+    let bin = common::rledger_binary();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main = dir.path().join("main.beancount");
+    std::fs::write(&main, "include \"plugins.beancount\"\n").expect("write main");
+    std::fs::write(
+        dir.path().join("plugins.beancount"),
+        "\nplugin \"auto_accounts\" \"[]\"\n",
+    )
+    .expect("write plugin");
+
+    let cold = check(&bin, &main, &["--format", "json"]);
+    let warm = check(&bin, &main, &["--format", "json", "--verbose"]);
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("from cache"));
+    assert_eq!(cold.status.code(), Some(1));
+    assert_eq!(warm.status.code(), Some(1));
+    let cold: serde_json::Value = serde_json::from_slice(&cold.stdout).expect("cold JSON");
+    let warm: serde_json::Value = serde_json::from_slice(&warm.stdout).expect("warm JSON");
+    let error = &cold["diagnostics"][0];
+    assert_eq!(error["code"], "PLUGIN");
+    assert!(
+        error["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("plugins.beancount")
+    );
+    assert_eq!(error["line"], 2);
+    assert_eq!(warm["diagnostics"], cold["diagnostics"]);
+}
+
 /// The parent without the option was already cached; it still is.
 #[test]
 fn test_check_without_option_warning_still_cached() {

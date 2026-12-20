@@ -237,7 +237,11 @@ const fn any_field() -> RuleField {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged, expecting = "an account string or a mapping table")]
+#[serde(
+    untagged,
+    expecting = "an account string or a table { account | outflow and/or inflow, \
+field = any|payee|narration, mode = contains|exact }"
+)]
 enum MappingValue {
     Plain(String),
     Detailed(DetailedMapping),
@@ -259,7 +263,7 @@ struct DetailedMapping {
 }
 
 impl MappingValue {
-    fn into_mapping(self, pattern: String) -> std::result::Result<AccountMapping, &'static str> {
+    fn into_mapping(self, pattern: String) -> std::result::Result<AccountMapping, String> {
         let (outflow, inflow, field, mode) = match self {
             Self::Plain(account) => (
                 Some(account.clone()),
@@ -271,11 +275,17 @@ impl MappingValue {
                 let has_directions = mapping.outflow.is_some() || mapping.inflow.is_some();
                 let (outflow, inflow) = match mapping.account {
                     Some(_) if has_directions => {
-                        return Err("`account` cannot be combined with `outflow` or `inflow`");
+                        return Err(format!(
+                            "mapping {pattern:?}: `account` cannot be combined with `outflow` or `inflow`"
+                        ));
                     }
                     Some(account) => (Some(account.clone()), Some(account)),
                     None if has_directions => (mapping.outflow, mapping.inflow),
-                    None => return Err("mapping must set `account`, `outflow`, or `inflow`"),
+                    None => {
+                        return Err(format!(
+                            "mapping {pattern:?} must set `account`, `outflow`, or `inflow`"
+                        ));
+                    }
                 };
                 (outflow, inflow, mapping.field, mapping.mode)
             }
@@ -1119,6 +1129,50 @@ amount_column = "Amount"
                 toml::from_str::<EntriesWrapper>(&config).is_err(),
                 "{options}"
             );
+        }
+    }
+
+    #[test]
+    fn test_mapping_errors_name_the_pattern_and_the_valid_options() {
+        let message = |options: &str| {
+            toml::from_str::<EntriesWrapper>(&format!(
+                "[[importers]]\nname = \"t\"\n[importers.mappings]\nx = {{ {options} }}"
+            ))
+            .unwrap_err()
+            .to_string()
+        };
+        let both = message(r#"account = "Expenses:Art", outflow = "Expenses:Out""#);
+        assert!(
+            both.contains(
+                r#"mapping "x": `account` cannot be combined with `outflow` or `inflow`"#
+            ),
+            "{both}"
+        );
+        let none = message(r#"field = "any""#);
+        assert!(
+            none.contains(r#"mapping "x" must set `account`, `outflow`, or `inflow`"#),
+            "{none}"
+        );
+        // An unknown key or value is reported with the valid choices.
+        for options in [
+            r#"account = "Expenses:Art", feild = "payee""#,
+            r#"account = "Expenses:Art", field = "memo""#,
+        ] {
+            let unknown = message(options);
+            for valid in [
+                "account",
+                "outflow",
+                "inflow",
+                "field",
+                "mode",
+                "any",
+                "payee",
+                "narration",
+                "contains",
+                "exact",
+            ] {
+                assert!(unknown.contains(valid), "{valid} missing: {unknown}");
+            }
         }
     }
 

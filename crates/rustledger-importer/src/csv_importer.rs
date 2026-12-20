@@ -696,28 +696,34 @@ impl CsvImporter {
     fn build_rules_engine(csv_config: &CsvConfig) -> rustledger_ops::categorize::RulesEngine {
         let mut engine = rustledger_ops::categorize::RulesEngine::new();
         for mapping in &csv_config.mapping_rules {
-            for (account, direction) in [
-                (mapping.outflow.as_ref(), RuleDirection::Outflow),
-                (mapping.inflow.as_ref(), RuleDirection::Inflow),
-            ] {
-                if let Some(account) = account {
-                    let pattern = match mapping.mode {
-                        MappingMode::Contains => {
-                            RulePattern::Substring(mapping.pattern.to_lowercase())
-                        }
-                        MappingMode::Exact => RulePattern::Exact(mapping.pattern.to_lowercase()),
-                    };
-                    engine.add_rule_for_field_and_direction(
-                        Rule {
-                            name: None,
-                            pattern,
-                            account: account.clone(),
-                            priority: 0,
-                        },
-                        mapping.field,
-                        Some(direction),
-                    );
-                }
+            // The same account both ways (the `account` form) is one
+            // direction-less rule; otherwise one rule per configured side.
+            let targets: Vec<(&String, Option<RuleDirection>)> =
+                match (&mapping.outflow, &mapping.inflow) {
+                    (Some(out), Some(inn)) if out == inn => vec![(out, None)],
+                    (out, inn) => [
+                        (out, Some(RuleDirection::Outflow)),
+                        (inn, Some(RuleDirection::Inflow)),
+                    ]
+                    .into_iter()
+                    .filter_map(|(account, direction)| account.as_ref().map(|a| (a, direction)))
+                    .collect(),
+                };
+            for (account, direction) in targets {
+                let pattern = match mapping.mode {
+                    MappingMode::Contains => RulePattern::Substring(mapping.pattern.to_lowercase()),
+                    MappingMode::Exact => RulePattern::Exact(mapping.pattern.to_lowercase()),
+                };
+                engine.add_rule_for_field_and_direction(
+                    Rule {
+                        name: None,
+                        pattern,
+                        account: account.clone(),
+                        priority: 0,
+                    },
+                    mapping.field,
+                    direction,
+                );
             }
         }
         engine.load_from_mappings(&csv_config.mappings);
@@ -2280,13 +2286,23 @@ not-a-date,Coffee,-5.00
             .amount_column("Amount")
             .skip_zero_amounts(false)
             .invert_sign(true)
-            .mapping_rules(vec![crate::config::AccountMapping {
-                pattern: "Juniper Supply".into(),
-                outflow: Some("Expenses:Supplies".into()),
-                inflow: Some("Income:Refunds".into()),
-                field: rustledger_ops::categorize::RuleField::Payee,
-                mode: MappingMode::Exact,
-            }])
+            .mapping_rules(vec![
+                crate::config::AccountMapping {
+                    pattern: "Juniper Supply".into(),
+                    outflow: Some("Expenses:Supplies".into()),
+                    inflow: Some("Income:Refunds".into()),
+                    field: rustledger_ops::categorize::RuleField::Payee,
+                    mode: MappingMode::Exact,
+                },
+                // One-sided: only an outflow matches; an inflow must miss.
+                crate::config::AccountMapping {
+                    pattern: "Morrow Transit".into(),
+                    outflow: Some("Expenses:Transit".into()),
+                    inflow: None,
+                    field: rustledger_ops::categorize::RuleField::Payee,
+                    mode: MappingMode::Exact,
+                },
+            ])
             .regex_mappings(vec![(
                 "STARBUCKS|SBUX".to_string(),
                 "Expenses:Coffee".to_string(),
@@ -2299,7 +2315,9 @@ not-a-date,Coffee,-5.00
 2024-03-08,SBUX STORE #123,SBUX STORE #123,4.50\n\
 2024-03-09,Juniper Supply,Juniper Supply,12.00\n\
 2024-03-10,Juniper Supply,Juniper Supply,-12.00\n\
-2024-03-11,Juniper Supply,Juniper Supply,0.00\n";
+2024-03-11,Juniper Supply,Juniper Supply,0.00\n\
+2024-03-12,Morrow Transit,Morrow Transit,3.00\n\
+2024-03-13,Morrow Transit,Morrow Transit,-3.00\n";
 
         let plain = CsvImporter.extract_string(csv, &config).unwrap();
         let plain_accounts: Vec<_> = plain
@@ -2316,7 +2334,9 @@ not-a-date,Coffee,-5.00
                 "Expenses:Coffee",
                 "Expenses:Supplies",
                 "Income:Refunds",
-                "Income:Refunds", // zero counts as inflow
+                "Income:Refunds",   // zero counts as inflow
+                "Expenses:Transit", // inverted outflow matches the outflow-only mapping
+                "Income:Unknown",   // inverted inflow misses it, so the default income
             ],
             "plain extraction must apply regex and signed-direction mappings"
         );
@@ -2334,10 +2354,25 @@ not-a-date,Coffee,-5.00
             plain_accounts, enriched_accounts,
             "plain and enriched contra-accounts must agree"
         );
-        assert!(enriched.entries.iter().all(|(_, enrichment)| {
-            (enrichment.confidence - 1.0).abs() < f64::EPSILON
-                && enrichment.method == CategorizationMethod::Rule
-        }));
+        // Per row: a direction miss (the inflow row of an outflow-only mapping)
+        // must enrich as a Default miss, which only a signed-amount
+        // pass-through in `enrich_directive` can produce.
+        let outcomes: Vec<_> = enriched
+            .entries
+            .iter()
+            .map(|(_, enrichment)| (enrichment.confidence, enrichment.method.clone()))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                (1.0, CategorizationMethod::Rule),
+                (1.0, CategorizationMethod::Rule),
+                (1.0, CategorizationMethod::Rule),
+                (1.0, CategorizationMethod::Rule),
+                (1.0, CategorizationMethod::Rule),
+                (0.0, CategorizationMethod::Default),
+            ]
+        );
     }
 
     #[test]

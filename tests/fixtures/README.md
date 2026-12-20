@@ -9,6 +9,7 @@ This directory contains `.beancount` files for testing the parser, validator, an
 | `syntax-edge-cases.beancount` | Parser edge cases | Should parse successfully |
 | `booking-scenarios.beancount` | Booking algorithm scenarios | Should process successfully |
 | `validation-errors.beancount` | Intentional errors | Should produce specific errors |
+| `scoped-auto-accounts.beancount` | `auto_accounts` scoped to a subtree, plus an invalid scope | `E1001` outside the scope, one plugin error |
 
 ## Usage
 

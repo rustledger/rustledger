@@ -292,9 +292,17 @@ plugin "beancount.plugins.auto_accounts"
   Assets:Cash           -5.00 USD
 ```
 
-Options: None
+To keep checking for missing opens outside selected accounts, give the bare `auto_accounts` name a nonempty list of account prefixes:
 
-It runs where it is declared, after booking, as in beancount: a plugin declared before it does not see the accounts it opens. `plugin "beancount.plugins.auto"` runs `auto_accounts` and then `implicit_prices`, as beancount's `auto` does, and so does `rledger check --auto` (as `bean-check --auto`).
+```beancount
+plugin "auto_accounts" "['Expenses:Food', 'Income']"
+```
+
+This opens `Expenses:Food`, its descendants such as `Expenses:Food:Coffee`, and accounts under `Income` when used, but not `Expenses:Foodie` or `Assets:Cash`. Explicit opens are preserved. A tuple or set works as well as a list (`('Expenses:Food', 'Income')`); a single string does not, so write `['Expenses']`, not `'Expenses'` or `('Expenses')`. Each item must be an account name or a root (`Income`). An empty or invalid configuration reports an error saying what is wrong, and opens nothing. The list applies only to that invocation: adding an unconfigured `auto_accounts`, `auto` or `--auto` still opens all missing accounts.
+
+**Compatibility:** The scope is an rledger extension, so a ledger using it checks only under `rledger`: beancount's `auto_accounts` takes no configuration, and `bean-check` reports a plugin failure and opens no accounts. For the same reason the scope is accepted only on the bare name: `plugin "beancount.plugins.auto_accounts" "[...]"` behaves as in beancount, a plugin error at the declaration (naming `plugin "auto_accounts" "[...]"`) that opens nothing. Unconfigured, both names behave the same.
+
+It runs where it is declared, after booking, as in beancount: a plugin declared before it does not see the accounts it opens. `plugin "beancount.plugins.auto"` runs `auto_accounts` and then `implicit_prices`, as beancount's `auto` does, and so does `rledger check --auto` (as `bean-check --auto`). `auto` takes no configuration, as in beancount: a configured `auto` (under either name) is a plugin error at the declaration and runs neither part. To scope account opening, declare `plugin "auto_accounts" "[...]"` and `plugin "implicit_prices"` separately.
 
 ### check_commodity
 

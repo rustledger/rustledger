@@ -110,7 +110,7 @@ pub struct ImporterEntry {
     pub default_expense: Option<String>,
     /// Default income account for unmatched positive-amount (money in) transactions.
     pub default_income: Option<String>,
-    /// Account mappings: pattern → account, in the order the file lists them.
+    /// Account mappings, in the order the file lists them.
     ///
     /// Order matters: longer patterns are tried first, and among patterns of
     /// equal length the one written first wins (#2423).
@@ -176,10 +176,18 @@ pub struct ImporterEntry {
 pub struct Mappings(Vec<AccountMapping>);
 
 impl Mappings {
-    /// The account mapped to `pattern`, if any.
+    /// The common account mapped to `pattern`, if it is the same in both directions.
     #[must_use]
     pub fn get(&self, pattern: &str) -> Option<&String> {
-        self.iter().find(|(p, _)| p == pattern).map(|(_, a)| a)
+        self.0
+            .iter()
+            .find(|mapping| mapping.pattern == pattern)
+            .and_then(|mapping| {
+                mapping
+                    .outflow
+                    .as_ref()
+                    .filter(|account| mapping.inflow.as_ref() == Some(*account))
+            })
     }
 
     /// Number of mappings.
@@ -194,9 +202,9 @@ impl Mappings {
         self.0.is_empty()
     }
 
-    /// The `(pattern, account)` pairs in file order.
-    pub fn iter(&self) -> impl Iterator<Item = &(String, String)> {
-        self.0.iter().map(|rule| &rule.pattern_account)
+    /// The mappings in file order.
+    pub fn iter(&self) -> impl Iterator<Item = &AccountMapping> {
+        self.0.iter()
     }
 }
 
@@ -204,8 +212,10 @@ impl FromIterator<(String, String)> for Mappings {
     fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
         Self(
             iter.into_iter()
-                .map(|pattern_account| AccountMapping {
-                    pattern_account,
+                .map(|(pattern, account)| AccountMapping {
+                    pattern,
+                    outflow: Some(account.clone()),
+                    inflow: Some(account),
                     field: RuleField::Any,
                     mode: MappingMode::Contains,
                 })
@@ -226,48 +236,114 @@ const fn any_field() -> RuleField {
     RuleField::Any
 }
 
+/// The table form of a mapping entry. Unknown keys are refused by name.
 #[derive(Deserialize)]
-#[serde(
-    untagged,
-    deny_unknown_fields,
-    expecting = "an account string or { account, field = any|payee|narration, mode = contains|exact }"
-)]
-enum MappingValue {
-    Plain(String),
-    Detailed {
-        account: String,
-        #[serde(default = "any_field", with = "Field")]
-        field: RuleField,
-        #[serde(default)]
-        mode: MappingMode,
-    },
+#[serde(deny_unknown_fields)]
+struct DetailedMapping {
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    outflow: Option<String>,
+    #[serde(default)]
+    inflow: Option<String>,
+    #[serde(default = "any_field", with = "Field")]
+    field: RuleField,
+    #[serde(default)]
+    mode: MappingMode,
+}
+
+/// Reads one `pattern = …` entry's value and validates it on the spot, so a
+/// bad entry is reported at its own line (not at the table header) and an
+/// unknown key or value is named, rather than lost behind an untagged enum's
+/// generic "expecting" message.
+struct MappingSeed<'a>(&'a str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for MappingSeed<'_> {
+    type Value = AccountMapping;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for MappingSeed<'_> {
+    type Value = AccountMapping;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "mapping {:?}: an account string or a table {{ account | outflow and/or inflow, \
+             field = any|payee|narration, mode = contains|exact }}",
+            self.0
+        )
+    }
+
+    fn visit_str<E: serde::de::Error>(self, account: &str) -> Result<Self::Value, E> {
+        Ok(AccountMapping {
+            pattern: self.0.to_owned(),
+            outflow: Some(account.to_owned()),
+            inflow: Some(account.to_owned()),
+            field: RuleField::Any,
+            mode: MappingMode::Contains,
+        })
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let pattern = self.0;
+        let mapping =
+            DetailedMapping::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                .map_err(|e| serde::de::Error::custom(format!("mapping {pattern:?}: {e}")))?;
+        let has_directions = mapping.outflow.is_some() || mapping.inflow.is_some();
+        let (outflow, inflow) = match mapping.account {
+            Some(_) if has_directions => {
+                return Err(serde::de::Error::custom(format!(
+                    "mapping {pattern:?}: `account` cannot be combined with `outflow` or `inflow`"
+                )));
+            }
+            Some(account) => (Some(account.clone()), Some(account)),
+            None if has_directions => (mapping.outflow, mapping.inflow),
+            None => {
+                return Err(serde::de::Error::custom(format!(
+                    "mapping {pattern:?} must set `account`, `outflow`, or `inflow`"
+                )));
+            }
+        };
+        Ok(AccountMapping {
+            pattern: pattern.to_owned(),
+            outflow,
+            inflow,
+            field: mapping.field,
+            mode: mapping.mode,
+        })
+    }
 }
 
 impl<'de> Deserialize<'de> for Mappings {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let pairs = deserialize_ordered_pairs(deserializer, "a table of account mappings")?;
-        Ok(Self(
-            pairs
-                .into_iter()
-                .map(|(pattern, value)| {
-                    let (account, field, mode) = match value {
-                        MappingValue::Plain(account) => {
-                            (account, RuleField::Any, MappingMode::Contains)
-                        }
-                        MappingValue::Detailed {
-                            account,
-                            field,
-                            mode,
-                        } => (account, field, mode),
-                    };
-                    AccountMapping {
-                        pattern_account: (pattern, account),
-                        field,
-                        mode,
-                    }
-                })
-                .collect(),
-        ))
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Mappings;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table of account mappings")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some(key) = map.next_key::<toml::Spanned<String>>()? {
+                    let mapping = map.next_value_seed(MappingSeed(key.get_ref()))?;
+                    entries.push((key.span().start, mapping));
+                }
+                // File order, whatever order the TOML spelling yields (#2423).
+                entries.sort_by_key(|(start, _)| *start);
+                Ok(Mappings(entries.into_iter().map(|(_, m)| m).collect()))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
     }
 }
 
@@ -666,13 +742,23 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
         // it contains. The sort is stable, so patterns of equal length keep
         // file order: the first one written wins, on every run (#2423).
         let mut rules = entry.mappings.0.clone();
-        rules.sort_by_key(|rule| std::cmp::Reverse(rule.pattern_account.0.len()));
+        rules.sort_by_key(|rule| std::cmp::Reverse(rule.pattern.len()));
         // Don't split a mixed table into two lists: that would reorder ties.
-        builder = if rules
-            .iter()
-            .all(|rule| rule.field == RuleField::Any && rule.mode == MappingMode::Contains)
-        {
-            builder.mappings(rules.into_iter().map(|rule| rule.pattern_account).collect())
+        // Plain `pattern = "Account"` rules keep the legacy pair list; any
+        // field, mode or direction makes the whole table rules.
+        let all_plain = rules.iter().all(|rule| {
+            rule.field == RuleField::Any
+                && rule.mode == MappingMode::Contains
+                && rule.outflow.is_some()
+                && rule.outflow == rule.inflow
+        });
+        builder = if all_plain {
+            builder.mappings(
+                rules
+                    .into_iter()
+                    .filter_map(|rule| rule.outflow.map(|account| (rule.pattern, account)))
+                    .collect(),
+            )
         } else {
             builder.mapping_rules(rules)
         };
@@ -791,7 +877,11 @@ mod tests {
             "name = \"t\"\n[mappings]\n\"zz\" = \"A:Z\"\n\"long one\" = \"A:L\"\n\"aa\" = \"A:A\"\n",
         )
         .unwrap();
-        let keys: Vec<&str> = entry.mappings.iter().map(|(k, _)| k.as_str()).collect();
+        let keys: Vec<&str> = entry
+            .mappings
+            .iter()
+            .map(|mapping| mapping.pattern.as_str())
+            .collect();
         assert_eq!(keys, ["zz", "long one", "aa"]);
         let crate::config::ImporterType::Csv(csv) =
             build_config_from_entry(&entry).unwrap().importer_type;
@@ -860,12 +950,204 @@ use_merchant_dict = true
     }
 
     #[test]
+    fn test_directional_mappings_follow_inverted_sign_and_default_on_miss() {
+        let entry = ImporterEntry::from_toml_str(
+            r#"
+name = "directions"
+account = "Assets:Demo:Checking"
+currency = "USD"
+date_column = "Date"
+payee_column = "Payee"
+narration_column = "Description"
+amount_column = "Amount"
+invert_amounts = true
+default_expense = "Expenses:Default"
+default_income = "Income:Default"
+[mappings]
+"Juniper Supply" = { field = "payee", mode = "exact", outflow = "Expenses:Supplies", inflow = "Income:Refunds" }
+"Morrow Transit" = { field = "payee", mode = "exact", outflow = "Expenses:Transit" }
+"Cedar Kite" = { field = "payee", mode = "exact", inflow = "Income:Zero" }
+"#,
+        )
+        .unwrap();
+        let mut config = build_config_from_entry(&entry).unwrap();
+        let ImporterType::Csv(csv_config) = &mut config.importer_type;
+        csv_config.skip_zero_amounts = false;
+
+        let csv = "Date,Payee,Description,Amount\n\
+2026-01-01,Juniper Supply,Juniper Supply,12.00\n\
+2026-01-02,Juniper Supply,Juniper Supply,-12.00\n\
+2026-01-03,Morrow Transit,Morrow Transit,24.00\n\
+2026-01-04,Morrow Transit,Morrow Transit,-24.00\n\
+2026-01-05,Cedar Kite,Cedar Kite,0.00\n";
+        let result = crate::csv_importer::CsvImporter
+            .extract_string(csv, &config)
+            .unwrap();
+        let accounts: Vec<_> = result
+            .directives
+            .iter()
+            .map(|directive| {
+                directive
+                    .as_transaction()
+                    .expect("expected transaction")
+                    .postings[1]
+                    .account
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                "Expenses:Supplies", // positive source amount inverted to outflow
+                "Income:Refunds",    // negative source amount inverted to inflow
+                "Expenses:Transit",
+                "Income:Default", // outflow-only match falls through to default
+                "Income:Zero",    // zero follows the default's inflow branch
+            ]
+        );
+    }
+
+    #[test]
+    fn test_legacy_mapping_strings_and_account_tables_still_match_both_directions() {
+        let entry = ImporterEntry::from_toml_str(
+            r#"
+name = "legacy"
+account = "Assets:Demo:Checking"
+currency = "USD"
+date_column = "Date"
+payee_column = "Payee"
+narration_column = "Description"
+amount_column = "Amount"
+[mappings]
+"Juniper Supply" = "Expenses:LegacyString"
+"Cedar Kite" = { account = "Expenses:LegacyTable" }
+"#,
+        )
+        .unwrap();
+        let config = build_config_from_entry(&entry).unwrap();
+        let csv = "Date,Payee,Description,Amount\n\
+2026-01-01,Juniper Supply,Juniper Supply,-12.00\n\
+2026-01-02,Juniper Supply,Juniper Supply,12.00\n\
+2026-01-03,Cedar Kite,Cedar Kite,-3.00\n\
+2026-01-04,Cedar Kite,Cedar Kite,3.00\n";
+        let result = crate::csv_importer::CsvImporter
+            .extract_string(csv, &config)
+            .unwrap();
+        let accounts: Vec<_> = result
+            .directives
+            .iter()
+            .map(|directive| {
+                directive
+                    .as_transaction()
+                    .expect("expected transaction")
+                    .postings[1]
+                    .account
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                "Expenses:LegacyString",
+                "Expenses:LegacyString",
+                "Expenses:LegacyTable",
+                "Expenses:LegacyTable",
+            ]
+        );
+    }
+
+    /// Contra account (second posting) of every transaction, in row order.
+    fn contra_accounts(csv: &str, config: &crate::config::ImporterConfig) -> Vec<String> {
+        crate::csv_importer::CsvImporter
+            .extract_string(csv, config)
+            .unwrap()
+            .directives
+            .iter()
+            .map(|directive| {
+                directive
+                    .as_transaction()
+                    .expect("expected transaction")
+                    .postings[1]
+                    .account
+                    .to_string()
+            })
+            .collect()
+    }
+
+    const DIRECTION_CSV_PREFIX: &str = "name = \"d\"\naccount = \"Assets:Demo:Checking\"\ncurrency = \"USD\"\ndate_column = \"Date\"\nnarration_column = \"Description\"\namount_column = \"Amount\"\ndefault_expense = \"Expenses:Default\"\ndefault_income = \"Income:Default\"\n";
+
+    #[test]
+    fn test_one_directional_mapping_falls_through_to_later_rules_then_default() {
+        let entry = ImporterEntry::from_toml_str(&format!(
+            "{DIRECTION_CSV_PREFIX}[mappings]\n\"kite\" = {{ outflow = \"Expenses:First\" }}\n\"kit\" = \"Expenses:Later\"\n\"zzz\" = {{ inflow = \"Income:Never\" }}\n"
+        ))
+        .unwrap();
+        let config = build_config_from_entry(&entry).unwrap();
+        let csv = "Date,Description,Amount\n\
+2026-01-01,kite,-1.00\n\
+2026-01-02,kite,1.00\n\
+2026-01-03,zzz,-1.00\n";
+        assert_eq!(
+            contra_accounts(csv, &config),
+            [
+                "Expenses:First",   // outflow rule matches the outflow row
+                "Expenses:Later",   // outflow-only rule skipped; later both-way rule matches
+                "Expenses:Default", // inflow-only rule skipped; no other rule; default
+            ]
+        );
+    }
+
+    #[test]
+    fn test_mapping_direction_agrees_with_default_account_direction() {
+        // `from_signed_amount` is the one sign rule: for each amount, the
+        // mapping's chosen direction must equal the default account's.
+        let with_mapping = ImporterEntry::from_toml_str(&format!(
+            "{DIRECTION_CSV_PREFIX}[mappings]\n\"kite\" = {{ outflow = \"Expenses:Mapped\", inflow = \"Income:Mapped\" }}\n"
+        ))
+        .unwrap();
+        let mut mapped = build_config_from_entry(&with_mapping).unwrap();
+        let without_mapping = ImporterEntry::from_toml_str(DIRECTION_CSV_PREFIX).unwrap();
+        let mut unmapped = build_config_from_entry(&without_mapping).unwrap();
+        for config in [&mut mapped, &mut unmapped] {
+            let ImporterType::Csv(csv) = &mut config.importer_type;
+            csv.skip_zero_amounts = false;
+        }
+        let amounts = ["-1.00", "-0.00", "0.00", "0.01", "1.00"];
+        let rows = |description: &str| {
+            let mut csv = String::from("Date,Description,Amount\n");
+            for amount in amounts {
+                csv.push_str(&format!("2026-01-01,{description},{amount}\n"));
+            }
+            csv
+        };
+        let kind = |account: &String| account.split(':').next().unwrap().to_string();
+        let mapped_kinds: Vec<_> = contra_accounts(&rows("kite"), &mapped)
+            .iter()
+            .map(kind)
+            .collect();
+        let default_kinds: Vec<_> = contra_accounts(&rows("other"), &unmapped)
+            .iter()
+            .map(kind)
+            .collect();
+        assert_eq!(mapped_kinds, default_kinds);
+        assert_eq!(
+            mapped_kinds,
+            ["Expenses", "Income", "Income", "Income", "Income"]
+        );
+    }
+
+    #[test]
     fn test_mappings_reject_unknown_options_and_missing_account() {
         for options in [
-            r#"account = "Expenses:Art", feild = "payee""#,
+            r#"account = "Expenses:Art", direction = "out""#,
             r#"account = "Expenses:Art", field = "memo""#,
             r#"account = "Expenses:Art", mode = "regex""#,
             r#"field = "any""#,
+            r#"account = "Expenses:Art", outflow = "Expenses:Out""#,
+            r#"account = "Expenses:Art", inflow = "Income:In""#,
+            r#"account = "Expenses:Art", outflow = "Expenses:Out", inflow = "Income:In""#,
+            "outflow = 1",
+            "inflow = 1",
             "account = 1",
         ] {
             let config =
@@ -877,6 +1159,55 @@ use_merchant_dict = true
         }
     }
 
+    #[test]
+    fn test_mapping_errors_name_the_pattern_and_the_valid_options() {
+        let message = |options: &str| {
+            toml::from_str::<EntriesWrapper>(&format!(
+                "[[importers]]\nname = \"t\"\n[importers.mappings]\nx = {{ {options} }}"
+            ))
+            .unwrap_err()
+            .to_string()
+        };
+        let both = message(r#"account = "Expenses:Art", outflow = "Expenses:Out""#);
+        assert!(
+            both.contains(
+                r#"mapping "x": `account` cannot be combined with `outflow` or `inflow`"#
+            ),
+            "{both}"
+        );
+        let none = message(r#"field = "any""#);
+        assert!(
+            none.contains(r#"mapping "x" must set `account`, `outflow`, or `inflow`"#),
+            "{none}"
+        );
+        // An unknown key is named, with the valid keys.
+        let key = message(r#"account = "Expenses:Art", direction = "out""#);
+        assert!(key.contains(r#"mapping "x""#), "{key}");
+        assert!(key.contains("`direction`"), "{key}");
+        for valid in ["account", "outflow", "inflow", "field", "mode"] {
+            assert!(key.contains(valid), "{valid} missing: {key}");
+        }
+        // An unknown value is named, with the valid values.
+        let value = message(r#"account = "Expenses:Art", field = "memo""#);
+        assert!(value.contains("memo"), "{value}");
+        for valid in ["any", "payee", "narration"] {
+            assert!(value.contains(valid), "{valid} missing: {value}");
+        }
+    }
+
+    /// A bad entry is reported at its own line, not at the table header.
+    #[test]
+    fn test_mapping_error_points_at_the_entry_line() {
+        let config = "[[importers]]\nname = \"t\"\n[importers.mappings]\n\
+                      ok = \"Expenses:Ok\"\n\
+                      bad = { account = \"Expenses:Art\", outflow = \"Expenses:Out\" }\n";
+        let err = toml::from_str::<EntriesWrapper>(config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("line 5"), "{err}");
+        assert!(err.contains(r#"mapping "bad""#), "{err}");
+    }
+
     /// File order must survive every TOML spelling of the table, in an
     /// `[[importers]]` array with several entries as the CLI loads it.
     #[test]
@@ -886,7 +1217,10 @@ use_merchant_dict = true
             importers: Vec<ImporterEntry>,
         }
         let keys = |e: &ImporterEntry| -> Vec<String> {
-            e.mappings.iter().map(|(k, _)| k.clone()).collect()
+            e.mappings
+                .iter()
+                .map(|mapping| mapping.pattern.clone())
+                .collect()
         };
         let text = r#"
 [[importers]]

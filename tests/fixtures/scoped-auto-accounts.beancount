@@ -1,0 +1,17 @@
+; `auto_accounts` scoped to account subtrees (#3430): only `Expenses:Food`
+; and its children are opened, so `Assets:Cash` is still reported as never
+; opened (E1001). The second declaration is invalid (a lowercase account):
+; a plugin error at the declaration that opens nothing.
+
+plugin "auto_accounts" "['Expenses:Food']"
+plugin "auto_accounts" "['assets']"
+
+2024-01-01 open Income:Salary
+
+2024-01-15 * "Coffee"
+  Expenses:Food:Coffee   5.00 USD
+  Assets:Cash           -5.00 USD
+
+2024-01-31 * "Pay"
+  Assets:Cash          100.00 USD
+  Income:Salary       -100.00 USD

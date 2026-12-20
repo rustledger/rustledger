@@ -732,6 +732,21 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    #[test]
+    fn test_sequence_truthiness() {
+        for (source, truthy) in [
+            ("[]", false),
+            ("()", false),
+            ("[False]", true),
+            ("(False,)", true),
+            ("{False}", true),
+        ] {
+            assert_eq!(parse(source).unwrap().is_truthy(), truthy, "{source}");
+        }
+        assert!(!parse("b''").unwrap().is_truthy());
+        assert!(parse("b'x'").unwrap().is_truthy());
+    }
+
     /// Hostile nesting is an error, not a stack overflow: Python stops at 200
     /// levels ("too many nested parentheses").
     #[test]

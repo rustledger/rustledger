@@ -2033,7 +2033,8 @@ pub enum PluginPass {
 /// resolution; `config` is the plugin-specific string passed to
 /// `PluginInput.config`.
 #[cfg(feature = "plugins")]
-struct PluginInvocation {
+struct PluginInvocation<'a> {
+    declaration: Option<&'a Plugin>,
     name: String,
     config: Option<String>,
     force_python: bool,
@@ -2206,7 +2207,7 @@ pub fn early_validation_view(
         return None;
     }
     let mut view = directives.to_vec();
-    // The plugin's diagnostics (it gives none) belong to its real run.
+    // The plugin's diagnostics belong to its real run.
     let mut discarded = Vec::new();
     dispatch_plugins(
         &mut view,
@@ -2302,6 +2303,7 @@ fn dispatch_plugins(
                 })
                 .collect();
             entries.push(PluginInvocation {
+                declaration: None,
                 name: rustledger_plugin::DOCUMENT_DISCOVERY_NAME.to_string(),
                 config: Some(rustledger_plugin::document_discovery_config_with_main_file(
                     base_dir, main_file, &resolved,
@@ -2360,10 +2362,19 @@ fn dispatch_plugins(
                 }
                 continue;
             }
+            // A configuration on a name that takes none runs nothing, and
+            // is reported once, at the declaration, in the regular pass.
+            if let Some(message) = rejected_configuration(plugin) {
+                if pass == PluginPass::PostBooking && only.is_none() {
+                    errors.push(declaration_error(plugin, source_map, message));
+                }
+                continue;
+            }
             // `auto` runs its parts, each in its own pass.
             for name in rustledger_plugin::plugin_parts(&plugin.name, plugin.force_python) {
                 if selected(name, plugin.force_python) {
                     entries.push(PluginInvocation {
+                        declaration: Some(plugin),
                         name: name.to_string(),
                         config: plugin.config.clone(),
                         force_python: plugin.force_python,
@@ -2378,6 +2389,7 @@ fn dispatch_plugins(
         for name in rustledger_plugin::plugin_parts(&extra.name, false) {
             if selected(name, false) {
                 entries.push(PluginInvocation {
+                    declaration: None,
                     name: name.to_string(),
                     config: extra.config.clone(),
                     force_python: false,
@@ -2398,6 +2410,7 @@ fn dispatch_plugins(
         for name in rustledger_plugin::plugin_parts("beancount.plugins.auto", false) {
             if selected(name, false) {
                 entries.push(PluginInvocation {
+                    declaration: None,
                     name: name.to_string(),
                     config: None,
                     force_python: false,
@@ -2515,7 +2528,7 @@ fn dispatch_plugins(
             ),
         ) {
             Ok(output) => {
-                record_plugin_errors(errors, &output.errors, source_map);
+                record_plugin_errors(errors, &output.errors, source_map, invocation.declaration);
                 changed |= apply_plugin_ops(
                     directives,
                     output.ops,
@@ -2533,6 +2546,54 @@ fn dispatch_plugins(
     // original spans on Keep/Modify ops. Plugin-synthesized directives
     // (Insert ops) get `SYNTHESIZED_FILE_ID` and a zero span.
     Ok(changed)
+}
+
+/// Why a declared plugin's configuration is refused before it runs, if it is.
+///
+/// A scoped `auto_accounts` (a list of account prefixes) is an rledger
+/// extension, so it is accepted on rledger's bare name only. A
+/// `beancount.plugins.*` path behaves as beancount 3.2.3 does, and there
+/// `auto_accounts` takes no configuration (a `TypeError`, the plugin does not
+/// run), so `plugin "beancount.plugins.auto_accounts" "[...]"` is an error
+/// naming the bare name, as `plugin "beancount.plugins.unrealized"` names
+/// `unrealized`. `auto` passes its configuration to both its parts, neither
+/// of which takes one in beancount; here it would scope `auto_accounts` and
+/// be dropped by `implicit_prices`, one string meaning two things, so a
+/// configured `auto` is refused under either name.
+#[cfg(feature = "plugins")]
+fn rejected_configuration(plugin: &Plugin) -> Option<String> {
+    if plugin.force_python || plugin.config.is_none() {
+        return None;
+    }
+    let name = plugin.name.as_str();
+    match rustledger_plugin::native_plugin_name(name)? {
+        "auto" => Some(format!(
+            "Invalid configuration for plugin \"{name}\": it takes no configuration; to scope \
+             account opening, declare `plugin \"auto_accounts\" \"[...]\"` and \
+             `plugin \"implicit_prices\"` separately"
+        )),
+        native if native == rustledger_plugin::AUTO_ACCOUNTS_NAME && name != native => {
+            Some(format!(
+                "Invalid configuration for plugin \"{name}\": it takes no configuration, as in \
+                 beancount; to scope account opening, declare `plugin \"{native}\" \"[...]\"`"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// A plugin failure reported at the plugin's declaration.
+#[cfg(feature = "plugins")]
+fn declaration_error(plugin: &Plugin, source_map: &SourceMap, message: String) -> LedgerError {
+    let mut error = LedgerError::error("PLUGIN", message)
+        .with_phase("plugin")
+        .with_plugin_failure();
+    if let Ok(file_id) = u16::try_from(plugin.file_id) {
+        let span = plugin.span;
+        error = error.with_source_span((span.start(), span.end()), file_id);
+        error.location = source_map.locate(file_id, span.start());
+    }
+    error
 }
 
 /// Build a fresh `Vec<DirectiveWrapper>` from the current directives,
@@ -2582,12 +2643,22 @@ fn record_plugin_errors(
     errors: &mut Vec<LedgerError>,
     plugin_errors: &[rustledger_plugin::PluginError],
     source_map: &SourceMap,
+    declaration: Option<&Plugin>,
 ) {
-    errors.extend(
-        plugin_errors
-            .iter()
-            .map(|err| plugin_error_to_ledger_error(err, source_map)),
-    );
+    errors.extend(plugin_errors.iter().map(|err| {
+        let mut error = plugin_error_to_ledger_error(err, source_map);
+        // A rejected config belongs to its declaration, not a ledger entry.
+        if err.failed
+            && error.location.is_none()
+            && let Some(plugin) = declaration
+            && let Ok(file_id) = u16::try_from(plugin.file_id)
+        {
+            let span = plugin.span;
+            error = error.with_source_span((span.start(), span.end()), file_id);
+            error.location = source_map.locate(file_id, span.start());
+        }
+        error
+    }));
 }
 
 /// One plugin error as a [`LedgerError`], as the loader records it.
@@ -4177,6 +4248,7 @@ mod plugin_decision_tests {
                 rustledger_plugin::PluginError::error("a finding"),
             ],
             &SourceMap::new(),
+            None,
         );
         assert!(errors[0].is_plugin_failure(), "{errors:?}");
         assert!(!errors[1].is_plugin_failure(), "{errors:?}");

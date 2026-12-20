@@ -2,10 +2,54 @@
 
 use crate::types::{
     BalanceData, CloseData, DirectiveData, DirectiveWrapper, DocumentData, NoteData, OpenData,
-    PluginInput, PluginOp, PluginOutput,
+    PluginError, PluginInput, PluginOp, PluginOutput,
 };
 
 use super::super::{NativePlugin, RegularPlugin};
+use super::py_literal::{self, PyValue};
+
+/// The account prefixes a configuration selects, or why it is invalid.
+///
+/// Any Python sequence (list, tuple or set) of account names, each a root
+/// alone (`'Income'`) or a full account (`'Expenses:Food'`). A bare string
+/// is refused, since `('Expenses')` without a comma is a string in Python.
+fn parse_prefixes(config: &str) -> Result<Vec<String>, String> {
+    const EXAMPLE: &str = "['Expenses:Food', 'Income']";
+    let items = match py_literal::parse(config) {
+        Ok(PyValue::Seq(items)) => items,
+        Ok(PyValue::Str(single)) => {
+            return Err(format!(
+                "a single string, not a list; write ['{single}'] for one prefix"
+            ));
+        }
+        Ok(_) => {
+            return Err(format!(
+                "expected a list of account prefixes, such as {EXAMPLE}"
+            ));
+        }
+        Err(e) => return Err(format!("not a Python literal ({e})")),
+    };
+    if items.is_empty() {
+        return Err(format!(
+            "the list is empty; name at least one prefix, such as {EXAMPLE}"
+        ));
+    }
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let PyValue::Str(prefix) = item else {
+                return Err(format!("item {} is not a string", index + 1));
+            };
+            // A prefix can be a root alone, so validate it with a leaf.
+            if rustledger_parser::is_valid_account_name_strict(&format!("{prefix}:X")) {
+                Ok(prefix)
+            } else {
+                Err(format!("'{prefix}' is not an account name"))
+            }
+        })
+        .collect()
+}
 
 /// Plugin that auto-generates Open directives for accounts used without explicit open.
 pub struct AutoAccountsPlugin;
@@ -28,6 +72,24 @@ impl NativePlugin for AutoAccountsPlugin {
     fn process(&self, input: PluginInput) -> PluginOutput {
         use std::collections::{HashMap, HashSet};
 
+        let mut ops: Vec<PluginOp> = (0..input.directives.len()).map(PluginOp::Keep).collect();
+        let prefixes = match input.config.as_deref() {
+            None => None,
+            Some(config) => match parse_prefixes(config) {
+                Ok(prefixes) => Some(prefixes),
+                Err(why) => {
+                    return PluginOutput {
+                        ops,
+                        errors: vec![
+                            PluginError::error(format!(
+                                "Invalid auto_accounts configuration \"{config}\": {why}"
+                            ))
+                            .mark_failed(),
+                        ],
+                    };
+                }
+            },
+        };
         let mut opened_accounts: HashSet<String> = HashSet::new();
         let mut account_first_use: HashMap<String, String> = HashMap::new(); // account -> earliest date
 
@@ -105,10 +167,14 @@ impl NativePlugin for AutoAccountsPlugin {
         let accounts_to_open = accounts
             .into_iter()
             .enumerate()
-            .filter(|(_, (account, _))| !opened_accounts.contains(*account));
-
-        // Start with Keep ops for every input directive (preserves spans).
-        let mut ops: Vec<PluginOp> = (0..input.directives.len()).map(PluginOp::Keep).collect();
+            .filter(|(_, (account, _))| !opened_accounts.contains(*account))
+            .filter(|(_, (account, _))| {
+                prefixes.as_ref().is_none_or(|prefixes| {
+                    prefixes
+                        .iter()
+                        .any(|prefix| rustledger_core::is_subaccount_or_equal(account, prefix))
+                })
+            });
 
         // Insert synthesized Open directives for accounts without explicit open.
         for (index, (account, date)) in accounts_to_open {

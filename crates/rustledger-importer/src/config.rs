@@ -55,8 +55,12 @@ pub enum MappingMode {
 /// A CSV account mapping with explicit matching options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountMapping {
-    /// The same (pattern, account) pair as in [`CsvConfig::mappings`].
-    pub pattern_account: (String, String),
+    /// Text to match against the configured field(s).
+    pub pattern: String,
+    /// Account for negative signed amounts (money out), if configured.
+    pub outflow: Option<String>,
+    /// Account for non-negative signed amounts (money in, including zero), if configured.
+    pub inflow: Option<String>,
     /// Which source text to match.
     pub field: RuleField,
     /// How to match the pattern.
@@ -102,12 +106,13 @@ pub struct CsvConfig {
     /// Default income account for unmatched positive-amount (money in) transactions.
     /// Defaults to "Income:Unknown".
     pub default_income: Option<String>,
-    /// Account mappings: pattern → account name.
+    /// Account mappings: pattern → account name, for both signed directions.
     /// Patterns are matched case-insensitively against payee and narration fields.
     /// First match wins.
     pub mappings: Vec<(String, String)>,
-    /// Field-aware mappings, tried in order before `mappings`. A TOML table
-    /// with any non-default field or mode puts all entries here to preserve ties.
+    /// Field- or direction-aware mappings, tried in order before `mappings`.
+    /// TOML puts every entry here when any mapping uses a non-default field,
+    /// mode, or direction, preserving their relative order.
     pub mapping_rules: Vec<AccountMapping>,
     /// Regex-based account mappings: pattern → account name.
     /// Patterns are compiled as case-insensitive regexes.

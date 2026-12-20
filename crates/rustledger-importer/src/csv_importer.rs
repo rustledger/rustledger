@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
-use rustledger_core::{Amount, Directive, Posting, Transaction};
+use rustledger_core::{Amount, Directive, IncompleteAmount, Posting, Transaction};
 use rustledger_ops::categorize::{Rule, RuleDirection, RulePattern};
 use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs::File;
@@ -298,7 +298,19 @@ impl CsvImporter {
     ) -> Enrichment {
         let (confidence, method) = if let Directive::Transaction(txn) = directive {
             let payee = txn.payee.as_ref().map(rustledger_core::InternedStr::as_str);
-            if let Some(rule_match) = engine.categorize(payee, txn.narration.as_str()) {
+            let signed_amount = txn
+                .postings
+                .first()
+                .and_then(|posting| posting.units.as_ref())
+                .and_then(|units| match units {
+                    IncompleteAmount::Complete(amount) => Some(amount.number),
+                    IncompleteAmount::NumberOnly(number) => Some(*number),
+                    IncompleteAmount::CurrencyOnly(_) => None,
+                })
+                .unwrap_or(Decimal::ZERO);
+            if let Some(rule_match) =
+                engine.categorize_with_signed_amount(payee, txn.narration.as_str(), signed_amount)
+            {
                 (rule_match.confidence, rule_match.method)
             } else {
                 (0.0, CategorizationMethod::Default)
@@ -445,7 +457,8 @@ impl CsvImporter {
         };
         // Borrow the matched account (or the default) as `&str` — no per-row
         // `String` allocation when a rule doesn't match.
-        let rule_match = engine.categorize(payee.as_deref(), &narration);
+        let rule_match =
+            engine.categorize_with_signed_amount(payee.as_deref(), &narration, final_amount);
         let contra_account = rule_match
             .as_ref()
             .map_or(default_contra, |m| m.account.as_str());
@@ -676,27 +689,36 @@ impl CsvImporter {
     /// Build the categorization [`rustledger_ops::categorize::RulesEngine`] from
     /// a CSV config — the single source consulted by BOTH the plain
     /// (`extract`/`extract_string`) and enriched (`extract_string_enriched`)
-    /// paths. Loads field-aware, substring and regex mappings in that order,
-    /// followed by the built-in merchant dictionary
-    /// (when `use_merchant_dict`). Previously the plain path used a bespoke
-    /// matcher that silently skipped `regex_mappings`.
+    /// paths. Loads field- and direction-aware mappings, legacy substring and
+    /// regex mappings in that order, followed by the built-in merchant
+    /// dictionary (when `use_merchant_dict`). Previously the plain path used
+    /// a bespoke matcher that silently skipped `regex_mappings`.
     fn build_rules_engine(csv_config: &CsvConfig) -> rustledger_ops::categorize::RulesEngine {
         let mut engine = rustledger_ops::categorize::RulesEngine::new();
         for mapping in &csv_config.mapping_rules {
-            let (key, account) = &mapping.pattern_account;
-            let pattern = match mapping.mode {
-                MappingMode::Contains => RulePattern::Substring(key.to_lowercase()),
-                MappingMode::Exact => RulePattern::Exact(key.to_lowercase()),
-            };
-            engine.add_rule_for_field(
-                Rule {
-                    name: None,
-                    pattern,
-                    account: account.clone(),
-                    priority: 0,
-                },
-                mapping.field,
-            );
+            for (account, direction) in [
+                (mapping.outflow.as_ref(), RuleDirection::Outflow),
+                (mapping.inflow.as_ref(), RuleDirection::Inflow),
+            ] {
+                if let Some(account) = account {
+                    let pattern = match mapping.mode {
+                        MappingMode::Contains => {
+                            RulePattern::Substring(mapping.pattern.to_lowercase())
+                        }
+                        MappingMode::Exact => RulePattern::Exact(mapping.pattern.to_lowercase()),
+                    };
+                    engine.add_rule_for_field_and_direction(
+                        Rule {
+                            name: None,
+                            pattern,
+                            account: account.clone(),
+                            priority: 0,
+                        },
+                        mapping.field,
+                        Some(direction),
+                    );
+                }
+            }
         }
         engine.load_from_mappings(&csv_config.mappings);
         if !csv_config.regex_mappings.is_empty() {
@@ -2246,18 +2268,25 @@ not-a-date,Coffee,-5.00
     }
 
     #[test]
-    fn test_regex_mappings_categorize_on_plain_path_and_match_enriched() {
-        // Regression: the plain `extract`/`extract_string` path (used by the
-        // CLI) previously ignored `regex_mappings` entirely — a regex-matched
-        // row landed at the default account instead of its mapped one — while
-        // the enriched path honored them. Both now share one RulesEngine and
-        // must agree.
+    fn test_regex_and_directional_mappings_match_on_plain_and_enriched_paths() {
+        // Regression: the plain path must honor regex mappings, and both
+        // extraction paths must use the same signed direction for mappings.
         let config = ImporterConfig::csv()
             .account("Assets:Bank")
             .currency("USD")
             .date_column("Date")
+            .payee_column("Payee")
             .narration_column("Description")
             .amount_column("Amount")
+            .skip_zero_amounts(false)
+            .invert_sign(true)
+            .mapping_rules(vec![crate::config::AccountMapping {
+                pattern: "Juniper Supply".into(),
+                outflow: Some("Expenses:Supplies".into()),
+                inflow: Some("Income:Refunds".into()),
+                field: rustledger_ops::categorize::RuleField::Payee,
+                mode: MappingMode::Exact,
+            }])
             .regex_mappings(vec![(
                 "STARBUCKS|SBUX".to_string(),
                 "Expenses:Coffee".to_string(),
@@ -2266,27 +2295,49 @@ not-a-date,Coffee,-5.00
             .unwrap();
         // "SBUX" matches only the regex alternation, not a plain substring of
         // "STARBUCKS" — the exact case the plain path used to drop.
-        let csv = "Date,Description,Amount\n2024-03-08,SBUX STORE #123,-4.50\n";
+        let csv = "Date,Payee,Description,Amount\n\
+2024-03-08,SBUX STORE #123,SBUX STORE #123,4.50\n\
+2024-03-09,Juniper Supply,Juniper Supply,12.00\n\
+2024-03-10,Juniper Supply,Juniper Supply,-12.00\n\
+2024-03-11,Juniper Supply,Juniper Supply,0.00\n";
 
         let plain = CsvImporter.extract_string(csv, &config).unwrap();
-        let plain_account = match &plain.directives[0] {
-            Directive::Transaction(txn) => txn.postings[1].account.as_str().to_string(),
-            _ => panic!("expected transaction"),
-        };
+        let plain_accounts: Vec<_> = plain
+            .directives
+            .iter()
+            .map(|directive| match directive {
+                Directive::Transaction(txn) => txn.postings[1].account.as_str(),
+                _ => panic!("expected transaction"),
+            })
+            .collect();
         assert_eq!(
-            plain_account, "Expenses:Coffee",
-            "plain path must honor regex_mappings (SBUX -> Expenses:Coffee)"
+            plain_accounts,
+            [
+                "Expenses:Coffee",
+                "Expenses:Supplies",
+                "Income:Refunds",
+                "Income:Refunds", // zero counts as inflow
+            ],
+            "plain extraction must apply regex and signed-direction mappings"
         );
 
         let enriched = CsvImporter.extract_string_enriched(csv, &config).unwrap();
-        let enriched_account = match &enriched.entries[0].0 {
-            Directive::Transaction(txn) => txn.postings[1].account.as_str().to_string(),
-            _ => panic!("expected transaction"),
-        };
+        let enriched_accounts: Vec<_> = enriched
+            .entries
+            .iter()
+            .map(|(directive, _)| match directive {
+                Directive::Transaction(txn) => txn.postings[1].account.as_str(),
+                _ => panic!("expected transaction"),
+            })
+            .collect();
         assert_eq!(
-            plain_account, enriched_account,
+            plain_accounts, enriched_accounts,
             "plain and enriched contra-accounts must agree"
         );
+        assert!(enriched.entries.iter().all(|(_, enrichment)| {
+            (enrichment.confidence - 1.0).abs() < f64::EPSILON
+                && enrichment.method == CategorizationMethod::Rule
+        }));
     }
 
     #[test]

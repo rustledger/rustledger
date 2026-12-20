@@ -2658,7 +2658,7 @@ account = "Assets:Bank:Checking"
         let keys: Vec<&str> = file.importers[0]
             .mappings
             .iter()
-            .map(|(k, _)| k.as_str())
+            .map(|mapping| mapping.pattern.as_str())
             .collect();
         assert_eq!(keys, ["zzz", "mmm", "aaa"]);
     }

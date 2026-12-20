@@ -424,20 +424,29 @@ default_expense = "Expenses:Unknown"
 
 ### Account mappings
 
-Use a string for a case-insensitive substring in either field. To limit a CSV
-mapping to one field or require a whole-field match, use a table instead:
+Use a string for a case-insensitive substring in either field. Table values can
+select a text field or exact matching, and can choose accounts by signed
+amount direction:
 
 ```toml
 [importers.mappings]
+"Juniper Supply" = { field = "payee", mode = "exact", outflow = "Expenses:Supplies", inflow = "Income:Refunds" }
+"Morrow Transit" = { field = "payee", outflow = "Expenses:Transit" }
 "Moonbeam Kites" = { account = "Expenses:Hobbies", field = "payee", mode = "exact" }
 "kite workshop" = { account = "Expenses:Classes", field = "narration" }
 "kite supplies" = "Expenses:Materials"
 ```
 
-- `account` is required. `field` is `any` (default), `payee` or `narration`.
-  A missing or blank payee never matches a payee-only rule.
-- `mode` is `contains` (default) or `exact`. Both ignore case. Unknown options
-  and unrecognized field or mode values are errors.
+- Set `account` to use the same account in both directions. Otherwise set one
+  or both of `outflow` and `inflow`; combining `account` with either directional
+  key, or setting none of the three, is an error. A missing directional account
+  lets the row continue to later rules and then the signed default.
+- `field` is `any` (default), `payee` or `narration`. A missing or blank payee
+  never matches a payee-only rule. `mode` is `contains` (default) or `exact`.
+  Both ignore case. Unknown options and unrecognized field or mode values are
+  errors.
+- Direction uses the signed amount after `invert_amounts`; negative is
+  outflow, and zero and positive are inflow, matching the default-account rule.
 - The first match wins. Longer keys (in bytes) come first, then file order
   for ties. Exact matches get no special priority. Each `any` rule tries the
   payee, then the narration, before the next rule. All mappings have priority
@@ -550,8 +559,8 @@ The importer library supports additional enrichment features via the
 The merchant dictionary is also reachable from `importers.toml`
 (`use_merchant_dict = true` in an entry) and from the command line
 (`--use-merchant-dict`). Regex mappings are available in the Rust library API
-only, not as an `importers.toml` field. For substring and exact matches in TOML, see
-[Account mappings](#account-mappings).
+only, not as an `importers.toml` field. For substring, exact, and
+sign-direction matches in TOML, see [Account mappings](#account-mappings).
 
 ### Multiple Importers
 

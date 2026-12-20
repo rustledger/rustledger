@@ -281,7 +281,7 @@ Assets:Bank                                              687.50    USD       687
 Assets:Brokerage:AAPL                                         2   AAPL       300.00    USD
 ```
 
-The report lists units and cost basis. Units keep the decimal places they have (25.5 shares stay `25.5` even when the ledger mostly writes whole shares); the cost basis is shown at the display precision. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
+The report lists units and cost basis, one row per account, commodity and cost currency (bean-query's `GROUP BY account, currency, cost_currency`): lots of one commodity bought in EUR and in USD are two rows, and units held without a cost are a row of their own, their cost basis the units themselves. Units keep the decimal places they have (25.5 shares stay `25.5` even when the ledger mostly writes whole shares); the cost basis is shown at the display precision. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
 
 ### Investment Returns
 
@@ -581,6 +581,13 @@ I closed in this window earn, annualized", not "what did this window earn".
   with `rledger check`. A transaction the ledger cannot book is reported as a normal
   load error on stderr, so an incomplete report is never silently mistaken for a
   complete one.
+- **Sales without an `@` price.** A reduction at cost with no sale price is a sale
+  when its units are not re-acquired at cost in the same transaction; its gain is
+  what the transaction's one Income account records. When there is no Income
+  posting in the cost currency, or two or more Income accounts book an amount (a
+  dividend received in the same transaction as the sale), the gain cannot be told
+  apart without a guess: the sale is omitted from the rows and a `warning:` with
+  the count is printed to stderr.
 - **Total prices split exactly.** For a multi-lot `@@` (total) sale, each lot gets
   its exact pro-rata share (`total × units ÷ total_units`), unrounded — so the split
   is faithful (matching Python beancount) and never distorts or goes negative.
@@ -756,7 +763,10 @@ Amounts are not converted at prices: each currency and commodity is summed in it
 
 ```bash
 rledger report ledger.beancount stats
+rledger report ledger.beancount stats -f json
 ```
+
+`-f json` prints one object and `-f csv` prints `key,value` rows, both with the same keys in this order: `transactions`, `postings`, `accounts`, `commodities`, `balance_assertions`, `prices`, `pads`, `events`, `notes`, `documents`, `queries`, `custom`, `total_directives`, `first_date`, `last_date`. The dates are `null` (JSON) or empty (CSV) when the ledger has no transactions.
 
 Output:
 

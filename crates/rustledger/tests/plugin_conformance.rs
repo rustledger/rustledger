@@ -633,7 +633,7 @@ fn reported_list(out: &Out, prefix: &str) -> String {
 fn native_plugins_without_a_python_twin_match_beancount() {
     // Validators: (plugin and config, ledger body after a header line and a
     // blank line, what bean-check prints).
-    let validators: [(&str, &str, &[&str]); 15] = [
+    let validators: [(&str, &str, &[&str]); 16] = [
         (
             // Python's `abs()` rounds units of 29 digits before a total cost
             // is divided by them.
@@ -758,6 +758,20 @@ fn native_plugins_without_a_python_twin_match_beancount() {
             &[
                 "ledger.beancount:15: error[PLUGIN]: Invalid price vs. proceeds/gains: (26 USD) vs. (27.00 USD); difference: (-1.00 USD)",
                 "ledger.beancount:23: error[PLUGIN]: Invalid price vs. proceeds/gains: (13 USD) vs. (13 USD, 1 EUR); difference: (-1 EUR)",
+            ],
+        ),
+        (
+            // Units booking solved through the cost: a quotient that does
+            // not terminate passes over its last digit (#3427), units solved
+            // exactly beside a price set apart from the cost do not.
+            "sellgains",
+            "2021-01-01 open Assets:Stock\n2021-01-01 open Assets:Cash\n2021-01-01 open Income:Gains\n\
+             2021-03-20 * \"units solved through the cost\"\n  \
+             Assets:Stock  DYNE {135.6559 USD} @ 135.6559 USD\n  Assets:Cash  -1843 USD\n\
+             2021-03-21 * \"units solved, a price apart from the cost\"\n  \
+             Assets:Stock  DYNE {5 USD} @ 6 USD\n  Assets:Cash  -10 USD\n",
+            &[
+                "ledger.beancount:9: error[PLUGIN]: Invalid price vs. proceeds/gains: (-12 USD) vs. (-10 USD); difference: (-2 USD)",
             ],
         ),
         (
@@ -1572,7 +1586,7 @@ fn wasm_guests_cannot_import_host_functions() {
         (import "wasi_snapshot_preview1" "fd_read" (func (param i32 i32 i32 i32) (result i32)))
         (memory (export "memory") 1)
         (func (export "alloc") (param i32) (result i32) i32.const 0)
-        (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+        (func (export "__rustledger_abi_version") (result i32) i32.const 4)
         (func (export "process") (param i32 i32) (result i64) i64.const 0)
         (func (export "identify") (param i32 i32) (result i64) i64.const 0)
         (func (export "extract") (param i32 i32) (result i64) i64.const 0)
@@ -2594,7 +2608,7 @@ fn wasm_module_text_in_load_errors_is_escaped() {
         (import "m\1b[2J\1b]0;pwned\07" "f" (func))
         (memory (export "memory") 1)
         (func (export "alloc") (param i32) (result i32) i32.const 0)
-        (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+        (func (export "__rustledger_abi_version") (result i32) i32.const 4)
         (func (export "process") (param i32 i32) (result i64) i64.const 0)
         (func (export "identify") (param i32 i32) (result i64) i64.const 0)
         (func (export "extract") (param i32 i32) (result i64) i64.const 0)
@@ -2645,7 +2659,7 @@ fn wasm_importer_trap_and_decode_text_is_escaped() {
     let trap = r#"(module
         (memory (export "memory") 1)
         (func (export "alloc") (param i32) (result i32) i32.const 1024)
-        (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+        (func (export "__rustledger_abi_version") (result i32) i32.const 4)
         (func (export "identify") (param i32 i32) (result i64) i64.const 0)
         (func (export "extract") (param i32 i32) (result i64) i64.const 0)
         (func (export "extract_enriched") (param i32 i32) (result i64) i64.const 0)
@@ -2658,7 +2672,7 @@ fn wasm_importer_trap_and_decode_text_is_escaped() {
   (data (i32.const 256) "\81\a7\6d\61\74\63\68\65\73\c3")
   (data (i32.const 512) "\83\aa\64\69\72\65\63\74\69\76\65\73\91\82\a4\64\61\74\65\aa\32\30\32\34\2d\30\31\2d\30\31\a4\74\79\70\65\ae\1b\5b\32\4a\1b\5d\30\3b\70\77\6e\65\64\07\a8\77\61\72\6e\69\6e\67\73\90\a6\65\72\72\6f\72\73\90")
   (func (export "alloc") (param i32) (result i32) i32.const 4096)
-  (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+  (func (export "__rustledger_abi_version") (result i32) i32.const 4)
   (func (export "identify") (param i32 i32) (result i64) i64.const 1099511627786)
   (func (export "extract") (param i32 i32) (result i64) i64.const 2199023255620)
   (func (export "extract_enriched") (param i32 i32) (result i64) i64.const 2199023255620)

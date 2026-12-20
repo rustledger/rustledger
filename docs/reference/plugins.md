@@ -409,7 +409,7 @@ Options: None
 
 ### sellgains
 
-Cross-checks a sale's proceeds against its price. For a transaction whose postings at cost all have a price, the priced value of those postings must match the weight of the transaction's Assets, Liabilities, Equity and Expenses postings (Income, the gain, is left out), within twice the transaction's tolerance. This catches a typo in the proceeds when the gain is elided. The tolerance uses beancount's default tolerance options (`inferred_tolerance_default` and the other tolerance options are not passed to plugins), and, unlike beancount's, counts the precision of a posting booking interpolated.
+Cross-checks a sale's proceeds against its price. For a transaction whose postings at cost all have a price, the priced value of those postings must match the weight of the transaction's Assets, Liabilities, Equity and Expenses postings (Income, the gain, is left out), within twice the transaction's tolerance. This catches a typo in the proceeds when the gain is elided. The tolerance comes from the ledger's tolerance options and, as in beancount, leaves out a posting booking interpolated. A number booking solved (units through `{135.6559 USD}` against `-1843 USD`) is allowed its last-digit rounding, as the balance check allows it ([compatibility, B-4](compatibility.md)).
 
 ```beancount
 plugin "beancount.plugins.sellgains"

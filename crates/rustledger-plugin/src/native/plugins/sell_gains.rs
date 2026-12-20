@@ -1,12 +1,13 @@
 //! Cross-check a sale's proceeds against its price.
 
+use bigdecimal::BigDecimal;
 use rust_decimal::Decimal;
 use rustledger_core::PriceKind;
-use rustledger_core::decimal::add_python_scale;
+use rustledger_core::decimal::{add_python_scale, to_bigdecimal};
 
 use crate::types::{
-    DirectiveData, PluginError, PluginInput, PluginOp, PluginOutput, PostingData,
-    PriceAnnotationView,
+    DirectiveData, PluginAccountTypes, PluginError, PluginInput, PluginOp, PluginOutput,
+    PostingData, PriceAnnotationView,
 };
 
 use super::super::{NativePlugin, RegularPlugin};
@@ -32,6 +33,11 @@ use super::utils::at_entry;
 /// booking computed as `40.00` allows no slack. Plugins were given neither
 /// the options nor the interpolation mark before #2653, so this used
 /// beancount's default options and counted that leg's precision.
+///
+/// A number booking solved is allowed its own rounding, as the balance check
+/// allows it (#3427): units solved through `{135.6559 USD}` against
+/// `-1843 USD` do not terminate, and their priced value misses `1843` in its
+/// last digit. See `ExactComparison`.
 ///
 /// Amounts tied in beancount's print order (same-length currencies outside
 /// its list, equal numbers) print in the order the postings come in, which
@@ -86,6 +92,64 @@ impl std::fmt::Display for Amounts {
             .collect();
         f.write_str(&rustledger_core::python_inventory_str(&positions))
     }
+}
+
+/// One currency's comparison redone exactly, for a difference the `Decimal`
+/// sums put beyond the tolerance, as the balance check escalates a residual
+/// (#1240): the priced value and the proceeds summed in `BigDecimal`, and
+/// the rounding of each number booking solved allowed for (#3427, as #3421
+/// did for the balance check), by the balance check's own allowance
+/// (`rustledger_booking::calculate_residual_precise_with_allowance`), through
+/// [`rustledger_booking::weights_precise_with_allowance`] (the proceeds,
+/// weighed as the residual weighs them) and
+/// [`rustledger_booking::priced_value_precise_with_allowance`] (the lots at
+/// their price), each capped by the rounding the solved number really left.
+/// A number the author wrote gets no allowance, so a typo in the proceeds,
+/// or a price set apart from a cost booking solved units through, is
+/// reported as before.
+///
+/// Deliberately not beancount's arithmetic: beancount rounds each product
+/// and sum to 28 significant digits, so whether a solved number's last
+/// digit passes there depends on where that rounding lands. Here it always
+/// passes (the issue's `DYNE {135.6559 USD} @ 135.6559 USD` against
+/// `-1843 USD`, which beancount accepts too), also where beancount's own
+/// rounding makes the difference: proceeds solved through `EUR @ 3 USD`,
+/// weighed `9.999999999999999999999999999 USD` there, are not reported
+/// against a `10 USD` sale. As the balance check, this does not report a
+/// number the author did not write.
+struct ExactComparison {
+    price: rustledger_booking::PreciseResidual,
+    proceeds: rustledger_booking::PreciseResidual,
+}
+
+impl ExactComparison {
+    fn new(txn: &rustledger_core::Transaction, roots: &PluginAccountTypes) -> Self {
+        Self {
+            price: rustledger_booking::priced_value_precise_with_allowance(txn),
+            // The postings `process` sums as proceeds.
+            proceeds: rustledger_booking::weights_precise_with_allowance(txn, |p| {
+                p.cost.is_none() && is_proceeds(roots, &p.account)
+            }),
+        }
+    }
+
+    /// Whether `currency`'s priced value, `-Σ units × price`, is within
+    /// `tolerance` of its proceeds once the solved numbers' rounding is
+    /// allowed for.
+    fn within(&self, currency: &str, tolerance: Decimal) -> bool {
+        let get = |sums: &rustc_hash::FxHashMap<rustledger_core::Currency, BigDecimal>| {
+            sums.get(currency).cloned().unwrap_or_default()
+        };
+        let difference = -get(&self.price.residuals) - get(&self.proceeds.residuals);
+        let allowance = get(&self.price.allowances) + get(&self.proceeds.allowances);
+        difference.abs() <= to_bigdecimal(tolerance) + allowance
+    }
+}
+
+/// Whether a posting not at cost counts as proceeds: Assets, Liabilities,
+/// Equity and Expenses, Income left out (the gain the check lets you elide).
+fn is_proceeds(roots: &PluginAccountTypes, account: &str) -> bool {
+    !roots.is_income(account) && (roots.is_balance_sheet(account) || roots.is_expense(account))
 }
 
 fn number(text: &str) -> Option<Decimal> {
@@ -147,10 +211,7 @@ impl NativePlugin for SellGainsPlugin {
                         break;
                     };
                     total_price.add(currency, -weight);
-                } else if !roots.is_income(&posting.account)
-                    && (roots.is_balance_sheet(&posting.account)
-                        || roots.is_expense(&posting.account))
-                {
+                } else if is_proceeds(roots, &posting.account) {
                     // Otherwise the posting's weight, Income left out.
                     let (weight, currency) = if let Some((price, kind, currency)) =
                         price_of(posting)
@@ -171,15 +232,16 @@ impl NativePlugin for SellGainsPlugin {
                 continue;
             }
 
-            let tolerances = match crate::convert::wrapper_to_directive_with(
-                wrapper,
-                input.options.use_total_cost_lot_matching,
-            ) {
-                Ok(rustledger_core::Directive::Transaction(t)) => {
-                    rustledger_booking::transaction_tolerances(&t, &tolerance_options)
-                }
-                _ => continue,
+            let Ok(rustledger_core::Directive::Transaction(t)) =
+                crate::convert::wrapper_to_directive_with(
+                    wrapper,
+                    input.options.use_total_cost_lot_matching,
+                )
+            else {
+                continue;
             };
+            let tolerances = rustledger_booking::transaction_tolerances(&t, &tolerance_options);
+            let mut exact = None;
             let mut remaining = total_proceeds.clone();
             let invalid = total_price.0.iter().any(|(currency, price_number)| {
                 // Twice the usual tolerance: rounding happens differently on
@@ -192,6 +254,9 @@ impl NativePlugin for SellGainsPlugin {
                 let proceeds = remaining.get(currency).unwrap_or(Decimal::ZERO);
                 remaining.0.retain(|(c, _)| c != currency);
                 (*price_number - proceeds).abs() > tolerance
+                    && !exact
+                        .get_or_insert_with(|| ExactComparison::new(&t, roots))
+                        .within(currency, tolerance)
             });
             if invalid || !remaining.0.is_empty() {
                 let mut difference = total_price.clone();

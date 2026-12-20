@@ -64,14 +64,14 @@ impl CashFlow {
 /// used by spreadsheet `XIRR` and beangrow.
 const DAYS_PER_YEAR: f64 = 365.0;
 /// A rate is accepted as a root when `|NPV|` is within this **fraction of the
-/// gross flow magnitude**. A relative tolerance is essential: a fixed absolute
-/// threshold is unreachable for a million-dollar portfolio (so the solver would
-/// spin) and trivially satisfied for a sub-cent one (so it would accept any
-/// rate as a "root").
+/// gross magnitude of the same-day-netted flows**. A relative tolerance is
+/// essential: a fixed absolute threshold is unreachable for a million-dollar
+/// portfolio (so the solver would spin) and trivially satisfied for a sub-cent
+/// one (so it would accept any rate as a "root"). There is deliberately no
+/// absolute floor: one (it was `1e-12`) accepted the solver's seed as the root
+/// of any series whose flows are that small (#3463). The netted gross is never
+/// zero, as a series whose every date nets to zero has no rate at all.
 const NPV_REL_TOLERANCE: f64 = 1e-9;
-/// Floor on the resolved absolute tolerance, so a near-zero gross magnitude
-/// can't drive it to 0.
-const NPV_ABS_FLOOR: f64 = 1e-12;
 /// Lower end of the root-search bracket: just above the `rate = -1` pole, so
 /// near-total-loss IRRs (down to ~-99.99999%) are still reachable.
 const RATE_LOWER_BOUND: f64 = -0.999_999_9;
@@ -102,7 +102,13 @@ thread_local! {
 ///   sale or terminal valuation — has no IRR);
 /// - every flow falls on the same day (no time elapses, so no annual rate is
 ///   defined — see below);
+/// - the flows of each day, netted, leave no sign change or a single day;
 /// - the result is non-finite.
+///
+/// Flows on the same day are netted before solving (#3463): NPV is the same
+/// either way, but a same-day deposit and withdrawal would otherwise inflate
+/// the gross magnitude the convergence tolerance is scaled to, until the
+/// solver's 10% seed passed for a root.
 ///
 /// The rate is a fraction (`0.10` = 10% per year). The day count is actual/365
 /// from the earliest flow date.
@@ -166,26 +172,41 @@ pub fn xirr(flows: &[CashFlow]) -> Option<f64> {
     let mut net_by_date: std::collections::BTreeMap<NaiveDate, Decimal> =
         std::collections::BTreeMap::new();
     for f in flows {
-        *net_by_date.entry(f.date).or_default() += f.amount;
+        let net = net_by_date.entry(f.date).or_default();
+        // A sum past `Decimal`'s range has no rate to report, not a panic.
+        *net = net.checked_add(f.amount)?;
     }
     if net_by_date.values().all(rust_decimal::Decimal::is_zero) {
+        return None;
+    }
+
+    // Solve on the netted flows (#3463). Netting can leave a single day (a
+    // wash beside one flow) or no sign change, neither of which has a rate.
+    net_by_date.retain(|_, net| !net.is_zero());
+    let netted_positive = net_by_date.values().any(Decimal::is_sign_positive);
+    let netted_negative = net_by_date.values().any(Decimal::is_sign_negative);
+    if net_by_date.len() < 2 || !(netted_positive && netted_negative) {
         return None;
     }
 
     // Reduce to (years-from-first-flow, amount) pairs once. A `Decimal` that
     // cannot be represented as `f64` propagates as `None` (no fabricated rate)
     // rather than being silently zeroed, which would corrupt the result.
-    let series: Vec<(f64, f64)> = flows
+    let series: Vec<(f64, f64)> = net_by_date
         .iter()
-        .map(|f| {
-            let days = f.date.since(origin).map_or(0, |span| span.get_days());
-            Some((f64::from(days) / DAYS_PER_YEAR, f.amount.to_f64()?))
+        .map(|(date, net)| {
+            let days = date.since(origin).map_or(0, |span| span.get_days());
+            Some((f64::from(days) / DAYS_PER_YEAR, net.to_f64()?))
         })
         .collect::<Option<Vec<_>>>()?;
 
-    // Relative tolerance scaled to the size of the flows (see NPV_REL_TOLERANCE).
+    // Relative tolerance scaled to the size of the netted flows (see
+    // NPV_REL_TOLERANCE): positive, as at least two netted flows are non-zero.
     let gross: f64 = series.iter().map(|&(_, a)| a.abs()).sum();
-    let tol = (gross * NPV_REL_TOLERANCE).max(NPV_ABS_FLOOR);
+    let tol = gross * NPV_REL_TOLERANCE;
+    if !(tol > 0.0 && tol.is_finite()) {
+        return None;
+    }
 
     // Both solvers self-verify: `newton` returns only a genuine root (its
     // stall branch re-checks NPV) or `None`; `brent` returns only a root proven
@@ -597,6 +618,81 @@ mod tests {
             ]),
             None
         );
+    }
+
+    #[test]
+    fn test_xirr_tiny_flows_solve_rather_than_return_the_seed() {
+        // #3463: flows below the old absolute NPV floor (1e-12) had |NPV| under
+        // it at every rate, so the 10% seed was returned as the root. Doubling
+        // over exactly 365 days is 100%, at any scale `Decimal` holds.
+        for unit in [dec!(0.00000000000001), dec!(0.0000000000000000000000000001)] {
+            let flows = [
+                CashFlow::new(d(2023, 1, 1), -unit),
+                CashFlow::new(d(2024, 1, 1), unit * dec!(2)),
+            ];
+            let r = xirr(&flows).unwrap_or_else(|| panic!("unit {unit}: expected a rate"));
+            assert!(approx(r, 1.0, 1e-9), "unit {unit}: expected 1.0, got {r}");
+        }
+    }
+
+    #[test]
+    fn test_xirr_same_day_wash_is_netted() {
+        // #3463: a same-day ±1e12 wash inflated the gross magnitude the
+        // tolerance is scaled to, until the 10% seed passed for the root of
+        // -1 / +2 a year apart (true rate 100%).
+        let flows = [
+            CashFlow::new(d(2023, 1, 1), dec!(-1)),
+            CashFlow::new(d(2023, 1, 1), dec!(1000000000000)),
+            CashFlow::new(d(2023, 1, 1), dec!(-1000000000000)),
+            CashFlow::new(d(2024, 1, 1), dec!(2)),
+        ];
+        let r = xirr(&flows).expect("the wash nets away");
+        assert!(approx(r, 1.0, 1e-9), "expected 1.0, got {r}");
+    }
+
+    #[test]
+    fn test_xirr_netting_leaves_one_day_is_none() {
+        // A wash on one day beside a single flow on another: after netting only
+        // one day is left, which has no rate (NPV is a non-zero constant).
+        let flows = [
+            CashFlow::new(d(2023, 1, 1), dec!(-5)),
+            CashFlow::new(d(2023, 1, 1), dec!(5)),
+            CashFlow::new(d(2024, 1, 1), dec!(2)),
+        ];
+        assert_eq!(xirr(&flows), None);
+        // Netting can remove the sign change too: -1 and +3 on one day, +2 later.
+        let flows = [
+            CashFlow::new(d(2023, 1, 1), dec!(-1)),
+            CashFlow::new(d(2023, 1, 1), dec!(3)),
+            CashFlow::new(d(2024, 1, 1), dec!(2)),
+        ];
+        assert_eq!(xirr(&flows), None);
+    }
+
+    #[test]
+    fn test_xirr_split_same_day_flows_match_reference() {
+        // The spreadsheet XIRR example (0.373362535) with its first outlay and a
+        // receipt each split into same-day pieces: netting must give the same
+        // rate as the unsplit series, at realistic magnitudes.
+        let flows = [
+            CashFlow::new(d(2008, 1, 1), dec!(-6000)),
+            CashFlow::new(d(2008, 1, 1), dec!(-4000)),
+            CashFlow::new(d(2008, 3, 1), dec!(2750)),
+            CashFlow::new(d(2008, 10, 30), dec!(5000)),
+            CashFlow::new(d(2008, 10, 30), dec!(-750)),
+            CashFlow::new(d(2009, 2, 15), dec!(3250)),
+            CashFlow::new(d(2009, 4, 1), dec!(2750)),
+        ];
+        let unsplit = [
+            CashFlow::new(d(2008, 1, 1), dec!(-10000)),
+            CashFlow::new(d(2008, 3, 1), dec!(2750)),
+            CashFlow::new(d(2008, 10, 30), dec!(4250)),
+            CashFlow::new(d(2009, 2, 15), dec!(3250)),
+            CashFlow::new(d(2009, 4, 1), dec!(2750)),
+        ];
+        let r = xirr(&flows).expect("has a rate");
+        assert!(approx(r, 0.373_362_5, 1e-5), "expected ~0.3734, got {r}");
+        assert_eq!(Some(r), xirr(&unsplit));
     }
 
     #[test]

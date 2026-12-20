@@ -674,6 +674,10 @@ pub(crate) struct PendingPostingError {
 /// pass/fail without re-deriving the balance from scratch.
 #[derive(Debug, Clone)]
 pub struct BalanceActual {
+    /// The source identity `(file_id, span)` of the asserted directive, when
+    /// validation received spanned input. It is the same location used to
+    /// anchor the check diagnostic.
+    pub source: Option<(u16, rustledger_core::Span)>,
     /// The `balance` directive's date.
     pub date: NaiveDate,
     /// The asserted account.
@@ -1336,7 +1340,7 @@ fn validate_phase_inner<D: ValidatableDirective>(
                 let before = errors.len();
                 // The `pad` and `balance` plugins' findings at a balance, as
                 // many times as each runs (raw mode, #3239).
-                validate_balance_late(state, bal, index, &mut errors);
+                validate_balance_late(state, bal, index, d.span_info(), &mut errors);
                 // A `balance` beancount's grammar discards (`1 USD ~ 0.1`,
                 // the tolerance after the currency) is checked nowhere
                 // there: its comparison here would be a finding about a
@@ -2572,6 +2576,39 @@ mod tests {
                 .iter()
                 .any(|e| e.code == ErrorCode::BalanceAssertionFailed)
         );
+    }
+
+    #[test]
+    fn test_balance_actual_retains_source_identity() {
+        let today = test_today();
+        let file_id = 7_u16;
+        let open = rustledger_core::Spanned::new(
+            Directive::Open(Open::new(date(2024, 1, 1), "Assets:Bank")),
+            rustledger_core::Span::new(0, 10),
+        )
+        .with_file_id(usize::from(file_id));
+        let span = rustledger_core::Span::new(11, 40);
+        let balance = rustledger_core::Spanned::new(
+            Directive::Balance(Balance::new(
+                date(2024, 1, 2),
+                "Assets:Bank",
+                Amount::new(dec!(1), "USD"),
+            )),
+            span,
+        )
+        .with_file_id(usize::from(file_id));
+        let directives = [open, balance];
+
+        let (session, _) = ValidationSession::new(ValidationOptions::default())
+            .run_early_spanned(&directives, today);
+        let (session, errors) = session.run_late_spanned(&directives, today);
+
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == ErrorCode::BalanceAssertionFailed)
+        );
+        assert_eq!(session.balance_actuals()[0].source, Some((file_id, span)));
     }
 
     /// #3239: without beancount's built-in plugins (raw mode) a balance is

@@ -3,7 +3,8 @@
 use anyhow::{Context, Result};
 use format_num_pattern::{CurrencySym, Locale, NumberFormat, NumberSymbols, fmt_to, parse_fmt};
 use rust_decimal::Decimal;
-use std::{fmt::Display, ops::Neg, str::FromStr};
+use rustledger_ops::categorize::RuleField;
+use std::{fmt::Display, ops::Neg};
 
 /// Configuration for an importer.
 ///
@@ -34,6 +35,32 @@ pub struct ImporterConfig {
 pub enum ImporterType {
     /// CSV file importer.
     Csv(CsvConfig),
+}
+
+/// How a case-insensitive account mapping compares its pattern.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "toml-config",
+    derive(serde::Deserialize),
+    serde(rename_all = "lowercase")
+)]
+pub enum MappingMode {
+    /// Match anywhere in the field.
+    #[default]
+    Contains,
+    /// Match the whole field.
+    Exact,
+}
+
+/// A CSV account mapping with explicit matching options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountMapping {
+    /// The same (pattern, account) pair as in [`CsvConfig::mappings`].
+    pub pattern_account: (String, String),
+    /// Which source text to match.
+    pub field: RuleField,
+    /// How to match the pattern.
+    pub mode: MappingMode,
 }
 
 /// Configuration specific to CSV imports.
@@ -79,6 +106,9 @@ pub struct CsvConfig {
     /// Patterns are matched case-insensitively against payee and narration fields.
     /// First match wins.
     pub mappings: Vec<(String, String)>,
+    /// Field-aware mappings, tried in order before `mappings`. A TOML table
+    /// with any non-default field or mode puts all entries here to preserve ties.
+    pub mapping_rules: Vec<AccountMapping>,
     /// Regex-based account mappings: pattern → account name.
     /// Patterns are compiled as case-insensitive regexes.
     pub regex_mappings: Vec<(String, String)>,
@@ -139,6 +169,7 @@ impl Default for CsvConfig {
             default_expense: None,
             default_income: None,
             mappings: Vec::new(),
+            mapping_rules: Vec::new(),
             regex_mappings: Vec::new(),
             use_merchant_dict: false,
             skip_zero_amounts: true,
@@ -227,34 +258,253 @@ pub enum AmountFormat {
 
 // Do not replace with `format_num_pattern::parse_sym` (`core::parse_sym` before 1.0): its `clean_num` strips post-decimal
 // leading zeros, so "0.00" fails and "0.01" silently parses as 0.1. See issue #972.
-fn parse_with_symbols(s: &str, sym: &NumberSymbols) -> Result<Decimal, rust_decimal::Error> {
-    let mut buf = String::with_capacity(s.len());
-    for c in s.chars() {
+//
+// A strict reader (#3459): an amount cell is, in order, an optional sign and
+// currency symbol, the number, and an optional currency symbol and sign
+// (whitespace anywhere between them), or that inside parentheses for a
+// negative. Anything else is an error, never dropped: dropping characters it
+// did not recognize read the decimal-comma `"12,34"` as 1234 and `1x2` as 12.
+//
+// - At most one sign: `-`, U+2212, the locale's minus or `+`, leading or
+//   trailing. Parentheses (and a `DR`/`CR` marker, see `AmountFormat::parse`)
+//   are a sign too, so `(-3)` is refused rather than read as 3.
+// - Grouping separators (the locale's, `,` for a locale without one, any
+//   space for a locale that groups with a space, either apostrophe for one
+//   that groups with an apostrophe) only between digits of the integer
+//   part, in groups of three after the first (one to three digits), or the
+//   Indian lakh grouping (`1,23,456`: groups of two, then three).
+// - At most one currency symbol: the locale's own, a common symbol (`$`,
+//   `€`, `CHF`, ...; see `CURRENCY_SYMBOLS`), or a three-letter ISO 4217
+//   style code (`USD`, `XDR`).
+// - Exact: a number `Decimal` cannot hold (more than 28 decimal places, or
+//   out of range) is refused rather than rounded.
+fn parse_with_symbols(cell: &str, sym: &NumberSymbols) -> Result<Decimal> {
+    let cell = cell.trim();
+    let (inner, parens) = match cell.strip_prefix('(').and_then(|c| c.strip_suffix(')')) {
+        Some(inner) => (inner, true),
+        None => (cell, false),
+    };
+    let chars: Vec<char> = inner.chars().collect();
+    let mut i = 0;
+    let mut negative = parens;
+    let mut signed = parens;
+    let mut currency = false;
+
+    // An optional sign and currency symbol, in either order, before and after
+    // the number.
+    let mut affixes = |i: &mut usize| -> Result<()> {
+        loop {
+            while chars.get(*i).is_some_and(|c| c.is_whitespace()) {
+                *i += 1;
+            }
+            let Some(&c) = chars.get(*i) else {
+                return Ok(());
+            };
+            if is_minus(c, sym) || c == '+' {
+                if signed {
+                    anyhow::bail!("more than one sign");
+                }
+                signed = true;
+                negative = is_minus(c, sym);
+                *i += 1;
+            } else if let Some(len) = currency_symbol_len(&chars[*i..], sym) {
+                if currency {
+                    anyhow::bail!("more than one currency symbol");
+                }
+                currency = true;
+                *i += len;
+            } else {
+                return Ok(());
+            }
+        }
+    };
+
+    affixes(&mut i)?;
+
+    // The integer part, its digit groups as written.
+    let mut groups: Vec<usize> = vec![0];
+    let mut digits = String::new();
+    while let Some(&c) = chars.get(i) {
+        let last = groups.len() - 1;
         if c.is_ascii_digit() {
-            buf.push(c);
-        } else if c == sym.negative_sym || c == '-' {
-            // Always accept ASCII '-' even if the locale's negative_sym differs (e.g. U+2212): otherwise the sign silently flips.
-            buf.push('-');
-        } else if c == sym.decimal_sep {
-            buf.push('.');
-        } else if c == sym.exponent_lower_sym || c == sym.exponent_upper_sym {
-            buf.push('e');
+            digits.push(c);
+            groups[last] += 1;
+        } else if groups[last] > 0
+            && is_group_separator(c, sym)
+            && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+        {
+            groups.push(0);
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let int_digits = digits.len();
+    if groups.len() > 1 && !well_grouped(&groups) {
+        anyhow::bail!(
+            "digit grouping is not in groups of three (a decimal separator other \
+             than {:?}? set amount_locale)",
+            sym.decimal_sep
+        );
+    }
+    let mut scale = 0usize;
+    if chars.get(i) == Some(&sym.decimal_sep) {
+        i += 1;
+        digits.push('.');
+        while let Some(&c) = chars.get(i).filter(|c| c.is_ascii_digit()) {
+            digits.push(c);
+            scale += 1;
+            i += 1;
         }
     }
-    Decimal::from_str(&buf)
+    if int_digits + scale == 0 {
+        match chars.get(i) {
+            Some(c) => anyhow::bail!("unexpected character {c:?}"),
+            None => anyhow::bail!("no digits"),
+        }
+    }
+    let mut exponent: i64 = 0;
+    if chars
+        .get(i)
+        .is_some_and(|&c| c == sym.exponent_lower_sym || c == sym.exponent_upper_sym)
+    {
+        // An exponent only when digits follow (`1e3`, `1E-2`); otherwise the
+        // letter starts a currency code (`5EUR`).
+        let mut j = i + 1;
+        let exp_negative = matches!(chars.get(j), Some('-' | '\u{2212}'));
+        if matches!(chars.get(j), Some('-' | '+' | '\u{2212}')) {
+            j += 1;
+        }
+        let start = j;
+        while chars.get(j).is_some_and(char::is_ascii_digit) {
+            j += 1;
+        }
+        if j > start {
+            let text: String = chars[start..j].iter().collect();
+            let magnitude: i64 = text
+                .parse()
+                .ok()
+                .filter(|e| *e <= 28 + 29)
+                .context("exponent out of range")?;
+            exponent = if exp_negative { -magnitude } else { magnitude };
+            i = j;
+        }
+    }
+
+    affixes(&mut i)?;
+    if let Some(c) = chars.get(i) {
+        anyhow::bail!("unexpected character {c:?}");
+    }
+
+    // Trailing zeros past what `Decimal` holds do not change the value.
+    if scale > 28 {
+        let trimmed = digits.trim_end_matches('0');
+        let keep = trimmed.len().max(digits.len() - (scale - 28));
+        digits.truncate(keep);
+    }
+    let mut value = Decimal::from_str_exact(&digits)
+        .map_err(|e| anyhow::anyhow!("not exactly representable: {e}"))?;
+    if exponent < 0 {
+        let scale = value.scale() + u32::try_from(-exponent).unwrap_or(u32::MAX);
+        value
+            .set_scale(scale)
+            .map_err(|_| anyhow::anyhow!("not exactly representable: too many decimal places"))?;
+    } else {
+        for _ in 0..exponent {
+            value = value
+                .checked_mul(Decimal::TEN)
+                .context("not exactly representable: out of range")?;
+        }
+    }
+    Ok(if negative { value.neg() } else { value })
+}
+
+/// Common currency symbols an amount cell may carry beside its number,
+/// longest first so `US$` is not read as `US` and `$`. The locale's own
+/// symbol and three-letter codes are recognized as well
+/// (`currency_symbol_len`).
+const CURRENCY_SYMBOLS: &[&str] = &[
+    "US$", "NZ$", "HK$", "R$", "A$", "C$", "S$", "kr.", "Fr.", "kr", "zł", "Kč", "Ft", "$", "€",
+    "£", "¥", "￥", "₹", "₩", "₽", "₺", "₪", "฿", "₫", "₴", "₦", "₱", "¢", "₡", "₲", "₵", "₸", "₼",
+    "₾", "₿", "元", "円",
+];
+
+/// The length in chars of the currency symbol `chars` starts with, if any.
+fn currency_symbol_len(chars: &[char], sym: &NumberSymbols) -> Option<usize> {
+    let starts_with = |s: &str| {
+        let n = s.chars().count();
+        (n > 0 && chars.len() >= n && chars.iter().take(n).copied().eq(s.chars())).then_some(n)
+    };
+    if let Some(n) = starts_with(sym.currency_sym.as_str().trim()) {
+        return Some(n);
+    }
+    if let Some(n) = CURRENCY_SYMBOLS.iter().find_map(|s| starts_with(s)) {
+        return Some(n);
+    }
+    // A three-letter code: `USD`, `CHF`, `XDR`.
+    let code = chars.len() >= 3
+        && chars[..3].iter().all(char::is_ascii_uppercase)
+        && !chars.get(3).is_some_and(|c| c.is_alphabetic());
+    code.then_some(3)
+}
+
+/// A minus sign: ASCII `-`, U+2212, or the locale's. ASCII '-' is always
+/// read, even where the locale's minus differs: otherwise the sign silently
+/// flips.
+const fn is_minus(c: char, sym: &NumberSymbols) -> bool {
+    c == '-' || c == '\u{2212}' || c == sym.negative_sym
+}
+
+/// A grouping separator in `sym`'s locale: its own (`,` when it has none, `.`
+/// when its decimal separator is `,`), any space when it groups with a space
+/// (exports write a plain, a no-break or a narrow no-break space
+/// interchangeably), and either apostrophe when it groups with one.
+fn is_group_separator(c: char, sym: &NumberSymbols) -> bool {
+    let grp = sym
+        .decimal_grp
+        .unwrap_or(if sym.decimal_sep == ',' { '.' } else { ',' });
+    if c == sym.decimal_sep {
+        return false;
+    }
+    c == grp
+        || (grp.is_whitespace() && c.is_whitespace())
+        || (matches!(grp, '\'' | '\u{2019}') && matches!(c, '\'' | '\u{2019}'))
+}
+
+/// Digit groups as written are well formed: the first of one to three
+/// digits, the rest three each, or the Indian lakh grouping (two each, the
+/// last three).
+fn well_grouped(groups: &[usize]) -> bool {
+    let Some((first, rest)) = groups.split_first() else {
+        return true;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return true;
+    };
+    let lakh = !middle.is_empty() && middle.iter().all(|g| *g == 2);
+    let thousands = middle.iter().all(|g| *g == 3);
+    *last == 3 && ((thousands && (1..=3).contains(first)) || (lakh && (1..=2).contains(first)))
 }
 
 impl AmountFormat {
     /// Attempt to parse a string using the given format.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cell is not exactly one number: anything
+    /// left over, digit groups that are not three digits, more than one sign
+    /// (a minus inside parentheses or beside a `DR`/`CR` marker), or a value
+    /// `Decimal` cannot hold without rounding (#3459).
     pub fn parse(&self, amount: &str) -> Result<Decimal> {
         let trimmed = amount.trim();
 
         // DR/CR accounting suffix (e.g. "5.00 DR" debit → negative, "5.00 CR"
         // credit → positive), used by some bank exports. Without this the
-        // numeric parser silently drops the letters, so a debit would import
-        // with the wrong (positive) sign. Case-insensitive; strip the marker
-        // and force the sign on the magnitude, reusing the normal number
-        // parsing (locale, parens, trailing-minus) for the remainder.
+        // numeric parser would refuse the letters, or (before #3459) drop
+        // them and import a debit with the wrong (positive) sign.
+        // Case-insensitive; the marker is the sign, so the remainder must
+        // carry none of its own: `-3 CR` is two signs that disagree, and
+        // refused rather than guessed (#3459).
         let upper = trimmed.to_ascii_uppercase();
         for (suffix, negative) in [("DR", true), ("CR", false)] {
             // Only treat DR/CR as the accounting marker when it stands alone —
@@ -268,10 +518,23 @@ impl AmountFormat {
                     .is_some_and(|c| c.is_ascii_digit() || c.is_whitespace())
             {
                 let body = &trimmed[..trimmed.len() - suffix.len()];
-                let magnitude = self.parse(body)?.abs();
+                if body
+                    .chars()
+                    .any(|c| matches!(c, '-' | '+' | '\u{2212}' | '(' | ')'))
+                {
+                    anyhow::bail!("a sign as well as a {suffix} marker");
+                }
+                let magnitude = self.parse(body)?;
                 return Ok(if negative { -magnitude } else { magnitude });
             }
         }
+
+        let number_format = match self {
+            Self::Symbols(number_symbols) => {
+                return parse_with_symbols(trimmed, number_symbols).context("not a number");
+            }
+            Self::Format(number_format) => number_format,
+        };
 
         // Trailing-minus negative convention ("50.00-"), emitted by some bank
         // and mainframe CSV exports. Strip the trailing sign and negate after
@@ -297,32 +560,25 @@ impl AmountFormat {
             }
         }
 
-        let value: Decimal = match self {
-            Self::Symbols(number_symbols) => parse_with_symbols(to_parse, number_symbols)
-                .with_context(|| {
-                    format!(
-                        "not a number with decimal separator {:?}",
-                        number_symbols.decimal_sep
-                    )
-                })?,
-            // A pattern must match the whole cell (format_num_pattern 1.0;
-            // 0.9 ignored whatever followed the pattern). Retry without
-            // trailing whitespace, so `"5.00 "` and the `"5.00 "` left by
-            // stripping a ` DR` marker still read, while a pattern whose
-            // trailing places take spaces (`0.00##`) still sees them.
-            Self::Format(number_format) => parse_fmt(to_parse, number_format)
-                .or_else(|e| {
-                    let trimmed = to_parse.trim_end();
-                    if trimmed.len() < to_parse.len() {
-                        parse_fmt(trimmed, number_format)
-                    } else {
-                        Err(e)
-                    }
-                })
-                .with_context(|| {
-                    format!("does not match amount_format {number_format} (it must cover the whole cell)")
-                })?,
-        };
+        // A pattern must match the whole cell (format_num_pattern 1.0;
+        // 0.9 ignored whatever followed the pattern). Retry without
+        // trailing whitespace, so `"5.00 "` and the `"5.00 "` left by
+        // stripping a ` DR` marker still read, while a pattern whose
+        // trailing places take spaces (`0.00##`) still sees them.
+        let value: Decimal = parse_fmt(to_parse, number_format)
+            .or_else(|e| {
+                let trimmed = to_parse.trim_end();
+                if trimmed.len() < to_parse.len() {
+                    parse_fmt(trimmed, number_format)
+                } else {
+                    Err(e)
+                }
+            })
+            .with_context(|| {
+                format!(
+                    "does not match amount_format {number_format} (it must cover the whole cell)"
+                )
+            })?;
 
         // Parens negation and trailing-minus are mutually exclusive (the latter
         // excludes a leading '('), so either one negates the parsed magnitude.
@@ -608,6 +864,12 @@ impl CsvConfigBuilder {
         self
     }
 
+    /// Set field-aware mappings, in first-match order.
+    pub fn mapping_rules(mut self, rules: Vec<AccountMapping>) -> Self {
+        self.config.mapping_rules = rules;
+        self
+    }
+
     /// Set regex-based account mappings: pattern → account name.
     pub fn regex_mappings(mut self, mappings: Vec<(String, String)>) -> Self {
         self.config.regex_mappings = mappings;
@@ -655,6 +917,7 @@ impl Default for CsvConfigBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     // ========== CsvConfig Default Tests ==========
 
@@ -1034,11 +1297,11 @@ mod tests {
             f.parse("1,234.56 DR").unwrap(),
             Decimal::from_str("-1234.56").unwrap()
         );
-        // DR forces negative even if the magnitude is written negative.
-        assert_eq!(
-            f.parse("-5.00 DR").unwrap(),
-            Decimal::from_str("-5.00").unwrap()
-        );
+        // A marker and a sign of its own are two signs: refused, even when
+        // they agree, rather than one silently overriding the other (#3459).
+        assert!(f.parse("-5.00 DR").is_err());
+        assert!(f.parse("-3 CR").is_err());
+        assert!(f.parse("(3) CR").is_err());
         // A currency code that merely ends in DR/CR letters (preceded by a
         // letter, not a digit/space) is NOT the marker — it parses positive,
         // not sign-flipped. e.g. XDR (IMF SDR), SCR (Seychelles rupee).
@@ -1081,10 +1344,126 @@ mod tests {
 
     #[test]
     fn parse_default_drops_currency_symbols_and_grouping() {
-        // POSIX symbols set decimal_sep='.', positive_sym=' '. Group separator and
-        // any unrecognized chars (currency, whitespace) are silently dropped.
+        // POSIX symbols set decimal_sep='.' and no grouping, so `,` groups.
+        // A known currency symbol and well-formed grouping are dropped.
         let v = AmountFormat::default().parse("$1,234.56").unwrap();
         assert_eq!(v, Decimal::from_str("1234.56").unwrap());
+    }
+
+    /// The cells of #3459, each of which used to import as another number.
+    #[test]
+    fn test_parse_with_symbols_rejects_malformed_numbers() {
+        let f = AmountFormat::default();
+        for cell in [
+            "12,34",
+            "1x2",
+            "1.2,3",
+            "(-3)",
+            "-3 CR",
+            "1.00000000000000000000000000001",
+            "1-2",
+            "1.2.3",
+            ",5",
+            "1,2,3",
+            "1,,234",
+            "1,234,",
+            "12,34,5678",
+            "--5",
+            "-+5",
+            "-5-",
+            "$5 \u{20AC}",
+            "\u{2212}5-",
+            "5 apples",
+            "(5",
+            "5)",
+            "-(5)",
+            "1.234,56",
+            "99999999999999999999999999999",
+            "1e-40",
+        ] {
+            assert!(
+                f.parse(cell).is_err(),
+                "{cell:?} parsed as {:?}",
+                f.parse(cell)
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_with_symbols_accepts_well_formed_numbers() {
+        let f = AmountFormat::default();
+        for (cell, want) in [
+            ("1,234", "1234"),
+            ("12,345,678.90", "12345678.90"),
+            ("1,23,456.78", "123456.78"),
+            ("-1,234.56", "-1234.56"),
+            ("+5", "5"),
+            ("1,234.56-", "-1234.56"),
+            ("(1,234.56)", "-1234.56"),
+            ("($5.00)", "-5.00"),
+            ("$-5.00", "-5.00"),
+            ("-$5.00", "-5.00"),
+            ("\u{2212}5", "-5"),
+            ("5.00 USD", "5.00"),
+            ("USD 5.00", "5.00"),
+            ("5EUR", "5"),
+            ("\u{20AC} 5", "5"),
+            ("100 XDR", "100"),
+            ("5.", "5"),
+            (".5", "0.5"),
+            ("1e3", "1000"),
+            ("1E-2", "0.01"),
+            (
+                "9999999999999999999999999999",
+                "9999999999999999999999999999",
+            ),
+            (
+                "0.0000000000000000000000000001",
+                "0.0000000000000000000000000001",
+            ),
+            // Trailing zeros past 28 places do not change the value.
+            (
+                "1.000000000000000000000000000000",
+                "1.0000000000000000000000000000",
+            ),
+        ] {
+            let got = f
+                .parse(cell)
+                .unwrap_or_else(|e| panic!("{cell:?} rejected: {e:#}"));
+            let want = Decimal::from_str(want).unwrap();
+            assert_eq!((got, got.scale()), (want, want.scale()), "{cell:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_with_symbols_locale_grouping() {
+        // de_DE: '.' groups, ',' is the decimal separator.
+        let de = AmountFormat::Symbols(NumberSymbols::monetary(Locale::de_DE));
+        assert_eq!(
+            de.parse("1.234,56").unwrap(),
+            Decimal::from_str("1234.56").unwrap()
+        );
+        assert_eq!(
+            de.parse("12,34").unwrap(),
+            Decimal::from_str("12.34").unwrap()
+        );
+        assert!(de.parse("1.23,4").is_err());
+        assert!(de.parse("1,234.56").is_err());
+        // A locale that groups with a space takes any space between groups.
+        let fr = AmountFormat::Symbols(NumberSymbols::monetary(Locale::fr_FR));
+        for cell in [
+            "1 234,56",
+            "1\u{A0}234,56",
+            "1\u{202F}234,56",
+            "1 234,56 \u{20AC}",
+        ] {
+            assert_eq!(
+                fr.parse(cell).unwrap(),
+                Decimal::from_str("1234.56").unwrap(),
+                "{cell:?}"
+            );
+        }
+        assert!(fr.parse("12 34").is_err());
     }
 
     #[test]

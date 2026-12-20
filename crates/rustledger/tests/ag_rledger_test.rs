@@ -397,6 +397,76 @@ fn test_build_report_args_file_after_report_name() {
     assert!(after["result"]["data"].is_array(), "{after}");
 }
 
+const NETWORTH_PERIOD_LEDGER: &str = r#"2024-01-01 open Assets:Cash USD
+2024-01-01 open Equity:Opening USD
+2024-01-02 * "January"
+  Assets:Cash 1 USD
+  Equity:Opening -1 USD
+2024-02-02 * "February"
+  Assets:Cash 1 USD
+  Equity:Opening -1 USD
+"#;
+
+#[test]
+fn report_networth_rejects_unknown_period() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(tmp.path(), "networth.beancount", NETWORTH_PERIOD_LEDGER);
+    let (code, envelope) = run(&[
+        "report",
+        "networth",
+        file.to_str().unwrap(),
+        "--period",
+        "quarterly",
+    ]);
+
+    assert_ne!(code, 0, "{envelope}");
+    assert_eq!(envelope["ok"], false, "{envelope}");
+    assert!(
+        envelope
+            .to_string()
+            .contains("daily, weekly, monthly, yearly"),
+        "{envelope}"
+    );
+}
+
+#[test]
+fn report_networth_accepts_all_documented_periods() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(tmp.path(), "networth.beancount", NETWORTH_PERIOD_LEDGER);
+
+    for period in ["daily", "weekly", "monthly", "yearly"] {
+        let (code, envelope) = run(&[
+            "report",
+            "networth",
+            file.to_str().unwrap(),
+            "--period",
+            period,
+            "--format",
+            "csv",
+        ]);
+        assert_eq!(code, 0, "{period}: {envelope}");
+        assert_eq!(envelope["ok"], true, "{period}: {envelope}");
+    }
+}
+
+#[test]
+fn report_networth_defaults_to_monthly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(tmp.path(), "networth.beancount", NETWORTH_PERIOD_LEDGER);
+    let (code, envelope) = run(&[
+        "report",
+        "networth",
+        file.to_str().unwrap(),
+        "--format",
+        "csv",
+    ]);
+
+    assert_eq!(code, 0, "{envelope}");
+    let stdout = envelope["result"]["stdout"].as_str().unwrap_or_default();
+    assert!(stdout.contains("2024-01"), "{envelope}");
+    assert!(stdout.contains("2024-02"), "{envelope}");
+}
+
 #[test]
 fn report_balances_returns_json_data() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1215,7 +1285,7 @@ mod plugin_budget {
             r#"(module
                 (memory (export "memory") 1)
                 (func (export "alloc") (param i32) (result i32) i32.const 0)
-                (func (export "__rustledger_abi_version") (result i32) i32.const 3)
+                (func (export "__rustledger_abi_version") (result i32) i32.const 4)
                 (func (export "process") (param i32 i32) (result i64) (local $n i32)
                     {process_body}))"#
         );
@@ -1407,12 +1477,88 @@ fn assert_warnings(
     let printed = rledger_stderr(dir, args, env);
     for w in envelope_warnings(&envelope) {
         let message = w["message"].as_str().expect("a warning has a message");
+        // A skipped row is one record here and part of one summary line
+        // there (`note: skipped 3 zero-amount rows (...)`), which
+        // `extract_row_outcomes_are_per_row_records` checks.
+        if w["code"]
+            .as_str()
+            .and_then(rustledger_importer::ImportCode::from_code)
+            .is_some_and(|c| c.status() == rustledger_importer::ImportStatus::Skipped)
+        {
+            continue;
+        }
         assert!(
             printed.contains(message),
             "{args:?}: rledger does not print {message:?}:\n{printed}"
         );
     }
     envelope
+}
+
+/// #3398: every row the importer skipped or could not read is its own
+/// record, with the row's code, file and physical line, where `rledger`
+/// prints one note per reason. The importer's warnings used to share one
+/// `IMPORTER_WARNING` code, and the skipped rows were not reported at all.
+#[test]
+fn extract_row_outcomes_are_per_row_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let csv = write_fixture(
+        dir,
+        "bank.csv",
+        "Date,Description,Amount\n2024-01-02,Coffee,-4.50\n2024-01-03,Waived,0.00\n\
+         ,Total,-4.50\n2024-01-04,Refund,0\nbad,Tea,-2.00\n",
+    );
+    let csv_path = csv.to_str().unwrap();
+    let args = [
+        "extract",
+        csv_path,
+        "--account",
+        "Assets:Bank",
+        "--currency",
+        "USD",
+    ];
+    let env = assert_warnings(
+        dir,
+        &args,
+        &[],
+        &["ZERO_AMOUNT", "ZERO_AMOUNT", "BLANK_DATE", "INVALID_DATE"],
+    );
+    let records: Vec<(String, u64, String)> = envelope_warnings(&env)
+        .iter()
+        .map(|w| {
+            (
+                w["file"]
+                    .as_str()
+                    .expect("a row's record names the file")
+                    .to_string(),
+                w["line"].as_u64().expect("and the row's line"),
+                w["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let lines: Vec<u64> = records.iter().map(|(_, line, _)| *line).collect();
+    assert_eq!(lines, [3, 5, 4, 6], "{env}");
+    assert!(records.iter().all(|(file, _, _)| file == csv_path), "{env}");
+    assert!(records[0].2.starts_with("Row 2: "), "{env}");
+
+    // `rledger` prints one note per reason, naming the rows, and the row it
+    // could not read as a warning of its own.
+    let printed = rledger_stderr(dir, &args, &[]);
+    assert!(
+        printed.contains(
+            "note: skipped 2 zero-amount rows (2, 4); --include-zero-amounts keeps them\n"
+        ),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("note: skipped 1 row with a blank date (3)\n"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("warning: Row 5: failed to parse date"),
+        "{printed}"
+    );
 }
 
 /// #2566: `extract` and `price` warnings were prose in `result.stderr`. They
@@ -1449,11 +1595,7 @@ fn extract_and_price_warnings_are_coded_records() {
             existing,
         ],
         &[],
-        &[
-            "IMPORTER_WARNING",
-            "DUPLICATES_SKIPPED",
-            "DUPLICATE_SKIPPED",
-        ],
+        &["INVALID_AMOUNT", "DUPLICATES_SKIPPED", "DUPLICATE_SKIPPED"],
     );
     let warnings = envelope_warnings(&env);
     assert!(
@@ -1486,7 +1628,7 @@ fn extract_and_price_warnings_are_coded_records() {
             existing,
         ],
         &[],
-        &["CURRENCY_NOT_ALLOWED", "IMPORTER_WARNING"],
+        &["CURRENCY_NOT_ALLOWED", "INVALID_AMOUNT"],
     );
     assert_eq!(
         envelope_warnings(&env)[0]["account"],
@@ -1544,6 +1686,38 @@ fn extract_and_price_warnings_are_coded_records() {
         &[],
     );
     assert_eq!(code, 0, "a refused fetch is a warning, exit 0");
+
+    let (code, env, _) = run_in_with(
+        dir,
+        &[
+            "price",
+            "AAPL",
+            "--source-cmd",
+            "sh -c 'exit 1' sh",
+            "--fail-on-fetch-error",
+        ],
+        &[],
+    );
+    assert_eq!(code, 1, "{env}");
+    assert_eq!(env["ok"], true, "fetch failure is a warning result: {env}");
+    assert_eq!(env["exit_code"], 1, "{env}");
+
+    let (code, env, _) = run_in_with(
+        dir,
+        &[
+            "price",
+            "AAPL",
+            "--date",
+            "notadate",
+            "--fail-on-fetch-error",
+        ],
+        &[],
+    );
+    // ag-rledger uses exit 1 for command errors; its envelope distinguishes
+    // those from answered results such as PRICE_FETCH_FAILED above.
+    assert_eq!(code, 1, "{env}");
+    assert_eq!(env["ok"], false, "{env}");
+    assert_eq!(env["error"]["code"], "COMMAND_FAILED", "{env}");
 }
 
 /// #2566: an `importers.toml` that does not parse costs the run its payee

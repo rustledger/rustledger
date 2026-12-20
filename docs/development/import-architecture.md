@@ -1521,8 +1521,10 @@ pub struct TransactionFingerprint {
 > **Status: not implemented as specified.** `ImportedTransaction` does not
 > exist, and neither `source_id` nor `raw_data` exists anywhere in the codebase.
 > The importer trait returns `rustledger_importer::ImportResult`
-> (`directives: Vec<Directive>` plus `warnings: Vec<String>`), which is what the
-> `rledger extract` path uses.
+> (`directives: Vec<Directive>`, the parallel `sources: Vec<Option<SourceRef>>`
+> naming each one's input row, and coded `diagnostics: Vec<ImportDiagnostic>`
+> for the rows skipped or rejected, #3398), which is what the `rledger extract`
+> path uses.
 >
 > Confidence and fingerprints *do* exist, but on a parallel type rather than as
 > fields on a transaction struct: `EnrichedImportResult` pairs each directive

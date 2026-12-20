@@ -150,17 +150,32 @@ pub(super) fn compute_posting_cost(
     )
 }
 
-/// `#balances.discrepancy` values keyed by `(date, account, currency,
-/// asserted)`; see [`Executor::set_balance_discrepancies`].
-type DiscrepancyMap = FxHashMap<
-    (
-        rustledger_core::NaiveDate,
-        String,
-        String,
-        rustledger_core::Decimal,
-    ),
-    Amount,
->;
+/// The former `#balances.discrepancy` key, retained when an assertion has no
+/// source identity or multiple assertions share one source location.
+type DiscrepancyValueKey = (
+    rustledger_core::NaiveDate,
+    String,
+    String,
+    rustledger_core::Decimal,
+);
+
+/// A directive's source identity for `#balances.discrepancy`: its file and the
+/// start of its span. Both sides of the lookup (the loader's discrepancies and
+/// the `#balances` rows) key through this one function, so they cannot drift.
+pub(super) const fn source_key(file_id: u16, span: rustledger_core::Span) -> SourceKey {
+    (file_id, span.start())
+}
+
+/// See [`source_key`].
+pub(super) type SourceKey = (u16, usize);
+
+/// The lookup for `#balances.discrepancy`: a unique source location wins;
+/// the former value key covers unspanned or ambiguous assertions.
+#[derive(Default)]
+struct DiscrepancyMap {
+    by_source: FxHashMap<SourceKey, Option<Amount>>,
+    by_value: FxHashMap<DiscrepancyValueKey, Amount>,
+}
 
 /// A deferred computation of a ledger's balance discrepancies.
 type LazyDiscrepancies<'a> =
@@ -306,25 +321,35 @@ fn location_in(source_map: &SourceMap, file_id: u16, span_start: usize) -> Optio
     })
 }
 
-/// Key a list of discrepancies the way [`Executor::set_balance_discrepancies`]
-/// does.
+/// Key discrepancies by source where unambiguous and retain the former
+/// value-based lookup for unspanned or colliding source locations.
 fn discrepancy_map(
     discrepancies: impl IntoIterator<Item = rustledger_loader::BalanceDiscrepancy>,
 ) -> DiscrepancyMap {
-    discrepancies
-        .into_iter()
-        .map(|d| {
+    let mut result = DiscrepancyMap::default();
+    for discrepancy in discrepancies {
+        let amount = discrepancy.amount;
+        result.by_value.insert(
             (
-                (
-                    d.date,
-                    d.account.to_string(),
-                    d.amount.currency.to_string(),
-                    d.asserted,
-                ),
-                d.amount,
-            )
-        })
-        .collect()
+                discrepancy.date,
+                discrepancy.account.to_string(),
+                amount.currency.to_string(),
+                discrepancy.asserted,
+            ),
+            amount.clone(),
+        );
+        if let Some(source) = discrepancy.source {
+            match result.by_source.entry(source_key(source.0, source.1)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(Some(amount));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    slot.insert(None);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Query executor.
@@ -340,8 +365,6 @@ pub struct Executor<'a> {
     price_db: std::sync::OnceLock<crate::price::PriceDatabase>,
     /// Target currency for `VALUE()` conversions.
     target_currency: Option<String>,
-    /// Query date for price lookups (defaults to today).
-    query_date: rustledger_core::NaiveDate,
     /// Config-aware account-type classifier (honors `name_*` renames).
     /// `POSSIGN` and `ACCOUNT_SORTKEY` must classify against this — hardcoded
     /// roots diverge from beanquery on renamed ledgers (L5). Defaults to
@@ -392,29 +415,16 @@ pub struct Executor<'a> {
     /// In-memory tables created by CREATE TABLE.
     tables: CreatedTables,
     /// The difference the balance checker computed for each FAILING assertion,
-    /// keyed by `(date, account, currency, asserted)`. Backs
+    /// keyed by a unique source identity with a value-key fallback. Backs
     /// `#balances.discrepancy`.
-    ///
-    /// The asserted amount is part of the key because the other three do not
-    /// identify an assertion: a ledger may assert the same account and
-    /// currency twice on one date, and those rows can fail differently.
-    /// Keying without it made both rows report the second one's difference.
     ///
     /// Supplied by the host rather than computed here: the value belongs to
     /// the checker, and re-deriving it in the query layer would be a second
     /// implementation of balance accumulation AND of the tolerance rule that
     /// decides whether an assertion failed at all. A host that did not
     /// validate supplies nothing, and the column reports NULL rather than a
-    /// wrong number (#2180).
-    balance_discrepancies: FxHashMap<
-        (
-            rustledger_core::NaiveDate,
-            String,
-            String,
-            rustledger_core::Decimal,
-        ),
-        Amount,
-    >,
+    /// wrong number (#2180, #3433).
+    balance_discrepancies: DiscrepancyMap,
     /// Computes [`Self::balance_discrepancies`] on demand, for a host that
     /// loaded without validation: called at most once, and only when a query
     /// reads `#balances.discrepancy`, so a query that does not pays nothing
@@ -809,7 +819,6 @@ impl<'a> Executor<'a> {
             spanned_directives: None,
             price_db: std::sync::OnceLock::new(),
             target_currency: None,
-            query_date: jiff::ZonedDateTime::now().date(),
             account_types: rustledger_core::AccountTypes::default(),
             booking_method: rustledger_core::BookingMethod::Strict,
             summary_accounts: SummaryAccounts::default(),
@@ -820,7 +829,7 @@ impl<'a> Executor<'a> {
             source_locations: std::sync::OnceLock::new(),
             source_map: None,
             tables: CreatedTables::default(),
-            balance_discrepancies: FxHashMap::default(),
+            balance_discrepancies: DiscrepancyMap::default(),
             lazy_balance_discrepancies: None,
             lazy_discrepancy_cache: std::sync::OnceLock::new(),
         }
@@ -874,7 +883,8 @@ impl<'a> Executor<'a> {
     }
 
     /// Supply the balance checker's computed differences, one per FAILING
-    /// assertion, keyed by `(date, account, currency, asserted_number)`.
+    /// assertion. A unique source identity is preferred; unspanned or
+    /// colliding locations use the former value-based key.
     ///
     /// Backs `#balances.discrepancy`. Pass only failures: a passing assertion
     /// has no discrepancy, and beancount likewise leaves `diff_amount` unset
@@ -883,22 +893,9 @@ impl<'a> Executor<'a> {
     /// schema matching bean-query's rather than a missing column (#2180).
     pub fn set_balance_discrepancies(
         &mut self,
-        discrepancies: impl IntoIterator<
-            Item = (
-                rustledger_core::NaiveDate,
-                String,
-                String,
-                rustledger_core::Decimal,
-                Amount,
-            ),
-        >,
+        discrepancies: impl IntoIterator<Item = rustledger_loader::BalanceDiscrepancy>,
     ) {
-        self.balance_discrepancies = discrepancies
-            .into_iter()
-            .map(|(date, account, currency, asserted, amount)| {
-                ((date, account, currency, asserted), amount)
-            })
-            .collect();
+        self.balance_discrepancies = discrepancy_map(discrepancies);
     }
 
     /// Create a new executor with source location support.
@@ -945,7 +942,6 @@ impl<'a> Executor<'a> {
             spanned_directives: Some(spanned_directives),
             price_db: std::sync::OnceLock::new(),
             target_currency: None,
-            query_date: jiff::ZonedDateTime::now().date(),
             account_types: rustledger_core::AccountTypes::default(),
             booking_method: rustledger_core::BookingMethod::Strict,
             summary_accounts: SummaryAccounts::default(),
@@ -956,7 +952,7 @@ impl<'a> Executor<'a> {
             source_locations: std::sync::OnceLock::new(),
             source_map: Some(source_map),
             tables: CreatedTables::default(),
-            balance_discrepancies: FxHashMap::default(),
+            balance_discrepancies: DiscrepancyMap::default(),
             lazy_balance_discrepancies: None,
             lazy_discrepancy_cache: std::sync::OnceLock::new(),
         }
@@ -2598,19 +2594,18 @@ impl<'a> Executor<'a> {
                         ));
                     }
                 };
-                let date = if args.len() == 3 {
-                    match &args[2] {
-                        Value::Date(d) => *d,
-                        Value::Null => self.query_date,
-                        _ => self.query_date,
-                    }
-                } else {
-                    self.query_date
+                // No date is bean-query's `date=None`: the pair's latest rate,
+                // even one dated after today (it was today's rate, #3453). A
+                // NULL date means the same, deliberately (see `bql.md`).
+                let date = match args.get(2) {
+                    Some(Value::Date(d)) => Some(*d),
+                    _ => None,
                 };
-                match self.price_db().get_price(&base, &quote, date) {
-                    Some(price) => Ok(Value::Number(price)),
-                    None => Ok(Value::Null),
-                }
+                let price = match date {
+                    Some(d) => self.price_db().get_price(&base, &quote, d),
+                    None => self.price_db().get_latest_price(&base, &quote),
+                };
+                Ok(price.map_or(Value::Null, Value::Number))
             }
             // Inventory functions
             "EMPTY" => {
@@ -2759,20 +2754,23 @@ impl<'a> Executor<'a> {
                     None
                 };
 
-                // Helper closure to convert an amount
-                let convert_amount = |amt: &Amount| -> Option<Amount> {
-                    if let Some(d) = date {
-                        self.price_db().convert(amt, &target_currency, d)
-                    } else {
-                        self.price_db().convert_latest(amt, &target_currency)
-                    }
+                // Convert units, through `via` (a position's cost currency)
+                // where the pair itself has no price, as bean-query's
+                // `convert_position` does; an amount has none (#3453).
+                let convert_via = |amt: &Amount, via: Option<&str>| -> Option<Amount> {
+                    self.price_db()
+                        .convert_via(amt, via, &target_currency, date)
                 };
+                let convert_amount = |amt: &Amount| convert_via(amt, None);
+                let cost_currency = |p: &Position| p.cost.as_ref().map(|c| c.currency.clone());
 
                 match &args[0] {
                     Value::Position(p) => {
                         if p.units.currency == target_currency {
                             Ok(Value::Amount(p.units.clone()))
-                        } else if let Some(converted) = convert_amount(&p.units) {
+                        } else if let Some(converted) =
+                            convert_via(&p.units, cost_currency(p).as_deref())
+                        {
                             Ok(Value::Amount(converted))
                         } else {
                             Ok(Value::Amount(p.units.clone()))
@@ -2796,7 +2794,9 @@ impl<'a> Executor<'a> {
                                 result
                                     .add(Position::simple(pos.units.clone()))
                                     .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                            } else if let Some(converted) = convert_amount(&pos.units) {
+                            } else if let Some(converted) =
+                                convert_via(&pos.units, cost_currency(pos).as_deref())
+                            {
                                 result
                                     .add(Position::simple(converted))
                                     .map_err(|e| QueryError::Evaluation(e.to_string()))?;
@@ -3621,18 +3621,23 @@ impl<'a> Executor<'a> {
         // - When `at_date` is None, use the latest price (which may be future-dated).
         // - When `at_date` is Some, use the most recent price on or before that date;
         //   if no such price exists, the conversion silently returns the raw units.
-        let convert_one = |amount: &Amount| -> Option<Amount> {
-            match at_date {
-                Some(d) => self.price_db().convert(amount, &target_currency, d),
-                None => self.price_db().convert_latest(amount, &target_currency),
-            }
+        //
+        // A position converts through its cost currency where the pair itself
+        // has no price, as `convert(position, …)` does (#3453). In the
+        // one-argument form that IS the target, so only the pair is read, as
+        // in bean-query's `get_value`.
+        let convert_one = |amount: &Amount, via: Option<&str>| -> Option<Amount> {
+            self.price_db()
+                .convert_via(amount, via, &target_currency, at_date)
         };
+        let cost_currency =
+            |p: &rustledger_core::Position| p.cost.as_ref().map(|c| c.currency.clone());
 
         match val {
             Value::Position(p) => {
                 if p.units.currency == target_currency {
                     Ok(Value::Amount(p.units.clone()))
-                } else if let Some(converted) = convert_one(&p.units) {
+                } else if let Some(converted) = convert_one(&p.units, cost_currency(p).as_deref()) {
                     Ok(Value::Amount(converted))
                 } else {
                     Ok(Value::Amount(p.units.clone()))
@@ -3641,7 +3646,7 @@ impl<'a> Executor<'a> {
             Value::Amount(a) => {
                 if a.currency == target_currency {
                     Ok(Value::Amount(a.clone()))
-                } else if let Some(converted) = convert_one(a) {
+                } else if let Some(converted) = convert_one(a, None) {
                     Ok(Value::Amount(converted))
                 } else {
                     Ok(Value::Amount(a.clone()))
@@ -3658,7 +3663,9 @@ impl<'a> Executor<'a> {
                 for pos in inv.positions() {
                     if pos.units.currency == target_currency {
                         total += pos.units.number;
-                    } else if let Some(converted) = convert_one(&pos.units) {
+                    } else if let Some(converted) =
+                        convert_one(&pos.units, cost_currency(pos).as_deref())
+                    {
                         total += converted.number;
                     }
                 }

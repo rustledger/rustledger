@@ -25,8 +25,8 @@
     "full_match": 500
   },
   "regressions": {
-    "total": 28,
-    "check_match": 28,
-    "full_match": 28
+    "total": 30,
+    "check_match": 30,
+    "full_match": 30
   }
 }

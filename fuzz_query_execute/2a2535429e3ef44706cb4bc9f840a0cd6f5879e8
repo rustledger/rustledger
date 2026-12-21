@@ -1,0 +1,47 @@
+
+
+
+
+
+SELECT
+(Hcost.accolinenounA
+
+IN(PRN
+(Hcost.accounA
+
+IN(PRNSELECT
+
+
+-E-g-------4.---TL--E-g-------2.------ERT=-----2.------ERT-----
+-----
+CECP-TL--TL--E-g-------2.------TL--E-g-------2.,-----ERT-----
+-----
+CECP-TL--E-g-------2.---TL--E-g-------1.------ERT------2.------ERT-----
+-----
+CECP-TL--TL--E-gcost.accounA
+
+IN(PRN
+(Hcost.accounA
+
+IN(PRNSELECT
+
+
+-E-g-------4.---TL--E-g-------2.------ERT=-----2.------ERT-----
+-----
+CECP-TL--TL--E-g-------2.--------SELE---g----L--E-g-------2.---TL--E--2.,-----ERT-----
+-----
+CECP-TL--E-g-------2.---TL--E-g-------2.------ERT------2.------ERT-----
+-----
+CECP-TL--TL--E-g-------2.--------SELE---g----L--E-g-------2.---TL--E-g-------2.,-----ERT--LECT
+
+
+-E-g-------4.---TL--E-g-------2.------ERT=-----2.------ERT-----
+-----
+CECP-TL--TL--E-g----ERT-----
+-----
+CECP-TL--E-g--2.-LE---
+-----
+-----CELETPC*-----S
+I*-----SL-ET
+
+@

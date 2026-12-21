@@ -1,0 +1,1 @@
+SELECT  r() OVER(PARtITION BY ct								)

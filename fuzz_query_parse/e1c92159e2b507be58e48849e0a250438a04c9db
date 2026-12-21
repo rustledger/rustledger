@@ -1,0 +1,1 @@
+SELECT acct FROM (SELECT count FROM (SELECT at FROM (SELECT at FROM (SELECT a)))))

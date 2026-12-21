@@ -1,3 +1,0 @@
-
-SELECT(r OVER (PARTITION BY
-	n

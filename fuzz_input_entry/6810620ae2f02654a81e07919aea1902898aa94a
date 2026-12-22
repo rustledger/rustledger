@@ -1,0 +1,1 @@
+{"type":"transaction","da":"00","postings":[{"account":"Assts:Br","unts":{"number":"2","currency":"VEA"},"cost":{"currency":"","date":"4048-021"}},{"aunits":{"numby":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"2.00","total":"0."},"currency":"","date":"-09yD"}}]}

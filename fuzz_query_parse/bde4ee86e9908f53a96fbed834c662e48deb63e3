@@ -1,0 +1,8 @@
+SELECT R OVER(ORDER BY de,
+
+
+
+
+
+
+

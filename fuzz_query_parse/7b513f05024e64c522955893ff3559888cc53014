@@ -1,0 +1,2 @@
+SELECT 
+((ac(d) OVER (PARTITION BY ac                te.

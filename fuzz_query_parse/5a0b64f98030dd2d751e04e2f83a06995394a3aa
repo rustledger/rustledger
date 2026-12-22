@@ -1,0 +1,1 @@
+SELECT	(EL OVER (ORDER BY d, ac ,NNBY 

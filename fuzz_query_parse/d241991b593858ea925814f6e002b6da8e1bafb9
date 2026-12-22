@@ -1,3 +1,0 @@
-SELECT dater() OVER (PARTITION BY aate),
-    n(number) OVER (PARTITION BY date),
-  max(nmCREATEuber) OVER (PARTITION BY account)

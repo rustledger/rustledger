@@ -1,0 +1,1 @@
+SELECT N(nm) OVER (PARTITION BY nt), DAX(r) OVER (PARTITION BY acurt) 

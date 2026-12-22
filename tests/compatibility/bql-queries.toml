@@ -254,3 +254,39 @@ notes = "Every directive's own location through meta() on #entries (#3488)"
 name = "group-by-entry-meta-filename-postings-table"
 query = "SELECT entry_meta('filename') AS f, COUNT(*) AS n FROM #postings GROUP BY entry_meta('filename')"
 notes = "Grouped by the entry's file; one NULL group on #postings before #3488"
+
+# ----------------------------------------------------------------------
+# `filename` / `lineno` through meta() on the per-type tables (#3490).
+# bean-query's meta() reads the entry's full metadata there, location
+# included; their `meta` column leaves the two keys out, and so does ours.
+# rledger answered NULL for both before #3490.
+# ----------------------------------------------------------------------
+[[query]]
+name = "location-meta-transactions-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #transactions"
+notes = "Each transaction's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-balances-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #balances"
+notes = "Each balance assertion's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-notes-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #notes"
+notes = "Each note's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-events-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #events"
+notes = "Each event's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-documents-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #documents"
+notes = "Each document's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-commodities-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #commodities"
+notes = "Each commodity declaration's location through meta() (#3490)"

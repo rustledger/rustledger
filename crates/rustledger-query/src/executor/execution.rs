@@ -2351,16 +2351,20 @@ impl Executor<'_> {
             _ => "_entry_meta",
         };
 
-        // A table that carries only the visible `meta` (as `#entries` does,
-        // where the entry's metadata IS the row's metadata) resolves through
-        // it. This cannot misfire on `#postings`, which carries `meta`,
-        // `_entry_meta` and `_posting_meta` as three DISTINCT values: the
-        // fallback is reached only when the requested helper column is absent.
-        let meta_col = if column_map.contains_key(meta_col) {
-            meta_col
-        } else {
-            "meta"
-        };
+        // A table without the requested helper column has one metadata map
+        // per row, the entry's, and every metadata function reads it there:
+        // from its hidden `_entry_meta` when the table carries one (the
+        // per-type tables, `#transactions` to `#commodities`, add it with the
+        // `filename` / `lineno` keys for a query that can read them, #3490),
+        // else from the visible `meta` (as on `#entries`, where the entry's
+        // metadata IS the row's metadata and has the location keys). This
+        // cannot misfire on `#postings`, which carries `meta`, `_entry_meta`
+        // and `_posting_meta` as three DISTINCT values: the fallback is
+        // reached only when the requested helper column is absent.
+        let meta_col = [meta_col, "_entry_meta"]
+            .into_iter()
+            .find(|col| column_map.contains_key(*col))
+            .unwrap_or("meta");
 
         if let Some(&idx) = column_map.get(meta_col)
             && let Some(Value::Object(meta)) = row.get(idx)

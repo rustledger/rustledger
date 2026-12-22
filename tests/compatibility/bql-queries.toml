@@ -226,3 +226,31 @@ notes = "GROUP BY position; meta() on a posting row is the posting's metadata (#
 name = "group-by-meta-entries-table"
 query = "SELECT meta('kind') AS k, COUNT(*) AS n FROM #entries GROUP BY 1"
 notes = "The same over #entries, where the entry's metadata is the row's (#3478)"
+
+# ----------------------------------------------------------------------
+# `filename` / `lineno` metadata on a table (#3488). bean-query puts both in
+# every entry's and posting's metadata; `#postings` answered NULL for them.
+# Every ledger has locations, so these compare on the whole corpus; both
+# tools report the absolute path they were given, which the harness passes
+# to each alike. `files/bql/group_by_metadata_key.beancount` is the in-tree
+# fixture.
+# ----------------------------------------------------------------------
+[[query]]
+name = "location-meta-postings-table"
+query = "SELECT entry_meta('lineno') AS el, entry_meta('filename') AS ef, meta('lineno') AS pl, any_meta('lineno') AS al FROM #postings"
+notes = "Entry's line and file, the posting's own line, and any_meta reading the posting's first; all NULL on #postings before #3488"
+
+[[query]]
+name = "location-meta-default-from"
+query = "SELECT entry_meta('lineno') AS el, entry_meta('filename') AS ef, meta('lineno') AS pl, any_meta('lineno') AS al"
+notes = "The same on the default posting source, which always resolved them (#3488)"
+
+[[query]]
+name = "location-meta-entries-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #entries"
+notes = "Every directive's own location through meta() on #entries (#3488)"
+
+[[query]]
+name = "group-by-entry-meta-filename-postings-table"
+query = "SELECT entry_meta('filename') AS f, COUNT(*) AS n FROM #postings GROUP BY entry_meta('filename')"
+notes = "Grouped by the entry's file; one NULL group on #postings before #3488"

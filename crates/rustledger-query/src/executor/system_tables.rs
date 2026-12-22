@@ -1326,14 +1326,22 @@ impl Executor<'_> {
                 },
                 Value::StringSet(all_accounts),
                 entry_val,
-                // Hidden metadata columns
+                // Hidden metadata columns, read by `eval_meta_on_table_row`.
+                // They carry the same synthetic `filename` / `lineno` keys
+                // (`augmented_meta`) that the default posting path's
+                // `meta_lookup` and `#entries`' `meta` resolve, each at its own
+                // scope: the transaction's location for `_entry_meta`, the
+                // posting's own for `_posting_meta`. Without them
+                // `entry_meta('lineno')` and `any_meta('lineno')` were NULL
+                // here (#3488). Still built only when a metadata function can
+                // read them (#2169).
                 if needs_hidden_meta {
-                    Self::metadata_to_value(&txn.meta)
+                    Self::metadata_to_value(&Self::augmented_meta(&txn.meta, source_loc))
                 } else {
                     Value::Null
                 },
                 if needs_hidden_meta {
-                    Self::metadata_to_value(&posting.meta)
+                    Self::metadata_to_value(&Self::augmented_meta(&posting.meta, loc))
                 } else {
                     Value::Null
                 },

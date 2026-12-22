@@ -27,6 +27,7 @@ rledger lint <LINT> <FILE>... [OPTIONS]
 | `cross-group` | Transactions touching more than one configured account group |
 | `closed-nonempty` | Accounts closed while still holding a balance (`check` stays silent on these, as `bean-check` does) |
 | `control-chars` | Control characters in narrations, payees, metadata and comments |
+| `time-order` | Same-day transactions on one account whose file order contradicts their RFC 3339 `time` metadata (opt-in; nothing is reordered) |
 
 Every lint takes `-f, --format <text|json>`.
 
@@ -43,6 +44,7 @@ has load errors (a parse error, a missing include) depends on what it reads:
 | `transfers --apply` | The source, as written | Refused before any file is written, exit 2 | Not run |
 | `transfers` (preview) | The source, as written | Answers over what parsed, with a warning | Not run |
 | `control-chars` | The source, as written | Answers over what parsed, with a warning | Not run |
+| `time-order` | The source, as written | Answers over what parsed, with a warning | Not run |
 
 A lint that refuses load errors refuses every one, including those the
 loader counts as harmless to the ledger's contents (a duplicate include, an
@@ -242,3 +244,32 @@ usage error, so it is not reused.
 
 A match is not evidence of external settlement, domain isolation, or a
 persistent transfer lifecycle.
+
+## time-order
+
+Reports same-day transactions on one account whose order in the file
+contradicts their `time` metadata:
+
+```bash
+rledger lint time-order main.beancount --format json
+```
+
+`time` is a string holding an RFC 3339 instant with the source's offset, such
+as `"2024-01-15T09:31:07+01:00"`. Offsets count: `10:00+02:00` is 08:00Z, so
+it is before `09:30+01:00` (08:30Z).
+
+- Only transactions with the same date that share an account are compared. A
+  transaction with several postings on one account counts once.
+- A transaction is reported when its instant is earlier than that of a
+  transaction before it in booking order (date, then file rank, then position in
+  the file; the main file ranks before its includes, so an included file's
+  transactions come after all of the includer's, wherever the include line sits). Equal instants are fine.
+- A transaction with no `time` is skipped. A `time` that is not an RFC 3339
+  date-time with an offset (`"09:31"`, free text, a non-string) is skipped
+  for the comparison and reported as `invalid-time`; it is never a parse
+  error.
+- It reads the source as written, as `control-chars` does, and warns on load
+  errors. Exit 0 whether or not it finds anything.
+
+Nothing is reordered, by this lint or by booking: file position decides which
+lots a reduction takes, so the fix is to reorder the entries in the file.

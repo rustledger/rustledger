@@ -924,7 +924,7 @@ fn build_explain_args(req: &Req<'_>) -> Result<rustledger::cmd::explain::Args, C
 fn lint_command() -> Command {
     Command::new("lint", "Run non-fatal advisory passes")
         .usage(with_globals(
-            "ag-rledger lint <transfers|linked-transit|cross-group|closed-nonempty|control-chars> <file>... [--format <format>] [-f <format>]  |  \
+            "ag-rledger lint <transfers|linked-transit|cross-group|closed-nonempty|control-chars|time-order> <file>... [--format <format>] [-f <format>]  |  \
              transfers: [--min-confidence <n>] [--date-window <days>] \
              [--amount-tolerance <amount>] [--apply]  |  \
              cross-group: --group <name=prefix[,prefix...]>... [--fail-on-findings]  |  \
@@ -2112,11 +2112,13 @@ const LINTS: &[&str] = &[
     "cross-group",
     "closed-nonempty",
     "control-chars",
+    "time-order",
 ];
 
 fn build_lint_args(req: &Req<'_>) -> Result<rustledger::cmd::lint::Args, CommandError> {
     use rustledger::cmd::lint::{
-        Args, LintKind, closed_nonempty, control_chars, cross_group, linked_transit, transfers,
+        Args, LintKind, closed_nonempty, control_chars, cross_group, linked_transit, time_order,
+        transfers,
     };
     let subcommand = req.arg(0).ok_or_else(|| {
         command_error(
@@ -2194,6 +2196,14 @@ fn build_lint_args(req: &Req<'_>) -> Result<rustledger::cmd::lint::Args, Command
                 other => return Err(invalid_enum("format", other, &["text", "json"])),
             },
         }),
+        "time-order" => LintKind::TimeOrder(time_order::Args {
+            files,
+            format: match format {
+                "text" => rustledger::cmd::lint::OutputFormat::Text,
+                "json" => rustledger::cmd::lint::OutputFormat::Json,
+                other => return Err(invalid_enum("format", other, &["text", "json"])),
+            },
+        }),
         other => return Err(invalid_enum("lint", other, LINTS)),
     };
     let files = match &lint {
@@ -2202,6 +2212,7 @@ fn build_lint_args(req: &Req<'_>) -> Result<rustledger::cmd::lint::Args, Command
         LintKind::CrossGroup(args) => &args.files,
         LintKind::ClosedNonempty(args) => &args.files,
         LintKind::ControlChars(args) => &args.files,
+        LintKind::TimeOrder(args) => &args.files,
     };
     if files.is_empty() {
         return Err(missing_file_error(&format!("lint {subcommand}")));

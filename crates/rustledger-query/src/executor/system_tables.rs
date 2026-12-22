@@ -1145,12 +1145,26 @@ impl Executor<'_> {
         // reads `_posting_meta` / `_entry_meta` off the row. A query calling
         // `meta('key')` never mentions either column, so gating on column
         // references alone would break it silently.
-        let needs_hidden_meta = super::query_references_column(query, "_entry_meta")
-            || super::query_references_column(query, "_posting_meta")
-            || super::query_calls_any_function(
-                query,
-                &["META", "ENTRY_META", "ANY_META", "POSTING_META"],
-            );
+        let names_hidden_meta = super::query_references_column(query, "_entry_meta")
+            || super::query_references_column(query, "_posting_meta");
+        let needs_hidden_meta =
+            names_hidden_meta || super::query_calls_any_function(query, super::META_FUNCTIONS);
+        // The synthetic `filename` / `lineno` keys in them (#3488) cost a
+        // second copy of both maps per row, about a fifth of a `meta('k')`
+        // query's time on a 40k-posting ledger. Only a query that can ask for
+        // one pays it: a metadata call with either key, or with a key that is
+        // not a string literal, or a direct reference to a hidden column.
+        let needs_location_meta =
+            needs_hidden_meta && (names_hidden_meta || super::query_may_read_location_meta(query));
+        let hidden_meta = |raw: &rustledger_core::Metadata, loc: Option<&SourceLocation>| {
+            if needs_location_meta {
+                Self::metadata_to_value(&Self::augmented_meta(raw, loc))
+            } else if needs_hidden_meta {
+                Self::metadata_to_value(raw)
+            } else {
+                Value::Null
+            }
+        };
 
         // Entry objects are per-TRANSACTION; postings of one transaction are
         // contiguous in the scan, so memoize the last built object instead of
@@ -1326,17 +1340,18 @@ impl Executor<'_> {
                 },
                 Value::StringSet(all_accounts),
                 entry_val,
-                // Hidden metadata columns
-                if needs_hidden_meta {
-                    Self::metadata_to_value(&txn.meta)
-                } else {
-                    Value::Null
-                },
-                if needs_hidden_meta {
-                    Self::metadata_to_value(&posting.meta)
-                } else {
-                    Value::Null
-                },
+                // Hidden metadata columns, read by `eval_meta_on_table_row`.
+                // They carry the same synthetic `filename` / `lineno` keys
+                // (`augmented_meta`) that the default posting path's
+                // `meta_lookup` and `#entries`' `meta` resolve, each at its own
+                // scope: the transaction's location for `_entry_meta`, the
+                // posting's own for `_posting_meta`. Without them
+                // `entry_meta('lineno')` and `any_meta('lineno')` were NULL
+                // here (#3488). Built only when a metadata function can read
+                // them (#2169), and with the location keys only when it can
+                // read those (`needs_location_meta`).
+                hidden_meta(&txn.meta, source_loc),
+                hidden_meta(&posting.meta, loc),
             ];
             table.add_row_with_origin(
                 row,

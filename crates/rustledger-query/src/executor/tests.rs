@@ -2024,6 +2024,60 @@ fn test_query_calls_any_function_covers_all_shapes() {
     );
 }
 
+/// `query_may_read_location_meta` decides whether `#postings` adds the
+/// synthetic `filename` / `lineno` keys to its hidden metadata columns
+/// (#3488). A false negative makes `entry_meta('lineno')` NULL again, so every
+/// way to ask for a location key must say yes; only a literal key that is
+/// neither may say no.
+#[test]
+fn test_query_may_read_location_meta_by_key() {
+    fn assert_reads(sql: &str, expected: bool) {
+        let q = match parse(sql).unwrap() {
+            Query::Select(s) => s,
+            _ => panic!("expected Select for {sql:?}"),
+        };
+        assert_eq!(
+            query_may_read_location_meta(&q),
+            expected,
+            "query_may_read_location_meta wrong for {sql:?}"
+        );
+    }
+
+    for f in [
+        "meta",
+        "entry_meta",
+        "any_meta",
+        "posting_meta",
+        "ENTRY_META",
+    ] {
+        assert_reads(&format!("SELECT {f}('lineno') FROM #postings"), true);
+        assert_reads(&format!("SELECT {f}('filename') FROM #postings"), true);
+        assert_reads(&format!("SELECT {f}('kind') FROM #postings"), false);
+    }
+    // A key the scan cannot know in advance.
+    assert_reads("SELECT meta(lower('LINENO')) FROM #postings", true);
+    assert_reads("SELECT entry_meta(account) FROM #postings", true);
+    // In any clause, nested in any expression.
+    assert_reads(
+        "SELECT account FROM #postings WHERE entry_meta('filename') ~ 'x'",
+        true,
+    );
+    assert_reads(
+        "SELECT count(*) FROM #postings GROUP BY entry_meta('filename')",
+        true,
+    );
+    assert_reads(
+        "SELECT meta('k') FROM #postings ORDER BY str(any_meta('lineno'))",
+        true,
+    );
+    // No metadata call, or one only for written keys.
+    assert_reads("SELECT lineno, filename FROM #postings", false);
+    assert_reads(
+        "SELECT meta('k'), entry_meta('kind') FROM #postings WHERE any_meta('x') IS NULL",
+        false,
+    );
+}
+
 /// Verify `query_references_column` walks every relevant query
 /// part. The `collect_postings` optimization in #1080 hinges on
 /// this — a false negative here would skip the cumulative-balance

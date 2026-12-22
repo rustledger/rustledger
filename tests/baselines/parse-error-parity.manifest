@@ -761,6 +761,7 @@ tracked	eb2b3b7a920a	match	crates/rustledger/tests/fixtures/valid-ledger.beancou
 tracked	02ffc3eb0175	match	crates/rustledger/tests/fixtures/validation-errors.beancount
 tracked	ed14a292394c	match	tests/compatibility/files/bql/balances_account_order.beancount
 tracked	bca2d75e9a73	match	tests/compatibility/files/bql/balances_renamed_roots.beancount
+tracked	cb4682b4157b	match	tests/compatibility/files/bql/group_by_metadata_key.beancount
 tracked	3efd7d2cea9c	match	tests/compatibility/files/costs/compound_hash.beancount
 tracked	14fe10edac0a	match	tests/compatibility/files/interpolation/e01_augment_empty.beancount
 tracked	a17cdbb0d8e4	match	tests/compatibility/files/interpolation/e02_reduce_empty_auto.beancount

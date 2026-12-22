@@ -200,3 +200,29 @@ name = "order-by-expression"
 query = "SELECT number + 1 ORDER BY number + 1 LIMIT 20"
 preserve_order = true
 notes = "The header and the ORDER BY lookup must spell the expression the same way (#2177). `Display` parenthesizes and `header_name` does not, so this failed with `ORDER BY expression not found in SELECT: (number + 1)`."
+
+# ----------------------------------------------------------------------
+# GROUP BY a metadata function over a table (#3478). The table path
+# partitioned on the metadata value and then showed NULL keys. The in-tree
+# fixture `files/bql/group_by_metadata_key.beancount` carries the keys; on
+# other ledgers they are absent and both tools give one NULL group.
+# ----------------------------------------------------------------------
+[[query]]
+name = "group-by-entry-meta-postings-table"
+query = "SELECT entry_meta('kind') AS k, COUNT(*) AS n FROM #postings GROUP BY entry_meta('kind')"
+notes = "GROUP BY the expression itself; the key column was NULL for every group (#3478)"
+
+[[query]]
+name = "group-by-any-meta-alias-postings-table"
+query = "SELECT any_meta('kind') AS k, COUNT(*) AS n FROM #postings GROUP BY k"
+notes = "GROUP BY an alias; any_meta falls back to the transaction's metadata (#3478)"
+
+[[query]]
+name = "group-by-posting-meta-postings-table"
+query = "SELECT meta('pk') AS k, COUNT(*) AS n FROM #postings GROUP BY 1"
+notes = "GROUP BY position; meta() on a posting row is the posting's metadata (#3478)"
+
+[[query]]
+name = "group-by-meta-entries-table"
+query = "SELECT meta('kind') AS k, COUNT(*) AS n FROM #entries GROUP BY 1"
+notes = "The same over #entries, where the entry's metadata is the row's (#3478)"

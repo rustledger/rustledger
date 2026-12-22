@@ -1,0 +1,26 @@
+; GROUP BY a metadata function over a table (#3478): `FROM #postings` and
+; `FROM #entries` partitioned the rows on the metadata value and then showed
+; NULL for every key. `kind` is transaction metadata, `pk` posting metadata;
+; the `open` directives and the `Assets:Example` postings carry neither, so
+; each grouping also has a NULL group.
+
+2000-01-01 open Assets:Example EUR
+2000-01-01 open Expenses:Example EUR
+
+2000-01-02 * "Synthetic alpha"
+  kind: "alpha"
+  Assets:Example   -1 EUR
+  Expenses:Example  1 EUR
+    pk: "p-alpha"
+
+2000-01-03 * "Synthetic beta"
+  kind: "beta"
+  Assets:Example   -1 EUR
+  Expenses:Example  1 EUR
+    pk: "p-beta"
+
+2000-01-04 * "Synthetic alpha again"
+  kind: "alpha"
+  Assets:Example   -2 EUR
+  Expenses:Example  2 EUR
+    pk: "p-alpha"

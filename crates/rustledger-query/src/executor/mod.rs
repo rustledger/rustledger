@@ -3899,13 +3899,6 @@ fn output_references_column(query: &SelectQuery, name: &str) -> bool {
             .is_some_and(|o| o.iter().any(|s| expr_references_column(&s.expr, name)))
 }
 
-/// Walk an [`Expr`] tree, returning `true` if any [`Expr::Function`] call has
-/// one of `names` (compared case-insensitively).
-///
-/// Needed because some functions read a column the query never names: the four
-/// metadata functions are dispatched by name and then read the hidden
-/// `_entry_meta` / `_posting_meta` columns off the row, so a projection that
-/// gated on column references alone would drop the data they need (#2169).
 /// Call `visit` on `expr` and every expression inside it, in the clauses
 /// [`expr_references_column`] walks.
 fn visit_expr<'e>(expr: &'e Expr, visit: &mut impl FnMut(&'e Expr)) {
@@ -3940,19 +3933,24 @@ fn visit_expr<'e>(expr: &'e Expr, visit: &mut impl FnMut(&'e Expr)) {
     }
 }
 
-fn expr_calls_any_function(expr: &Expr, names: &[&str]) -> bool {
-    let hit = |e: &Expr| expr_calls_any_function(e, names);
+/// Whether `expr` contains a call (a function or a window function) that
+/// `matches` accepts, given the call's name and arguments.
+///
+/// Needed because some functions read a column the query never names: the four
+/// metadata functions are dispatched by name and then read the hidden
+/// `_entry_meta` / `_posting_meta` columns off the row, so a projection that
+/// gated on column references alone would drop the data they need (#2169).
+fn expr_calls_function_where(expr: &Expr, matches: &dyn Fn(&str, &[Expr]) -> bool) -> bool {
+    let hit = |e: &Expr| expr_calls_function_where(e, matches);
     match expr {
-        Expr::Function(call) => {
-            names.iter().any(|n| call.name.eq_ignore_ascii_case(n)) || call.args.iter().any(hit)
-        }
+        Expr::Function(call) => matches(&call.name, &call.args) || call.args.iter().any(hit),
         // Mirrors `expr_references_column`: the OVER clause's PARTITION BY and
         // ORDER BY are expressions too, and a call can hide in either. Not
         // reachable from `#postings`, whose only caller today rejects window
         // functions outright -- kept so the two helpers stay interchangeable
         // rather than because this call site needs it.
         Expr::Window(call) => {
-            names.iter().any(|n| call.name.eq_ignore_ascii_case(n))
+            matches(&call.name, &call.args)
                 || call.args.iter().any(hit)
                 || call
                     .over
@@ -3980,45 +3978,53 @@ fn expr_calls_any_function(expr: &Expr, names: &[&str]) -> bool {
 /// Mirrors [`query_references_column`]'s clause coverage; the two are used
 /// together to decide what a system table has to materialize.
 fn query_calls_any_function(query: &SelectQuery, names: &[&str]) -> bool {
-    if query
-        .targets
-        .iter()
-        .any(|t| expr_calls_any_function(&t.expr, names))
-    {
-        return true;
-    }
-    if let Some(w) = &query.where_clause
-        && expr_calls_any_function(w, names)
-    {
-        return true;
-    }
-    if let Some(g) = &query.group_by
-        && g.iter().any(|e| expr_calls_any_function(e, names))
-    {
-        return true;
-    }
-    if let Some(h) = &query.having
-        && expr_calls_any_function(h, names)
-    {
-        return true;
-    }
-    if let Some(p) = &query.pivot_by
-        && p.iter().any(|e| expr_calls_any_function(e, names))
-    {
-        return true;
-    }
-    if let Some(o) = &query.order_by
-        && o.iter().any(|sp| expr_calls_any_function(&sp.expr, names))
-    {
-        return true;
-    }
-    if let Some(from) = &query.from
-        && let Some(f) = &from.filter
-        && expr_calls_any_function(f, names)
-    {
-        return true;
-    }
-    false
+    query_calls_function_where(query, &|name, _| {
+        names.iter().any(|n| name.eq_ignore_ascii_case(n))
+    })
+}
+
+/// Whether any clause of `query` contains a call `matches` accepts, given the
+/// call's name and arguments. The one walk behind [`query_calls_any_function`]
+/// and [`query_may_read_location_meta`].
+fn query_calls_function_where(
+    query: &SelectQuery,
+    matches: &dyn Fn(&str, &[Expr]) -> bool,
+) -> bool {
+    let calls = |e: &Expr| expr_calls_function_where(e, matches);
+    query.targets.iter().any(|t| calls(&t.expr))
+        || query.where_clause.as_ref().is_some_and(calls)
+        || query.group_by.as_ref().is_some_and(|g| g.iter().any(calls))
+        || query.having.as_ref().is_some_and(calls)
+        || query.pivot_by.as_ref().is_some_and(|p| p.iter().any(calls))
+        || query
+            .order_by
+            .as_ref()
+            .is_some_and(|o| o.iter().any(|sp| calls(&sp.expr)))
+        || query
+            .from
+            .as_ref()
+            .and_then(|from| from.filter.as_ref())
+            .is_some_and(calls)
+}
+
+/// The metadata functions, which `eval_meta_on_table_row` answers from a
+/// table's hidden `_entry_meta` / `_posting_meta` columns.
+pub(super) const META_FUNCTIONS: &[&str] = &["META", "ENTRY_META", "ANY_META", "POSTING_META"];
+
+/// Whether `query` can read the synthetic `filename` / `lineno` metadata keys
+/// through a metadata function: a call whose key is one of them, or is not a
+/// string literal at all (a column, an expression), whose value the scan
+/// cannot know in advance. `meta('pk')` cannot, so `#postings` builds its
+/// hidden metadata columns without the location keys for it (#3488).
+fn query_may_read_location_meta(query: &SelectQuery) -> bool {
+    query_calls_function_where(query, &|name, args| {
+        META_FUNCTIONS.iter().any(|n| name.eq_ignore_ascii_case(n))
+            && !matches!(
+                args.first(),
+                Some(Expr::Literal(crate::ast::Literal::String(key)))
+                    if !matches!(key.value(), "filename" | "lineno")
+            )
+    })
 }
 
 /// Return `true` if any part of a `SelectQuery` references the given

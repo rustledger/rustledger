@@ -194,6 +194,19 @@ fn test_meta_user_keys_still_resolve_on_postings_table() {
     );
 }
 
+#[test]
+fn test_meta_location_key_not_a_literal_on_postings_table() {
+    // `#postings` adds the location keys only for a query that can ask for
+    // one. A key computed at run time can, so it still answers.
+    assert_eq!(
+        text(
+            "SELECT entry_meta(lower('LINENO')), meta(lower('LINENO')) FROM #postings \
+             WHERE account = 'Expenses:Example'"
+        ),
+        table(&[&["3", "6"], &["999", "4"]])
+    );
+}
+
 /// Drift guard: `#postings` answers every metadata function on the location
 /// keys as the default posting source does, row for row and in order, both
 /// projected and grouped, and with the full filename (not just its last

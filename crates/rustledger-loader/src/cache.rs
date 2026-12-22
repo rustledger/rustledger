@@ -55,6 +55,34 @@ pub struct CachedPlugin {
     pub span: rustledger_parser::Span,
 }
 
+/// An `include` glob a cached load expanded, and what it matched
+/// ([`crate::IncludeGlob`]).
+///
+/// The source hash covers only the files the load read, so a file created
+/// since under one of its globs changed none of them. A hit expands every
+/// cached glob again and is refused unless each matches what it matched then
+/// (#3473).
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct CachedGlob {
+    /// The pattern, as the loader passed it to [`crate::FileSystem::glob`].
+    pub pattern: String,
+    /// The paths it matched, in the order the glob returned them.
+    pub matches: Vec<String>,
+}
+
+impl From<&crate::IncludeGlob> for CachedGlob {
+    fn from(glob: &crate::IncludeGlob) -> Self {
+        Self {
+            pattern: glob.pattern.clone(),
+            matches: glob
+                .matches
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        }
+    }
+}
+
 /// Cached options - a serializable subset of Options.
 ///
 /// Persists the warnings raised while the options were set (#3002), with
@@ -335,6 +363,9 @@ pub struct CacheEntry {
     /// beancount's parse order as the load did (#2936). A list missing here
     /// records no includes, and its files rank by their place in `files`.
     pub includes: Vec<Vec<u16>>,
+    /// Every include glob the load expanded ([`crate::SourceMap::include_globs`]),
+    /// expanded again before a hit is served (#3473).
+    pub globs: Vec<CachedGlob>,
 }
 
 impl CacheEntry {
@@ -407,6 +438,12 @@ impl CacheEntry {
                     source_map.add_include(from, to);
                 }
             }
+        }
+        for glob in self.globs {
+            source_map.add_include_glob(
+                glob.pattern,
+                glob.matches.into_iter().map(PathBuf::from).collect(),
+            );
         }
 
         let plugins: Vec<crate::Plugin> = self
@@ -1046,13 +1083,18 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     hit reports plugin failures at the same location as a fresh load.
 ///     `rustledger-wasm` archives no `CachedPlugin`, so only its pin moves
 ///     (its own version moves, v185, for the plugins' output).
+/// v97: LAYOUT moved (#3473). `CacheEntry` gains `globs`, every include glob
+///     the load expanded with what it matched, expanded again before a hit so
+///     a file added under a glob is a miss. A v96 entry carries no globs and
+///     would keep serving the files it read. `rustledger-wasm` archives no
+///     `CacheEntry`, so only its pin moves.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 96;
+pub const CACHE_VERSION: u32 = 97;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1470,7 +1512,8 @@ fn read_at_parallel(file: &fs::File, buf: &mut [u8], offset: u64) -> std::io::Re
 
 /// Validate `data` as a cache archive, and check it is for the files as they
 /// are now, BEFORE anything is deserialized: a stale cache is rejected from
-/// the archived file list alone instead of after building every directive.
+/// the archived file list and globs alone instead of after building every
+/// directive.
 fn access_fresh_archive(data: &CacheArchive) -> Option<&ArchivedCacheFile<'_>> {
     let archived = rkyv::access::<ArchivedCacheFile<'_>, rkyv::rancor::Error>(data).ok()?;
     let file_paths: Vec<PathBuf> = archived
@@ -1483,7 +1526,36 @@ fn access_fresh_archive(data: &CacheArchive) -> Option<&ArchivedCacheFile<'_>> {
     if data.hash != compute_hash(&file_refs) {
         return None;
     }
+    if !globs_match_as_cached(&archived.value.globs) {
+        return None;
+    }
     Some(archived)
+}
+
+/// Whether every include glob of a cached load matches now exactly what it
+/// matched then (#3473).
+///
+/// The source hash covers the files the load read, which catches one of them
+/// changing, disappearing or being renamed away, but not a file created since
+/// under a glob: that file is none of them. Each pattern is expanded again by
+/// the loader's own expansion ([`crate::DiskFileSystem`]'s
+/// [`crate::FileSystem::glob`]), the one a fresh load would run, so the two
+/// cannot disagree on what a pattern matches; a glob that now fails is a miss.
+///
+/// Stricter than beancount, whose pickle cache hashes the loaded files only
+/// (`compute_input_hash(options_map["include"])`) and so serves the same
+/// stale answer: we refuse the hit instead.
+fn globs_match_as_cached(globs: &[ArchivedCachedGlob]) -> bool {
+    globs.iter().all(|glob| {
+        let Ok(now) = crate::FileSystem::glob(&crate::DiskFileSystem, glob.pattern.as_str()) else {
+            return false;
+        };
+        now.len() == glob.matches.len()
+            && now
+                .iter()
+                .zip(glob.matches.iter())
+                .all(|(path, cached)| path.to_string_lossy() == cached.as_str())
+    })
 }
 
 /// Directives per piece of a parallel deserialization: enough that
@@ -1555,6 +1627,7 @@ fn deserialize_entry(archived: &ArchivedCacheFile<'_>) -> Option<CacheEntry> {
                 plugins: rkyv::deserialize::<Vec<CachedPlugin>, Error>(&value.plugins)?,
                 files: rkyv::deserialize::<Vec<String>, Error>(&value.files)?,
                 includes: rkyv::deserialize::<Vec<Vec<u16>>, Error>(&value.includes)?,
+                globs: rkyv::deserialize::<Vec<CachedGlob>, Error>(&value.globs)?,
             })
         })
         .ok()
@@ -1944,6 +2017,7 @@ mod tests {
             plugins: Vec::new(),
             files: vec![file.to_string_lossy().into_owned()],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
         save_cache_entry_in(&file, &entry, &no_env()).expect("save");
         let loaded = load_cache_entry_in(&file, &no_env()).expect("cache hit");
@@ -2040,6 +2114,7 @@ mod tests {
             }],
             files: vec![beancount_file.to_string_lossy().to_string()],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
 
         // Save cache
@@ -2090,6 +2165,7 @@ mod tests {
             }],
             files: vec![file.to_string_lossy().into_owned()],
             includes: vec![Vec::new()],
+            globs: Vec::new(),
         };
 
         save_cache_entry_in(&file, &entry, &no_env()).expect("save");
@@ -2139,6 +2215,7 @@ mod tests {
             plugins: vec![],
             files: vec![beancount_file.to_string_lossy().to_string()],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
 
         save_cache_entry_in(&beancount_file, &entry, &no_env()).expect("save failed");
@@ -2171,6 +2248,7 @@ mod tests {
             plugins: vec![],
             files: vec![beancount_file.to_string_lossy().to_string()],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
         save_cache_entry_in(&beancount_file, &entry, &no_env()).unwrap();
 
@@ -2428,7 +2506,8 @@ mod tests {
         // v94 interns `Open::booking`; a `CostNumber` holds none, so the
         // arrays still hold.
         // v96 adds `CachedPlugin::span`; the `CostNumber` encoding is unchanged.
-        const FIXTURE_VERSION: u32 = 96;
+        // v97 adds `CacheEntry::globs`; the `CostNumber` encoding is unchanged.
+        const FIXTURE_VERSION: u32 = 97;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2625,7 +2704,8 @@ mod tests {
         // v94 interns `Open::booking`; a `MetaValue` holds none, so the hash
         // is unchanged.
         // v96 adds `CachedPlugin::span`; the `MetaValue` layout is unchanged.
-        const FIXTURE_VERSION: u32 = 96;
+        // v97 adds `CacheEntry::globs`; the `MetaValue` layout is unchanged.
+        const FIXTURE_VERSION: u32 = 97;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(
@@ -2922,6 +3002,7 @@ mod tests {
                 "/path/to/include.beancount".to_string(),
             ],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
 
         let paths = entry.file_paths();
@@ -2949,6 +3030,7 @@ mod tests {
             plugins: vec![],
             files: vec![file.to_string_lossy().into_owned()],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
         let built = entry().into_load_result_with_display_context(true);
         let skipped = entry().into_load_result_with_display_context(false);
@@ -2988,6 +3070,7 @@ mod tests {
             plugins: vec![],
             files: vec![link.to_string_lossy().into_owned()],
             includes: Vec::new(),
+            globs: Vec::new(),
         };
         let result = entry.into_load_result();
         let file = &result.source_map.files()[0];

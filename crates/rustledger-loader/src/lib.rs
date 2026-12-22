@@ -59,9 +59,9 @@ pub use phase::{
 
 #[cfg(feature = "cache")]
 pub use cache::{
-    CACHE_FILENAME_ENV, CacheEntry, CacheEnv, CachedOptions, CachedPlugin, DISABLE_CACHE_ENV,
-    cache_disabled_by_env, cache_path, cache_path_in, default_cache_path, invalidate_cache,
-    invalidate_cache_in, load_cache_entry, load_cache_entry_in, save_cache_entry,
+    CACHE_FILENAME_ENV, CacheEntry, CacheEnv, CachedGlob, CachedOptions, CachedPlugin,
+    DISABLE_CACHE_ENV, cache_disabled_by_env, cache_path, cache_path_in, default_cache_path,
+    invalidate_cache, invalidate_cache_in, load_cache_entry, load_cache_entry_in, save_cache_entry,
     save_cache_entry_in,
 };
 pub use dedup::{reintern_directives, reintern_plain_directives};
@@ -75,7 +75,7 @@ pub use options::{
     DEFAULT_CURRENT_CONVERSIONS, OptionSite, OptionWarning, Options, RejectedOption,
     is_read_only_option, known_options, option_value_kind, resolve_leaf_account,
 };
-pub use source_map::{LineIndex, SourceFile, SourceMap, SourceText, line_col_in};
+pub use source_map::{IncludeGlob, LineIndex, SourceFile, SourceMap, SourceText, line_col_in};
 pub use vfs::{DiskFileSystem, FileSystem, VirtualFileSystem};
 
 // Re-export processing API when features are enabled
@@ -1231,7 +1231,13 @@ impl Loader {
             // Expand glob patterns or use literal path
             let paths_to_load: Vec<PathBuf> = if has_glob {
                 match self.fs.glob(&full_path_str) {
-                    Ok(matched) => matched,
+                    Ok(matched) => {
+                        // Kept for the load cache, which expands it again
+                        // before a hit: a file added under the glob later is
+                        // none of the files loaded now (#3473).
+                        source_map.add_include_glob(full_path_str.to_string(), matched.clone());
+                        matched
+                    }
                     Err(e) => {
                         errors.push(LoadError::GlobError {
                             pattern: include_path.clone(),

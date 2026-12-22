@@ -664,6 +664,19 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
         "tests/compatibility/files/reds-plugins/beancount_reds_plugins_capital_gains_classifier_example.gain_loss.beancount",
         "location-meta-entries-table",
     ),
+    # The same plugin-generated location through `meta()` on `#commodities`
+    # (#3490 added the query; the divergence is the `#entries` one above).
+    # The valuation plugin's commodity: our native plugin gives it the
+    # `<valuation>` filename and line 0, the third-party one copies a source
+    # entry's location. Every commodity the file declares matches.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "location-meta-commodities-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "location-meta-commodities-table",
+    ),
 }
 
 

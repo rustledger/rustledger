@@ -3779,16 +3779,29 @@ impl<'a> Executor<'a> {
         // Using strip_prefix avoids allocation in the common case.
         let upper = table_name.to_uppercase();
         let normalized = upper.strip_prefix('#').unwrap_or(&upper);
+        // Whether a per-type table adds its hidden `_entry_meta` column: the
+        // entry's metadata WITH the synthetic `filename` / `lineno` keys its
+        // visible `meta` leaves out (#2162). The metadata functions read it,
+        // so `meta('lineno')` answers there as on `#entries` (#3490). Built
+        // only for a query that can read a location key through one of them,
+        // as `#postings` gates its own (#3488), or that names the column.
+        let location_meta =
+            || query_may_read_location_meta(query) || query_references_column(query, "_entry_meta");
 
         Ok(match normalized {
             "PRICES" => Some(self.build_prices_table()),
-            "BALANCES" => Some(self.build_balances_table(query_reads_column(query, "discrepancy"))),
-            "COMMODITIES" => Some(self.build_commodities_table()),
-            "EVENTS" => Some(self.build_events_table()),
-            "NOTES" => Some(self.build_notes_table()),
-            "DOCUMENTS" => Some(self.build_documents_table()),
+            "BALANCES" => {
+                Some(self.build_balances_table(
+                    query_reads_column(query, "discrepancy"),
+                    location_meta(),
+                ))
+            }
+            "COMMODITIES" => Some(self.build_commodities_table(location_meta())),
+            "EVENTS" => Some(self.build_events_table(location_meta())),
+            "NOTES" => Some(self.build_notes_table(location_meta())),
+            "DOCUMENTS" => Some(self.build_documents_table(location_meta())),
             "ACCOUNTS" => Some(self.build_accounts_table()),
-            "TRANSACTIONS" => Some(self.build_transactions_table()),
+            "TRANSACTIONS" => Some(self.build_transactions_table(location_meta())),
             "ENTRIES" => Some(self.build_entries_table()),
             "POSTINGS" => Some(self.build_postings_table(query)?),
             _ => None,
@@ -4015,7 +4028,8 @@ pub(super) const META_FUNCTIONS: &[&str] = &["META", "ENTRY_META", "ANY_META", "
 /// through a metadata function: a call whose key is one of them, or is not a
 /// string literal at all (a column, an expression), whose value the scan
 /// cannot know in advance. `meta('pk')` cannot, so `#postings` builds its
-/// hidden metadata columns without the location keys for it (#3488).
+/// hidden metadata columns without the location keys for it (#3488), and the
+/// per-type tables leave out their hidden `_entry_meta` (#3490).
 fn query_may_read_location_meta(query: &SelectQuery) -> bool {
     query_calls_function_where(query, &|name, args| {
         META_FUNCTIONS.iter().any(|n| name.eq_ignore_ascii_case(n))

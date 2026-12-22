@@ -1,13 +1,16 @@
 //! CSV file importer.
 
 use crate::config::{
-    AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType, MappingMode,
+    AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType, MappingMode, TimeSettings,
+    format_carries_time,
 };
 use crate::{
     EnrichedImportResult, ImportCode, ImportDiagnostic, ImportResult, Importer, RowCoverage,
     SourceRef,
 };
 use anyhow::{Context, Result};
+use jiff::civil::{Date, DateTime};
+use jiff::tz::{Offset, TimeZone};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
 use rustledger_core::{Amount, Directive, Posting, Transaction};
@@ -103,6 +106,7 @@ impl CsvImporter {
         // is non-trivial and parse_row runs per row, so we'd repeat the
         // compile thousands of times if we did it inside the loop.
         let amount_format = csv_config.compile_amount_format()?;
+        let time = csv_config.compile_time()?;
 
         // Refuse up front rather than once per row: with no `currency` and no
         // `currency_column`, no row can say what it is denominated in.
@@ -168,10 +172,11 @@ impl CsvImporter {
                 config,
                 csv_config,
                 &amount_format,
+                &time,
                 &header_map,
                 engine,
             ) {
-                Ok(txn) => {
+                Ok((txn, notes)) => {
                     let index = result.directives.len();
                     if csv_config.transaction_id_column.is_some()
                         && let Some(link) = txn.links().iter().find(|l| {
@@ -194,6 +199,18 @@ impl CsvImporter {
                             ImportDiagnostic::new(
                                 ImportCode::TextNeutralized,
                                 crate::imported_text::warning(&format!("Row {row_num}"), &fields),
+                            )
+                            .at(source.clone())
+                            .for_directive(index),
+                        );
+                    }
+                    // One diagnostic per row, however many of its times were
+                    // left out, so a summary counts rows.
+                    if !notes.is_empty() {
+                        result.push_diagnostic(
+                            ImportDiagnostic::new(
+                                ImportCode::TimeOmitted,
+                                format!("Row {row_num}: {}", notes.join("; ")),
                             )
                             .at(source.clone())
                             .for_directive(index),
@@ -333,9 +350,10 @@ impl CsvImporter {
         config: &ImporterConfig,
         csv_config: &CsvConfig,
         amount_format: &AmountFormat,
+        time: &TimeSettings,
         header_map: &HashMap<String, usize>,
         engine: &rustledger_ops::categorize::RulesEngine,
-    ) -> std::result::Result<Transaction, RowDrop> {
+    ) -> std::result::Result<(Transaction, Vec<String>), RowDrop> {
         // Get date. No `Row N:` prefix on these messages: `parse_row`'s
         // caller adds `Row {row_num}: ` to every one it returns, so prefixing
         // here too produced a doubled `Row 1: Row 1: ...`.
@@ -354,8 +372,7 @@ impl CsvImporter {
             ));
         }
 
-        let date = jiff::fmt::strtime::parse(&csv_config.date_format, date_str.trim())
-            .and_then(|tm| tm.to_date())
+        let stamp = read_stamp(&csv_config.date_format, date_str.trim(), time.zone.as_ref())
             .with_context(|| {
                 format!(
                     "failed to parse date '{}' with format '{}'",
@@ -363,6 +380,8 @@ impl CsvImporter {
                 )
             })
             .map_err(RowDrop::from_error(ImportCode::InvalidDate))?;
+        let date = stamp.date;
+        let mut notes = Vec::new();
 
         // Get narration
         let narration = csv_config
@@ -471,21 +490,93 @@ impl CsvImporter {
             txn = txn.with_payee(p);
         }
 
-        // Preserve a second date column (e.g. a value date alongside the
-        // booking date) as transaction metadata so the timestamp isn't dropped
+        // A second date column (e.g. a value date alongside the booking date)
+        // is preserved as transaction metadata so the timestamp isn't dropped
         // (#1623). A missing/unparseable secondary value is skipped silently
         // rather than failing the row — it is supplementary, not the txn date.
-        if let Some(sd) = &csv_config.secondary_date
-            && let Ok(raw) = self.get_column(record, &sd.column, header_map)
-        {
-            let raw = raw.trim();
-            if !raw.is_empty()
-                && let Some(d) = jiff::fmt::strtime::parse(&sd.format, raw)
-                    .ok()
-                    .and_then(|tm| tm.to_date().ok())
-            {
-                txn.meta
-                    .insert(sd.meta_key.clone(), rustledger_core::MetaValue::Date(d));
+        let secondary = csv_config.secondary_date.as_ref().and_then(|sd| {
+            let raw = self.get_column(record, &sd.column, header_map).ok()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let stamp = read_stamp(&sd.format, raw, time.zone.as_ref()).ok()?;
+            Some((sd, raw, stamp))
+        });
+
+        // The date column's time, as an RFC 3339 string with its offset
+        // (#3472). A key another value of this row needs, or one the pipeline
+        // writes itself, is never overwritten: the time is left out, the
+        // reason is the row's note, and the secondary date (`time` under a
+        // legacy `secondary_date_column = "Time"`) is kept as it always was.
+        match stamp.time {
+            Time::Kept(instant) => {
+                let key = &time.time_key;
+                let problem = key.problem.clone().or_else(|| {
+                    secondary
+                        .as_ref()
+                        .filter(|(sd, ..)| sd.meta_key == key.key)
+                        .map(|(sd, ..)| {
+                            format!(
+                                "is also the key of the secondary date (`secondary_date_key` \
+                                 {:?}), which is kept",
+                                sd.meta_key
+                            )
+                        })
+                });
+                match problem {
+                    None => {
+                        txn.meta
+                            .insert(key.key.clone(), rustledger_core::MetaValue::String(instant));
+                    }
+                    Some(problem) => notes.push(format!(
+                        "the date-time '{}' cannot be stored under `{}`, which {problem}, \
+                         so only its date is kept",
+                        date_str.trim(),
+                        key.key
+                    )),
+                }
+            }
+            Time::Omitted(why) => notes.push(format!(
+                "the date-time '{}' {why}, so only its date is kept",
+                date_str.trim()
+            )),
+            Time::Absent => {}
+        }
+
+        // The secondary column's time, when the cell has one, goes under
+        // `<key>_time`; a time that cannot be kept is a note, and the date is
+        // kept as before.
+        if let Some((sd, raw, second)) = secondary {
+            txn.meta.insert(
+                sd.meta_key.clone(),
+                rustledger_core::MetaValue::Date(second.date),
+            );
+            match (second.time, &time.secondary_time_key) {
+                (Time::Kept(instant), Some(key)) => {
+                    let taken = txn.meta.contains_key(&key.key);
+                    match (&key.problem, taken) {
+                        (None, false) => {
+                            txn.meta.insert(
+                                key.key.clone(),
+                                rustledger_core::MetaValue::String(instant),
+                            );
+                        }
+                        (problem, _) => notes.push(format!(
+                            "the {} date-time '{raw}' cannot be stored under `{}`, which {}, \
+                             so only its date is kept",
+                            sd.meta_key,
+                            key.key,
+                            problem
+                                .as_deref()
+                                .unwrap_or("is also the key of another value of the row")
+                        )),
+                    }
+                }
+                (Time::Omitted(why), _) => notes.push(format!(
+                    "the {} date-time '{raw}' {why}, so only its date is kept",
+                    sd.meta_key
+                )),
+                _ => {}
             }
         }
 
@@ -505,7 +596,7 @@ impl CsvImporter {
             }
         }
 
-        Ok(txn)
+        Ok((txn, notes))
     }
 
     /// The CSV reader every pass over a file uses, so the header that
@@ -882,6 +973,189 @@ impl RowDrop {
     fn from_error(code: ImportCode) -> impl FnOnce(anyhow::Error) -> Self {
         move |e| Self::new(code, e.to_string())
     }
+}
+
+/// What a cell says about the time of day.
+enum Time {
+    /// The cell is a date.
+    Absent,
+    /// The instant, as an RFC 3339 string with an offset.
+    Kept(String),
+    /// A time that cannot be written as one: no offset and no `time_zone`
+    /// to read it in, a local time that is not one instant there (a DST gap
+    /// or fold), an offset with seconds, a zone name in the cell. Never
+    /// guessed or rounded: the row keeps its date and says so
+    /// (`TIME_OMITTED`). The text completes "the date-time '…' ".
+    Omitted(String),
+}
+
+/// A date-time cell resolved: the entry's date, and what became of its time.
+struct Stamp {
+    date: Date,
+    time: Time,
+}
+
+/// Read `text` with `format` and date it. `format` is a strftime-style
+/// format, or `rfc3339` for strict RFC 3339 with an offset.
+///
+/// - A date-only cell is its date; nothing else changes.
+/// - A cell with an offset keeps its instant, written as RFC 3339. It is
+///   dated in `zone` when there is one (so `2024-01-15T23:30:00Z` is
+///   2024-01-16 in Berlin), else as written.
+/// - A cell with a time and no offset is read as local time in `zone`, whose
+///   offset at that instant is the one written. With no `zone`, or a local
+///   time that does not exist or happens twice there, the time is
+///   [`Time::Omitted`] and the date is the one written.
+///
+/// # Errors
+///
+/// Returns an error if the cell does not parse.
+fn read_stamp(format: &str, text: &str, zone: Option<&TimeZone>) -> Result<Stamp> {
+    if format == "rfc3339" {
+        return rfc3339_stamp(text, zone);
+    }
+    let tm = jiff::fmt::strtime::parse(format, text)?;
+    let date = tm.to_date()?;
+    // An hour is what makes a cell a date-time (`to_time` alone reads a
+    // format with no hour as midnight); `%I` without `%p` has none to read.
+    if tm.hour().is_none() && !format_carries_time(format) {
+        return Ok(Stamp {
+            date,
+            time: Time::Absent,
+        });
+    }
+    let omitted = |why: String| Stamp {
+        date,
+        time: Time::Omitted(why),
+    };
+    // `%Q` can name a zone in the cell; reading it as the importer's own
+    // would be wrong, and honouring it is not supported.
+    if tm.iana_time_zone().is_some() {
+        return Ok(omitted(
+            "names a time zone (`%Q`), which is not read; use an offset (`%:z`)".to_string(),
+        ));
+    }
+    let time = match tm.to_time() {
+        Ok(time) => time,
+        Err(e) => {
+            return Ok(omitted(format!(
+                "has a time of day that cannot be read: {e}"
+            )));
+        }
+    };
+    let dt = date.to_datetime(time);
+    Ok(match tm.offset() {
+        Some(offset) => match offset.to_timestamp(dt) {
+            Err(e) => omitted(format!("is out of range: {e}")),
+            Ok(instant) => Stamp {
+                date: zone.map_or(date, |z| z.to_datetime(instant).date()),
+                time: rfc3339(dt, offset).map_or_else(Time::Omitted, Time::Kept),
+            },
+        },
+        None => match zone {
+            None => omitted("has no UTC offset and the importer sets no `time_zone`".to_string()),
+            Some(z) => omitted_or_kept(
+                date,
+                z.to_ambiguous_timestamp(dt)
+                    .unambiguous()
+                    .map_err(|e| format!("is not one instant in {}: {e}", zone_name(z)))
+                    .and_then(|ts| rfc3339(dt, z.to_offset(ts))),
+            ),
+        },
+    })
+}
+
+fn omitted_or_kept(date: Date, time: std::result::Result<String, String>) -> Stamp {
+    Stamp {
+        date,
+        time: time.map_or_else(Time::Omitted, Time::Kept),
+    }
+}
+
+/// A strict RFC 3339 date-time with an offset, kept exactly as written.
+///
+/// `jiff` also reads forms RFC 3339 does not (no seconds, a `[zone]`
+/// annotation such as RFC 9557's `[America/New_York]`, comma fractions,
+/// `+0100`, `+01`, compact dates), and a leap second `:60` it clamps to
+/// `:59`. So the shape is checked first, on bytes, and `jiff` then judges the
+/// date, time and instant; the source text is what is kept.
+fn rfc3339_stamp(text: &str, zone: Option<&TimeZone>) -> Result<Stamp> {
+    anyhow::ensure!(
+        is_rfc3339_shape(text),
+        "not an RFC 3339 date-time with an offset (`2024-01-15T09:31:07+01:00`)"
+    );
+    let written: Date = text[..10].parse()?;
+    let instant: jiff::Timestamp = text.parse()?;
+    Ok(Stamp {
+        date: zone.map_or(written, |z| z.to_datetime(instant).date()),
+        time: Time::Kept(text.to_string()),
+    })
+}
+
+/// `YYYY-MM-DD`, `T` or `t`, `hh:mm:ss`, an optional `.` and digits, then
+/// `Z`, `z` or `±hh:mm` (hours up to 23).
+fn is_rfc3339_shape(value: &str) -> bool {
+    let b = value.as_bytes();
+    let digits =
+        |r: std::ops::Range<usize>| b.get(r).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
+    let at = |i: usize, c: &[u8]| b.get(i).is_some_and(|x| c.contains(x));
+    if !(digits(0..4)
+        && at(4, b"-")
+        && digits(5..7)
+        && at(7, b"-")
+        && digits(8..10)
+        && at(10, b"Tt")
+        && digits(11..13)
+        && at(13, b":")
+        && digits(14..16)
+        && at(16, b":")
+        && digits(17..19))
+    {
+        return false;
+    }
+    let mut i = 19;
+    if at(i, b".") {
+        i += 1;
+        let start = i;
+        while digits(i..i + 1) {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+    }
+    match b.get(i..) {
+        Some(b"Z" | b"z") => true,
+        Some(o) if o.len() == 6 && matches!(o[0], b'+' | b'-') && o[3] == b':' => {
+            digits(i + 1..i + 3)
+                && digits(i + 4..i + 6)
+                && o[1..3] <= b"23"[..]
+                && o[4..6] <= b"59"[..]
+        }
+        _ => false,
+    }
+}
+
+/// `dt` with `offset`, as RFC 3339: only what RFC 3339 can write, and
+/// never rounded.
+fn rfc3339(dt: DateTime, offset: Offset) -> std::result::Result<String, String> {
+    let seconds = offset.seconds();
+    if seconds % 60 != 0 {
+        return Err("has a UTC offset with seconds, which RFC 3339 cannot write".to_string());
+    }
+    let minutes = seconds.abs() / 60;
+    if minutes >= 24 * 60 {
+        return Err("has a UTC offset past 23:59, which RFC 3339 cannot write".to_string());
+    }
+    if !(0..=9999).contains(&dt.year()) {
+        return Err("has a year RFC 3339 cannot write".to_string());
+    }
+    let sign = if seconds < 0 { '-' } else { '+' };
+    Ok(format!("{dt}{sign}{:02}:{:02}", minutes / 60, minutes % 60))
+}
+
+fn zone_name(zone: &TimeZone) -> &str {
+    zone.iana_name().unwrap_or("the configured time zone")
 }
 
 /// The 1-based physical line the record at `position` starts on.
@@ -2069,6 +2343,8 @@ not-a-date,Coffee,-5.00
             skip_zero_amounts: true,
             secondary_date: None,
             transaction_id_column: None,
+            time_zone: None,
+            time_key: None,
         };
 
         let importer = CsvImporter;

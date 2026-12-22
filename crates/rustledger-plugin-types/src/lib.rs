@@ -1386,6 +1386,13 @@ pub enum ImportCode {
     /// The row's transaction id is on another row too. The row was
     /// imported, but dedup trusts an equal id as the same transaction.
     RepeatedTransactionId,
+    /// The row was imported with a date only: a time in it could not be
+    /// written to the transaction as RFC 3339. It has no offset and the
+    /// importer declares no `time_zone`, or its local time is ambiguous or
+    /// does not exist there, or its offset has seconds, or it names a zone, or
+    /// its metadata key is taken. The message says which; no offset is
+    /// guessed and no time rounded.
+    TimeOmitted,
     /// Several statements state a closing balance and the import has one
     /// account, so no balance assertion was written. The diagnostic's
     /// count is the number of statements.
@@ -1462,6 +1469,7 @@ impl ImportCode {
         Self::NoDate,
         Self::TextNeutralized,
         Self::RepeatedTransactionId,
+        Self::TimeOmitted,
         Self::BalanceOmittedMultipleStatements,
         Self::BalanceOmittedPartial,
         Self::BalanceOmittedNoTransactions,
@@ -1487,6 +1495,7 @@ impl ImportCode {
             Self::NoDate => "NO_DATE",
             Self::TextNeutralized => "TEXT_NEUTRALIZED",
             Self::RepeatedTransactionId => "REPEATED_TRANSACTION_ID",
+            Self::TimeOmitted => "TIME_OMITTED",
             Self::BalanceOmittedMultipleStatements => "BALANCE_OMITTED_MULTIPLE_STATEMENTS",
             Self::BalanceOmittedPartial => "BALANCE_OMITTED_PARTIAL",
             Self::BalanceOmittedNoTransactions => "BALANCE_OMITTED_NO_TRANSACTIONS",
@@ -1517,7 +1526,9 @@ impl ImportCode {
             | Self::Pending
             | Self::InformationOnly
             | Self::NoDate => ImportStatus::Skipped,
-            Self::TextNeutralized | Self::RepeatedTransactionId => ImportStatus::Accepted,
+            Self::TextNeutralized | Self::RepeatedTransactionId | Self::TimeOmitted => {
+                ImportStatus::Accepted
+            }
             Self::BalanceOmittedMultipleStatements
             | Self::BalanceOmittedPartial
             | Self::BalanceOmittedNoTransactions
@@ -2519,6 +2530,7 @@ mod tests {
                 ("NO_DATE", "skipped"),
                 ("TEXT_NEUTRALIZED", "accepted"),
                 ("REPEATED_TRANSACTION_ID", "accepted"),
+                ("TIME_OMITTED", "accepted"),
                 ("BALANCE_OMITTED_MULTIPLE_STATEMENTS", "statement"),
                 ("BALANCE_OMITTED_PARTIAL", "statement"),
                 ("BALANCE_OMITTED_NO_TRANSACTIONS", "statement"),

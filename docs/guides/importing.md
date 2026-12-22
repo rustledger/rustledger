@@ -468,6 +468,7 @@ messages are not stable, so match on the code.
 | `NO_DATE` | Skipped: the transaction has no date to use (bank feeds) |
 | `TEXT_NEUTRALIZED` | Imported: control characters in the row's text were replaced |
 | `REPEATED_TRANSACTION_ID` | Imported: the row's `transaction_id_column` value is on another row too (one record per such row; one `warning:` line for all of them) |
+| `TIME_OMITTED` | Imported: the row keeps its date but not the time of its date-time cell, which cannot be written as RFC 3339 (no offset and no `time_zone`, a daylight-saving gap or fold, an offset with seconds, a zone name, or a taken metadata key); the message says which, and one record covers a row's every time (one `note:` line for all of them) |
 | `BALANCE_OMITTED_MULTIPLE_STATEMENTS` | The OFX file holds several statements with a `LEDGERBAL`, so no balance assertion was written |
 | `BALANCE_OMITTED_PARTIAL` | The OFX `LEDGERBAL` lacks a readable `BALAMT` or `DTASOF`, so no balance assertion was written |
 | `BALANCE_OMITTED_NO_TRANSACTIONS` | The OFX statement has a `LEDGERBAL` but no transaction was imported, so no balance assertion was written |

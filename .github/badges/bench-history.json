@@ -33521,5 +33521,1176 @@
    }
   },
   "run_id": "51031207351"
+ },
+ {
+  "schema": 2,
+  "timestamp": "2026-12-23T10:24:06Z",
+  "versions": {
+   "rustledger": "rledger 0.25.0",
+   "rustledger_commit": "0f3f3e4b3f75",
+   "rustledger_release": "",
+   "ledger": "Ledger 3.4.1-20251025, the command-line accounting tool",
+   "hledger": "hledger 2.0, linux-x86_64",
+   "tackler": "tackler 26.12.1",
+   "beancount": "3.2.3",
+   "beanquery": "0.2.0",
+   "python": "Python 3.11.18",
+   "hyperfine": "hyperfine 2.0.0",
+   "rustledger_build": "release-linux (fat LTO) + mimalloc + PGO, as shipped"
+  },
+  "runner": {
+   "os": "ubuntu26 20261214.36.1",
+   "cpu": "AMD EPYC 7763 64-Core Processor",
+   "cpus": 4,
+   "mem_gb": 15.6
+  },
+  "caps": {
+   "seconds": 300,
+   "gb": 10
+  },
+  "datasets": {
+   "hledger": "hledger's synthetic journals, generatejournal N 1000 10 (examples/*txns-1kaccts.journal); beancount and Tackler read conversions",
+   "native": "scripts/gen-profile-workload.py native N: lots, metadata, balance assertions, prices (rledger and beancount only)",
+   "booking": ".github/bench/gen_booking.py N METHOD --seed S [--hledger]: lot-heavy buys and partial sells, one variant per booking method (rledger, beancount and hledger)"
+  },
+  "families": {
+   "hledger": {
+    "10000": {
+     "commands": {
+      "balance": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 54.3,
+         "ms": 18.0,
+         "min_ms": 17.7,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 29.9,
+         "ms": 14.2,
+         "min_ms": 13.0,
+         "runs": 10
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 47.0,
+         "ms": 539.6,
+         "min_ms": 532.7,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 47.2,
+         "ms": 586.3,
+         "min_ms": 559.2,
+         "runs": 10
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 120.3,
+         "ms": 449.6,
+         "min_ms": 444.3,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 120.3,
+         "ms": 477.5,
+         "min_ms": 437.6,
+         "runs": 10
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 42.3,
+         "ms": 44.0,
+         "min_ms": 43.2,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 42.5,
+         "ms": 41.5,
+         "min_ms": 41.3,
+         "runs": 10
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 69.4,
+         "ms": 1686.3,
+         "min_ms": 1658.6,
+         "runs": 8
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 77.9,
+         "ms": 685.9,
+         "min_ms": 666.6,
+         "runs": 10
+        }
+       }
+      },
+      "print": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 51.8,
+         "ms": 15.9,
+         "min_ms": 15.6,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 30.1,
+         "ms": 11.2,
+         "min_ms": 10.3,
+         "runs": 10
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 3903.3,
+         "ms": 5759.4,
+         "min_ms": 5719.7,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 3903.5,
+         "ms": 5861.9,
+         "min_ms": 5828.1,
+         "runs": 2
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 117.0,
+         "ms": 534.7,
+         "min_ms": 529.6,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 117.0,
+         "ms": 538.7,
+         "min_ms": 515.3,
+         "runs": 10
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 34.5,
+         "ms": 32.0,
+         "min_ms": 31.5,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 35.0,
+         "ms": 30.6,
+         "min_ms": 30.2,
+         "runs": 10
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 69.5,
+         "ms": 2003.9,
+         "min_ms": 1962.4,
+         "runs": 7
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 78.1,
+         "ms": 951.4,
+         "min_ms": 938.2,
+         "runs": 10
+        }
+       }
+      },
+      "register": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 52.0,
+         "ms": 18.6,
+         "min_ms": 18.3,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 27.6,
+         "ms": 13.6,
+         "min_ms": 12.8,
+         "runs": 10
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 3904.8,
+         "ms": 16050.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 3904.8,
+         "ms": 17060.0,
+         "runs": 1
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 139.2,
+         "ms": 2320.9,
+         "min_ms": 2301.5,
+         "runs": 6
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 139.1,
+         "ms": 2366.4,
+         "min_ms": 2317.9,
+         "runs": 6
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 38.9,
+         "ms": 47.2,
+         "min_ms": 46.5,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 38.9,
+         "ms": 45.6,
+         "min_ms": 44.9,
+         "runs": 10
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 100.3,
+         "ms": 5907.4,
+         "min_ms": 5857.0,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 98.5,
+         "ms": 4952.8,
+         "min_ms": 4918.0,
+         "runs": 3
+        }
+       }
+      },
+      "check": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 51.8,
+         "ms": 15.0,
+         "min_ms": 14.7,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 27.9,
+         "ms": 10.2,
+         "min_ms": 9.2,
+         "runs": 10
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 38.0,
+         "ms": 118.4,
+         "min_ms": 115.2,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 38.1,
+         "ms": 118.0,
+         "min_ms": 112.4,
+         "runs": 10
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 98.7,
+         "ms": 305.0,
+         "min_ms": 289.0,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 98.7,
+         "ms": 262.4,
+         "min_ms": 260.7,
+         "runs": 10
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 34.5,
+         "ms": 22.1,
+         "min_ms": 22.0,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 34.8,
+         "ms": 21.0,
+         "min_ms": 20.7,
+         "runs": 10
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 60.4,
+         "ms": 1058.6,
+         "min_ms": 956.3,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 70.5,
+         "ms": 245.2,
+         "min_ms": 241.8,
+         "runs": 10
+        }
+       }
+      }
+     },
+     "elapsed_s": 256
+    },
+    "100000": {
+     "commands": {
+      "balance": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 143.1,
+         "ms": 128.4,
+         "min_ms": 128.2,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 113.4,
+         "ms": 63.7,
+         "min_ms": 63.7,
+         "runs": 2
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 352.2,
+         "ms": 44250.0,
+         "runs": 1
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 510.4,
+         "ms": 3472.5,
+         "min_ms": 3463.3,
+         "runs": 2
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 152.8,
+         "ms": 221.9,
+         "min_ms": 221.4,
+         "runs": 2
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 368.1,
+         "ms": 13600.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 518.6,
+         "ms": 6602.4,
+         "min_ms": 6537.2,
+         "runs": 2
+        }
+       }
+      },
+      "print": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 145.1,
+         "ms": 125.9,
+         "min_ms": 124.5,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 111.8,
+         "ms": 61.8,
+         "min_ms": 61.7,
+         "runs": 2
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "killed",
+         "rss_mb": 10266.6,
+         "reason": "over 10 GB"
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 542.2,
+         "ms": 5419.5,
+         "min_ms": 5384.0,
+         "runs": 2
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 152.8,
+         "ms": 275.2,
+         "min_ms": 274.4,
+         "runs": 2
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 389.8,
+         "ms": 18360.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 518.6,
+         "ms": 10800.0,
+         "runs": 1
+        }
+       }
+      },
+      "register": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 145.0,
+         "ms": 152.4,
+         "min_ms": 151.8,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 113.6,
+         "ms": 89.4,
+         "min_ms": 89.2,
+         "runs": 2
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "killed",
+         "rss_mb": 10289.6,
+         "reason": "over 10 GB"
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 509.3,
+         "ms": 22420.0,
+         "runs": 1
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 152.4,
+         "ms": 418.4,
+         "min_ms": 416.3,
+         "runs": 2
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 708.8,
+         "ms": 56410.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 699.6,
+         "ms": 51840.0,
+         "runs": 1
+        }
+       }
+      },
+      "check": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 144.8,
+         "ms": 110.1,
+         "min_ms": 109.8,
+         "runs": 2
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 111.8,
+         "ms": 47.3,
+         "min_ms": 46.9,
+         "runs": 2
+        }
+       },
+       "ledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 297.8,
+         "ms": 1276.8,
+         "min_ms": 1272.6,
+         "runs": 2
+        }
+       },
+       "hledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 504.8,
+         "ms": 2945.6,
+         "min_ms": 2932.0,
+         "runs": 2
+        }
+       },
+       "tackler": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 152.9,
+         "ms": 184.7,
+         "min_ms": 183.1,
+         "runs": 2
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 359.7,
+         "ms": 11160.0,
+         "runs": 1
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 510.8,
+         "ms": 3032.2,
+         "min_ms": 2999.8,
+         "runs": 2
+        }
+       }
+      }
+     },
+     "elapsed_s": 392
+    }
+   },
+   "native": {
+    "10000": {
+     "commands": {
+      "balance": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 51.2,
+         "ms": 23.4,
+         "min_ms": 23.0,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 35.4,
+         "ms": 14.3,
+         "min_ms": 13.8,
+         "runs": 10
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 72.1,
+         "ms": 1558.6,
+         "min_ms": 1538.4,
+         "runs": 9
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 87.1,
+         "ms": 568.1,
+         "min_ms": 563.2,
+         "runs": 10
+        }
+       }
+      },
+      "check": {
+       "rustledger": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 53.3,
+         "ms": 23.8,
+         "min_ms": 23.3,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 34.9,
+         "ms": 14.5,
+         "min_ms": 14.3,
+         "runs": 10
+        }
+       },
+       "beancount": {
+        "cold": {
+         "status": "ok",
+         "rss_mb": 63.7,
+         "ms": 1310.6,
+         "min_ms": 1275.3,
+         "runs": 10
+        },
+        "warm": {
+         "status": "ok",
+         "rss_mb": 79.5,
+         "ms": 274.3,
+         "min_ms": 267.6,
+         "runs": 10
+        }
+       }
+      }
+     },
+     "elapsed_s": 43
+    }
+   }
+  },
+  "crosscheck": {
+   "10000": {
+    "reference": "hledger",
+    "tools": {
+     "rustledger": {
+      "status": "pass",
+      "rows": 15333,
+      "mismatches": 0,
+      "totals": {
+       "A": "-847.48",
+       "B": "9951.49",
+       "C": "-9618.16",
+       "D": "21112.40",
+       "E": "-9374.84",
+       "F": "11024.24",
+       "G": "1880.84",
+       "H": "9659.41",
+       "I": "-8120.80",
+       "J": "19606.04",
+       "K": "-9689.96",
+       "L": "8358.32",
+       "M": "351.80",
+       "N": "11193.25",
+       "O": "-10811.20",
+       "P": "19926.32",
+       "Q": "-18180.16",
+       "R": "17445.04",
+       "S": "-9353.60",
+       "T": "9803.80",
+       "U": "-1744.16",
+       "V": "12067.24",
+       "W": "-9292.88",
+       "X": "18363.40",
+       "Y": "-7235.36",
+       "Z": "9503.20"
+      }
+     },
+     "ledger": {
+      "status": "pass",
+      "rows": 15333,
+      "mismatches": 0,
+      "totals": {
+       "A": "-847.48",
+       "B": "9951.49",
+       "C": "-9618.16",
+       "D": "21112.40",
+       "E": "-9374.84",
+       "F": "11024.24",
+       "G": "1880.84",
+       "H": "9659.41",
+       "I": "-8120.80",
+       "J": "19606.04",
+       "K": "-9689.96",
+       "L": "8358.32",
+       "M": "351.80",
+       "N": "11193.25",
+       "O": "-10811.20",
+       "P": "19926.32",
+       "Q": "-18180.16",
+       "R": "17445.04",
+       "S": "-9353.60",
+       "T": "9803.80",
+       "U": "-1744.16",
+       "V": "12067.24",
+       "W": "-9292.88",
+       "X": "18363.40",
+       "Y": "-7235.36",
+       "Z": "9503.20"
+      }
+     },
+     "hledger": {
+      "status": "pass",
+      "rows": 15333,
+      "mismatches": 0,
+      "totals": {
+       "A": "-847.48",
+       "B": "9951.49",
+       "C": "-9618.16",
+       "D": "21112.40",
+       "E": "-9374.84",
+       "F": "11024.24",
+       "G": "1880.84",
+       "H": "9659.41",
+       "I": "-8120.80",
+       "J": "19606.04",
+       "K": "-9689.96",
+       "L": "8358.32",
+       "M": "351.80",
+       "N": "11193.25",
+       "O": "-10811.20",
+       "P": "19926.32",
+       "Q": "-18180.16",
+       "R": "17445.04",
+       "S": "-9353.60",
+       "T": "9803.80",
+       "U": "-1744.16",
+       "V": "12067.24",
+       "W": "-9292.88",
+       "X": "18363.40",
+       "Y": "-7235.36",
+       "Z": "9503.20"
+      }
+     },
+     "tackler": {
+      "status": "pass",
+      "rows": 15333,
+      "mismatches": 0,
+      "totals": {
+       "A": "-847.48",
+       "B": "9951.49",
+       "C": "-9618.16",
+       "D": "21112.40",
+       "E": "-9374.84",
+       "F": "11024.24",
+       "G": "1880.84",
+       "H": "9659.41",
+       "I": "-8120.80",
+       "J": "19606.04",
+       "K": "-9689.96",
+       "L": "8358.32",
+       "M": "351.80",
+       "N": "11193.25",
+       "O": "-10811.20",
+       "P": "19926.32",
+       "Q": "-18180.16",
+       "R": "17445.04",
+       "S": "-9353.60",
+       "T": "9803.80",
+       "U": "-1744.16",
+       "V": "12067.24",
+       "W": "-9292.88",
+       "X": "18363.40",
+       "Y": "-7235.36",
+       "Z": "9503.20"
+      }
+     },
+     "beancount": {
+      "status": "pass",
+      "rows": 15333,
+      "mismatches": 0,
+      "totals": {
+       "A": "-847.48",
+       "B": "9951.49",
+       "C": "-9618.16",
+       "D": "21112.40",
+       "E": "-9374.84",
+       "F": "11024.24",
+       "G": "1880.84",
+       "H": "9659.41",
+       "I": "-8120.80",
+       "J": "19606.04",
+       "K": "-9689.96",
+       "L": "8358.32",
+       "M": "351.80",
+       "N": "11193.25",
+       "O": "-10811.20",
+       "P": "19926.32",
+       "Q": "-18180.16",
+       "R": "17445.04",
+       "S": "-9353.60",
+       "T": "9803.80",
+       "U": "-1744.16",
+       "V": "12067.24",
+       "W": "-9292.88",
+       "X": "18363.40",
+       "Y": "-7235.36",
+       "Z": "9503.20"
+      }
+     }
+    },
+    "status": "pass"
+   },
+   "100000": {
+    "reference": "hledger",
+    "tools": {
+     "rustledger": {
+      "status": "pass",
+      "rows": 19500,
+      "mismatches": 0,
+      "totals": {
+       "A": "-573393.24",
+       "B": "1265678.99",
+       "C": "-685096.80",
+       "D": "1353093.66",
+       "E": "-758821.20",
+       "F": "1328483.78",
+       "G": "-670483.60",
+       "H": "1251861.86",
+       "I": "-594170.80",
+       "J": "1274237.78",
+       "K": "-669868.24",
+       "L": "1337612.66",
+       "M": "-649568.80",
+       "N": "1249015.70",
+       "O": "-585273.04",
+       "P": "1253414.66",
+       "Q": "-672945.52",
+       "R": "1364783.90",
+       "S": "-670623.04",
+       "T": "1264139.30",
+       "U": "-558331.12",
+       "V": "1250561.30",
+       "W": "-658053.04",
+       "X": "1349951.90",
+       "Y": "-673707.52",
+       "Z": "1237328.66"
+      }
+     },
+     "ledger": {
+      "status": "pass",
+      "rows": 19500,
+      "mismatches": 0,
+      "totals": {
+       "A": "-573393.24",
+       "B": "1265678.99",
+       "C": "-685096.80",
+       "D": "1353093.66",
+       "E": "-758821.20",
+       "F": "1328483.78",
+       "G": "-670483.60",
+       "H": "1251861.86",
+       "I": "-594170.80",
+       "J": "1274237.78",
+       "K": "-669868.24",
+       "L": "1337612.66",
+       "M": "-649568.80",
+       "N": "1249015.70",
+       "O": "-585273.04",
+       "P": "1253414.66",
+       "Q": "-672945.52",
+       "R": "1364783.90",
+       "S": "-670623.04",
+       "T": "1264139.30",
+       "U": "-558331.12",
+       "V": "1250561.30",
+       "W": "-658053.04",
+       "X": "1349951.90",
+       "Y": "-673707.52",
+       "Z": "1237328.66"
+      }
+     },
+     "hledger": {
+      "status": "pass",
+      "rows": 19500,
+      "mismatches": 0,
+      "totals": {
+       "A": "-573393.24",
+       "B": "1265678.99",
+       "C": "-685096.80",
+       "D": "1353093.66",
+       "E": "-758821.20",
+       "F": "1328483.78",
+       "G": "-670483.60",
+       "H": "1251861.86",
+       "I": "-594170.80",
+       "J": "1274237.78",
+       "K": "-669868.24",
+       "L": "1337612.66",
+       "M": "-649568.80",
+       "N": "1249015.70",
+       "O": "-585273.04",
+       "P": "1253414.66",
+       "Q": "-672945.52",
+       "R": "1364783.90",
+       "S": "-670623.04",
+       "T": "1264139.30",
+       "U": "-558331.12",
+       "V": "1250561.30",
+       "W": "-658053.04",
+       "X": "1349951.90",
+       "Y": "-673707.52",
+       "Z": "1237328.66"
+      }
+     },
+     "tackler": {
+      "status": "pass",
+      "rows": 19500,
+      "mismatches": 0,
+      "totals": {
+       "A": "-573393.24",
+       "B": "1265678.99",
+       "C": "-685096.80",
+       "D": "1353093.66",
+       "E": "-758821.20",
+       "F": "1328483.78",
+       "G": "-670483.60",
+       "H": "1251861.86",
+       "I": "-594170.80",
+       "J": "1274237.78",
+       "K": "-669868.24",
+       "L": "1337612.66",
+       "M": "-649568.80",
+       "N": "1249015.70",
+       "O": "-585273.04",
+       "P": "1253414.66",
+       "Q": "-672945.52",
+       "R": "1364783.90",
+       "S": "-670623.04",
+       "T": "1264139.30",
+       "U": "-558331.12",
+       "V": "1250561.30",
+       "W": "-658053.04",
+       "X": "1349951.90",
+       "Y": "-673707.52",
+       "Z": "1237328.66"
+      }
+     },
+     "beancount": {
+      "status": "pass",
+      "rows": 19500,
+      "mismatches": 0,
+      "totals": {
+       "A": "-573393.24",
+       "B": "1265678.99",
+       "C": "-685096.80",
+       "D": "1353093.66",
+       "E": "-758821.20",
+       "F": "1328483.78",
+       "G": "-670483.60",
+       "H": "1251861.86",
+       "I": "-594170.80",
+       "J": "1274237.78",
+       "K": "-669868.24",
+       "L": "1337612.66",
+       "M": "-649568.80",
+       "N": "1249015.70",
+       "O": "-585273.04",
+       "P": "1253414.66",
+       "Q": "-672945.52",
+       "R": "1364783.90",
+       "S": "-670623.04",
+       "T": "1264139.30",
+       "U": "-558331.12",
+       "V": "1250561.30",
+       "W": "-658053.04",
+       "X": "1349951.90",
+       "Y": "-673707.52",
+       "Z": "1237328.66"
+      }
+     }
+    },
+    "status": "pass"
+   }
+  },
+  "failures": [],
+  "load_errors": [],
+  "generator_verified": true,
+  "booking": {
+   "size": 10000,
+   "seed": 1,
+   "command": "check",
+   "mode": "cold",
+   "methods": {
+    "STRICT": {
+     "rustledger": {
+      "status": "ok",
+      "rss_mb": 48.0,
+      "ms": 33.8,
+      "min_ms": 33.5,
+      "runs": 10
+     },
+     "beancount": {
+      "status": "ok",
+      "rss_mb": 65.8,
+      "ms": 2339.9,
+      "min_ms": 2325.6,
+      "runs": 6
+     },
+     "hledger": {
+      "status": "ok",
+      "rss_mb": 162.4,
+      "ms": 2568.7,
+      "min_ms": 2554.1,
+      "runs": 5
+     },
+     "crosscheck_vs": {
+      "beancount": "pass",
+      "hledger": "pass"
+     },
+     "crosscheck": "pass"
+    },
+    "FIFO": {
+     "rustledger": {
+      "status": "ok",
+      "rss_mb": 47.3,
+      "ms": 29.2,
+      "min_ms": 28.9,
+      "runs": 10
+     },
+     "beancount": {
+      "status": "ok",
+      "rss_mb": 59.7,
+      "ms": 2052.2,
+      "min_ms": 2026.1,
+      "runs": 7
+     },
+     "hledger": {
+      "status": "ok",
+      "rss_mb": 137.1,
+      "ms": 1398.6,
+      "min_ms": 1384.5,
+      "runs": 10
+     },
+     "crosscheck_vs": {
+      "beancount": "pass",
+      "hledger": "pass"
+     },
+     "crosscheck": "pass"
+    },
+    "LIFO": {
+     "rustledger": {
+      "status": "ok",
+      "rss_mb": 47.7,
+      "ms": 29.3,
+      "min_ms": 28.8,
+      "runs": 10
+     },
+     "beancount": {
+      "status": "ok",
+      "rss_mb": 59.7,
+      "ms": 2243.5,
+      "min_ms": 2218.6,
+      "runs": 6
+     },
+     "hledger": {
+      "status": "ok",
+      "rss_mb": 137.1,
+      "ms": 1422.0,
+      "min_ms": 1407.3,
+      "runs": 10
+     },
+     "crosscheck_vs": {
+      "beancount": "pass",
+      "hledger": "pass"
+     },
+     "crosscheck": "pass"
+    },
+    "HIFO": {
+     "rustledger": {
+      "status": "ok",
+      "rss_mb": 47.5,
+      "ms": 30.5,
+      "min_ms": 30.2,
+      "runs": 10
+     },
+     "beancount": {
+      "status": "ok",
+      "rss_mb": 59.9,
+      "ms": 2094.0,
+      "min_ms": 2078.8,
+      "runs": 7
+     },
+     "hledger": {
+      "status": "ok",
+      "rss_mb": 137.1,
+      "ms": 1505.1,
+      "min_ms": 1492.9,
+      "runs": 10
+     },
+     "crosscheck_vs": {
+      "beancount": "pass",
+      "hledger": "pass"
+     },
+     "crosscheck": "pass"
+    },
+    "AVERAGE": {
+     "rustledger": {
+      "status": "ok",
+      "rss_mb": 44.2,
+      "ms": 41.2,
+      "min_ms": 40.9,
+      "runs": 10
+     },
+     "beancount": {
+      "status": "unsupported",
+      "reason": "AVERAGE method is not supported"
+     },
+     "hledger": {
+      "status": "ok",
+      "rss_mb": 384.1,
+      "ms": 2620.8,
+      "min_ms": 2587.4,
+      "runs": 5
+     },
+     "crosscheck_vs": {
+      "hledger": "pass, gains to the cent"
+     },
+     "crosscheck": "pass"
+    }
+   }
+  },
+  "run_id": "51306576671"
  }
 ]

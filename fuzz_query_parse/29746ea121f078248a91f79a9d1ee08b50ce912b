@@ -1,9 +1,0 @@
-SELECT	- F OVER (PARTITION BY d, /*
-
-
-
-
-
-
-
->-*/)

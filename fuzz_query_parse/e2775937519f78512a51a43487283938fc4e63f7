@@ -1,0 +1,1 @@
+SELECT cc FROM (SELECT n)

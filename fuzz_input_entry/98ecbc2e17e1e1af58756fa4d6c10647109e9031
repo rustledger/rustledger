@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-01","postings":[{"account":"er","units":{"number":"1","currency":""},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"-62.444400","total":"008000000004444444422311000"},"currency":"","date":""}}]}

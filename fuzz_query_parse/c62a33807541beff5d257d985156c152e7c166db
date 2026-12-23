@@ -1,2 +1,0 @@
-SELECT	-(SECB OVER (PARTITION BY ant ORDER BY d, numr,
-   CCRE

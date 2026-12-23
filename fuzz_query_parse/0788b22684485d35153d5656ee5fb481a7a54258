@@ -1,1 +1,0 @@
-SELECT oitANK() OVER (ORDER BY dte), MIN(number) OVER (ORDER BY ua),AX(number) OVER (ORDER BY daS)eC

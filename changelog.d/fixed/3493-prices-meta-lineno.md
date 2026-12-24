@@ -1,0 +1,1 @@
+- **`#prices` exposes directive metadata and source location**: `meta('lineno')`, `meta('filename')`, and other metadata functions now return the price directive's metadata and location instead of NULL (#3493).

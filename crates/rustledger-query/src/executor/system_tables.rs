@@ -29,8 +29,10 @@ const fn col(name: &'static str, type_name: &'static str, description: &'static 
 // `system_tables_describe_their_real_columns` checks every column against the
 // values the builder produces.
 
-/// The columns of `#prices`. bean-query's also has `meta`, which rledger's
-/// price database does not keep.
+/// The columns of `#prices`. Visible columns stay `(date, currency, amount)`;
+/// when a query reads location metadata (`meta('lineno')`, `meta('filename')`,
+/// or another metadata function), the hidden `_entry_meta` column carries the
+/// directive's metadata augmented with its source location (#3493).
 pub(super) const PRICES_COLUMNS: &[ColumnInfo] = &[
     col("date", "date", "Date of the price"),
     col("currency", "str", "Currency being priced"),
@@ -281,28 +283,42 @@ impl Executor<'_> {
     /// Every row is a Price directive — one from a `price` directive in
     /// the source or one inserted by a declared plugin (e.g.
     /// `implicit_prices`), matching `bean-query` (issues #1048, #3393).
-    pub(super) fn build_prices_table(&self) -> Table {
-        let columns = column_names(PRICES_COLUMNS);
+    ///
+    /// `location_meta` adds the hidden `_entry_meta` column
+    /// ([`Self::entry_meta_cell`]), as on the other per-type tables (#3493).
+    pub(super) fn build_prices_table(&self, location_meta: bool) -> Table {
+        let columns = per_type_column_names(PRICES_COLUMNS, location_meta);
         let mut table = Table::new(columns);
 
-        let mut entries: Vec<_> = self.price_db().iter_entries().collect();
-        // Sort by (date, base_currency). NOT source order, unlike the other
-        // system tables: these rows come from `price_db`, whose outer map is
-        // an `FxHashMap` keyed by base currency, so iteration is grouped by
-        // currency in arbitrary order and no source position survives. The
-        // secondary key is what makes this table deterministic at all
-        // — dropping it to chase bean-query's source order would trade a wrong
-        // but stable order for an unstable one (#2163).
-        entries.sort_by(|(currency_a, date_a, _, _), (currency_b, date_b, _, _)| {
+        let mut entries: Vec<_> = self
+            .resolved_directives()
+            .enumerate()
+            .filter_map(|(idx, d)| {
+                if let Directive::Price(p) = d {
+                    Some((
+                        p.date,
+                        p.currency.as_ref(),
+                        p.amount.number,
+                        p.amount.currency.as_ref(),
+                        self.entry_meta_cell(idx, &p.meta, location_meta),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // Sort by (date, base_currency) to keep the deterministic order from #2163.
+        entries.sort_by(|(date_a, currency_a, ..), (date_b, currency_b, ..)| {
             date_a.cmp(date_b).then_with(|| currency_a.cmp(currency_b))
         });
 
-        for (base_currency, date, price_number, quote_currency) in entries {
-            let row = vec![
+        for (date, base_currency, price_number, quote_currency, entry_meta) in entries {
+            let mut row = vec![
                 Value::Date(date),
                 Value::String(base_currency.to_string()),
                 Value::Amount(Amount::new(price_number, quote_currency)),
             ];
+            row.extend(entry_meta);
             table.add_row(row);
         }
 

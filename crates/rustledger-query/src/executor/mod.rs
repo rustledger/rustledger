@@ -3789,7 +3789,7 @@ impl<'a> Executor<'a> {
             || query_may_read_location_meta(query) || query_references_column(query, "_entry_meta");
 
         Ok(match normalized {
-            "PRICES" => Some(self.build_prices_table()),
+            "PRICES" => Some(self.build_prices_table(location_meta())),
             "BALANCES" => {
                 Some(self.build_balances_table(
                     query_reads_column(query, "discrepancy"),

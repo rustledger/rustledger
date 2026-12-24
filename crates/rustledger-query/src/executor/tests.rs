@@ -3984,3 +3984,79 @@ fn test_structured_types_match_the_values() {
         );
     }
 }
+
+#[test]
+fn test_prices_meta_lineno_filename_and_deterministic_sort() {
+    use rustledger_loader::SourceMap;
+    use rustledger_parser::{Span, Spanned};
+
+    let mut source_map = SourceMap::new();
+    let source = "2020-01-01 open Assets:Cash\n2020-01-02 price ZZZ 2.00 USD\n2020-01-02 price AAA 1.10 USD\n";
+    let file_id =
+        u16::try_from(source_map.add_file("prices.beancount".into(), source.into())).unwrap();
+
+    let line_span = |needle: &str| {
+        let start = source.find(needle).unwrap();
+        Span::new(start, start + needle.len())
+    };
+    let mut aaa_meta: Metadata = Metadata::default();
+    aaa_meta.insert("note".to_string(), MetaValue::String("spot".to_string()));
+    let mut aaa_price =
+        rustledger_core::Price::new(date(2020, 1, 2), "AAA", Amount::new(dec!(1.10), "USD"));
+    aaa_price.meta = aaa_meta.into();
+
+    let spanned = vec![
+        Spanned {
+            value: Directive::Open(rustledger_core::Open::new(date(2020, 1, 1), "Assets:Cash")),
+            span: line_span("2020-01-01 open Assets:Cash"),
+            file_id,
+        },
+        Spanned {
+            value: Directive::Price(rustledger_core::Price::new(
+                date(2020, 1, 2),
+                "ZZZ",
+                Amount::new(dec!(2.00), "USD"),
+            )),
+            span: line_span("2020-01-02 price ZZZ 2.00 USD"),
+            file_id,
+        },
+        Spanned {
+            value: Directive::Price(aaa_price),
+            span: line_span("2020-01-02 price AAA 1.10 USD"),
+            file_id,
+        },
+    ];
+
+    let mut executor = Executor::new_with_sources(&spanned, &source_map);
+    // Deterministic sort by (date, base_currency) (#2163): AAA before ZZZ.
+    let res = executor
+        .execute(
+            &parse("SELECT currency, meta('filename'), meta('lineno'), meta('note') FROM #prices")
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        res.rows,
+        vec![
+            vec![
+                Value::String("AAA".to_string()),
+                Value::String("prices.beancount".to_string()),
+                Value::Integer(3),
+                Value::String("spot".to_string()),
+            ],
+            vec![
+                Value::String("ZZZ".to_string()),
+                Value::String("prices.beancount".to_string()),
+                Value::Integer(2),
+                Value::Null,
+            ],
+        ]
+    );
+
+    // SELECT * keeps visible columns only (no hidden _entry_meta column leaked).
+    let all = executor
+        .execute(&parse("SELECT * FROM #prices").unwrap())
+        .unwrap();
+    assert_eq!(all.columns, vec!["date", "currency", "amount"]);
+    assert_eq!(all.rows.len(), 2);
+}

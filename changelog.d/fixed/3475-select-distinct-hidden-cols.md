@@ -1,0 +1,1 @@
+- **`SELECT DISTINCT` deduplicates on visible columns only**: rows are no longer kept separate when an unselected `ORDER BY` or `GROUP BY` expression differs (#3475).

@@ -3984,3 +3984,74 @@ fn test_structured_types_match_the_values() {
         );
     }
 }
+
+#[test]
+fn test_select_distinct_ignores_hidden_order_by_and_unselected_group_by() {
+    let tx = |d, narration, amt| {
+        Directive::Transaction(
+            Transaction::new(d, narration)
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new("Expenses:Food", Amount::new(amt, "USD")))
+                .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(-amt, "USD"))),
+        )
+    };
+    let directives = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(
+            date(2024, 1, 1),
+            "Expenses:Food",
+        )),
+        tx(date(2024, 1, 2), "Apples", dec!(10.00)),
+        tx(date(2024, 1, 3), "Pears", dec!(20.00)),
+    ];
+
+    let mut executor = Executor::new(&directives);
+    let ordered = executor
+        .execute(&parse("SELECT DISTINCT account ORDER BY date").unwrap())
+        .unwrap();
+    assert_eq!(
+        ordered.rows,
+        vec![
+            vec![Value::String("Expenses:Food".to_string())],
+            vec![Value::String("Assets:Cash".to_string())],
+        ]
+    );
+
+    let grouped = executor
+        .execute(&parse("SELECT DISTINCT count(*) GROUP BY date").unwrap())
+        .unwrap();
+    assert_eq!(grouped.rows, vec![vec![Value::Integer(2)]]);
+
+    let table_grouped = executor
+        .execute(&parse("SELECT DISTINCT count(*) FROM #postings GROUP BY date").unwrap())
+        .unwrap();
+    assert_eq!(table_grouped.rows, vec![vec![Value::Integer(2)]]);
+
+    // Also cover the parallel non-aggregate path (>= PARALLEL_THRESHOLD postings).
+    let mut large = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(
+            date(2024, 1, 1),
+            "Expenses:Food",
+        )),
+    ];
+    for idx in 0..600u32 {
+        let d = date(
+            2024 + (idx / 336) as i32,
+            ((idx / 28) % 12) + 1,
+            (idx % 28) + 1,
+        );
+        large.push(tx(d, "Item", dec!(1.00)));
+    }
+    let mut large_exec = Executor::new(&large);
+    let large_ordered = large_exec
+        .execute(&parse("SELECT DISTINCT account ORDER BY date").unwrap())
+        .unwrap();
+    assert_eq!(
+        large_ordered.rows,
+        vec![
+            vec![Value::String("Expenses:Food".to_string())],
+            vec![Value::String("Assets:Cash".to_string())],
+        ]
+    );
+}

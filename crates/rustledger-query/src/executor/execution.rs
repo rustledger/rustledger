@@ -149,6 +149,11 @@ impl Executor<'_> {
 
             // Group and aggregate
             let grouped = self.group_postings(&postings, group_by_exprs.as_ref())?;
+            let mut seen_hashes: FxHashSet<u64> = if query.distinct {
+                FxHashSet::with_capacity_and_hasher(grouped.len(), Default::default())
+            } else {
+                FxHashSet::default()
+            };
             for (group_key, group) in grouped {
                 // Use extended_targets to include hidden columns for ORDER BY
                 let row = self.evaluate_aggregate_row(&extended_targets, &group)?;
@@ -165,6 +170,15 @@ impl Executor<'_> {
                     )?
                 {
                     continue;
+                }
+
+                // Deduplicate on visible columns only so hidden ORDER BY
+                // columns or unselected GROUP BY keys do not split duplicates (#3475).
+                if query.distinct {
+                    let row_hash = hash_row(&row[..row.len() - num_hidden]);
+                    if !seen_hashes.insert(row_hash) {
+                        continue;
+                    }
                 }
 
                 // Carry the GROUP BY key alongside the aggregated row so the
@@ -193,11 +207,13 @@ impl Executor<'_> {
                 let rows = rows?;
 
                 if query.distinct {
-                    // Sequential deduplication after parallel evaluation
+                    // Sequential deduplication after parallel evaluation over
+                    // visible columns only so hidden ORDER BY columns do not
+                    // split duplicates (#3475).
                     let mut seen_hashes: FxHashSet<u64> =
                         FxHashSet::with_capacity_and_hasher(rows.len(), Default::default());
                     for row in rows {
-                        let row_hash = hash_row(&row);
+                        let row_hash = hash_row(&row[..row.len() - num_hidden]);
                         if seen_hashes.insert(row_hash) {
                             result.add_row(row);
                         }
@@ -234,8 +250,9 @@ impl Executor<'_> {
                         self.evaluate_row(&extended_targets, ctx)?
                     };
                     if query.distinct {
-                        // O(1) hash-based deduplication
-                        let row_hash = hash_row(&row);
+                        // O(1) hash-based deduplication over visible columns only
+                        // so hidden ORDER BY columns do not split duplicates (#3475).
+                        let row_hash = hash_row(&row[..row.len() - num_hidden]);
                         if seen_hashes.insert(row_hash) {
                             result.add_row(row);
                         }
@@ -1059,6 +1076,11 @@ impl Executor<'_> {
 
         // Evaluate aggregate expressions per group and apply HAVING.
         // Iterate in insertion order for deterministic results.
+        let mut seen_hashes: FxHashSet<u64> = if query.distinct {
+            FxHashSet::with_capacity_and_hasher(key_order.len(), Default::default())
+        } else {
+            FxHashSet::default()
+        };
         for key in key_order {
             let (_, group_rows) = group_map.remove(&key).expect("key must exist in group_map");
             let mut row = Vec::new();
@@ -1086,6 +1108,13 @@ impl Executor<'_> {
                             "HAVING clause must evaluate to boolean".to_string(),
                         ));
                     }
+                }
+            }
+
+            if query.distinct {
+                let row_hash = hash_row(&row[..row.len() - num_hidden]);
+                if !seen_hashes.insert(row_hash) {
+                    continue;
                 }
             }
 

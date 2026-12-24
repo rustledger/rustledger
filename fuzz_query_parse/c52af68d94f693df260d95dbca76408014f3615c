@@ -1,1 +1,0 @@
-SELECT  num OVER (PARTITION BY a ORDER BY a    )

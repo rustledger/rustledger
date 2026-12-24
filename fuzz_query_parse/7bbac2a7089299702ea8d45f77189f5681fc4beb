@@ -1,2 +1,0 @@
-SELECT	(ECCRE OVER ( ORDER BY d, c, ut, r,     N
-

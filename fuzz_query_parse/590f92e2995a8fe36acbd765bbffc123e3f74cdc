@@ -1,0 +1,2 @@
+SELECT	(ECCR OVER ( ORDER BY d, c, u, r,     N
+

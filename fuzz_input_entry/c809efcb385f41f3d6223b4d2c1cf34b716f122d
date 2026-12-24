@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"kr","units":{"number":"1111111110555306","currency":"uVEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"9.44444444400","total":"49871260133"},"currency":""}}]}

@@ -1,1 +1,0 @@
-SELECT accAoun OVER (PARTITION BY accot, intunt,	*						,co,	*						,cuAt,	*				,cghtI1SERTount,	*						,cco,ccS		,_cRTnt,	*								,cghtI	,cco,		x			,ch

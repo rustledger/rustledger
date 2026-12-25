@@ -59,6 +59,7 @@ fn cache_entry(file: &Path) -> CacheEntry {
         plugins: Vec::new(),
         files: vec![file.to_string_lossy().into_owned()],
         includes: Vec::new(),
+        globs: Vec::new(),
     }
 }
 

@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-1","postings":[{"account":"AsB","units":{"number":"20021800108888888832","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"-.925","total":"0000050829926913452144352"},"currency":"WD"}}]}

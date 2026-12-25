@@ -1,0 +1,1 @@
+SELECT type, id, date, year, mth, y, lename, lo, name, no, location, g, payee, natkon, gs,ks, posr, h, ype, id, date, year, mth, day, ft, r, qme, inlag, esc, posice, meta,gunts, ey FROM POSTINGC

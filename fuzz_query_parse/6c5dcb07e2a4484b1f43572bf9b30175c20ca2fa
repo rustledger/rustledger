@@ -1,0 +1,2 @@
+SELECT mb OVER (ORDER BY _
+   a

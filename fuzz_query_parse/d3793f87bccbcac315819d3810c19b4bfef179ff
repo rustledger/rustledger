@@ -1,0 +1,1 @@
+SELECT d, RNK() OVER (ORDER BY te), MIN(number) OVER (ORDER BY date), M(umber) OVER (ORDER BY date)  ORDER BY d

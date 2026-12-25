@@ -1,2 +1,0 @@
-SELECT mb OVER (ORDER BY t_
-   a

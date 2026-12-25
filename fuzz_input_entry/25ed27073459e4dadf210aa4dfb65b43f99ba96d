@@ -1,1 +1,0 @@
-{"type":"transaction","date":"1012-02-1","postings":[{"account":"eer","units":{"number":"2","currency":"V"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"0","total":"8888888880"}}}]}

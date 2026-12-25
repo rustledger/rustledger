@@ -1,1 +1,0 @@
-SELECT a,ANK() OVER (ORDER BY u)

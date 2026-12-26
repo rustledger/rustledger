@@ -290,3 +290,21 @@ notes = "Each document's location through meta() (#3490)"
 name = "location-meta-commodities-table"
 query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #commodities"
 notes = "Each commodity declaration's location through meta() (#3490)"
+
+[[query]]
+name = "distinct-account-by-latest-date"
+query = "SELECT DISTINCT account ORDER BY date DESC LIMIT 20"
+preserve_order = true
+notes = "DISTINCT after ORDER BY on an unselected column, before LIMIT (#3475)"
+
+[[query]]
+name = "distinct-account-by-latest-date-postings-table"
+query = "SELECT DISTINCT account FROM #postings ORDER BY date DESC LIMIT 20"
+preserve_order = true
+notes = "Same through the #postings table path (#3475)"
+
+[[query]]
+name = "distinct-count-per-unselected-group"
+query = "SELECT DISTINCT count(*) AS c GROUP BY date ORDER BY date DESC LIMIT 20"
+preserve_order = true
+notes = "DISTINCT on grouped rows ignores the unselected GROUP BY key (#3475)"

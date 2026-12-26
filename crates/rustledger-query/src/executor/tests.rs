@@ -3984,3 +3984,276 @@ fn test_structured_types_match_the_values() {
         );
     }
 }
+
+#[test]
+fn test_select_distinct_ignores_hidden_order_by_and_unselected_group_by() {
+    let tx = |d, narration, amt| {
+        Directive::Transaction(
+            Transaction::new(d, narration)
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new("Expenses:Food", Amount::new(amt, "USD")))
+                .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(-amt, "USD"))),
+        )
+    };
+    let directives = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(
+            date(2024, 1, 1),
+            "Expenses:Food",
+        )),
+        tx(date(2024, 1, 2), "Apples", dec!(10.00)),
+        tx(date(2024, 1, 3), "Pears", dec!(20.00)),
+    ];
+
+    let mut executor = Executor::new(&directives);
+    let ordered = executor
+        .execute(&parse("SELECT DISTINCT account ORDER BY date").unwrap())
+        .unwrap();
+    assert_eq!(
+        ordered.rows,
+        vec![
+            vec![Value::String("Expenses:Food".to_string())],
+            vec![Value::String("Assets:Cash".to_string())],
+        ]
+    );
+
+    let grouped = executor
+        .execute(&parse("SELECT DISTINCT count(*) GROUP BY date").unwrap())
+        .unwrap();
+    assert_eq!(grouped.rows, vec![vec![Value::Integer(2)]]);
+
+    let table_grouped = executor
+        .execute(&parse("SELECT DISTINCT count(*) FROM #postings GROUP BY date").unwrap())
+        .unwrap();
+    assert_eq!(table_grouped.rows, vec![vec![Value::Integer(2)]]);
+
+    // Also cover the parallel non-aggregate path (>= PARALLEL_THRESHOLD postings).
+    let mut large = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(
+            date(2024, 1, 1),
+            "Expenses:Food",
+        )),
+    ];
+    for idx in 0..600u32 {
+        let d = date(
+            2024 + (idx / 336) as i32,
+            ((idx / 28) % 12) + 1,
+            (idx % 28) + 1,
+        );
+        large.push(tx(d, "Item", dec!(1.00)));
+    }
+    let mut large_exec = Executor::new(&large);
+    let large_ordered = large_exec
+        .execute(&parse("SELECT DISTINCT account ORDER BY date").unwrap())
+        .unwrap();
+    assert_eq!(
+        large_ordered.rows,
+        vec![
+            vec![Value::String("Expenses:Food".to_string())],
+            vec![Value::String("Assets:Cash".to_string())],
+        ]
+    );
+}
+
+/// The A/B/A ledger of #3475: `Expenses:A` on the 1st and 5th, `Expenses:B`
+/// on the 3rd, each against `Assets:Cash`.
+fn distinct_aba_directives() -> Vec<Directive> {
+    let tx = |d, narration, account| {
+        Directive::Transaction(
+            Transaction::new(d, narration)
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new(account, Amount::new(dec!(1), "USD")))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Cash",
+                    Amount::new(dec!(-1), "USD"),
+                )),
+        )
+    };
+    vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:A")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:B")),
+        tx(date(2024, 1, 1), "a1", "Expenses:A"),
+        tx(date(2024, 1, 3), "b3", "Expenses:B"),
+        tx(date(2024, 1, 5), "a5", "Expenses:A"),
+    ]
+}
+
+fn distinct_column(executor: &mut Executor<'_>, query: &str) -> Vec<String> {
+    executor
+        .execute(&parse(query).unwrap())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| match row.as_slice() {
+            [Value::String(s)] => s.clone(),
+            [Value::Integer(n)] => n.to_string(),
+            [first, ..] => format!("{first:?}"),
+            [] => String::new(),
+        })
+        .collect()
+}
+
+/// DISTINCT keeps the first row of each value in ORDER BY order, not in
+/// ledger order: `Expenses:A`'s latest posting (the 5th) sorts it before
+/// `Expenses:B` (the 3rd) under `ORDER BY date DESC`. Deduplicating while
+/// building the rows kept A's posting of the 1st and put A last (#3475).
+/// Every expectation is bean-query 0.2.0's output on the same ledger.
+#[test]
+fn test_select_distinct_keeps_first_row_in_sorted_order() {
+    let directives = distinct_aba_directives();
+    let mut executor = Executor::new(&directives);
+    let a_then_b = vec!["Expenses:A".to_string(), "Expenses:B".to_string()];
+
+    for query in [
+        // Posting path.
+        "SELECT DISTINCT account WHERE account ~ 'Expenses' ORDER BY date DESC",
+        // #postings table path.
+        "SELECT DISTINCT account FROM #postings WHERE account ~ 'Expenses' ORDER BY date DESC",
+        // Subquery path.
+        "SELECT DISTINCT account FROM (SELECT account, date WHERE account ~ 'Expenses') \
+         ORDER BY date DESC",
+    ] {
+        assert_eq!(distinct_column(&mut executor, query), a_then_b, "{query}");
+    }
+
+    // Aggregate path: groups keyed by an unselected date collapse to one row
+    // per account, placed by the latest group.
+    let grouped = executor
+        .execute(
+            &parse(
+                "SELECT DISTINCT account, count(*) AS c WHERE account ~ 'Expenses' \
+                 GROUP BY account, date ORDER BY date DESC",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        grouped.rows,
+        vec![
+            vec![Value::String("Expenses:A".to_string()), Value::Integer(1)],
+            vec![Value::String("Expenses:B".to_string()), Value::Integer(1)],
+        ]
+    );
+    // Each surviving aggregate row keeps its own GROUP BY key (#988).
+    assert_eq!(grouped.rows.len(), grouped.row_group_keys.len());
+    assert_eq!(
+        grouped.group_key(0),
+        Some(
+            [
+                Value::String("Expenses:A".to_string()),
+                Value::Date(date(2024, 1, 5))
+            ]
+            .as_slice()
+        )
+    );
+
+    // Table-aggregate path.
+    let table_grouped = executor
+        .execute(
+            &parse(
+                "SELECT DISTINCT account, count(*) AS c FROM #postings \
+                 WHERE account ~ 'Expenses' GROUP BY account, date ORDER BY date DESC",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(table_grouped.rows, grouped.rows);
+}
+
+/// LIMIT counts distinct rows: it applies after DISTINCT, as in bean-query.
+#[test]
+fn test_select_distinct_limit_counts_distinct_rows() {
+    let directives = distinct_aba_directives();
+    let mut executor = Executor::new(&directives);
+    assert_eq!(
+        distinct_column(
+            &mut executor,
+            "SELECT DISTINCT account WHERE account ~ 'Expenses' ORDER BY date DESC LIMIT 1"
+        ),
+        vec!["Expenses:A".to_string()]
+    );
+    assert_eq!(
+        distinct_column(
+            &mut executor,
+            "SELECT DISTINCT account FROM #postings ORDER BY date DESC LIMIT 2"
+        ),
+        vec!["Expenses:A".to_string(), "Assets:Cash".to_string()]
+    );
+    // Without ORDER BY: first-occurrence order, LIMIT after DISTINCT.
+    assert_eq!(
+        distinct_column(&mut executor, "SELECT DISTINCT account LIMIT 2"),
+        vec!["Expenses:A".to_string(), "Assets:Cash".to_string()]
+    );
+    assert_eq!(
+        distinct_column(&mut executor, "SELECT DISTINCT account"),
+        vec![
+            "Expenses:A".to_string(),
+            "Assets:Cash".to_string(),
+            "Expenses:B".to_string()
+        ]
+    );
+}
+
+/// The parallel posting path (at least `PARALLEL_THRESHOLD` postings) also
+/// deduplicates after ORDER BY: the last transaction is `Expenses:A`, so A
+/// and its `Assets:Cash` leg come first under `ORDER BY date DESC`.
+#[test]
+fn test_select_distinct_after_order_by_parallel_path() {
+    let mut directives = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:A")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:B")),
+    ];
+    for idx in 0..=600u32 {
+        let d = date(
+            2024 + (idx / 336) as i32,
+            ((idx / 28) % 12) + 1,
+            (idx % 28) + 1,
+        );
+        let account = if idx % 2 == 0 {
+            "Expenses:A"
+        } else {
+            "Expenses:B"
+        };
+        directives.push(Directive::Transaction(
+            Transaction::new(d, "Item")
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new(account, Amount::new(dec!(1), "USD")))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Cash",
+                    Amount::new(dec!(-1), "USD"),
+                )),
+        ));
+    }
+    let mut executor = Executor::new(&directives);
+    assert_eq!(
+        distinct_column(&mut executor, "SELECT DISTINCT account ORDER BY date DESC"),
+        vec![
+            "Expenses:A".to_string(),
+            "Assets:Cash".to_string(),
+            "Expenses:B".to_string()
+        ]
+    );
+}
+
+/// `dedup_rows` keeps the first of each row with its own GROUP BY key, and
+/// compares rows by value rather than by 64-bit hash alone, under the
+/// equivalence the hash draws (a tag set's order does not count).
+#[test]
+fn test_dedup_rows_keeps_first_and_its_sidecar() {
+    let mut result = QueryResult::new(vec!["tags".to_string()]);
+    let tags_ab = Value::StringSet(vec!["a".to_string(), "b".to_string()]);
+    let tags_reversed = Value::StringSet(vec!["b".to_string(), "a".to_string()]);
+    let c = Value::StringSet(vec!["c".to_string()]);
+    result.add_aggregate_row(vec![tags_ab.clone()], vec![Value::Integer(1)]);
+    result.add_aggregate_row(vec![c.clone()], vec![Value::Integer(2)]);
+    result.add_aggregate_row(vec![tags_reversed], vec![Value::Integer(3)]);
+    result.add_aggregate_row(vec![c.clone()], vec![Value::Integer(4)]);
+    result.dedup_rows();
+    assert_eq!(result.rows, vec![vec![tags_ab], vec![c]]);
+    assert_eq!(result.group_key(0), Some([Value::Integer(1)].as_slice()));
+    assert_eq!(result.group_key(1), Some([Value::Integer(2)].as_slice()));
+    assert_eq!(result.row_group_keys.len(), 2);
+}

@@ -3986,7 +3986,7 @@ fn test_structured_types_match_the_values() {
 }
 
 #[test]
-fn test_prices_meta_lineno_filename_and_deterministic_sort() {
+fn test_prices_meta_lineno_filename_and_source_order() {
     use rustledger_loader::SourceMap;
     use rustledger_parser::{Span, Spanned};
 
@@ -4028,35 +4028,50 @@ fn test_prices_meta_lineno_filename_and_deterministic_sort() {
     ];
 
     let mut executor = Executor::new_with_sources(&spanned, &source_map);
-    // Deterministic sort by (date, base_currency) (#2163): AAA before ZZZ.
+    // Source order within a date, as bean-query: ZZZ (line 2) before AAA
+    // (line 3). Not `(date, currency)`, the order before #3493.
     let res = executor
         .execute(
-            &parse("SELECT currency, meta('filename'), meta('lineno'), meta('note') FROM #prices")
-                .unwrap(),
+            &parse(
+                "SELECT currency, meta('filename'), meta('lineno'), meta('note'), meta \
+                 FROM #prices",
+            )
+            .unwrap(),
         )
         .unwrap();
+    // The `meta` column has the written keys only, as bean-query's (#2162).
+    let note_meta = Value::Object(Box::new(std::collections::BTreeMap::from([(
+        "note".to_string(),
+        Value::String("spot".to_string()),
+    )])));
     assert_eq!(
         res.rows,
         vec![
-            vec![
-                Value::String("AAA".to_string()),
-                Value::String("prices.beancount".to_string()),
-                Value::Integer(3),
-                Value::String("spot".to_string()),
-            ],
             vec![
                 Value::String("ZZZ".to_string()),
                 Value::String("prices.beancount".to_string()),
                 Value::Integer(2),
                 Value::Null,
+                Value::Object(Box::default()),
+            ],
+            vec![
+                Value::String("AAA".to_string()),
+                Value::String("prices.beancount".to_string()),
+                Value::Integer(3),
+                Value::String("spot".to_string()),
+                note_meta,
             ],
         ]
     );
 
-    // SELECT * keeps visible columns only (no hidden _entry_meta column leaked).
-    let all = executor
-        .execute(&parse("SELECT * FROM #prices").unwrap())
-        .unwrap();
-    assert_eq!(all.columns, vec!["date", "currency", "amount"]);
-    assert_eq!(all.rows.len(), 2);
+    // SELECT * keeps bean-query's three columns: neither `meta` nor the
+    // hidden `_entry_meta` a location query adds.
+    for query in [
+        "SELECT * FROM #prices",
+        "SELECT * FROM #prices WHERE meta('lineno') > 0",
+    ] {
+        let all = executor.execute(&parse(query).unwrap()).unwrap();
+        assert_eq!(all.columns, vec!["date", "currency", "amount"], "{query}");
+        assert_eq!(all.rows.len(), 2, "{query}");
+    }
 }

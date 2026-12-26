@@ -1,6 +1,6 @@
 //! `filename` and `lineno` metadata on the per-type tables (#3490):
-//! `#transactions`, `#balances`, `#notes`, `#events`, `#documents` and
-//! `#commodities`.
+//! `#transactions`, `#balances`, `#notes`, `#events`, `#documents`,
+//! `#commodities` and `#prices` (#3493).
 //!
 //! bean-query's `meta()` reads the entry's full metadata dict, which its
 //! parser fills with `filename` and `lineno`, so `meta('lineno')` gives the
@@ -37,6 +37,8 @@ const MAIN: &str = r#"2000-01-01 open Assets:Example EUR
 2000-01-05 event "location" "Paris"
 2000-01-06 document Assets:Example "doc.pdf"
 include "sub/inc.beancount"
+2000-01-10 price EUR 1.10 USD
+  kind: "spot"
 "#;
 
 /// An included file, whose transaction writes its own `lineno`.
@@ -46,6 +48,7 @@ const INCLUDED: &str = r#"2000-01-07 * "b"
   Assets:Example 2 EUR
 2000-01-08 balance Assets:Example 0 EUR
 2000-01-09 note Assets:Example "there"
+2000-01-11 price EUR 1.20 USD
 "#;
 
 const MAIN_PATH: &str = "main.beancount";
@@ -60,6 +63,7 @@ const TABLES: &[(&str, &str)] = &[
     ("#events", "event"),
     ("#documents", "document"),
     ("#commodities", "commodity"),
+    ("#prices", "price"),
 ];
 
 fn rows(query: &str) -> Vec<Vec<Value>> {
@@ -151,6 +155,14 @@ fn test_meta_location_keys_on_commodities_table() {
 }
 
 #[test]
+fn test_meta_location_keys_on_prices_table() {
+    assert_eq!(
+        location("#prices"),
+        table(&[&["14", "main.beancount"], &["7", "inc.beancount"]])
+    );
+}
+
+#[test]
 fn test_meta_location_key_not_a_literal_on_transactions_table() {
     // The tables add the location only for a query that can ask for it. A
     // key computed at run time can, so it still answers.
@@ -186,6 +198,10 @@ fn test_meta_user_keys_still_resolve_on_per_type_tables() {
     assert_eq!(
         text("SELECT meta('kind') FROM #commodities"),
         table(&[&["fiat"]])
+    );
+    assert_eq!(
+        text("SELECT meta('kind'), meta('lineno') FROM #prices"),
+        table(&[&["spot", "14"], &["NULL", "7"]])
     );
 }
 

@@ -1,15 +1,15 @@
 //! Built-in system-table builders — `#prices`, `#balances`, `#commodities`,
 //! `#events`, `#notes`, `#documents`, `#accounts`, `#transactions`, `#entries`,
 //! `#postings`. Extracted from the executor god-module; the `get_builtin_table`
-//! dispatcher in `mod.rs` calls these. Most walk directives via
+//! dispatcher in `mod.rs` calls these. They walk directives via
 //! `Executor::resolved_directives` (so they honor the source-mapped
-//! constructor); `#prices` is backed by `self.price_db` instead (itself built
-//! from the directives at construction).
+//! constructor); `#prices` does too since #3493, rather than the price
+//! database, which keeps neither source order nor metadata.
 
 use super::types::{SourceLocation, Table, Value};
 use super::{ColumnInfo, Executor, compute_posting_weight};
 use rustc_hash::FxHashMap;
-use rustledger_core::{Amount, Directive, Position};
+use rustledger_core::{Directive, Position};
 
 /// A [`ColumnInfo`] in a `const` table definition.
 const fn col(name: &'static str, type_name: &'static str, description: &'static str) -> ColumnInfo {
@@ -29,14 +29,12 @@ const fn col(name: &'static str, type_name: &'static str, description: &'static 
 // `system_tables_describe_their_real_columns` checks every column against the
 // values the builder produces.
 
-/// The columns of `#prices`. Visible columns stay `(date, currency, amount)`;
-/// when a query reads location metadata (`meta('lineno')`, `meta('filename')`,
-/// or another metadata function), the hidden `_entry_meta` column carries the
-/// directive's metadata augmented with its source location (#3493).
+/// The columns of `#prices`.
 pub(super) const PRICES_COLUMNS: &[ColumnInfo] = &[
     col("date", "date", "Date of the price"),
     col("currency", "str", "Currency being priced"),
     col("amount", "amount", "Price, in the quote currency"),
+    col("meta", "metadata", "Directive metadata (not in `SELECT *`)"),
 ];
 
 /// The columns of `#balances`.
@@ -275,10 +273,11 @@ impl Executor<'_> {
 
     /// Build the #prices table from price directives.
     ///
-    /// The table has columns: date, currency, amount
+    /// The table has columns: date, currency, amount, meta
     /// - date: The date of the price directive
     /// - currency: The base currency being priced
     /// - amount: The price as an Amount (number + quote currency)
+    /// - meta: The directive's metadata (hidden from `SELECT *`)
     ///
     /// Every row is a Price directive — one from a `price` directive in
     /// the source or one inserted by a declared plugin (e.g.
@@ -288,35 +287,46 @@ impl Executor<'_> {
     /// ([`Self::entry_meta_cell`]), as on the other per-type tables (#3493).
     pub(super) fn build_prices_table(&self, location_meta: bool) -> Table {
         let columns = per_type_column_names(PRICES_COLUMNS, location_meta);
-        let mut table = Table::new(columns);
+        // `meta` is hidden from `SELECT *`, which bean-query keeps at
+        // `date, currency, amount` here, but selectable by name, as on the
+        // other per-type tables (#2161, #2181).
+        let mut table = Table::new(columns).with_hidden(&["meta"]);
 
+        // Built from the directives, not the price database (#3493): that
+        // map is keyed by base currency, so it keeps neither source order
+        // nor metadata. Built from it, this table had to sort by
+        // `(date, base_currency)`, the only deterministic order it had
+        // (#2163), and #2165 left it behind when it moved the other five
+        // per-type tables to source order.
         let mut entries: Vec<_> = self
             .resolved_directives()
             .enumerate()
             .filter_map(|(idx, d)| {
                 if let Directive::Price(p) = d {
-                    Some((
-                        p.date,
-                        p.currency.as_ref(),
-                        p.amount.number,
-                        p.amount.currency.as_ref(),
-                        self.entry_meta_cell(idx, &p.meta, location_meta),
-                    ))
+                    Some((p, self.entry_meta_cell(idx, &p.meta, location_meta)))
                 } else {
                     None
                 }
             })
             .collect();
-        // Sort by (date, base_currency) to keep the deterministic order from #2163.
-        entries.sort_by(|(date_a, currency_a, ..), (date_b, currency_b, ..)| {
-            date_a.cmp(date_b).then_with(|| currency_a.cmp(currency_b))
-        });
+        // Sort by date ONLY, and stably, as `build_balances_table` does: the
+        // loader already hands over directives in beancount's order, so rows
+        // sharing a date come back in source order, as bean-query returns
+        // them. The sort does real work only for a caller-supplied slice.
+        // Across an `include` it keeps each file's directives together where
+        // beancount compares raw line numbers, the divergence recorded there
+        // (#2166).
+        entries.sort_by_key(|(p, _)| p.date);
 
-        for (date, base_currency, price_number, quote_currency, entry_meta) in entries {
+        for (price, entry_meta) in entries {
             let mut row = vec![
-                Value::Date(date),
-                Value::String(base_currency.to_string()),
-                Value::Amount(Amount::new(price_number, quote_currency)),
+                Value::Date(price.date),
+                Value::String(price.currency.to_string()),
+                Value::Amount(price.amount.clone()),
+                // User metadata only: bean-query's per-table `meta` columns
+                // exclude `filename` / `lineno`; only `#entries` carries them
+                // (#2162), so this must NOT use `augmented_meta`.
+                Self::metadata_to_value(&price.meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);

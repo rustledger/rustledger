@@ -1,0 +1,1 @@
+- **`rustledger-query`: `PriceDatabase::iter_entries` is removed**: it had no caller left once the `#prices` table read the price directives themselves (#3502). It was `iter_explicit_entries` until #3393 renamed it in this release. Read the `Price` directives you built the database from instead.

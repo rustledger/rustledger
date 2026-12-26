@@ -689,20 +689,18 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
     # The `meta` column of `#prices` (#3493 added the column and the query).
     # Every price with no metadata matches (`{}`), and the location keys stay
     # out on both sides. These three files are the corpus's only prices that
-    # carry metadata, and two differences show there:
-    #
-    #   * Rendering, on all three. bean-query prints the dict as a Python
-    #     repr (`{'currencyPrice': 0.9 USD}`), amounts as Python prints
-    #     them; rledger prints `{currencyPrice: 0.90 USD}`, keys unquoted
-    #     and amounts at the display context's precision. The same holds for
-    #     every per-table `meta` column; this is the first query to compare
-    #     one with metadata in it. `output_cool_fund_output` writes its
-    #     metadata as literal data, so rendering is all that differs there.
-    #   * Keys, on the two that load the plugin. The native valuation plugin
-    #     writes `lastBalance` / `calculatedPrice` numbers on the prices it
-    #     generates (as since it was added, 0ce2f82a479); the upstream plugin
-    #     these fixtures pin writes `currencyBalance` / `currencyPrice`
-    #     amounts. Not changed here: it is the plugin's output, not the table.
+    # carry metadata, and the keys, their order and the amounts' currencies
+    # agree on all three (the native valuation plugin writes upstream's
+    # `currencyBalance` / `currencyPrice` amounts). What differs is the
+    # rendering, deliberately (compatibility.md Q-11): bean-query prints the
+    # dict as a Python repr (`{'currencyPrice': 0.9 USD}`), amounts as Python
+    # prints them; rledger prints `{currencyPrice: 0.90 USD}`, keys unquoted
+    # and amounts at the display context's precision. The same holds for
+    # every per-table `meta` column; this is the first query to compare one
+    # with metadata in it. (On `cool_fund_example` the 2024-04-11 balance and
+    # price also differ past the 7th place, the plugin's deliberate G-17
+    # divergence, which `known-value-divergences.json` already pins for the
+    # price itself.)
     (
         "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
         "meta-column-prices-table",

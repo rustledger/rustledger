@@ -115,6 +115,12 @@ impl PriceRatio {
     /// This is the one place the quotient is unavoidable: a `{cost}` or `@`
     /// annotation is a number in the ledger text. It is used ONLY for those
     /// annotations, never to derive a unit count or a gain.
+    ///
+    /// The division is Python's (`py_div`): upstream writes
+    /// `valuation_amount.number / last_balance` in the default 28-digit
+    /// context, so an exact quotient keeps its ideal exponent and an inexact
+    /// one rounds half-even to 28 significant digits. `checked_div` is the
+    /// fallback only where `py_div` has no `Decimal` answer.
     fn to_decimal(self) -> Decimal {
         // The denominator is the unit balance the price was derived from, and
         // `process_valuation_assertion` refuses to let that reach zero, so the
@@ -123,7 +129,9 @@ impl PriceRatio {
         // fire, a zero cost annotation is visible in the output rather than
         // silently folded into a computed number, since this value is used
         // ONLY for annotations.
-        self.num.checked_div(self.den).unwrap_or_default()
+        rustledger_core::py_div(self.num, self.den)
+            .or_else(|| self.num.checked_div(self.den))
+            .unwrap_or_default()
     }
 }
 
@@ -864,15 +872,36 @@ fn process_valuation_assertion(
     let calculated_price = new_price.to_decimal();
     state.last_price = new_price;
 
-    // Create metadata for lastBalance and calculatedPrice
+    // Upstream's debugging metadata (beancount-lazy-plugins c5f9f772d4,
+    // "valuation: better metadata", which renamed the `lastBalance` /
+    // `calculatedPrice` numbers this port was written against): the balance
+    // as an amount in the synthetic currency and the price as an amount in
+    // the valuation's currency, appended after the entry's own keys. Upstream
+    // builds the `Price` from `entry.meta` itself and sets the keys after, so
+    // the price carries the same dict: the user's keys, then these two.
+    //
+    // The price renders as `to_decimal` returns it, Python's quotient digit
+    // for digit (`0.9`, `1.066666666666666666666666667`). The balance is the
+    // unit count the price was derived from, trimmed of the zeros the
+    // plugin's fixed 7 places pad it with, so `500.0000000` reads `500` as
+    // upstream's does. It is the POSTED unit count, where upstream sums the
+    // unrounded quotients (compatibility.md G-17), so after a sale the two
+    // differ past the 7th place (`545.4545455` against upstream's
+    // `545.4545454545454545454545455`), and the price with them.
     let mut new_metadata = custom.metadata.clone();
     new_metadata.push((
-        "lastBalance".to_string(),
-        MetaValueData::Number(format_decimal(last_balance)),
+        "currencyBalance".to_string(),
+        MetaValueData::Amount(AmountData {
+            number: format_decimal(last_balance),
+            currency: state.config.currency.clone(),
+        }),
     ));
     new_metadata.push((
-        "calculatedPrice".to_string(),
-        MetaValueData::Number(format_decimal(calculated_price)),
+        "currencyPrice".to_string(),
+        MetaValueData::Amount(AmountData {
+            number: calculated_price.to_string(),
+            currency: valuation_currency.clone(),
+        }),
     ));
 
     // Add modified custom directive
@@ -888,7 +917,7 @@ fn process_valuation_assertion(
         }),
     });
 
-    // Add price directive with same metadata
+    // Add price directive with the same metadata
     new_directives.push(DirectiveWrapper {
         directive_type: "price".to_string(),
         date: directive.date.clone(),
@@ -897,19 +926,10 @@ fn process_valuation_assertion(
         data: DirectiveData::Price(PriceData {
             currency: state.config.currency.clone(),
             amount: AmountData {
-                number: format_decimal(calculated_price),
+                number: calculated_price.to_string(),
                 currency: valuation_currency,
             },
-            metadata: vec![
-                (
-                    "lastBalance".to_string(),
-                    MetaValueData::Number(format_decimal(last_balance)),
-                ),
-                (
-                    "calculatedPrice".to_string(),
-                    MetaValueData::Number(format_decimal(calculated_price)),
-                ),
-            ],
+            metadata: new_metadata,
         }),
     });
 
@@ -1733,5 +1753,104 @@ mod tests {
         let d = Decimal::new(1000, 0); // 1000
         let formatted = format_decimal_fixed(d, 7);
         assert!(formatted.starts_with("1000."));
+    }
+
+    /// The valuation entry and the price it generates both carry upstream's
+    /// `currencyBalance` / `currencyPrice` (beancount-lazy-plugins
+    /// c5f9f772d4), not the `lastBalance` / `calculatedPrice` numbers it
+    /// renamed: AMOUNTS, the balance in the synthetic currency and the price
+    /// in the valuation's, after the entry's own keys. Upstream builds the
+    /// price from the entry's own metadata dict, so the user's key is on the
+    /// price too. Numbers mirror `tests_data_output_some_fund_output`:
+    /// 1200 USD over 1125 units is `1.066666666666666666666666667 USD`,
+    /// Python's 28-significant-digit quotient.
+    #[test]
+    fn test_valuation_assertion_writes_upstream_metadata_on_entry_and_price() {
+        let mut states = HashMap::new();
+        let mut state = AccountState::new(AccountConfig {
+            account: "Assets:Fund:Total".to_string(),
+            currency: "FUND_USD".to_string(),
+            pnl_account: "Income:Fund:PnL".to_string(),
+        });
+        state.total_units = Decimal::new(11_250_000_000, 7); // 1125.0000000
+        states.insert("Assets:Fund:Total".to_string(), state);
+
+        let custom = CustomData {
+            custom_type: "valuation".to_string(),
+            values: vec![
+                MetaValueData::Account("Assets:Fund:Total".to_string()),
+                MetaValueData::Amount(AmountData {
+                    number: "1200".to_string(),
+                    currency: "USD".to_string(),
+                }),
+            ],
+            metadata: vec![(
+                "note".to_string(),
+                MetaValueData::String("statement".to_string()),
+            )],
+        };
+        let directive = DirectiveWrapper {
+            directive_type: "custom".to_string(),
+            date: "2024-02-11".to_string(),
+            filename: None,
+            lineno: None,
+            data: DirectiveData::Custom(custom.clone()),
+        };
+
+        let (out, errors) = process_valuation_assertion(&directive, &custom, &mut states);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let amount = |number: &str, currency: &str| {
+            MetaValueData::Amount(AmountData {
+                number: number.to_string(),
+                currency: currency.to_string(),
+            })
+        };
+        let expected = vec![
+            (
+                "note".to_string(),
+                MetaValueData::String("statement".to_string()),
+            ),
+            ("currencyBalance".to_string(), amount("1125", "FUND_USD")),
+            (
+                "currencyPrice".to_string(),
+                amount("1.066666666666666666666666667", "USD"),
+            ),
+        ];
+
+        assert_eq!(out.len(), 2, "the entry and its price: {out:?}");
+        let DirectiveData::Custom(entry) = &out[0].data else {
+            panic!("first output must be the valuation entry: {:?}", out[0]);
+        };
+        assert_eq!(entry.metadata, expected, "valuation entry metadata");
+
+        let DirectiveData::Price(price) = &out[1].data else {
+            panic!("second output must be the price: {:?}", out[1]);
+        };
+        assert_eq!(price.currency, "FUND_USD");
+        assert_eq!(price.amount.number, "1.066666666666666666666666667");
+        assert_eq!(price.amount.currency, "USD");
+        assert_eq!(price.metadata, expected, "price metadata");
+    }
+
+    /// An exact price keeps Python's ideal exponent rather than
+    /// `rust_decimal`'s: `900 / 1000.0000000` is `0.9`, upstream's
+    /// `currencyPrice: 0.9 USD` in `tests_data_output_cool_fund_output`.
+    #[test]
+    fn test_price_ratio_to_decimal_is_python_division() {
+        let exact = PriceRatio {
+            num: Decimal::from(900),
+            den: Decimal::new(10_000_000_000, 7),
+        };
+        assert_eq!(exact.to_decimal().to_string(), "0.9");
+        let repeating = PriceRatio {
+            num: Decimal::from(10),
+            den: Decimal::from(3),
+        };
+        assert_eq!(
+            repeating.to_decimal().to_string(),
+            "3.333333333333333333333333333",
+            "28 significant digits, as Python's default context"
+        );
     }
 }

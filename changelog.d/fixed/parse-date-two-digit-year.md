@@ -1,0 +1,1 @@
+- **BQL `parse_date()` reads a two-digit year as bean-query does**: `parse_date('12/31/25')` was the year 25 and `parse_date('4/7/26')` was `0004-07-26`, with no error; they are now `2025-12-31` and `2026-04-07` (#3504).

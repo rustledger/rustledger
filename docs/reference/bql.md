@@ -558,6 +558,7 @@ and NULL when there are several.
 | `grep(regex, str)` | The part of `str` the regex matches, else `NULL` |
 | `grepn(regex, str, n)` | Group `n` of the regex's match in `str`, else `NULL` |
 | `subst(regex, replacement, str)` | `str` with every match replaced, as Python's `re.sub` |
+| `splitcomp(str, delim, n)` | Part `n` of `str` split at `delim`, from 0; a negative `n` counts from the end (`-1` is the last part); `NULL` when there is no such part |
 | `has_account(regex)` | True if **any** posting on the entry has a matching account |
 
 `has_account()` asks about the whole entry, not the current posting, so it is

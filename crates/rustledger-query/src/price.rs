@@ -49,9 +49,9 @@ pub struct PriceEntry {
 /// them:
 ///
 /// - `prices` — the raw store: every `Price` directive as declared
-///   (user-written or plugin-inserted). Feeds `len()` and
-///   `iter_entries()`; the `#prices` BQL table reads the directives
-///   themselves (#3493). Never mirrored or deduplicated.
+///   (user-written or plugin-inserted). Feeds `len()`; the `#prices`
+///   BQL table reads the directives themselves (#3493). Never mirrored
+///   or deduplicated.
 /// - `lookup` — the conversion index every price lookup reads, built
 ///   from the raw entries by a faithful port of beancount's
 ///   `build_price_map` merge (see `rebuild_lookup`). Both
@@ -595,19 +595,6 @@ impl PriceDatabase {
     /// Check if the database is empty.
     pub fn is_empty(&self) -> bool {
         self.prices.is_empty()
-    }
-
-    /// Iterate over every price entry as `(base, date, price, quote)`,
-    /// grouped by base currency in no particular order. Each entry is
-    /// one `Price` directive (user-written or plugin-inserted). The
-    /// `#prices` BQL table is built from the directives instead, which keep
-    /// their source order and metadata (#3493).
-    pub fn iter_entries(&self) -> impl Iterator<Item = (&str, NaiveDate, Decimal, &str)> {
-        self.prices.iter().flat_map(|(base, entries)| {
-            entries
-                .iter()
-                .map(move |e| (base.as_str(), e.date, e.price, e.currency.as_str()))
-        })
     }
 }
 

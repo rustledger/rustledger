@@ -199,6 +199,12 @@ fn test_cache_hit_keeps_the_merged_options() {
             .map(|f| f.opened_path.to_string_lossy().into_owned())
             .collect(),
         includes: cold.source_map.include_lists(),
+        globs: cold
+            .source_map
+            .include_globs()
+            .iter()
+            .map(rustledger_loader::CachedGlob::from)
+            .collect(),
     };
     let env = CacheEnv::default();
     save_cache_entry_in(&main, &entry, &env).expect("save");

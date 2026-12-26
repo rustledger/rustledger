@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use rustledger_loader::{
-    CacheEntry, CachedOptions, CachedPlugin, LoadResult, Loader, cache_disabled_by_env,
+    CacheEntry, CachedGlob, CachedOptions, CachedPlugin, LoadResult, Loader, cache_disabled_by_env,
     load_cache_entry, save_cache_entry,
 };
 
@@ -147,6 +147,14 @@ pub fn load_result_cached(
             // Which file includes which, so a hit ranks the files in
             // beancount's parse order as this load does (#2936).
             includes: result.source_map.include_lists(),
+            // Every include glob and what it matched, expanded again before a
+            // hit, so a file added under one is loaded (#3473).
+            globs: result
+                .source_map
+                .include_globs()
+                .iter()
+                .map(CachedGlob::from)
+                .collect(),
         };
 
         let saved = save_cache_entry(file, &entry);

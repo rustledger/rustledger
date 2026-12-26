@@ -1,1 +1,0 @@
-SELECT date, NK() OVER (ORDER BY osition), MA(Xetda) OVER (ORDER BY pition) WHERE accoun = 's' ORDER BY date

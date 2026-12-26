@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"Asq","units":{"number":"0002001800108888888888.1032","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"902570026","total":"0"}}}]}

@@ -1,0 +1,1 @@
+SELECT date, NU() OVER (ORDER BY osition), AM(Xetda) OVER (ORDER BY pition) WHERE accn = 's' ORDER BY date

@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-01","postings":[{"account":"ets:B","units":{"number":".88","currency":"A"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"2","total":".910999"},"currency":"USD"}}]}

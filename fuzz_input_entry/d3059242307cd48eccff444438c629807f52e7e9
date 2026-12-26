@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"B","units":{"number":"000112001180108888888888.032","currency":"V"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"-.139154","total":"0808"},"currency":"SD"}}]}

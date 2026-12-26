@@ -1,1 +1,0 @@
-SELECT itNK() OVER (ORDER BY dte),IN(number) OVER (ORDER BY ua),AX(nuer) OVER (ORDER BY daS)eC

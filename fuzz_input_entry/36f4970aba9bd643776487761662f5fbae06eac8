@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"As","units":{"number":"012001800108888888888.103","currency":"VE"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"45.","total":"0200000000012000010.10390"},"currency":""}}]}

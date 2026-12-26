@@ -1,1 +1,0 @@
-SELECT(B OVER (ORDER BY d, (

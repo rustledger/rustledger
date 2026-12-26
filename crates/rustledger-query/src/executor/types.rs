@@ -390,6 +390,39 @@ pub fn hash_row(row: &[Value]) -> u64 {
     hasher.finish()
 }
 
+/// A [`Hasher`] that keeps every byte it is fed instead of mixing them: the
+/// exact input [`hash_row`] hashes, so two rows with the same hash can be
+/// told apart when the 64-bit hashes merely collide.
+#[derive(Default)]
+struct HashInput(Vec<u8>);
+
+impl Hasher for HashInput {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        // Never asked for: the bytes are compared, not a digest.
+        0
+    }
+}
+
+/// The bytes [`hash_row`] hashes for `row`.
+fn hash_input(row: &[Value]) -> Vec<u8> {
+    let mut input = HashInput::default();
+    for value in row {
+        value.hash_value(&mut input);
+    }
+    input.0
+}
+
+/// Whether DISTINCT counts two rows with the same [`hash_row`] as one: equal
+/// values, or the same hash input (the equivalence the hash draws, under which
+/// a tag set's order does not count). A bare 64-bit collision is neither.
+fn same_distinct_row(a: &[Value], b: &[Value]) -> bool {
+    a == b || hash_input(a) == hash_input(b)
+}
+
 /// Compute a hash for a single value (for PIVOT lookups).
 pub fn hash_single_value(value: &Value) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
@@ -519,6 +552,50 @@ impl QueryResult {
         self.rows.truncate(len);
         self.row_group_keys.truncate(len);
         self.row_origins.truncate(len);
+    }
+
+    /// SELECT DISTINCT: drop every row equal to an earlier one, keeping the
+    /// first of each in the current order and `row_group_keys` and
+    /// `row_origins` in lockstep.
+    ///
+    /// Called on the visible columns only, after ORDER BY, as bean-query does
+    /// (`query_execute.py`: sort, project to the selected columns, `Unique`,
+    /// then LIMIT). Deduplicating while the rows were built kept the first in
+    /// iteration order instead, so the surviving duplicate's unselected sort
+    /// value decided where the row landed (#3475).
+    pub(crate) fn dedup_rows(&mut self) {
+        self.assert_lockstep();
+        let mut seen: rustc_hash::FxHashMap<u64, smallvec::SmallVec<[usize; 1]>> =
+            rustc_hash::FxHashMap::default();
+        let keep: Vec<bool> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let kept = seen.entry(hash_row(row)).or_default();
+                let duplicate = kept.iter().any(|&j| same_distinct_row(&self.rows[j], row));
+                if !duplicate {
+                    kept.push(i);
+                }
+                !duplicate
+            })
+            .collect();
+        if keep.iter().all(|&k| k) {
+            return;
+        }
+        // `retain` visits elements in order, so each vector reads `keep` in
+        // the same sequence.
+        let mut flags = keep.iter();
+        self.rows
+            .retain(|_| *flags.next().expect("one flag per row"));
+        let mut flags = keep.iter();
+        self.row_group_keys
+            .retain(|_| *flags.next().expect("one flag per row"));
+        if !self.row_origins.is_empty() {
+            let mut flags = keep.iter();
+            self.row_origins
+                .retain(|_| *flags.next().expect("one flag per row"));
+        }
     }
 
     /// Sort rows by a comparator, keeping `row_group_keys` and

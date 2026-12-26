@@ -1,1 +1,1 @@
-- **`SELECT DISTINCT` deduplicates on visible columns only**: rows are no longer kept separate when an unselected `ORDER BY` or `GROUP BY` expression differs (#3475).
+- **`SELECT DISTINCT` deduplicates on visible columns only, after `ORDER BY`**: rows are no longer kept separate when an unselected `ORDER BY` or `GROUP BY` expression differs, and each distinct row now takes the place of its first occurrence in sorted order, with `LIMIT` counting distinct rows, as in bean-query (#3475).

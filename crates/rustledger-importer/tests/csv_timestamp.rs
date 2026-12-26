@@ -234,6 +234,7 @@ fn rfc3339_sentinel_is_strict() {
         "+01:00",
         "2024-01-15T09:31:07,5Z",
         "2024-02-30T09:31:07Z",
+        "2024-01-15T09:31:07.Z",
     ];
     let rows: Vec<String> = bad.iter().map(|b| format!("\"{b}\",,Bad,-1.00")).collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
@@ -492,4 +493,66 @@ fn bad_configuration_is_refused() {
     for good in ["time", "executed_at", "t1", "a-b_C"] {
         build(&format!("time_key = {good:?}\n")).unwrap();
     }
+}
+
+/// Times that parse as far as the date but cannot be written keep the row and
+/// name the reason.
+#[test]
+fn unwritable_times_keep_the_row_and_say_why() {
+    for (format, cell, date, reason) in [
+        // Seconds with no minute do not make a time of day.
+        (
+            "%Y-%m-%d %H %S",
+            "2024-01-15 09 31",
+            "2024-01-15",
+            "has a time of day that cannot be read",
+        ),
+        // Past the last instant `jiff` can hold.
+        (
+            "%Y-%m-%d %H:%M:%S %z",
+            "9999-12-31 23:00:00 +0000",
+            "9999-12-31",
+            "is out of range",
+        ),
+        (
+            "%Y-%m-%d %H:%M:%S %z",
+            "2024-01-15 09:31:07 +2500",
+            "2024-01-15",
+            "has a UTC offset past 23:59",
+        ),
+        (
+            "%Y-%m-%d %H:%M:%S %z",
+            "-0001-01-15 09:31:07 +0000",
+            "-000001-01-15",
+            "has a year RFC 3339 cannot write",
+        ),
+    ] {
+        let result = extract(
+            &format!("date_format = \"{format}\"\n"),
+            &[&format!("{cell},,Coffee,-1.00")],
+        );
+        assert_eq!(codes(&result), [("TIME_OMITTED", ImportStatus::Accepted)]);
+        let message = &result.diagnostics[0].message;
+        assert!(message.contains(reason), "{cell}: {message}");
+        assert_eq!(txn(&result, 0).date.to_string(), date);
+        assert_eq!(text(txn(&result, 0), "time"), None);
+    }
+}
+
+/// The default secondary key is a slug of the column name, so `2nd date`
+/// makes `2nd_date_time`, which is not a metadata key.
+#[test]
+fn secondary_time_under_an_invalid_key_is_a_note() {
+    let result = extract_with_header(
+        "Date,2nd date,Description,Amount",
+        &format!("{RFC3339}secondary_date_column = \"2nd date\"\n"),
+        &["2024-01-15T09:31:07Z,2024-01-16T10:00:00Z,Coffee,-1.00"],
+    );
+    assert_eq!(codes(&result), [("TIME_OMITTED", ImportStatus::Accepted)]);
+    let message = &result.diagnostics[0].message;
+    assert!(message.contains("is not a metadata key"), "{message}");
+    let t = txn(&result, 0);
+    assert_eq!(text(t, "time"), Some("2024-01-15T09:31:07Z"));
+    assert!(t.meta.contains_key("2nd_date"));
+    assert!(!t.meta.contains_key("2nd_date_time"));
 }

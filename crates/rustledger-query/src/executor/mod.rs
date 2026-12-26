@@ -2575,9 +2575,11 @@ impl<'a> Executor<'a> {
                         "expected 2 or 3 arguments".to_string(),
                     ));
                 }
-                // Handle NULL arguments gracefully
+                // Handle NULL arguments gracefully. Currencies are upper case,
+                // and bean-query's `getprice` upper-cases both arguments; a
+                // lower-case one matched no price and gave NULL.
                 let base = match &args[0] {
-                    Value::String(s) => s.clone(),
+                    Value::String(s) => s.to_uppercase(),
                     Value::Null => return Ok(Value::Null),
                     _ => {
                         return Err(QueryError::Type(
@@ -2586,7 +2588,7 @@ impl<'a> Executor<'a> {
                     }
                 };
                 let quote = match &args[1] {
-                    Value::String(s) => s.clone(),
+                    Value::String(s) => s.to_uppercase(),
                     Value::Null => return Ok(Value::Null),
                     _ => {
                         return Err(QueryError::Type(

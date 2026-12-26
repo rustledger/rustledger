@@ -2024,6 +2024,60 @@ fn test_query_calls_any_function_covers_all_shapes() {
     );
 }
 
+/// `query_may_read_location_meta` decides whether `#postings` adds the
+/// synthetic `filename` / `lineno` keys to its hidden metadata columns
+/// (#3488). A false negative makes `entry_meta('lineno')` NULL again, so every
+/// way to ask for a location key must say yes; only a literal key that is
+/// neither may say no.
+#[test]
+fn test_query_may_read_location_meta_by_key() {
+    fn assert_reads(sql: &str, expected: bool) {
+        let q = match parse(sql).unwrap() {
+            Query::Select(s) => s,
+            _ => panic!("expected Select for {sql:?}"),
+        };
+        assert_eq!(
+            query_may_read_location_meta(&q),
+            expected,
+            "query_may_read_location_meta wrong for {sql:?}"
+        );
+    }
+
+    for f in [
+        "meta",
+        "entry_meta",
+        "any_meta",
+        "posting_meta",
+        "ENTRY_META",
+    ] {
+        assert_reads(&format!("SELECT {f}('lineno') FROM #postings"), true);
+        assert_reads(&format!("SELECT {f}('filename') FROM #postings"), true);
+        assert_reads(&format!("SELECT {f}('kind') FROM #postings"), false);
+    }
+    // A key the scan cannot know in advance.
+    assert_reads("SELECT meta(lower('LINENO')) FROM #postings", true);
+    assert_reads("SELECT entry_meta(account) FROM #postings", true);
+    // In any clause, nested in any expression.
+    assert_reads(
+        "SELECT account FROM #postings WHERE entry_meta('filename') ~ 'x'",
+        true,
+    );
+    assert_reads(
+        "SELECT count(*) FROM #postings GROUP BY entry_meta('filename')",
+        true,
+    );
+    assert_reads(
+        "SELECT meta('k') FROM #postings ORDER BY str(any_meta('lineno'))",
+        true,
+    );
+    // No metadata call, or one only for written keys.
+    assert_reads("SELECT lineno, filename FROM #postings", false);
+    assert_reads(
+        "SELECT meta('k'), entry_meta('kind') FROM #postings WHERE any_meta('x') IS NULL",
+        false,
+    );
+}
+
 /// Verify `query_references_column` walks every relevant query
 /// part. The `collect_postings` optimization in #1080 hinges on
 /// this — a false negative here would skip the cumulative-balance
@@ -3928,5 +3982,369 @@ fn test_structured_types_match_the_values() {
             Executor::eval_attribute(value, "nope").is_err(),
             "{type_name}.nope"
         );
+    }
+}
+
+#[test]
+fn test_select_distinct_ignores_hidden_order_by_and_unselected_group_by() {
+    let tx = |d, narration, amt| {
+        Directive::Transaction(
+            Transaction::new(d, narration)
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new("Expenses:Food", Amount::new(amt, "USD")))
+                .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(-amt, "USD"))),
+        )
+    };
+    let directives = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(
+            date(2024, 1, 1),
+            "Expenses:Food",
+        )),
+        tx(date(2024, 1, 2), "Apples", dec!(10.00)),
+        tx(date(2024, 1, 3), "Pears", dec!(20.00)),
+    ];
+
+    let mut executor = Executor::new(&directives);
+    let ordered = executor
+        .execute(&parse("SELECT DISTINCT account ORDER BY date").unwrap())
+        .unwrap();
+    assert_eq!(
+        ordered.rows,
+        vec![
+            vec![Value::String("Expenses:Food".to_string())],
+            vec![Value::String("Assets:Cash".to_string())],
+        ]
+    );
+
+    let grouped = executor
+        .execute(&parse("SELECT DISTINCT count(*) GROUP BY date").unwrap())
+        .unwrap();
+    assert_eq!(grouped.rows, vec![vec![Value::Integer(2)]]);
+
+    let table_grouped = executor
+        .execute(&parse("SELECT DISTINCT count(*) FROM #postings GROUP BY date").unwrap())
+        .unwrap();
+    assert_eq!(table_grouped.rows, vec![vec![Value::Integer(2)]]);
+
+    // Also cover the parallel non-aggregate path (>= PARALLEL_THRESHOLD postings).
+    let mut large = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(
+            date(2024, 1, 1),
+            "Expenses:Food",
+        )),
+    ];
+    for idx in 0..600u32 {
+        let d = date(
+            2024 + (idx / 336) as i32,
+            ((idx / 28) % 12) + 1,
+            (idx % 28) + 1,
+        );
+        large.push(tx(d, "Item", dec!(1.00)));
+    }
+    let mut large_exec = Executor::new(&large);
+    let large_ordered = large_exec
+        .execute(&parse("SELECT DISTINCT account ORDER BY date").unwrap())
+        .unwrap();
+    assert_eq!(
+        large_ordered.rows,
+        vec![
+            vec![Value::String("Expenses:Food".to_string())],
+            vec![Value::String("Assets:Cash".to_string())],
+        ]
+    );
+}
+
+/// The A/B/A ledger of #3475: `Expenses:A` on the 1st and 5th, `Expenses:B`
+/// on the 3rd, each against `Assets:Cash`.
+fn distinct_aba_directives() -> Vec<Directive> {
+    let tx = |d, narration, account| {
+        Directive::Transaction(
+            Transaction::new(d, narration)
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new(account, Amount::new(dec!(1), "USD")))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Cash",
+                    Amount::new(dec!(-1), "USD"),
+                )),
+        )
+    };
+    vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:A")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:B")),
+        tx(date(2024, 1, 1), "a1", "Expenses:A"),
+        tx(date(2024, 1, 3), "b3", "Expenses:B"),
+        tx(date(2024, 1, 5), "a5", "Expenses:A"),
+    ]
+}
+
+fn distinct_column(executor: &mut Executor<'_>, query: &str) -> Vec<String> {
+    executor
+        .execute(&parse(query).unwrap())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| match row.as_slice() {
+            [Value::String(s)] => s.clone(),
+            [Value::Integer(n)] => n.to_string(),
+            [first, ..] => format!("{first:?}"),
+            [] => String::new(),
+        })
+        .collect()
+}
+
+/// DISTINCT keeps the first row of each value in ORDER BY order, not in
+/// ledger order: `Expenses:A`'s latest posting (the 5th) sorts it before
+/// `Expenses:B` (the 3rd) under `ORDER BY date DESC`. Deduplicating while
+/// building the rows kept A's posting of the 1st and put A last (#3475).
+/// Every expectation is bean-query 0.2.0's output on the same ledger.
+#[test]
+fn test_select_distinct_keeps_first_row_in_sorted_order() {
+    let directives = distinct_aba_directives();
+    let mut executor = Executor::new(&directives);
+    let a_then_b = vec!["Expenses:A".to_string(), "Expenses:B".to_string()];
+
+    for query in [
+        // Posting path.
+        "SELECT DISTINCT account WHERE account ~ 'Expenses' ORDER BY date DESC",
+        // #postings table path.
+        "SELECT DISTINCT account FROM #postings WHERE account ~ 'Expenses' ORDER BY date DESC",
+        // Subquery path.
+        "SELECT DISTINCT account FROM (SELECT account, date WHERE account ~ 'Expenses') \
+         ORDER BY date DESC",
+    ] {
+        assert_eq!(distinct_column(&mut executor, query), a_then_b, "{query}");
+    }
+
+    // Aggregate path: groups keyed by an unselected date collapse to one row
+    // per account, placed by the latest group.
+    let grouped = executor
+        .execute(
+            &parse(
+                "SELECT DISTINCT account, count(*) AS c WHERE account ~ 'Expenses' \
+                 GROUP BY account, date ORDER BY date DESC",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        grouped.rows,
+        vec![
+            vec![Value::String("Expenses:A".to_string()), Value::Integer(1)],
+            vec![Value::String("Expenses:B".to_string()), Value::Integer(1)],
+        ]
+    );
+    // Each surviving aggregate row keeps its own GROUP BY key (#988).
+    assert_eq!(grouped.rows.len(), grouped.row_group_keys.len());
+    assert_eq!(
+        grouped.group_key(0),
+        Some(
+            [
+                Value::String("Expenses:A".to_string()),
+                Value::Date(date(2024, 1, 5))
+            ]
+            .as_slice()
+        )
+    );
+
+    // Table-aggregate path.
+    let table_grouped = executor
+        .execute(
+            &parse(
+                "SELECT DISTINCT account, count(*) AS c FROM #postings \
+                 WHERE account ~ 'Expenses' GROUP BY account, date ORDER BY date DESC",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(table_grouped.rows, grouped.rows);
+}
+
+/// LIMIT counts distinct rows: it applies after DISTINCT, as in bean-query.
+#[test]
+fn test_select_distinct_limit_counts_distinct_rows() {
+    let directives = distinct_aba_directives();
+    let mut executor = Executor::new(&directives);
+    assert_eq!(
+        distinct_column(
+            &mut executor,
+            "SELECT DISTINCT account WHERE account ~ 'Expenses' ORDER BY date DESC LIMIT 1"
+        ),
+        vec!["Expenses:A".to_string()]
+    );
+    assert_eq!(
+        distinct_column(
+            &mut executor,
+            "SELECT DISTINCT account FROM #postings ORDER BY date DESC LIMIT 2"
+        ),
+        vec!["Expenses:A".to_string(), "Assets:Cash".to_string()]
+    );
+    // Without ORDER BY: first-occurrence order, LIMIT after DISTINCT.
+    assert_eq!(
+        distinct_column(&mut executor, "SELECT DISTINCT account LIMIT 2"),
+        vec!["Expenses:A".to_string(), "Assets:Cash".to_string()]
+    );
+    assert_eq!(
+        distinct_column(&mut executor, "SELECT DISTINCT account"),
+        vec![
+            "Expenses:A".to_string(),
+            "Assets:Cash".to_string(),
+            "Expenses:B".to_string()
+        ]
+    );
+}
+
+/// The parallel posting path (at least `PARALLEL_THRESHOLD` postings) also
+/// deduplicates after ORDER BY: the last transaction is `Expenses:A`, so A
+/// and its `Assets:Cash` leg come first under `ORDER BY date DESC`.
+#[test]
+fn test_select_distinct_after_order_by_parallel_path() {
+    let mut directives = vec![
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Assets:Cash")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:A")),
+        Directive::Open(rustledger_core::Open::new(date(2024, 1, 1), "Expenses:B")),
+    ];
+    for idx in 0..=600u32 {
+        let d = date(
+            2024 + (idx / 336) as i32,
+            ((idx / 28) % 12) + 1,
+            (idx % 28) + 1,
+        );
+        let account = if idx % 2 == 0 {
+            "Expenses:A"
+        } else {
+            "Expenses:B"
+        };
+        directives.push(Directive::Transaction(
+            Transaction::new(d, "Item")
+                .with_flag('*')
+                .with_synthesized_posting(Posting::new(account, Amount::new(dec!(1), "USD")))
+                .with_synthesized_posting(Posting::new(
+                    "Assets:Cash",
+                    Amount::new(dec!(-1), "USD"),
+                )),
+        ));
+    }
+    let mut executor = Executor::new(&directives);
+    assert_eq!(
+        distinct_column(&mut executor, "SELECT DISTINCT account ORDER BY date DESC"),
+        vec![
+            "Expenses:A".to_string(),
+            "Assets:Cash".to_string(),
+            "Expenses:B".to_string()
+        ]
+    );
+}
+
+/// `dedup_rows` keeps the first of each row with its own GROUP BY key, and
+/// compares rows by value rather than by 64-bit hash alone, under the
+/// equivalence the hash draws (a tag set's order does not count).
+#[test]
+fn test_dedup_rows_keeps_first_and_its_sidecar() {
+    let mut result = QueryResult::new(vec!["tags".to_string()]);
+    let tags_ab = Value::StringSet(vec!["a".to_string(), "b".to_string()]);
+    let tags_reversed = Value::StringSet(vec!["b".to_string(), "a".to_string()]);
+    let c = Value::StringSet(vec!["c".to_string()]);
+    result.add_aggregate_row(vec![tags_ab.clone()], vec![Value::Integer(1)]);
+    result.add_aggregate_row(vec![c.clone()], vec![Value::Integer(2)]);
+    result.add_aggregate_row(vec![tags_reversed], vec![Value::Integer(3)]);
+    result.add_aggregate_row(vec![c.clone()], vec![Value::Integer(4)]);
+    result.dedup_rows();
+    assert_eq!(result.rows, vec![vec![tags_ab], vec![c]]);
+    assert_eq!(result.group_key(0), Some([Value::Integer(1)].as_slice()));
+    assert_eq!(result.group_key(1), Some([Value::Integer(2)].as_slice()));
+    assert_eq!(result.row_group_keys.len(), 2);
+}
+
+#[test]
+fn test_prices_meta_lineno_filename_and_source_order() {
+    use rustledger_loader::SourceMap;
+    use rustledger_parser::{Span, Spanned};
+
+    let mut source_map = SourceMap::new();
+    let source = "2020-01-01 open Assets:Cash\n2020-01-02 price ZZZ 2.00 USD\n2020-01-02 price AAA 1.10 USD\n";
+    let file_id =
+        u16::try_from(source_map.add_file("prices.beancount".into(), source.into())).unwrap();
+
+    let line_span = |needle: &str| {
+        let start = source.find(needle).unwrap();
+        Span::new(start, start + needle.len())
+    };
+    let mut aaa_meta: Metadata = Metadata::default();
+    aaa_meta.insert("note".to_string(), MetaValue::String("spot".to_string()));
+    let mut aaa_price =
+        rustledger_core::Price::new(date(2020, 1, 2), "AAA", Amount::new(dec!(1.10), "USD"));
+    aaa_price.meta = aaa_meta.into();
+
+    let spanned = vec![
+        Spanned {
+            value: Directive::Open(rustledger_core::Open::new(date(2020, 1, 1), "Assets:Cash")),
+            span: line_span("2020-01-01 open Assets:Cash"),
+            file_id,
+        },
+        Spanned {
+            value: Directive::Price(rustledger_core::Price::new(
+                date(2020, 1, 2),
+                "ZZZ",
+                Amount::new(dec!(2.00), "USD"),
+            )),
+            span: line_span("2020-01-02 price ZZZ 2.00 USD"),
+            file_id,
+        },
+        Spanned {
+            value: Directive::Price(aaa_price),
+            span: line_span("2020-01-02 price AAA 1.10 USD"),
+            file_id,
+        },
+    ];
+
+    let mut executor = Executor::new_with_sources(&spanned, &source_map);
+    // Source order within a date, as bean-query: ZZZ (line 2) before AAA
+    // (line 3). Not `(date, currency)`, the order before #3493.
+    let res = executor
+        .execute(
+            &parse(
+                "SELECT currency, meta('filename'), meta('lineno'), meta('note'), meta \
+                 FROM #prices",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    // The `meta` column has the written keys only, as bean-query's (#2162).
+    let note_meta = Value::Object(Box::new(std::collections::BTreeMap::from([(
+        "note".to_string(),
+        Value::String("spot".to_string()),
+    )])));
+    assert_eq!(
+        res.rows,
+        vec![
+            vec![
+                Value::String("ZZZ".to_string()),
+                Value::String("prices.beancount".to_string()),
+                Value::Integer(2),
+                Value::Null,
+                Value::Object(Box::default()),
+            ],
+            vec![
+                Value::String("AAA".to_string()),
+                Value::String("prices.beancount".to_string()),
+                Value::Integer(3),
+                Value::String("spot".to_string()),
+                note_meta,
+            ],
+        ]
+    );
+
+    // SELECT * keeps bean-query's three columns: neither `meta` nor the
+    // hidden `_entry_meta` a location query adds.
+    for query in [
+        "SELECT * FROM #prices",
+        "SELECT * FROM #prices WHERE meta('lineno') > 0",
+    ] {
+        let all = executor.execute(&parse(query).unwrap()).unwrap();
+        assert_eq!(all.columns, vec!["date", "currency", "amount"], "{query}");
+        assert_eq!(all.rows.len(), 2, "{query}");
     }
 }

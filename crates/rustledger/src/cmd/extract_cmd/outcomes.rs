@@ -8,6 +8,9 @@
 //! - one `note:` line per reason for the rows it skipped (a zero amount, a
 //!   blank date), with the first few row numbers, since a statement can skip
 //!   many and each is a deliberate choice, not a problem;
+//! - one `note:` line for the rows whose date-time kept only its date, since
+//!   the row was imported and the choice (a `time_zone`, an offset) is the
+//!   configuration's (#3472);
 //! - one `warning:` line for all the rows whose transaction id repeats;
 //! - every other diagnostic (a row it could not read, text it replaced, a
 //!   balance assertion it left out) as its own `warning:` line, as before.
@@ -44,10 +47,15 @@ pub(super) fn report(diagnostics: &[ImportDiagnostic], file: Option<&Path>, out:
 }
 
 /// Whether the terminal shows `code`'s diagnostics as one summary line:
-/// the skips (each a deliberate choice, and possibly many), and the rows
-/// sharing an id (one problem with the configuration, not one per row).
+/// the skips (each a deliberate choice, and possibly many), the rows
+/// sharing an id and the rows whose time was left out (one problem with the
+/// configuration, not one per row).
 fn summarizes(code: ImportCode) -> bool {
-    code.status() == ImportStatus::Skipped || code == ImportCode::RepeatedTransactionId
+    code.status() == ImportStatus::Skipped
+        || matches!(
+            code,
+            ImportCode::RepeatedTransactionId | ImportCode::TimeOmitted
+        )
 }
 
 /// The record `ag-rledger` receives for one diagnostic.
@@ -94,6 +102,11 @@ fn summary(code: ImportCode, group: &[&ImportDiagnostic]) -> String {
             "warning: {n} {noun} share a transaction id with another row{list}; \
              `transaction_id_column` should name a column that is unique per transaction, \
              or `extract --existing` may match the wrong rows"
+        ),
+        ImportCode::TimeOmitted => format!(
+            "note: kept only the date of {n} {noun}{list} whose time could not be written \
+             (TIME_OMITTED); each diagnostic says why. Set `time_zone` on the importer \
+             for a time with no offset, or read an offset (`%:z`, or `date_format = \"rfc3339\"`)"
         ),
         other => format!("note: skipped {n} {noun} ({}){list}", other.code()),
     }
@@ -153,6 +166,21 @@ mod tests {
             "note: skipped 3 zero-amount rows (4, 9, 12); --include-zero-amounts keeps them\n\
              warning: Row 5: failed to parse date\n\
              note: skipped 1 row with a blank date (10)\n"
+        );
+    }
+
+    /// Rows whose time was left out are one note, not one warning each.
+    #[test]
+    fn test_report_summarizes_omitted_times() {
+        let diagnostics = [
+            skipped(ImportCode::TimeOmitted, 2),
+            skipped(ImportCode::TimeOmitted, 3),
+        ];
+        assert_eq!(
+            terminal(&diagnostics),
+            "note: kept only the date of 2 rows (2, 3) whose time could not be written \
+             (TIME_OMITTED); each diagnostic says why. Set `time_zone` on the importer \
+             for a time with no offset, or read an offset (`%:z`, or `date_format = \"rfc3339\"`)\n"
         );
     }
 

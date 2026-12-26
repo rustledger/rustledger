@@ -1,13 +1,16 @@
 //! CSV file importer.
 
 use crate::config::{
-    AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType, MappingMode,
+    AmountFormat, ColumnSpec, CsvConfig, ImporterConfig, ImporterType, MappingMode, TimeSettings,
+    format_carries_time,
 };
 use crate::{
     EnrichedImportResult, ImportCode, ImportDiagnostic, ImportResult, Importer, RowCoverage,
     SourceRef,
 };
 use anyhow::{Context, Result};
+use jiff::civil::{Date, DateTime};
+use jiff::tz::{Offset, TimeZone};
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap as HashMap;
 use rustledger_core::{Amount, Directive, Posting, Transaction};
@@ -16,6 +19,22 @@ use rustledger_ops::enrichment::{CategorizationMethod, Enrichment};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
+
+/// A column setting names a column the file doesn't have.
+///
+/// That is a header that isn't there, or an index past the last column.
+/// It is raised once, before any row is read. Callers can downcast an
+/// extraction error to it, e.g. to suggest another importer or column flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnNotInFile(String);
+
+impl std::fmt::Display for ColumnNotInFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ColumnNotInFile {}
 
 /// CSV file importer.
 ///
@@ -103,6 +122,7 @@ impl CsvImporter {
         // is non-trivial and parse_row runs per row, so we'd repeat the
         // compile thousands of times if we did it inside the loop.
         let amount_format = csv_config.compile_amount_format()?;
+        let time = csv_config.compile_time()?;
 
         // Refuse up front rather than once per row: with no `currency` and no
         // `currency_column`, no row can say what it is denominated in.
@@ -124,6 +144,7 @@ impl CsvImporter {
             .map(|(i, h)| (h, i))
             .collect();
 
+        Self::check_columns_present(csv_config, &header_map)?;
         if let Some(id_col) = &csv_config.transaction_id_column {
             Self::check_transaction_id_column(id_col, csv_config, &header_map)?;
         }
@@ -168,10 +189,11 @@ impl CsvImporter {
                 config,
                 csv_config,
                 &amount_format,
+                &time,
                 &header_map,
                 engine,
             ) {
-                Ok(txn) => {
+                Ok((txn, notes)) => {
                     let index = result.directives.len();
                     if csv_config.transaction_id_column.is_some()
                         && let Some(link) = txn.links().iter().find(|l| {
@@ -194,6 +216,18 @@ impl CsvImporter {
                             ImportDiagnostic::new(
                                 ImportCode::TextNeutralized,
                                 crate::imported_text::warning(&format!("Row {row_num}"), &fields),
+                            )
+                            .at(source.clone())
+                            .for_directive(index),
+                        );
+                    }
+                    // One diagnostic per row, however many of its times were
+                    // left out, so a summary counts rows.
+                    if !notes.is_empty() {
+                        result.push_diagnostic(
+                            ImportDiagnostic::new(
+                                ImportCode::TimeOmitted,
+                                format!("Row {row_num}: {}", notes.join("; ")),
                             )
                             .at(source.clone())
                             .for_directive(index),
@@ -333,9 +367,10 @@ impl CsvImporter {
         config: &ImporterConfig,
         csv_config: &CsvConfig,
         amount_format: &AmountFormat,
+        time: &TimeSettings,
         header_map: &HashMap<String, usize>,
         engine: &rustledger_ops::categorize::RulesEngine,
-    ) -> std::result::Result<Transaction, RowDrop> {
+    ) -> std::result::Result<(Transaction, Vec<String>), RowDrop> {
         // Get date. No `Row N:` prefix on these messages: `parse_row`'s
         // caller adds `Row {row_num}: ` to every one it returns, so prefixing
         // here too produced a doubled `Row 1: Row 1: ...`.
@@ -354,8 +389,7 @@ impl CsvImporter {
             ));
         }
 
-        let date = jiff::fmt::strtime::parse(&csv_config.date_format, date_str.trim())
-            .and_then(|tm| tm.to_date())
+        let stamp = read_stamp(&csv_config.date_format, date_str.trim(), time.zone.as_ref())
             .with_context(|| {
                 format!(
                     "failed to parse date '{}' with format '{}'",
@@ -363,6 +397,8 @@ impl CsvImporter {
                 )
             })
             .map_err(RowDrop::from_error(ImportCode::InvalidDate))?;
+        let date = stamp.date;
+        let mut notes = Vec::new();
 
         // Get narration
         let narration = csv_config
@@ -471,21 +507,93 @@ impl CsvImporter {
             txn = txn.with_payee(p);
         }
 
-        // Preserve a second date column (e.g. a value date alongside the
-        // booking date) as transaction metadata so the timestamp isn't dropped
+        // A second date column (e.g. a value date alongside the booking date)
+        // is preserved as transaction metadata so the timestamp isn't dropped
         // (#1623). A missing/unparseable secondary value is skipped silently
         // rather than failing the row — it is supplementary, not the txn date.
-        if let Some(sd) = &csv_config.secondary_date
-            && let Ok(raw) = self.get_column(record, &sd.column, header_map)
-        {
-            let raw = raw.trim();
-            if !raw.is_empty()
-                && let Some(d) = jiff::fmt::strtime::parse(&sd.format, raw)
-                    .ok()
-                    .and_then(|tm| tm.to_date().ok())
-            {
-                txn.meta
-                    .insert(sd.meta_key.clone(), rustledger_core::MetaValue::Date(d));
+        let secondary = csv_config.secondary_date.as_ref().and_then(|sd| {
+            let raw = self.get_column(record, &sd.column, header_map).ok()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let stamp = read_stamp(&sd.format, raw, time.zone.as_ref()).ok()?;
+            Some((sd, raw, stamp))
+        });
+
+        // The date column's time, as an RFC 3339 string with its offset
+        // (#3472). A key another value of this row needs, or one the pipeline
+        // writes itself, is never overwritten: the time is left out, the
+        // reason is the row's note, and the secondary date (`time` under a
+        // legacy `secondary_date_column = "Time"`) is kept as it always was.
+        match stamp.time {
+            Time::Kept(instant) => {
+                let key = &time.time_key;
+                let problem = key.problem.clone().or_else(|| {
+                    secondary
+                        .as_ref()
+                        .filter(|(sd, ..)| sd.meta_key == key.key)
+                        .map(|(sd, ..)| {
+                            format!(
+                                "is also the key of the secondary date (`secondary_date_key` \
+                                 {:?}), which is kept",
+                                sd.meta_key
+                            )
+                        })
+                });
+                match problem {
+                    None => {
+                        txn.meta
+                            .insert(key.key.clone(), rustledger_core::MetaValue::String(instant));
+                    }
+                    Some(problem) => notes.push(format!(
+                        "the date-time '{}' cannot be stored under `{}`, which {problem}, \
+                         so only its date is kept",
+                        date_str.trim(),
+                        key.key
+                    )),
+                }
+            }
+            Time::Omitted(why) => notes.push(format!(
+                "the date-time '{}' {why}, so only its date is kept",
+                date_str.trim()
+            )),
+            Time::Absent => {}
+        }
+
+        // The secondary column's time, when the cell has one, goes under
+        // `<key>_time`; a time that cannot be kept is a note, and the date is
+        // kept as before.
+        if let Some((sd, raw, second)) = secondary {
+            txn.meta.insert(
+                sd.meta_key.clone(),
+                rustledger_core::MetaValue::Date(second.date),
+            );
+            match (second.time, &time.secondary_time_key) {
+                (Time::Kept(instant), Some(key)) => {
+                    let taken = txn.meta.contains_key(&key.key);
+                    match (&key.problem, taken) {
+                        (None, false) => {
+                            txn.meta.insert(
+                                key.key.clone(),
+                                rustledger_core::MetaValue::String(instant),
+                            );
+                        }
+                        (problem, _) => notes.push(format!(
+                            "the {} date-time '{raw}' cannot be stored under `{}`, which {}, \
+                             so only its date is kept",
+                            sd.meta_key,
+                            key.key,
+                            problem
+                                .as_deref()
+                                .unwrap_or("is also the key of another value of the row")
+                        )),
+                    }
+                }
+                (Time::Omitted(why), _) => notes.push(format!(
+                    "the {} date-time '{raw}' {why}, so only its date is kept",
+                    sd.meta_key
+                )),
+                _ => {}
             }
         }
 
@@ -505,7 +613,7 @@ impl CsvImporter {
             }
         }
 
-        Ok(txn)
+        Ok((txn, notes))
     }
 
     /// The CSV reader every pass over a file uses, so the header that
@@ -561,7 +669,7 @@ impl CsvImporter {
             ("date_column", Some(&csv_config.date_column)),
             ("narration_column", csv_config.narration_column.as_ref()),
             ("payee_column", csv_config.payee_column.as_ref()),
-            ("amount_column", csv_config.amount_column.as_ref()),
+            ("amount_column", Self::amount_column_in_use(csv_config)),
             ("debit_column", csv_config.debit_column.as_ref()),
             ("credit_column", csv_config.credit_column.as_ref()),
             ("currency_column", csv_config.currency_column.as_ref()),
@@ -605,6 +713,76 @@ impl CsvImporter {
         Ok(())
     }
 
+    /// The `amount_column` the importer actually reads: none when a debit or
+    /// credit column is configured, since `parse_amount` then ignores it (the
+    /// builder's default `"Amount"` included).
+    const fn amount_column_in_use(csv_config: &CsvConfig) -> Option<&ColumnSpec> {
+        if csv_config.debit_column.is_some() || csv_config.credit_column.is_some() {
+            None
+        } else {
+            csv_config.amount_column.as_ref()
+        }
+    }
+
+    /// A configured column that a file with a header doesn't have: the
+    /// setting `key` names a header that isn't there, or an index past the
+    /// last column. `None` when the column exists.
+    fn missing_column(key: &str, spec: &ColumnSpec, names: &[&str]) -> Option<anyhow::Error> {
+        match spec {
+            ColumnSpec::Name(name) if !names.contains(&name.as_str()) => {
+                let close = names
+                    .iter()
+                    .find(|h| h.trim().eq_ignore_ascii_case(name.trim()));
+                let hint = close.map_or(String::new(), |h| format!("; did you mean {h:?}?"));
+                Some(anyhow::Error::new(ColumnNotInFile(format!(
+                    "{key} {name:?} is not a column of this file (its columns: {}){hint}",
+                    names.join(", ")
+                ))))
+            }
+            ColumnSpec::Index(i) if *i >= names.len() => {
+                Some(anyhow::Error::new(ColumnNotInFile(format!(
+                    "{key} {i} is past the last column of this file \
+                     (it has {} columns, numbered from 0)",
+                    names.len()
+                ))))
+            }
+            _ => None,
+        }
+    }
+
+    /// A column the config needs on every row (date, amount, debit, credit,
+    /// currency) that the header lacks, caught once, up front: nothing in the
+    /// file could import, so one error naming the setting beats rejecting
+    /// every row with the same `COLUMN_UNREADABLE`, like the other
+    /// configuration checks here (a duplicate header, `transaction_id_column`,
+    /// no currency). The optional text columns (narration, payee, secondary
+    /// date) still read as blank when missing. A headerless file has no names
+    /// to check; its out-of-range indices stay per-row.
+    fn check_columns_present(
+        csv_config: &CsvConfig,
+        header_map: &HashMap<String, usize>,
+    ) -> Result<()> {
+        if !csv_config.has_header {
+            return Ok(());
+        }
+        let mut columns: Vec<(&String, &usize)> = header_map.iter().collect();
+        columns.sort_by_key(|(_, i)| **i);
+        let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+        let required = [
+            ("date_column", Some(&csv_config.date_column)),
+            ("amount_column", Self::amount_column_in_use(csv_config)),
+            ("debit_column", csv_config.debit_column.as_ref()),
+            ("credit_column", csv_config.credit_column.as_ref()),
+            ("currency_column", csv_config.currency_column.as_ref()),
+        ];
+        for (key, spec) in required {
+            if let Some(error) = spec.and_then(|spec| Self::missing_column(key, spec, &names)) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Misconfigurations of `transaction_id_column` caught once, up front,
     /// with a message naming the key, rather than as one context-free warning
     /// per row followed by "no transactions were extracted" (or, worse, as
@@ -628,31 +806,12 @@ impl CsvImporter {
         let mut columns: Vec<(&String, &usize)> = header_map.iter().collect();
         columns.sort_by_key(|(_, i)| **i);
         let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+        if let Some(error) = Self::missing_column("transaction_id_column", id_col, &names) {
+            return Err(error);
+        }
         let index = match id_col {
-            ColumnSpec::Name(name) => {
-                let Some(i) = header_map.get(name) else {
-                    let close = names
-                        .iter()
-                        .find(|h| h.trim().eq_ignore_ascii_case(name.trim()));
-                    let hint = close.map_or(String::new(), |h| format!("; did you mean {h:?}?"));
-                    anyhow::bail!(
-                        "transaction_id_column {name:?} is not a column of this file \
-                         (its columns: {}){hint}",
-                        names.join(", ")
-                    );
-                };
-                *i
-            }
-            ColumnSpec::Index(i) => {
-                if *i >= names.len() {
-                    anyhow::bail!(
-                        "transaction_id_column {i} is past the last column of this file \
-                         (it has {} columns, numbered from 0)",
-                        names.len()
-                    );
-                }
-                *i
-            }
+            ColumnSpec::Name(name) => header_map[name],
+            ColumnSpec::Index(i) => *i,
         };
         let resolve = |spec: &ColumnSpec| match spec {
             ColumnSpec::Name(n) => header_map.get(n).copied(),
@@ -660,7 +819,7 @@ impl CsvImporter {
         };
         let others = [
             ("date_column", Some(&csv_config.date_column)),
-            ("amount_column", csv_config.amount_column.as_ref()),
+            ("amount_column", Self::amount_column_in_use(csv_config)),
             ("debit_column", csv_config.debit_column.as_ref()),
             ("credit_column", csv_config.credit_column.as_ref()),
             ("narration_column", csv_config.narration_column.as_ref()),
@@ -808,23 +967,30 @@ impl CsvImporter {
             // transaction once `--include-zero-amounts` is set).
             let mut any_parse_failure = false;
 
-            if let Some(debit_col) = &csv_config.debit_column
-                && let Ok(debit_str) = self.get_column(record, debit_col, header_map)
-                && !debit_str.trim().is_empty()
-            {
-                match amount_format.parse(debit_str) {
-                    Ok(val) => amount -= val, // Debits are negative
-                    Err(_) => any_parse_failure = true,
+            // A configured column that is missing from the header or the row
+            // is a misconfiguration (`COLUMN_UNREADABLE`, as for a single
+            // amount column), not a blank cell: reading it as 0 would hide it.
+            if let Some(debit_col) = &csv_config.debit_column {
+                let debit_str = self
+                    .get_column(record, debit_col, header_map)
+                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+                if !debit_str.trim().is_empty() {
+                    match amount_format.parse(debit_str) {
+                        Ok(val) => amount -= val, // Debits are negative
+                        Err(_) => any_parse_failure = true,
+                    }
                 }
             }
 
-            if let Some(credit_col) = &csv_config.credit_column
-                && let Ok(credit_str) = self.get_column(record, credit_col, header_map)
-                && !credit_str.trim().is_empty()
-            {
-                match amount_format.parse(credit_str) {
-                    Ok(val) => amount += val, // Credits are positive
-                    Err(_) => any_parse_failure = true,
+            if let Some(credit_col) = &csv_config.credit_column {
+                let credit_str = self
+                    .get_column(record, credit_col, header_map)
+                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+                if !credit_str.trim().is_empty() {
+                    match amount_format.parse(credit_str) {
+                        Ok(val) => amount += val, // Credits are positive
+                        Err(_) => any_parse_failure = true,
+                    }
                 }
             }
 
@@ -882,6 +1048,141 @@ impl RowDrop {
     fn from_error(code: ImportCode) -> impl FnOnce(anyhow::Error) -> Self {
         move |e| Self::new(code, e.to_string())
     }
+}
+
+/// What a cell says about the time of day.
+enum Time {
+    /// The cell is a date.
+    Absent,
+    /// The instant, as an RFC 3339 string with an offset.
+    Kept(String),
+    /// A time that cannot be written as one: no offset and no `time_zone`
+    /// to read it in, a local time that is not one instant there (a DST gap
+    /// or fold), an offset with seconds, a zone name in the cell. Never
+    /// guessed or rounded: the row keeps its date and says so
+    /// (`TIME_OMITTED`). The text completes "the date-time '…' ".
+    Omitted(String),
+}
+
+/// A date-time cell resolved: the entry's date, and what became of its time.
+struct Stamp {
+    date: Date,
+    time: Time,
+}
+
+/// Read `text` with `format` and date it. `format` is a strftime-style
+/// format, or `rfc3339` for strict RFC 3339 with an offset.
+///
+/// - A date-only cell is its date; nothing else changes.
+/// - A cell with an offset keeps its instant, written as RFC 3339. It is
+///   dated in `zone` when there is one (so `2024-01-15T23:30:00Z` is
+///   2024-01-16 in Berlin), else as written.
+/// - A cell with a time and no offset is read as local time in `zone`, whose
+///   offset at that instant is the one written. With no `zone`, or a local
+///   time that does not exist or happens twice there, the time is
+///   [`Time::Omitted`] and the date is the one written.
+///
+/// # Errors
+///
+/// Returns an error if the cell does not parse.
+fn read_stamp(format: &str, text: &str, zone: Option<&TimeZone>) -> Result<Stamp> {
+    if format == "rfc3339" {
+        return rfc3339_stamp(text, zone);
+    }
+    let tm = jiff::fmt::strtime::parse(format, text)?;
+    let date = tm.to_date()?;
+    // An hour is what makes a cell a date-time (`to_time` alone reads a
+    // format with no hour as midnight); `%I` without `%p` has none to read.
+    if tm.hour().is_none() && !format_carries_time(format) {
+        return Ok(Stamp {
+            date,
+            time: Time::Absent,
+        });
+    }
+    let omitted = |why: String| Stamp {
+        date,
+        time: Time::Omitted(why),
+    };
+    // `%Q` can name a zone in the cell; reading it as the importer's own
+    // would be wrong, and honoring it is not supported.
+    if tm.iana_time_zone().is_some() {
+        return Ok(omitted(
+            "names a time zone (`%Q`), which is not read; use an offset (`%:z`)".to_string(),
+        ));
+    }
+    let time = match tm.to_time() {
+        Ok(time) => time,
+        Err(e) => {
+            return Ok(omitted(format!(
+                "has a time of day that cannot be read: {e}"
+            )));
+        }
+    };
+    let dt = date.to_datetime(time);
+    Ok(match tm.offset() {
+        Some(offset) => match offset.to_timestamp(dt) {
+            Err(e) => omitted(format!("is out of range: {e}")),
+            Ok(instant) => Stamp {
+                date: zone.map_or(date, |z| z.to_datetime(instant).date()),
+                time: rfc3339(dt, offset).map_or_else(Time::Omitted, Time::Kept),
+            },
+        },
+        None => match zone {
+            None => omitted("has no UTC offset and the importer sets no `time_zone`".to_string()),
+            Some(z) => omitted_or_kept(
+                date,
+                z.to_ambiguous_timestamp(dt)
+                    .unambiguous()
+                    .map_err(|e| format!("is not one instant in {}: {e}", zone_name(z)))
+                    .and_then(|ts| rfc3339(dt, z.to_offset(ts))),
+            ),
+        },
+    })
+}
+
+fn omitted_or_kept(date: Date, time: std::result::Result<String, String>) -> Stamp {
+    Stamp {
+        date,
+        time: time.map_or_else(Time::Omitted, Time::Kept),
+    }
+}
+
+/// A strict RFC 3339 date-time with an offset, kept exactly as written.
+///
+/// Read with [`rustledger_core::parse_rfc3339_instant`], the one reading of
+/// the `time` convention (stricter than `jiff` alone). The source text is
+/// what is kept, so a leap second keeps its `:60` while its instant, and so
+/// the date in `zone`, is that of `:59`.
+fn rfc3339_stamp(text: &str, zone: Option<&TimeZone>) -> Result<Stamp> {
+    let instant = rustledger_core::parse_rfc3339_instant(text)?;
+    // Accepted, so the first ten bytes are an ASCII date.
+    let written: Date = text[..10].parse()?;
+    Ok(Stamp {
+        date: zone.map_or(written, |z| z.to_datetime(instant).date()),
+        time: Time::Kept(text.to_string()),
+    })
+}
+
+/// `dt` with `offset`, as RFC 3339: only what RFC 3339 can write, and
+/// never rounded.
+fn rfc3339(dt: DateTime, offset: Offset) -> std::result::Result<String, String> {
+    let seconds = offset.seconds();
+    if seconds % 60 != 0 {
+        return Err("has a UTC offset with seconds, which RFC 3339 cannot write".to_string());
+    }
+    let minutes = seconds.abs() / 60;
+    if minutes >= 24 * 60 {
+        return Err("has a UTC offset past 23:59, which RFC 3339 cannot write".to_string());
+    }
+    if !(0..=9999).contains(&dt.year()) {
+        return Err("has a year RFC 3339 cannot write".to_string());
+    }
+    let sign = if seconds < 0 { '-' } else { '+' };
+    Ok(format!("{dt}{sign}{:02}:{:02}", minutes / 60, minutes % 60))
+}
+
+fn zone_name(zone: &TimeZone) -> &str {
+    zone.iana_name().unwrap_or("the configured time zone")
 }
 
 /// The 1-based physical line the record at `position` starts on.
@@ -1384,6 +1685,104 @@ mod tests {
     }
 
     #[test]
+    fn test_csv_import_missing_debit_or_credit_header_is_a_config_error() {
+        // A configured debit/credit column absent from the header fails the
+        // file once, naming the setting, whichever side is missing, even when
+        // the other side holds a value or zeros are kept.
+        for (header, row, expected) in [
+            (
+                "Date,Description,Credit",
+                "2024-01-15,Missing debit,100.00",
+                r#"debit_column "Debit" is not a column of this file (its columns: Date, Description, Credit)"#,
+            ),
+            (
+                "Date,Description,Debit",
+                "2024-01-15,Missing credit,100.00",
+                r#"credit_column "Credit" is not a column of this file (its columns: Date, Description, Debit)"#,
+            ),
+            (
+                "Date,Description,Credit",
+                "2024-01-15,Missing debit,",
+                r#"debit_column "Debit" is not a column of this file (its columns: Date, Description, Credit)"#,
+            ),
+        ] {
+            for skip_zero in [true, false] {
+                let config = ImporterConfig::csv()
+                    .account("Assets:Bank")
+                    .currency("USD")
+                    .date_column("Date")
+                    .narration_column("Description")
+                    .debit_column("Debit")
+                    .credit_column("Credit")
+                    .skip_zero_amounts(skip_zero)
+                    .build()
+                    .unwrap();
+                let csv = format!("{header}\n{row}\n");
+                let err = CsvImporter.extract_string(&csv, &config).unwrap_err();
+                assert_eq!(err.to_string(), expected, "{csv}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_csv_import_missing_required_column_suggests_a_close_header() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank")
+            .currency("USD")
+            .date_column("Date")
+            .narration_column("Description")
+            .amount_column("amount")
+            .build()
+            .unwrap();
+        let err = CsvImporter
+            .extract_string(
+                "Date,Description,Amount\n2024-01-15,Coffee,-4.50\n",
+                &config,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"amount_column "amount" is not a column of this file (its columns: Date, Description, Amount); did you mean "Amount"?"#
+        );
+    }
+
+    #[test]
+    fn test_csv_import_missing_optional_text_column_still_reads_blank() {
+        // Narration and payee are optional text: a missing one reads as blank,
+        // as before, rather than failing the file.
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank")
+            .currency("USD")
+            .date_column("Date")
+            .narration_column("Memo")
+            .payee_column("Payee")
+            .amount_column("Amount")
+            .build()
+            .unwrap();
+        let result = CsvImporter
+            .extract_string("Date,Amount\n2024-01-15,-4.50\n", &config)
+            .unwrap();
+        assert_eq!(result.directives.len(), 1);
+    }
+
+    #[test]
+    fn test_csv_import_blank_debit_or_credit_cell_with_both_headers_still_works() {
+        let config = ImporterConfig::csv()
+            .account("Assets:Bank")
+            .currency("USD")
+            .date_column("Date")
+            .narration_column("Description")
+            .debit_column("Debit")
+            .credit_column("Credit")
+            .build()
+            .unwrap();
+        let csv = "Date,Description,Debit,Credit\n2024-01-15,Out,5.00,\n2024-01-16,In,,7.00\n";
+        let result = CsvImporter.extract_string(csv, &config).unwrap();
+        assert_eq!(result.directives.len(), 2);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    }
+
+    #[test]
     fn test_csv_import_skip_rows() {
         let config = ImporterConfig::csv()
             .account("Assets:Bank")
@@ -1684,18 +2083,14 @@ More info
             .unwrap();
 
         let csv_content = "Date,Description,Amount,Currency\n2024-01-02,Coffee,-5.00,EUR\n";
-        let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-
         // A misconfigured currency column must NOT silently fall back to the
-        // default currency; the row is rejected with a warning instead.
-        assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert!(
-            result
-                .diagnostics
-                .iter()
-                .any(|w| w.message.to_lowercase().contains("currency")),
-            "expected a currency-column warning, got {:?}",
-            result.diagnostics
+        // default currency: the file fails once, naming the setting.
+        let err = CsvImporter
+            .extract_string(csv_content, &config)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"currency_column "Nonexistent" is not a column of this file (its columns: Date, Description, Amount, Currency)"#
         );
     }
 
@@ -2001,23 +2396,13 @@ not-a-date,Coffee,-5.00
 2024-01-15,Coffee,-5.00
 ";
 
-        let result = CsvImporter.extract_string(csv_content, &config).unwrap();
-        // Row should fail with a warning
-        assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
-        assert_eq!(result.diagnostics.len(), 1);
-        // The error propagates the "missing date column" context
-        assert!(
-            result.diagnostics[0]
-                .message
-                .contains("missing date column")
-        );
-        // ...with exactly one `Row N:` prefix, not the doubled
-        // `Row 1: Row 1: ...` the inner+outer prefixes used to produce.
+        // A date column the header lacks fails the file once, naming the setting.
+        let err = CsvImporter
+            .extract_string(csv_content, &config)
+            .unwrap_err();
         assert_eq!(
-            result.diagnostics[0].message.matches("Row ").count(),
-            1,
-            "row prefix must not be doubled: {:?}",
-            result.diagnostics[0].message
+            err.to_string(),
+            r#"date_column "NonExistentColumn" is not a column of this file (its columns: Date, Description, Amount)"#
         );
     }
 
@@ -2069,6 +2454,8 @@ not-a-date,Coffee,-5.00
             skip_zero_amounts: true,
             secondary_date: None,
             transaction_id_column: None,
+            time_zone: None,
+            time_key: None,
         };
 
         let importer = CsvImporter;

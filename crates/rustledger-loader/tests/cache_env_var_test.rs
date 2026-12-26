@@ -96,6 +96,7 @@ fn empty_cache_entry(file: &Path) -> CacheEntry {
         plugins: vec![],
         files: vec![file.to_string_lossy().into_owned()],
         includes: Vec::new(),
+        globs: Vec::new(),
     }
 }
 

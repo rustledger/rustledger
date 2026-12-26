@@ -831,6 +831,8 @@ impl<'a> Executor<'a> {
                         // an aggregate (SUM, COUNT, etc.). If not, evaluate the whole
                         // expression with the first posting context, which preserves
                         // access to metadata, account info, etc.
+                        // `evaluate_aggregate_table_expr` (the `FROM #table`
+                        // path) mirrors this arm; keep the two in step (#3478).
                         let has_aggregate_arg = func.args.iter().any(Self::is_aggregate_expr);
                         if !has_aggregate_arg {
                             if let Some(ctx) = group.first() {
@@ -1344,7 +1346,32 @@ impl<'a> Executor<'a> {
                                 "wildcard (*) is only allowed with COUNT".to_string(),
                             ));
                         }
-                        // Non-aggregate function: recursively evaluate args in aggregate mode
+                        // Non-aggregate function with no aggregate in its
+                        // arguments: evaluate the whole call on the group's
+                        // first row, as a bare column is. The row keeps what
+                        // the value dispatcher below cannot see: the metadata
+                        // functions read the row's metadata columns, and
+                        // `entry_meta('kind')` there was NULL for every group,
+                        // so `GROUP BY entry_meta('kind')` partitioned on the
+                        // real values and then showed NULL keys (#3478). Every
+                        // row of a group gives a GROUP BY expression the same
+                        // value, so this projects the value the group was
+                        // partitioned by.
+                        //
+                        // Mirrors the same arm of `evaluate_aggregate_expr`
+                        // (the posting-stream path, fc6f21c3), which this
+                        // table path was written alongside without; keep the
+                        // two in step. `tests/grouped_table_projection_parity.rs` pins
+                        // them together.
+                        if !func.args.iter().any(Self::is_aggregate_expr) {
+                            return match group.first() {
+                                Some(&row) => self.evaluate_subquery_expr(expr, row, column_map),
+                                None => Ok(Value::Null),
+                            };
+                        }
+                        // An argument holds an aggregate (`year(max(date))`):
+                        // evaluate the arguments over the group, then apply
+                        // the function to their values.
                         let mut evaluated_args = Vec::with_capacity(func.args.len());
                         for arg in &func.args {
                             evaluated_args

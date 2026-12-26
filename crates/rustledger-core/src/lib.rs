@@ -65,6 +65,7 @@ pub mod sorted_set;
 pub mod span;
 pub mod summary;
 pub mod synthetic;
+pub mod timestamp;
 pub mod visit;
 
 // Kani formal verification proofs (only compiled with Kani)
@@ -125,6 +126,7 @@ pub use sorted_set::{LinkSet, SortedSet, TagSet};
 pub use span::{
     FIRST_PLACEHOLDER_FILE_ID, SYNTHESIZED_FILE_ID, ShiftSpans, Span, Spanned, is_source_file_id,
 };
+pub use timestamp::{Rfc3339Error, parse_rfc3339_instant};
 pub use visit::{visit_accounts, visit_currencies};
 
 // Re-export commonly used external types

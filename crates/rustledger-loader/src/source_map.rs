@@ -507,6 +507,25 @@ pub struct SourceMap {
     /// where one is ([`Self::parse_error_starts`]). Empty, or shorter than
     /// [`Self::files`], for files with none.
     parse_errors: Vec<Vec<usize>>,
+    /// Every include glob the loader expanded, with what it matched; see
+    /// [`Self::include_globs`].
+    include_globs: Vec<IncludeGlob>,
+}
+
+/// An `include` glob as the loader expanded it: the pattern it handed the
+/// filesystem and the paths that came back.
+///
+/// The loaded files alone do not say which files a load would read now: a
+/// file created later that the pattern matches is none of them. The load
+/// cache keeps these and expands each pattern again before it serves a hit,
+/// so a file added under a glob (or removed from one) is a miss (#3473).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludeGlob {
+    /// The pattern, joined to the including file's directory, exactly as the
+    /// loader passed it to [`crate::FileSystem::glob`].
+    pub pattern: String,
+    /// What [`crate::FileSystem::glob`] returned for it, in its order.
+    pub matches: Vec<PathBuf>,
 }
 
 /// One file's lines, apart from its [`SourceMap`]; see
@@ -647,6 +666,18 @@ impl SourceMap {
         {
             list.push(to);
         }
+    }
+
+    /// Record that the `include` glob `pattern` matched `matches`; see
+    /// [`IncludeGlob`].
+    pub fn add_include_glob(&mut self, pattern: String, matches: Vec<PathBuf>) {
+        self.include_globs.push(IncludeGlob { pattern, matches });
+    }
+
+    /// Every include glob the load expanded, in the order it expanded them.
+    #[must_use]
+    pub fn include_globs(&self) -> &[IncludeGlob] {
+        &self.include_globs
     }
 
     /// The files file `file_id` includes, in order; see [`Self::add_include`].

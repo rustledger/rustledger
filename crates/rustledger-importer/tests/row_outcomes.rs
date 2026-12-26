@@ -535,10 +535,13 @@ Date,Description,Amount
     assert_eq!(result.dropped_rows().count(), 6);
 }
 
-/// A column the config names that the file lacks is unreadable on every
-/// row: each row is rejected once with `COLUMN_UNREADABLE`.
+/// A required column the config names that the file's header lacks fails the
+/// file once, up front, like the other configuration checks: nothing in it
+/// could import, so it is one error naming the setting, not one
+/// `COLUMN_UNREADABLE` per row. (`COLUMN_UNREADABLE` stays for a headerless
+/// file's index past a row's last cell.)
 #[test]
-fn test_csv_column_unreadable_fixture() {
+fn test_csv_missing_required_column_is_a_config_error() {
     let config = ImporterConfig::csv()
         .account("Assets:Bank")
         .currency("USD")
@@ -547,15 +550,15 @@ fn test_csv_column_unreadable_fixture() {
         .amount_column("Amount")
         .build()
         .unwrap();
-    let result = CsvImporter
+    let err = CsvImporter
         .extract_string(
             "Date,Description,Amount\n2024-01-15,Coffee,-4.50\n",
             &config,
         )
-        .unwrap();
+        .unwrap_err();
     assert_eq!(
-        codes(&result),
-        [("COLUMN_UNREADABLE", Some(SourceRef::row(1, Some(2))))]
+        err.to_string(),
+        r#"date_column "Posted" is not a column of this file (its columns: Date, Description, Amount)"#
     );
 }
 

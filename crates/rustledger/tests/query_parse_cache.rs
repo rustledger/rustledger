@@ -297,3 +297,86 @@ fn query_after_check_cache_keeps_display_context() {
     );
     assert_eq!(String::from_utf8_lossy(&warm.stdout), uncached);
 }
+
+/// `filename` / `lineno` metadata on `FROM #postings` survive the parse
+/// cache, including for a transaction in an included file (#3488). The
+/// location comes from the cached source map, so a warm run must give the
+/// cold and the uncached run's answer: the entry's line and file for
+/// `entry_meta`, the posting's own line for `any_meta`, with the absolute
+/// path bean-query reports.
+#[test]
+fn query_postings_location_meta_identical_with_and_without_cache() {
+    let bin = common::rledger_binary();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("ledger.beancount");
+    std::fs::create_dir(dir.path().join("sub")).expect("mkdir sub");
+    std::fs::write(
+        &file,
+        "2000-01-01 open Assets:Example EUR\n\
+         2000-01-01 open Expenses:Example EUR\n\
+         2000-01-02 * \"a\"\n  \
+           Assets:Example -1 EUR\n  \
+           Expenses:Example 1 EUR\n\
+         include \"sub/inc.beancount\"\n",
+    )
+    .expect("write ledger");
+    std::fs::write(
+        dir.path().join("sub/inc.beancount"),
+        "2000-01-03 * \"b\"\n  Assets:Example -2 EUR\n  Expenses:Example 2 EUR\n",
+    )
+    .expect("write included file");
+    let query = "SELECT entry_meta('lineno'), entry_meta('filename'), any_meta('lineno') \
+                 FROM #postings WHERE account = 'Expenses:Example'";
+
+    let run = |verbose: bool, disable_cache: bool| {
+        let mut cmd = Command::new(&bin);
+        cmd.args(["query", "-f", "csv"]);
+        if verbose {
+            cmd.arg("--verbose");
+        }
+        cmd.arg(&file).arg(query);
+        cmd.env_remove("BEANCOUNT_DISABLE_LOAD_CACHE")
+            .env_remove("BEANCOUNT_LOAD_CACHE_FILENAME");
+        if disable_cache {
+            cmd.env("BEANCOUNT_DISABLE_LOAD_CACHE", "1");
+        }
+        let out = cmd.output().expect("run rledger query");
+        assert!(
+            out.status.success(),
+            "query failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+
+    let main_path = file.canonicalize().expect("canonical ledger path");
+    let inc_path = dir
+        .path()
+        .join("sub/inc.beancount")
+        .canonicalize()
+        .expect("canonical included path");
+    let expected = format!(
+        "entry_meta('lineno'),entry_meta('filename'),any_meta('lineno')\n\
+         3,{},5\n\
+         1,{},3\n",
+        main_path.display(),
+        inc_path.display()
+    );
+
+    let uncached = String::from_utf8_lossy(&run(false, true).stdout).into_owned();
+    assert_eq!(uncached, expected);
+
+    let cold = String::from_utf8_lossy(&run(false, false).stdout).into_owned();
+    assert!(
+        dir.path().join(".ledger.beancount.cache").exists(),
+        "the cold query should have written the parse cache"
+    );
+    let warm = run(true, false);
+    assert!(
+        String::from_utf8_lossy(&warm.stderr).contains("from cache"),
+        "the warm query should hit the cache"
+    );
+    assert_eq!(cold, expected);
+    assert_eq!(String::from_utf8_lossy(&warm.stdout), expected);
+}

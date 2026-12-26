@@ -2337,9 +2337,25 @@ fn run_with_ledgers<W: Write>(
 
     // `importer` was selected earlier so we could route config-
     // building correctly; here it's used for the actual dispatch.
-    let mut result = importer
-        .extract(file, &config)
-        .map_err(|e| with_wasm_note(e, wasm_note))?;
+    let mut result = importer.extract(file, &config).map_err(|e| {
+        // A column the config names that the file lacks: often the wrong
+        // importer or default column names for this file, so point at
+        // the same ways out as an empty extraction does.
+        let e = if e
+            .downcast_ref::<rustledger_importer::csv_importer::ColumnNotInFile>()
+            .is_some()
+        {
+            anyhow!(
+                "{e} in {}\n  \
+                     try: --auto, an explicit importer (--importer), or column flags \
+                     (--date-column, --amount-column, …)",
+                file.display()
+            )
+        } else {
+            e
+        };
+        with_wasm_note(e, wasm_note)
+    })?;
 
     // Canonical payees (#2550), for every importer type: after the importer,
     // whose account mappings have already matched the bank's raw text, and
@@ -3160,6 +3176,8 @@ preprocess = ["cat", "{input}"]
             secondary_date_column: None,
             secondary_date_format: None,
             secondary_date_key: None,
+            time_zone: None,
+            time_key: None,
             amount_locale: None,
             amount_format: None,
             delimiter: None,
@@ -3206,6 +3224,8 @@ preprocess = ["cat", "{input}"]
             secondary_date_column: None,
             secondary_date_format: None,
             secondary_date_key: None,
+            time_zone: None,
+            time_key: None,
             amount_locale: None,
             amount_format: None,
             delimiter: None,
@@ -3248,6 +3268,8 @@ preprocess = ["cat", "{input}"]
             secondary_date_column: None,
             secondary_date_format: None,
             secondary_date_key: None,
+            time_zone: None,
+            time_key: None,
             amount_locale: None,
             amount_format: None,
             delimiter: None,
@@ -3291,6 +3313,8 @@ preprocess = ["cat", "{input}"]
             secondary_date_column: Some("Settle Date".to_string()),
             secondary_date_format: None,
             secondary_date_key: None,
+            time_zone: None,
+            time_key: None,
             amount_locale: None,
             amount_format: None,
             delimiter: Some(";".to_string()),

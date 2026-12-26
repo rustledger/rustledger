@@ -1806,9 +1806,12 @@ fn test_extract_empty_result_exits_nonzero() {
         "extract on a non-importable file should exit non-zero, got {:?}",
         output.status
     );
+    // The default columns (`Date`, `Amount`) aren't in this file's header,
+    // so it fails before reading a row, naming the setting and the ways out.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("no transactions were extracted"),
+        stderr.contains(r#"date_column "Date" is not a column of this file"#)
+            && stderr.contains("try: --auto"),
         "should explain why nothing was extracted; stderr: {stderr}"
     );
 }
@@ -2763,7 +2766,9 @@ fn release_build_names_the_wasm_importers_it_did_not_try() {
 
     // Nothing extracted, with the importers.toml found implicitly.
     std::fs::write(dir.join("importers.toml"), "wasm_importer_dir = \"imp\"\n").expect("write");
-    let (ok, text) = run(&["extract", "-a", "Assets:Bank", "statement.dat"]);
+    // Header-only: the columns resolve, so the empty arm is reached.
+    std::fs::write(dir.join("empty.csv"), "Date,Description,Amount\n").expect("write");
+    let (ok, text) = run(&["extract", "-a", "Assets:Bank", "empty.csv"]);
     assert!(!ok, "{text}");
     assert!(text.contains("no transactions were extracted"), "{text}");
     assert!(text.contains(note), "{text}");

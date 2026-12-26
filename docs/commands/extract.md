@@ -392,6 +392,9 @@ amount_column = 3
 # Date parsing
 date_format = "%Y-%m-%d"  # or "%m/%d/%Y", "%d.%m.%Y"
 
+# A date column that carries a time of day keeps it: see "Time of day" below.
+# time_zone = "Europe/Berlin"
+
 # A per-row currency, for multi-currency exports. A blank cell uses
 # `currency`. A lower- or mixed-case code (`usd`, `Eur`) is upper-cased,
 # since the bank's file cannot be fixed and the code means the same either
@@ -421,6 +424,65 @@ default_expense = "Expenses:Unknown"
 "GAS STATION" = "Expenses:Transport:Gas"
 "PAYROLL" = "Income:Salary"
 ```
+
+### Time of day
+
+A date column whose `date_format` reads a time of day (`%H`) keeps it, as the
+transaction metadata `time`: an RFC 3339 string with an offset, for example
+`time: "2024-01-15T09:31:07+01:00"`. A cell with no time of day behaves as it
+always did.
+
+```toml
+date_format = "%Y-%m-%dT%H:%M:%S%:z"   # or "rfc3339"
+time_zone = "Europe/Berlin"            # IANA name; see below
+# time_key = "time"                    # the metadata key (default `time`)
+```
+
+- **An offset is kept.** `%:z` (`+01:00`) and `%z` (`+0100`) read one, and the
+  time is written as RFC 3339 with the same instant (`+0100` becomes `+01:00`).
+  `strftime` cannot read the `Z` of `2024-01-15T09:31:07Z`, so for an RFC 3339
+  value set `date_format = "rfc3339"`: strict RFC 3339 with an offset
+  (`Z`/`z` or `±hh:mm`, optional fraction), and the cell is kept exactly as
+  written. It is a different thing from the lenient ISO forms: a date-only
+  cell, a missing offset or seconds, `+0100`, a compact `20240115T093107Z` or a
+  bracketed zone annotation (`[America/New_York]`) is an `INVALID_DATE` row.
+- **A time with no offset needs `time_zone`.** It is read as local time in that
+  zone, and the zone's offset at that moment is written, so it is right on both
+  sides of a daylight-saving change. Without `time_zone` no offset is invented
+  (not UTC, not the machine's zone): the row keeps its date only, with no
+  `time`, and `rledger extract` reports it as one note per file, code
+  `TIME_OMITTED`. The row is still imported.
+- **The entry's date is the date of the instant in `time_zone`.**
+  `2024-01-15T23:30:00Z` is a 2024-01-16 entry with `time_zone = "Europe/Berlin"`,
+  and `time` stays `2024-01-15T23:30:00Z`. Without `time_zone` the date is the
+  one written in the cell. Changing `time_zone` can therefore change a row's
+  date: a re-import of rows already booked under the old date is not matched by
+  date, so without a stable id (`transaction_id_column`) `--existing` can list
+  them as new. Set the zone before the first import, or keep ids.
+- **A time that cannot be written keeps the row and its date.** A local time
+  that does not exist or happens twice (in Europe/Berlin `2024-03-31 02:30:00`
+  and `2024-10-27 02:30:00`), an offset with seconds (RFC 3339 has none; it is
+  never rounded), a zone name in the cell (`%Q`; not read, use an offset) and
+  an unreadable time of day are each `TIME_OMITTED`, naming the reason. The
+  date is the date written, or, for an offset, that of the exact instant in
+  `time_zone`.
+- An unknown `time_zone`, or a `time_key` that is not a metadata key (a
+  lowercase letter, then letters, digits, `-` or `_`, at least two characters),
+  is a configuration error. So is a `time_key` set on a date-time column that
+  is also the secondary date's key, or a key the loader writes
+  (`filename`, `lineno`). Nothing else is refused up front: if the default key
+  `time` is the secondary date's (`secondary_date_column = "Time"` stores a date
+  there, as before), the secondary date is kept, the main time is left out of
+  that row and `TIME_OMITTED` says so.
+- This does not change the order of entries: the date, then file order, still
+  decides it, so booking is unaffected.
+
+`secondary_date_column` follows the same rules with its own `secondary_date_format`
+(default: `date_format`). Its date stays under `secondary_date_key` (`value_date`),
+dated in `time_zone`, and its time, when the cell has one, goes under
+`<secondary_date_key>_time` (`value_date_time`). A secondary time that cannot be
+kept leaves the date, is reported like the main one, and imports the row. A row
+whose times are both left out is one `TIME_OMITTED` record.
 
 ### Account mappings
 

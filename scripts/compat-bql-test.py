@@ -587,6 +587,132 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
     ("tests/regressions/issue-278.beancount", "journal-assets"),
     ("tests/regressions/issue-278.beancount", "journal-assets-at-cost"),
     ("tests/regressions/issue-278.beancount", "journal-assets-at-units"),
+    # The location of a posting a PLUGIN created or rewrote (#3488's queries
+    # surfaced it; it predates them and is the same on the default posting
+    # source as on `#postings`, which the two `location-meta-*` queries
+    # below show pair for pair). bean-query reads `meta('lineno')` from
+    # whatever metadata the plugin left on the posting: the original line
+    # when it rewrote one in place (capital_gains_classifier keeps the
+    # posting's meta when it changes its account), and for a posting it
+    # built whatever it gave it: `{}` from box_accrual, None from
+    # currency_accounts, so NULL there, and `any_meta` is NULL too when it is
+    # None (bean-query compiles `any_meta(k)` to
+    # `getitem(meta, k, entry.meta[k])`). rledger
+    # resolves a posting's location from its span and, when it has none, the
+    # transaction's (`resolved_source_location`, since #1510), so those rows
+    # show the transaction's line. Every row of a posting the source file
+    # wrote matches. The same fallback drives the `lineno`, `filename` and
+    # `location` columns, so changing it is its own decision, not part of a
+    # metadata fix.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "location-meta-postings-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "location-meta-default-from",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "location-meta-postings-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "location-meta-default-from",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_box_accrual_test.beancount",
+        "location-meta-postings-table",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_box_accrual_test.beancount",
+        "location-meta-default-from",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_capital_gains_classifier_example.gain_loss.beancount",
+        "location-meta-postings-table",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_capital_gains_classifier_example.gain_loss.beancount",
+        "location-meta-default-from",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_capital_gains_classifier_example.long_short.beancount",
+        "location-meta-postings-table",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_capital_gains_classifier_example.long_short.beancount",
+        "location-meta-default-from",
+    ),
+    ("tests/regressions/issue-520.beancount", "location-meta-postings-table"),
+    ("tests/regressions/issue-520.beancount", "location-meta-default-from"),
+    # The location of an ENTRY a plugin generated, through `meta()` on
+    # `#entries` (unchanged by #3488, which added the query). Our native
+    # plugins give a generated entry the `<plugin>` filename and line 0
+    # beancount's own plugins use; the third-party ones these fixtures load
+    # write something else (the valuation plugin copies a source entry's
+    # location, capital_gains_classifier writes `gains_losses`).
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "location-meta-entries-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "location-meta-entries-table",
+    ),
+    (
+        "tests/compatibility/files/reds-plugins/beancount_reds_plugins_capital_gains_classifier_example.gain_loss.beancount",
+        "location-meta-entries-table",
+    ),
+    # The same plugin-generated location through `meta()` on `#commodities`
+    # (#3490 added the query; the divergence is the `#entries` one above).
+    # The valuation plugin's commodity: our native plugin gives it the
+    # `<valuation>` filename and line 0, the third-party one copies a source
+    # entry's location. Every commodity the file declares matches.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "location-meta-commodities-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "location-meta-commodities-table",
+    ),
+    # `#prices` with no ORDER BY (#3493 added the query) on the valuation
+    # plugin's captured output. The rows and their order agree; the amounts
+    # differ only in rendered precision (`1.0 USD` against `1.00 USD`), the
+    # same difference as this file's `prices-from-plugin-by-date` above,
+    # which this query repeats without the ORDER BY.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount",
+        "prices-source-order",
+    ),
+    # The `meta` column of `#prices` (#3493 added the column and the query).
+    # Every price with no metadata matches (`{}`), and the location keys stay
+    # out on both sides. These three files are the corpus's only prices that
+    # carry metadata, and the keys, their order and the amounts' currencies
+    # agree on all three (the native valuation plugin writes upstream's
+    # `currencyBalance` / `currencyPrice` amounts). What differs is the
+    # rendering, deliberately (compatibility.md Q-11): bean-query prints the
+    # dict as a Python repr (`{'currencyPrice': 0.9 USD}`), amounts as Python
+    # prints them; rledger prints `{currencyPrice: 0.90 USD}`, keys unquoted
+    # and amounts at the display context's precision. The same holds for
+    # every per-table `meta` column; this is the first query to compare one
+    # with metadata in it. (On `cool_fund_example` the 2024-04-11 balance and
+    # price also differ past the 7th place, the plugin's deliberate G-17
+    # divergence, which `known-value-divergences.json` already pins for the
+    # price itself.)
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "meta-column-prices-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "meta-column-prices-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount",
+        "meta-column-prices-table",
+    ),
 }
 
 

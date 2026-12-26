@@ -429,3 +429,68 @@ fn test_check_truncated_cache_is_rejected_and_rebuilt() {
     names.sort();
     assert_eq!(names, [".ledger.beancount.cache", "ledger.beancount"]);
 }
+
+/// The issue's ledger (#3473): with the cache warm, a file added under the
+/// root's `include "tx/*.bean"` is loaded. `check` reports its failed balance
+/// and `query` counts its posting, as they do with `--no-cache`, where a hit
+/// that served the cached file list reported no error and `100.00 USD`.
+#[test]
+fn test_check_warm_cache_loads_a_new_file_matching_an_include_glob() {
+    let bin = common::rledger_binary();
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("tx")).expect("mkdir tx");
+    std::fs::write(
+        dir.path().join("main.bean"),
+        "2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
+         2024-01-01 open Equity:Opening\n\ninclude \"tx/*.bean\"\n",
+    )
+    .expect("write main");
+    std::fs::write(
+        dir.path().join("tx/jan.bean"),
+        "2024-01-02 * \"Deposit\"\n  Assets:Cash        100.00 USD\n  Equity:Opening\n",
+    )
+    .expect("write jan");
+    let main = dir.path().join("main.bean");
+    let main_arg = main.to_str().expect("utf-8 path");
+    let sum = "SELECT sum(position) WHERE account = 'Assets:Cash'";
+
+    let cold = check(&bin, &main, &[]);
+    assert!(
+        cold.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cold.stdout)
+    );
+    let warm = check(&bin, &main, &["--verbose"]);
+    assert!(
+        String::from_utf8_lossy(&warm.stdout).contains("(from cache)"),
+        "the second run is a cache hit"
+    );
+
+    std::fs::write(
+        dir.path().join("tx/feb.bean"),
+        "2024-02-01 * \"Lunch\"\n  Assets:Cash        -10.00 USD\n  Expenses:Food\n\n\
+         2024-02-02 balance Assets:Cash  100.00 USD\n",
+    )
+    .expect("write feb");
+
+    let after = check(&bin, &main, &["--verbose"]);
+    let out = String::from_utf8_lossy(&after.stdout);
+    assert!(
+        !after.status.success(),
+        "the new file's balance fails: {out}"
+    );
+    assert!(out.contains("E2001"), "{out}");
+    assert!(
+        !out.contains("(from cache)"),
+        "the new file is a miss: {out}"
+    );
+
+    let query = rledger(&bin, &["query", main_arg, sum]);
+    let rows = String::from_utf8_lossy(&query.stdout);
+    assert!(rows.contains("90.00 USD"), "{rows}");
+    let uncached = rledger(&bin, &["query", "--no-cache", main_arg, sum]);
+    assert_eq!(
+        query.stdout, uncached.stdout,
+        "a warm query answers as --no-cache"
+    );
+}

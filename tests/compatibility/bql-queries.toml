@@ -200,3 +200,134 @@ name = "order-by-expression"
 query = "SELECT number + 1 ORDER BY number + 1 LIMIT 20"
 preserve_order = true
 notes = "The header and the ORDER BY lookup must spell the expression the same way (#2177). `Display` parenthesizes and `header_name` does not, so this failed with `ORDER BY expression not found in SELECT: (number + 1)`."
+
+# ----------------------------------------------------------------------
+# GROUP BY a metadata function over a table (#3478). The table path
+# partitioned on the metadata value and then showed NULL keys. The in-tree
+# fixture `files/bql/group_by_metadata_key.beancount` carries the keys; on
+# other ledgers they are absent and both tools give one NULL group.
+# ----------------------------------------------------------------------
+[[query]]
+name = "group-by-entry-meta-postings-table"
+query = "SELECT entry_meta('kind') AS k, COUNT(*) AS n FROM #postings GROUP BY entry_meta('kind')"
+notes = "GROUP BY the expression itself; the key column was NULL for every group (#3478)"
+
+[[query]]
+name = "group-by-any-meta-alias-postings-table"
+query = "SELECT any_meta('kind') AS k, COUNT(*) AS n FROM #postings GROUP BY k"
+notes = "GROUP BY an alias; any_meta falls back to the transaction's metadata (#3478)"
+
+[[query]]
+name = "group-by-posting-meta-postings-table"
+query = "SELECT meta('pk') AS k, COUNT(*) AS n FROM #postings GROUP BY 1"
+notes = "GROUP BY position; meta() on a posting row is the posting's metadata (#3478)"
+
+[[query]]
+name = "group-by-meta-entries-table"
+query = "SELECT meta('kind') AS k, COUNT(*) AS n FROM #entries GROUP BY 1"
+notes = "The same over #entries, where the entry's metadata is the row's (#3478)"
+
+# ----------------------------------------------------------------------
+# `filename` / `lineno` metadata on a table (#3488). bean-query puts both in
+# every entry's and posting's metadata; `#postings` answered NULL for them.
+# Every ledger has locations, so these compare on the whole corpus; both
+# tools report the absolute path they were given, which the harness passes
+# to each alike. `files/bql/group_by_metadata_key.beancount` is the in-tree
+# fixture.
+# ----------------------------------------------------------------------
+[[query]]
+name = "location-meta-postings-table"
+query = "SELECT entry_meta('lineno') AS el, entry_meta('filename') AS ef, meta('lineno') AS pl, any_meta('lineno') AS al FROM #postings"
+notes = "Entry's line and file, the posting's own line, and any_meta reading the posting's first; all NULL on #postings before #3488"
+
+[[query]]
+name = "location-meta-default-from"
+query = "SELECT entry_meta('lineno') AS el, entry_meta('filename') AS ef, meta('lineno') AS pl, any_meta('lineno') AS al"
+notes = "The same on the default posting source, which always resolved them (#3488)"
+
+[[query]]
+name = "location-meta-entries-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #entries"
+notes = "Every directive's own location through meta() on #entries (#3488)"
+
+[[query]]
+name = "group-by-entry-meta-filename-postings-table"
+query = "SELECT entry_meta('filename') AS f, COUNT(*) AS n FROM #postings GROUP BY entry_meta('filename')"
+notes = "Grouped by the entry's file; one NULL group on #postings before #3488"
+
+# ----------------------------------------------------------------------
+# `filename` / `lineno` through meta() on the per-type tables (#3490).
+# bean-query's meta() reads the entry's full metadata there, location
+# included; their `meta` column leaves the two keys out, and so does ours.
+# rledger answered NULL for both before #3490.
+# ----------------------------------------------------------------------
+[[query]]
+name = "location-meta-transactions-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #transactions"
+notes = "Each transaction's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-balances-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #balances"
+notes = "Each balance assertion's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-notes-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #notes"
+notes = "Each note's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-events-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #events"
+notes = "Each event's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-documents-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #documents"
+notes = "Each document's location through meta() (#3490)"
+
+[[query]]
+name = "location-meta-commodities-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #commodities"
+notes = "Each commodity declaration's location through meta() (#3490)"
+
+[[query]]
+name = "distinct-account-by-latest-date"
+query = "SELECT DISTINCT account ORDER BY date DESC LIMIT 20"
+preserve_order = true
+notes = "DISTINCT after ORDER BY on an unselected column, before LIMIT (#3475)"
+
+[[query]]
+name = "distinct-account-by-latest-date-postings-table"
+query = "SELECT DISTINCT account FROM #postings ORDER BY date DESC LIMIT 20"
+preserve_order = true
+notes = "Same through the #postings table path (#3475)"
+
+[[query]]
+name = "distinct-count-per-unselected-group"
+query = "SELECT DISTINCT count(*) AS c GROUP BY date ORDER BY date DESC LIMIT 20"
+preserve_order = true
+notes = "DISTINCT on grouped rows ignores the unselected GROUP BY key (#3475)"
+
+# ----------------------------------------------------------------------
+# `#prices` read from the price directives (#3493): rows sharing a date in
+# source order, the location through meta(), and the `meta` column with the
+# written keys only, as bean-query. Before #3493 rledger built the table
+# from its price database, which keeps neither order nor metadata, so it
+# sorted same-date rows by currency (#2163) and had no `meta` column.
+# ----------------------------------------------------------------------
+[[query]]
+name = "prices-source-order"
+query = "SELECT date, currency, amount FROM #prices"
+preserve_order = true
+notes = "No ORDER BY: rows sharing a date come back in source order, as bean-query's; rledger sorted them by currency before #3493"
+
+[[query]]
+name = "location-meta-prices-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #prices"
+notes = "Each price directive's location through meta(); NULL before #3493"
+
+[[query]]
+name = "meta-column-prices-table"
+query = "SELECT meta FROM #prices"
+notes = "The written keys only, no filename/lineno (#2162); no such column before #3493"

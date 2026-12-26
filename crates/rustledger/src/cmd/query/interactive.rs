@@ -695,11 +695,6 @@ mod tests {
         for (table, theirs) in bean_query {
             let ours = rustledger_query::executor::system_table_columns(table).expect("a table");
             for (name, type_name) in *theirs {
-                // `#prices` has no `meta`: the price database does not keep it.
-                if *table == "prices" && *name == "meta" {
-                    assert!(ours.iter().all(|c| c.name != "meta"));
-                    continue;
-                }
                 let column = ours
                     .iter()
                     .find(|c| c.name == *name)

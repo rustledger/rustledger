@@ -136,6 +136,18 @@ pub struct CsvConfig {
     /// which `extract --existing` treats as identity when deduplicating
     /// (#2387). A blank cell adds no link.
     pub transaction_id_column: Option<ColumnSpec>,
+    /// The IANA time zone (`Europe/Berlin`) the importer works in (#3472).
+    ///
+    /// A date-time cell with no offset is read as local time in this zone,
+    /// and the zone is the one a cell with an offset is dated in: the entry's
+    /// date is the date of the instant there. Without it a cell that carries
+    /// an offset is dated as written, and one that does not keeps its date
+    /// only (reported as `TIME_OMITTED`): the importer never guesses an
+    /// offset, UTC or the machine's zone.
+    pub time_zone: Option<String>,
+    /// Metadata key the date column's time is stored under (default `time`).
+    /// The secondary date column's time goes under `<its key>_time`.
+    pub time_key: Option<String>,
 }
 
 /// A secondary date column preserved as directive metadata.
@@ -180,6 +192,8 @@ impl Default for CsvConfig {
             skip_zero_amounts: true,
             secondary_date: None,
             transaction_id_column: None,
+            time_zone: None,
+            time_key: None,
         }
     }
 }
@@ -207,6 +221,135 @@ impl CsvConfig {
                 NumberFormat::news(fmt, pattern_symbols(*locale))
                     .with_context(|| format!("invalid amount_format {fmt:?}"))?,
             ),
+        })
+    }
+}
+
+/// A metadata key a time is stored under, and what keeps a row from using
+/// it, if anything, so the row can say why its time was left out.
+#[derive(Debug)]
+pub(crate) struct TimeKey {
+    pub(crate) key: String,
+    pub(crate) problem: Option<String>,
+}
+
+impl TimeKey {
+    fn new(key: String) -> Self {
+        let problem = if !is_meta_key(&key) {
+            Some("is not a metadata key".to_string())
+        } else if RESERVED_META_KEYS.contains(&key.as_str()) {
+            Some("is a key the loader or the import pipeline writes itself".to_string())
+        } else {
+            None
+        };
+        Self { key, problem }
+    }
+}
+
+/// The time settings of a [`CsvConfig`], checked and compiled once per
+/// extract call (#3472).
+#[derive(Debug)]
+pub(crate) struct TimeSettings {
+    pub(crate) zone: Option<jiff::tz::TimeZone>,
+    /// Where the date column's time goes.
+    pub(crate) time_key: TimeKey,
+    /// Where the secondary date column's time goes, when there is one.
+    pub(crate) secondary_time_key: Option<TimeKey>,
+}
+
+/// Keys the loader and the import pipeline write themselves.
+const RESERVED_META_KEYS: [&str; 3] = ["filename", "lineno", "import-reconcile"];
+
+/// Whether the Beancount lexer reads `key` as a metadata key.
+fn is_meta_key(key: &str) -> bool {
+    use rustledger_parser::logos_lexer::{Token, tokenize};
+    let source = format!("{key}:");
+    matches!(tokenize(&source).as_slice(), [(Token::MetaKey(k), _)] if *k == source)
+}
+
+/// Whether `format` reads a time of day: the `rfc3339` sentinel always does,
+/// a `strftime` format when it has an hour or a composite time directive.
+pub(crate) fn format_carries_time(format: &str) -> bool {
+    if format == "rfc3339" {
+        return true;
+    }
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let conversion = chars
+                .by_ref()
+                .find(|c| !matches!(c, '-' | '_' | '^' | '#' | ':' | '.' | '0'..='9'));
+            if matches!(
+                conversion,
+                Some('H' | 'I' | 'k' | 'l' | 'T' | 'R' | 'X' | 'c' | 'r')
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl CsvConfig {
+    /// Check `time_zone` and `time_key`, and compile the zone.
+    ///
+    /// An explicit `time_key` that is not a metadata key fails here. So does
+    /// one that provably collides: the date column reads a time, and the key
+    /// is one the pipeline writes itself, the secondary date's, or the
+    /// secondary time's when that column reads a time too. Everything else is
+    /// decided row by row: a time whose key is taken is left out with a
+    /// `TIME_OMITTED` diagnostic and the row is kept, so a configuration that
+    /// worked before (`secondary_date_column = "Time"` stores a date under
+    /// `time`) keeps working.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `time_zone` is not an IANA zone name this build
+    /// can load, or if `time_key` is not usable as above.
+    pub(crate) fn compile_time(&self) -> Result<TimeSettings> {
+        let zone = self
+            .time_zone
+            .as_deref()
+            .map(|name| {
+                jiff::tz::TimeZone::get(name)
+                    .with_context(|| format!("invalid time_zone {name:?}: not an IANA zone name"))
+            })
+            .transpose()?;
+        let time_key = TimeKey::new(self.time_key.as_deref().unwrap_or("time").to_string());
+        let secondary_time_key = self
+            .secondary_date
+            .as_ref()
+            .map(|sd| TimeKey::new(format!("{}_time", sd.meta_key)));
+        if let Some(key) = self.time_key.as_deref() {
+            anyhow::ensure!(
+                is_meta_key(key),
+                "time_key {key:?} is not a metadata key: a lowercase letter, then letters, \
+                 digits, `-` or `_`, two characters at least"
+            );
+            if format_carries_time(&self.date_format) {
+                anyhow::ensure!(
+                    time_key.problem.is_none(),
+                    "time_key {key:?} {}",
+                    time_key.problem.as_deref().unwrap_or_default()
+                );
+                if let Some(sd) = &self.secondary_date {
+                    let secondary_time = secondary_time_key
+                        .as_ref()
+                        .filter(|_| format_carries_time(&sd.format));
+                    anyhow::ensure!(
+                        key != sd.meta_key && secondary_time.is_none_or(|s| s.key != key),
+                        "time_key {key:?} is also a key the secondary date column \
+                         (secondary_date_key {:?}) writes, so one would overwrite the \
+                         other; give them different keys",
+                        sd.meta_key
+                    );
+                }
+            }
+        }
+        Ok(TimeSettings {
+            zone,
+            time_key,
+            secondary_time_key,
         })
     }
 }
@@ -747,6 +890,22 @@ impl CsvConfigBuilder {
         self
     }
 
+    /// Set the IANA time zone date-time cells are read and dated in (#3472);
+    /// see [`CsvConfig::time_zone`].
+    #[must_use]
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.config.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Set the metadata key the date column's time is stored under (default
+    /// `time`); see [`CsvConfig::time_key`].
+    #[must_use]
+    pub fn time_key(mut self, key: impl Into<String>) -> Self {
+        self.config.time_key = Some(key.into());
+        self
+    }
+
     /// Set the narration/description column by name.
     pub fn narration_column(mut self, name: impl Into<String>) -> Self {
         self.config.narration_column = Some(ColumnSpec::Name(name.into()));
@@ -903,6 +1062,8 @@ impl CsvConfigBuilder {
         // Discard the result; the importer recomputes it at extract time
         // from the CsvConfig inputs.
         let _ = self.config.compile_amount_format()?;
+        // Likewise the time zone and the metadata keys (#3472).
+        let _ = self.config.compile_time()?;
         Ok(ImporterConfig {
             account: self
                 .account

@@ -1,0 +1,1 @@
+- **`CsvConfig` and `ImporterEntry` gain `time_zone` and `time_key`**: exhaustive Rust struct literals need `time_zone: None, time_key: None` (or `..CsvConfig::default()`). Existing builder calls and TOML configurations need no changes (#3472).

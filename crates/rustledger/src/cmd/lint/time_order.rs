@@ -448,6 +448,21 @@ mod tests {
     }
 
     #[test]
+    fn output_errors_are_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.beancount");
+        let body = txn("2024-01-15", Some("09:31"), "Expenses:Food");
+        std::fs::write(&path, format!("{OPEN}{body}")).unwrap();
+        let args = Args {
+            files: vec![path],
+            format: OutputFormat::Text,
+        };
+        // An empty slice takes no bytes, so writing the first finding fails.
+        let mut full: &mut [u8] = &mut [];
+        assert!(run_with_writer(&args, &mut full, None, &mut Vec::new()).is_err());
+    }
+
+    #[test]
     fn includes_follow_loader_file_order() {
         let dir = tempfile::tempdir().unwrap();
         let (main, inc) = (

@@ -3444,8 +3444,9 @@ impl<'a> Executor<'a> {
         // map was built in.
         //
         // The sort also keeps `SELECT meta` independent of the order the
-        // map was built in. Same shape as the `#prices` ordering
-        // in #2163.
+        // map was built in, as `#prices` once sorted by currency because
+        // the price database's map had no order of its own (#2163, until
+        // #3493 built it from the directives).
         let map: std::collections::BTreeMap<String, Value> = meta
             .iter()
             .map(|(k, v)| (k.to_string(), Self::meta_value_to_value(Some(v))))
@@ -3789,7 +3790,7 @@ impl<'a> Executor<'a> {
             || query_may_read_location_meta(query) || query_references_column(query, "_entry_meta");
 
         Ok(match normalized {
-            "PRICES" => Some(self.build_prices_table()),
+            "PRICES" => Some(self.build_prices_table(location_meta())),
             "BALANCES" => {
                 Some(self.build_balances_table(
                     query_reads_column(query, "discrepancy"),

@@ -677,6 +677,44 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
         "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
         "location-meta-commodities-table",
     ),
+    # `#prices` with no ORDER BY (#3493 added the query) on the valuation
+    # plugin's captured output. The rows and their order agree; the amounts
+    # differ only in rendered precision (`1.0 USD` against `1.00 USD`), the
+    # same difference as this file's `prices-from-plugin-by-date` above,
+    # which this query repeats without the ORDER BY.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount",
+        "prices-source-order",
+    ),
+    # The `meta` column of `#prices` (#3493 added the column and the query).
+    # Every price with no metadata matches (`{}`), and the location keys stay
+    # out on both sides. These three files are the corpus's only prices that
+    # carry metadata, and two differences show there:
+    #
+    #   * Rendering, on all three. bean-query prints the dict as a Python
+    #     repr (`{'currencyPrice': 0.9 USD}`), amounts as Python prints
+    #     them; rledger prints `{currencyPrice: 0.90 USD}`, keys unquoted
+    #     and amounts at the display context's precision. The same holds for
+    #     every per-table `meta` column; this is the first query to compare
+    #     one with metadata in it. `output_cool_fund_output` writes its
+    #     metadata as literal data, so rendering is all that differs there.
+    #   * Keys, on the two that load the plugin. The native valuation plugin
+    #     writes `lastBalance` / `calculatedPrice` numbers on the prices it
+    #     generates (as since it was added, 0ce2f82a479); the upstream plugin
+    #     these fixtures pin writes `currencyBalance` / `currencyPrice`
+    #     amounts. Not changed here: it is the plugin's output, not the table.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "meta-column-prices-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "meta-column-prices-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount",
+        "meta-column-prices-table",
+    ),
 }
 
 

@@ -308,3 +308,26 @@ name = "distinct-count-per-unselected-group"
 query = "SELECT DISTINCT count(*) AS c GROUP BY date ORDER BY date DESC LIMIT 20"
 preserve_order = true
 notes = "DISTINCT on grouped rows ignores the unselected GROUP BY key (#3475)"
+
+# ----------------------------------------------------------------------
+# `#prices` read from the price directives (#3493): rows sharing a date in
+# source order, the location through meta(), and the `meta` column with the
+# written keys only, as bean-query. Before #3493 rledger built the table
+# from its price database, which keeps neither order nor metadata, so it
+# sorted same-date rows by currency (#2163) and had no `meta` column.
+# ----------------------------------------------------------------------
+[[query]]
+name = "prices-source-order"
+query = "SELECT date, currency, amount FROM #prices"
+preserve_order = true
+notes = "No ORDER BY: rows sharing a date come back in source order, as bean-query's; rledger sorted them by currency before #3493"
+
+[[query]]
+name = "location-meta-prices-table"
+query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #prices"
+notes = "Each price directive's location through meta(); NULL before #3493"
+
+[[query]]
+name = "meta-column-prices-table"
+query = "SELECT meta FROM #prices"
+notes = "The written keys only, no filename/lineno (#2162); no such column before #3493"

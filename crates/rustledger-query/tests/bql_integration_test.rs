@@ -6298,7 +6298,8 @@ fn test_prices_table_unknown_system_table_error() {
 
 #[test]
 fn test_prices_table_deterministic_ordering() {
-    // Test: Multiple prices on the same date should have deterministic order by currency
+    // Test: Multiple prices on the same date come back in source order, as
+    // bean-query's do (#3493; before, sorted by currency, #2163)
     let directives = vec![
         Directive::Price(Price::new(
             date(2024, 1, 1),
@@ -6318,11 +6319,11 @@ fn test_prices_table_deterministic_ordering() {
     ];
     let result = execute_query("SELECT currency FROM #prices", &directives);
 
-    // Should be sorted by (date, currency), so ABC, CHF, EUR
+    // Source order, so EUR, CHF, ABC
     assert_eq!(result.len(), 3);
-    assert_eq!(result.rows[0][0], Value::String("ABC".to_string()));
+    assert_eq!(result.rows[0][0], Value::String("EUR".to_string()));
     assert_eq!(result.rows[1][0], Value::String("CHF".to_string()));
-    assert_eq!(result.rows[2][0], Value::String("EUR".to_string()));
+    assert_eq!(result.rows[2][0], Value::String("ABC".to_string()));
 }
 
 // ============================================================================

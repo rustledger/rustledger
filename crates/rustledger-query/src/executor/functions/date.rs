@@ -11,8 +11,60 @@ use super::super::types::{DayCount, Interval, IntervalUnit, Value};
 /// covering numeric and month-name shapes — `%m-%d-%Y` first so ambiguous
 /// `MM-DD-YYYY` matches dateutil's month-first default.
 const PARSE_DATE_FORMATS: &[&str] = &[
-    "%Y/%m/%d", "%m-%d-%Y", "%m/%d/%Y", "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y",
+    "%m-%d-%Y", "%m/%d/%Y", "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y",
 ];
+
+/// The full year a one- or two-digit `year` means when read in `this_year`:
+/// dateutil's `parserinfo.convertyear`, the same two digits within 50 years
+/// (49 ahead, 50 back).
+const fn expand_short_year(year: i16, this_year: i16) -> i16 {
+    let full = year + this_year / 100 * 100;
+    if full >= this_year + 50 {
+        full - 100
+    } else if full < this_year - 50 {
+        full + 100
+    } else {
+        full
+    }
+}
+
+/// The one-arg `PARSE_DATE`, read in `this_year`; `None` when no shape fits.
+fn parse_flexible_date(string: &str, this_year: i16) -> Option<NaiveDate> {
+    if let Ok(date) = string.parse::<NaiveDate>() {
+        return Some(date);
+    }
+    let parse = |format: &str| {
+        jiff::fmt::strtime::parse(format, string)
+            .and_then(|tm| tm.to_date())
+            .ok()
+    };
+    // Year first only when a year is written there: `%Y` also reads the `4`
+    // of `4/7/26`, which is April 7.
+    let leading_digits = string.bytes().take_while(u8::is_ascii_digit).count();
+    if leading_digits > 2
+        && let Some(date) = parse("%Y/%m/%d")
+    {
+        return Some(date);
+    }
+    let date = PARSE_DATE_FORMATS.iter().find_map(|format| parse(format))?;
+    // Every remaining shape ends with the year. `%Y` reads a short one as
+    // written (`25` is the year 25); dateutil puts it near today.
+    let year_digits = string
+        .trim_end()
+        .bytes()
+        .rev()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if year_digits > 2 {
+        return Some(date);
+    }
+    NaiveDate::new(
+        expand_short_year(date.year(), this_year),
+        date.month(),
+        date.day(),
+    )
+    .ok()
+}
 
 impl Executor<'_> {
     /// Value-core for `INTERVAL` function (construct an interval).
@@ -339,17 +391,14 @@ impl Executor<'_> {
         // common ISO / numeric / month-name shapes (including dateutil's
         // month-first default for ambiguous `MM-DD-YYYY`); full natural-language
         // parsing is not replicated.
-        if let Ok(d) = string.parse::<NaiveDate>() {
-            return Ok(Value::Date(d));
-        }
-        for fmt in PARSE_DATE_FORMATS {
-            if let Ok(d) = jiff::fmt::strtime::parse(fmt, &string).and_then(|tm| tm.to_date()) {
-                return Ok(Value::Date(d));
-            }
-        }
-        Err(QueryError::Type(format!(
-            "PARSE_DATE: cannot parse '{string}' (one-arg parse_date covers ISO/numeric/month-name formats)"
-        )))
+        let this_year = jiff::ZonedDateTime::now().date().year();
+        parse_flexible_date(&string, this_year)
+            .map(Value::Date)
+            .ok_or_else(|| {
+                QueryError::Type(format!(
+                    "PARSE_DATE: cannot parse '{string}' (one-arg parse_date covers ISO/numeric/month-name formats)"
+                ))
+            })
     }
 
     /// Value-core for `DATE_BIN` function (bin dates into buckets).
@@ -483,4 +532,61 @@ fn add_days(date: NaiveDate, days: i64) -> Result<NaiveDate, QueryError> {
             "DATE_ADD: resulting date out of range (adding {days} days)"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(string: &str) -> Option<String> {
+        parse_flexible_date(string, 2026).map(|date| date.to_string())
+    }
+
+    /// Each expected date is `dateutil.parser.parse(string)`'s in 2026.
+    #[test]
+    fn a_short_year_is_the_one_nearest_today() {
+        for (string, expected) in [
+            ("12/31/25", "2025-12-31"),
+            ("4/7/26", "2026-04-07"),
+            ("04-07-26", "2026-04-07"),
+            ("Dec 31 25", "2025-12-31"),
+            ("31 December 25", "2025-12-31"),
+            ("1/1/75", "2075-01-01"),
+            ("1/1/76", "1976-01-01"),
+            ("1/1/99", "1999-01-01"),
+            ("2/29/24", "2024-02-29"),
+        ] {
+            assert_eq!(read(string).as_deref(), Some(expected), "{string}");
+        }
+    }
+
+    #[test]
+    fn a_year_written_in_full_is_kept() {
+        for (string, expected) in [
+            ("2021-07-01", "2021-07-01"),
+            ("2021/07/01", "2021-07-01"),
+            ("01-07-2021", "2021-01-07"),
+            ("July 1 2021", "2021-07-01"),
+            ("0025-12-31", "0025-12-31"),
+            ("12/31/0025", "0025-12-31"),
+        ] {
+            assert_eq!(read(string).as_deref(), Some(expected), "{string}");
+        }
+    }
+
+    #[test]
+    fn a_shape_that_does_not_fit_is_refused() {
+        for string in ["", "hello", "2/30/24", "13/45/24"] {
+            assert_eq!(read(string), None, "{string}");
+        }
+    }
+
+    /// `convertyear`'s window: 49 years ahead, 50 back.
+    #[test]
+    fn the_window_moves_with_the_year() {
+        assert_eq!(expand_short_year(49, 2000), 2049);
+        assert_eq!(expand_short_year(50, 2000), 1950);
+        assert_eq!(expand_short_year(20, 2080), 2120);
+        assert_eq!(expand_short_year(30, 2080), 2030);
+    }
 }

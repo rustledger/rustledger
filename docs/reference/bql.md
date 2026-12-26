@@ -493,6 +493,7 @@ Python repr (`frozenset({'t1'})`).
 | `quarter(date)` | Extract quarter | `1` |
 | `weekday(date)` | Day-of-week name (`Mon`..`Sun`) | `Fri` |
 | `today()` | Current date | `2024-03-15` |
+| `parse_date(str[, format])` | Date read from text; without a `format`, ISO, `MM/DD/YYYY` or a month name, a two-digit year being the one within 50 years of today | `2024-03-15` |
 | `yearmonth(date)` | First of that month, as a date | `2024-03-01` |
 
 ### Amount Functions

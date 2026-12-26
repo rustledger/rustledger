@@ -183,16 +183,7 @@ impl Executor<'_> {
                 let val = self.evaluate_expr(value, ctx)?;
                 let low_val = self.evaluate_expr(low, ctx)?;
                 let high_val = self.evaluate_expr(high, ctx)?;
-
-                let ge = self.compare_values(&val, &low_val, std::cmp::Ordering::is_ge)?;
-                let le = self.compare_values(&val, &high_val, std::cmp::Ordering::is_le)?;
-
-                match (ge, le) {
-                    (Value::Boolean(g), Value::Boolean(l)) => Ok(Value::Boolean(g && l)),
-                    _ => Err(QueryError::Type(
-                        "BETWEEN requires comparable values".to_string(),
-                    )),
-                }
+                self.between_values(&val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 // Evaluate all elements and collect as Set (supports any value types)

@@ -1,0 +1,4 @@
+- **A CSV date format with a time of day now writes `time` metadata or reports `TIME_OMITTED`** (#3472).
+  - A `date_format` (or `secondary_date_format`) that reads an hour used to keep only the date, silently. Its imported transactions now carry `time` (or `<secondary_date_key>_time`) when the cell has an offset or the importer sets `time_zone`.
+  - Without either, each such row is imported as before and gets a `TIME_OMITTED` diagnostic: one `note:` line in the terminal, one record per row in `ag-rledger` and JSON output. Set `time_zone`, or read an offset, to keep the time.
+  - `CsvConfig` and `ImporterEntry` gain `time_zone` and `time_key`: exhaustive Rust struct literals need `time_zone: None, time_key: None` (or `..CsvConfig::default()`). Builder calls and TOML configurations need no changes.

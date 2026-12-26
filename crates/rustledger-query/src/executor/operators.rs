@@ -162,6 +162,10 @@ impl Executor<'_> {
                 Ok(Value::Boolean(!b))
             }
             UnaryOperator::Neg => match val {
+                // NULL in, NULL out, as bean-query's null-safe `-` and our
+                // own `neg()`: one posting with no cost failed the whole of
+                // `SELECT -cost_number`.
+                Value::Null => Ok(Value::Null),
                 Value::Number(n) => Ok(Value::Number(-*n)),
                 Value::Integer(i) => Ok(Value::Integer(-*i)),
                 _ => Err(QueryError::Type(
@@ -170,6 +174,29 @@ impl Executor<'_> {
             },
             UnaryOperator::IsNull => Ok(Value::Boolean(matches!(val, Value::Null))),
             UnaryOperator::IsNotNull => Ok(Value::Boolean(!matches!(val, Value::Null))),
+        }
+    }
+
+    /// `value BETWEEN low AND high`, the one definition every evaluation path
+    /// calls. NULL when any of the three is NULL, like the comparisons it
+    /// stands for, so `WHERE cost_number BETWEEN 1 AND 2` drops a posting
+    /// held without a cost instead of failing the query.
+    pub(super) fn between_values(
+        &self,
+        value: &Value,
+        low: &Value,
+        high: &Value,
+    ) -> Result<Value, QueryError> {
+        if [value, low, high].iter().any(|v| matches!(v, Value::Null)) {
+            return Ok(Value::Null);
+        }
+        let ge = self.compare_values(value, low, std::cmp::Ordering::is_ge)?;
+        let le = self.compare_values(value, high, std::cmp::Ordering::is_le)?;
+        match (ge, le) {
+            (Value::Boolean(g), Value::Boolean(l)) => Ok(Value::Boolean(g && l)),
+            _ => Err(QueryError::Type(
+                "BETWEEN requires comparable values".to_string(),
+            )),
         }
     }
 

@@ -444,7 +444,8 @@ NULL, and amounts, positions and inventories compare in `ORDER BY`'s order
 
 A function given a `NULL` argument returns `NULL`, as in bean-query, so one
 row with no payee reads as a blank rather than failing the query:
-`substr(payee, 0, 2)` and `meta(payee)` are `NULL` where `payee` is, and
+`substr(payee, 0, 2)` and `meta(payee)` are `NULL` where `payee` is, as are
+`-cost_number` and `cost_number BETWEEN 1 AND 2` where there is no cost, and
 `getitem(x, NULL, default)` is the default for a non-`NULL` `x` (a `NULL` `x`
 gives `NULL`). `empty(NULL)` and `convert(NULL, 'USD')` are `NULL` too: a missing
 inventory is not known to be empty, and a missing amount is not zero (an

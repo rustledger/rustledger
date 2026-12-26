@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap as HashMap;
 use rust_decimal::Decimal;
 use rustledger_core::{Amount, BookingMethod, Inventory, Position, Transaction};
 
-use crate::ast::{Expr, Literal, Target, UnaryOperator};
+use crate::ast::{Expr, Literal, Target};
 use crate::error::QueryError;
 
 use super::Executor;
@@ -876,14 +876,7 @@ impl<'a> Executor<'a> {
                 let val = self.evaluate_aggregate_expr(value, group)?;
                 let low_val = self.evaluate_aggregate_expr(low, group)?;
                 let high_val = self.evaluate_aggregate_expr(high, group)?;
-                let ge = self.compare_values(&val, &low_val, std::cmp::Ordering::is_ge)?;
-                let le = self.compare_values(&val, &high_val, std::cmp::Ordering::is_le)?;
-                match (ge, le) {
-                    (Value::Boolean(g), Value::Boolean(l)) => Ok(Value::Boolean(g && l)),
-                    _ => Err(QueryError::Type(
-                        "BETWEEN requires comparable values".to_string(),
-                    )),
-                }
+                self.between_values(&val, &low_val, &high_val)
             }
             _ => {
                 // For other expressions (Literal, Wildcard, Window), evaluate on first row.
@@ -986,21 +979,7 @@ impl<'a> Executor<'a> {
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_having_expr(&op.operand, row, col_map, alias_map, group)?;
-                match op.op {
-                    UnaryOperator::Not => {
-                        let b = self.to_bool(&val)?;
-                        Ok(Value::Boolean(!b))
-                    }
-                    UnaryOperator::Neg => match val {
-                        Value::Number(n) => Ok(Value::Number(-n)),
-                        Value::Integer(i) => Ok(Value::Integer(-i)),
-                        _ => Err(QueryError::Type(
-                            "Cannot negate non-numeric value".to_string(),
-                        )),
-                    },
-                    UnaryOperator::IsNull => Ok(Value::Boolean(matches!(val, Value::Null))),
-                    UnaryOperator::IsNotNull => Ok(Value::Boolean(!matches!(val, Value::Null))),
-                }
+                self.unary_op_on_value(op.op, &val)
             }
             Expr::Paren(inner) => self.evaluate_having_expr(inner, row, col_map, alias_map, group),
             Expr::Wildcard => Err(QueryError::Evaluation(
@@ -1013,16 +992,7 @@ impl<'a> Executor<'a> {
                 let val = self.evaluate_having_expr(value, row, col_map, alias_map, group)?;
                 let low_val = self.evaluate_having_expr(low, row, col_map, alias_map, group)?;
                 let high_val = self.evaluate_having_expr(high, row, col_map, alias_map, group)?;
-
-                let ge = self.compare_values(&val, &low_val, std::cmp::Ordering::is_ge)?;
-                let le = self.compare_values(&val, &high_val, std::cmp::Ordering::is_le)?;
-
-                match (ge, le) {
-                    (Value::Boolean(g), Value::Boolean(l)) => Ok(Value::Boolean(g && l)),
-                    _ => Err(QueryError::Type(
-                        "BETWEEN requires comparable values".to_string(),
-                    )),
-                }
+                self.between_values(&val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 // Evaluate all elements and collect as Set (supports any value types)
@@ -1398,14 +1368,7 @@ impl<'a> Executor<'a> {
                 let val = self.evaluate_aggregate_table_expr(value, group, column_map)?;
                 let low_val = self.evaluate_aggregate_table_expr(low, group, column_map)?;
                 let high_val = self.evaluate_aggregate_table_expr(high, group, column_map)?;
-                let ge = self.compare_values(&val, &low_val, std::cmp::Ordering::is_ge)?;
-                let le = self.compare_values(&val, &high_val, std::cmp::Ordering::is_le)?;
-                match (ge, le) {
-                    (Value::Boolean(g), Value::Boolean(l)) => Ok(Value::Boolean(g && l)),
-                    _ => Err(QueryError::Type(
-                        "BETWEEN requires comparable values".to_string(),
-                    )),
-                }
+                self.between_values(&val, &low_val, &high_val)
             }
             _ => {
                 // For non-aggregate expressions (Column, Literal, Wildcard, etc.),
@@ -1485,21 +1448,7 @@ impl<'a> Executor<'a> {
                     group,
                     column_map,
                 )?;
-                match op.op {
-                    UnaryOperator::Not => {
-                        let b = self.to_bool(&val)?;
-                        Ok(Value::Boolean(!b))
-                    }
-                    UnaryOperator::Neg => match val {
-                        Value::Number(n) => Ok(Value::Number(-n)),
-                        Value::Integer(i) => Ok(Value::Integer(-i)),
-                        _ => Err(QueryError::Type(
-                            "Cannot negate non-numeric value".to_string(),
-                        )),
-                    },
-                    UnaryOperator::IsNull => Ok(Value::Boolean(matches!(val, Value::Null))),
-                    UnaryOperator::IsNotNull => Ok(Value::Boolean(!matches!(val, Value::Null))),
-                }
+                self.unary_op_on_value(op.op, &val)
             }
             Expr::Paren(inner) => {
                 self.evaluate_having_table_expr(inner, row, col_map, alias_map, group, column_map)
@@ -1518,14 +1467,7 @@ impl<'a> Executor<'a> {
                     .evaluate_having_table_expr(low, row, col_map, alias_map, group, column_map)?;
                 let high_val = self
                     .evaluate_having_table_expr(high, row, col_map, alias_map, group, column_map)?;
-                let ge = self.compare_values(&val, &low_val, std::cmp::Ordering::is_ge)?;
-                let le = self.compare_values(&val, &high_val, std::cmp::Ordering::is_le)?;
-                match (ge, le) {
-                    (Value::Boolean(g), Value::Boolean(l)) => Ok(Value::Boolean(g && l)),
-                    _ => Err(QueryError::Type(
-                        "BETWEEN requires comparable values".to_string(),
-                    )),
-                }
+                self.between_values(&val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 let mut values = Vec::with_capacity(elements.len());

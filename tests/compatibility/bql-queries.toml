@@ -339,7 +339,9 @@ notes = "The written keys only, no filename/lineno (#2162); no such column befor
 # values. rledger's column kept a written key before #3492. The in-tree
 # fixture `files/bql/written_location_meta.beancount` writes
 # `filename: "written"`, so the WHERE keeps every other ledger's rows out:
-# their non-empty `meta` cells differ in rendering only (Q-11).
+# their non-empty `meta` cells differ in rendering only (Q-11). The fixture
+# has no `document` (see its header); `#documents` is pinned by
+# `crates/rustledger-query/tests/typetable_location_meta.rs`.
 # ----------------------------------------------------------------------
 [[query]]
 name = "written-location-meta-column-transactions-table"
@@ -359,11 +361,6 @@ notes = "Written filename/lineno left out of the meta column (#3492)"
 [[query]]
 name = "written-location-meta-column-events-table"
 query = "SELECT meta, meta('lineno') AS l FROM #events WHERE meta('filename') = 'written'"
-notes = "Written filename/lineno left out of the meta column (#3492)"
-
-[[query]]
-name = "written-location-meta-column-documents-table"
-query = "SELECT meta, meta('lineno') AS l FROM #documents WHERE meta('filename') = 'written'"
 notes = "Written filename/lineno left out of the meta column (#3492)"
 
 [[query]]

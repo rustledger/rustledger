@@ -53,10 +53,11 @@ pub fn resolve_document_path(fs: &dyn FileSystem, dir: &Path, written: &str) -> 
         .ok()
 }
 
-/// Resolve the path of every `document` in `directives` with
-/// [`resolve_document_path`], each next to the directory `dir_of` gives for
-/// its `file_id` ([`crate::SourceFile::dir`] for a loaded file). A directive
-/// whose file has no directory is left as it is.
+/// Resolve the path of every `document` in `directives`, each next to its file.
+///
+/// Each goes through [`resolve_document_path`] with the directory `dir_of`
+/// gives for its `file_id` ([`crate::SourceFile::dir`] for a loaded file). A
+/// directive whose file has no directory is left as it is.
 ///
 /// For a caller holding directives the loader did not read: the LSP's open
 /// buffers, parsed from their unsaved text, which stand in for their files'

@@ -183,7 +183,7 @@ fn lsp_single_file(file: &Path) -> Vec<(String, String)> {
 /// account `account` at `expected`.
 fn assert_every_surface_reports(main: &Path, account: &str, expected: &Path) {
     let expected = expected.to_str().expect("utf-8").to_string();
-    let row = vec![vec![account.to_string(), expected.clone()]];
+    let row = vec![vec![account.to_string(), expected]];
 
     assert_eq!(check(main), [], "check: the document is found");
     assert_eq!(ffi_validate_file(main), [], "ffi validate-file");

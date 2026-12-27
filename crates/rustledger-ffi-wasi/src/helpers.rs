@@ -126,8 +126,9 @@ pub fn load_source(source: &str) -> LoadResult {
     load_source_in(source, None)
 }
 
-/// [`load_source`] for a source the embedder names as a file in `dir`: a
-/// relative `document` path is resolved next to it
+/// [`load_source`] for a source the embedder names as a file in `dir`.
+///
+/// A relative `document` path is resolved next to it
 /// ([`rustledger_loader::resolve_document_path`]), as the loader resolves a
 /// file's and beancount stores it, before plugins run (#3482).
 pub fn load_source_in(source: &str, dir: Option<&std::path::Path>) -> LoadResult {

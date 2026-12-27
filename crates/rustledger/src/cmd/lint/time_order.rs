@@ -75,55 +75,6 @@ struct Report {
     findings: Vec<Finding>,
 }
 
-/// The instant `value` holds, if it is an RFC 3339 date-time with an offset.
-///
-/// `jiff` also takes forms RFC 3339 does not (no seconds, a `[zone]`
-/// annotation, comma fractions, `+0100`, `+01`), so the shape is checked
-/// first, on bytes (no indexing past the length, no char boundaries); `jiff`
-/// then judges the date, time and instant.
-fn parse_rfc3339(value: &str) -> Option<Timestamp> {
-    let b = value.as_bytes();
-    let digits =
-        |r: std::ops::Range<usize>| b.get(r).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
-    let at = |i: usize, c: &[u8]| b.get(i).is_some_and(|x| c.contains(x));
-    if !(digits(0..4)
-        && at(4, b"-")
-        && digits(5..7)
-        && at(7, b"-")
-        && digits(8..10)
-        && at(10, b"Tt")
-        && digits(11..13)
-        && at(13, b":")
-        && digits(14..16)
-        && at(16, b":")
-        && digits(17..19))
-    {
-        return None;
-    }
-    let mut i = 19;
-    if at(i, b".") {
-        i += 1;
-        let start = i;
-        while digits(i..i + 1) {
-            i += 1;
-        }
-        if i == start {
-            return None;
-        }
-    }
-    let offset_ok = match b.get(i..) {
-        Some(b"Z" | b"z") => true,
-        Some(o) if o.len() == 6 && matches!(o[0], b'+' | b'-') && o[3] == b':' => {
-            digits(i + 1..i + 3)
-                && digits(i + 4..i + 6)
-                && o[1..3] <= b"23"[..]
-                && o[4..6] <= b"59"[..]
-        }
-        _ => false,
-    };
-    if offset_ok { value.parse().ok() } else { None }
-}
-
 /// A transaction seen so far on an account: where, and its instant.
 struct Seen {
     at: Timestamp,
@@ -198,14 +149,16 @@ pub fn run_with_writer<W: std::io::Write>(
                     continue;
                 }
             };
-            let Some(at) = parse_rfc3339(time) else {
-                if new {
-                    findings.push(finding(
-                        "invalid-time",
-                        format!("time {time:?} is not an RFC 3339 date-time with an offset"),
-                    ));
+            // The canonical reading of the `time` convention, shared with the
+            // CSV importer; its error says what is wrong with the value.
+            let at = match rustledger_core::parse_rfc3339_instant(time) {
+                Ok(at) => at,
+                Err(e) => {
+                    if new {
+                        findings.push(finding("invalid-time", format!("time {time:?}: {e}")));
+                    }
+                    continue;
                 }
-                continue;
             };
             let accounts: BTreeSet<String> =
                 txn.postings.iter().map(|p| p.account.to_string()).collect();
@@ -216,7 +169,7 @@ pub fn run_with_writer<W: std::io::Write>(
                     Some(seen) if at < seen.at => {
                         inversion.get_or_insert_with(|| {
                             format!(
-                                "time {time} is before {} ({}:{}), which comes earlier in the file; both on {} on {}",
+                                "time {time} is before {} ({}:{}), which is booked before it; both on {} on {}",
                                 seen.time, seen.file, seen.line, key.1, key.0
                             )
                         });
@@ -410,13 +363,18 @@ mod tests {
         assert!(!out.contains("out-of-order"), "{out}");
     }
 
+    /// Whether the lint reports `time` as `invalid-time`, through the lint
+    /// itself, so these pin what the lint does, not only what the canonical
+    /// reader does.
+    fn reported_invalid(time: &str) -> bool {
+        lint_text(&txn("2024-01-15", Some(time), "Expenses:Food")).contains("invalid-time")
+    }
+
     #[test]
     fn short_and_non_ascii_times_are_invalid_not_a_panic() {
         for t in ["2024", "2024-01", "2024-01-15T09:00:0é", "é", ""] {
-            assert!(parse_rfc3339(t).is_none(), "{t}");
+            assert!(reported_invalid(t), "{t}");
         }
-        let out = lint_text(&txn("2024-01-15", Some("2024-01"), "Expenses:Food"));
-        assert!(out.contains("invalid-time"), "{out}");
     }
 
     #[test]
@@ -427,7 +385,7 @@ mod tests {
             "2024-01-15T09:00:00.123456+23:59",
             "2024-01-15T09:00:00-01:30",
         ] {
-            assert!(parse_rfc3339(ok).is_some(), "{ok}");
+            assert!(!reported_invalid(ok), "{ok}");
         }
         for bad in [
             "2024-01-15T09:00:00+0100",
@@ -443,8 +401,29 @@ mod tests {
             "2024-02-30T09:00:00Z",
             "2024-01-15T25:00:00Z",
         ] {
-            assert!(parse_rfc3339(bad).is_none(), "{bad}");
+            assert!(reported_invalid(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn invalid_time_message_says_why() {
+        // The shape is wrong: the message names the expected form.
+        let out = lint_text(&txn("2024-01-15", Some("09:31"), "Expenses:Food"));
+        assert!(
+            out.contains(
+                "invalid-time: time \"09:31\": not an RFC 3339 date-time with an offset (`2024-01-15T09:31:07+01:00`)"
+            ),
+            "{out}"
+        );
+        // The shape is right but the date is not: the message says so.
+        let out = lint_text(&txn(
+            "2024-01-15",
+            Some("2024-02-30T09:00:00Z"),
+            "Expenses:Food",
+        ));
+        let line = out.lines().find(|l| l.contains("invalid-time")).unwrap();
+        assert!(line.contains("time \"2024-02-30T09:00:00Z\": "), "{out}");
+        assert!(!line.contains("not an RFC 3339"), "{out}");
     }
 
     #[test]
@@ -488,6 +467,14 @@ mod tests {
         let out = lint(&[&main]);
         assert!(
             out.contains("inc.beancount:1: out-of-order") && out.contains("1 finding(s)"),
+            "{out}"
+        );
+        // The other transaction is later in the text but booked first, and
+        // the message says booked, not "earlier in the file".
+        assert!(
+            out.contains(
+                "time 2024-01-15T09:00:00Z is before 2024-01-15T12:00:00Z (",
+            ) && out.contains("main.beancount:5), which is booked before it; both on Assets:Cash on 2024-01-15"),
             "{out}"
         );
         // The same transactions through two inputs are reported once.

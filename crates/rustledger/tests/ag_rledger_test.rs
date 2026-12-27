@@ -3139,3 +3139,47 @@ fn test_lint_control_chars_warns_on_load_errors() {
         "{envelope}"
     );
 }
+
+/// #3472: `lint time-order` answers as `rledger` does in both formats. A file
+/// given twice reports each bad `time` once.
+#[test]
+fn test_lint_time_order_matches_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write_fixture(
+        tmp.path(),
+        "time.beancount",
+        "2024-01-01 open Assets:Cash\n2024-01-01 open Expenses:Food\n\
+         2024-01-15 * \"not a string\"\n  time: 931\n  Assets:Cash -1 USD\n  Expenses:Food\n\
+         2024-01-15 * \"not RFC 3339\"\n  time: \"09:31\"\n  Assets:Cash -1 USD\n  Expenses:Food\n",
+    );
+    let file = file.to_str().unwrap();
+    for format in ["text", "json"] {
+        let args = ["lint", "time-order", file, file, "--format", format];
+        let (ag_code, envelope, _) = run_in(tmp.path(), &args);
+        let (cli_code, output) = rledger_stdout(tmp.path(), &args);
+        assert_eq!((ag_code, cli_code), (0, 0), "{envelope}");
+        assert_eq!(
+            envelope["result"]["stdout"].as_str(),
+            Some(output.as_str()),
+            "{envelope}"
+        );
+        if format == "json" {
+            let report: Value = serde_json::from_str(&output).unwrap();
+            let findings = report["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 2, "{output}");
+            assert_eq!(findings[0]["kind"], "invalid-time");
+            assert_eq!(findings[0]["line"], 3);
+            assert_eq!(findings[0]["message"], "time is not a string");
+            assert_eq!(findings[1]["line"], 7);
+        } else {
+            assert!(output.contains("2 finding(s)"), "{output}");
+        }
+    }
+
+    let (code, envelope, _) = run_in(
+        tmp.path(),
+        &["lint", "time-order", file, "--format", "yaml"],
+    );
+    assert_eq!(code, 2, "{envelope}");
+    assert_eq!(envelope["error"]["code"], "INVALID_VALUE", "{envelope}");
+}

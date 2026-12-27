@@ -1754,8 +1754,21 @@ fn tags_and_links_survive_a_plugin_round_trip() {
         .unwrap();
         write("plugin \"passthrough.py\"");
         let out = note_and_document_tags(dir.path());
-        out.has("passthrough saw ['statement.pdf']")
-            .lacks("plugin execution failed");
+        // The path resolved next to the ledger, as beancount hands it to a
+        // plugin (#3482), in Python's `repr` (a backslash doubled). The
+        // ledger is named relative to the working directory, which the OS
+        // reports with its symlinks resolved (macOS's `/var`).
+        let base = if cfg!(unix) {
+            std::fs::canonicalize(dir.path()).unwrap()
+        } else {
+            dir.path().to_path_buf()
+        };
+        let seen = base.join("statement.pdf").display().to_string();
+        out.has(&format!(
+            "passthrough saw ['{}']",
+            seen.replace('\\', "\\\\")
+        ))
+        .lacks("plugin execution failed");
         assert_tags_kept(&out);
     }
 }

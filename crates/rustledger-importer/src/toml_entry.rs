@@ -90,6 +90,14 @@ pub struct ImporterEntry {
     /// Metadata key the secondary date is stored under (default: a slug of the
     /// column name, e.g. `value_date`).
     pub secondary_date_key: Option<String>,
+    /// IANA time zone (`Europe/Berlin`) the importer works in. A date-time
+    /// cell with no offset is read as local time in it, and the entry's date
+    /// is the date of the instant in it (#3472). Without it a cell with no
+    /// offset keeps its date only, reported as `TIME_OMITTED`.
+    pub time_zone: Option<String>,
+    /// Metadata key the date column's time is stored under (default `time`);
+    /// the secondary date column's time goes under `<its key>_time`.
+    pub time_key: Option<String>,
     /// Amount locale for number parsing (e.g. `de_DE` so `21,12` reads as
     /// 21.12). Mirrors the `--amount-locale` CLI flag.
     pub amount_locale: Option<String>,
@@ -657,6 +665,12 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
                 .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
         });
         builder = builder.secondary_date(col, fmt, key);
+    }
+    if let Some(ref zone) = entry.time_zone {
+        builder = builder.time_zone(zone);
+    }
+    if let Some(ref key) = entry.time_key {
+        builder = builder.time_key(key);
     }
     if let Some(ref val) = entry.narration_column {
         let col = require_column_value("narration_column", val)?;

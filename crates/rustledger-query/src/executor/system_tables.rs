@@ -271,6 +271,33 @@ impl Executor<'_> {
         })
     }
 
+    /// The visible `meta` cell of a per-type table (`#transactions`,
+    /// `#balances`, `#notes`, `#events`, `#documents`, `#commodities`,
+    /// `#prices`): the directive's metadata without any key named `filename`
+    /// or `lineno`. Every one of those columns is built here, so the rule
+    /// lives in one place.
+    ///
+    /// bean-query's per-type `meta` columns drop those two keys by name,
+    /// whatever their source. Its parser builds every entry's `meta` from
+    /// `filename` / `lineno` and then adds the written keys, so a `lineno:`
+    /// the directive writes itself replaces the location, and the column then
+    /// drops it like the location (`{}`). rledger keeps the location in spans,
+    /// so the raw map holds only written keys; dropping the names here keeps a
+    /// written `lineno` / `filename` out of the column too (#3492; the
+    /// synthetic keys were never added to it, #2162).
+    ///
+    /// Only this column: `#entries.meta`, `#accounts`' `open` / `close` and
+    /// the metadata functions (`meta('lineno')`, read through the hidden
+    /// `_entry_meta`) keep the keys, a written one winning, as in bean-query.
+    fn type_table_meta_cell(meta: &rustledger_core::Metadata) -> Value {
+        let mut value = Self::metadata_to_value(meta);
+        if let Value::Object(map) = &mut value {
+            map.remove("filename");
+            map.remove("lineno");
+        }
+        value
+    }
+
     /// Build the #prices table from price directives.
     ///
     /// The table has columns: date, currency, amount, meta
@@ -326,7 +353,7 @@ impl Executor<'_> {
                 // User metadata only: bean-query's per-table `meta` columns
                 // exclude `filename` / `lineno`; only `#entries` carries them
                 // (#2162), so this must NOT use `augmented_meta`.
-                Self::metadata_to_value(&price.meta),
+                Self::type_table_meta_cell(&price.meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);
@@ -455,7 +482,7 @@ impl Executor<'_> {
                 Value::Amount(amount),
                 tolerance.map_or(Value::Null, Value::Number),
                 discrepancy,
-                Self::metadata_to_value(meta),
+                Self::type_table_meta_cell(meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);
@@ -521,7 +548,7 @@ impl Executor<'_> {
 
         for (date, name, meta, entry_meta) in commodities {
             let mut row = vec![
-                Self::metadata_to_value(meta),
+                Self::type_table_meta_cell(meta),
                 Value::Date(date),
                 Value::String(name.to_string()),
             ];
@@ -589,7 +616,7 @@ impl Executor<'_> {
                 Value::Date(date),
                 Value::String(event_type.to_string()),
                 Value::String(description.to_string()),
-                Self::metadata_to_value(meta),
+                Self::type_table_meta_cell(meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);
@@ -668,7 +695,7 @@ impl Executor<'_> {
                 Value::String(comment.to_string()),
                 Value::StringSet(tags_vec),
                 Value::StringSet(links_vec),
-                Self::metadata_to_value(meta),
+                Self::type_table_meta_cell(meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);
@@ -742,7 +769,7 @@ impl Executor<'_> {
                 Value::String(filename.to_string()),
                 Value::StringSet(tags_vec),
                 Value::StringSet(links_vec),
-                Self::metadata_to_value(meta),
+                Self::type_table_meta_cell(meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);
@@ -951,7 +978,7 @@ impl Executor<'_> {
                 // far from the 40% that justified gating `#postings` in
                 // #2169, so the projection machinery is not worth the review
                 // surface here.
-                Self::metadata_to_value(&txn.meta),
+                Self::type_table_meta_cell(&txn.meta),
             ];
             row.extend(entry_meta);
             table.add_row(row);

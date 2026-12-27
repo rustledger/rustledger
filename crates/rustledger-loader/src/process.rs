@@ -3324,6 +3324,10 @@ fn build_validation_options(
         .map_or_else(|| std::path::Path::new("."), crate::SourceFile::dir);
     validation_options_from_options(file_options)
         .with_document_source_dirs(document_source_dirs(source_map))
+        // Every `document` path was resolved as its file was read
+        // (`resolve_document_path`, #3482) or built resolved (discovery):
+        // none is joined onto its file's directory a second time.
+        .with_document_paths_resolved(true)
         .with_document_roots(resolve_document_dirs(
             &file_options.documents,
             Some(base_dir),

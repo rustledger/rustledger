@@ -119,7 +119,19 @@ impl LoadResult {
 }
 
 /// Parse and interpolate source, returning directives with line numbers.
+///
+/// A relative `document` path stays relative: the source has no file to
+/// resolve it next to. See [`load_source_in`].
 pub fn load_source(source: &str) -> LoadResult {
+    load_source_in(source, None)
+}
+
+/// [`load_source`] for a source the embedder names as a file in `dir`.
+///
+/// A relative `document` path is resolved next to it
+/// ([`rustledger_loader::resolve_document_path`]), as the loader resolves a
+/// file's and beancount stores it, before plugins run (#3482).
+pub fn load_source_in(source: &str, dir: Option<&std::path::Path>) -> LoadResult {
     let lookup = LineLookup::new(source);
 
     // Parse once to recover the declared `include` paths for the DTO. The
@@ -168,6 +180,16 @@ pub fn load_source(source: &str) -> LoadResult {
         .load(std::path::Path::new("<string>"))
         .map_err(|e| e.to_string())
         .and_then(|mut raw| {
+            // The source's `document` paths, resolved next to the file the
+            // embedder named, before plugins see them (#3482). The file map
+            // left them relative to `<string>`, which has no directory.
+            if let Some(dir) = dir {
+                rustledger_loader::resolve_document_paths(
+                    &mut raw.directives,
+                    &rustledger_loader::DiskFileSystem,
+                    |_| Some(dir),
+                );
+            }
             parse_errors = parse_errors_of(&mut raw);
             rustledger_loader::process(raw, &load_opts).map_err(|e| e.to_string())
         }) {

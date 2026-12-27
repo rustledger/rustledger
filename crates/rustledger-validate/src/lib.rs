@@ -190,6 +190,19 @@ pub struct ValidationOptions {
     /// exists under one of these roots, E8001 carries a hint naming the path
     /// to write instead (#2650). Never consulted to resolve a path.
     pub document_roots: Vec<std::path::PathBuf>,
+    /// Whether the `document` paths were already resolved next to their
+    /// files, as the loader resolves them (`rustledger_loader::resolve_document_path`,
+    /// #3482). A resolved path is not joined onto its file's directory again:
+    /// on an in-memory filesystem the resolved path is relative to the file
+    /// map's root, as the files' directories are, and a second join would
+    /// name a file under the directive's own directory. (On disk a resolved
+    /// path is absolute, and a relative one, which the loader could not
+    /// spell or a plugin wrote, is still joined.) The directories still serve
+    /// E8001's hint, which reads a resolved path back relative to them.
+    ///
+    /// Off (the default) for a caller handing the validator directives as
+    /// parsed, whose relative paths it resolves itself.
+    pub document_paths_resolved: bool,
     /// Valid account type prefixes (from options like `name_assets`, `name_liabilities`, etc.).
     /// Defaults to `["Assets", "Liabilities", "Equity", "Income", "Expenses"]`.
     pub account_types: Vec<String>,
@@ -416,6 +429,7 @@ impl Default for ValidationOptions {
             document_base: None,
             document_source_dirs: Vec::new(),
             document_roots: Vec::new(),
+            document_paths_resolved: false,
             account_types: vec![
                 "Assets".to_string(),
                 "Liabilities".to_string(),
@@ -502,6 +516,14 @@ impl ValidationOptions {
     #[must_use]
     pub fn with_document_source_dirs(mut self, dirs: Vec<std::path::PathBuf>) -> Self {
         self.document_source_dirs = dirs;
+        self
+    }
+
+    /// Say whether every `document` path was already resolved next to its
+    /// file (see [`ValidationOptions::document_paths_resolved`]).
+    #[must_use]
+    pub const fn with_document_paths_resolved(mut self, resolved: bool) -> Self {
+        self.document_paths_resolved = resolved;
         self
     }
 
@@ -1710,10 +1732,15 @@ fn document_dir(file_id: Option<u16>, options: &ValidationOptions) -> Option<&st
 }
 
 /// Where a `document` directive's path points:
-///   1. absolute path → as-is;
+///   1. absolute path, or a path already resolved
+///      ([`ValidationOptions::document_paths_resolved`]) → as-is;
 ///   2. `document_base` set → joined onto it;
 ///   3. otherwise → joined onto the directive's own source-file directory
 ///      (matching Beancount, which normalizes at parse time, and `include`).
+///
+/// The loader resolves every path itself (`rustledger_loader::resolve_document_path`,
+/// #3482), so for a loaded ledger this is case 1. Cases 2 and 3 serve a
+/// caller validating directives as parsed.
 ///
 /// `None` for a relative path whose directive has no known file: there is
 /// nothing to resolve it against, and the process's working directory is
@@ -1726,15 +1753,61 @@ pub(crate) fn resolve_document_path(
 ) -> Option<std::path::PathBuf> {
     let doc_path = std::path::Path::new(path);
     if doc_path.is_absolute() {
-        Some(doc_path.to_path_buf())
-    } else {
-        document_dir(file_id, options).map(|dir| dir.join(doc_path))
+        return Some(doc_path.to_path_buf());
     }
+    let dir = document_dir(file_id, options)?;
+    Some(if is_resolved(doc_path, dir, options) {
+        doc_path.to_path_buf()
+    } else {
+        dir.join(doc_path)
+    })
+}
+
+/// Whether `doc_path`, in a file whose directory is `dir`, is a path the
+/// loader already resolved ([`ValidationOptions::document_paths_resolved`]).
+///
+/// On disk the loader's resolved paths are absolute. A relative one there is
+/// a path it could not spell (a directory whose name is not UTF-8, kept as
+/// written) or one a plugin wrote, and is still joined onto its file's
+/// directory. On an in-memory filesystem (a file map, `HostFs`) the files'
+/// directories are relative too, and the resolved path is relative to the
+/// same root: joining it again would name a file under the directive's
+/// directory.
+fn is_resolved(
+    doc_path: &std::path::Path,
+    dir: &std::path::Path,
+    options: &ValidationOptions,
+) -> bool {
+    options.document_paths_resolved && (doc_path.is_absolute() || !dir.has_root())
+}
+
+/// A `document` directive's `path` relative to its own file's directory
+/// `dir`: as written for a path as parsed, or, for one the loader resolved
+/// ([`is_resolved`]), read back relative to `dir` (`../x.pdf` for a file
+/// beside the directive's directory), which is what was written up to `.`
+/// and `..`.
+///
+/// `None` for an absolute path as written, and for a resolved path that
+/// shares no directory with `dir` below the filesystem root.
+fn document_path_relative_to_its_file(
+    path: &str,
+    dir: &std::path::Path,
+    options: &ValidationOptions,
+) -> Option<std::path::PathBuf> {
+    let doc_path = std::path::Path::new(path);
+    if !is_resolved(doc_path, dir, options) {
+        return (!doc_path.is_absolute()).then(|| doc_path.to_path_buf());
+    }
+    let relative = std::path::PathBuf::from(relative_from(&lexical(dir), &lexical(doc_path)));
+    (!relative.has_root()).then_some(relative)
 }
 
 /// E8001's hint for a relative `document` path missing next to its file: the
 /// first `option "documents"` root holding a file at that relative path, as
 /// the path to write instead, relative to the directive's own file (#2650).
+/// A path the loader resolved is read back relative to that file first
+/// ([`document_path_relative_to_its_file`]), since that is what was written,
+/// up to `.` and `..`, which the hint collapses anyway.
 ///
 /// The suggestion is relative whenever the documents root and the file share
 /// a directory below the filesystem root (`../receipts/x.pdf` for a root
@@ -1749,15 +1822,12 @@ pub(crate) fn document_hint(
     file_id: Option<u16>,
     options: &ValidationOptions,
 ) -> Option<String> {
-    let doc_path = std::path::Path::new(path);
-    if doc_path.is_absolute() {
-        return None;
-    }
     let dir = lexical(document_dir(file_id, options)?);
+    let doc_path = document_path_relative_to_its_file(path, &dir, options)?;
     let found = options
         .document_roots
         .iter()
-        .map(|root| lexical(&root.join(doc_path)))
+        .map(|root| lexical(&root.join(&doc_path)))
         .find(|candidate| candidate.is_file())?;
     let suggested = relative_from(&dir, &found);
     Some(format!(

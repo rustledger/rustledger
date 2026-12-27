@@ -359,3 +359,9 @@ notes = "1.0 and 1.00 are one row, the first in sort order (#3512)"
 name = "group-by-lot-position"
 query = "SELECT account, position, count(*) AS n WHERE cost_number IS NOT NULL GROUP BY account, position"
 notes = "One group per lot, cost date and label included (#3512)"
+
+[[query]]
+name = "documents-filename"
+query = "SELECT date, account, filename FROM #documents ORDER BY date, account, filename"
+preserve_order = true
+notes = "A relative `document` path is stored resolved next to its file, as beancount stores it (#3482)"

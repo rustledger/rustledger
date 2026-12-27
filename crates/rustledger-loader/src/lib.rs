@@ -40,6 +40,7 @@
 pub mod cache;
 mod dedup;
 pub mod discover;
+mod document_path;
 mod fast_paths;
 mod invalid_utf8;
 mod options;
@@ -70,6 +71,7 @@ pub use discover::{
     RootScanLimitError, RootScanLimits, VCS_MARKERS, discover_include_roots_within,
     discover_journal_file, discover_journal_upward_within, root_search_ceiling,
 };
+pub use document_path::{resolve_document_path, resolve_document_paths};
 pub use fast_paths::install_fast_paths_from_env;
 pub use options::{
     DEFAULT_CURRENT_CONVERSIONS, OptionSite, OptionWarning, Options, RejectedOption,
@@ -1376,13 +1378,31 @@ impl Loader {
         // directive into a second allocation of the same size, and the two
         // were both alive at the load's peak (with the syntax tree), 24 MB
         // of 194 MB on a 100,000-transaction ledger.
+        //
+        // A `document` path is resolved here, once, next to the directory
+        // this file was opened from, as beancount's grammar stores it
+        // (`abspath(join(dirname(filename), path))`), so every consumer of
+        // the entry sees the same path (#3482).
         let mut parsed = result.directives;
+        let document_dir = source_map
+            .get(file_id)
+            .map_or(Path::new("."), SourceFile::dir);
         for d in &mut parsed {
             d.file_id = fid_u16;
-            if let rustledger_core::Directive::Transaction(txn) = &mut d.value {
-                for p in &mut txn.postings {
-                    p.file_id = fid_u16;
+            match &mut d.value {
+                rustledger_core::Directive::Transaction(txn) => {
+                    for p in &mut txn.postings {
+                        p.file_id = fid_u16;
+                    }
                 }
+                rustledger_core::Directive::Document(doc) => {
+                    if let Some(resolved) =
+                        resolve_document_path(self.fs.as_ref(), document_dir, &doc.path)
+                    {
+                        doc.path = resolved;
+                    }
+                }
+                _ => {}
             }
         }
         if directives.is_empty() {

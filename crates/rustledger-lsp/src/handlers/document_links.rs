@@ -93,25 +93,21 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
         // allocation. `pattern_ok` distinguishes a syntactically invalid pattern
         // (the loader reports a distinct error) from one that matches nothing.
         let (glob_first, glob_count, pattern_ok) = if is_glob {
-            // `glob` takes a `&str` pattern, so a PATTERN under a non-UTF-8
-            // directory is still lossy — a limitation of that crate, not of the
-            // payload. The matches it returns are `PathBuf` and are kept as
-            // such, and the far commoner literal-path branch below is fully
-            // lossless now, which is what #1877 was about.
-            match resolved_path
-                .as_ref()
-                .map(|p| glob::glob(&p.to_string_lossy()))
-            {
+            // The loader's own expansion, so a link resolves to what a load
+            // includes: a wildcard skips hidden files, as beancount's does
+            // (#3518). It takes a `&str` pattern, so a PATTERN under a
+            // non-UTF-8 directory is still lossy. The matches are `PathBuf`
+            // and kept as such, and the far commoner literal-path branch below
+            // is fully lossless now, which is what #1877 was about.
+            match resolved_path.as_ref().map(|p| {
+                rustledger_loader::FileSystem::glob(
+                    &rustledger_loader::DiskFileSystem,
+                    &p.to_string_lossy(),
+                )
+            }) {
                 Some(Ok(paths)) => {
-                    let mut first: Option<PathBuf> = None;
-                    let mut count = 0usize;
-                    for entry in paths.flatten() {
-                        if first.is_none() {
-                            first = Some(entry);
-                        }
-                        count += 1;
-                    }
-                    (first, count, true)
+                    let count = paths.len();
+                    (paths.into_iter().next(), count, true)
                 }
                 Some(Err(_)) => (None, 0, false),
                 None => (None, 0, true),

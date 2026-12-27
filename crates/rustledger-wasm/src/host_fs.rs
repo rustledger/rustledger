@@ -245,9 +245,17 @@ impl FileSystem for HostFs {
         };
         let value = Self::call1(&f, &receiver, pattern)?;
         let array = js_sys::Array::from(&value);
+        // The host's glob says what exists; the loader's include matcher says
+        // what the pattern names, so a host glob that also lists hidden files
+        // agrees with the disk backend: a wildcard skips them, as beancount's
+        // does (#3518). Both sides get the same clean-up first, so a host
+        // answering `./j/a` or `j\a` for `j/*` still matches.
+        let include_pattern =
+            rustledger_loader::IncludePattern::new(&textual_normalize(pattern).to_string_lossy())?;
         let mut matched: Vec<PathBuf> = array
             .iter()
             .filter_map(|v| v.as_string())
+            .filter(|path| include_pattern.matches_path(&textual_normalize(path)))
             .map(PathBuf::from)
             .collect();
         // Sorted for the same reason the disk backend sorts: the assembled

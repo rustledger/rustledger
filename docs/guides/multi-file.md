@@ -127,6 +127,18 @@ include "2024/*.beancount"
 include "imports/**/*.beancount"
 ```
 
+Patterns are expanded as beancount expands them (Python's `glob` with
+`recursive=True`): `*`, `?` and `[...]` match within one path component, and
+`**` matches any number of directories.
+
+A wildcard does not match a hidden name, one starting with `.`, unless that
+part of the pattern starts with `.` itself. So `2024/*.beancount` skips
+`2024/.draft.beancount` and the `._name.beancount` files macOS leaves on
+some drives, while `2024/.*.beancount` matches them. `**` does not descend
+into hidden directories (`.git`, `.trash`). A directory written out in full
+is used as written, hidden or not: `.private/*.beancount` reads the visible
+files in `.private`.
+
 ### Conditional Includes
 
 No built-in conditional, but you can use separate entry points:

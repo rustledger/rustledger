@@ -109,8 +109,9 @@ fails before that point, nothing but the backup is left on disk. `split` refuses
 to overwrite a period file that already exists (a dangling symlink counts).
 
 The ledger is loaded once more as soon as the backup exists. The backup sits in
-`FILE`'s directory, so an include pattern that matches it (`include "years/*"`
-when `FILE` is in `years/`) would read it as part of the ledger; that is refused
+`FILE`'s directory, so an include pattern that matches it (`include "years/.*"`
+when `FILE` is in `years/`; a plain `years/*` skips the hidden `.rledger-backup`,
+as beancount does) would read it as part of the ledger; that is refused
 and the backup removed, before anything else is touched. Right before the first
 file is moved into place, every original is compared with what was checked, so
 an edit made in the meantime is refused rather than overwritten. A run that is

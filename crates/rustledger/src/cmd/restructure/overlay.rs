@@ -153,7 +153,9 @@ impl FileSystem for OverlayFs {
             },
             None => normalize(Path::new(pattern)).to_string_lossy().into_owned(),
         };
-        let pat = glob::Pattern::new(&resolved).map_err(|e| e.to_string())?;
+        // The loader's include matcher, so a planned hidden file is skipped
+        // by a wildcard as the real expansion skips one on disk (#3518).
+        let pat = rustledger_loader::IncludePattern::new(&resolved)?;
         let mut matched: Vec<PathBuf> = DiskFileSystem
             .glob(pattern)?
             .into_iter()

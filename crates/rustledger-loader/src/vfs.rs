@@ -164,13 +164,11 @@ impl FileSystem for DiskFileSystem {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
-        let entries = glob::glob(pattern).map_err(|e| e.to_string())?;
-        // Skip entries that error (e.g., permission denied) rather than
-        // failing the entire glob. The loader will catch missing/unreadable
-        // files later when it tries to read them.
-        let mut matched: Vec<PathBuf> = entries.filter_map(Result::ok).collect();
-        matched.sort();
-        Ok(matched)
+        // Python's `glob.glob(pattern, recursive=True)`, as beancount expands
+        // an include: a wildcard skips hidden names (#3518). Directories that
+        // cannot be listed are skipped; the loader catches a matched file it
+        // cannot read when it reads it.
+        Ok(crate::IncludePattern::new(pattern)?.expand_on_disk())
     }
 
     fn supports_parallel_read(&self) -> bool {
@@ -330,11 +328,13 @@ impl FileSystem for VirtualFileSystem {
         // so that backslashes or leading "./" in the pattern still match.
         let normalized = pattern.replace('\\', "/");
         let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-        let glob_pattern = glob::Pattern::new(normalized).map_err(|e| e.to_string())?;
+        // The same matcher the disk expansion walks with, so a wildcard skips
+        // hidden names here too (#3518).
+        let include_pattern = crate::IncludePattern::new(normalized)?;
         let mut matched: Vec<PathBuf> = self
             .files
             .keys()
-            .filter(|path| glob_pattern.matches_path(path))
+            .filter(|path| include_pattern.matches_path(path))
             .cloned()
             .collect();
         matched.sort();

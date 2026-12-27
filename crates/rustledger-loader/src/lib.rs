@@ -42,6 +42,7 @@ mod dedup;
 pub mod discover;
 mod document_path;
 mod fast_paths;
+mod include_pattern;
 mod invalid_utf8;
 mod options;
 mod parallel_booking;
@@ -73,6 +74,7 @@ pub use discover::{
 };
 pub use document_path::{resolve_document_path, resolve_document_paths};
 pub use fast_paths::install_fast_paths_from_env;
+pub use include_pattern::IncludePattern;
 pub use options::{
     DEFAULT_CURRENT_CONVERSIONS, OptionSite, OptionWarning, Options, RejectedOption,
     is_read_only_option, known_options, option_value_kind, resolve_leaf_account,

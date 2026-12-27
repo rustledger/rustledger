@@ -1096,14 +1096,20 @@ fn ok(_: swap::Phase) -> anyhow::Result<()> {
 /// reload, "restore the original files", and leave the backup directory
 /// behind, where it kept breaking the restored ledger. It is now refused
 /// while the originals are untouched, and the backup is removed again.
+///
+/// The backup directory, `.rledger-backup`, is hidden, so only a pattern
+/// written with a leading dot matches it (#3518): `years/.*` here, which also
+/// reads the ledger's own hidden `years/.notes.beancount`. A plain `years/*`
+/// skips it, as beancount's glob does (see the next test).
 #[test]
 fn a_backup_an_include_pattern_would_read_is_refused_and_removed() {
     let dir = tmp();
     let main = write(
         dir.path(),
         "main.beancount",
-        "option \"operating_currency\" \"USD\"\n2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Food\ninclude \"years/*\"\n",
+        "option \"operating_currency\" \"USD\"\n2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Food\ninclude \"years/*\"\ninclude \"years/.*\"\n",
     );
+    write(dir.path(), "years/.notes.beancount", "; notes\n");
     let a = write(
         dir.path(),
         "years/a.beancount",
@@ -1127,6 +1133,39 @@ fn a_backup_an_include_pattern_would_read_is_refused_and_removed() {
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(e.contains("was removed"), "{e}");
     assert_eq!(tree(dir.path()), before, "{e}");
+    assert_eq!(fingerprint(&main).error_count(), 0);
+}
+
+/// `include "years/*"` does not read the hidden backup directory under
+/// `years/`, as beancount's glob does not (#3518), so the split goes ahead
+/// where it used to be refused.
+#[test]
+fn a_wildcard_include_skips_the_hidden_backup() {
+    let dir = tmp();
+    let main = write(
+        dir.path(),
+        "main.beancount",
+        "option \"operating_currency\" \"USD\"\n2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Food\ninclude \"years/*\"\n",
+    );
+    let a = write(
+        dir.path(),
+        "years/a.beancount",
+        "2023-02-01 * \"x\"\n  Assets:Cash  -1 USD\n  Expenses:Food\n2024-02-01 * \"y\"\n  Assets:Cash  -2 USD\n  Expenses:Food\n",
+    );
+    let mut args = split_args(&a, Period::Year);
+    args.ledger = Some(main.clone());
+    args.dir = Some(dir.path().join("split"));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut outcome = super::Outcome::default();
+    split::run_with_outcome(&args, &mut out, &mut err, &mut outcome).expect("the split runs");
+    let backup = outcome.backup_dir.expect("a backup was kept");
+    assert!(
+        backup
+            .parent()
+            .is_some_and(|p| p.ends_with("years/.rledger-backup")),
+        "{}",
+        backup.display()
+    );
     assert_eq!(fingerprint(&main).error_count(), 0);
 }
 

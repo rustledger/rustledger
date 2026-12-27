@@ -221,3 +221,42 @@ fn test_cache_new_file_matching_glob_next_to_symlinked_ledger_misses() {
     write_tree(dir.path(), &[("book/tx/feb.bean", FEB)]);
     assert!(load_cache_entry_in(&link, &env).is_none());
 }
+
+/// A hidden file added under the glob (#3518) is not one the glob matches:
+/// the warm load still hits and does not read it, as a fresh load would not.
+/// Under the old expansion it was matched, so it would have been a miss and
+/// then loaded; a v98 entry that already served one is refused by the
+/// `CACHE_VERSION` bump.
+#[test]
+fn test_cache_new_hidden_file_under_glob_still_hits_without_it() {
+    let (dir, main) = issue_ledger();
+    let env = CacheEnv::default();
+    assert_eq!(load_and_save(&main, &env), 1);
+
+    write_tree(dir.path(), &[("tx/.feb.bean", FEB), ("tx/._jan.bean", JAN)]);
+    let hit = load_cache_entry_in(&main, &env).expect("a hidden file changes nothing");
+    assert_eq!(transactions(&hit), 1);
+    assert_eq!(hit.globs[0].matches.len(), 1);
+    // And the fresh load agrees: it does not read the hidden files either.
+    assert_eq!(load_and_save(&main, &env), 1);
+}
+
+/// The same under `**`: a hidden directory with a file in it changes nothing.
+#[test]
+fn test_cache_new_file_in_hidden_directory_under_recursive_glob_still_hits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_tree(
+        dir.path(),
+        &[
+            ("main.bean", &MAIN.replace("tx/*.bean", "tx/**/*.bean")),
+            ("tx/2024/jan.bean", JAN),
+        ],
+    );
+    let main = dir.path().join("main.bean");
+    let env = CacheEnv::default();
+    assert_eq!(load_and_save(&main, &env), 1);
+
+    write_tree(dir.path(), &[("tx/.trash/feb.bean", FEB)]);
+    let hit = load_cache_entry_in(&main, &env).expect("a hidden directory changes nothing");
+    assert_eq!(transactions(&hit), 1);
+}

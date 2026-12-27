@@ -911,7 +911,9 @@ use crate::types::{Error, LedgerOptions};
 /// v186: loader v98 (#3482): a `Ledger`'s loaded and processed directives
 /// move: a relative `document` path is stored resolved next to its file, as
 /// beancount stores it, where it was stored as written.
-pub const CACHE_VERSION: u32 = 186;
+/// v187: loader v99 (#3518): a `Ledger`'s loaded directives move: an include
+/// wildcard skips hidden files, as beancount's does, where it loaded them.
+pub const CACHE_VERSION: u32 = 187;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -943,7 +945,7 @@ pub const CACHE_VERSION: u32 = 186;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 98;
+const LOADER_CACHE_VERSION_PIN: u32 = 99;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

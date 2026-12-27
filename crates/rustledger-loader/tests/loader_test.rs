@@ -3599,7 +3599,10 @@ fn relative_document_resolves_next_to_its_file_with_or_without_documents_option(
         let ledger = load(&path, &LoadOptions::default()).expect("load");
         assert_eq!(
             ledger_errors_with_code(&ledger, "E8001"),
-            ["Document file not found: only-in-docs.pdf"],
+            [format!(
+                "Document file not found: {}",
+                root.join("only-in-docs.pdf").display()
+            )],
             "{name}: only the path that exists solely under the documents \
              root is missing, as in bean-check"
         );
@@ -3756,6 +3759,12 @@ fn write_tree(root: &std::path::Path, files: &[(&str, &str)]) {
     }
 }
 
+/// E8001's message for the document at `path`: the path the loader stored,
+/// resolved next to the directive's file, as beancount stores it (#3482).
+fn not_found_message(path: &std::path::Path) -> String {
+    format!("Document file not found: {}", path.display())
+}
+
 fn hint_for(suggested: &str) -> String {
     format!(
         "a file with that name is in {suggested}; document paths are relative to the file \
@@ -3784,7 +3793,7 @@ fn e8001_hints_the_documents_folder_path() {
     assert_eq!(
         document_not_found(&dir.path().join("main.beancount")),
         [(
-            "Document file not found: ./credit-card-statement.pdf".to_string(),
+            not_found_message(&dir.path().join("credit-card-statement.pdf")),
             Some(hint_for("documents/credit-card-statement.pdf"))
         )]
     );
@@ -3830,7 +3839,7 @@ fn e8001_without_a_documents_folder_match_has_no_hint() {
     );
     assert_eq!(
         document_not_found(&dir.path().join("main.beancount")),
-        [("Document file not found: stmt.pdf".to_string(), None)]
+        [(not_found_message(&dir.path().join("stmt.pdf")), None)]
     );
 }
 
@@ -3858,7 +3867,7 @@ fn e8001_hint_for_an_absolute_documents_root() {
     assert_eq!(
         document_not_found(&dir.path().join("books/main.beancount")),
         [(
-            "Document file not found: 2024/stmt.pdf".to_string(),
+            not_found_message(&dir.path().join("books/2024/stmt.pdf")),
             Some(hint_for("../receipts/2024/stmt.pdf"))
         )]
     );
@@ -3888,7 +3897,7 @@ fn e8001_hint_is_relative_to_the_including_file() {
     assert_eq!(
         document_not_found(&dir.path().join("main.beancount")),
         [(
-            "Document file not found: stmt.pdf".to_string(),
+            not_found_message(&dir.path().join("years/stmt.pdf")),
             Some(hint_for("../documents/stmt.pdf"))
         )]
     );

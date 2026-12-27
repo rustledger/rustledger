@@ -11,7 +11,9 @@
 //! - every error and warning, by severity, code, message, phase and the
 //!   directive it is attached to;
 //! - where each `document` directive's path resolves to, since a relative
-//!   path resolves against the directory of the file that contains it;
+//!   path resolves against the directory of the file that contains it (the
+//!   loader stores it resolved, #3482, so the directive stream holds it too;
+//!   it is compared on its own first, to name that difference);
 //! - the booking method in force, realized capital gains, and failing balance
 //!   assertions.
 //!
@@ -20,15 +22,16 @@
 
 use super::overlay::OverlayFs;
 use rustledger_core::Directive;
-use rustledger_loader::{ErrorSeverity, Ledger, LoadOptions, Options, SourceMap};
+use rustledger_loader::{ErrorSeverity, Ledger, LoadOptions, Options};
 use std::fmt::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Everything the check compares, extracted from one load.
 #[derive(Debug, PartialEq)]
 pub(super) struct Fingerprint {
     directives: Vec<Directive>,
-    documents: Vec<Option<PathBuf>>,
+    /// Each `document`'s path, as the loader resolved it next to its file.
+    documents: Vec<String>,
     options: Options,
     plugins: Vec<(String, Option<String>, bool)>,
     errors: Vec<ErrorKey>,
@@ -76,15 +79,17 @@ pub(super) fn load(root: &Path, fs: OverlayFs) -> anyhow::Result<(Fingerprint, V
 
 fn fingerprint(ledger: &Ledger) -> Fingerprint {
     let directives: Vec<Directive> = ledger.directives.iter().map(|d| d.value.clone()).collect();
+    // Resolved by the loader next to the file the directive is in, the
+    // directory that file was opened from, symlinks kept
+    // (`rustledger_loader::resolve_document_path`, #3482): a relative path
+    // moved into another directory points somewhere else, and is refused. A
+    // false refusal is recoverable; a silent change in what a document links
+    // to is not.
     let documents = ledger
         .directives
         .iter()
         .filter_map(|d| match &d.value {
-            Directive::Document(doc) => Some(resolve_document(
-                &ledger.source_map,
-                d.file_id,
-                doc.path.as_str(),
-            )),
+            Directive::Document(doc) => Some(doc.path.clone()),
             _ => None,
         })
         .collect();
@@ -135,35 +140,6 @@ fn fingerprint(ledger: &Ledger) -> Fingerprint {
     }
 }
 
-/// Where a `document` path points: absolute as written, otherwise against
-/// the directory the file that contains the directive was opened from,
-/// symlinks kept (the rule the validator falls back to, and the one beancount
-/// applies at parse time, #2635).
-///
-/// Stricter than the validator, which consults `option "documents"` and
-/// `document_base` first: a relative path that moves to a different
-/// directory is reported even when one of those would have found it anyway.
-/// A false refusal is recoverable; a silent change in what a document links to
-/// is not.
-fn resolve_document(source_map: &SourceMap, file_id: u16, path: &str) -> Option<PathBuf> {
-    let p = Path::new(path);
-    if p.is_absolute() {
-        return Some(p.to_path_buf());
-    }
-    let dir = source_map.get(file_id as usize)?.dir();
-    let mut out = PathBuf::new();
-    for c in dir.join(p).components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    Some(out)
-}
-
 /// Maps an error's byte span to the directive that contains it.
 struct Anchors {
     /// Per file id: `(start, end, index)` sorted by start.
@@ -203,6 +179,25 @@ pub(super) fn first_difference(before: &Fingerprint, after: &Fingerprint) -> Opt
     if before == after {
         return None;
     }
+    // Before the directive stream, which holds the same paths: a document
+    // moved into another directory is named as such, not as some entry of
+    // the stream that differs.
+    if before.documents != after.documents {
+        let i = before
+            .documents
+            .iter()
+            .zip(&after.documents)
+            .position(|(b, a)| b != a)
+            .unwrap_or(0);
+        let show = |d: Option<&String>| d.map_or("nothing", String::as_str).to_string();
+        return Some(format!(
+            "a document path would resolve differently: {} before, {} after \
+             (a relative `document` path resolves against the directory of the \
+             file that contains it)",
+            show(before.documents.get(i)),
+            show(after.documents.get(i)),
+        ));
+    }
     let mut out = String::new();
     if before.directives != after.directives {
         let n = before.directives.len().max(after.directives.len());
@@ -224,27 +219,6 @@ pub(super) fn first_difference(before: &Fingerprint, after: &Fingerprint) -> Opt
                 return Some(out);
             }
         }
-    }
-    if before.documents != after.documents {
-        let i = before
-            .documents
-            .iter()
-            .zip(&after.documents)
-            .position(|(b, a)| b != a)
-            .unwrap_or(0);
-        let show = |d: Option<&Option<PathBuf>>| {
-            d.and_then(Option::as_ref)
-                .map_or_else(|| "nothing".to_string(), |p| p.display().to_string())
-        };
-        let _ = write!(
-            out,
-            "a document path would resolve differently: {} before, {} after \
-             (a relative `document` path resolves against the directory of the \
-             file that contains it)",
-            show(before.documents.get(i)),
-            show(after.documents.get(i)),
-        );
-        return Some(out);
     }
     if before.options != after.options {
         return Some("the options differ".to_string());

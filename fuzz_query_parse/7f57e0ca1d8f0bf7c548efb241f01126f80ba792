@@ -1,0 +1,1 @@
+SELECT itN() OVER (ORDER BY dte),IN(number) OVER (ORDER BY ua),AX(nu) OVER (ORDER BY S)eC

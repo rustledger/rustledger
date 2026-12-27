@@ -1,0 +1,1 @@
+SELECT dt(p) FROM (SELECT i FROM (SELECT d FROM (SELECT cou)))

@@ -1,0 +1,2 @@
+SELECT	(LB OVER (PARTITION BY ct ORDER BY 2, 
+""S,

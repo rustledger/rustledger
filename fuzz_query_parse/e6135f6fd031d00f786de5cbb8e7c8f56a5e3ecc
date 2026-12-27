@@ -1,5 +1,0 @@
-SELECT r OVER (PARTITION BY a
-
-
-
-u

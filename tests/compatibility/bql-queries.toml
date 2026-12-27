@@ -331,3 +331,31 @@ notes = "Each price directive's location through meta(); NULL before #3493"
 name = "meta-column-prices-table"
 query = "SELECT meta FROM #prices"
 notes = "The written keys only, no filename/lineno (#2162); no such column before #3493"
+
+# ----------------------------------------------------------------------
+# Value equivalence of DISTINCT, GROUP BY and PIVOT (#3512): numbers by
+# value, not scale (`1.0` is `1.00`), and a position by its units and its
+# whole cost, date and label included. Before #3512 DISTINCT kept `1.0` and
+# `1.00` apart, and DISTINCT, GROUP BY and PIVOT merged lots that differ
+# only by cost date.
+# ----------------------------------------------------------------------
+[[query]]
+name = "distinct-number-by-value"
+query = "SELECT DISTINCT number ORDER BY number LIMIT 50"
+preserve_order = true
+notes = "1.0 and 1.00 are one row, the first in sort order (#3512)"
+
+[[query]]
+name = "distinct-lot-position"
+query = "SELECT DISTINCT account, position WHERE cost_number IS NOT NULL"
+notes = "Lots differing only by cost date or label are distinct rows (#3512)"
+
+[[query]]
+name = "group-by-lot-position"
+query = "SELECT account, position, count(*) AS n WHERE cost_number IS NOT NULL GROUP BY account, position"
+notes = "One group per lot, cost date and label included (#3512)"
+
+[[query]]
+name = "pivot-by-number-value"
+query = "SELECT number, year, count(*) AS n GROUP BY number, year PIVOT BY number, year"
+notes = "PIVOT keys 1.0 and 1.00 are one row, as GROUP BY counts them (#3512)"

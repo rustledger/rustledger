@@ -9,7 +9,7 @@ use crate::ast::{Expr, Literal, Target, UnaryOperator};
 use crate::error::QueryError;
 
 use super::Executor;
-use super::types::{PostingContext, Row, TableRow, Value};
+use super::types::{KeyIndex, PostingContext, Row, TableRow, Value};
 
 impl<'a> Executor<'a> {
     /// Whether `query` aggregates: a target holds an aggregate, or it has a
@@ -232,117 +232,28 @@ impl<'a> Executor<'a> {
             .collect()
     }
 
-    pub(super) fn make_group_key(values: &[Value]) -> String {
-        use std::fmt::Write;
-        // Sized for the common key, one or two short strings, so it is not
-        // grown a few bytes at a time once per row.
-        let mut key = String::with_capacity(32 * values.len());
-        for (i, v) in values.iter().enumerate() {
-            if i > 0 {
-                key.push('\x00'); // Null separator between values
-            }
-            match v {
-                Value::String(s) => {
-                    key.push('S');
-                    key.push_str(s);
-                }
-                Value::Number(n) => {
-                    // Numbers and integers are one key family: `Number(1)`
-                    // and `Integer(1)` tie under `compare_values_for_sort`,
-                    // so a GROUP BY / PARTITION BY key must not split them,
-                    // and `normalize()` keeps `Number(1.00)` with them too.
-                    key.push('N');
-                    let _ = write!(key, "{}", n.normalize());
-                }
-                Value::Integer(n) => {
-                    key.push('N');
-                    let _ = write!(key, "{n}");
-                }
-                Value::Date(d) => {
-                    key.push('D');
-                    let _ = write!(key, "{d}");
-                }
-                Value::Boolean(b) => {
-                    key.push(if *b { 'T' } else { 'F' });
-                }
-                Value::Amount(a) => {
-                    key.push('A');
-                    let _ = write!(key, "{} {}", a.number, a.currency);
-                }
-                Value::Position(p) => {
-                    key.push('P');
-                    let _ = write!(key, "{} {}", p.units.number, p.units.currency);
-                }
-                Value::Inventory(_) => {
-                    // Inventories are complex; use a placeholder
-                    // (unlikely to be used as GROUP BY key)
-                    key.push('V');
-                }
-                Value::StringSet(ss) => {
-                    key.push('Z');
-                    for s in ss {
-                        key.push_str(s);
-                        key.push(',');
-                    }
-                }
-                Value::Set(values) => {
-                    // Generic set - use debug representation
-                    key.push('E');
-                    let _ = write!(key, "{values:?}");
-                }
-                Value::Metadata(meta) => {
-                    // Metadata as GROUP BY key - use debug representation
-                    key.push('M');
-                    let _ = write!(key, "{meta:?}");
-                }
-                Value::Interval(i) => {
-                    key.push('R');
-                    let _ = write!(key, "{} {:?}", i.count, i.unit);
-                }
-                Value::Object(obj) => {
-                    // Objects are complex; serialize keys/values
-                    key.push('O');
-                    for (k, v) in obj.as_ref() {
-                        key.push_str(k);
-                        key.push(':');
-                        let _ = write!(key, "{v:?}");
-                        key.push(';');
-                    }
-                }
-                Value::Null => {
-                    key.push('0');
-                }
-            }
-        }
-        key
-    }
     pub(super) fn group_postings<'b>(
         &self,
         postings: &'b [PostingContext<'a>],
         group_by: Option<&Vec<Expr>>,
     ) -> Result<Vec<(Vec<Value>, Vec<&'b PostingContext<'a>>)>, QueryError> {
         if let Some(group_exprs) = group_by {
-            // Use HashMap for O(1) grouping, with a Vec to preserve insertion order
-            // so results without ORDER BY are deterministic across runs.
-            // The groups in first-seen order, and each key's index into them.
-            // A row of a group already seen is a lookup by `&str`; this used
-            // to clone the key for every row to probe the map with it, and
-            // then look every group up again to put them in order.
+            // The groups in first-seen order, so results without ORDER BY are
+            // deterministic across runs, and an index finding a key among
+            // them by `Value::same_value`, the equivalence DISTINCT uses too
+            // (#3512). A group keeps its first key, as bean-query's dict
+            // does: of `1.0` and `1.00` the group shows the first seen.
             let mut groups: Vec<(Vec<Value>, Vec<&PostingContext<'a>>)> = Vec::new();
-            let mut index: HashMap<String, usize> = HashMap::default();
+            let mut index = KeyIndex::default();
 
             for ctx in postings {
                 let mut key_values = Vec::with_capacity(group_exprs.len());
                 for expr in group_exprs {
                     key_values.push(self.evaluate_expr(expr, ctx)?);
                 }
-                let hash_key = Self::make_group_key(&key_values);
-
-                if let Some(&i) = index.get(hash_key.as_str()) {
-                    groups[i].1.push(ctx);
-                } else {
-                    index.insert(hash_key, groups.len());
-                    groups.push((key_values, vec![ctx]));
+                match index.find_or_insert(&key_values, groups.len(), |i| &groups[i].0) {
+                    Some(i) => groups[i].1.push(ctx),
+                    None => groups.push((key_values, vec![ctx])),
                 }
             }
 

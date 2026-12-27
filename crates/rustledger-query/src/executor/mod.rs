@@ -4112,3 +4112,6 @@ mod tests;
 
 #[cfg(test)]
 mod dual_eval_parity;
+
+#[cfg(test)]
+mod value_equivalence;

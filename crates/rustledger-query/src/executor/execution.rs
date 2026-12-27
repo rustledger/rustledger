@@ -15,7 +15,7 @@ use crate::ast::{
 use crate::error::QueryError;
 
 use super::Executor;
-use super::types::{PostingSource, QueryResult, Row, RowOrigin, Table, TableRow, Value};
+use super::types::{KeyIndex, PostingSource, QueryResult, Row, RowOrigin, Table, TableRow, Value};
 
 /// Normalized form of a `JOURNAL ... AT <mode>` clause.
 ///
@@ -820,10 +820,11 @@ impl Executor<'_> {
             }
         };
 
-        // Group table rows by GROUP BY key.
-        // Maintain a Vec of keys in insertion order for deterministic results.
-        let mut group_map: HashMap<String, (Vec<Value>, Vec<TableRow<'_>>)> = HashMap::default();
-        let mut key_order: Vec<String> = Vec::new();
+        // Group table rows by GROUP BY key, the groups in first-seen order for
+        // deterministic results. Keys are the same by `Value::same_value`, as
+        // DISTINCT counts them (#3512).
+        let mut groups: Vec<(Vec<Value>, Vec<TableRow<'_>>)> = Vec::new();
+        let mut group_index = KeyIndex::default();
 
         for i in 0..table.rows.len() {
             let row = table.row(i);
@@ -843,21 +844,17 @@ impl Executor<'_> {
                 vec![]
             };
 
-            let key = Self::make_group_key(&key_values);
-            let entry = group_map.entry(key.clone()).or_insert_with(|| {
-                key_order.push(key);
-                (key_values, Vec::new())
-            });
-            entry.1.push(row);
+            match group_index.find_or_insert(&key_values, groups.len(), |i| &groups[i].0) {
+                Some(i) => groups[i].1.push(row),
+                None => groups.push((key_values, vec![row])),
+            }
         }
 
         // For pure aggregates (no GROUP BY), always produce one row even if no
         // rows matched: COUNT(*) should return 0, SUM/AVG return NULL.
-        if group_map.is_empty() && group_by_exprs.is_none() {
-            let empty_key = String::new();
-            group_map.insert(empty_key.clone(), (vec![], vec![]));
-            key_order.push(empty_key);
-        } else if group_map.is_empty() {
+        if groups.is_empty() && group_by_exprs.is_none() {
+            groups.push((vec![], vec![]));
+        } else if groups.is_empty() {
             // No groups, so no rows -- but do NOT return here. ORDER BY and
             // LIMIT are no-ops on an empty result, PIVOT is not: it reshapes
             // the COLUMNS, and skipping it left `WHERE <no match> ... PIVOT BY`
@@ -882,8 +879,7 @@ impl Executor<'_> {
 
         // Evaluate aggregate expressions per group and apply HAVING.
         // Iterate in insertion order for deterministic results.
-        for key in key_order {
-            let (_, group_rows) = group_map.remove(&key).expect("key must exist in group_map");
+        for (_, group_rows) in groups {
             let mut row = Vec::new();
             for target in &extended_targets {
                 let val =

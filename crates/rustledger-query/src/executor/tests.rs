@@ -4239,8 +4239,8 @@ fn test_select_distinct_after_order_by_parallel_path() {
 }
 
 /// `dedup_rows` keeps the first of each row with its own GROUP BY key, and
-/// compares rows by value rather than by 64-bit hash alone, under the
-/// equivalence the hash draws (a tag set's order does not count).
+/// compares rows by `Value::same_value` rather than by 64-bit hash alone (a
+/// tag set's order does not count, as a frozenset's does not).
 #[test]
 fn test_dedup_rows_keeps_first_and_its_sidecar() {
     let mut result = QueryResult::new(vec!["tags".to_string()]);

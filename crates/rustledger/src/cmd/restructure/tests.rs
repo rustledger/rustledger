@@ -1157,7 +1157,9 @@ fn a_wildcard_include_skips_the_hidden_backup() {
     args.dir = Some(dir.path().join("split"));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut outcome = super::Outcome::default();
-    split::run_with_outcome(&args, &mut out, &mut err, &mut outcome).expect("the split runs");
+    let code =
+        split::run_with_outcome(&args, &mut out, &mut err, &mut outcome).expect("the split runs");
+    assert_eq!(code, ExitCode::SUCCESS);
     let backup = outcome.backup_dir.expect("a backup was kept");
     assert!(
         backup

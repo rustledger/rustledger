@@ -3188,10 +3188,10 @@ impl<'a> Executor<'a> {
             "SPLITCOMP" => {
                 Self::require_args_count(name_upper, args, 3)?;
                 let n = match &args[2] {
-                    Value::Integer(i) => (*i).max(0) as usize,
+                    Value::Integer(i) => *i,
                     Value::Number(n) => {
                         use rust_decimal::prelude::ToPrimitive;
-                        n.to_usize().unwrap_or(0)
+                        n.to_i64().unwrap_or(0)
                     }
                     _ => {
                         return Err(QueryError::Type(
@@ -3202,7 +3202,17 @@ impl<'a> Executor<'a> {
                 match (&args[0], &args[1]) {
                     (Value::String(s), Value::String(delim)) => {
                         let parts: Vec<&str> = s.split(delim.as_str()).collect();
-                        match parts.get(n) {
+                        // bean-query indexes a Python list, so a negative
+                        // index counts from the end: -1 is the last part. It
+                        // was clamped to 0 and gave the first part instead.
+                        let index = if n < 0 {
+                            usize::try_from(n.unsigned_abs())
+                                .ok()
+                                .and_then(|back| parts.len().checked_sub(back))
+                        } else {
+                            usize::try_from(n).ok()
+                        };
+                        match index.and_then(|i| parts.get(i)) {
                             Some(part) => Ok(Value::String((*part).to_string())),
                             None => Ok(Value::Null),
                         }

@@ -249,13 +249,13 @@ fn test_location_meta_per_type_tables_match_entries_table() {
         }
 
         // The `meta` column: the written keys only, with or without a query
-        // that makes the table carry the location. (The one `lineno` in it is
-        // the included transaction's own `lineno: 999`.)
+        // that makes the table carry the location, and never a key named
+        // `filename` or `lineno`, not even the included transaction's own
+        // `lineno: 999` (#3492).
         let plain = meta_column(&format!("SELECT meta FROM {from}"));
         for entry in plain.iter().flatten() {
             assert!(
-                !entry.starts_with("filename=")
-                    && (!entry.starts_with("lineno=") || entry == "lineno=999"),
+                !entry.starts_with("filename=") && !entry.starts_with("lineno="),
                 "{from}: meta column has a location key: {entry}"
             );
         }
@@ -274,5 +274,104 @@ fn test_hidden_entry_meta_not_in_wildcard_on_per_type_tables() {
         let plain = rows(&format!("SELECT * FROM {from}"));
         let with_location = rows(&format!("SELECT * FROM {from} WHERE meta('lineno') > 0"));
         assert_eq!(with_location, plain, "{from}");
+    }
+}
+
+/// A directive of every per-type table, each writing its own `lineno` and
+/// `filename` keys next to a `kind` key (#3492).
+const WRITTEN_LOCATION: &str = r#"2020-01-01 open Assets:Cash EUR
+2020-01-01 commodity EUR
+  lineno: 999
+  filename: "x"
+  kind: "k"
+2020-01-02 price EUR 1.10 USD
+  lineno: 999
+  filename: "x"
+  kind: "k"
+2020-01-03 note Assets:Cash "n"
+  lineno: 999
+  filename: "x"
+  kind: "k"
+2020-01-04 * "t"
+  lineno: 999
+  filename: "x"
+  kind: "k"
+  Assets:Cash 1 EUR
+  Assets:Cash -1 EUR
+2020-01-05 balance Assets:Cash 0 EUR
+  lineno: 999
+  filename: "x"
+  kind: "k"
+2020-01-06 event "e" "d"
+  lineno: 999
+  filename: "x"
+  kind: "k"
+2020-01-07 document Assets:Cash "doc.pdf"
+  lineno: 999
+  filename: "x"
+  kind: "k"
+"#;
+
+fn written_location_rows(query: &str) -> Vec<Vec<Value>> {
+    let mut vfs = VirtualFileSystem::new();
+    vfs.add_file(MAIN_PATH, WRITTEN_LOCATION);
+    let raw = Loader::new()
+        .with_filesystem(Box::new(vfs))
+        .load(Path::new(MAIN_PATH))
+        .expect("loads");
+    let ledger = process(raw, &LoadOptions::default()).expect("processes");
+    let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+    executor
+        .execute(&parse(query).expect("parses"))
+        .unwrap_or_else(|e| panic!("{query}: {e}"))
+        .rows
+}
+
+/// A map cell as `key=value` texts.
+fn object_entries(query: &str, value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| format!("{k}={}", cell(v)))
+            .collect(),
+        other => panic!("{query}: not a map: {other:?}"),
+    }
+}
+
+/// bean-query (beanquery 0.2.0 on beancount 3.2.3) on `WRITTEN_LOCATION`:
+/// `SELECT meta, meta('lineno'), meta('filename') FROM #<table>` gives
+/// `{'kind': 'k'},999,x` on every per-type table. Its parser lets the written
+/// keys replace the location, and the per-type `meta` column drops the two
+/// names whatever their source, while `meta()` answers the written values.
+#[test]
+fn test_meta_column_drops_written_location_keys_on_per_type_tables() {
+    for (from, _) in TABLES {
+        let query = format!("SELECT meta, meta('lineno'), meta('filename') FROM {from}");
+        let rows = written_location_rows(&query);
+        assert_eq!(rows.len(), 1, "{from}");
+        let row = &rows[0];
+        assert_eq!(object_entries(&query, &row[0]), ["kind=k"], "{from}");
+        assert_eq!(cell(&row[1]), "999", "{from}");
+        assert_eq!(cell(&row[2]), "x", "{from}");
+
+        // The column alone, in a query that does not carry the location.
+        let query = format!("SELECT meta FROM {from}");
+        let rows = written_location_rows(&query);
+        assert_eq!(object_entries(&query, &rows[0][0]), ["kind=k"], "{from}");
+    }
+}
+
+/// `#entries.meta` keeps the written keys, a written one replacing the
+/// location as in bean-query (`{'filename': 'x', 'lineno': Decimal('999'),
+/// 'kind': 'k'}`); only the per-type tables' column drops them (#3492).
+#[test]
+fn test_entries_meta_keeps_written_location_keys() {
+    for (_, kind) in TABLES {
+        let query = format!("SELECT meta FROM #entries WHERE type = '{kind}'");
+        let rows = written_location_rows(&query);
+        assert_eq!(rows.len(), 1, "{kind}");
+        let mut entries = object_entries(&query, &rows[0][0]);
+        entries.sort();
+        assert_eq!(entries, ["filename=x", "kind=k", "lineno=999"], "{kind}");
     }
 }

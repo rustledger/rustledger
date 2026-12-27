@@ -4,13 +4,11 @@
 //! (beanquery 0.2.0 rejects `OVER` as a syntax error), so nothing here has a
 //! compatibility target.
 
-use rustc_hash::FxHashMap as HashMap;
-
 use crate::ast::{Expr, SortDirection, Target, WindowFunction};
 use crate::error::QueryError;
 
 use super::Executor;
-use super::types::{PostingContext, Value, WindowContext};
+use super::types::{KeyIndex, PostingContext, Value, WindowContext};
 
 /// A window function rustledger implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,19 +124,21 @@ impl Executor<'_> {
         let spec = &wf.over;
 
         // Group posting indices by partition key, each partition in posting
-        // order.
-        let mut partitions: HashMap<String, Vec<usize>> = HashMap::default();
+        // order. Keys are the same by `Value::same_value`, the equivalence
+        // GROUP BY and DISTINCT use (#3512).
+        let mut partitions: Vec<(Vec<Value>, Vec<usize>)> = Vec::new();
+        let mut partition_index = KeyIndex::default();
         for (idx, ctx) in postings.iter().enumerate() {
-            let key = if let Some(partition_exprs) = &spec.partition_by {
-                let mut key_values = Vec::with_capacity(partition_exprs.len());
-                for expr in partition_exprs {
-                    key_values.push(self.evaluate_expr(expr, ctx)?);
-                }
-                Self::make_group_key(&key_values)
-            } else {
-                String::new()
-            };
-            partitions.entry(key).or_default().push(idx);
+            let mut key_values = Vec::new();
+            for expr in spec.partition_by.iter().flatten() {
+                key_values.push(self.evaluate_expr(expr, ctx)?);
+            }
+            match partition_index
+                .find_or_insert(&key_values, partitions.len(), |i| &partitions[i].0)
+            {
+                Some(i) => partitions[i].1.push(idx),
+                None => partitions.push((key_values, vec![idx])),
+            }
         }
 
         // Compute order values for sorting within partitions
@@ -163,7 +163,7 @@ impl Executor<'_> {
 
         let mut column = vec![Value::Null; postings.len()];
 
-        for indices in partitions.values() {
+        for (_, indices) in &partitions {
             // Sort indices within partition by order values (stable, so
             // ties keep posting order).
             let mut sorted_indices: Vec<usize> = indices.clone();

@@ -332,6 +332,34 @@ name = "meta-column-prices-table"
 query = "SELECT meta FROM #prices"
 notes = "The written keys only, no filename/lineno (#2162); no such column before #3493"
 
+# ----------------------------------------------------------------------
+# Value equivalence of DISTINCT and GROUP BY (#3512): numbers by value, not
+# scale (`1.0` is `1.00`), and a position by its units and its whole cost,
+# date and label included. Before #3512 DISTINCT kept `1.0` and `1.00` apart,
+# and GROUP BY keyed a position by its units alone, merging distinct lots.
+#
+# Two shapes are deliberately left out. PIVOT BY: its columns are the pivot
+# values, so its header differs per ledger and the header sample cannot
+# represent it (see the PIVOT note above); the Rust tests in
+# `crates/rustledger-query/tests/value_equivalence_test.rs` cover it.
+# DISTINCT on a position: bean-query hashes that column with `pickle`, which
+# keeps each number's scale, so it keeps one lot written at two scales
+# as two rows while its own GROUP BY merges them. rledger merges both (see
+# `Value::same_value`); a corpus query there would measure that bean-query
+# bug rather than lot equality, which `group-by-lot-position` measures
+# through Python's own `Position.__hash__`.
+# ----------------------------------------------------------------------
+[[query]]
+name = "distinct-number-by-value"
+query = "SELECT DISTINCT number ORDER BY number LIMIT 50"
+preserve_order = true
+notes = "1.0 and 1.00 are one row, the first in sort order (#3512)"
+
+[[query]]
+name = "group-by-lot-position"
+query = "SELECT account, position, count(*) AS n WHERE cost_number IS NOT NULL GROUP BY account, position"
+notes = "One group per lot, cost date and label included (#3512)"
+
 [[query]]
 name = "documents-filename"
 query = "SELECT date, account, filename FROM #documents ORDER BY date, account, filename"

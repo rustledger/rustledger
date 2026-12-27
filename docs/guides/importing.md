@@ -196,8 +196,11 @@ it is metadata on the transaction:
 ```
 
 A ledger may already use `time:` for something else, such as `time: "09:31"` or
-free text. That stays legal. Tooling that follows this convention ignores a
-`time` value that is not RFC 3339 and treats it as not set.
+free text. That stays legal. Tooling that follows this convention treats a
+`time` value that is not RFC 3339 as not set when ordering.
+[`rledger lint time-order`](../commands/lint.md#time-order) reports same-day
+transactions whose order in the ledger contradicts `time`, and lists `time`
+values that are not RFC 3339.
 
 This is a convention for how the metadata is written. The CSV importer writes
 `time` from a date column that carries a time of day: see

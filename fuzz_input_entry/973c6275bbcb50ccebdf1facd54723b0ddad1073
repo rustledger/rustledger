@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2098-01-15","fadn":"buy","postings":[{"account":"AssDts:Broker","u,n":{}},{"account":"As24ts:Cas","Wts":{"ncy":"U"}},{"account":"As2sets:Cash"},{"account":"A2sets:Cash","iWs":{}},{"account":"As12sts:Cash","un":{"ny":""}}]}

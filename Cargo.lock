@@ -3191,7 +3191,6 @@ name = "rustledger-lsp"
 version = "0.25.0"
 dependencies = [
  "crossbeam-channel",
- "glob",
  "jiff",
  "lsp-server",
  "lsp-types",

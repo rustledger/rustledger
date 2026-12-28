@@ -9,7 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rustledger_loader::{DiskFileSystem, FileSystem, Loader, match_include_glob};
+use rustledger_loader::{
+    DiskFileSystem, FileSystem, Loader, VirtualFileSystem, match_include_glob,
+};
 
 const FILES: &[&str] = &[
     "outside.beancount",
@@ -218,6 +220,16 @@ fn test_disk_glob_follows_symlinks_and_ends() {
     );
 }
 
+/// The in-memory files as the disk gives them.
+#[test]
+fn test_virtual_glob_follows_python_glob() {
+    let vfs = VirtualFileSystem::from_files(FILES.iter().map(|name| (*name, "")));
+    for (pattern, expected) in CASES {
+        let matched = vfs.glob(pattern).expect("a valid pattern");
+        assert_eq!(matched, paths(expected), "{pattern}");
+    }
+}
+
 /// The issue's ledger: the transaction in the hidden copy is not booked.
 #[test]
 fn test_load_leaves_out_a_hidden_file_under_an_include_glob() {
@@ -228,6 +240,17 @@ fn test_load_leaves_out_a_hidden_file_under_an_include_glob() {
     }
     let result = Loader::new()
         .load(&dir.path().join("main.beancount"))
+        .expect("loads");
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.directives.len(), 1);
+}
+
+/// The same ledger loaded from memory.
+#[test]
+fn test_load_from_memory_leaves_out_a_hidden_file_under_an_include_glob() {
+    let result = Loader::new()
+        .with_filesystem(Box::new(VirtualFileSystem::from_files(ISSUE)))
+        .load(Path::new("main.beancount"))
         .expect("loads");
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(result.directives.len(), 1);

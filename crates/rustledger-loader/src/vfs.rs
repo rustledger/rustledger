@@ -5,7 +5,7 @@
 //! file maps (useful for WASM environments).
 
 use crate::LoadError;
-use crate::include_glob::expand_include_glob;
+use crate::include_glob::{expand_include_glob, match_include_glob};
 use crate::source_map::SourceText;
 use std::collections::HashMap;
 use std::fs;
@@ -76,7 +76,7 @@ pub trait FileSystem: Send + Sync + std::fmt::Debug {
     /// Expand a glob pattern and return matching paths, sorted.
     ///
     /// The rule for hidden files is beancount's, see
-    /// [`match_include_glob`](crate::match_include_glob).
+    /// [`match_include_glob`].
     ///
     /// # Errors
     ///
@@ -328,15 +328,7 @@ impl FileSystem for VirtualFileSystem {
         // so that backslashes or leading "./" in the pattern still match.
         let normalized = pattern.replace('\\', "/");
         let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-        let glob_pattern = glob::Pattern::new(normalized).map_err(|e| e.to_string())?;
-        let mut matched: Vec<PathBuf> = self
-            .files
-            .keys()
-            .filter(|path| glob_pattern.matches_path(path))
-            .cloned()
-            .collect();
-        matched.sort();
-        Ok(matched)
+        match_include_glob(normalized, self.files.keys().cloned())
     }
 }
 

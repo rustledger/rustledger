@@ -1,0 +1,1 @@
+- **A BQL minus or `BETWEEN` over a missing value is `NULL`, as in bean-query**: `SELECT -cost_number` and `WHERE cost_number BETWEEN 100 AND 200` failed the whole query (`negation requires numeric value`, `cannot compare values`) as soon as one posting had no cost (#3506).

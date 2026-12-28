@@ -245,16 +245,23 @@ impl FileSystem for HostFs {
         };
         let value = Self::call1(&f, &receiver, pattern)?;
         let array = js_sys::Array::from(&value);
-        let mut matched: Vec<PathBuf> = array
-            .iter()
-            .filter_map(|v| v.as_string())
-            .map(PathBuf::from)
-            .collect();
-        // Sorted for the same reason the disk backend sorts: the assembled
-        // ledger must not depend on the order a host happened to list in.
-        matched.sort();
-        Ok(matched)
+        host_matches(pattern, array.iter().filter_map(|v| v.as_string()))
     }
+}
+
+/// The paths a host's `glob` answered with that the loader's own rule matches
+/// too (#3518): glob libraries differ on hidden files, and the ledger must not
+/// depend on the host's. Pattern and paths get the same clean-up first, which
+/// the loader applies to a match anyway. Sorted, as the disk backend's are:
+/// the assembled ledger must not depend on the order a host listed in.
+fn host_matches(
+    pattern: &str,
+    answer: impl Iterator<Item = String>,
+) -> Result<Vec<PathBuf>, String> {
+    rustledger_loader::match_include_glob(
+        &textual_normalize(pattern).to_string_lossy(),
+        answer.map(|path| textual_normalize(&path)),
+    )
 }
 
 /// The clean-up the virtual backend applies: forward slashes, no leading
@@ -341,6 +348,19 @@ mod tests {
         assert!(blocks(Some("EACCES")));
         assert!(blocks(Some("EISDIR")));
         assert!(!blocks(None));
+    }
+
+    /// A host whose glob also lists hidden files, in its own order and
+    /// spelling, gives the matches the disk backend gives.
+    #[test]
+    fn test_host_matches_leaves_out_hidden_files() {
+        let answer = ["./j/b.bean", "j/.a.bean", "j\\a.bean", "j/.git/c.bean"];
+        let matches = |pattern| super::host_matches(pattern, answer.map(String::from).into_iter());
+        assert_eq!(
+            matches("./j/*.bean"),
+            Ok(vec![PathBuf::from("j/a.bean"), PathBuf::from("j/b.bean")])
+        );
+        assert_eq!(matches("j/.*.bean"), Ok(vec![PathBuf::from("j/.a.bean")]));
     }
 
     #[test]

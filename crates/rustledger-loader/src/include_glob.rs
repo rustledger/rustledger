@@ -50,6 +50,31 @@ pub fn match_include_glob(
     Ok(matched)
 }
 
+/// `pattern` with the directory before its first wildcard cleaned up by
+/// `resolve_dir`.
+///
+/// For a backend that compares patterns with stored paths: a `..` in the
+/// pattern then names the files it names in an include without a wildcard.
+/// What follows that directory stays as written.
+///
+/// `resolve_dir` must be the function that the stored paths went through, or
+/// the two spellings differ and a file is missed:
+///
+/// - paths that exist only in memory: one that works on the text alone;
+/// - paths that are, or will be, on disk: one that follows symlinks, since
+///   `link/..` is then not the directory that holds `link`.
+pub fn resolve_glob_dir(pattern: &str, resolve_dir: impl Fn(&Path) -> PathBuf) -> String {
+    let Some(wildcard) = pattern.find(['*', '?', '[']) else {
+        return resolve_dir(Path::new(pattern)).display().to_string();
+    };
+    let Some(separator) = pattern[..wildcard].rfind(std::path::is_separator) else {
+        return pattern.to_string();
+    };
+    // With its separator, so that the root stays the root.
+    let (dir, rest) = pattern.split_at(separator + 1);
+    resolve_dir(Path::new(dir)).join(rest).display().to_string()
+}
+
 /// The paths on disk that the include glob `pattern` matches, sorted.
 ///
 /// Directories are among them, as in Python: the loader reports one it cannot
@@ -210,6 +235,21 @@ fn name_matches(part: &Pattern, name: &str) -> bool {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn test_resolve_glob_dir_resolves_only_before_the_wildcard() {
+        for (pattern, expected) in [
+            ("a/../x/*.bean", "<a/../x/>/*.bean"),
+            ("x/*/../b.bean", "<x/>/*/../b.bean"),
+            ("/*.bean", "</>/*.bean"),
+            ("*.bean", "*.bean"),
+            ("x/../a.bean", "<x/../a.bean>"),
+        ] {
+            let resolved =
+                resolve_glob_dir(pattern, |dir| PathBuf::from(format!("<{}>", dir.display())));
+            assert_eq!(Path::new(&resolved), Path::new(expected), "{pattern}");
+        }
+    }
 
     /// `**` does not list a hidden directory, which can be as large as
     /// `.git`, nor does a wildcard list one it does not match.

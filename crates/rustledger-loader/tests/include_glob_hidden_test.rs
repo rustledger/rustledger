@@ -255,3 +255,41 @@ fn test_load_from_memory_leaves_out_a_hidden_file_under_an_include_glob() {
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(result.directives.len(), 1);
 }
+
+/// `..` and a leading `/` before the first wildcard name in memory the files
+/// they name on disk, as they do in an include without a wildcard.
+#[test]
+fn test_load_glob_with_parent_directory_agrees_on_disk_and_in_memory() {
+    const FILES: [(&str, &str); 4] = [
+        ("main.beancount", "include \"sub/index.beancount\"\n"),
+        ("sub/index.beancount", "include \"../x/*.beancount\"\n"),
+        ("x/a.beancount", SALARY),
+        ("x/.hidden.beancount", SALARY),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, text) in FILES {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    let disk = Loader::new()
+        .load(&dir.path().join("main.beancount"))
+        .expect("loads");
+    let memory = Loader::new()
+        .with_filesystem(Box::new(VirtualFileSystem::from_files(FILES)))
+        .load(Path::new("main.beancount"))
+        .expect("loads");
+    for result in [disk, memory] {
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.directives.len(), 1);
+    }
+
+    let vfs = VirtualFileSystem::from_files(FILES);
+    for pattern in ["sub/../x/*.beancount", "./x/*.beancount", "/x/*.beancount"] {
+        assert_eq!(
+            vfs.glob(pattern),
+            Ok(paths(&["x/a.beancount"])),
+            "{pattern}"
+        );
+    }
+}

@@ -5,7 +5,7 @@
 //! file maps (useful for WASM environments).
 
 use crate::LoadError;
-use crate::include_glob::{expand_include_glob, match_include_glob};
+use crate::include_glob::{expand_include_glob, match_include_glob, resolve_glob_dir};
 use crate::source_map::SourceText;
 use std::collections::HashMap;
 use std::fs;
@@ -324,11 +324,11 @@ impl FileSystem for VirtualFileSystem {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
-        // Normalize the pattern the same way stored keys are normalized,
-        // so that backslashes or leading "./" in the pattern still match.
-        let normalized = pattern.replace('\\', "/");
-        let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-        match_include_glob(normalized, self.files.keys().cloned())
+        // By text alone, as the stored keys are: there are no symlinks in
+        // memory. `sub/../x/*` is `x/*`; a `..` after a wildcard stays, and
+        // matches nothing.
+        let pattern = resolve_glob_dir(&pattern.replace('\\', "/"), normalize_vfs_path);
+        match_include_glob(&pattern, self.files.keys().cloned())
     }
 }
 

@@ -913,7 +913,8 @@ use crate::types::{Error, LedgerOptions};
 /// beancount stores it, where it was stored as written.
 /// v187: loader v99 (#3518): a `Ledger`'s loaded and processed directives
 /// move: an include glob over the in-memory files leaves out hidden ones, as
-/// beancount's does, and its `*` no longer matches across a `/`.
+/// beancount's does, its `*` no longer matches across a `/`, and a `..`
+/// before its first wildcard is resolved.
 pub const CACHE_VERSION: u32 = 187;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.

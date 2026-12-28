@@ -74,7 +74,7 @@ pub use discover::{
 };
 pub use document_path::{resolve_document_path, resolve_document_paths};
 pub use fast_paths::install_fast_paths_from_env;
-pub use include_glob::match_include_glob;
+pub use include_glob::{match_include_glob, resolve_glob_dir};
 pub use options::{
     DEFAULT_CURRENT_CONVERSIONS, OptionSite, OptionWarning, Options, RejectedOption,
     is_read_only_option, known_options, option_value_kind, resolve_leaf_account,

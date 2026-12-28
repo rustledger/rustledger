@@ -127,6 +127,8 @@ include "2024/*.beancount"
 include "imports/**/*.beancount"
 ```
 
+A wildcard leaves out hidden files and directories, as in beancount: `2024/*.beancount` does not load `2024/.draft.beancount`, and `**` does not enter `.git`. Write the dot to include them, as in `2024/.*.beancount` or `.private/*.beancount`.
+
 ### Conditional Includes
 
 No built-in conditional, but you can use separate entry points:

@@ -865,6 +865,28 @@ fn merge_output_into_a_globbed_directory_is_refused() {
     assert_eq!(snapshot(dir.path()), before);
 }
 
+/// A hidden output file is not one the glob includes (#3518), so writing it
+/// next to the parts changes nothing and is allowed.
+#[test]
+fn merge_output_hidden_from_a_glob_is_written() {
+    let dir = tmp();
+    let root = write(
+        dir.path(),
+        "main.beancount",
+        "include \"parts/*.beancount\"\n",
+    );
+    write(
+        dir.path(),
+        "parts/a.beancount",
+        "2020-01-01 open Assets:Cash\n",
+    );
+    let mut args = merge_args(&root);
+    args.output = Some(dir.path().join("parts/.merged.beancount"));
+    let (code, out, err) = run_merge(&args);
+    assert_eq!(code, ExitCode::SUCCESS, "{out}{err}");
+    assert!(dir.path().join("parts/.merged.beancount").exists());
+}
+
 /// The merged file is no more readable than the most private file in it.
 #[cfg(unix)]
 #[test]
@@ -1096,14 +1118,17 @@ fn ok(_: swap::Phase) -> anyhow::Result<()> {
 /// reload, "restore the original files", and leave the backup directory
 /// behind, where it kept breaking the restored ledger. It is now refused
 /// while the originals are untouched, and the backup is removed again.
+/// The backup directory is hidden, so only a pattern that spells the dot
+/// matches it (#3518), here one that also names a hidden file of the ledger.
 #[test]
 fn a_backup_an_include_pattern_would_read_is_refused_and_removed() {
     let dir = tmp();
     let main = write(
         dir.path(),
         "main.beancount",
-        "option \"operating_currency\" \"USD\"\n2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Food\ninclude \"years/*\"\n",
+        "option \"operating_currency\" \"USD\"\n2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Food\ninclude \"years/*\"\ninclude \"years/.*\"\n",
     );
+    write(dir.path(), "years/.notes.beancount", "; notes\n");
     let a = write(
         dir.path(),
         "years/a.beancount",
@@ -1128,6 +1153,29 @@ fn a_backup_an_include_pattern_would_read_is_refused_and_removed() {
     assert!(e.contains("was removed"), "{e}");
     assert_eq!(tree(dir.path()), before, "{e}");
     assert_eq!(fingerprint(&main).error_count(), 0);
+}
+
+/// `years/*` leaves out the hidden backup directory in `years/` (#3518), so
+/// the split it used to refuse goes through.
+#[test]
+fn a_backup_hidden_from_an_include_pattern_is_kept() {
+    let dir = tmp();
+    let root = write(
+        dir.path(),
+        "main.beancount",
+        "2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Food\ninclude \"years/*\"\n",
+    );
+    let file = write(
+        dir.path(),
+        "years/a.beancount",
+        "2023-02-01 * \"x\"\n  Assets:Cash  -1 USD\n  Expenses:Food\n",
+    );
+    let mut args = split_args(&file, Period::Year);
+    args.ledger = Some(root);
+    args.dir = Some(dir.path().join("split"));
+    let (code, out, err) = run_split(&args);
+    assert_eq!(code, ExitCode::SUCCESS, "{out}{err}");
+    assert!(dir.path().join("years/.rledger-backup").exists());
 }
 
 /// A dangling symlink where a new file goes is occupied: `rename` would

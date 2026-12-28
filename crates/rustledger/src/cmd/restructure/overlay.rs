@@ -7,7 +7,9 @@
 //! planned files from memory, hides the files the plan removes, and passes
 //! everything else through to the disk.
 
-use rustledger_loader::{DiskFileSystem, FileSystem, LoadError, SourceText, resolve_glob_dir};
+use rustledger_loader::{
+    DiskFileSystem, FileSystem, LoadError, SourceText, match_include_glob, resolve_glob_dir,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -143,7 +145,6 @@ impl FileSystem for OverlayFs {
         // through symlinks, as `normalize` did the keys, or a planned file the
         // real glob will find goes unseen.
         let resolved = resolve_glob_dir(pattern, normalize);
-        let pat = glob::Pattern::new(&resolved).map_err(|e| e.to_string())?;
         let mut matched: Vec<PathBuf> = DiskFileSystem
             .glob(pattern)?
             .into_iter()
@@ -152,11 +153,7 @@ impl FileSystem for OverlayFs {
         // A planned file the pattern matches is part of the planned ledger: a
         // root that already includes `ledger/*.beancount` would pick up period
         // files written into `ledger/`, and the check must see that.
-        for planned in self.files.keys() {
-            if pat.matches_path(planned) {
-                matched.push(planned.clone());
-            }
-        }
+        matched.extend(match_include_glob(&resolved, self.files.keys().cloned())?);
         matched.sort();
         matched.dedup_by(|a, b| normalize(a) == normalize(b));
         Ok(matched)

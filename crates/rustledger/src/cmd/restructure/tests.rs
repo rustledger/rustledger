@@ -865,6 +865,28 @@ fn merge_output_into_a_globbed_directory_is_refused() {
     assert_eq!(snapshot(dir.path()), before);
 }
 
+/// A hidden output file is not one the glob includes (#3518), so writing it
+/// next to the parts changes nothing and is allowed.
+#[test]
+fn merge_output_hidden_from_a_glob_is_written() {
+    let dir = tmp();
+    let root = write(
+        dir.path(),
+        "main.beancount",
+        "include \"parts/*.beancount\"\n",
+    );
+    write(
+        dir.path(),
+        "parts/a.beancount",
+        "2020-01-01 open Assets:Cash\n",
+    );
+    let mut args = merge_args(&root);
+    args.output = Some(dir.path().join("parts/.merged.beancount"));
+    let (code, out, err) = run_merge(&args);
+    assert_eq!(code, ExitCode::SUCCESS, "{out}{err}");
+    assert!(dir.path().join("parts/.merged.beancount").exists());
+}
+
 /// The merged file is no more readable than the most private file in it.
 #[cfg(unix)]
 #[test]

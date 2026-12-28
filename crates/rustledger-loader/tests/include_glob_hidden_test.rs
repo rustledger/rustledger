@@ -7,9 +7,9 @@
 
 #![allow(clippy::expect_used)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use rustledger_loader::match_include_glob;
+use rustledger_loader::{DiskFileSystem, FileSystem, Loader, match_include_glob};
 
 const FILES: &[&str] = &[
     "outside.beancount",
@@ -85,6 +85,18 @@ const CASES: &[(&str, &[&str])] = &[
     ("x/./*.beancount", &["x/a.beancount"]),
 ];
 
+const SALARY: &str = "2024-01-15 * \"Salary\"
+  Assets:Bank     100 USD
+  Income:Salary  -100 USD
+";
+
+/// The files of the issue, without the accounts.
+const ISSUE: [(&str, &str); 3] = [
+    ("main.beancount", "include \"x/*.beancount\"\n"),
+    ("x/a.beancount", SALARY),
+    ("x/.hidden.beancount", SALARY),
+];
+
 fn paths(names: &[&str]) -> Vec<PathBuf> {
     names.iter().map(PathBuf::from).collect()
 }
@@ -108,4 +120,115 @@ fn test_match_include_glob_of_directories_matches_no_file() {
 fn test_match_include_glob_reports_an_invalid_pattern() {
     let error = match_include_glob("x/sub/[a", paths(FILES)).expect_err("an unclosed `[`");
     assert!(error.contains("position 6"), "{error}");
+}
+
+/// A temp dir holding [`FILES`], all empty.
+fn tree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in FILES {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, "").expect("write");
+    }
+    dir
+}
+
+/// What the disk backend gives for `pattern` under `root`.
+fn disk_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    DiskFileSystem
+        .glob(&root.join(pattern).to_string_lossy())
+        .expect("a valid pattern")
+}
+
+fn under(root: &Path, names: &[&str]) -> Vec<PathBuf> {
+    names.iter().map(|name| root.join(name)).collect()
+}
+
+#[test]
+fn test_disk_glob_follows_python_glob() {
+    let dir = tree();
+    for (pattern, expected) in CASES {
+        let mut matched = disk_glob(dir.path(), pattern);
+        matched.retain(|path| path.is_file());
+        assert_eq!(matched, under(dir.path(), expected), "{pattern}");
+    }
+}
+
+/// Directories match as in Python, and a pattern that ends with a separator
+/// matches nothing else.
+#[test]
+fn test_disk_glob_matches_directories() {
+    let dir = tree();
+    let glob = |pattern| disk_glob(dir.path(), pattern);
+    assert_eq!(
+        glob("x/**"),
+        under(
+            dir.path(),
+            &[
+                "x",
+                "x/a.beancount",
+                "x/notes.txt",
+                "x/sub",
+                "x/sub/b.beancount",
+                "x/sub/deep",
+                "x/sub/deep/d.beancount",
+            ]
+        )
+    );
+    assert_eq!(glob("x/*/"), under(dir.path(), &["x/sub"]));
+}
+
+/// A file that `**` reaches in two ways is matched once.
+#[test]
+fn test_disk_glob_matches_a_file_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("a/a")).expect("mkdir");
+    std::fs::write(dir.path().join("a/a/b.beancount"), "").expect("write");
+    assert_eq!(
+        disk_glob(dir.path(), "**/a/**/*.beancount"),
+        under(dir.path(), &["a/a/b.beancount"])
+    );
+}
+
+/// `**` follows a symlink to a directory, as in Python, and a loop of them
+/// ends.
+#[cfg(unix)]
+#[test]
+fn test_disk_glob_follows_symlinks_and_ends() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let x = dir.path().join("x");
+    std::fs::create_dir_all(dir.path().join("other")).expect("mkdir");
+    std::fs::create_dir(&x).expect("mkdir");
+    std::fs::write(dir.path().join("other/a.beancount"), "").expect("write");
+    std::os::unix::fs::symlink("../other", x.join("link")).expect("symlink");
+    assert_eq!(
+        disk_glob(dir.path(), "x/**/*.beancount"),
+        under(dir.path(), &["x/link/a.beancount"])
+    );
+
+    std::os::unix::fs::symlink(".", x.join("loop")).expect("symlink");
+    let matched = disk_glob(dir.path(), "x/**/*.beancount");
+    assert!(matched.contains(&x.join("loop/link/a.beancount")));
+    let real = dir.path().join("other/a.beancount").canonicalize();
+    let real = real.expect("canonicalize");
+    assert!(
+        matched
+            .iter()
+            .all(|path| path.canonicalize().is_ok_and(|path| path == real))
+    );
+}
+
+/// The issue's ledger: the transaction in the hidden copy is not booked.
+#[test]
+fn test_load_leaves_out_a_hidden_file_under_an_include_glob() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("x")).expect("mkdir");
+    for (name, text) in ISSUE {
+        std::fs::write(dir.path().join(name), text).expect("write");
+    }
+    let result = Loader::new()
+        .load(&dir.path().join("main.beancount"))
+        .expect("loads");
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.directives.len(), 1);
 }

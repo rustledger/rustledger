@@ -1,7 +1,7 @@
 //! Query execution functions for different query types.
 
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use rustledger_core::{Amount, Directive, Inventory, NaiveDate, Position};
 
@@ -15,7 +15,7 @@ use crate::ast::{
 use crate::error::QueryError;
 
 use super::Executor;
-use super::types::{PostingSource, QueryResult, Row, RowOrigin, Table, TableRow, Value, hash_row};
+use super::types::{KeyIndex, PostingSource, QueryResult, Row, RowOrigin, Table, TableRow, Value};
 
 /// Normalized form of a `JOURNAL ... AT <mode>` clause.
 ///
@@ -192,40 +192,22 @@ impl Executor<'_> {
                     .collect();
                 let rows = rows?;
 
-                if query.distinct {
-                    // Sequential deduplication after parallel evaluation
-                    let mut seen_hashes: FxHashSet<u64> =
-                        FxHashSet::with_capacity_and_hasher(rows.len(), Default::default());
-                    for row in rows {
-                        let row_hash = hash_row(&row);
-                        if seen_hashes.insert(row_hash) {
-                            result.add_row(row);
-                        }
-                    }
-                } else {
-                    // Bulk-assign for performance, but keep the
-                    // `row_group_keys` sidecar in lockstep with `rows`
-                    // (issue #1175). The sidecar is a load-bearing
-                    // invariant — `QueryResult::sort_by` `assert_eq!`s
-                    // the lengths because a desynced sidecar would
-                    // silently apply the wrong currency hint to a row.
-                    // Non-aggregate rows get `None` per row, matching
-                    // what `add_row` would set.
-                    let n = rows.len();
-                    result.rows = rows;
-                    result.row_group_keys.resize(n, None);
-                    if position_columns.is_some() {
-                        result.row_origins = postings.iter().map(origin_of).collect();
-                    }
+                // Bulk-assign for performance, but keep the
+                // `row_group_keys` sidecar in lockstep with `rows`
+                // (issue #1175). The sidecar is a load-bearing
+                // invariant — `QueryResult::sort_by` `assert_eq!`s
+                // the lengths because a desynced sidecar would
+                // silently apply the wrong currency hint to a row.
+                // Non-aggregate rows get `None` per row, matching
+                // what `add_row` would set.
+                let n = rows.len();
+                result.rows = rows;
+                result.row_group_keys.resize(n, None);
+                if position_columns.is_some() {
+                    result.row_origins = postings.iter().map(origin_of).collect();
                 }
             } else {
                 // Sequential evaluation for small datasets or window queries
-                let mut seen_hashes: FxHashSet<u64> = if query.distinct {
-                    FxHashSet::with_capacity_and_hasher(postings.len(), Default::default())
-                } else {
-                    FxHashSet::default()
-                };
-
                 for (i, ctx) in postings.iter().enumerate() {
                     // Use extended_targets to include hidden columns for ORDER BY
                     let row = if let Some(ref wctxs) = window_contexts {
@@ -233,79 +215,12 @@ impl Executor<'_> {
                     } else {
                         self.evaluate_row(&extended_targets, ctx)?
                     };
-                    if query.distinct {
-                        // O(1) hash-based deduplication
-                        let row_hash = hash_row(&row);
-                        if seen_hashes.insert(row_hash) {
-                            result.add_row(row);
-                        }
-                    } else {
-                        result.add_row_with_origin(row, origin_of(ctx));
-                    }
+                    result.add_row_with_origin(row, origin_of(ctx));
                 }
             }
         }
 
-        // Apply ORDER BY (BEFORE PIVOT — matches bean-query order, and
-        // means the strip-hidden step below operates on the
-        // pre-pivot shape where hidden cols are still trailing).
-        if let Some(order_by) = &query.order_by {
-            let visible_cols = result.columns.len() - num_hidden;
-            self.sort_results(&mut result, order_by, visible_cols)?;
-        }
-        // NO fallback sort. Grouped output keeps the order the groups were
-        // first seen in, which is what `group_postings` preserves and what
-        // bean-query does.
-        //
-        // This branch used to sort by the first column when a query grouped
-        // without an ORDER BY, claiming to match Python beancount. It does
-        // not -- verified against beanquery 0.2.0, which returns groups in
-        // first-appearance order for both explicit and implicit GROUP BY:
-        //
-        //   SELECT account, year, sum(number) GROUP BY account, year
-        //     bean-query  Assets:A/2024, Equity:O/2024, Assets:B/2025, ...
-        //     sorted      Assets:A/2024, Assets:B/2025, Equity:O/2024, ...
-        //
-        // The sort also applied HERE and not in the aggregate `FROM` path,
-        // so the same query returned differently-ordered rows depending on
-        // whether the user wrote `FROM #postings` -- and with a LIMIT, that
-        // meant different ROWS (#2235). Insertion order is deterministic on
-        // its own, so nothing is lost by dropping it.
-
-        // Remove hidden columns after sorting (BEFORE PIVOT). With this
-        // order, PIVOT operates on the visible-only shape and doesn't
-        // need to know anything about hidden columns. Pre-#1034 the
-        // strip ran AFTER pivot, but `apply_pivot` reshapes the
-        // column layout so the trailing positions become pivot values
-        // (not hidden cols), and the strip silently dropped pivot
-        // values instead.
-        if num_hidden > 0 {
-            let visible_count = result.columns.len() - num_hidden;
-            result.columns.truncate(visible_count);
-            for row in &mut result.rows {
-                row.truncate(visible_count);
-            }
-        }
-
-        // Apply PIVOT BY transformation (AFTER sort + strip — see above
-        // comment). At this point `result` is in its final pre-pivot
-        // shape: only visible select targets, sorted as the user
-        // requested.
-        if let Some(pivot_exprs) = &query.pivot_by {
-            result = self.apply_pivot(
-                &result,
-                pivot_exprs,
-                &query.group_by,
-                query.order_by.is_some(),
-            )?;
-        }
-
-        // Apply LIMIT
-        if let Some(limit) = query.limit {
-            result.truncate(limit as usize);
-        }
-
-        Ok(result)
+        self.finish_select_result(result, query, num_hidden)
     }
 
     /// Find ORDER BY expressions not already in SELECT.
@@ -628,13 +543,6 @@ impl Executor<'_> {
             self.resolve_subquery_column_names(&extended_targets, &inner_result.columns, &[])?;
         let mut result = QueryResult::new(outer_column_names);
 
-        // Use FxHashSet for O(1) DISTINCT deduplication
-        let mut seen_hashes: FxHashSet<u64> = if outer_query.distinct {
-            FxHashSet::with_capacity_and_hasher(inner_result.rows.len(), Default::default())
-        } else {
-            FxHashSet::default()
-        };
-
         // The postings this query's own rows keep, for a query over it.
         let mut carrier = (keep_origins && !outer_query.distinct).then(|| {
             OriginCarrier::new(
@@ -664,37 +572,13 @@ impl Executor<'_> {
                 &[],
             )?;
 
-            if outer_query.distinct {
-                // O(1) hash-based deduplication, over the visible columns
-                // only: a hidden sort column must not split duplicates.
-                let row_hash = hash_row(&outer_row[..outer_row.len() - num_hidden]);
-                if seen_hashes.insert(row_hash) {
-                    result.add_row(outer_row);
-                }
-            } else {
-                let origin = carrier
-                    .as_mut()
-                    .and_then(|carrier| carrier.carry(inner_row.origin));
-                result.add_row_with_origin(outer_row, origin);
-            }
+            let origin = carrier
+                .as_mut()
+                .and_then(|carrier| carrier.carry(inner_row.origin));
+            result.add_row_with_origin(outer_row, origin);
         }
 
-        // Apply ORDER BY, then remove the hidden columns
-        let visible_cols = result.columns.len() - num_hidden;
-        if let Some(order_by) = &outer_query.order_by {
-            self.sort_results(&mut result, order_by, visible_cols)?;
-        }
-        result.columns.truncate(visible_cols);
-        for row in &mut result.rows {
-            row.truncate(visible_cols);
-        }
-
-        // Apply LIMIT
-        if let Some(limit) = outer_query.limit {
-            result.truncate(limit as usize);
-        }
-
-        Ok(result)
+        self.finish_select_result(result, outer_query, num_hidden)
     }
 
     /// Whether `name` is a column a FROM filter can read: evaluated on a
@@ -806,13 +690,6 @@ impl Executor<'_> {
             self.resolve_subquery_column_names(&extended_targets, &table.columns, &table.hidden)?;
         let mut result = QueryResult::new(column_names);
 
-        // Use FxHashSet for O(1) DISTINCT deduplication
-        let mut seen_hashes: FxHashSet<u64> = if query.distinct {
-            FxHashSet::with_capacity_and_hasher(table.rows.len(), Default::default())
-        } else {
-            FxHashSet::default()
-        };
-
         // `balance` is a running total over the post-WHERE output stream, in
         // table (entry) order — a streaming window column, not a property of a
         // posting. The materialized table carries an UNFILTERED snapshot, which
@@ -894,67 +771,13 @@ impl Executor<'_> {
                 &table.hidden,
             )?;
 
-            if query.distinct {
-                // DISTINCT should only consider visible columns, not hidden sort columns.
-                let visible: Vec<Value>;
-                let hash_target = if num_hidden > 0 {
-                    visible = result_row[..result_row.len() - num_hidden].to_vec();
-                    &visible
-                } else {
-                    &result_row
-                };
-                let row_hash = hash_row(hash_target);
-                if seen_hashes.insert(row_hash) {
-                    result.add_row(result_row);
-                }
-            } else {
-                let origin = carrier
-                    .as_mut()
-                    .and_then(|carrier| carrier.carry(row.origin));
-                result.add_row_with_origin(result_row, origin);
-            }
+            let origin = carrier
+                .as_mut()
+                .and_then(|carrier| carrier.carry(row.origin));
+            result.add_row_with_origin(result_row, origin);
         }
 
-        // Apply ORDER BY
-        if let Some(order_by) = &query.order_by {
-            let visible_cols = result.columns.len() - num_hidden;
-            self.sort_results(&mut result, order_by, visible_cols)?;
-        }
-
-        // Remove hidden columns after sorting
-        if num_hidden > 0 {
-            let visible_count = result.columns.len() - num_hidden;
-            result.columns.truncate(visible_count);
-            for row in &mut result.rows {
-                row.truncate(visible_count);
-            }
-        }
-
-        // Apply PIVOT BY, in the same pipeline slot `execute_select` uses:
-        // after ORDER BY and the hidden-column strip, before LIMIT. Omitting
-        // it here meant a query with a FROM clause parsed its PIVOT BY, built
-        // the transformation's validated inputs, and then returned the
-        // un-pivoted result with no error (#2216).
-        //
-        // PIVOT BY requires GROUP BY, and a query with GROUP BY is routed to
-        // `execute_aggregate_from_table`, so reaching `apply_pivot` from here
-        // always ends in `PivotWithoutGroupBy`. That is the point: the clause
-        // is refused out loud rather than dropped.
-        if let Some(pivot_exprs) = &query.pivot_by {
-            result = self.apply_pivot(
-                &result,
-                pivot_exprs,
-                &query.group_by,
-                query.order_by.is_some(),
-            )?;
-        }
-
-        // Apply LIMIT
-        if let Some(limit) = query.limit {
-            result.truncate(limit as usize);
-        }
-
-        Ok(result)
+        self.finish_select_result(result, query, num_hidden)
     }
 
     /// Execute an aggregate SELECT query (with GROUP BY / aggregate functions) against a table.
@@ -997,10 +820,11 @@ impl Executor<'_> {
             }
         };
 
-        // Group table rows by GROUP BY key.
-        // Maintain a Vec of keys in insertion order for deterministic results.
-        let mut group_map: HashMap<String, (Vec<Value>, Vec<TableRow<'_>>)> = HashMap::default();
-        let mut key_order: Vec<String> = Vec::new();
+        // Group table rows by GROUP BY key, the groups in first-seen order for
+        // deterministic results. Keys are the same by `Value::same_value`, as
+        // DISTINCT counts them (#3512).
+        let mut groups: Vec<(Vec<Value>, Vec<TableRow<'_>>)> = Vec::new();
+        let mut group_index = KeyIndex::default();
 
         for i in 0..table.rows.len() {
             let row = table.row(i);
@@ -1020,28 +844,24 @@ impl Executor<'_> {
                 vec![]
             };
 
-            let key = Self::make_group_key(&key_values);
-            let entry = group_map.entry(key.clone()).or_insert_with(|| {
-                key_order.push(key);
-                (key_values, Vec::new())
-            });
-            entry.1.push(row);
+            match group_index.find_or_insert(&key_values, groups.len(), |i| &groups[i].0) {
+                Some(i) => groups[i].1.push(row),
+                None => groups.push((key_values, vec![row])),
+            }
         }
 
         // For pure aggregates (no GROUP BY), always produce one row even if no
         // rows matched: COUNT(*) should return 0, SUM/AVG return NULL.
-        if group_map.is_empty() && group_by_exprs.is_none() {
-            let empty_key = String::new();
-            group_map.insert(empty_key.clone(), (vec![], vec![]));
-            key_order.push(empty_key);
-        } else if group_map.is_empty() {
+        if groups.is_empty() && group_by_exprs.is_none() {
+            groups.push((vec![], vec![]));
+        } else if groups.is_empty() {
             // No groups, so no rows -- but do NOT return here. ORDER BY and
             // LIMIT are no-ops on an empty result, PIVOT is not: it reshapes
             // the COLUMNS, and skipping it left `WHERE <no match> ... PIVOT BY`
             // reporting the un-pivoted header while the same query emptied by
             // HAVING reported the pivoted one. bean-query gives the pivoted
             // shape for both (#2216).
-            return self.finish_aggregate_result(result, query, num_hidden);
+            return self.finish_select_result(result, query, num_hidden);
         }
 
         // Build alias map once (used by HAVING evaluation).
@@ -1059,8 +879,7 @@ impl Executor<'_> {
 
         // Evaluate aggregate expressions per group and apply HAVING.
         // Iterate in insertion order for deterministic results.
-        for key in key_order {
-            let (_, group_rows) = group_map.remove(&key).expect("key must exist in group_map");
+        for (_, group_rows) in groups {
             let mut row = Vec::new();
             for target in &extended_targets {
                 let val =
@@ -1092,22 +911,40 @@ impl Executor<'_> {
             result.add_row(row);
         }
 
-        self.finish_aggregate_result(result, query, num_hidden)
+        self.finish_select_result(result, query, num_hidden)
     }
 
-    /// ORDER BY, then PIVOT BY, then LIMIT -- the tail every aggregate result
-    /// goes through, including an empty one.
+    /// ORDER BY, then the hidden-column strip, then DISTINCT, then PIVOT BY,
+    /// then LIMIT -- the tail every SELECT result goes through (the posting
+    /// path, its aggregate, a table, a table's groups, a subquery), including
+    /// an empty one.
     ///
-    /// Shared so the no-groups case cannot skip it. It used to `return` early,
-    /// which was harmless for ORDER BY and LIMIT (no-ops on zero rows) and not
-    /// for PIVOT, which reshapes the COLUMNS: `WHERE <no match> ... PIVOT BY`
-    /// reported the un-pivoted header while the same query emptied by HAVING
-    /// reported the pivoted one. bean-query gives the pivoted shape for both.
+    /// Shared so no path can skip or reorder a step. The no-groups aggregate
+    /// case used to `return` early, which was harmless for ORDER BY and LIMIT
+    /// (no-ops on zero rows) and not for PIVOT, which reshapes the COLUMNS:
+    /// `WHERE <no match> ... PIVOT BY` reported the un-pivoted header while
+    /// the same query emptied by HAVING reported the pivoted one. bean-query
+    /// gives the pivoted shape for both.
     ///
     /// The last `num_hidden` columns are ORDER BY expressions the query does
-    /// not select: they are sorted on, then stripped before PIVOT, the slot
-    /// `execute_select` strips them in.
-    fn finish_aggregate_result(
+    /// not select: they are sorted on, then stripped before DISTINCT and PIVOT.
+    /// PIVOT reshapes the column layout so the trailing positions become pivot
+    /// values, so stripping after it dropped pivot values instead (#1034).
+    /// A non-aggregate path reaches PIVOT too: `apply_pivot` refuses it there
+    /// (`PivotWithoutGroupBy`) instead of the clause being dropped (#2216).
+    ///
+    /// DISTINCT runs here, on the sorted visible rows, keeping the first of
+    /// each in sorted order, as bean-query does (`query_execute.py`: sort,
+    /// project, `Unique`, LIMIT). Each path used to deduplicate while building
+    /// its rows, keeping the first in iteration order, so an unselected
+    /// ORDER BY value of the surviving duplicate decided where the row sorted
+    /// (#3475). LIMIT therefore counts distinct rows.
+    ///
+    /// No fallback sort: without ORDER BY, rows keep the order they were
+    /// built in, which for groups is first-appearance order, as in bean-query
+    /// (#2235). A sort by the first column used to apply on one path only, so
+    /// the same query with `FROM #postings` returned other rows under a LIMIT.
+    fn finish_select_result(
         &self,
         mut result: QueryResult,
         query: &SelectQuery,
@@ -1120,6 +957,10 @@ impl Executor<'_> {
         result.columns.truncate(visible_cols);
         for row in &mut result.rows {
             row.truncate(visible_cols);
+        }
+
+        if query.distinct {
+            result.dedup_rows();
         }
 
         if let Some(pivot_exprs) = &query.pivot_by {

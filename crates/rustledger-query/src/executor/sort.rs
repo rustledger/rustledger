@@ -6,7 +6,7 @@ use crate::ast::{Expr, Literal, OrderSpec, SortDirection};
 use crate::error::QueryError;
 
 use super::Executor;
-use super::types::{QueryResult, Row, Value, hash_single_value};
+use super::types::{KeyIndex, QueryResult, Row, Value, hash_single_value};
 
 /// Find a result column by name, exact match first, then case-insensitively.
 ///
@@ -297,17 +297,19 @@ impl Executor<'_> {
             return Err(QueryError::PivotSecondNotInGroupBy);
         }
 
-        // Collect unique pivot values. Linear-scan dedup via structural
-        // PartialEq — pivot values are typically small (handful of
-        // currencies), and `Value` doesn't implement `Hash` because
-        // some inner types (Decimal, Inventory) don't, so a pure
-        // hash-based dedup either risks 2⁻⁶⁴ collisions (false-merging
-        // distinct values) or requires a wrapper type. Structural eq
-        // sidesteps both.
+        // Collect unique pivot values, the same by `Value::same_value` as
+        // GROUP BY counts them (#3512); a hash hit is confirmed with it, so a
+        // bare 64-bit collision does not merge two values.
         let mut pivot_values: Vec<Value> = Vec::new();
+        let mut pivot_index = KeyIndex::default();
         for row in &result.rows {
             let v = row.get(pivot_value_col_idx).cloned().unwrap_or(Value::Null);
-            if !pivot_values.contains(&v) {
+            if pivot_index
+                .find_or_insert(std::slice::from_ref(&v), pivot_values.len(), |i| {
+                    std::slice::from_ref(&pivot_values[i])
+                })
+                .is_none()
+            {
                 pivot_values.push(v);
             }
         }
@@ -379,24 +381,19 @@ impl Executor<'_> {
         let mut new_result = QueryResult::new(new_columns);
 
         // Group rows by their key-column value, preserving first-seen
-        // order so the post-sort row order survives into the pivot.
-        //
-        // The hash bucket is a fast first-pass; structural `==` inside
-        // the bucket guarantees we don't false-merge distinct keys
-        // that share a u64 hash (probability ~2⁻⁶⁴, but pinned out
-        // for correctness). Same pattern as `pivot_lookup` below.
+        // order so the post-sort row order survives into the pivot. Keys
+        // are the same by `Value::same_value`, as GROUP BY counts them
+        // (#3512); a hash hit is confirmed with it, so a bare 64-bit
+        // collision does not merge two keys.
         let mut groups: Vec<(Value, Vec<&Row>)> = Vec::new();
-        let mut group_index: HashMap<u64, Vec<usize>> = HashMap::default();
+        let mut group_index = KeyIndex::default();
         for row in &result.rows {
             let key = row.get(key_col_idx).cloned().unwrap_or(Value::Null);
-            let h = hash_single_value(&key);
-            let bucket = group_index.entry(h).or_default();
-            let existing = bucket.iter().find(|&&idx| groups[idx].0 == key).copied();
-            if let Some(idx) = existing {
-                groups[idx].1.push(row);
-            } else {
-                bucket.push(groups.len());
-                groups.push((key, vec![row]));
+            match group_index.find_or_insert(std::slice::from_ref(&key), groups.len(), |i| {
+                std::slice::from_ref(&groups[i].0)
+            }) {
+                Some(idx) => groups[idx].1.push(row),
+                None => groups.push((key, vec![row])),
             }
         }
         // With no ORDER BY, the rows are the row keys sorted by value, as
@@ -414,31 +411,30 @@ impl Executor<'_> {
             new_row.push(key);
 
             // For each pivot value, find the input row in this group
-            // whose pivot column equals it; pull the value-column cell.
-            // Hash bucket + structural `==` for collision-safety, same
-            // pattern as the group_index above.
+            // whose pivot column is the same value (`Value::same_value`,
+            // the equivalence `pivot_values` was deduplicated by); pull the
+            // value-column cell. A hash hit is confirmed with it, as above.
             //
             // If multiple input rows share the same `(key, pivot_value)`
             // pair, only the first one wins — see "Input contract" in
             // the function docstring.
             let mut pivot_lookup: HashMap<u64, Vec<&Row>> = HashMap::default();
             for &row in &group_rows {
-                let pv = row.get(pivot_value_col_idx).cloned().unwrap_or(Value::Null);
+                let pv = row.get(pivot_value_col_idx).unwrap_or(&Value::Null);
                 pivot_lookup
-                    .entry(hash_single_value(&pv))
+                    .entry(hash_single_value(pv))
                     .or_default()
                     .push(row);
             }
 
             for pv in &pivot_values {
                 let pv_hash = hash_single_value(pv);
-                // Find the row in this bucket whose pivot value equals
-                // `pv` structurally — guards against the hash-only
-                // collision case.
                 let matched = pivot_lookup.get(&pv_hash).and_then(|bucket| {
-                    bucket
-                        .iter()
-                        .find(|row| row.get(pivot_value_col_idx).is_some_and(|cell| cell == pv))
+                    bucket.iter().find(|row| {
+                        row.get(pivot_value_col_idx)
+                            .unwrap_or(&Value::Null)
+                            .same_value(pv)
+                    })
                 });
                 for &vci in &value_col_idxs {
                     let cell = matched

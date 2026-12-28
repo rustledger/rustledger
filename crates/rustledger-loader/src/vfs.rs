@@ -5,6 +5,7 @@
 //! file maps (useful for WASM environments).
 
 use crate::LoadError;
+use crate::include_glob::{expand_include_glob, match_include_glob, resolve_glob_dir};
 use crate::source_map::SourceText;
 use std::collections::HashMap;
 use std::fs;
@@ -72,7 +73,10 @@ pub trait FileSystem: Send + Sync + std::fmt::Debug {
         false
     }
 
-    /// Expand a glob pattern and return matching paths.
+    /// Expand a glob pattern and return matching paths, sorted.
+    ///
+    /// The rule for hidden files is beancount's, see
+    /// [`match_include_glob`].
     ///
     /// # Errors
     ///
@@ -164,13 +168,7 @@ impl FileSystem for DiskFileSystem {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
-        let entries = glob::glob(pattern).map_err(|e| e.to_string())?;
-        // Skip entries that error (e.g., permission denied) rather than
-        // failing the entire glob. The loader will catch missing/unreadable
-        // files later when it tries to read them.
-        let mut matched: Vec<PathBuf> = entries.filter_map(Result::ok).collect();
-        matched.sort();
-        Ok(matched)
+        expand_include_glob(pattern, &|dir| fs::read_dir(dir))
     }
 
     fn supports_parallel_read(&self) -> bool {
@@ -326,19 +324,11 @@ impl FileSystem for VirtualFileSystem {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
-        // Normalize the pattern the same way stored keys are normalized,
-        // so that backslashes or leading "./" in the pattern still match.
-        let normalized = pattern.replace('\\', "/");
-        let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-        let glob_pattern = glob::Pattern::new(normalized).map_err(|e| e.to_string())?;
-        let mut matched: Vec<PathBuf> = self
-            .files
-            .keys()
-            .filter(|path| glob_pattern.matches_path(path))
-            .cloned()
-            .collect();
-        matched.sort();
-        Ok(matched)
+        // By text alone, as the stored keys are: there are no symlinks in
+        // memory. `sub/../x/*` is `x/*`; a `..` after a wildcard stays, and
+        // matches nothing.
+        let pattern = resolve_glob_dir(&pattern.replace('\\', "/"), normalize_vfs_path);
+        match_include_glob(&pattern, self.files.keys().cloned())
     }
 }
 

@@ -1075,6 +1075,24 @@ fn build_live_directive_overlay(
     Some(merged)
 }
 
+/// Resolve the `document` paths of a ledger's directives, its open buffers'
+/// fresh parses among them, next to the files they are in, as the loader
+/// resolves a file's as it reads it (`rustledger_loader::resolve_document_path`,
+/// #3482): a buffer's entries then name the same file `rledger check` does,
+/// for the validator and the plugins alike. The loaded files' paths are
+/// already resolved and absolute, and stay as they are.
+fn resolve_buffer_document_paths(directives: &mut [Spanned<Directive>], source_map: &SourceMap) {
+    rustledger_loader::resolve_document_paths(
+        directives,
+        &rustledger_loader::DiskFileSystem,
+        |fid| {
+            source_map
+                .get(usize::from(fid))
+                .map(rustledger_loader::SourceFile::dir)
+        },
+    );
+}
+
 /// Get all diagnostics (parse errors + validation errors) for a parse result.
 ///
 /// Validation is skipped for files larger than `MAX_VALIDATION_FILE_SIZE` to
@@ -1193,7 +1211,7 @@ pub fn all_diagnostics(
         // that function). Other paths still pay one clone, same as
         // before. See #758 for the single-file version of this
         // optimization.
-        let booked_directives: Vec<Spanned<Directive>> = if let Some(owned) = overlay {
+        let mut booked_directives: Vec<Spanned<Directive>> = if let Some(owned) = overlay {
             owned
         } else if let Some(full) = full_directives_raw
             && current_file_id.is_some()
@@ -1202,6 +1220,20 @@ pub fn all_diagnostics(
         } else {
             buffer_directives.to_vec()
         };
+        // The buffers' `document` paths resolved next to their files, as the
+        // loader resolved the unopened files' (#3482).
+        if let Some(ledger) = ledger_state.and_then(LedgerState::ledger) {
+            resolve_buffer_document_paths(&mut booked_directives, &ledger.source_map);
+        } else if let Some(dir) = current_file_path
+            .and_then(std::path::Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            rustledger_loader::resolve_document_paths(
+                &mut booked_directives,
+                &rustledger_loader::DiskFileSystem,
+                |_| Some(dir),
+            );
+        }
 
         // Build validation options with custom account type names.
         // Use ledger-wide options when a ledger is loaded (handles multi-file
@@ -1545,7 +1577,7 @@ pub(crate) fn ledger_diagnostics_multi(
     let validation = if any_target_validates {
         // Raw, not processed, as in `all_diagnostics` (#2654).
         let full_directives_raw = ledger_state.raw_directives();
-        let booked_directives: Vec<Spanned<Directive>> =
+        let mut booked_directives: Vec<Spanned<Directive>> =
             if let Some(owned) = build_live_directive_overlay(&overlay, full_directives_raw) {
                 owned
             } else if let Some(full) = full_directives_raw {
@@ -1553,6 +1585,7 @@ pub(crate) fn ledger_diagnostics_multi(
             } else {
                 Vec::new()
             };
+        resolve_buffer_document_paths(&mut booked_directives, &ledger.source_map);
         // Each overlaid buffer that is a target has its lines read from its
         // text (#2901).
         let buffers = targets

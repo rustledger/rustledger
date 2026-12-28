@@ -326,7 +326,18 @@ fn options(o: ffi::LedgerOptions) -> wit::LedgerOptions {
 /// `expand_pads` materializes `pad` directives into synthesized `Padding`
 /// transactions (balance consumers opt in); default-off is source-faithful (#1628).
 pub fn load(source: &str, filename: &str, expand_pads: bool) -> out::LoadResult {
-    load_result(ffi::helpers::load_source(source), filename, expand_pads)
+    // A relative `document` path resolves next to `filename`, as the loader
+    // resolves a file's (#3482): the entries carry the path a `load-file` of
+    // that file would, and its validation (`semantic_validation_errors`)
+    // looks there too.
+    let dir = std::path::Path::new(filename)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty());
+    load_result(
+        ffi::helpers::load_source_in(source, dir),
+        filename,
+        expand_pads,
+    )
 }
 
 /// Run the semantic validation session over a loaded result and return its

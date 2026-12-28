@@ -908,7 +908,14 @@ use crate::types::{Error, LedgerOptions};
 /// `auto` or `beancount.plugins.auto_accounts` is an error that runs
 /// nothing; and a plugin's configuration error with no location of its own
 /// is now located at its declaration.
-pub const CACHE_VERSION: u32 = 185;
+/// v186: loader v98 (#3482): a `Ledger`'s loaded and processed directives
+/// move: a relative `document` path is stored resolved next to its file, as
+/// beancount stores it, where it was stored as written.
+/// v187: loader v99 (#3518): a `Ledger`'s loaded and processed directives
+/// move: an include glob over the in-memory files leaves out hidden ones, as
+/// beancount's does, its `*` no longer matches across a `/`, and a `..`
+/// before its first wildcard is resolved.
+pub const CACHE_VERSION: u32 = 187;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -940,7 +947,7 @@ pub const CACHE_VERSION: u32 = 185;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 97;
+const LOADER_CACHE_VERSION_PIN: u32 = 99;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

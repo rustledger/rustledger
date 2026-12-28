@@ -395,9 +395,9 @@ fn positions_that_tie_in_the_sort_are_peers() {
 /// `GROUP BY` keys group by value, and the sort ties `Number(1.00)` with
 /// `Integer(1)` while `Value` equality does not. `coalesce(cost_number, 1)`
 /// mixes exactly those: the literal `1` where a posting has no cost, the
-/// lot's `Decimal` where it has one. `make_group_key`'s `N` / `I` tags split
-/// the one logical group in two (the window `PARTITION BY` key has the same
-/// shape, and shares this function).
+/// lot's `Decimal` where it has one. A key tagged by variant splits the one
+/// logical group in two; `Value::same_value` (#3512) counts them as one, for
+/// GROUP BY and the window `PARTITION BY` alike.
 #[test]
 fn number_and_integer_keys_that_tie_form_one_group() {
     const COSTS: &str = r#"2024-01-01 open Assets:Broker

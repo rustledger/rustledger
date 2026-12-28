@@ -1,0 +1,2 @@
+- **`rledger lint time-order`**: an opt-in lint that warns when two same-day transactions on one account are in an order their RFC 3339 `time` metadata contradicts, and reports a `time` that is not RFC 3339 (#3472).
+  - Nothing is reordered: file position stays booking order.

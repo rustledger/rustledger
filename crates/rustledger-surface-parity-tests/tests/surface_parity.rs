@@ -164,6 +164,25 @@ const ALLOWED: &[Allowed] = &[
                  against (`ffi load` is, by its `filename`, and agrees).",
     },
     Allowed {
+        surfaces: &[
+            &[
+                "wasm validateSource",
+                "wasm ParsedLedger",
+                "wasm ParsedLedger fromCache",
+                "ffi validate",
+            ],
+            VFS,
+        ],
+        check: &[(UC_DOC_MISSING_FILE, "E8001", 2)],
+        surface: &[(UC_DOC_MISSING_FILE, "E8001", 2)],
+        reason: "No disk: E8001 names the path the loader stored, resolved next to \
+                 the directive's file (#3482), which `check` spells from the \
+                 directory the file was opened from. A source string has no file, \
+                 and a file map's keys are relative to the ledger's directory, so \
+                 the same finding names `no-such-statement.pdf` there (`ffi load` is \
+                 given a `filename`, and agrees).",
+    },
+    Allowed {
         surfaces: &[VFS],
         check: &[
             (PATH_TRAVERSAL, "P0012", ANY_LINE),
@@ -290,6 +309,8 @@ const UC_DOC_INVALID_DATE: &str =
     "crates/rustledger/tests/fixtures/upstream-checks/cases/documents-invalid-date.beancount";
 const UC_DOC_MISSING_ROOT: &str =
     "crates/rustledger/tests/fixtures/upstream-checks/cases/documents-missing-root.beancount";
+const UC_DOC_MISSING_FILE: &str =
+    "crates/rustledger/tests/fixtures/upstream-checks/cases/documents-missing-file.beancount";
 const UC_DUPLICATE_INCLUDE: &str =
     "crates/rustledger/tests/fixtures/upstream-checks/cases/loader-duplicate-include.beancount";
 const UC_CHECK_CLOSING: &str =

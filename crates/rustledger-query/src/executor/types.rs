@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use rust_decimal::Decimal;
-use rustledger_core::{Amount, Inventory, Metadata, NaiveDate, Position, Transaction};
+use rustledger_core::{Amount, Inventory, MetaValue, Metadata, NaiveDate, Position, Transaction};
 
 /// Source location information for a directive.
 #[derive(Debug, Clone)]
@@ -194,84 +194,275 @@ impl Value {
         }
     }
 
-    /// Compute a hash for this value.
+    /// Whether BQL counts `self` and `other` as the same value: the one
+    /// equivalence DISTINCT, GROUP BY, PIVOT and PARTITION BY all use (#3512),
+    /// and the one [`Self::hash_value`] is consistent with (equal values hash
+    /// equally).
     ///
-    /// Note: This is not the standard Hash trait because some contained types
-    /// (Decimal, Inventory) don't implement Hash. We use byte representations
-    /// for those types.
+    /// It is Python's `==` on the values beancount and bean-query hold:
+    ///
+    /// * Numbers compare by value, not by scale (`Decimal('1.0') ==
+    ///   Decimal('1.00')`), and an integer equals the number it names
+    ///   (`1 == Decimal('1')`). The same holds for an amount's number, a
+    ///   position's units and cost number, and a metadata value.
+    /// * A position is its units and its whole cost: number, currency, date
+    ///   and label (beancount's `Position` and `Cost` are named tuples), so
+    ///   two lots that differ only by cost date are two values.
+    /// * An inventory, a metadata dictionary and a tag set compare as the
+    ///   dict / dict / frozenset they are in Python: order does not count.
+    /// * An interval compares as dateutil's `relativedelta`, which folds
+    ///   weeks into days and years into months: `12 MONTH` is `1 YEAR`.
+    ///
+    /// Differs from bean-query 0.2.0 in one place, deliberately (a bug of
+    /// its, not copied): its DISTINCT hashes an amount, position or inventory
+    /// column with `pickle.dumps` (`beanquery/hashable.py`), whose bytes carry
+    /// each number's scale, while comparing those values with `==`. Its hash
+    /// and its equality disagree, so it keeps `1.0 USD` and `1.00 USD` apart
+    /// under DISTINCT and merges them under GROUP BY (which hashes with
+    /// `Amount.__hash__`). Here both follow `==`, as its GROUP BY and its
+    /// DISTINCT on a decimal column already do. Pinned by
+    /// `test_distinct_amount_merges_scales_unlike_bean_query`.
+    ///
+    /// The derived `PartialEq` stays structural (an integer is not a number,
+    /// order counts): tests and the evaluator rely on telling those apart.
+    pub(crate) fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a == b,
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Number(a), Self::Integer(b)) | (Self::Integer(b), Self::Number(a)) => {
+                *a == Decimal::from(*b)
+            }
+            (Self::Inventory(a), Self::Inventory(b)) => {
+                std::sync::Arc::ptr_eq(a, b) || same_inventory(a, b)
+            }
+            (Self::StringSet(a), Self::StringSet(b)) => sorted_set(a) == sorted_set(b),
+            (Self::Set(a), Self::Set(b)) => same_values(a, b),
+            (Self::Metadata(a), Self::Metadata(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|(k, v)| b.get(k).is_some_and(|w| same_meta_value(v, w)))
+            }
+            (Self::Interval(a), Self::Interval(b)) => interval_parts(a) == interval_parts(b),
+            (Self::Object(a), Self::Object(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|((k, v), (l, w))| k == l && v.same_value(w))
+            }
+            // Strings, dates, booleans, amounts, positions and NULL: the
+            // derived equality is already Python's (`Decimal` compares by
+            // value, `Position` and `Cost` field by field).
+            _ => self == other,
+        }
+    }
+
+    /// Feed this value into `state`, consistently with [`Self::same_value`]:
+    /// values it counts as the same feed the same input.
+    ///
+    /// Not the standard `Hash` trait: that would have to agree with the
+    /// derived, structural `PartialEq`.
     pub(crate) fn hash_value<H: Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
         match self {
-            Self::String(s) => s.hash(state),
-            Self::Number(d) => d.serialize().hash(state),
-            Self::Integer(i) => i.hash(state),
+            Self::String(s) => {
+                0u8.hash(state);
+                s.hash(state);
+            }
+            // One tag for both: `Integer(1)` and `Number(1.00)` are the same.
+            Self::Number(d) => {
+                1u8.hash(state);
+                hash_decimal(*d, state);
+            }
+            Self::Integer(i) => {
+                1u8.hash(state);
+                hash_decimal(Decimal::from(*i), state);
+            }
             Self::Date(d) => {
+                2u8.hash(state);
                 d.year().hash(state);
                 d.month().hash(state);
                 d.day().hash(state);
             }
-            Self::Boolean(b) => b.hash(state),
+            Self::Boolean(b) => {
+                3u8.hash(state);
+                b.hash(state);
+            }
             Self::Amount(a) => {
-                a.number.serialize().hash(state);
-                a.currency.as_str().hash(state);
+                4u8.hash(state);
+                hash_amount(a, state);
             }
             Self::Position(p) => {
-                // Dereference boxed position
-                p.units.number.serialize().hash(state);
-                p.units.currency.as_str().hash(state);
-                if let Some(cost) = &p.cost {
-                    cost.number.serialize().hash(state);
-                    cost.currency.as_str().hash(state);
-                }
+                5u8.hash(state);
+                hash_position(p, state);
             }
             Self::Inventory(inv) => {
-                // Dereference boxed inventory
+                6u8.hash(state);
+                // Order-independent: a wrapping sum of each lot's own hash,
+                // so equal inventories in any order agree. A lot's hash reads
+                // its units and cost number only, coarser than equality and
+                // so consistent with it: the lots of two inventories seldom
+                // differ in nothing else, and reading the rest made DISTINCT
+                // over a running balance measurably slower.
+                let mut sum = 0u64;
+                let mut count = 0usize;
                 for pos in inv.positions() {
-                    pos.units.number.serialize().hash(state);
-                    pos.units.currency.as_str().hash(state);
+                    let mut h = rustc_hash::FxHasher::default();
+                    hash_amount(&pos.units, &mut h);
                     if let Some(cost) = &pos.cost {
-                        cost.number.serialize().hash(state);
-                        cost.currency.as_str().hash(state);
+                        hash_decimal(cost.number, &mut h);
                     }
+                    sum = sum.wrapping_add(h.finish());
+                    count += 1;
                 }
+                count.hash(state);
+                sum.hash(state);
             }
             Self::StringSet(ss) => {
-                // Hash StringSet in a canonical, order-independent way by sorting first.
-                let mut sorted = ss.clone();
-                sorted.sort();
-                for s in &sorted {
+                7u8.hash(state);
+                for s in sorted_set(ss) {
                     s.hash(state);
                 }
             }
             Self::Set(values) => {
-                // Hash each value in order (sets from literals maintain order)
+                8u8.hash(state);
+                values.len().hash(state);
                 for v in values {
                     v.hash_value(state);
                 }
             }
             Self::Metadata(meta) => {
-                // Hash metadata in canonical order by sorting keys (boxed)
+                9u8.hash(state);
                 let mut entries: Vec<_> = meta.iter().collect();
-                entries.sort_by(|a, b| a.0.cmp(b.0));
+                entries.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
                 for (key, value) in entries {
-                    key.hash(state);
-                    // Hash the debug representation of the value
-                    format!("{:?}", Some(value)).hash(state);
+                    key.as_str().hash(state);
+                    hash_meta_value(value, state);
                 }
             }
             Self::Interval(interval) => {
-                interval.count.hash(state);
-                interval.unit.hash(state);
+                10u8.hash(state);
+                interval_parts(interval).hash(state);
             }
             Self::Object(obj) => {
-                // BTreeMap is already sorted by key, so iteration order is deterministic (boxed)
+                11u8.hash(state);
+                // A BTreeMap: iteration is in key order already.
+                obj.len().hash(state);
                 for (k, v) in obj.as_ref() {
                     k.hash(state);
                     v.hash_value(state);
                 }
             }
-            Self::Null => {}
+            Self::Null => 12u8.hash(state),
         }
+    }
+}
+
+/// Feed a number by value: the normalized form (no trailing zeros, and no
+/// negative zero) is the same for every scale of one value, so `1.0` and
+/// `1.00` feed the same bytes (#3512).
+fn hash_decimal<H: Hasher>(d: Decimal, state: &mut H) {
+    let n = if d.is_zero() {
+        Decimal::ZERO
+    } else {
+        d.normalize()
+    };
+    n.serialize().hash(state);
+}
+
+fn hash_amount<H: Hasher>(a: &Amount, state: &mut H) {
+    hash_decimal(a.number, state);
+    a.currency.as_str().hash(state);
+}
+
+/// Feed a position as beancount compares it: units and the whole cost,
+/// date and label included (#3512).
+fn hash_position<H: Hasher>(p: &Position, state: &mut H) {
+    hash_amount(&p.units, state);
+    match &p.cost {
+        None => 0u8.hash(state),
+        Some(cost) => {
+            1u8.hash(state);
+            hash_decimal(cost.number, state);
+            cost.currency.as_str().hash(state);
+            cost.date
+                .map(|d| (d.year(), d.month(), d.day()))
+                .hash(state);
+            cost.label.hash(state);
+        }
+    }
+}
+
+/// Two inventories hold the same lots, in any order: beancount's
+/// `Inventory` is a dict keyed by lot. The lots of one inventory are
+/// distinct, so equal counts and every lot of `a` found in `b` is enough.
+fn same_inventory(a: &Inventory, b: &Inventory) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    // Usually in the same order: the in-order comparison settles it in one
+    // pass, and only an inventory built in a different order pays the scan.
+    a.positions().eq(b.positions()) || a.positions().all(|p| b.positions().any(|q| p == q))
+}
+
+fn same_values(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same_value(y))
+}
+
+/// A tag set's members, sorted and without repeats: a frozenset's
+/// equality.
+fn sorted_set(set: &[String]) -> smallvec::SmallVec<[&str; 4]> {
+    let mut sorted: smallvec::SmallVec<[&str; 4]> = set.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
+}
+
+/// An interval as dateutil's `relativedelta` holds it: whole months (a year
+/// is twelve, a quarter three) and days (a week is seven).
+fn interval_parts(interval: &Interval) -> (i128, i128) {
+    let count = i128::from(interval.count);
+    match interval.unit {
+        IntervalUnit::Day => (0, count),
+        IntervalUnit::Week => (0, count * 7),
+        IntervalUnit::Month => (count, 0),
+        IntervalUnit::Quarter => (count * 3, 0),
+        IntervalUnit::Year => (count * 12, 0),
+    }
+}
+
+/// Python's `==` on two metadata values: a number equals an integer of the
+/// same value, anything else compares as the derived equality does.
+fn same_meta_value(a: &MetaValue, b: &MetaValue) -> bool {
+    match (a, b) {
+        (MetaValue::Number(x), MetaValue::Int(y)) | (MetaValue::Int(y), MetaValue::Number(x)) => {
+            *x == Decimal::from(*y)
+        }
+        _ => a == b,
+    }
+}
+
+/// Feed a metadata value, consistently with [`same_meta_value`].
+fn hash_meta_value<H: Hasher>(value: &MetaValue, state: &mut H) {
+    match value {
+        MetaValue::String(s) => (0u8, s.as_str()).hash(state),
+        MetaValue::Account(s) => (1u8, s.as_str()).hash(state),
+        MetaValue::Currency(s) => (2u8, s.as_str()).hash(state),
+        MetaValue::Tag(s) => (3u8, s.as_str()).hash(state),
+        MetaValue::Link(s) => (4u8, s.as_str()).hash(state),
+        MetaValue::Date(d) => (5u8, d.year(), d.month(), d.day()).hash(state),
+        MetaValue::Number(d) => {
+            6u8.hash(state);
+            hash_decimal(*d, state);
+        }
+        MetaValue::Int(i) => {
+            6u8.hash(state);
+            hash_decimal(Decimal::from(*i), state);
+        }
+        MetaValue::Bool(b) => (7u8, b).hash(state),
+        MetaValue::Amount(a) => {
+            8u8.hash(state);
+            hash_amount(a, state);
+        }
+        MetaValue::None => 9u8.hash(state),
     }
 }
 
@@ -377,7 +568,8 @@ impl std::ops::Deref for TableRow<'_> {
     }
 }
 
-/// Compute a hash for a row (for DISTINCT deduplication).
+/// Compute a hash for a row: [`Value::hash_value`] of each value, so rows
+/// [`same_row`] counts as one hash equally.
 ///
 /// Uses `FxHasher` (the same non-cryptographic hash backing every
 /// `FxHashMap` in the workspace). DISTINCT / GROUP BY keys are internal
@@ -390,11 +582,48 @@ pub fn hash_row(row: &[Value]) -> u64 {
     hasher.finish()
 }
 
+/// Whether two rows (or GROUP BY / PARTITION BY keys) are the same:
+/// [`Value::same_value`] column by column.
+fn same_row(a: &[Value], b: &[Value]) -> bool {
+    same_values(a, b)
+}
+
 /// Compute a hash for a single value (for PIVOT lookups).
 pub fn hash_single_value(value: &Value) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     value.hash_value(&mut hasher);
     hasher.finish()
+}
+
+/// Finds rows (or keys) by [`same_row`], the equivalence DISTINCT, GROUP
+/// BY, PIVOT and PARTITION BY share (#3512).
+///
+/// Holds only indices: the caller keeps the keys, in whatever it already
+/// stores them in, and hands a way to read key `i` back. A hash hit is
+/// confirmed with [`same_row`], so two keys whose 64-bit hashes merely
+/// collide stay apart.
+#[derive(Debug, Default)]
+pub struct KeyIndex {
+    buckets: rustc_hash::FxHashMap<u64, smallvec::SmallVec<[usize; 1]>>,
+}
+
+impl KeyIndex {
+    /// The index of the key already recorded that is the same as `key`, or,
+    /// when there is none, `None` after recording `key` as index `next`.
+    /// `key_at(i)` reads recorded key `i`.
+    pub fn find_or_insert<'k>(
+        &mut self,
+        key: &[Value],
+        next: usize,
+        key_at: impl Fn(usize) -> &'k [Value],
+    ) -> Option<usize> {
+        let bucket = self.buckets.entry(hash_row(key)).or_default();
+        let found = bucket.iter().copied().find(|&i| same_row(key_at(i), key));
+        if found.is_none() {
+            bucket.push(next);
+        }
+        found
+    }
 }
 
 /// Query result containing column names and rows.
@@ -519,6 +748,45 @@ impl QueryResult {
         self.rows.truncate(len);
         self.row_group_keys.truncate(len);
         self.row_origins.truncate(len);
+    }
+
+    /// SELECT DISTINCT: drop every row equal to an earlier one, keeping the
+    /// first of each in the current order and `row_group_keys` and
+    /// `row_origins` in lockstep.
+    ///
+    /// Called on the visible columns only, after ORDER BY, as bean-query does
+    /// (`query_execute.py`: sort, project to the selected columns, `Unique`,
+    /// then LIMIT). Deduplicating while the rows were built kept the first in
+    /// iteration order instead, so the surviving duplicate's unselected sort
+    /// value decided where the row landed (#3475).
+    ///
+    /// "Equal" is [`Value::same_value`], the equivalence GROUP BY uses too,
+    /// so of `1.0` and `1.00` the first in that order is kept (#3512).
+    pub(crate) fn dedup_rows(&mut self) {
+        self.assert_lockstep();
+        let mut seen = KeyIndex::default();
+        let rows = &self.rows;
+        let keep: Vec<bool> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| seen.find_or_insert(row, i, |j| &rows[j]).is_none())
+            .collect();
+        if keep.iter().all(|&k| k) {
+            return;
+        }
+        // `retain` visits elements in order, so each vector reads `keep` in
+        // the same sequence.
+        let mut flags = keep.iter();
+        self.rows
+            .retain(|_| *flags.next().expect("one flag per row"));
+        let mut flags = keep.iter();
+        self.row_group_keys
+            .retain(|_| *flags.next().expect("one flag per row"));
+        if !self.row_origins.is_empty() {
+            let mut flags = keep.iter();
+            self.row_origins
+                .retain(|_| *flags.next().expect("one flag per row"));
+        }
     }
 
     /// Sort rows by a comparator, keeping `row_group_keys` and

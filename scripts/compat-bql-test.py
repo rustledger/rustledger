@@ -319,6 +319,31 @@ KNOWN_PYTHON_DIVERGENCES: set[tuple[str, str]] = {
         "tests/compatibility/files/fava-investor/fava_investor_modules_tlh_example.beancount",
         "order-by-expression",
     ),
+    # The #3512 queries reach the same fixtures, for the same two reasons and
+    # no other: `render_commas` grouping (`-1400000` against our
+    # `-1,400,000`, `1000 HOOLI` against `1,000 HOOLI`), and on
+    # `missing_prices` the re-derived `{{25.61 GBP}}` total above
+    # (`-25.61000000000000000000000000` against `-25.61`, equal values).
+    (
+        "tests/compatibility/files/fava-investor/fava_investor_examples_example.beancount",
+        "distinct-number-by-value",
+    ),
+    (
+        "tests/compatibility/files/fava-investor/fava_investor_examples_example.beancount",
+        "group-by-lot-position",
+    ),
+    (
+        "tests/compatibility/files/fava-investor/fava_investor_modules_minimizegains_example.beancount",
+        "distinct-number-by-value",
+    ),
+    (
+        "tests/compatibility/files/fava-investor/fava_investor_modules_tlh_example.beancount",
+        "distinct-number-by-value",
+    ),
+    (
+        "tests/compatibility/files/beancount-portfolio-alloc/tests_test_inputs_missing_prices.beancount",
+        "distinct-number-by-value",
+    ),
     # beancount/beanquery#275: position display truncates precision in
     # the ledger's display context. Affects any query that projects
     # `position` or sums it.
@@ -456,6 +481,15 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
     ("tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount", "last-balance-by-month"),
     ("tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount", "sum-number-by-currency"),
     ("tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount", "sum-position-by-account"),
+    # The #3512 queries see the same drift (`-545.4545454` against our
+    # `-545.4545455`, `-656.2499999` against `-656.2500000`); on
+    # `output_cool_fund_output` the lot differs exactly as that file's
+    # `position-by-date` and `sum-position-by-account`, pinned above, do.
+    ("tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount", "distinct-number-by-value"),
+    ("tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount", "group-by-lot-position"),
+    ("tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount", "group-by-lot-position"),
+    ("tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount", "distinct-number-by-value"),
+    ("tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount", "group-by-lot-position"),
     # `order-by-expression` reaches both fixtures.
     #
     # It masked #2360's PnL dust as well as the drift until #2360 was fixed by
@@ -676,6 +710,42 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
     (
         "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
         "location-meta-commodities-table",
+    ),
+    # `#prices` with no ORDER BY (#3493 added the query) on the valuation
+    # plugin's captured output. The rows and their order agree; the amounts
+    # differ only in rendered precision (`1.0 USD` against `1.00 USD`), the
+    # same difference as this file's `prices-from-plugin-by-date` above,
+    # which this query repeats without the ORDER BY.
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount",
+        "prices-source-order",
+    ),
+    # The `meta` column of `#prices` (#3493 added the column and the query).
+    # Every price with no metadata matches (`{}`), and the location keys stay
+    # out on both sides. These three files are the corpus's only prices that
+    # carry metadata, and the keys, their order and the amounts' currencies
+    # agree on all three (the native valuation plugin writes upstream's
+    # `currencyBalance` / `currencyPrice` amounts). What differs is the
+    # rendering, deliberately (compatibility.md Q-11): bean-query prints the
+    # dict as a Python repr (`{'currencyPrice': 0.9 USD}`), amounts as Python
+    # prints them; rledger prints `{currencyPrice: 0.90 USD}`, keys unquoted
+    # and amounts at the display context's precision. The same holds for
+    # every per-table `meta` column; this is the first query to compare one
+    # with metadata in it. (On `cool_fund_example` the 2024-04-11 balance and
+    # price also differ past the 7th place, the plugin's deliberate G-17
+    # divergence, which `known-value-divergences.json` already pins for the
+    # price itself.)
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
+        "meta-column-prices-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_some_fund_example.beancount",
+        "meta-column-prices-table",
+    ),
+    (
+        "tests/compatibility/files/beancount-lazy-plugins/tests_data_output_cool_fund_output.beancount",
+        "meta-column-prices-table",
     ),
 }
 

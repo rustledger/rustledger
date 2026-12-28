@@ -3190,10 +3190,10 @@ impl<'a> Executor<'a> {
             "SPLITCOMP" => {
                 Self::require_args_count(name_upper, args, 3)?;
                 let n = match &args[2] {
-                    Value::Integer(i) => (*i).max(0) as usize,
+                    Value::Integer(i) => *i,
                     Value::Number(n) => {
                         use rust_decimal::prelude::ToPrimitive;
-                        n.to_usize().unwrap_or(0)
+                        n.to_i64().unwrap_or(0)
                     }
                     _ => {
                         return Err(QueryError::Type(
@@ -3204,7 +3204,17 @@ impl<'a> Executor<'a> {
                 match (&args[0], &args[1]) {
                     (Value::String(s), Value::String(delim)) => {
                         let parts: Vec<&str> = s.split(delim.as_str()).collect();
-                        match parts.get(n) {
+                        // bean-query indexes a Python list, so a negative
+                        // index counts from the end: -1 is the last part. It
+                        // was clamped to 0 and gave the first part instead.
+                        let index = if n < 0 {
+                            usize::try_from(n.unsigned_abs())
+                                .ok()
+                                .and_then(|back| parts.len().checked_sub(back))
+                        } else {
+                            usize::try_from(n).ok()
+                        };
+                        match index.and_then(|i| parts.get(i)) {
                             Some(part) => Ok(Value::String((*part).to_string())),
                             None => Ok(Value::Null),
                         }
@@ -3446,8 +3456,9 @@ impl<'a> Executor<'a> {
         // map was built in.
         //
         // The sort also keeps `SELECT meta` independent of the order the
-        // map was built in. Same shape as the `#prices` ordering
-        // in #2163.
+        // map was built in, as `#prices` once sorted by currency because
+        // the price database's map had no order of its own (#2163, until
+        // #3493 built it from the directives).
         let map: std::collections::BTreeMap<String, Value> = meta
             .iter()
             .map(|(k, v)| (k.to_string(), Self::meta_value_to_value(Some(v))))
@@ -3791,7 +3802,7 @@ impl<'a> Executor<'a> {
             || query_may_read_location_meta(query) || query_references_column(query, "_entry_meta");
 
         Ok(match normalized {
-            "PRICES" => Some(self.build_prices_table()),
+            "PRICES" => Some(self.build_prices_table(location_meta())),
             "BALANCES" => {
                 Some(self.build_balances_table(
                     query_reads_column(query, "discrepancy"),
@@ -4113,3 +4124,6 @@ mod tests;
 
 #[cfg(test)]
 mod dual_eval_parity;
+
+#[cfg(test)]
+mod value_equivalence;

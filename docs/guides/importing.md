@@ -172,6 +172,41 @@ secondary_date_column = "Value Date"
 The value is stored as a typed `date` metadatum, so it round-trips through the
 ledger and is queryable in BQL via `meta("value_date")`.
 
+### Time of day
+
+A statement row can carry a time as well as a date. The convention for keeping
+it is metadata on the transaction:
+
+- `time` holds an RFC 3339 instant as a string, with the offset the source gave:
+  `time: "2024-01-15T09:31:07+01:00"`. Keep that offset rather than converting
+  to UTC, so the wall-clock time on the statement or receipt survives.
+- `end_time` is optional and takes the same form, for a span.
+- The entry's date is normally the date part of `time`. An importer with a
+  `time_zone` dates the entry in that zone instead: a `2024-01-15T23:30:00Z`
+  cell is a 16 January entry in Berlin, while `time` keeps the source's offset
+  and reads the 15th.
+- An entry dated by something else, such as the bank's posting date, is the
+  exception. There `time` can fall on an earlier day than the entry date.
+
+```beancount
+2024-01-15 * "Coffee Shop"
+  time: "2024-01-15T09:31:07+01:00"
+  Assets:Bank:Checking  -4.50 EUR
+  Expenses:Coffee        4.50 EUR
+```
+
+A ledger may already use `time:` for something else, such as `time: "09:31"` or
+free text. That stays legal. Tooling that follows this convention treats a
+`time` value that is not RFC 3339 as not set when ordering.
+[`rledger lint time-order`](../commands/lint.md#time-order) reports same-day
+transactions whose order in the ledger contradicts `time`, and lists `time`
+values that are not RFC 3339.
+
+This is a convention for how the metadata is written. The CSV importer writes
+`time` from a date column that carries a time of day: see
+[Time of day](../commands/extract.md#time-of-day) in the `extract` docs. No
+importer writes `end_time` yet.
+
 ### Transaction ids
 
 If the bank's CSV has a unique id per transaction (Monzo's `Transaction ID`,
@@ -468,6 +503,7 @@ messages are not stable, so match on the code.
 | `NO_DATE` | Skipped: the transaction has no date to use (bank feeds) |
 | `TEXT_NEUTRALIZED` | Imported: control characters in the row's text were replaced |
 | `REPEATED_TRANSACTION_ID` | Imported: the row's `transaction_id_column` value is on another row too (one record per such row; one `warning:` line for all of them) |
+| `TIME_OMITTED` | Imported: the row keeps its date but not the time of its date-time cell, which cannot be written as RFC 3339 (no offset and no `time_zone`, a daylight-saving gap or fold, an offset with seconds, a zone name, or a taken metadata key); the message says which, and one record covers a row's every time (one `note:` line for all of them) |
 | `BALANCE_OMITTED_MULTIPLE_STATEMENTS` | The OFX file holds several statements with a `LEDGERBAL`, so no balance assertion was written |
 | `BALANCE_OMITTED_PARTIAL` | The OFX `LEDGERBAL` lacks a readable `BALAMT` or `DTASOF`, so no balance assertion was written |
 | `BALANCE_OMITTED_NO_TRANSACTIONS` | The OFX statement has a `LEDGERBAL` but no transaction was imported, so no balance assertion was written |

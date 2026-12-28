@@ -1088,13 +1088,21 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     a file added under a glob is a miss. A v96 entry carries no globs and
 ///     would keep serving the files it read. `rustledger-wasm` archives no
 ///     `CacheEntry`, so only its pin moves.
+/// v98: OUTPUT moved (#3482). A `document` path is stored resolved next to
+///     its file, as beancount stores it, where it was stored as written. A
+///     v97 entry would keep serving the path as written. `rustledger-wasm`'s
+///     `Ledger` archives the loaded directives, so it bumps its own version.
+/// v99: OUTPUT moved (#3518). An include glob leaves out hidden files, as
+///     beancount's does. The glob check already refuses a v98 entry of a load
+///     that read one, since the glob no longer matches it; the version refuses
+///     it without that check. No archived encoding moves.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 97;
+pub const CACHE_VERSION: u32 = 99;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -2507,7 +2515,11 @@ mod tests {
         // arrays still hold.
         // v96 adds `CachedPlugin::span`; the `CostNumber` encoding is unchanged.
         // v97 adds `CacheEntry::globs`; the `CostNumber` encoding is unchanged.
-        const FIXTURE_VERSION: u32 = 97;
+        // v98 resolves `document` paths (loader output only); no archived
+        // encoding moves.
+        // v99 leaves hidden files out of an include glob (loader output only);
+        // no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 99;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2705,7 +2717,11 @@ mod tests {
         // is unchanged.
         // v96 adds `CachedPlugin::span`; the `MetaValue` layout is unchanged.
         // v97 adds `CacheEntry::globs`; the `MetaValue` layout is unchanged.
-        const FIXTURE_VERSION: u32 = 97;
+        // v98 resolves `document` paths (loader output only); the `MetaValue`
+        // layout is unchanged.
+        // v99 leaves hidden files out of an include glob (loader output only);
+        // the `MetaValue` layout is unchanged.
+        const FIXTURE_VERSION: u32 = 99;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(

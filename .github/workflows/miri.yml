@@ -123,8 +123,12 @@ jobs:
       # A slow unit test is shrunk under `cfg(miri)` in the test itself rather
       # than skipped here, since a lib target cannot be skipped piecemeal: the
       # `proptest!` in core's `sorted_set` runs 8 cases under Miri, and core's
-      # table-driven `py_regex` tests check every fifth row (`rows()`). Only
-      # tests that walk every code point and touch no unsafe code carry
+      # table-driven `py_regex` tests check every fifth row (`rows()`), and
+      # booking's pad work-count tests and its elision-shape enumeration
+      # (`test_ambiguous_elision_bound_agrees_with_the_full_grouping`) run at
+      # a tenth of their size (2026-12-27: they were 2,000s of the lib's
+      # 2,247s and pushed the crate past 40 minutes). Only tests that walk
+      # every code point and touch no unsafe code carry
       # `#[cfg_attr(miri, ignore = "...")]`.
       - name: Run Miri on ${{ matrix.crate }}
         run: |

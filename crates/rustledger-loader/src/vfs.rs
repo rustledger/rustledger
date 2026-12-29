@@ -7,6 +7,7 @@
 use crate::LoadError;
 use crate::include_glob::{expand_include_glob, match_include_glob, resolve_glob_dir};
 use crate::source_map::SourceText;
+use rustledger_core::document_path::lexical_absolute;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -174,39 +175,6 @@ impl FileSystem for DiskFileSystem {
     fn supports_parallel_read(&self) -> bool {
         true
     }
-}
-
-/// `path` made absolute against the current directory, with `.` dropped and
-/// `..` popping the previous component textually — Python's
-/// `path.normpath(path.join(os.getcwd(), p))`, which is how beancount spells
-/// every file it opens. Symlinks are not consulted.
-fn lexical_absolute(path: &Path) -> PathBuf {
-    let mut result = if path.is_absolute() {
-        PathBuf::new()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd
-    } else {
-        // Last resort: no working directory to anchor a relative path.
-        PathBuf::new()
-    };
-    for component in path.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                result.pop();
-            }
-            std::path::Component::Normal(s) => {
-                result.push(s);
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::RootDir => {
-                result.push(component.as_os_str());
-            }
-            std::path::Component::Prefix(p) => {
-                result = PathBuf::from(p.as_os_str());
-            }
-        }
-    }
-    result
 }
 
 /// In-memory virtual filesystem for WASM and testing.

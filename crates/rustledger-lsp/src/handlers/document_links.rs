@@ -77,8 +77,14 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             .and_then(|p| p.parent().map(Path::to_path_buf));
         let kind = data.get("kind").and_then(|v| v.as_str()).unwrap_or("file");
 
-        // Resolve the path
-        let resolved_path = resolve_full_path(path, base_dir.as_deref());
+        // Resolve the path. A `document` path through the loader's own
+        // resolver, so the link names the file the loaded entry names
+        // (#3519); an `include` as the loader joins it.
+        let resolved_path = if kind == "document" {
+            resolve_document_target(path, base_dir.as_deref())
+        } else {
+            resolve_full_path(path, base_dir.as_deref())
+        };
 
         // A glob `include` (e.g. `transactions/*.bean`) is valid — the loader
         // expands it on load — so a literal path-exists check wrongly reports
@@ -148,6 +154,10 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             // When the file does NOT exist there is nothing to resolve and the
             // un-normalized path is the honest answer; the tooltip says
             // "File not found" in that case anyway.
+            //
+            // A `document` path arrives here with its `..` already collapsed
+            // textually (`resolve_document_target`), as beancount and the
+            // loader collapse it, so for it only symlinks remain to resolve.
             let resolved_target =
                 std::fs::canonicalize(full_path).unwrap_or_else(|_| full_path.clone());
             match crate::path_to_uri(&resolved_target) {
@@ -210,6 +220,28 @@ fn resolve_full_path(path: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     } else {
         base_dir.map(|base| base.join(path))
     }
+}
+
+/// Where a `document` directive's path points, by the loader's resolver
+/// ([`rustledger_loader::resolve_document_path`]): joined onto the directory
+/// the ledger was opened from, `.` and `..` collapsed textually, symlinks
+/// kept, as beancount and the loaded entry spell it. An absolute path is kept
+/// as written. A relative path whose resolved spelling is not UTF-8 (the
+/// resolver declines it, and the loader keeps it as written) is joined as the
+/// validator then joins it, next to its file.
+///
+/// Not [`resolve_full_path`]'s plain join: with a symlinked directory on the
+/// way, the OS applies `..` after following the link, so the plain join can
+/// name another file than the one `rledger check` looks for.
+fn resolve_document_target(path: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+    if Path::new(path).is_absolute() {
+        return Some(PathBuf::from(path));
+    }
+    let base = base_dir?;
+    Some(
+        rustledger_loader::resolve_document_path(&DiskFileSystem, base, path)
+            .map_or_else(|| base.join(path), PathBuf::from),
+    )
 }
 
 /// Create a document link for a path found in source.

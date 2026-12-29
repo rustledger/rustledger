@@ -145,20 +145,28 @@ impl NativePlugin for DocumentDiscoveryPlugin {
         // path resolves against its own directive's file, as the validator
         // and beancount resolve it (#2650); the ledger's base dir is only the
         // fallback for a directive with no file. Then canonicalized.
+        //
+        // The join is the loader's rule, not a copy of it:
+        // `rustledger_loader::resolve_document_path` and this call share
+        // `rustledger_core::document_path` (this crate sits below the
+        // loader), with the disk spelling `DiskFileSystem` gives (#3519).
+        // Through the loader the path is already resolved (absolute) and
+        // passes through; a caller outside it gets the same answer the loader
+        // would give for a file at `filename`.
         let mut existing_docs: std::collections::HashSet<String> = std::collections::HashSet::new();
         for wrapper in &input.directives {
             if let DirectiveData::Document(doc) = &wrapper.data {
-                let doc_path = Path::new(&doc.path);
-                let resolved = if doc_path.is_absolute() {
-                    doc_path.to_path_buf()
-                } else {
-                    wrapper
-                        .filename
-                        .as_deref()
-                        .and_then(|f| Path::new(f).parent())
-                        .unwrap_or(&config.base_dir)
-                        .join(doc_path)
-                };
+                let dir = wrapper
+                    .filename
+                    .as_deref()
+                    .and_then(|f| Path::new(f).parent())
+                    .unwrap_or(&config.base_dir);
+                let resolved = rustledger_core::document_path::join_document_path(
+                    dir,
+                    &doc.path,
+                    rustledger_core::document_path::lexical_absolute,
+                )
+                .unwrap_or_else(|| Path::new(&doc.path).to_path_buf());
                 let normalized = resolved
                     .canonicalize()
                     .map_or_else(|_| doc.path.clone(), |p| p.to_string_lossy().to_string());

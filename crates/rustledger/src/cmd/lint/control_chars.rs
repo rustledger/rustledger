@@ -90,9 +90,30 @@ fn has_control(text: &str) -> bool {
     false
 }
 
+/// The path a `document` directive's source text `text` was written with.
+///
+/// The loader stores a relative path resolved next to its file, as beancount
+/// stores it (#3482), so the directive holds the directory the ledger sits in
+/// as well. Parsing the directive's own text again gives the string as
+/// written, escapes decoded as the parser decodes them. `None` when the text
+/// is gone ([`rustledger_loader::SourceMap::drop_text`]) or holds no
+/// `document`.
+fn written_document_path(text: &str) -> Option<String> {
+    rustledger_parser::parse(text)
+        .directives
+        .into_iter()
+        .find_map(|d| match d.value {
+            Directive::Document(doc) => Some(doc.path),
+            _ => None,
+        })
+}
+
 /// Collects the findings of one directive.
 struct Strings<'a> {
     found: &'a mut Vec<(String, String)>,
+    /// For a `document` directive, its path as written, when the source
+    /// still holds it ([`written_document_path`]).
+    written_path: Option<String>,
 }
 
 impl Strings<'_> {
@@ -148,7 +169,14 @@ impl Strings<'_> {
                 self.meta(&event.meta, "");
             }
             Directive::Document(document) => {
-                self.check(|| "path".to_string(), &document.path);
+                // The path as written, not as the loader resolved it next to
+                // its file (#3482): a control character in a directory above
+                // the ledger is not in any string the user wrote (#3519).
+                let path = self.written_path.take();
+                self.check(
+                    || "path".to_string(),
+                    path.as_deref().unwrap_or(&document.path),
+                );
                 self.meta(&document.meta, "");
             }
             Directive::Query(query) => {
@@ -211,11 +239,21 @@ pub fn run_with_writer<W: std::io::Write>(
         warn_load_errors(messages, path, &loaded);
         for spanned in &loaded.directives {
             let mut found = Vec::new();
-            Strings { found: &mut found }.directive(&spanned.value);
+            let file = loaded.source_map.get(spanned.file_id as usize);
+            let written_path = match &spanned.value {
+                Directive::Document(_) => {
+                    file.and_then(|f| written_document_path(f.span_text(&spanned.span)))
+                }
+                _ => None,
+            };
+            Strings {
+                found: &mut found,
+                written_path,
+            }
+            .directive(&spanned.value);
             if found.is_empty() {
                 continue;
             }
-            let file = loaded.source_map.get(spanned.file_id as usize);
             let line = file.map(|f| f.line_col(spanned.span.start()).0);
             let file = file.map(|f| f.path.display().to_string());
             findings.extend(found.into_iter().map(|(field, text)| Finding {
@@ -419,6 +457,56 @@ mod tests {
         assert_eq!(report["findings"][0]["field"], "comment");
         assert_eq!(report["findings"][0]["text"], "a\u{9b}31m b");
         assert_eq!(report["findings"][0]["line"], 2);
+    }
+
+    /// The findings of the ledger `content`, written as `main.beancount` in a
+    /// directory named `dir_name` (inside a fresh temporary directory).
+    #[cfg(unix)]
+    fn lint_in_dir(dir_name: &str, content: &str) -> serde_json::Value {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.beancount");
+        std::fs::write(&file, content).unwrap();
+        let args = Args {
+            files: vec![file],
+            format: OutputFormat::Json,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_with_writer(&args, &mut out, None, &mut err).unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+        let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        report["findings"].clone()
+    }
+
+    /// A control character in a directory above the ledger is in no string
+    /// the user wrote: the loader resolves a relative `document` path next
+    /// to its file, but the lint checks the path as written (#3519).
+    #[cfg(unix)]
+    #[test]
+    fn test_run_with_writer_ignores_a_control_character_above_the_ledger() {
+        let findings = lint_in_dir(
+            "led\u{1}ger",
+            "2024-01-01 open Assets:Cash\n\
+             2024-01-02 document Assets:Cash \"docs/r.pdf\"\n",
+        );
+        assert_eq!(findings, serde_json::json!([]));
+    }
+
+    /// One in the written path is reported, as written, not resolved.
+    #[cfg(unix)]
+    #[test]
+    fn test_run_with_writer_reports_a_control_character_in_the_written_path() {
+        let findings = lint_in_dir(
+            "led\u{1}ger",
+            "2024-01-01 open Assets:Cash\n\
+             2024-01-02 document Assets:Cash \"docs/r\u{7}.pdf\"\n",
+        );
+        assert_eq!(findings.as_array().map(Vec::len), Some(1), "{findings}");
+        assert_eq!(findings[0]["field"], "path");
+        assert_eq!(findings[0]["text"], "docs/r\u{7}.pdf");
+        assert_eq!(findings[0]["line"], 2);
     }
 
     #[test]

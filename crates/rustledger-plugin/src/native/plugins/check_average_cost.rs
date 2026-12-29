@@ -372,6 +372,11 @@ mod py_decimal {
 
     /// `str(Decimal)`: plain, or scientific when the exponent is positive
     /// or the number is smaller than 1E-6 (`1E-7`, `0E-25`).
+    ///
+    /// A copy of `rustledger_core::decimal::python_str`, which formats a
+    /// `rust_decimal`: this one takes a `BigDecimal`, which can carry the
+    /// positive exponent (`1E+2`) a `rust_decimal` cannot. Change both
+    /// together; they can merge if the plugin moves to `rust_decimal`.
     pub(super) fn to_str(x: &BigDecimal) -> String {
         let (int, scale) = x.as_bigint_and_exponent();
         let negative = int.is_negative();

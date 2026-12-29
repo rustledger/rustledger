@@ -210,7 +210,8 @@ impl Executor<'_> {
         match val {
             Value::String(s) => Ok(Value::String(s.clone())),
             Value::Integer(i) => Ok(Value::String(i.to_string())),
-            Value::Number(n) => Ok(Value::String(n.to_string())),
+            // Python's `str(Decimal)`: `1E-7`, `1.0E-7`, `0E-7` (#3543).
+            Value::Number(n) => Ok(Value::String(rustledger_core::decimal::python_str(*n))),
             Value::Boolean(b) => Ok(Value::String(if *b { "TRUE" } else { "FALSE" }.to_string())),
             Value::Date(d) => Ok(Value::String(d.to_string())),
             Value::Amount(a) => Ok(Value::String(format!("{} {}", a.number, a.currency))),

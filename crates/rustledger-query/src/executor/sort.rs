@@ -286,8 +286,8 @@ impl Executor<'_> {
         // the SECOND column's distinct values become the new columns (matching
         // beanquery — previously these two roles were reversed, which inverted
         // the output axes).
-        let key_col_idx = self.find_pivot_column(result, &pivot_exprs[0], targets)?;
-        let pivot_value_col_idx = self.find_pivot_column(result, &pivot_exprs[1], targets)?;
+        let key_col_idx = self.resolve_pivot_by(result, &pivot_exprs[0], targets)?;
+        let pivot_value_col_idx = self.resolve_pivot_by(result, &pivot_exprs[1], targets)?;
 
         // Validation #3: the two columns must differ.
         if pivot_value_col_idx == key_col_idx {
@@ -480,6 +480,43 @@ impl Executor<'_> {
         }
     }
 
+    /// The result column a `PIVOT BY` item names.
+    ///
+    /// A name (an unquoted one, which the parser has folded to lower case, or
+    /// a double-quoted one, kept as written) must be a column header exactly,
+    /// as bean-query's `_compile_pivot_by` looks it up in a dict of target
+    /// names: `PIVOT BY "YEAR"` does not name the column `year`, and
+    /// `PIVOT BY "acct"` does not name `AS "Acct"` (#3564). Other items (an
+    /// index; an unquoted expression, which bean-query's grammar rejects and
+    /// rledger takes as an extension) resolve as [`Self::find_pivot_column`]
+    /// does.
+    fn resolve_pivot_by(
+        &self,
+        result: &QueryResult,
+        pivot_expr: &Expr,
+        targets: &[Target],
+    ) -> Result<usize, QueryError> {
+        let Expr::Column(name) = pivot_expr else {
+            return self.find_pivot_column(result, pivot_expr, targets);
+        };
+        if let Some(idx) = result.columns.iter().position(|c| c == name) {
+            return Ok(idx);
+        }
+        let hint = find_column(&result.columns, name).map_or_else(String::new, |i| {
+            format!(
+                " (names are case-sensitive here: did you mean \"{}\"?)",
+                result.columns[i]
+            )
+        });
+        Err(QueryError::Evaluation(format!(
+            "PIVOT BY column '{name}' not found in SELECT{hint}"
+        )))
+    }
+
+    /// The result column `pivot_expr` names, a name matched regardless of
+    /// case: for the GROUP BY membership check of `PIVOT BY`. The `PIVOT BY`
+    /// items themselves go through [`Self::resolve_pivot_by`], which matches
+    /// a name exactly.
     pub(super) fn find_pivot_column(
         &self,
         result: &QueryResult,

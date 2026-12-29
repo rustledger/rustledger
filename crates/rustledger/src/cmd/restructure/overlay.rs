@@ -8,7 +8,8 @@
 //! everything else through to the disk.
 
 use rustledger_loader::{
-    DiskFileSystem, FileSystem, LoadError, SourceText, match_include_glob, resolve_glob_dir,
+    DiskFileSystem, FileSystem, GlobCase, LoadError, SourceText, match_include_glob,
+    resolve_glob_dir,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -153,7 +154,13 @@ impl FileSystem for OverlayFs {
         // A planned file the pattern matches is part of the planned ledger: a
         // root that already includes `ledger/*.beancount` would pick up period
         // files written into `ledger/`, and the check must see that.
-        matched.extend(match_include_glob(&resolved, self.files.keys().cloned())?);
+        // Planned files will be on disk, so the disk's rule for letter case
+        // applies to them as it does to the files found there (#3526).
+        matched.extend(match_include_glob(
+            &resolved,
+            self.files.keys().cloned(),
+            GlobCase::DISK,
+        )?);
         matched.sort();
         matched.dedup_by(|a, b| normalize(a) == normalize(b));
         Ok(matched)

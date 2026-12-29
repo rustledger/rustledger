@@ -423,8 +423,14 @@ impl LedgerState {
             return false;
         }
         let matches = |pattern: &str, path: &Path| {
-            rustledger_loader::match_include_glob(pattern, [path.to_path_buf()])
-                .is_ok_and(|matched| !matched.is_empty())
+            // These are paths on disk, so they follow the disk's case rule
+            // (insensitive on Windows, #3526).
+            rustledger_loader::match_include_glob(
+                pattern,
+                [path.to_path_buf()],
+                rustledger_loader::GlobCase::DISK,
+            )
+            .is_ok_and(|matched| !matched.is_empty())
         };
         if globs.iter().any(|glob| matches(&glob.pattern, path)) {
             return true;

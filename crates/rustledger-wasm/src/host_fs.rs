@@ -261,6 +261,9 @@ fn host_matches(
     rustledger_loader::match_include_glob(
         &normalize_path_text(Path::new(pattern)).to_string_lossy(),
         answer.map(|path| normalize_path_text(Path::new(&path))),
+        // A host's paths are compared as text; a wasm target is no Windows
+        // target, so `GlobCase::DISK` would be this too (#3526).
+        rustledger_loader::GlobCase::Sensitive,
     )
 }
 

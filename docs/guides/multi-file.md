@@ -129,6 +129,8 @@ include "imports/**/*.beancount"
 
 A wildcard leaves out hidden files and directories, as in beancount: `2024/*.beancount` does not load `2024/.draft.beancount`, and `**` does not enter `.git`. Write the dot to include them, as in `2024/.*.beancount` or `.private/*.beancount`.
 
+Case counts as beancount counts it on your system. On Windows a pattern ignores case, so `2024/*.Beancount` loads `2024/jan.beancount`; on Linux and macOS it does not, even where the filesystem ignores case, as on macOS. Files that exist only in memory, as in the WASM library's multi-file entry points or a host's `glob` callback, are matched with case on every system.
+
 ### Conditional Includes
 
 No built-in conditional, but you can use separate entry points:

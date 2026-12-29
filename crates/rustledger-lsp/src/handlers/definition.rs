@@ -147,7 +147,7 @@ fn find_account_definition(
 /// forward-advancing and consumes the declared currency before the
 /// indented metadata block, so the first-within-span occurrence is
 /// unambiguously the declaration — same identification rule used by
-/// `commodity_declaration_spans` for the references / document-
+/// `ParseResult::commodity_declaration_spans` for the references / document-
 /// highlight handlers (see utils.rs).
 fn find_currency_definition(
     currency: &str,

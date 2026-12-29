@@ -148,6 +148,41 @@ pub mod surface_probe {
             crate::Ledger::from_cache(&bytes).unwrap_or_else(|_| panic!("Ledger.fromCache failed"));
         Ok([&ledger, &restored].map(|l| (l.error_list().to_vec(), l.directives().to_vec())))
     }
+
+    /// What `new ParsedLedger(source).getCurrencies()` answers with.
+    #[must_use]
+    pub fn parsed_ledger_currencies(source: &str) -> Vec<String> {
+        let parsed = crate::ParsedLedger::new(source);
+        crate::parsed_ledger::currency_list(parsed.booked_directives())
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What `Ledger.fromFiles(files, entryPoint).getCurrencies()` answers
+    /// with.
+    ///
+    /// # Errors
+    ///
+    /// What `Ledger.fromFiles` throws: `entry_point` is not in `files`.
+    pub fn ledger_currencies(
+        files: impl IntoIterator<Item = (String, String)>,
+        entry_point: &str,
+    ) -> Result<Vec<String>, String> {
+        let ledger = crate::Ledger::from_file_map(files.into_iter().collect(), entry_point)?;
+        Ok(crate::parsed_ledger::currency_list(ledger.directives())
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The markdown `new ParsedLedger(source).getHoverInfo(line, character)`
+    /// answers with, if any.
+    #[must_use]
+    pub fn hover(source: &str, line: u32, character: u32) -> Option<String> {
+        let parsed = crate::ParsedLedger::new(source);
+        parsed.hover_contents(line, character)
+    }
 }
 
 use wasm_bindgen::prelude::*;
@@ -201,6 +236,14 @@ export class ParsedLedger {
 
     /** Get the parsed directives. */
     getDirectives(): DirectiveJson[];
+
+    /**
+     * Every currency the ledger declares or uses, sorted: commodity
+     * declarations, account constraints, posting units, costs and prices,
+     * balances, price directives, and currency or amount metadata and custom
+     * values. The list `rledger report commodities` prints.
+     */
+    getCurrencies(): string[];
 
     /** Get the ledger options. */
     getOptions(): LedgerOptions;
@@ -278,6 +321,14 @@ export class Ledger {
 
     /** Get the parsed directives. */
     getDirectives(): DirectiveJson[];
+
+    /**
+     * Every currency the ledger declares or uses, sorted: commodity
+     * declarations, account constraints, posting units, costs and prices,
+     * balances, price directives, and currency or amount metadata and custom
+     * values. The list `rledger report commodities` prints.
+     */
+    getCurrencies(): string[];
 
     /** Get the ledger options. */
     getOptions(): LedgerOptions;

@@ -5,9 +5,7 @@ use rustledger_parser::ParseResult;
 
 use crate::types::EditorHoverInfo;
 
-use super::helpers::{
-    count_account_usages, count_currency_usages, get_symbol_at_position, is_currency_like,
-};
+use super::helpers::{count_account_usages, get_symbol_at_position, is_currency_like};
 use super::line_index::EditorCache;
 
 /// Get hover information at the given position (using cached data).
@@ -111,14 +109,14 @@ fn get_currency_hover_info(currency: &str, parse_result: &ParseResult) -> Option
             let date = comm.date;
             info.push_str(&format!("**Defined:** {date}\n"));
 
-            let usage_count = count_currency_usages(currency, parse_result);
+            let usage_count = parse_result.currency_usage_count(currency);
             info.push_str(&format!("\n**Used in:** {usage_count} amounts"));
 
             return Some(info);
         }
     }
 
-    let usage_count = count_currency_usages(currency, parse_result);
+    let usage_count = parse_result.currency_usage_count(currency);
     if usage_count > 0 {
         return Some(format!(
             "## Currency: `{currency}`\n\n**Note:** No `commodity` directive found\n\n**Used in:** {usage_count} amounts"

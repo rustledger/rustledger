@@ -11,9 +11,7 @@ use rustledger_parser::{ParseResult, Spanned};
 
 use crate::ledger_state::LedgerState;
 
-use super::utils::{
-    LineIndex, PositionEncoding, commodity_declaration_spans, count_noun, get_symbol_at_position,
-};
+use super::utils::{LineIndex, PositionEncoding, count_noun, get_symbol_at_position};
 
 /// Handle a hover request.
 pub fn handle_hover(
@@ -199,7 +197,7 @@ fn get_currency_info(currency: &str, parse_result: &ParseResult) -> Option<Strin
             info.push_str(&format!("**Defined:** {}\n", comm.date));
 
             // Count usages
-            let usage_count = count_currency_usages(currency, parse_result);
+            let usage_count = parse_result.currency_usage_count(currency);
             info.push_str(&format!(
                 "\n**Used in:** {}",
                 count_noun(usage_count, "amount")
@@ -210,7 +208,7 @@ fn get_currency_info(currency: &str, parse_result: &ParseResult) -> Option<Strin
     }
 
     // Currency not found in commodity directives, but still provide usage info
-    let usage_count = count_currency_usages(currency, parse_result);
+    let usage_count = parse_result.currency_usage_count(currency);
     if usage_count > 0 {
         return Some(format!(
             "## Currency: `{}`\n\n**Note:** No `commodity` directive found\n\n**Used in:** {}",
@@ -220,27 +218,6 @@ fn get_currency_info(currency: &str, parse_result: &ParseResult) -> Option<Strin
     }
 
     None
-}
-
-/// Count how many times a currency is used.
-#[allow(clippy::cmp_owned)]
-/// Count how many times `currency` is used (excluding its own
-/// `Commodity` declaration). Consults the parser's
-/// `currency_occurrences` index, so the count is exhaustive across
-/// every position that produces a `Currency` token — `Amount`
-/// (Transaction.units, Balance.amount, Price.amount, etc.),
-/// `CostSpec.currency`, `PriceAnnotation.amount.currency`,
-/// `Open.currencies` constraint lists, and `Currency`/`Amount`
-/// metadata values. The previous implementation walked only
-/// `Transaction.posting.units` and `Balance.amount`, silently
-/// undercounting every other position.
-fn count_currency_usages(currency: &str, parse_result: &ParseResult) -> usize {
-    let declaration_spans = commodity_declaration_spans(parse_result);
-    parse_result
-        .currency_occurrences
-        .iter()
-        .filter(|o| o.value == currency && !declaration_spans.contains(&o.span))
-        .count()
 }
 
 /// Get information about a directive keyword.
@@ -491,7 +468,8 @@ mod tests {
     }
 
     /// Regression test for the previous undercounting bug in
-    /// `count_currency_usages`. The old implementation only walked
+    /// the hover usage count (now `ParseResult::currency_usage_count`).
+    /// The old implementation only walked
     /// `Transaction.posting.units` and `Balance.amount`, so it
     /// silently missed every other position that can carry a
     /// currency. This test exercises a transaction whose currency
@@ -519,7 +497,7 @@ mod tests {
             parse_result.errors
         );
 
-        let count = count_currency_usages("USD", &parse_result);
+        let count = parse_result.currency_usage_count("USD");
 
         // Hand-counted uses (excluding the Commodity declaration):
         //   1. Open.currencies USD

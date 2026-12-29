@@ -12,58 +12,12 @@
 //! the two commands report the same number for every statistic they share.
 //!
 //! `rledger report commodities` lists the currencies these counts are taken
-//! over, from the same [`LedgerCurrencies`] walk (#3547);
+//! over, from the same [`LedgerCurrencies`] walk (#3547; it lives in
+//! `rustledger-core` so the WASM `getCurrencies()` export shares it, #3559);
 //! `report_commodities_test` pins that the list agrees with the counts.
 
-use rustledger_core::{Directive, NaiveDate, visit_currencies};
+use rustledger_core::{Directive, LedgerCurrencies, NaiveDate};
 use serde_json::Value;
-use std::collections::BTreeSet;
-
-/// The currencies a ledger's directive stream declares and uses: the one walk
-/// behind both `report stats` ([`LedgerStats::commodities_declared`],
-/// [`LedgerStats::currencies_used`]) and `report commodities` (their union,
-/// [`LedgerCurrencies::all`]), so the list and the counts cannot drift
-/// (#3547). Uses come from [`visit_currencies`], the canonical walk.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct LedgerCurrencies<'a> {
-    /// Currencies named by a `commodity` directive.
-    pub declared: BTreeSet<&'a str>,
-    /// Currencies named by any directive other than a `commodity` declaration,
-    /// at every position [`visit_currencies`] walks.
-    pub used: BTreeSet<&'a str>,
-}
-
-impl<'a> LedgerCurrencies<'a> {
-    /// Collect the currencies of `directives`.
-    #[must_use]
-    pub fn collect(directives: impl IntoIterator<Item = &'a Directive>) -> Self {
-        let mut currencies = Self::default();
-        for directive in directives {
-            currencies.add(directive);
-        }
-        currencies
-    }
-
-    /// Record the currencies one directive declares or uses.
-    pub fn add(&mut self, directive: &'a Directive) {
-        if let Directive::Commodity(comm) = directive {
-            // A declaration is not a use: the currency a `commodity` directive
-            // names is what `declared` holds.
-            self.declared.insert(comm.currency.as_str());
-        } else {
-            visit_currencies(directive, &mut |currency| {
-                self.used.insert(currency);
-            });
-        }
-    }
-
-    /// Every currency declared or used, sorted: what `report commodities`
-    /// lists.
-    #[must_use]
-    pub fn all(&self) -> BTreeSet<&'a str> {
-        self.declared.union(&self.used).copied().collect()
-    }
-}
 
 /// Counts over a ledger's directive stream.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -79,7 +33,8 @@ pub struct LedgerStats {
     /// Distinct currencies named by any directive other than a `commodity`
     /// declaration: account currency constraints, posting units, costs and
     /// prices, balance assertions, `price` directives (both sides), and
-    /// currency or amount metadata. Every position [`visit_currencies`] walks.
+    /// currency or amount metadata. Every position
+    /// [`rustledger_core::visit_currencies`] walks.
     pub currencies_used: usize,
     /// `balance` directives.
     pub balance_assertions: usize,

@@ -5,6 +5,19 @@
 //! - Currency/commodity names
 //! - Payees
 //! - Tags
+//!
+//! Accounts and currencies are indexed where they are *declared*, not
+//! everywhere they occur, on purpose (since the handler was written,
+//! 08dab088220): an account from its `open`, a currency from its
+//! `commodity` directive or an `open` constraint list. A workspace symbol is
+//! a place to jump to, so it is the declaration; listing a currency met only
+//! in a cost, a price or metadata would point at an arbitrary use. This is
+//! therefore deliberately NOT the set `rustledger_core::visit_currencies` /
+//! `LedgerCurrencies` walks (every position a currency can appear; the module
+//! docs of `rustledger_core::visit` point back here), and a currency the
+//! ledger only uses has no workspace symbol (#3559). Revisit if the index
+//! should list used-only currencies too: then take them, with their spans,
+//! from the parser's `currency_occurrences`, as the hover count does.
 
 use lsp_types::{
     Location, Position, Range, SymbolInformation, SymbolKind, Uri, WorkspaceSymbolParams,
@@ -289,5 +302,38 @@ mod tests {
         // Should only have Assets:Bank
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].name, "Assets:Bank");
+    }
+
+    /// Currencies are indexed where they are declared (a `commodity`
+    /// directive, an `open` constraint), never where they are only used: a
+    /// deliberate choice (see the module docs, #3559), pinned here so a
+    /// change to it is a decision rather than an accident.
+    #[test]
+    fn test_workspace_symbols_index_declared_currencies_only() {
+        let source = r#"2024-01-01 commodity EUR
+2024-01-01 open Assets:Bank USD
+2024-01-01 open Assets:Broker
+2024-01-02 * "buy"
+  rate: METACUR
+  Assets:Broker  1 STOCK {10 CAD}
+  Assets:Bank   -10 USD @@ 10 CAD
+2024-01-03 price STOCK 11 GBP
+"#;
+        let uri: Uri = "file:///test.beancount".parse().unwrap();
+        let result = Arc::new(parse(source));
+        let docs = vec![(uri, source.to_string(), result)];
+        let params = WorkspaceSymbolParams {
+            query: "".to_string(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let symbols = handle_workspace_symbols(&params, &docs, PositionEncoding::Utf16).unwrap();
+        let mut currencies: Vec<&str> = symbols
+            .iter()
+            .filter(|s| s.container_name.as_deref() == Some("Currencies"))
+            .map(|s| s.name.as_str())
+            .collect();
+        currencies.sort_unstable();
+        assert_eq!(currencies, ["EUR", "USD"]);
     }
 }

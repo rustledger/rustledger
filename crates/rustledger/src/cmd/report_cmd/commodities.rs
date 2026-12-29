@@ -10,9 +10,8 @@
 //! and prices on its own and missed the rest).
 
 use super::OutputFormat;
-use crate::cmd::ledger_stats::LedgerCurrencies;
 use anyhow::Result;
-use rustledger_core::Directive;
+use rustledger_core::{Directive, LedgerCurrencies};
 use std::io::Write;
 
 /// Generate a commodities list.

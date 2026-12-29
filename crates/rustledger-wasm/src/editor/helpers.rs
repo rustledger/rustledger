@@ -175,31 +175,6 @@ pub fn count_account_usages(account: &str, parse_result: &ParseResult) -> usize 
     count
 }
 
-/// Count how many times a currency is used.
-#[allow(clippy::cmp_owned)]
-pub fn count_currency_usages(currency: &str, parse_result: &ParseResult) -> usize {
-    let mut count = 0;
-    for spanned_directive in &parse_result.directives {
-        match &spanned_directive.value {
-            Directive::Transaction(txn) => {
-                for posting in &txn.postings {
-                    if let Some(ref units) = posting.units
-                        && let Some(c) = units.currency()
-                        && c.to_string() == currency
-                    {
-                        count += 1;
-                    }
-                }
-            }
-            Directive::Balance(bal) if bal.amount.currency.as_ref() == currency => {
-                count += 1;
-            }
-            _ => {}
-        }
-    }
-    count
-}
-
 /// Find a quoted string in a line and return its range (including quotes).
 pub fn find_quoted_string_in_line(line: &str, text: &str, line_num: u32) -> Option<EditorRange> {
     // Look for the text within quotes

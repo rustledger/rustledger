@@ -6,8 +6,8 @@
 //! - Payees (all transactions with same payee)
 
 use super::utils::{
-    LineIndex, PositionEncoding, account_declaration_spans, commodity_declaration_spans,
-    get_symbol_at_position, is_account_like, is_currency_like,
+    LineIndex, PositionEncoding, account_declaration_spans, get_symbol_at_position,
+    is_account_like, is_currency_like,
 };
 use lsp_types::{Location, Position, Range, ReferenceParams, Uri};
 use rustledger_core::Directive;
@@ -134,7 +134,7 @@ pub fn handle_references(
 /// tokens (the `Open` and `Close` directive headers — both are
 /// lifecycle-boundary "declarations" in the LSP sense) via
 /// [`account_declaration_spans`] - same shape as the
-/// currency-references path's use of `commodity_declaration_spans`.
+/// currency-references path's use of `ParseResult::commodity_declaration_spans`.
 fn collect_account_references(
     parse_result: &ParseResult,
     line_index: &LineIndex,
@@ -187,7 +187,7 @@ fn collect_account_references(
 ///
 /// To honor `include_declaration`, we look up the *declared*
 /// currency token in each `Commodity` directive via
-/// `commodity_declaration_spans` — which returns the first
+/// `ParseResult::commodity_declaration_spans` — which returns the first
 /// `Currency` token within each Commodity's source span. A
 /// containment check ("occurrence span ⊆ Commodity directive
 /// span") is NOT sufficient here, because Commodity directives can
@@ -202,7 +202,7 @@ fn collect_currency_references(
     include_declaration: bool,
     locations: &mut Vec<Location>,
 ) {
-    let declaration_spans = commodity_declaration_spans(parse_result);
+    let declaration_spans = parse_result.commodity_declaration_spans();
 
     for occurrence in &parse_result.currency_occurrences {
         if occurrence.value != currency {
@@ -569,7 +569,7 @@ mod tests {
     /// each Commodity span as the declaration (the parser is
     /// forward-advancing and the declared currency is parsed
     /// before the metadata block), via
-    /// `commodity_declaration_spans`.
+    /// `ParseResult::commodity_declaration_spans`.
     #[test]
     fn test_currency_in_commodity_metadata_is_not_a_declaration() {
         // `commodity USD\n  parent: USD` — the second USD is a

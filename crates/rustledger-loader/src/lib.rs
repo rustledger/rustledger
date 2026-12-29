@@ -1088,6 +1088,13 @@ impl Loader {
         // Check if already loaded. Beancount reports this and carries on with
         // the single copy it already has, and `bean-check` exits non-zero for
         // it; record the same and do the same.
+        //
+        // Stricter than beancount: `path` is the file's identity (symlinks
+        // resolved; kept so by #2681), while beancount compares path text,
+        // so a file reached through a symlink and by its real path (or two
+        // symlinks) is a duplicate here and read twice there. Compatibility
+        // row L-12 in docs/reference/compatibility.md, pinned by
+        // `test_load_file_included_by_real_path_and_symlink_is_loaded_once`.
         if self.loaded_files.contains_key(&path_buf) {
             errors.push(LoadError::DuplicateInclude {
                 // As reached this time, as beancount names it (#3494).

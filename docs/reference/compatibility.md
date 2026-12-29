@@ -135,6 +135,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | L-9 | A symlink cycle under a documents root | F | `os.walk` does not finish | stops and warns | #1997 | `symlink_cycle_terminates_and_warns` | test |
 | L-10 | A missing include, an include glob that matches nothing or cannot be expanded, a missing documents root | O | at `<load>:0`, or its file at line 0 | on the `include` or `option "documents"` line that names it | #3238, #3234 | `test_missing_include_is_located_at_its_include`, `test_glob_no_match_is_located_at_its_include`, `test_missing_documents_root_is_located_at_its_option` | yes |
 | L-11 | A directive that writes `filename:` / `lineno:` metadata | O | the entry and its errors move there (`ledger.beancount:999`; a `document` with `filename: "elsewhere.beancount"`, `lineno: 42` is reported at `elsewhere.beancount:42`) | its real position; the keys stay ordinary metadata | #3521, §23 | `tests/written_location_meta_test.rs` | yes |
+| L-12 | One file included twice through a symlink: by its real path and a link to it, or by two links (to the file or to a directory above it) | F | compares path text, so reads it twice: its entries count twice, silently (`bean-check` exits 0) unless they collide, e.g. a `Duplicate open directive` | compares real paths: `Duplicate filename parsed`, named by the path that reached it, and the file is loaded once | #2681, #3494, #3544 | `test_load_file_included_by_real_path_and_symlink_is_loaded_once`, `test_check_still_finds_duplicates_and_cycles_through_symlinks` | yes |
 
 ### BQL
 
@@ -302,6 +303,27 @@ option "inferred_tolerance_default" "*:0.005"
 A transaction whose booking fails (`-1 HOOL {10 USD}` from an account holding
 only `1 HOOL {20 USD}`) and that also posts to an unopened account gets the
 booking error in both tools, and `E1001` too in rustledger.
+
+**L-12.** With `link.beancount` a symlink to `real/txn.beancount`, which
+holds one 10 USD transaction:
+
+```beancount
+2020-01-01 open Equity:Open
+2020-01-01 open Assets:Cash
+include "real/txn.beancount"
+include "link.beancount"          ; the same file again
+```
+
+`bean-check` exits 0 and `bean-query` sums `Assets:Cash` to 20 USD: the
+two paths differ as text, so beancount reads the file twice. Had the file
+held an `open`, the second copy would show up only as `Duplicate open
+directive`. A file included twice by the same text is `Duplicate filename
+parsed` in both tools. rustledger compares the files' real paths, so the
+second include is `Duplicate filename parsed: ".../link.beancount"` and
+`Assets:Cash` is 10 USD. The real path has been the file's identity for
+duplicate and cycle detection from the first release, and #2681 kept it
+there on purpose when it made relative paths resolve next to the link:
+reading one file twice is never what a ledger means.
 
 **Q-1.** Three postings of 10, 5 and 1 USD on January 5 and 20 and February 5:
 

@@ -4429,3 +4429,55 @@ fn test_load_errors_name_files_by_the_path_they_were_opened_by() {
         );
     }
 }
+
+/// Compatibility row L-12 (docs/reference/compatibility.md): a file included
+/// by its real path and again through a symlink to it is the same file, so the
+/// second include is a duplicate (`Duplicate filename parsed`) and the file's
+/// transaction is loaded once. Beancount compares the path text, so it reads
+/// the file twice and, when the file opens no account, silently counts its
+/// transaction twice.
+#[cfg(unix)]
+#[test]
+fn test_load_file_included_by_real_path_and_symlink_is_loaded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("real")).unwrap();
+    std::fs::write(
+        root.join("real/txn.beancount"),
+        "2020-01-02 * \"deposit\"\n  Assets:Cash  10 USD\n  Equity:Open\n",
+    )
+    .unwrap();
+    let link = root.join("link.beancount");
+    std::os::unix::fs::symlink(root.join("real/txn.beancount"), &link).unwrap();
+    let main = root.join("main.beancount");
+    std::fs::write(
+        &main,
+        "2020-01-01 open Equity:Open\n\
+         2020-01-01 open Assets:Cash\n\
+         include \"real/txn.beancount\"\n\
+         include \"link.beancount\"\n",
+    )
+    .unwrap();
+
+    let result = Loader::new().load(&main).expect("load");
+    let duplicates: Vec<_> = result
+        .errors
+        .iter()
+        .filter_map(|e| match e {
+            LoadError::DuplicateInclude { path } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        duplicates,
+        [link.display().to_string()],
+        "one duplicate, named by the symlink that reached it: {:?}",
+        result.errors
+    );
+    let txns = result
+        .directives
+        .iter()
+        .filter(|d| matches!(d.value, rustledger_core::Directive::Transaction(_)))
+        .count();
+    assert_eq!(txns, 1, "the file's transaction is loaded once");
+}

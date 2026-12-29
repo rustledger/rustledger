@@ -36,6 +36,12 @@
 //! document-highlight / linked-editing / goto-definition) consume
 //! the parser's index. Separating the concerns keeps the AST
 //! value types pure.
+//!
+//! One currency walk is deliberately not this one: the LSP workspace
+//! symbols index (`rustledger-lsp`, `handlers/workspace_symbols.rs`) lists
+//! a currency only where it is declared (a `commodity` directive or an
+//! `open` constraint), since a symbol is a place to jump to; its module
+//! docs say why and when to revisit (#3559).
 
 use crate::{
     CostNumber, Decimal, Directive, IncompleteAmount, MetaValue, Metadata, PriceAnnotation,
@@ -290,7 +296,7 @@ pub fn visit_links<'a>(directive: &'a Directive, visit: &mut impl FnMut(&'a str)
     }
 }
 
-fn visit_meta_currencies<'a>(meta: &'a Metadata, visit: &mut impl FnMut(&'a str)) {
+pub(crate) fn visit_meta_currencies<'a>(meta: &'a Metadata, visit: &mut impl FnMut(&'a str)) {
     for v in meta.values() {
         visit_meta_value_currency(v, visit);
     }

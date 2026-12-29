@@ -8,7 +8,10 @@
 //! (extract, hover, completion, …) benefits.
 
 use crate::Directive;
-use crate::visit::{visit_accounts, visit_currencies, visit_links, visit_tags};
+use crate::visit::{
+    visit_accounts, visit_currencies, visit_links, visit_meta_currencies, visit_tags,
+};
+use std::collections::BTreeSet;
 
 /// Common default currencies included in completions.
 pub const DEFAULT_CURRENCIES: &[&str] = &["USD", "EUR", "GBP"];
@@ -67,6 +70,64 @@ pub fn extract_currencies_iter<'a>(directives: impl Iterator<Item = &'a Directiv
     currencies.sort();
     currencies.dedup();
     currencies
+}
+
+/// The currencies a ledger's directive stream declares and uses.
+///
+/// The one walk behind every surface that lists or counts a ledger's
+/// currencies: `rledger report stats` (`commodities_declared`,
+/// `currencies_used`), `rledger report commodities` (their union,
+/// [`LedgerCurrencies::all`]) and the WASM `getCurrencies()` export the MCP
+/// server's `list_commodities` and `ledger_stats` answer from, so the lists
+/// and the counts cannot drift (#3547, #3559). Uses come from
+/// [`visit_currencies`], the canonical walk.
+///
+/// Unlike [`extract_currencies_iter`], it adds no [`DEFAULT_CURRENCIES`]:
+/// those are completion suggestions, not currencies of the ledger.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LedgerCurrencies<'a> {
+    /// Currencies named by a `commodity` directive.
+    pub declared: BTreeSet<&'a str>,
+    /// Currencies named anywhere but as the currency a `commodity` directive
+    /// declares: every position [`visit_currencies`] walks, a `commodity`
+    /// directive's metadata included.
+    pub used: BTreeSet<&'a str>,
+}
+
+impl<'a> LedgerCurrencies<'a> {
+    /// Collect the currencies of `directives`.
+    #[must_use]
+    pub fn collect(directives: impl IntoIterator<Item = &'a Directive>) -> Self {
+        let mut currencies = Self::default();
+        for directive in directives {
+            currencies.add(directive);
+        }
+        currencies
+    }
+
+    /// Record the currencies one directive declares or uses.
+    pub fn add(&mut self, directive: &'a Directive) {
+        if let Directive::Commodity(comm) = directive {
+            // A declaration is not a use: the currency a `commodity` directive
+            // names is what `declared` holds. A currency in its metadata
+            // (`alias: EUR`) is a use, as everywhere else (#3559).
+            self.declared.insert(comm.currency.as_str());
+            visit_meta_currencies(&comm.meta, &mut |currency| {
+                self.used.insert(currency);
+            });
+        } else {
+            visit_currencies(directive, &mut |currency| {
+                self.used.insert(currency);
+            });
+        }
+    }
+
+    /// Every currency declared or used, sorted: what `report commodities`
+    /// lists.
+    #[must_use]
+    pub fn all(&self) -> BTreeSet<&'a str> {
+        self.declared.union(&self.used).copied().collect()
+    }
 }
 
 /// Extract unique payees from transactions (sorted, deduplicated).
@@ -505,5 +566,37 @@ mod tests {
                 "expected {expected} in extracted accounts (covers Note/Document/meta/Custom arms); got {accounts:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_ledger_currencies_separates_declared_from_used() {
+        let mut commodity_meta: Metadata = Default::default();
+        commodity_meta.insert("alias", MetaValue::Currency("ALIAS".into()));
+        let directives = vec![
+            Directive::Commodity(Commodity {
+                date: date(2024, 1, 1),
+                currency: "USD".into(),
+                meta: commodity_meta.into(),
+            }),
+            Directive::Commodity(Commodity {
+                date: date(2024, 1, 1),
+                currency: "UNUSED".into(),
+                meta: Default::default(),
+            }),
+            Directive::Open(Open {
+                date: date(2024, 1, 1),
+                account: "Assets:Cash".into(),
+                currencies: vec!["USD".into(), "EUR".into()],
+                booking: None,
+                meta: Default::default(),
+            }),
+        ];
+        let currencies = LedgerCurrencies::collect(&directives);
+        let set = |v: &[&'static str]| v.iter().copied().collect::<BTreeSet<_>>();
+        assert_eq!(currencies.declared, set(&["UNUSED", "USD"]));
+        // The commodity directive's metadata currency is a use; the
+        // completion defaults (GBP) are not currencies of the ledger.
+        assert_eq!(currencies.used, set(&["ALIAS", "EUR", "USD"]));
+        assert_eq!(currencies.all(), set(&["ALIAS", "EUR", "UNUSED", "USD"]));
     }
 }

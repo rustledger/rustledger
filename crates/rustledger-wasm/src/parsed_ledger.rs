@@ -364,6 +364,13 @@ impl ParsedLedger {
         to_js(&directives)
     }
 
+    /// Every currency the ledger declares or uses, sorted: what `rledger
+    /// report commodities` lists (#3559).
+    #[wasm_bindgen(js_name = "getCurrencies")]
+    pub fn get_currencies(&self) -> Result<JsValue, JsError> {
+        to_js(&currency_list(&self.directives))
+    }
+
     /// Get the ledger options.
     #[wasm_bindgen(js_name = "getOptions")]
     pub fn get_options(&self) -> Result<JsValue, JsError> {
@@ -652,6 +659,29 @@ impl ParsedLedger {
     pub(crate) fn booked_directives(&self) -> &[Directive] {
         &self.directives
     }
+
+    /// The markdown `getHoverInfo` answers with at `line`/`character`.
+    pub(crate) fn hover_contents(&self, line: u32, character: u32) -> Option<String> {
+        editor::get_hover_info_cached(
+            &self.source,
+            line,
+            character,
+            &self.parse_result,
+            &self.editor_cache,
+        )
+        .map(|info| info.contents)
+    }
+}
+
+/// The list `getCurrencies` answers with: every currency `directives`
+/// declare or use, sorted, from [`rustledger_core::LedgerCurrencies`], the
+/// walk `rledger report commodities` and `report stats` share, so this list
+/// cannot drift from theirs (#3559).
+pub fn currency_list(directives: &[Directive]) -> Vec<&str> {
+    rustledger_core::LedgerCurrencies::collect(directives)
+        .all()
+        .into_iter()
+        .collect()
 }
 
 // =============================================================================
@@ -985,6 +1015,13 @@ impl Ledger {
     pub fn get_directives(&self) -> Result<JsValue, JsError> {
         let directives: Vec<_> = self.directives.iter().map(directive_to_json).collect();
         to_js(&directives)
+    }
+
+    /// Every currency the ledger declares or uses, sorted: what `rledger
+    /// report commodities` lists (#3559).
+    #[wasm_bindgen(js_name = "getCurrencies")]
+    pub fn get_currencies(&self) -> Result<JsValue, JsError> {
+        to_js(&currency_list(&self.directives))
     }
 
     /// Get the ledger options.

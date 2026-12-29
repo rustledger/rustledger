@@ -12,8 +12,8 @@ use rustledger_core::Directive;
 use rustledger_parser::ParseResult;
 
 use super::utils::{
-    LineIndex, PositionEncoding, account_declaration_spans, commodity_declaration_spans,
-    get_symbol_at_position, is_account_like, is_currency_like,
+    LineIndex, PositionEncoding, account_declaration_spans, get_symbol_at_position,
+    is_account_like, is_currency_like,
 };
 
 /// Handle a document highlight request.
@@ -117,7 +117,7 @@ fn collect_account_highlights(
 /// see `rename.rs::collect_currency_rename_edits` for the rationale.
 ///
 /// Occurrences whose span equals a `Commodity`-declaration span
-/// (see `commodity_declaration_spans` for the precise definition;
+/// (see `ParseResult::commodity_declaration_spans` for the precise definition;
 /// importantly, *not* just "any currency token inside a Commodity
 /// directive span" — that would misclassify metadata-value currency
 /// tokens as declarations) are surfaced as `WRITE`, all others as
@@ -128,7 +128,7 @@ fn collect_currency_highlights(
     currency: &str,
     highlights: &mut Vec<DocumentHighlight>,
 ) {
-    let declaration_spans = commodity_declaration_spans(parse_result);
+    let declaration_spans = parse_result.commodity_declaration_spans();
 
     for occurrence in &parse_result.currency_occurrences {
         if occurrence.value != currency {

@@ -233,7 +233,7 @@ pub struct ParseResult {
     /// open/close/balance/pad/note/document) and references
     /// (from posting accounts and ACCOUNT-typed metadata) are
     /// mixed together. There is no equivalent of the
-    /// `commodity_declaration_spans` helper used for currencies
+    /// [`Self::commodity_declaration_spans`] helper used for currencies
     /// (the account case has six declaration directive shapes vs.
     /// the single `Commodity` shape, so no symmetric helper
     /// exists yet). A future go-to-definition migration will need
@@ -400,6 +400,50 @@ impl ParseResult {
         self.currency_occurrences
             .iter()
             .find(|occ| occ.span.start() <= offset && offset <= occ.span.end())
+    }
+
+    /// Spans of the *declared* currency token of each `commodity`
+    /// directive: exactly one per directive, the first currency token
+    /// within its span.
+    ///
+    /// Editor surfaces use this to tell a declaration from a use. "The
+    /// occurrence lies inside a `commodity` directive" is not enough: the
+    /// directive's metadata can hold a currency or an amount
+    /// (`2024-01-01 commodity USD` / `  alias: EUR`), and `EUR` there is a
+    /// use. The first currency inside the span is the declared one, because
+    /// the declared currency is read before the indented metadata.
+    ///
+    /// A `HashSet`, so "is this occurrence a declaration?" is O(1).
+    #[must_use]
+    pub fn commodity_declaration_spans(&self) -> std::collections::HashSet<Span> {
+        self.directives
+            .iter()
+            .filter(|d| matches!(&d.value, Directive::Commodity(_)))
+            .filter_map(|d| {
+                self.currency_occurrences
+                    .iter()
+                    .find(|o| o.span.start() >= d.span.start() && o.span.end() <= d.span.end())
+                    .map(|o| o.span)
+            })
+            .collect()
+    }
+
+    /// How many times `currency` is used: its occurrences in
+    /// [`Self::currency_occurrences`], less its `commodity` declarations
+    /// ([`Self::commodity_declaration_spans`]).
+    ///
+    /// Every position that yields a currency token counts: amounts (posting
+    /// units, `balance`, `price`), cost specs, `@`/`@@` prices, `open`
+    /// constraint lists, and currency or amount metadata and `custom`
+    /// values. The "Used in" count of the LSP hover and of the WASM editor
+    /// hover (`getHoverInfo`), so the two cannot disagree (#3559).
+    #[must_use]
+    pub fn currency_usage_count(&self, currency: &str) -> usize {
+        let declarations = self.commodity_declaration_spans();
+        self.currency_occurrences
+            .iter()
+            .filter(|o| o.value == currency && !declarations.contains(&o.span))
+            .count()
     }
 
     /// The account token at byte `offset`, if the parser read one there.
@@ -1163,6 +1207,29 @@ mod currency_at {
     //! `BRK.B` whole (#2807).
 
     use super::parse;
+
+    #[test]
+    fn test_currency_usage_count_excludes_only_the_declaration() {
+        // USD: declared (not a use), then a constraint, a cost, a total
+        // price and a balance. EUR: only in the commodity's metadata, which
+        // is a use, not a declaration.
+        let source = r"2024-01-01 commodity USD
+  alias: EUR
+2024-01-01 open Assets:Cash USD
+2024-01-01 open Assets:Broker
+2024-01-02 *
+  Assets:Broker  1 STOCK {10 USD}
+  Assets:Cash   -10 USD @@ 10 USD
+2024-01-03 balance Assets:Cash -10 USD
+";
+        let result = parse(source);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.commodity_declaration_spans().len(), 1);
+        assert_eq!(result.currency_usage_count("USD"), 5);
+        assert_eq!(result.currency_usage_count("EUR"), 1);
+        assert_eq!(result.currency_usage_count("STOCK"), 1);
+        assert_eq!(result.currency_usage_count("GBP"), 0);
+    }
 
     #[test]
     fn test_currency_at_returns_whole_token() {

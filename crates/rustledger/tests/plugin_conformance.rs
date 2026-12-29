@@ -880,9 +880,9 @@ fn native_plugins_without_a_python_twin_match_beancount() {
         // check_drained's balance the day after the close, failing:
         // bean-check reports `expected 0 AAA != accumulated -1 AAA`.
         if plugin == "pedantic"
-            && !out
-                .text
-                .contains("Balance failed for Assets:Cash:Sub: expected 0 AAA, got -1 AAA")
+            && !out.text.contains(
+                "Balance failed for Assets:Cash:Sub: expected 0 AAA, got -1 AAA (1 AAA too little)",
+            )
         {
             mismatches.push(format!("pedantic: no check_drained balance\n{}", out.text));
         }

@@ -235,67 +235,38 @@ fn column_names(columns: &[ColumnInfo]) -> Vec<String> {
     columns.iter().map(|c| c.name.to_string()).collect()
 }
 
-/// The column names of a per-type table (`#transactions`, `#balances`,
-/// `#commodities`, `#events`, `#notes`, `#documents`): `columns`, then the
-/// hidden `_entry_meta` when `location_meta` (see
-/// [`Executor::entry_meta_cell`]).
-fn per_type_column_names(columns: &[ColumnInfo], location_meta: bool) -> Vec<String> {
-    let mut names = column_names(columns);
-    if location_meta {
-        names.push("_entry_meta".to_string());
-    }
-    names
-}
-
 impl Executor<'_> {
-    /// The hidden `_entry_meta` cell of directive `idx`, whose metadata is
-    /// `meta`, on a per-type table: `Some` when the table carries the column
-    /// (`location_meta`), else `None` without resolving any location. A row
-    /// appends it after its visible columns.
+    /// The `meta` cell of directive `idx`, whose metadata is `meta`, on a
+    /// per-type table (`#transactions`, `#balances`, `#notes`, `#events`,
+    /// `#documents`, `#commodities`, `#prices`). Every one of those columns is
+    /// built here, so the rule lives in one place.
     ///
-    /// The column is the directive's metadata with the synthetic `filename` /
-    /// `lineno` keys (`augmented_meta`), which the metadata functions read
-    /// (`eval_meta_on_table_row`): bean-query's `meta('lineno')` on these
-    /// tables reads the entry's full metadata. Their visible `meta` column
-    /// keeps leaving the two keys out, as bean-query's does (#2162), which is
-    /// why this is a second column and not a change to `meta`. Before it,
-    /// `meta('lineno')` and `meta('filename')` were NULL here (#3490).
-    fn entry_meta_cell(
+    /// bean-query's column holds the entry's whole `meta` dict, location
+    /// included: its parser builds every entry's `meta` from `filename` /
+    /// `lineno` and then adds the written keys, so a written `lineno:`
+    /// replaces the location, as [`Self::augmented_meta_map`] lets it. Only its
+    /// renderer leaves `filename`, `lineno` and `__*` keys out of the printed
+    /// cell, which is what [`Value::TableMeta`] carries to every renderer
+    /// (#3517). So `meta['lineno']`, `str(meta)` and DISTINCT read the
+    /// location, while `SELECT meta` prints `{}` for an entry with none of
+    /// its own keys (#2162, #3492).
+    ///
+    /// `location_meta` says whether the query can observe the location keys
+    /// (it names `meta`, or calls a metadata function that may read one,
+    /// which reads this cell too); without it the cell holds the written keys
+    /// only and no location is resolved, which no query can tell apart.
+    fn type_table_meta_cell(
         &self,
         idx: usize,
         meta: &rustledger_core::Metadata,
         location_meta: bool,
-    ) -> Option<Value> {
-        location_meta.then(|| {
-            Self::metadata_to_value(&Self::augmented_meta(meta, self.get_source_location(idx)))
-        })
-    }
-
-    /// The visible `meta` cell of a per-type table (`#transactions`,
-    /// `#balances`, `#notes`, `#events`, `#documents`, `#commodities`,
-    /// `#prices`): the directive's metadata without any key named `filename`
-    /// or `lineno`. Every one of those columns is built here, so the rule
-    /// lives in one place.
-    ///
-    /// bean-query's per-type `meta` columns drop those two keys by name,
-    /// whatever their source. Its parser builds every entry's `meta` from
-    /// `filename` / `lineno` and then adds the written keys, so a `lineno:`
-    /// the directive writes itself replaces the location, and the column then
-    /// drops it like the location (`{}`). rledger keeps the location in spans,
-    /// so the raw map holds only written keys; dropping the names here keeps a
-    /// written `lineno` / `filename` out of the column too (#3492; the
-    /// synthetic keys were never added to it, #2162).
-    ///
-    /// Only this column: `#entries.meta`, `#accounts`' `open` / `close` and
-    /// the metadata functions (`meta('lineno')`, read through the hidden
-    /// `_entry_meta`) keep the keys, a written one winning, as in bean-query.
-    fn type_table_meta_cell(meta: &rustledger_core::Metadata) -> Value {
-        let mut value = Self::metadata_to_value(meta);
-        if let Value::Object(map) = &mut value {
-            map.remove("filename");
-            map.remove("lineno");
-        }
-        value
+    ) -> Value {
+        let map = if location_meta {
+            Self::augmented_meta_map(meta, self.get_source_location(idx))
+        } else {
+            Self::metadata_map(meta)
+        };
+        Value::TableMeta(Box::new(map))
     }
 
     /// Build the #prices table from price directives.
@@ -310,10 +281,11 @@ impl Executor<'_> {
     /// the source or one inserted by a declared plugin (e.g.
     /// `implicit_prices`), matching `bean-query` (issues #1048, #3393).
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]), as on the other per-type tables (#3493).
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]), as on the other per-type tables
+    /// (#3493).
     pub(super) fn build_prices_table(&self, location_meta: bool) -> Table {
-        let columns = per_type_column_names(PRICES_COLUMNS, location_meta);
+        let columns = column_names(PRICES_COLUMNS);
         // `meta` is hidden from `SELECT *`, which bean-query keeps at
         // `date, currency, amount` here, but selectable by name, as on the
         // other per-type tables (#2161, #2181).
@@ -330,7 +302,7 @@ impl Executor<'_> {
             .enumerate()
             .filter_map(|(idx, d)| {
                 if let Directive::Price(p) = d {
-                    Some((p, self.entry_meta_cell(idx, &p.meta, location_meta)))
+                    Some((p, self.type_table_meta_cell(idx, &p.meta, location_meta)))
                 } else {
                     None
                 }
@@ -345,17 +317,14 @@ impl Executor<'_> {
         // (#2166).
         entries.sort_by_key(|(p, _)| p.date);
 
-        for (price, entry_meta) in entries {
-            let mut row = vec![
+        for (price, meta) in entries {
+            let row = vec![
                 Value::Date(price.date),
                 Value::String(price.currency.to_string()),
                 Value::Amount(price.amount.clone()),
-                // User metadata only: bean-query's per-table `meta` columns
-                // exclude `filename` / `lineno`; only `#entries` carries them
-                // (#2162), so this must NOT use `augmented_meta`.
-                Self::type_table_meta_cell(&price.meta),
+                // Location keys hidden when printed (#2162, #3517).
+                meta,
             ];
-            row.extend(entry_meta);
             table.add_row(row);
         }
 
@@ -387,15 +356,15 @@ impl Executor<'_> {
     /// deferred discrepancy source (an embedder that loaded without
     /// validation) runs only then (#2823).
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]), as on the other per-type tables.
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]), as on the other per-type tables.
     pub(super) fn build_balances_table(
         &self,
         reads_discrepancy: bool,
         location_meta: bool,
     ) -> Table {
         let discrepancies = self.balance_discrepancies_for(reads_discrepancy);
-        let columns = per_type_column_names(BALANCES_COLUMNS, location_meta);
+        let columns = column_names(BALANCES_COLUMNS);
         let mut table = Table::new(columns).with_hidden(&["meta"]);
 
         // Collect balance directives from either spanned or unspanned directives
@@ -414,8 +383,7 @@ impl Executor<'_> {
                         b.account.as_ref(),
                         b.amount.clone(),
                         b.tolerance(),
-                        &b.meta,
-                        self.entry_meta_cell(index, &b.meta, location_meta),
+                        self.type_table_meta_cell(index, &b.meta, location_meta),
                     ))
                 } else {
                     None
@@ -455,7 +423,7 @@ impl Executor<'_> {
 
         balances.sort_by_key(|(_, date, ..)| *date);
 
-        for (source, date, account, amount, tolerance, meta, entry_meta) in balances {
+        for (source, date, account, amount, tolerance, meta) in balances {
             let value_key = (
                 date,
                 account.to_string(),
@@ -476,15 +444,14 @@ impl Executor<'_> {
             }
             .cloned()
             .map_or(Value::Null, Value::Amount);
-            let mut row = vec![
+            let row = vec![
                 Value::Date(date),
                 Value::String(account.to_string()),
                 Value::Amount(amount),
                 tolerance.map_or(Value::Null, Value::Number),
                 discrepancy,
-                Self::type_table_meta_cell(meta),
+                meta,
             ];
-            row.extend(entry_meta);
             table.add_row(row);
         }
 
@@ -503,10 +470,10 @@ impl Executor<'_> {
     /// the `Commodity` namedtuple, whose first field is `meta`. Verified
     /// against bean-query rather than inferred (#2154).
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]).
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]).
     pub(super) fn build_commodities_table(&self, location_meta: bool) -> Table {
-        let columns = per_type_column_names(COMMODITIES_COLUMNS, location_meta);
+        let columns = column_names(COMMODITIES_COLUMNS);
         let mut table = Table::new(columns);
 
         // Collect commodity directives from either spanned or unspanned directives
@@ -518,8 +485,7 @@ impl Executor<'_> {
                     Some((
                         c.date,
                         c.currency.as_ref(),
-                        &c.meta,
-                        self.entry_meta_cell(idx, &c.meta, location_meta),
+                        self.type_table_meta_cell(idx, &c.meta, location_meta),
                     ))
                 } else {
                     None
@@ -546,13 +512,8 @@ impl Executor<'_> {
         // together, which is stable under that edit. Divergence by choice.
         commodities.sort_by_key(|(date, ..)| *date);
 
-        for (date, name, meta, entry_meta) in commodities {
-            let mut row = vec![
-                Self::type_table_meta_cell(meta),
-                Value::Date(date),
-                Value::String(name.to_string()),
-            ];
-            row.extend(entry_meta);
+        for (date, name, meta) in commodities {
+            let row = vec![meta, Value::Date(date), Value::String(name.to_string())];
             table.add_row(row);
         }
 
@@ -567,10 +528,10 @@ impl Executor<'_> {
     /// - description: The event value/description
     /// - meta: The directive's metadata (hidden from `SELECT *`)
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]).
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]).
     pub(super) fn build_events_table(&self, location_meta: bool) -> Table {
-        let columns = per_type_column_names(EVENTS_COLUMNS, location_meta);
+        let columns = column_names(EVENTS_COLUMNS);
         let mut table = Table::new(columns).with_hidden(&["meta"]);
 
         // Collect event directives
@@ -583,8 +544,7 @@ impl Executor<'_> {
                         e.date,
                         e.event_type.as_str(),
                         e.value.as_str(),
-                        &e.meta,
-                        self.entry_meta_cell(idx, &e.meta, location_meta),
+                        self.type_table_meta_cell(idx, &e.meta, location_meta),
                     ))
                 } else {
                     None
@@ -611,14 +571,13 @@ impl Executor<'_> {
         // together, which is stable under that edit. Divergence by choice.
         events.sort_by_key(|(date, ..)| *date);
 
-        for (date, event_type, description, meta, entry_meta) in events {
-            let mut row = vec![
+        for (date, event_type, description, meta) in events {
+            let row = vec![
                 Value::Date(date),
                 Value::String(event_type.to_string()),
                 Value::String(description.to_string()),
-                Self::type_table_meta_cell(meta),
+                meta,
             ];
-            row.extend(entry_meta);
             table.add_row(row);
         }
 
@@ -640,10 +599,10 @@ impl Executor<'_> {
     /// fields to hold them and the parser discarded them -- a column census
     /// could not see that, since the columns were simply absent.
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]).
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]).
     pub(super) fn build_notes_table(&self, location_meta: bool) -> Table {
-        let columns = per_type_column_names(NOTES_COLUMNS, location_meta);
+        let columns = column_names(NOTES_COLUMNS);
         let mut table = Table::new(columns).with_hidden(&["meta"]);
 
         // Collect note directives
@@ -658,8 +617,7 @@ impl Executor<'_> {
                         n.comment.as_str(),
                         &n.tags,
                         &n.links,
-                        &n.meta,
-                        self.entry_meta_cell(idx, &n.meta, location_meta),
+                        self.type_table_meta_cell(idx, &n.meta, location_meta),
                     ))
                 } else {
                     None
@@ -686,18 +644,17 @@ impl Executor<'_> {
         // together, which is stable under that edit. Divergence by choice.
         notes.sort_by_key(|(date, ..)| *date);
 
-        for (date, account, comment, tags, links, meta, entry_meta) in notes {
+        for (date, account, comment, tags, links, meta) in notes {
             let tags_vec: Vec<String> = tags.iter().map(ToString::to_string).collect();
             let links_vec: Vec<String> = links.iter().map(ToString::to_string).collect();
-            let mut row = vec![
+            let row = vec![
                 Value::Date(date),
                 Value::String(account.to_string()),
                 Value::String(comment.to_string()),
                 Value::StringSet(tags_vec),
                 Value::StringSet(links_vec),
-                Self::type_table_meta_cell(meta),
+                meta,
             ];
-            row.extend(entry_meta);
             table.add_row(row);
         }
 
@@ -714,10 +671,10 @@ impl Executor<'_> {
     /// - links: The document links (as a set)
     /// - meta: The directive's metadata (hidden from `SELECT *`)
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]).
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]).
     pub(super) fn build_documents_table(&self, location_meta: bool) -> Table {
-        let columns = per_type_column_names(DOCUMENTS_COLUMNS, location_meta);
+        let columns = column_names(DOCUMENTS_COLUMNS);
         let mut table = Table::new(columns).with_hidden(&["meta"]);
 
         // Collect document directives
@@ -732,8 +689,7 @@ impl Executor<'_> {
                         doc.path.as_str(),
                         &doc.tags,
                         &doc.links,
-                        &doc.meta,
-                        self.entry_meta_cell(idx, &doc.meta, location_meta),
+                        self.type_table_meta_cell(idx, &doc.meta, location_meta),
                     ))
                 } else {
                     None
@@ -760,18 +716,17 @@ impl Executor<'_> {
         // together, which is stable under that edit. Divergence by choice.
         documents.sort_by_key(|(date, ..)| *date);
 
-        for (date, account, filename, tags, links, meta, entry_meta) in documents {
+        for (date, account, filename, tags, links, meta) in documents {
             let tags_vec: Vec<String> = tags.iter().map(ToString::to_string).collect();
             let links_vec: Vec<String> = links.iter().map(ToString::to_string).collect();
-            let mut row = vec![
+            let row = vec![
                 Value::Date(date),
                 Value::String(account.to_string()),
                 Value::String(filename.to_string()),
                 Value::StringSet(tags_vec),
                 Value::StringSet(links_vec),
-                Self::type_table_meta_cell(meta),
+                meta,
             ];
-            row.extend(entry_meta);
             table.add_row(row);
         }
 
@@ -922,10 +877,10 @@ impl Executor<'_> {
     /// - accounts: Set of accounts involved in the transaction
     /// - meta: The transaction's metadata (hidden from `SELECT *`)
     ///
-    /// `location_meta` adds the hidden `_entry_meta` column
-    /// ([`Self::entry_meta_cell`]).
+    /// `location_meta` puts the location in `meta`
+    /// ([`Self::type_table_meta_cell`]).
     pub(super) fn build_transactions_table(&self, location_meta: bool) -> Table {
-        let columns = per_type_column_names(TRANSACTIONS_COLUMNS, location_meta);
+        let columns = column_names(TRANSACTIONS_COLUMNS);
         // `meta` is hidden from `SELECT *`, which bean-query keeps at seven
         // columns here, but selectable by name -- the last of #2154's
         // eleven, and the same split #2161 established for the other five
@@ -938,7 +893,10 @@ impl Executor<'_> {
             .enumerate()
             .filter_map(|(idx, d)| {
                 if let Directive::Transaction(txn) = d {
-                    Some((txn, self.entry_meta_cell(idx, &txn.meta, location_meta)))
+                    Some((
+                        txn,
+                        self.type_table_meta_cell(idx, &txn.meta, location_meta),
+                    ))
                 } else {
                     None
                 }
@@ -948,12 +906,12 @@ impl Executor<'_> {
         // Sort by date for consistent output
         transactions.sort_by_key(|(t, _)| t.date);
 
-        for (txn, entry_meta) in transactions {
+        for (txn, meta) in transactions {
             let tags: Vec<String> = txn.tags().iter().map(ToString::to_string).collect();
             let links: Vec<String> = txn.links().iter().map(ToString::to_string).collect();
             let accounts = TxnAccounts::of(txn).accounts();
 
-            let mut row = vec![
+            let row = vec![
                 Value::Date(txn.date),
                 Value::String(txn.flag.to_string()),
                 txn.payee
@@ -963,11 +921,8 @@ impl Executor<'_> {
                 Value::StringSet(tags),
                 Value::StringSet(links),
                 Value::StringSet(accounts),
-                // User metadata only. bean-query's per-table `meta` columns
-                // exclude `filename` / `lineno`; only `#entries` carries them
-                // (#2162), so this must NOT use `augmented_meta`. The
-                // location keys the metadata functions read live in the
-                // hidden `_entry_meta` instead (#3490).
+                // Location keys hidden when printed (#2162, #3517); see
+                // `type_table_meta_cell`.
                 //
                 // Built unconditionally, like the other five per-table `meta`
                 // columns. Measured before leaving it that way: on a ledger
@@ -978,9 +933,8 @@ impl Executor<'_> {
                 // far from the 40% that justified gating `#postings` in
                 // #2169, so the projection machinery is not worth the review
                 // surface here.
-                Self::type_table_meta_cell(&txn.meta),
+                meta,
             ];
-            row.extend(entry_meta);
             table.add_row(row);
         }
 
@@ -1356,7 +1310,11 @@ impl Executor<'_> {
             let day = Value::Integer(i64::from(txn.date.day()));
 
             // Per-posting source location (the posting's own span), falling back
-            // to the transaction's when the posting has no real span.
+            // to the transaction's when the posting has no real span. The same
+            // fallback as the default source's `resolved_source_location`, and
+            // the same deliberate difference from bean-query (#3495): a
+            // plugin-created posting gets the transaction's location where
+            // bean-query gives NULL.
             let posting_loc = self
                 .span_source_location(posting.file_id, posting.span.start())
                 .or_else(|| source_loc.cloned());

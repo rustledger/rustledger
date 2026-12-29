@@ -232,7 +232,7 @@ fn test_distinct_amount_merges_scales_unlike_bean_query() {
 /// its `GROUP BY meta('kk')` puts a `kk: TRUE` and a `kk: 1` in one group
 /// of two (`True,2`), while its DISTINCT keeps both (`True`, `1`). Here a
 /// boolean is never the same value as a number, in either (see
-/// `Value::same_value`; compatibility.md Q-27).
+/// `Value::same_value`; compatibility.md Q-28).
 #[test]
 fn test_true_and_one_stay_apart_unlike_bean_query_group_by() {
     const FLAGS: &str = r#"

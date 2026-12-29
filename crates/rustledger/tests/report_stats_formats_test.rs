@@ -57,7 +57,8 @@ fn report_stats_json_includes_counts_and_transaction_dates() {
             "transactions": 1,
             "postings": 2,
             "accounts": 2,
-            "commodities": 0,
+            "commodities_declared": 0,
+            "currencies_used": 1,
             "balance_assertions": 0,
             "prices": 0,
             "pads": 0,
@@ -98,7 +99,8 @@ fn report_stats_json_and_csv_share_one_key_order() {
             "transactions",
             "postings",
             "accounts",
-            "commodities",
+            "commodities_declared",
+            "currencies_used",
             "balance_assertions",
             "prices",
             "pads",
@@ -126,7 +128,8 @@ fn report_stats_csv_has_key_value_rows_and_empty_dates_without_transactions() {
 transactions,0\n\
 postings,0\n\
 accounts,1\n\
-commodities,0\n\
+commodities_declared,0\n\
+currencies_used,1\n\
 balance_assertions,0\n\
 prices,0\n\
 pads,0\n\
@@ -154,7 +157,7 @@ fn report_stats_json_uses_null_dates_for_one_line_ledger_without_transactions() 
 }
 
 #[test]
-fn report_stats_text_remains_unchanged() {
+fn report_stats_text_lists_declared_commodities_and_used_currencies() {
     let file = write_ledger(EMPTY_LEDGER);
     let output = run_rledger(file.path(), "text");
 
@@ -163,35 +166,23 @@ fn report_stats_text_remains_unchanged() {
         format!(
             concat!(
                 "Ledger Statistics\n{}\n\nFile: {}\n\nDate Range:\n\nDirectives:\n",
-                "  Transactions:       {:>6}\n",
-                "  Postings:           {:>6}\n",
-                "  Accounts:           {:>6}\n",
-                "  Commodities:        {:>6}\n",
-                "  Balance Assertions: {:>6}\n",
-                "  Prices:             {:>6}\n",
-                "  Pads:               {:>6}\n",
-                "  Events:             {:>6}\n",
-                "  Notes:              {:>6}\n",
-                "  Documents:          {:>6}\n",
-                "  Queries:            {:>6}\n",
-                "  Custom:             {:>6}\n",
-                "\nTotal Directives:     {:>6}\n"
+                "  Transactions:              0\n",
+                "  Postings:                  0\n",
+                "  Accounts:                  1\n",
+                "  Commodities declared:      0\n",
+                "  Currencies used:           1\n",
+                "  Balance Assertions:        0\n",
+                "  Prices:                    0\n",
+                "  Pads:                      0\n",
+                "  Events:                    0\n",
+                "  Notes:                     0\n",
+                "  Documents:                 0\n",
+                "  Queries:                   0\n",
+                "  Custom:                    0\n",
+                "\nTotal Directives:            1\n"
             ),
             "=".repeat(40),
             file.path().display(),
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1
         )
     );
 }

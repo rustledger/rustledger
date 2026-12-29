@@ -1137,7 +1137,7 @@ impl Loader {
         self.include_stack_set.insert(path_buf.clone());
         self.include_stack
             .push((path_buf.clone(), opened.to_path_buf()));
-        self.loaded_files.insert(path_buf.clone(), fid_u16);
+        self.loaded_files.insert(path_buf, fid_u16);
 
         // Collect parse errors
         if !result.errors.is_empty() {

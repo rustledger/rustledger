@@ -184,8 +184,7 @@ impl Ctx<'_> {
         } else {
             self.source_map
                 .get(file_id as usize)
-                .map(|f| f.dir().join(path))
-                .unwrap_or_else(|| path.to_path_buf())
+                .map_or_else(|| path.to_path_buf(), |f| f.dir().join(path))
         };
         let mut folded = PathBuf::new();
         for c in joined.components() {

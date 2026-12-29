@@ -417,6 +417,7 @@ fn check_resolvers_agree_with_the_loader(symlinked: bool) {
         &params,
         &source,
         &rustledger_parser::parse(&source),
+        None,
         rustledger_lsp::handlers::utils::PositionEncoding::Utf16,
     )
     .expect("links");

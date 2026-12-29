@@ -3,22 +3,32 @@
 //! Provides clickable links for:
 //! - `include` directive paths
 //! - `document` directive paths
+//! - the string value of every metadata entry whose key starts with
+//!   `document`, on any directive or posting, resolved as Fava's
+//!   `statement_path` resolves it (#3483)
 //!
 //! Supports resolve for lazy-loading targets and verifying file existence.
 
 use lsp_types::{DocumentLink, DocumentLinkParams, Range, Uri};
-use rustledger_core::Directive;
+use rustledger_core::{Directive, MetaValue};
 use rustledger_loader::{DiskFileSystem, FileSystem};
-use rustledger_parser::ParseResult;
+use rustledger_parser::cst::ast::{AstNode, AstToken, MetaEntry, Posting};
+use rustledger_parser::{ParseResult, Spanned, SyntaxKind};
 use std::path::{Path, PathBuf};
 
 use super::utils::{LineIndex, PositionEncoding};
 
 /// Handle a document links request.
+///
+/// `ledger` is the loaded ledger's directives, when one is loaded
+/// (`rustledger.journalFile`, or a root found at startup): the `document`
+/// entries a bare filename in `document:` metadata is looked up in. Without
+/// it the lookup uses the open file's own `document` directives.
 pub fn handle_document_links(
     params: &DocumentLinkParams,
     source: &str,
     parse_result: &ParseResult,
+    ledger: Option<&[Spanned<Directive>]>,
     encoding: PositionEncoding,
 ) -> Option<Vec<DocumentLink>> {
     let mut links = Vec::new();
@@ -43,6 +53,14 @@ pub fn handle_document_links(
             }
         }
     }
+
+    // `document:` metadata values, linked as Fava links them (#3483).
+    links.extend(metadata_document_links(
+        &line_index,
+        parse_result,
+        ledger,
+        base_uri,
+    ));
 
     // Also look for include directives in comments/options
     // (includes are typically parsed as options, not directives)
@@ -77,10 +95,23 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             .and_then(|p| p.parent().map(Path::to_path_buf));
         let kind = data.get("kind").and_then(|v| v.as_str()).unwrap_or("file");
 
+        // A bare filename in `document:` metadata that named a ledger
+        // `document` entry carries that entry's file, found when the link was
+        // made (`metadata_document_links`), and how many entries matched.
+        let looked_up: Option<PathBuf> = data
+            .get("target_uri")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<Uri>().ok())
+            .and_then(|u| crate::uri_to_path(&u).ok())
+            .map(crate::AbsPathBuf::into_path_buf);
+        let matches = data.get("matches").and_then(serde_json::Value::as_u64);
+
         // Resolve the path. A `document` path through the loader's own
         // resolver, so the link names the file the loaded entry names
         // (#3519); an `include` as the loader joins it.
-        let resolved_path = if kind == "document" {
+        let resolved_path = if looked_up.is_some() {
+            looked_up
+        } else if kind == "document" {
             resolve_document_target(path, base_dir.as_deref())
         } else {
             resolve_full_path(path, base_dir.as_deref())
@@ -184,7 +215,13 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
         } else if exists {
             match kind {
                 "include" => format!("Open included file: {}", path),
-                "document" => format!("Open document: {}", path),
+                "document" => match matches {
+                    Some(n) if n > 1 => format!(
+                        "Open document: {} (the first of {} matching documents)",
+                        path, n
+                    ),
+                    _ => format!("Open document: {}", path),
+                },
                 _ => format!("Open {}", path),
             }
         } else {
@@ -242,6 +279,210 @@ fn resolve_document_target(path: &str, base_dir: Option<&Path>) -> Option<PathBu
         rustledger_loader::resolve_document_path(&DiskFileSystem, base, path)
             .map_or_else(|| base.join(path), PathBuf::from),
     )
+}
+
+/// The metadata keys Fava links to a file: every key starting with this
+/// (`key.startswith('document')` in its journal template, which links the
+/// value to `statement_path`).
+const DOCUMENT_META_PREFIX: &str = "document";
+
+/// A link over the string contents of every metadata entry in the file whose
+/// key starts with [`DOCUMENT_META_PREFIX`] and whose value is a string, on a
+/// directive or a posting (#3483).
+///
+/// The target follows Fava's `statement_path`, so the editor opens the file
+/// Fava (and rustfava) opens:
+///
+/// 1. A path, absolute or relative to the file holding the entry, links to
+///    that path, resolved as a `document` directive's path is
+///    ([`resolve_document_target`], the loader's resolver). The resolve phase
+///    checks it exists, as for a `document` directive.
+/// 2. A bare filename (no directory component, as Fava's
+///    `document_path.name == value` requires) links to the first `document`
+///    entry, in ledger order, whose path is the value resolved as in 1, or
+///    whose account is one of the entry's accounts and whose filename is the
+///    value. The entry's accounts are Fava's `get_entry_accounts`: a
+///    transaction's posting accounts, a pad's two accounts, a custom
+///    directive's account values, another directive's account; for posting
+///    metadata, the posting's account. With several matches the tooltip says
+///    how many. With none it falls back to 1, so the resolve phase reports
+///    "File not found" unless the file is there.
+fn metadata_document_links(
+    line_index: &LineIndex<'_>,
+    parse_result: &ParseResult,
+    ledger: Option<&[Spanned<Directive>]>,
+    base_uri: &Uri,
+) -> Vec<DocumentLink> {
+    let cst = parse_result.syntax_node();
+    // CST offsets exclude a leading BOM; directive spans and `line_index`
+    // count it (see `selection_range`).
+    let bom = if parse_result.has_leading_bom { 3 } else { 0 };
+    let mut links = Vec::new();
+    let mut documents: Option<Vec<(PathBuf, String)>> = None;
+    let base_dir: Option<PathBuf> = crate::uri_to_path(base_uri)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+
+    for node in cst
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::META_ENTRY)
+    {
+        let Some(entry) = MetaEntry::cast(node.clone()) else {
+            continue;
+        };
+        let Some(key) = entry.key() else {
+            continue;
+        };
+        if !key.text_without_colon().starts_with(DOCUMENT_META_PREFIX) {
+            continue;
+        }
+        let Some(string) = entry.value_string() else {
+            continue;
+        };
+        let Some(value) = string.text_decoded() else {
+            continue;
+        };
+        let range = string.syntax().text_range();
+        let start = usize::from(range.start()) + bom;
+        let end = usize::from(range.end()) + bom;
+        // Inside the quotes.
+        let (start_line, start_char) = line_index.offset_to_position(start + 1);
+        let (end_line, end_char) = line_index.offset_to_position(end.saturating_sub(1));
+
+        let mut data = serde_json::json!({
+            "path": value,
+            "base_uri": base_uri.as_str(),
+            "kind": "document",
+        });
+        if is_bare_filename(&value) {
+            let documents = documents
+                .get_or_insert_with(|| ledger_documents(ledger, parse_result, base_dir.as_deref()));
+            let accounts = entry_accounts(&node, parse_result, start);
+            let full_path = resolve_document_target(&value, base_dir.as_deref());
+            let mut matches = documents.iter().filter(|(path, account)| {
+                full_path.as_deref() == Some(path.as_path())
+                    || (accounts.iter().any(|a| a == account)
+                        && path.file_name() == Some(std::ffi::OsStr::new(&value)))
+            });
+            if let Some((first, _)) = matches.next() {
+                let count = 1 + matches.count();
+                match crate::path_to_uri(first) {
+                    Ok(uri) => {
+                        data["target_uri"] = uri.as_str().into();
+                        data["matches"] = count.into();
+                    }
+                    Err(e) => {
+                        tracing::warn!("document link: no file URI for {}: {e}", first.display())
+                    }
+                }
+            }
+        }
+
+        links.push(DocumentLink {
+            range: Range {
+                start: lsp_types::Position::new(start_line, start_char),
+                end: lsp_types::Position::new(end_line, end_char),
+            },
+            target: None,  // Resolved lazily
+            tooltip: None, // Resolved lazily
+            data: Some(data),
+        });
+    }
+    links
+}
+
+/// Whether `value` is a bare filename: its own last component, as Fava's
+/// `Path(document.filename).name == value` asks. `./r.pdf` and `a/r.pdf`
+/// are not.
+fn is_bare_filename(value: &str) -> bool {
+    Path::new(value).file_name() == Some(std::ffi::OsStr::new(value))
+}
+
+/// The `(path, account)` of every `document` a bare filename is looked up
+/// in, in order: the loaded ledger's (paths already resolved by the loader),
+/// else this file's own, resolved as the loader resolves them.
+fn ledger_documents(
+    ledger: Option<&[Spanned<Directive>]>,
+    parse_result: &ParseResult,
+    base_dir: Option<&Path>,
+) -> Vec<(PathBuf, String)> {
+    let documents = |directives: &[Spanned<Directive>], resolve: bool| {
+        directives
+            .iter()
+            .filter_map(|d| match &d.value {
+                Directive::Document(doc) => {
+                    let path = if resolve {
+                        resolve_document_target(&doc.path, base_dir)?
+                    } else {
+                        PathBuf::from(&doc.path)
+                    };
+                    Some((path, doc.account.to_string()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    match ledger {
+        Some(directives) => documents(directives, false),
+        None => documents(&parse_result.directives, true),
+    }
+}
+
+/// The accounts a bare filename in the metadata entry `node` (at source
+/// offset `offset`) is matched against, as Fava's `statement_path` takes
+/// them: the posting's account for posting metadata, else
+/// `get_entry_accounts` of the directive holding it.
+fn entry_accounts(
+    node: &rustledger_parser::SyntaxNode,
+    parse_result: &ParseResult,
+    offset: usize,
+) -> Vec<String> {
+    // Posting metadata: inside the posting, or after it in the transaction.
+    let posting = node
+        .ancestors()
+        .skip(1)
+        .find(|n| n.kind() == SyntaxKind::POSTING)
+        .or_else(|| {
+            std::iter::successors(
+                node.prev_sibling(),
+                rustledger_parser::SyntaxNode::prev_sibling,
+            )
+            .find(|n| n.kind() == SyntaxKind::POSTING)
+        });
+    if let Some(posting) = posting {
+        return Posting::cast(posting)
+            .and_then(|p| p.account())
+            .map(|a| vec![a.syntax().text().to_string()])
+            .unwrap_or_default();
+    }
+    let Some(directive) = parse_result
+        .directives
+        .iter()
+        .find(|d| d.span.start() <= offset && offset < d.span.end())
+    else {
+        return Vec::new();
+    };
+    match &directive.value {
+        Directive::Transaction(txn) => txn.postings.iter().map(|p| p.account.to_string()).collect(),
+        Directive::Pad(pad) => vec![pad.account.to_string(), pad.source_account.to_string()],
+        Directive::Custom(custom) => custom
+            .values
+            .iter()
+            .filter_map(|v| match v {
+                MetaValue::Account(a) => Some(a.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Directive::Open(d) => vec![d.account.to_string()],
+        Directive::Close(d) => vec![d.account.to_string()],
+        Directive::Balance(d) => vec![d.account.to_string()],
+        Directive::Note(d) => vec![d.account.to_string()],
+        Directive::Document(d) => vec![d.account.to_string()],
+        Directive::Commodity(_)
+        | Directive::Price(_)
+        | Directive::Event(_)
+        | Directive::Query(_) => Vec::new(),
+    }
 }
 
 /// Create a document link for a path found in source.
@@ -396,7 +637,7 @@ mod tests {
             partial_result_params: Default::default(),
         };
         let links =
-            handle_document_links(&params, source, &result, PositionEncoding::Utf16).unwrap();
+            handle_document_links(&params, source, &result, None, PositionEncoding::Utf16).unwrap();
         let link = &links[0];
         // The opening quote sits at UTF-16 col 32 (`Café` is 4 units, not 5
         // bytes), so the path starts at col 33; `réçu.pdf` is 8 UTF-16 units →
@@ -877,7 +1118,7 @@ mod uri_resolution_tests {
             work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
             partial_result_params: lsp_types::PartialResultParams::default(),
         };
-        let links = handle_document_links(&params, source, &parse, PositionEncoding::Utf16)
+        let links = handle_document_links(&params, source, &parse, None, PositionEncoding::Utf16)
             .expect("a document link");
         assert_eq!(links.len(), 1, "{links:?}");
 
@@ -894,5 +1135,338 @@ mod uri_resolution_tests {
         assert!(!target.contains(' '), "raw space in a URI: {target}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `document:` metadata links (#3483), each rule of `statement_path`.
+    mod document_metadata {
+        use super::*;
+
+        /// One link the file at `dir/main.beancount` holding `source` gets,
+        /// resolved: the text it covers, where it points, and its tooltip.
+        #[derive(Debug, PartialEq)]
+        struct Resolved {
+            text: String,
+            target: Option<PathBuf>,
+            tooltip: String,
+        }
+
+        /// The `document:` metadata links of `source` (the `document`
+        /// directive links left out), resolved, with `ledger` loaded.
+        fn meta_links(
+            dir: &Path,
+            source: &str,
+            ledger: Option<&[Spanned<Directive>]>,
+        ) -> Vec<Resolved> {
+            let parse = rustledger_parser::parse(source);
+            let params = DocumentLinkParams {
+                text_document: lsp_types::TextDocumentIdentifier {
+                    uri: crate::path_to_uri(&dir.join("main.beancount")).unwrap(),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            let line_index = LineIndex::new(source, PositionEncoding::Utf16);
+            handle_document_links(&params, source, &parse, ledger, PositionEncoding::Utf16)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|link| {
+                    let line = line_index.line_text(link.range.start.line)?;
+                    // A `document` directive's own link is not metadata.
+                    if line.contains(" document ") {
+                        return None;
+                    }
+                    let start = line_index
+                        .position_to_offset(link.range.start.line, link.range.start.character)?;
+                    let end = line_index
+                        .position_to_offset(link.range.end.line, link.range.end.character)?;
+                    let text = source[start..end].to_string();
+                    let resolved = handle_document_link_resolve(link);
+                    Some(Resolved {
+                        text,
+                        // Canonical when the file exists, to compare with
+                        // `canonical` (a `\\?\` path on Windows).
+                        target: resolved.target.map(|u| {
+                            let p = crate::uri_to_path(&u).unwrap().into_path_buf();
+                            p.canonicalize().unwrap_or(p)
+                        }),
+                        tooltip: resolved.tooltip.unwrap_or_default(),
+                    })
+                })
+                .collect()
+        }
+
+        /// `path` as the contents of a beancount string: a backslash (a
+        /// Windows separator) escaped.
+        fn quoted(path: &Path) -> String {
+            path.display().to_string().replace('\\', "\\\\")
+        }
+
+        /// A temporary ledger directory holding `files` (empty PDFs).
+        fn ledger_dir(files: &[&str]) -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            for file in files {
+                let path = dir.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "%PDF").unwrap();
+            }
+            dir
+        }
+
+        fn canonical(path: &Path) -> Option<PathBuf> {
+            Some(path.canonicalize().unwrap())
+        }
+
+        /// Rule 1: a path relative to the file links to that file, on a
+        /// transaction and on a posting; the link covers the string's
+        /// contents.
+        #[test]
+        fn test_metadata_links_a_relative_path_on_a_transaction_and_a_posting() {
+            let dir = ledger_dir(&["docs/inv.pdf", "docs/receipt.pdf"]);
+            let source = "2026-11-04 * \"Acme\" \"October services\"\n  \
+                          document: \"docs/inv.pdf\"\n  \
+                          Assets:Receivable   1000.00 USD\n    \
+                          document-receipt: \"docs/receipt.pdf\"\n  \
+                          Income:Sales\n";
+            assert_eq!(
+                meta_links(dir.path(), source, None),
+                [
+                    Resolved {
+                        text: "docs/inv.pdf".into(),
+                        target: canonical(&dir.path().join("docs/inv.pdf")),
+                        tooltip: "Open document: docs/inv.pdf".into(),
+                    },
+                    Resolved {
+                        text: "docs/receipt.pdf".into(),
+                        target: canonical(&dir.path().join("docs/receipt.pdf")),
+                        tooltip: "Open document: docs/receipt.pdf".into(),
+                    },
+                ]
+            );
+        }
+
+        /// Rule 1 for an absolute path, and on a directive other than a
+        /// transaction (Fava renders every entry's metadata). A path that is
+        /// not there is still linked, with the directive links' tooltip.
+        #[test]
+        fn test_metadata_links_an_absolute_path_and_a_missing_one() {
+            let dir = ledger_dir(&["docs/a.pdf"]);
+            let abs = dir.path().join("docs/a.pdf");
+            let source = format!(
+                "2026-01-01 open Assets:Cash\n  document: \"{}\"\n\
+                 2026-01-02 note Assets:Cash \"n\"\n  document: \"docs/gone.pdf\"\n",
+                quoted(&abs)
+            );
+            assert_eq!(
+                meta_links(dir.path(), &source, None),
+                [
+                    Resolved {
+                        text: quoted(&abs),
+                        target: canonical(&abs),
+                        tooltip: format!("Open document: {}", abs.display()),
+                    },
+                    Resolved {
+                        text: "docs/gone.pdf".into(),
+                        target: Some(dir.path().join("docs/gone.pdf")),
+                        tooltip: "⚠ File not found: docs/gone.pdf".into(),
+                    },
+                ]
+            );
+        }
+
+        /// Only a key starting with `document` whose value is a string.
+        #[test]
+        fn test_metadata_links_only_document_keys_with_string_values() {
+            let dir = ledger_dir(&["docs/a.pdf"]);
+            let source = "2026-11-04 * \"x\"\n  \
+                          invoice: \"docs/a.pdf\"\n  \
+                          mydocument: \"docs/a.pdf\"\n  \
+                          document-n: 12\n  \
+                          document2: \"docs/a.pdf\"\n  \
+                          Assets:Cash   1 USD\n  \
+                          Income:Sales\n";
+            let links = meta_links(dir.path(), source, None);
+            assert_eq!(links.len(), 1, "{links:?}");
+            assert_eq!(links[0].text, "docs/a.pdf");
+        }
+
+        /// Rule 2: a bare filename links to the ledger's `document` entry
+        /// with that filename on one of the transaction's posting accounts,
+        /// wherever that file is (here a `documents/` tree beside the
+        /// ledger, as `option "documents"` discovers it).
+        #[test]
+        fn test_metadata_links_a_bare_filename_to_the_ledger_document() {
+            let dir = ledger_dir(&["documents/Assets/Receivable/2026-11-04 - Invoice - Acme.pdf"]);
+            let file = dir
+                .path()
+                .join("documents/Assets/Receivable/2026-11-04 - Invoice - Acme.pdf");
+            let ledger = rustledger_parser::parse(&format!(
+                "2026-11-04 document Assets:Receivable \"{}\"\n",
+                quoted(&file)
+            ))
+            .directives;
+            let source = "2026-11-04 * \"Acme\" \"October services\"\n  \
+                          document: \"2026-11-04 - Invoice - Acme.pdf\"\n  \
+                          Assets:Receivable   1000.00 USD\n  \
+                          Income:Sales\n";
+            assert_eq!(
+                meta_links(dir.path(), source, Some(&ledger)),
+                [Resolved {
+                    text: "2026-11-04 - Invoice - Acme.pdf".into(),
+                    target: canonical(&file),
+                    tooltip: "Open document: 2026-11-04 - Invoice - Acme.pdf".into(),
+                }]
+            );
+        }
+
+        /// Several matches: the first in ledger order, and the tooltip says
+        /// how many.
+        #[test]
+        fn test_metadata_bare_filename_with_several_matches_takes_the_first() {
+            let dir = ledger_dir(&["a/r.pdf", "b/r.pdf"]);
+            let ledger = rustledger_parser::parse(&format!(
+                "2026-01-01 document Assets:Cash \"{}\"\n\
+                 2026-01-02 document Expenses:Food \"{}\"\n",
+                quoted(&dir.path().join("a/r.pdf")),
+                quoted(&dir.path().join("b/r.pdf"))
+            ))
+            .directives;
+            let source = "2026-11-04 * \"x\"\n  \
+                          document: \"r.pdf\"\n  \
+                          Assets:Cash   -1 USD\n  \
+                          Expenses:Food\n";
+            assert_eq!(
+                meta_links(dir.path(), source, Some(&ledger)),
+                [Resolved {
+                    text: "r.pdf".into(),
+                    target: canonical(&dir.path().join("a/r.pdf")),
+                    tooltip: "Open document: r.pdf (the first of 2 matching documents)".into(),
+                }]
+            );
+        }
+
+        /// No match: a document on another account is not one, and the link
+        /// falls back to rule 1, the file beside the ledger, which is not
+        /// there: "File not found", as for a `document` directive.
+        #[test]
+        fn test_metadata_bare_filename_with_no_match_is_not_found() {
+            let dir = ledger_dir(&["a/r.pdf"]);
+            let ledger = rustledger_parser::parse(&format!(
+                "2026-01-01 document Liabilities:Card \"{}\"\n",
+                quoted(&dir.path().join("a/r.pdf"))
+            ))
+            .directives;
+            let source = "2026-11-04 * \"x\"\n  \
+                          document: \"r.pdf\"\n  \
+                          Assets:Cash   -1 USD\n  \
+                          Expenses:Food\n";
+            assert_eq!(
+                meta_links(dir.path(), source, Some(&ledger)),
+                [Resolved {
+                    text: "r.pdf".into(),
+                    target: Some(dir.path().join("r.pdf")),
+                    tooltip: "⚠ File not found: r.pdf".into(),
+                }]
+            );
+        }
+
+        /// Fava's other match: a `document` entry whose path IS the value
+        /// resolved next to the file matches whatever its account.
+        #[test]
+        fn test_metadata_bare_filename_matches_a_document_at_its_full_path() {
+            let dir = ledger_dir(&["r.pdf"]);
+            let ledger = rustledger_parser::parse(&format!(
+                "2026-01-01 document Liabilities:Card \"{}\"\n",
+                quoted(&dir.path().join("r.pdf"))
+            ))
+            .directives;
+            let source = "2026-11-04 * \"x\"\n  \
+                          document: \"r.pdf\"\n  \
+                          Assets:Cash   -1 USD\n  \
+                          Expenses:Food\n";
+            let links = meta_links(dir.path(), source, Some(&ledger));
+            assert_eq!(links.len(), 1, "{links:?}");
+            assert_eq!(links[0].target, canonical(&dir.path().join("r.pdf")));
+            assert_eq!(links[0].tooltip, "Open document: r.pdf");
+        }
+
+        /// Posting metadata matches the posting's own account only, as
+        /// Fava's `accounts = {posting.account}`; directive metadata on an
+        /// `open` matches the opened account.
+        #[test]
+        fn test_metadata_bare_filename_on_a_posting_uses_its_account() {
+            let dir = ledger_dir(&["a/r.pdf"]);
+            let file = dir.path().join("a/r.pdf");
+            let ledger = rustledger_parser::parse(&format!(
+                "2026-01-01 document Assets:Cash \"{}\"\n",
+                quoted(&file)
+            ))
+            .directives;
+            let source = "2026-01-01 open Assets:Cash\n  document: \"r.pdf\"\n\
+                          2026-11-04 * \"x\"\n  \
+                          Expenses:Food   1 USD\n    \
+                          document: \"r.pdf\"\n  \
+                          Assets:Cash\n    \
+                          document: \"r.pdf\"\n";
+            let targets: Vec<_> = meta_links(dir.path(), source, Some(&ledger))
+                .into_iter()
+                .map(|l| l.target)
+                .collect();
+            assert_eq!(
+                targets,
+                [
+                    canonical(&file),
+                    Some(dir.path().join("r.pdf")),
+                    canonical(&file),
+                ]
+            );
+        }
+
+        /// Without a loaded ledger, the lookup uses the file's own
+        /// `document` directives, resolved next to the file.
+        #[test]
+        fn test_metadata_bare_filename_without_a_ledger_uses_the_file() {
+            let dir = ledger_dir(&["docs/2026/r.pdf"]);
+            let source = "2026-01-01 document Assets:Cash \"docs/2026/r.pdf\"\n\
+                          2026-11-04 * \"x\"\n  \
+                          document: \"r.pdf\"\n  \
+                          Assets:Cash   -1 USD\n  \
+                          Expenses:Food\n";
+            let links = meta_links(dir.path(), source, None);
+            assert_eq!(links.len(), 1, "{links:?}");
+            assert_eq!(
+                links[0].target,
+                canonical(&dir.path().join("docs/2026/r.pdf"))
+            );
+        }
+
+        /// The link covers the string's contents exactly in UTF-16 columns,
+        /// after a BOM (which the CST's offsets leave out) and multibyte
+        /// characters, and an escape (an unknown one, `\1`, drops its
+        /// backslash, as in beancount; a quote is no Windows filename) is
+        /// decoded in the path.
+        #[test]
+        fn test_metadata_link_range_after_a_bom_and_multibyte_text() {
+            let dir = ledger_dir(&["réçu-1.pdf"]);
+            let source = "\u{feff}2026-11-04 * \"Café\"\n  \
+                          document: \"réçu-\\1.pdf\"\n  \
+                          Assets:Cash   -1 USD\n  \
+                          Expenses:Food\n";
+            assert_eq!(
+                meta_links(dir.path(), source, None),
+                [Resolved {
+                    text: "réçu-\\1.pdf".into(),
+                    target: canonical(&dir.path().join("réçu-1.pdf")),
+                    tooltip: "Open document: réçu-1.pdf".into(),
+                }]
+            );
+        }
+
+        #[test]
+        fn test_is_bare_filename() {
+            assert!(is_bare_filename("2026-11-04 - Invoice.pdf"));
+            assert!(!is_bare_filename("./r.pdf"));
+            assert!(!is_bare_filename("a/r.pdf"));
+            assert!(!is_bare_filename(""));
+        }
     }
 }

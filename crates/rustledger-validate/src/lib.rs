@@ -4116,6 +4116,168 @@ mod tests {
         );
     }
 
+    /// `Assets:Bank` and `Equity:Opening` opened, then one deposit into
+    /// `Assets:Bank` per `(number, currency)` on 2024-01-15, for the
+    /// balance-difference tests (#3497).
+    fn bank_holding(postings: &[(rust_decimal::Decimal, &str)]) -> Vec<Directive> {
+        let mut directives = vec![
+            Directive::Open(Open::new(date(2024, 1, 1), "Assets:Bank")),
+            Directive::Open(Open::new(date(2024, 1, 1), "Equity:Opening")),
+        ];
+        for (number, currency) in postings {
+            directives.push(Directive::Transaction(
+                Transaction::new(date(2024, 1, 15), "Deposit")
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Bank",
+                        Amount::new(*number, *currency),
+                    ))
+                    .with_synthesized_posting(Posting::new(
+                        "Equity:Opening",
+                        Amount::new(-*number, *currency),
+                    )),
+            ));
+        }
+        directives
+    }
+
+    /// The code and message of each balance error, in order.
+    fn balance_messages(directives: &[Directive]) -> Vec<(ErrorCode, String)> {
+        validate(directives)
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e.code,
+                    ErrorCode::BalanceAssertionFailed | ErrorCode::BalanceToleranceExceeded
+                )
+            })
+            .map(|e| (e.code, e.message))
+            .collect()
+    }
+
+    #[test]
+    fn test_validate_balance_failed_says_too_little() {
+        // beancount: "... (5000.00 too little)": the difference at the larger
+        // scale of the two numbers, as Python's Decimal subtraction gives it.
+        let mut directives = bank_holding(&[(dec!(145000), "USD")]);
+        directives.push(Directive::Balance(Balance::new(
+            date(2024, 1, 16),
+            "Assets:Bank",
+            Amount::new(dec!(150000.00), "USD"),
+        )));
+        assert_eq!(
+            balance_messages(&directives),
+            [(
+                ErrorCode::BalanceAssertionFailed,
+                "Balance failed for Assets:Bank: expected 150000.00 USD, got 145000 USD \
+                 (5000.00 USD too little)"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_validate_balance_failed_says_too_much() {
+        let mut directives = bank_holding(&[(dec!(145000.00), "USD")]);
+        directives.push(Directive::Balance(Balance::new(
+            date(2024, 1, 16),
+            "Assets:Bank",
+            Amount::new(dec!(140000), "USD"),
+        )));
+        assert_eq!(
+            balance_messages(&directives),
+            [(
+                ErrorCode::BalanceAssertionFailed,
+                "Balance failed for Assets:Bank: expected 140000 USD, got 145000.00 USD \
+                 (5000.00 USD too much)"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_validate_balance_failed_negative_balance_difference() {
+        // A negative balance: the difference is the distance between the two,
+        // never negative, and the direction says which side is larger.
+        let mut directives = bank_holding(&[(dec!(-200.5), "USD")]);
+        for asserted in [dec!(100), dec!(-300.50)] {
+            directives.push(Directive::Balance(Balance::new(
+                date(2024, 1, 16),
+                "Assets:Bank",
+                Amount::new(asserted, "USD"),
+            )));
+        }
+        assert_eq!(
+            balance_messages(&directives),
+            [
+                (
+                    ErrorCode::BalanceAssertionFailed,
+                    "Balance failed for Assets:Bank: expected 100 USD, got -200.5 USD \
+                     (300.5 USD too little)"
+                        .to_string()
+                ),
+                (
+                    ErrorCode::BalanceAssertionFailed,
+                    "Balance failed for Assets:Bank: expected -300.50 USD, got -200.5 USD \
+                     (100.00 USD too much)"
+                        .to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_validate_balance_tolerance_exceeded_says_too_little() {
+        let mut directives = bank_holding(&[(dec!(145000.00), "USD")]);
+        directives.push(Directive::Balance(
+            Balance::new(
+                date(2024, 1, 16),
+                "Assets:Bank",
+                Amount::new(dec!(145000.10), "USD"),
+            )
+            .with_tolerance(dec!(0.05)),
+        ));
+        assert_eq!(
+            balance_messages(&directives),
+            [(
+                ErrorCode::BalanceToleranceExceeded,
+                "Balance exceeds explicit tolerance for Assets:Bank: expected 145000.10 USD \
+                 ~ 0.05, got 145000.00 USD (0.10 USD too little)"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_validate_balance_failed_multi_currency_difference() {
+        // Each currency is compared on its own: the USD holding does not enter
+        // the EUR difference, and a currency never posted is measured from 0.
+        let mut directives = bank_holding(&[(dec!(10), "USD"), (dec!(7.25), "EUR")]);
+        for (number, currency) in [(dec!(10), "USD"), (dec!(7), "EUR"), (dec!(3), "CHF")] {
+            directives.push(Directive::Balance(Balance::new(
+                date(2024, 1, 16),
+                "Assets:Bank",
+                Amount::new(number, currency),
+            )));
+        }
+        assert_eq!(
+            balance_messages(&directives),
+            [
+                (
+                    ErrorCode::BalanceAssertionFailed,
+                    "Balance failed for Assets:Bank: expected 7 EUR, got 7.25 EUR \
+                     (0.25 EUR too much)"
+                        .to_string()
+                ),
+                (
+                    ErrorCode::BalanceAssertionFailed,
+                    "Balance failed for Assets:Bank: expected 3 CHF, got 0 CHF \
+                     (3 CHF too little)"
+                        .to_string()
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn test_e5001_undeclared_currency() {
         // E5001: When require_commodities=true, using a currency without a

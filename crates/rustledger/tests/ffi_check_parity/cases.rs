@@ -135,7 +135,7 @@ const PAD_WITH_COST: &str =
     "Attempt to pad an entry with cost for balance: (10 HOOL {5 USD, 2024-01-02})";
 
 #[allow(dead_code)]
-const BALANCE_FAILED: &str = "Balance failed for Assets:Bank: expected 100 USD, got -50 USD";
+const BALANCE_FAILED: &str = "Balance failed for Assets:Bank: expected 100 USD, got -50 USD (150 USD too little)";
 
 /// The cases every surface runs.
 #[allow(dead_code)]
@@ -334,7 +334,7 @@ pub const CHECK_PARITY_CASES: &[CheckParityCase] = &[
                 file: Some("main.beancount"),
                 line: Some(3),
                 column: Some(1),
-                message: "Balance failed for Assets:A: expected 1 USD, got -10 USD",
+                message: "Balance failed for Assets:A: expected 1 USD, got -10 USD (11 USD too little)",
             },
         ],
     },
@@ -365,7 +365,7 @@ pub const CHECK_PARITY_CASES: &[CheckParityCase] = &[
                 file: Some("main.beancount"),
                 line: Some(3),
                 column: Some(1),
-                message: "Balance failed for Assets:A: expected 1 USD, got 0 USD",
+                message: "Balance failed for Assets:A: expected 1 USD, got 0 USD (1 USD too little)",
             },
         ],
     },
@@ -413,6 +413,6 @@ const BOM_DIAGNOSTICS: [ExpectedDiagnostic; 2] = [
         file: Some("main.beancount"),
         line: Some(1),
         column: Some(2),
-        message: "Balance failed for Assets:X: expected 1 USD, got 0 USD",
+        message: "Balance failed for Assets:X: expected 1 USD, got 0 USD (1 USD too little)",
     },
 ];

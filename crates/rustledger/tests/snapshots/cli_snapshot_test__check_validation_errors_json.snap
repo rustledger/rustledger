@@ -11,7 +11,7 @@ expression: pretty
       "end_line": 11,
       "file": "<fixtures>/validation-errors.beancount",
       "line": 10,
-      "message": "Balance failed for Assets:Cash: expected 100 USD, got -10 USD",
+      "message": "Balance failed for Assets:Cash: expected 100 USD, got -10 USD (110 USD too little)",
       "phase": "validate",
       "severity": "error"
     },

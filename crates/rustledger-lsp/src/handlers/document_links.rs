@@ -1150,13 +1150,22 @@ mod uri_resolution_tests {
                     let resolved = handle_document_link_resolve(link);
                     Some(Resolved {
                         text,
-                        target: resolved
-                            .target
-                            .map(|u| crate::uri_to_path(&u).unwrap().into_path_buf()),
+                        // Canonical when the file exists, to compare with
+                        // `canonical` (a `\\?\` path on Windows).
+                        target: resolved.target.map(|u| {
+                            let p = crate::uri_to_path(&u).unwrap().into_path_buf();
+                            p.canonicalize().unwrap_or(p)
+                        }),
                         tooltip: resolved.tooltip.unwrap_or_default(),
                     })
                 })
                 .collect()
+        }
+
+        /// `path` as the contents of a beancount string: a backslash (a
+        /// Windows separator) escaped.
+        fn quoted(path: &Path) -> String {
+            path.display().to_string().replace('\\', "\\\\")
         }
 
         /// A temporary ledger directory holding `files` (empty PDFs).
@@ -1212,13 +1221,13 @@ mod uri_resolution_tests {
             let source = format!(
                 "2026-01-01 open Assets:Cash\n  document: \"{}\"\n\
                  2026-01-02 note Assets:Cash \"n\"\n  document: \"docs/gone.pdf\"\n",
-                abs.display()
+                quoted(&abs)
             );
             assert_eq!(
                 meta_links(dir.path(), &source, None),
                 [
                     Resolved {
-                        text: abs.display().to_string(),
+                        text: quoted(&abs),
                         target: canonical(&abs),
                         tooltip: format!("Open document: {}", abs.display()),
                     },
@@ -1259,7 +1268,7 @@ mod uri_resolution_tests {
                 .join("documents/Assets/Receivable/2026-11-04 - Invoice - Acme.pdf");
             let ledger = rustledger_parser::parse(&format!(
                 "2026-11-04 document Assets:Receivable \"{}\"\n",
-                file.display()
+                quoted(&file)
             ))
             .directives;
             let source = "2026-11-04 * \"Acme\" \"October services\"\n  \
@@ -1284,8 +1293,8 @@ mod uri_resolution_tests {
             let ledger = rustledger_parser::parse(&format!(
                 "2026-01-01 document Assets:Cash \"{}\"\n\
                  2026-01-02 document Expenses:Food \"{}\"\n",
-                dir.path().join("a/r.pdf").display(),
-                dir.path().join("b/r.pdf").display()
+                quoted(&dir.path().join("a/r.pdf")),
+                quoted(&dir.path().join("b/r.pdf"))
             ))
             .directives;
             let source = "2026-11-04 * \"x\"\n  \
@@ -1310,7 +1319,7 @@ mod uri_resolution_tests {
             let dir = ledger_dir(&["a/r.pdf"]);
             let ledger = rustledger_parser::parse(&format!(
                 "2026-01-01 document Liabilities:Card \"{}\"\n",
-                dir.path().join("a/r.pdf").display()
+                quoted(&dir.path().join("a/r.pdf"))
             ))
             .directives;
             let source = "2026-11-04 * \"x\"\n  \
@@ -1334,7 +1343,7 @@ mod uri_resolution_tests {
             let dir = ledger_dir(&["r.pdf"]);
             let ledger = rustledger_parser::parse(&format!(
                 "2026-01-01 document Liabilities:Card \"{}\"\n",
-                dir.path().join("r.pdf").display()
+                quoted(&dir.path().join("r.pdf"))
             ))
             .directives;
             let source = "2026-11-04 * \"x\"\n  \
@@ -1356,7 +1365,7 @@ mod uri_resolution_tests {
             let file = dir.path().join("a/r.pdf");
             let ledger = rustledger_parser::parse(&format!(
                 "2026-01-01 document Assets:Cash \"{}\"\n",
-                file.display()
+                quoted(&file)
             ))
             .directives;
             let source = "2026-01-01 open Assets:Cash\n  document: \"r.pdf\"\n\
@@ -1399,20 +1408,22 @@ mod uri_resolution_tests {
 
         /// The link covers the string's contents exactly in UTF-16 columns,
         /// after a BOM (which the CST's offsets leave out) and multibyte
-        /// characters, and an escaped quote is decoded in the path.
+        /// characters, and an escape (an unknown one, `\1`, drops its
+        /// backslash, as in beancount; a quote is no Windows filename) is
+        /// decoded in the path.
         #[test]
         fn test_metadata_link_range_after_a_bom_and_multibyte_text() {
-            let dir = ledger_dir(&["réçu \"1\".pdf"]);
+            let dir = ledger_dir(&["réçu-1.pdf"]);
             let source = "\u{feff}2026-11-04 * \"Café\"\n  \
-                          document: \"réçu \\\"1\\\".pdf\"\n  \
+                          document: \"réçu-\\1.pdf\"\n  \
                           Assets:Cash   -1 USD\n  \
                           Expenses:Food\n";
             assert_eq!(
                 meta_links(dir.path(), source, None),
                 [Resolved {
-                    text: "réçu \\\"1\\\".pdf".into(),
-                    target: canonical(&dir.path().join("réçu \"1\".pdf")),
-                    tooltip: "Open document: réçu \"1\".pdf".into(),
+                    text: "réçu-\\1.pdf".into(),
+                    target: canonical(&dir.path().join("réçu-1.pdf")),
+                    tooltip: "Open document: réçu-1.pdf".into(),
                 }]
             );
         }

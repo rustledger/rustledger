@@ -16,7 +16,7 @@
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
-use super::input::{Input, PResult, Pattern, chars};
+use super::input::{Input, PResult, Pattern, chars, is_ws};
 use super::{
     MAX_NESTING_DEPTH, SIGN_AFTER_PLUS, STAR_IS_NOT_A_VALUE, STAR_STANDS_ALONE, note_literal_parsed,
 };
@@ -365,6 +365,7 @@ impl<'a> Input<'a> {
     /// value, and falls through to `expr` to be refused there by name
     /// (#2871).
     fn target(&mut self) -> PResult<Target> {
+        let start = self.pos;
         let expr = self.choice(&[
             &|p| {
                 p.char('*')?;
@@ -373,12 +374,46 @@ impl<'a> Input<'a> {
             },
             &Self::expr,
         ])?;
+        let end = self.pos;
         let alias = self.opt(|p| {
             p.ws1()?;
             p.kw("AS")?;
             p.alias_identifier()
         });
-        Ok(Target { expr, alias })
+        let text = (!matches!(expr, Expr::Wildcard)).then(|| self.target_text(&expr, start, end));
+        Ok(Target { expr, alias, text })
+    }
+
+    /// The text of `expr`, read from `start` to `end`, as bean-query names
+    /// the target (see [`Target::text`]): from its first token to its last,
+    /// without the parentheses around the whole of it, cut from the query as
+    /// written so a comment inside it stays.
+    ///
+    /// The bounds are found in [`Input::src`], where a comment is blanks, so
+    /// a comment before the first token or after the last is trimmed as
+    /// whitespace is: bean-query's tokenizer skips both before a token, and
+    /// its `get_target_name` strips the text. The two strings have the same
+    /// offsets, so a bound found in one cuts the other.
+    fn target_text(&self, expr: &Expr, start: usize, end: usize) -> String {
+        let trim = |start: usize, end: usize| {
+            let s = &self.src[start..end];
+            let lead = s.len() - s.trim_start_matches(is_ws).len();
+            let trail = s.len() - s.trim_end_matches(is_ws).len();
+            (start + lead, (end - trail).max(start + lead))
+        };
+        let (mut start, mut end) = trim(start, end);
+        let mut expr = expr;
+        // A `Paren` is read as `(`, the inner expression and `)` (see
+        // `atom`), so its text starts with its `(` and ends with its `)`.
+        while let Expr::Paren(inner) = expr
+            && end - start >= 2
+            && self.src[start..end].starts_with('(')
+            && self.src[start..end].ends_with(')')
+        {
+            (start, end) = trim(start + 1, end - 1);
+            expr = inner;
+        }
+        self.original[start..end].to_string()
     }
 
     /// What may follow an operand in `expr`: the symbols in

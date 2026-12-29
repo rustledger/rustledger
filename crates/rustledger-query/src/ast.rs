@@ -88,12 +88,39 @@ pub struct SelectQuery {
 }
 
 /// A target in the SELECT clause.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// # The source text is not part of the value
+///
+/// `PartialEq` considers only [`Self::expr`] and [`Self::alias`]:
+/// `number*2` and `number * 2` are the same target, and an AST comparison
+/// that said otherwise would make query equality depend on spacing. The text
+/// is carried solely to name the column, as [`QuotedString`] carries its
+/// quote.
+#[derive(Debug, Clone)]
 pub struct Target {
     /// The expression to select.
     pub expr: Expr,
     /// Optional alias (AS name).
     pub alias: Option<String>,
+    /// The expression as the query wrote it, which is what bean-query names
+    /// an unaliased target (`get_target_name`: `target.expression.text`):
+    /// `number  *  3` heads `number  *  3`, not `number * 3` (#3558).
+    ///
+    /// Cut from the query between the expression's first and last token, so
+    /// whitespace and comments around it are not part of it and ones inside
+    /// it are, as written. Parentheses around the whole expression are
+    /// dropped, as bean-query's parse tree has no node for them:
+    /// `( number + 1 )` is `number + 1`.
+    ///
+    /// `None` for a `*` and for a target built in code rather than parsed,
+    /// which the executor names by rendering the expression.
+    pub text: Option<String>,
+}
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        self.expr == other.expr && self.alias == other.alias
+    }
 }
 
 /// FROM clause with transaction-level modifiers.
@@ -506,7 +533,11 @@ impl SelectQuery {
 impl Target {
     /// Create a new target from an expression.
     pub const fn new(expr: Expr) -> Self {
-        Self { expr, alias: None }
+        Self {
+            expr,
+            alias: None,
+            text: None,
+        }
     }
 
     /// Create a target with an alias.
@@ -514,6 +545,7 @@ impl Target {
         Self {
             expr,
             alias: Some(alias.into()),
+            text: None,
         }
     }
 }
@@ -743,7 +775,14 @@ impl fmt::Display for Expr {
     }
 }
 
-/// Render an expression the way bean-query heads a result column.
+/// Render an expression the way bean-query heads a result column, when the
+/// query's own text for it is not at hand.
+///
+/// bean-query heads a target with its text as written ([`Target::text`]),
+/// which the executor uses when the target has it (#3558). This rendering is
+/// for an expression with no text: a target built in code, and the name an
+/// ORDER BY expression no target holds is looked up and hidden by. It equals
+/// the text when the query spaced the expression as this renders it.
 ///
 /// This is NOT `Display`, deliberately. `Display` parenthesizes every binary
 /// node and double-quotes strings, which is fine for the round-tripping it is

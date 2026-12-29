@@ -3770,13 +3770,57 @@ impl<'a> Executor<'a> {
                 // (#2577). Folding here too lowered the quoted ones.
                 names.push(alias.clone());
             } else {
-                names.push(self.expr_to_name(&target.expr));
+                names.push(self.target_header(target));
             }
         }
         Ok(names)
     }
 
-    /// Convert an expression to a column name.
+    /// The column name of an unaliased, non-`*` target, as bean-query's
+    /// `get_target_name` gives it: a bare column is the column's own name,
+    /// anything else the expression as the query wrote it
+    /// ([`Target::text`]), so `number  *  3` heads `number  *  3` (#3558).
+    ///
+    /// Parentheses around the whole target are no node in bean-query's parse
+    /// tree, so `(NUMBER)` is the column and heads `number`.
+    ///
+    /// A target with no text (built in code, not parsed) is named by
+    /// rendering its expression ([`Self::expr_to_name`]), which agrees with
+    /// the text when that is spaced as the renderer spaces it.
+    ///
+    /// Every lookup of a target by its header goes through this (or
+    /// [`Self::order_by_name`], which defers to it), so the header and the
+    /// ORDER BY / PIVOT BY resolution cannot spell a target two ways.
+    pub(super) fn target_header(&self, target: &Target) -> String {
+        match unparenthesized(&target.expr) {
+            Expr::Column(name) => name.to_lowercase(),
+            // A rustledger extension; see `expr_to_name`.
+            Expr::Window(wf) => wf.name.clone(),
+            _ => target
+                .text
+                .clone()
+                .unwrap_or_else(|| self.expr_to_name(&target.expr)),
+        }
+    }
+
+    /// The column name an ORDER BY or PIVOT BY expression `expr` is looked up
+    /// by: the header of the first unaliased target holding the same
+    /// expression, else the expression rendered
+    /// ([`header_name`](crate::ast::header_name)), which is what a hidden
+    /// ORDER BY column is named.
+    ///
+    /// bean-query matches an ORDER BY expression to a target by the compiled
+    /// expression, not by its spelling: `SELECT number*2 ORDER BY number * 2`
+    /// sorts by the target. Rendering the expression alone found the target
+    /// only when the query spelled it the way the renderer does, which every
+    /// header did until headers became the query's own text (#3558).
+    pub(super) fn order_by_name(&self, expr: &Expr, targets: &[Target]) -> String {
+        order_by_target(expr, targets)
+            .map_or_else(|| crate::ast::header_name(expr), |t| self.target_header(t))
+    }
+
+    /// Name a target by rendering its expression: the fallback of
+    /// [`Self::target_header`] for a target with no source text.
     fn expr_to_name(&self, expr: &Expr) -> String {
         match expr {
             Expr::Wildcard => "*".to_string(),
@@ -4171,6 +4215,25 @@ fn query_references_column(query: &SelectQuery, name: &str) -> bool {
         return true;
     }
     false
+}
+
+/// The first unaliased target holding `expr` (parentheses around either
+/// aside), which an ORDER BY or PIVOT BY of `expr` resolves to: its column
+/// carries the target's header ([`Executor::target_header`]).
+pub(super) fn order_by_target<'t>(expr: &Expr, targets: &'t [Target]) -> Option<&'t Target> {
+    let expr = unparenthesized(expr);
+    targets.iter().find(|t| {
+        t.alias.is_none() && !matches!(t.expr, Expr::Wildcard) && unparenthesized(&t.expr) == expr
+    })
+}
+
+/// `expr` without the parentheses around the whole of it: what bean-query's
+/// parse tree holds for it, having no node for parentheses.
+fn unparenthesized(mut expr: &Expr) -> &Expr {
+    while let Expr::Paren(inner) = expr {
+        expr = inner;
+    }
+    expr
 }
 
 #[cfg(test)]

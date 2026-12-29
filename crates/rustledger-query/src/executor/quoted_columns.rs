@@ -153,7 +153,7 @@ impl Executor<'_> {
         for target in &mut out.targets {
             // The header bean-query gives the target: its source text, which
             // is what the target was named before the rewrite.
-            let header = self.expr_to_name(&target.expr);
+            let header = self.target_header(target);
             if rewrite_expr(&mut target.expr, &is_column) {
                 changed = true;
                 if target.alias.is_none() {

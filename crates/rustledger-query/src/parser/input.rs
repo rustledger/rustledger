@@ -165,6 +165,11 @@ pub(super) type PResult<T> = Result<T, ()>;
 /// The input being parsed, the cursor, and the errors recorded so far.
 pub(super) struct Input<'a> {
     pub(super) src: &'a str,
+    /// The query as written, before `strip_comments` blanked its comments:
+    /// the same length as [`Self::src`], every offset the same. What a
+    /// target's header is cut from, comments inside it kept (see
+    /// `Input::target_text`).
+    pub(super) original: &'a str,
     pub(super) pos: usize,
     alt: Option<Alt>,
     emitted: Vec<SyntaxError>,
@@ -177,8 +182,15 @@ pub(super) struct Input<'a> {
 
 impl<'a> Input<'a> {
     pub(super) const fn new(src: &'a str) -> Self {
+        Self::with_original(src, src)
+    }
+
+    /// Input reading `src`, the comment-blanked `original` (see
+    /// [`Self::original`]).
+    pub(super) const fn with_original(src: &'a str, original: &'a str) -> Self {
         Self {
             src,
+            original,
             pos: 0,
             alt: None,
             emitted: Vec::new(),
@@ -499,7 +511,12 @@ impl<'a> Input<'a> {
     }
 }
 
-/// What [`Input::ws`] reads.
+/// Whether [`Input::ws`] reads `c`: one of [`WHITESPACE`].
+pub(super) const fn is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// What [`Input::ws`] reads. [`is_ws`] says the same of a `char`.
 const WHITESPACE: &[Pattern] = &[
     Pattern::Char(' '),
     Pattern::Char('\t'),

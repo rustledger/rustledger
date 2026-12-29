@@ -59,6 +59,46 @@ fn is_keyword(name: &str) -> bool {
     KEYWORDS.iter().any(|k| name.eq_ignore_ascii_case(k))
 }
 
+/// `query`'s tree as `Debug` writes it, with every target's source text
+/// ([`Target::text`](rustledger_query::ast::Target::text)) dropped: what a
+/// round trip compares.
+///
+/// The text is what the query wrote, spacing and comments included, so it
+/// names the column as bean-query does (#3558). The printer writes its own
+/// spacing, so the text cannot survive a round trip and is no part of the
+/// tree it checks, as `Target`'s `PartialEq` leaves it out.
+pub fn tree(query: &Query) -> String {
+    fn select(s: &mut SelectQuery) {
+        for target in &mut s.targets {
+            target.text = None;
+        }
+        from(s.from.as_mut());
+    }
+    fn from(f: Option<&mut FromClause>) {
+        if let Some(sub) = f.and_then(|f| f.subquery.as_deref_mut()) {
+            select(sub);
+        }
+    }
+    let mut query = query.clone();
+    match &mut query {
+        Query::Select(s) => select(s),
+        Query::Journal(j) => from(j.from.as_mut()),
+        Query::Balances(b) => from(b.from.as_mut()),
+        Query::Print(p) => from(p.from.as_mut()),
+        Query::CreateTable(c) => {
+            if let Some(s) = c.as_select.as_deref_mut() {
+                select(s);
+            }
+        }
+        Query::Insert(i) => {
+            if let InsertSource::Select(s) = &mut i.source {
+                select(s);
+            }
+        }
+    }
+    format!("{query:?}")
+}
+
 /// `query` as BQL, or `None` if it cannot be printed unambiguously.
 pub fn query(query: &Query) -> Option<String> {
     let mut out = String::new();

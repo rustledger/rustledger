@@ -288,16 +288,22 @@ impl Executor<'_> {
             // now looks up. These two have to agree: a hidden column named by
             // `Display` would be invisible to a lookup by `header_name`, so
             // changing one alone trades one miss for another (#2177).
+            //
+            // An unaliased target holding the expression covers it whatever
+            // its spelling: `sort_results` looks it up by that target's header
+            // (`order_by_name`), which is the query's text (#3558).
             let expr_str = crate::ast::header_name(&spec.expr);
-            let in_select = query.targets.iter().any(|t| {
-                (t.expr == spec.expr && t.alias.is_none())
-                    || t.alias.as_deref() == Some(expr_str.as_str())
-            });
+            let in_select = super::order_by_target(&spec.expr, &query.targets).is_some()
+                || query
+                    .targets
+                    .iter()
+                    .any(|t| t.alias.as_deref() == Some(expr_str.as_str()));
 
             if !in_select {
                 hidden.push(Target {
                     expr: spec.expr.clone(),
                     alias: Some(expr_str),
+                    text: None,
                 });
             }
         }
@@ -952,7 +958,7 @@ impl Executor<'_> {
     ) -> Result<QueryResult, QueryError> {
         let visible_cols = result.columns.len() - num_hidden;
         if let Some(order_by) = &query.order_by {
-            self.sort_results(&mut result, order_by, visible_cols)?;
+            self.sort_results(&mut result, order_by, &query.targets, visible_cols)?;
         }
         result.columns.truncate(visible_cols);
         for row in &mut result.rows {
@@ -968,6 +974,7 @@ impl Executor<'_> {
                 &result,
                 pivot_exprs,
                 &query.group_by,
+                &query.targets,
                 query.order_by.is_some(),
             )?;
         }
@@ -1001,7 +1008,7 @@ impl Executor<'_> {
                         .cloned(),
                 );
             } else {
-                names.push(self.expr_to_name(&target.expr));
+                names.push(self.target_header(target));
             }
         }
         Ok(names)

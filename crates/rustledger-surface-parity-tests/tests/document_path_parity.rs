@@ -317,15 +317,14 @@ fn resolver_layout(root: &Path, symlinked: bool) -> (PathBuf, PathBuf) {
     let docs = root.join("ledger/Docs/Assets/Cash");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(docs.join("2026-11-04.r.pdf"), "%PDF").unwrap();
-    let ledger_dir = if symlinked {
+    let ledger_dir = root.join("ledger/view");
+    if symlinked {
         std::fs::create_dir_all(root.join("real/sub")).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink("../real/sub", root.join("ledger/view")).unwrap();
-        root.join("ledger/view")
+        std::os::unix::fs::symlink("../real/sub", &ledger_dir).unwrap();
     } else {
-        std::fs::create_dir_all(root.join("ledger/view")).unwrap();
-        root.join("ledger/view")
-    };
+        std::fs::create_dir_all(&ledger_dir).unwrap();
+    }
     let file = ledger_dir.join("m.beancount");
     std::fs::write(
         &file,
@@ -390,8 +389,10 @@ fn check_resolvers_agree_with_the_loader(symlinked: bool) {
             &[docs_root.display().to_string()],
         )),
     };
-    use rustledger_plugin::NativePlugin as _;
-    let output = rustledger_plugin::native::DocumentDiscoveryPlugin.process(input);
+    let output = rustledger_plugin::NativePlugin::process(
+        &rustledger_plugin::native::DocumentDiscoveryPlugin,
+        input,
+    );
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let inserted: Vec<_> = output
         .ops

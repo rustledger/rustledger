@@ -740,24 +740,28 @@ mod uri_resolution_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A `..` that crosses a symlink resolves to the file the OS finds.
+    /// A `..` that crosses a symlink collapses textually, as beancount and
+    /// the loader collapse it (#3519), so the link names the file
+    /// `rledger check` looks for.
     ///
-    /// POSIX applies `..` AFTER symlink resolution; a lexical pass does it
-    /// before, and the two name different files. `path_to_uri` briefly
-    /// normalized lexically so the two converters would be exact inverses,
-    /// which made this link's tooltip say "Open document" (it asks `exists()`,
-    /// so the OS answered) while its target named a file that does not exist.
+    /// The OS applies `..` AFTER following the link and lands elsewhere:
+    /// both files exist here, and the link must take the loader's. Target and
+    /// tooltip must still agree (#1869): the tooltip says "Open document"
+    /// and the target names a file that exists.
     ///
     /// `cfg(unix)`: creating a symlink on Windows needs elevation or developer
     /// mode, so the fixture cannot be built there.
     #[cfg(unix)]
     #[test]
-    fn a_dot_dot_across_a_symlink_resolves_the_way_the_os_does() {
-        let root = std::env::temp_dir().join(format!("rl-symlink-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn a_dot_dot_across_a_symlink_collapses_as_the_loader_does() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
         std::fs::create_dir_all(root.join("real/ledger")).expect("mkdir");
         std::fs::create_dir_all(root.join("real/attachments")).expect("mkdir");
-        std::fs::write(root.join("real/attachments/jan.pdf"), b"pdf").expect("write");
+        std::fs::create_dir_all(root.join("attachments")).expect("mkdir");
+        // Where the OS lands, and where beancount and the loader look.
+        std::fs::write(root.join("real/attachments/jan.pdf"), b"os").expect("write");
+        std::fs::write(root.join("attachments/jan.pdf"), b"loader").expect("write");
         let view = root.join("view");
         std::os::unix::fs::symlink(root.join("real/ledger"), &view).expect("symlink");
 
@@ -779,27 +783,19 @@ mod uri_resolution_tests {
         let tooltip = resolved.tooltip.clone().unwrap_or_default();
         assert!(
             tooltip.starts_with("Open document"),
-            "the OS finds this file, so the tooltip must say so: {tooltip}"
+            "the loader finds this file, so the tooltip must say so: {tooltip}"
         );
         let target = resolved
             .target
             .expect("a resolvable document must be clickable");
         let target_path = crate::uri_to_path(&target).expect("target inverts");
-        assert!(
-            target_path.as_path().exists(),
-            "the tooltip says the file exists, so the target must name one that \
-             does: {}",
-            target.as_str()
-        );
         assert_eq!(
             target_path.as_path(),
-            root.join("real/attachments/jan.pdf")
+            root.join("attachments/jan.pdf")
                 .canonicalize()
                 .expect("canon"),
-            "and it must be the file the OS resolves to"
+            "it must be the file the loader resolves to"
         );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A relative `document` path must resolve under a directory whose URI is

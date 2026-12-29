@@ -9,10 +9,11 @@
 
 use std::path::{Component, Path, PathBuf};
 
-/// The path a `document` written as `written` in a file whose directory is
-/// `dir` points at, as beancount stores it, with `normalize_lexical` spelling
-/// the joined path; [`resolve_document_path_with`] as a path, for a caller
-/// that opens the file and so needs no UTF-8 spelling of it.
+/// Where a `document` written as `written`, in a file in `dir`, points.
+///
+/// `normalize_lexical` spells the joined path. This is
+/// [`resolve_document_path_with`] as a path, for a caller that opens the file
+/// and so needs no UTF-8 spelling of it.
 ///
 /// Beancount joins only a relative path
 /// (`abspath(join(dirname(filename), path))`): an absolute `written` is kept as
@@ -50,10 +51,11 @@ pub fn resolve_document_path_with(
         .ok()
 }
 
-/// `path` made absolute against the current directory, with `.` dropped and
-/// `..` popping the previous component textually: Python's
-/// `path.normpath(path.join(os.getcwd(), p))`, which is how beancount spells
-/// every file it opens. Symlinks are not consulted.
+/// `path` made absolute, `.` and `..` collapsed textually.
+///
+/// Against the current directory, `..` popping the previous component:
+/// Python's `path.normpath(path.join(os.getcwd(), p))`, which is how beancount
+/// spells every file it opens. Symlinks are not consulted.
 ///
 /// The disk spelling of `rustledger_loader::DiskFileSystem::normalize_lexical`.
 #[must_use]

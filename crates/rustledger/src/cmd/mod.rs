@@ -12,6 +12,7 @@ pub mod doctor;
 pub mod explain;
 pub mod extract_cmd;
 pub mod format;
+pub(crate) mod ledger_stats;
 pub mod lint;
 pub mod loadcache;
 pub mod messages;

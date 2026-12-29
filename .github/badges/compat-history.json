@@ -1,17 +1,5 @@
 [
   {
-    "date": "2026-09-28",
-    "timestamp": "2026-09-28T03:48:54Z",
-    "check_match_pct": 100,
-    "accounts_pct": 100,
-    "posting_pct": 100,
-    "error_pct": 100,
-    "full_pct": 100,
-    "bql_pct": 100,
-    "bql_runs": 12787,
-    "regression_count": 0
-  },
-  {
     "date": "2026-09-29",
     "timestamp": "2026-09-29T03:38:54Z",
     "check_match_pct": 100,
@@ -1070,6 +1058,18 @@
   {
     "date": "2026-12-28",
     "timestamp": "2026-12-28T03:48:04Z",
+    "check_match_pct": 100,
+    "accounts_pct": 100,
+    "posting_pct": 100,
+    "error_pct": 100,
+    "full_pct": 100,
+    "bql_pct": 99,
+    "bql_runs": 29232,
+    "regression_count": 0
+  },
+  {
+    "date": "2026-12-29",
+    "timestamp": "2026-12-29T03:50:10Z",
     "check_match_pct": 100,
     "accounts_pct": 100,
     "posting_pct": 100,

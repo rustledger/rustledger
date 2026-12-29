@@ -10,6 +10,10 @@
 //!   `Position` compares the whole `Cost`). DISTINCT, GROUP BY and PIVOT
 //!   used to merge them.
 //!
+//! And two deliberate differences from bean-query, each pinned by its own
+//! test below: DISTINCT merges amounts that differ only by scale, and
+//! `TRUE` is never the same value as `1`.
+//!
 //! Expected rows are bean-query's on the same ledger and query.
 
 use rustledger_core::Directive;
@@ -33,7 +37,11 @@ const LEDGER: &str = r#"
 "#;
 
 fn run(bql: &str) -> (Vec<String>, Vec<Vec<Value>>) {
-    let directives: Vec<Directive> = rustledger_parser::parse(LEDGER)
+    run_on(LEDGER, bql)
+}
+
+fn run_on(ledger: &str, bql: &str) -> (Vec<String>, Vec<Vec<Value>>) {
+    let directives: Vec<Directive> = rustledger_parser::parse(ledger)
         .directives
         .iter()
         .map(|d| (**d).clone())
@@ -218,4 +226,32 @@ fn test_distinct_amount_merges_scales_unlike_bean_query() {
     ));
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(integer(&rows[0][1]), 2);
+}
+
+/// A deliberate difference from bean-query 0.2.0: Python's `True == 1`, so
+/// its `GROUP BY meta('kk')` puts a `kk: TRUE` and a `kk: 1` in one group
+/// of two (`True,2`), while its DISTINCT keeps both (`True`, `1`). Here a
+/// boolean is never the same value as a number, in either (see
+/// `Value::same_value`; compatibility.md Q-28).
+#[test]
+fn test_true_and_one_stay_apart_unlike_bean_query_group_by() {
+    const FLAGS: &str = r#"
+2024-01-01 open Assets:Cash
+2024-01-02 * "a"
+  kk: TRUE
+  Assets:Cash  1 USD
+  Assets:Cash  -1 USD
+2024-01-03 * "b"
+  kk: 1
+  Assets:Cash  1 USD
+  Assets:Cash  -1 USD
+"#;
+    let (_, rows) = run_on(FLAGS, "SELECT DISTINCT meta('kk') FROM #transactions");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (_, rows) = run_on(
+        FLAGS,
+        "SELECT meta('kk'), count(*) FROM #transactions GROUP BY 1",
+    );
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|r| integer(&r[1]) == 1), "{rows:?}");
 }

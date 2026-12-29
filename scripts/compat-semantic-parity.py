@@ -434,6 +434,31 @@ def self_test():
     rounded["options"]["tolerance_multiplier"] = "0.50000000000000000000001"
     expect("digits past the comparison", rounded, "match")
     expect("implementation crash", "panicked: boom", "mismatch", "impl-crash|panicked")
+
+    # A declared deviation explains exactly its difference: a written
+    # `lineno:` moves beancount's entry (compatibility.md #23), so the same
+    # entry at its real line is that deviation, and a mismatch once
+    # anything else differs too.
+    moved = Ledger(
+        "2024-01-01 open Assets:Cash\n"
+        "2024-01-02 note Assets:Cash \"n\"\n"
+        "  lineno: 999\n"
+    )
+    moved_snap = oracle.snapshot([("t", moved)])["t"]
+    assert not isinstance(moved_snap, Crash), moved_snap
+    real = json.loads(json.dumps(moved_snap))
+    for e in real["entries"]:
+        if e["type"] == "note":
+            e["line"] = 2
+    planted = json.loads(json.dumps(real))
+    planted["errors"].append({"file": "main.beancount", "line": 1, "code": "E1001", "msg": "x"})
+    for name, impl, status in (
+        ("written location", real, "deviation"),
+        ("written location and a planted difference", planted, "mismatch"),
+    ):
+        v = differ.judge(moved, moved_snap, impl)
+        if v.status != status:
+            failures.append(f"{name}: {v.status} {v.key!r}, expected {status}")
     for f in failures:
         print(f"::error::self-test: {f}")
     print("self-test " + ("FAILED" if failures else "passed"))

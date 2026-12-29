@@ -62,11 +62,15 @@ pub enum LintKind {
     /// `check` accepts them, as `bean-check` does; this lint finds them,
     /// usually left by imported or shared data.
     ControlChars(control_chars::Args),
-    /// Report same-day transactions on one account whose file order
+    /// Report same-day transactions on one account whose booking order
     /// contradicts their RFC 3339 `time` metadata.
     ///
-    /// Opt-in: nothing is reordered, since file order is booking order; this
-    /// only says where the file disagrees with the clock.
+    /// Booking order is date, then file rank (the main file first, then each
+    /// include as the loader reads it), then position in the file: an
+    /// included file's transactions book after all of its includer's,
+    /// wherever the include line sits. Opt-in: nothing is reordered, since
+    /// booking order decides which lots a reduction takes; this only says
+    /// where that order disagrees with the clock.
     TimeOrder(time_order::Args),
 }
 

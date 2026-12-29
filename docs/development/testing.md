@@ -266,6 +266,12 @@ saying what rledger does about it; see [Upstream checks](../reference/upstream-c
 ./scripts/fetch-compat-test-files.sh
 ```
 
+The script fetches each upstream repository at a commit it pins, so the
+corpus is the same everywhere and the baselines in `tests/baselines/` fail
+on any file they do not pin. Taking newer upstream files is a pin bump
+(`--bump`) that regenerates those manifests in the same PR; see
+`tests/baselines/README.md` ("Bumping the pins").
+
 The compat suite itself is driven by the `compat.yml` workflow, which builds
 `rledger` and compares its output against Python beancount over the fetched
 corpus.

@@ -1,29 +1,23 @@
 #!/usr/bin/env python3
-"""Report corpus-baseline drift that no PR would otherwise carry.
+"""Report what bumping the compat corpus's pins would change.
 
 `tests/baselines/parser-corpus.manifest` pins the parser's output, and
 `tests/baselines/cst-corpus.manifest` the CST's token and node shape, for
 every file in the downloaded compatibility corpus. Both are checked here: the
 CST one used to be left out, and fell ~26 entries behind with nothing
-reporting it (#2511). Two things keep them from staying current on their own:
+reporting it (#2511).
 
-  * The baseline gate treats a downloaded corpus file with no manifest entry
-    as a WARNING, not a failure, and deliberately so -- upstream can add a
-    file at any moment and failing would fire on unrelated PRs. The warning
-    goes to a CI log nobody reads, so such a file can sit with no baseline
-    coverage indefinitely.
+`scripts/fetch-compat-test-files.sh` fetches every upstream repository at a
+commit it pins, so every PR compares the same corpus and the baseline gates
+fail on any file they do not pin (#3557). Upstream keeps moving behind the
+pins, and no PR sees it. Before the pins it surfaced at random, whenever CI's
+cache was evicted and refetched from upstream HEAD, on whichever PR ran next
+(#2186).
 
-  * CI restores the corpus from a cache keyed on the FETCH SCRIPT, not on
-    upstream state, so the fetch step is skipped on an exact key hit. CI's
-    corpus is therefore frozen at whatever was fetched when that key was
-    first created, while the upstream repositories it mirrors keep moving.
-    Every PR sees the same stale corpus and reports no drift.
-
-Together those mean drift accumulates silently until somebody changes the
-parser, whose PR then has to carry and explain unrelated churn (#2186).
-
-This runs on a schedule against a FRESHLY FETCHED corpus and turns the
-result into an issue -- a signal a human sees. It reports; it does not gate.
+This runs on a schedule against the corpus at every branch tip
+(`fetch-compat-test-files.sh --at-head`) and turns the difference into an
+issue, so a pin bump is a decision a human takes. It reports; it does not
+gate.
 
 The oracle is the repository's own regeneration path (`BASELINE_UPDATE=1`)
 plus `git diff`, deliberately: reimplementing the fingerprint in Python
@@ -62,7 +56,7 @@ MANIFESTS: dict[str, tuple[str, list[str]]] = {
 CORPUS_ROOT = "tests/compatibility/files"
 
 # Same slack as the "Verify corpus is populated" step in
-# `parser-baselines.yml`, and for the same reason: the fetch tolerates up to
+# `parser-baselines.yml`: the `--at-head` fetch this job runs tolerates up to
 # 15 best-effort clone failures, so a legitimately complete run can still come
 # up a little short.
 CORPUS_SLACK = 50
@@ -99,7 +93,8 @@ def fetch_is_complete(count: int, expected: int) -> bool:
     """Is this corpus whole enough to trust a "file disappeared" verdict?
 
     This matters here in a way it does not for the PR gate. That job restores
-    a cached corpus, so it always has a complete one; this one fetches fresh
+    the pinned corpus, which fails to fetch rather than come up short; this
+    one fetches every branch tip
     into an empty checkout, so every tolerated clone failure is simply missing
     files. Regenerating against a partial corpus drops their manifest entries,
     and reporting that as "upstream deleted these" would be a confident lie --
@@ -204,12 +199,11 @@ def _summary(n: int) -> str:
     (CodeQL `py/implicit-string-concatenation-in-list`)."""
     plural = "y" if n == 1 else "ies"
     return (
-        f"A fresh fetch of the compatibility corpus moves **{n}** manifest"
-        + f" entr{plural}. Nothing on a pull request would report this: the"
-        + " baseline gate treats an unmanifested downloaded file as a warning,"
-        + " and CI restores the corpus from a cache keyed on the fetch script"
-        + " rather than on upstream state, so every PR sees the same frozen"
-        + " corpus."
+        f"The compatibility corpus at every upstream branch tip moves **{n}**"
+        + f" manifest entr{plural} from the pinned corpus. Nothing on a pull"
+        + " request reports this: `scripts/fetch-compat-test-files.sh` fetches"
+        + " each repository at the commit it pins, so CI compares the pinned"
+        + " corpus until somebody bumps the pins."
     )
 
 
@@ -266,14 +260,21 @@ def render(report: dict[str, dict[str, list[str]]]) -> str:
         "To resolve, on a clean checkout:",
         "",
         "```sh",
-        "./scripts/fetch-compat-test-files.sh   # refresh the corpus",
+        "./scripts/fetch-compat-test-files.sh --bump   # new pins, new corpus",
         "./scripts/regen-corpus-baselines.sh",
-        "git diff tests/baselines/              # review",
+        "git diff tests/baselines/                     # review",
         "```",
         "",
         (
+            "then regenerate the semantic and parse-error parity manifests with"
+            + " `--update` (tests/baselines/README.md) and commit the bump with"
+            + " all four manifests. The `pin-bump` lines of this run's fetch step"
+            + " are the new pins."
+        ),
+        "",
+        (
             "Maintained by `.github/workflows/corpus-baseline-drift.yml`."
-            + " Closes itself when both manifests match a fresh corpus again."
+            + " Closes itself when both manifests match the corpus at the branch tips again."
         ),
     ]
     return "\n".join(body)
@@ -658,7 +659,7 @@ def _report(drifted: bool, report: dict[str, dict[str, list[str]]], issues: list
     elif issues:
         num = str(issues[0]["number"])
         gh("issue", "comment", num, "--repo", REPO, "--body",
-           "Both manifests match a freshly fetched corpus again. Closing automatically.")
+           "Both manifests match the corpus at the branch tips again. Closing automatically.")
         gh("issue", "close", num, "--repo", REPO)
         print(f"no drift; closed issue #{num}")
     else:

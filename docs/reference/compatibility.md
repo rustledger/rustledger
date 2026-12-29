@@ -1461,7 +1461,7 @@ tests/compatibility/                    # Compatibility test suite
 
 ## Scripts
 
-- `scripts/fetch-compat-test-files.sh` - Downloads full test suite from GitHub
+- `scripts/fetch-compat-test-files.sh` - Downloads full test suite from GitHub, each repository at the commit the script pins (bump with `--bump`, then regenerate `tests/baselines/`; see `tests/baselines/README.md`)
 - `scripts/compat-bql-test.py` - BQL query comparison (bean-query vs rledger)
 
 ## Improving Compatibility

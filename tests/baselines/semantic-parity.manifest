@@ -12,7 +12,7 @@
 #@ptadiff-rev b9ab374e5046d5cea79b3e19d4dc5f709e501d7a
 #@category-key sem
 #@generators s1:1:2500 s2:1:2500 s3:1:2500 s4:1:2500
-#@inputs compat 732
+#@inputs compat 757
 #@inputs compat-in-tree 25
 #@inputs gen 10000
 @ categories
@@ -103,7 +103,6 @@ compat	fdfec875e561	match	tests/compatibility/files/apyb-financeiro/financeiro_2
 compat	d378fc01c8f7	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-08.beancount
 compat	ca7fe0fd95d6	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-09.beancount
 compat	259b0dab6f31	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-10.beancount
-compat	e9c4a0bb283a	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-10.beancount
 compat	c6e8b965b8fe	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-11.beancount
 compat	52969f3d7532	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-12.beancount
 compat	9d660a6c6ee9	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-01.beancount
@@ -117,7 +116,6 @@ compat	c6e7f5c8548f	match	tests/compatibility/files/apyb-financeiro/financeiro_2
 compat	b9bfe7b9fe3f	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-09.beancount
 compat	beec7e47d2a2	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-10.beancount
 compat	38cdba326c68	match	tests/compatibility/files/apyb-financeiro/financeiro_eventos-concluídos.beancount
-compat	02e3b5dddacf	match	tests/compatibility/files/apyb-financeiro/financeiro_main.beancount
 compat	84b2bbaddb00	match	tests/compatibility/files/apyb-financeiro/financeiro_main.beancount
 compat	eaeb76489f8a	match	tests/compatibility/files/beanahead/examples_defs__rx_def_INITIAL_COPY.beancount
 compat	11ee1ff2ff71	match	tests/compatibility/files/beanahead/examples_defs_ledger.beancount
@@ -318,9 +316,7 @@ compat	77aa8d6373ae	match	tests/compatibility/files/beancount-import/testdata_so
 compat	5b0005000bdf	match	tests/compatibility/files/beancount-import/testdata_source_ofx_test_vanguard_xfer_in_journal.beancount
 compat	d80359ffce77	match	tests/compatibility/files/beancount-import/testdata_source_paypal_de_DE_test_basic_import_results.beancount
 compat	31927b3c9aa9	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_basic_import_results.beancount
-compat	a0e589cbfa7a	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_basic_import_results.beancount
 compat	59ca47068048	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_matching_import_results.beancount
-compat	f96b1f17af83	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_matching_import_results.beancount
 compat	7c9fb67708a4	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_matching_journal.beancount
 compat	f875e0b764c8	match	tests/compatibility/files/beancount-import/testdata_source_schwab_csv_test_basic_import_results.beancount
 compat	ea3412177d63	match	tests/compatibility/files/beancount-import/testdata_source_schwab_csv_test_basic_journal.beancount
@@ -329,9 +325,7 @@ compat	addfd4ba5663	match	tests/compatibility/files/beancount-import/testdata_so
 compat	9fac5e7deac2	match	tests/compatibility/files/beancount-import/testdata_source_ultipro_google_test_20211223_import_results.beancount
 compat	db424ce1a56c	match	tests/compatibility/files/beancount-import/testdata_source_ultipro_google_test_20220107_import_results.beancount
 compat	4cfb793854f4	match	tests/compatibility/files/beancount-import/testdata_source_ultipro_google_test_basic_import_results.beancount
-compat	22786bf650b9	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_basic_import_results.beancount
 compat	65e55bb0a079	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_basic_import_results.beancount
-compat	86d5216f7866	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_invalid_references_import_results.beancount
 compat	ccddab6238c6	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_invalid_references_import_results.beancount
 compat	654c1d1d832f	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_invalid_references_journal.beancount
 compat	6b7d5f57b1d5	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_matching_journal.beancount
@@ -342,7 +336,6 @@ compat	6206acd10332	match	tests/compatibility/files/beancount-import/testdata_we
 compat	91e9bebaf22c	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_0_transactions.beancount
 compat	c5f3dd1299d5	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_1_transactions.beancount
 compat	7fbdd20da2c6	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_2_additional_transactions.beancount
-compat	a0206bb45259	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_2_additional_transactions.beancount
 compat	918ca2ca2828	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_2_journal.beancount
 compat	ef3a9f1389a4	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_3_additional_transactions.beancount
 compat	75c4511ec195	deviation:custom-display-precision	tests/compatibility/files/beancount-lazy-plugins/tests_data_balance_extended_example.beancount
@@ -389,7 +382,6 @@ compat	30afb01bdfbf	crash	tests/compatibility/files/community-wileykestner/plugi
 compat	e9246b58cae6	match	tests/compatibility/files/cookbook-beancount-llm/bc_scripts_my_accounts.beancount
 compat	3efd7d2cea9c	match	tests/compatibility/files/costs/compound_hash.beancount
 compat	77128767e324	match	tests/compatibility/files/donearm-ledger/accounts.beancount
-compat	c15ce763e5dd	match	tests/compatibility/files/donearm-ledger/accounts.beancount
 compat	df216c276f5e	match	tests/compatibility/files/donearm-ledger/all.beancount
 compat	079c8d1b7e6f	match	tests/compatibility/files/donearm-ledger/prices_commodities.beancount
 compat	6ad6602ccc84	match	tests/compatibility/files/double-entry-generator/example_abc_debit_example-abc_debit-output.beancount
@@ -417,10 +409,8 @@ compat	3d8605de1957	match	tests/compatibility/files/double-entry-generator/examp
 compat	ec9e704870be	match	tests/compatibility/files/double-entry-generator/example_icbc_debit-v2_example-icbc-debit-v2-output.beancount
 compat	14d4aca7aa35	match	tests/compatibility/files/double-entry-generator/example_jd_example-jd-output.beancount
 compat	0f70e7780250	match	tests/compatibility/files/double-entry-generator/example_mt_example-mt-output.beancount
-compat	d5bfd0dd43e8	match	tests/compatibility/files/double-entry-generator/example_mt_example-mt-output.beancount
 compat	848812ae9735	match	tests/compatibility/files/double-entry-generator/example_oklink_example-oklink-output.beancount
 compat	bcf05ee4ae41	match	tests/compatibility/files/double-entry-generator/example_spdb_debit_example-spdb_debit-output.beancount
-compat	e16a6ce3e57a	match	tests/compatibility/files/double-entry-generator/example_spdb_debit_example-spdb_debit-output.beancount
 compat	975aaf485c5f	match	tests/compatibility/files/double-entry-generator/example_td_example-td-output.beancount
 compat	10d996866733	match	tests/compatibility/files/double-entry-generator/example_wechat_example-wechat-output.beancount
 compat	fe048f4de4d3	crash	tests/compatibility/files/fava-budget-freedom/example.beancount
@@ -461,7 +451,6 @@ compat	5e4551659d74	crash	tests/compatibility/files/fava/contrib_personal_ledger
 compat	8663f6d28ecd	match	tests/compatibility/files/fava/tests_data_edit-example.beancount
 compat	66015c1e5d54	match	tests/compatibility/files/fava/tests_data_errors.beancount
 compat	01ca63900f09	deviation:custom-display-precision	tests/compatibility/files/fava/tests_data_example.beancount
-compat	a0536c118513	deviation:custom-display-precision	tests/compatibility/files/fava/tests_data_example.beancount
 compat	554c53091079	deviation:currency-group-posting-order	tests/compatibility/files/fava/tests_data_extension-report-example.beancount
 compat	c1b74c27dfdc	match	tests/compatibility/files/fava/tests_data_import.beancount
 compat	bc52cd9ba381	deviation:currency-group-posting-order	tests/compatibility/files/fava/tests_data_long-example.beancount
@@ -496,16 +485,13 @@ compat	dc17fe8eab1a	match	tests/compatibility/files/jcornaz-parser/tests_samples
 compat	70bc2f2a8102	match	tests/compatibility/files/jcornaz-parser/tests_samples_official.beancount
 compat	472135af2b27	match	tests/compatibility/files/jcornaz-parser/tests_samples_simple.beancount
 compat	550720bd81aa	match	tests/compatibility/files/ledger2beancount/tests_accounts.beancount
-compat	93f70896b601	match	tests/compatibility/files/ledger2beancount/tests_accounts.beancount
 compat	d21df22f125c	match	tests/compatibility/files/ledger2beancount/tests_amounts-apostrophe.beancount
 compat	1e85b06f4fbf	deviation:currency-group-posting-order	tests/compatibility/files/ledger2beancount/tests_amounts-decimal-comma.beancount
-compat	3a4f9acd8817	deviation:currency-group-posting-order	tests/compatibility/files/ledger2beancount/tests_amounts-decimal-comma.beancount
 compat	49e8e76730d9	match	tests/compatibility/files/ledger2beancount/tests_amounts-plus-sign-decimal-comma.beancount
 compat	9ca265635d40	match	tests/compatibility/files/ledger2beancount/tests_amounts-plus-sign.beancount
 compat	2a4ef8f477e3	deviation:currency-group-posting-order	tests/compatibility/files/ledger2beancount/tests_amounts.beancount
 compat	8998fb77bde2	match	tests/compatibility/files/ledger2beancount/tests_aux-date.beancount
 compat	bf8b647aa539	match	tests/compatibility/files/ledger2beancount/tests_balance-assertion.beancount
-compat	c3f1779b4fea	match	tests/compatibility/files/ledger2beancount/tests_balance-assertion.beancount
 compat	3c1abb87eb92	match	tests/compatibility/files/ledger2beancount/tests_balance-same-day.beancount
 compat	905eb6e37076	match	tests/compatibility/files/ledger2beancount/tests_bug214.beancount
 compat	b99e39b57845	match	tests/compatibility/files/ledger2beancount/tests_bug237.beancount
@@ -516,42 +502,29 @@ compat	03ca7ce0c2d5	match	tests/compatibility/files/ledger2beancount/tests_bug29
 compat	958624196cd6	match	tests/compatibility/files/ledger2beancount/tests_code.beancount
 compat	6ba035f69e2f	match	tests/compatibility/files/ledger2beancount/tests_comments.beancount
 compat	09f9b6813504	match	tests/compatibility/files/ledger2beancount/tests_commodities.beancount
-compat	c2d25faf037b	match	tests/compatibility/files/ledger2beancount/tests_commodities.beancount
 compat	d2d75a7d43e8	match	tests/compatibility/files/ledger2beancount/tests_crlf.beancount
 compat	f1833e59462d	match	tests/compatibility/files/ledger2beancount/tests_dates-month.beancount
-compat	744d393b7196	match	tests/compatibility/files/ledger2beancount/tests_dates.beancount
 compat	fddbac36983c	match	tests/compatibility/files/ledger2beancount/tests_dates.beancount
-compat	56ef85d7f3d3	match	tests/compatibility/files/ledger2beancount/tests_directives.beancount
 compat	80e6fed0d2b4	match	tests/compatibility/files/ledger2beancount/tests_directives.beancount
 compat	5ff9090855f5	match	tests/compatibility/files/ledger2beancount/tests_fixated.beancount
 compat	b37c644a740a	match	tests/compatibility/files/ledger2beancount/tests_flags.beancount
 compat	0336ede6d01e	match	tests/compatibility/files/ledger2beancount/tests_hledger.beancount
-compat	7e27d5276174	match	tests/compatibility/files/ledger2beancount/tests_hledger.beancount
-compat	1d1d0a295031	match	tests/compatibility/files/ledger2beancount/tests_ignore.beancount
 compat	2b4d2c609fc5	match	tests/compatibility/files/ledger2beancount/tests_ignore.beancount
 compat	4a384c83d3bc	match	tests/compatibility/files/ledger2beancount/tests_include1.beancount
 compat	dca14ffdaa34	match	tests/compatibility/files/ledger2beancount/tests_include2.beancount
 compat	6885967b6999	match	tests/compatibility/files/ledger2beancount/tests_include3.beancount
-compat	07333e1f61be	options|display_precision|display_precision|-|-	tests/compatibility/files/ledger2beancount/tests_lots.beancount
 compat	73e3d58c6595	options|display_precision|display_precision|-|-	tests/compatibility/files/ledger2beancount/tests_lots.beancount
 compat	59aea25e61c3	match	tests/compatibility/files/ledger2beancount/tests_metadata.beancount
-compat	5ef44eaef899	match	tests/compatibility/files/ledger2beancount/tests_metadata.beancount
 compat	aebd0b8b5618	match	tests/compatibility/files/ledger2beancount/tests_narration.beancount
-compat	b42c7ab2d122	match	tests/compatibility/files/ledger2beancount/tests_narration.beancount
 compat	9a25fe372c31	match	tests/compatibility/files/ledger2beancount/tests_no-config.beancount
-compat	fb73616b8056	match	tests/compatibility/files/ledger2beancount/tests_no-config.beancount
 compat	8a2b27424858	match	tests/compatibility/files/ledger2beancount/tests_non-standard-account-root.beancount
 compat	e06988e4af32	match	tests/compatibility/files/ledger2beancount/tests_option-move_posting_tags.beancount
 compat	69321c145cc2	match	tests/compatibility/files/ledger2beancount/tests_payee.beancount
-compat	99a40e9de6c3	match	tests/compatibility/files/ledger2beancount/tests_payee.beancount
 compat	6f9340a2fc0c	match	tests/compatibility/files/ledger2beancount/tests_prices.beancount
-compat	ca15206574cb	match	tests/compatibility/files/ledger2beancount/tests_prices.beancount
 compat	6103dccc4592	match	tests/compatibility/files/ledger2beancount/tests_spacing.beancount
-compat	88dcddf50336	match	tests/compatibility/files/ledger2beancount/tests_spacing.beancount
 compat	8a20867e0826	match	tests/compatibility/files/ledger2beancount/tests_tags.beancount
 compat	a0c0a6402c58	match	tests/compatibility/files/ledger2beancount/tests_transactions.beancount
 compat	5f8521d1832c	match	tests/compatibility/files/ledger2beancount/tests_virtual-postings.beancount
-compat	92104f257751	match	tests/compatibility/files/ledger2beancount/tests_virtual-postings.beancount
 compat	8898cd396737	errors|impl-more|impl:E1005|open|-|-	tests/compatibility/files/parser-lima/examples_data_account-types.beancount
 compat	a927056aea3c	deviation:custom-display-precision	tests/compatibility/files/parser-lima/examples_data_custom.beancount
 compat	f20b677a05fc	match	tests/compatibility/files/parser-lima/examples_data_error-account-types.beancount
@@ -672,7 +645,7 @@ compat	c408c328fdfa	match	tests/compatibility/files/parser-lima/test-cases_MetaD
 compat	04830d923e7b	match	tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataTransactionIndented.beancount
 compat	1836546cc24a	match	tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataTransactionMany.beancount
 compat	9005366ab271	match	tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataTransactionMiddle.beancount
-compat	8d20b7070c66	match	tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataTransactionRepeated2.beancount
+compat	8d20b7070c66	match	tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataTransactionRepeated.beancount
 compat	9844628c5eeb	match	tests/compatibility/files/parser-lima/test-cases_Misc.CommentInPostings.beancount
 compat	4b9013e597cf	match	tests/compatibility/files/parser-lima/test-cases_Misc.CommentInPostingsInvalid.beancount
 compat	a0f3bd3c0f72	match	tests/compatibility/files/parser-lima/test-cases_MiscOptions.PluginProcessingModeDefault.beancount
@@ -776,7 +749,7 @@ compat	abb9f6b821df	match	tests/compatibility/files/parser-lima/test-cases_Total
 compat	8d572d346b45	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.TotalPriceInverted.beancount
 compat	8260857c7b2d	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.TotalPriceNegative.beancount
 compat	e1b4e643f065	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.TotalPricePositive.beancount
-compat	a1efa60a024f	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.TotalPriceWithMissing2.beancount
+compat	a1efa60a024f	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.TotalPriceWithMissing.beancount
 compat	e41932cfbf01	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.ZeroAmount.beancount
 compat	ec433a206793	match	tests/compatibility/files/parser-lima/test-cases_TotalsAndSigns.ZeroCost.beancount
 compat	1c1a62456357	match	tests/compatibility/files/parser-lima/test-cases_Transactions.BlankLineNotAllowed.beancount
@@ -799,7 +772,6 @@ compat	bea40a4f8c4d	match	tests/compatibility/files/parser-lima/test-cases_Trans
 compat	cb4089986c52	match	tests/compatibility/files/parser-lima/test-cases_Whitespace.IndentError0.beancount
 compat	980ba745b8a8	match	tests/compatibility/files/parser-lima/test-cases_Whitespace.IndentError1.beancount
 compat	68e54a8e3275	match	tests/compatibility/files/pinto-reports/example.beancount
-compat	f492af68e93c	match	tests/compatibility/files/pinto-reports/example.beancount
 compat	dd8e71532396	match	tests/compatibility/files/plugins/implicit_prices/annotation_and_cost.beancount
 compat	b421cc2b846c	match	tests/compatibility/files/plugins/implicit_prices/cost_only.beancount
 compat	2dd12dd42e5b	match	tests/compatibility/files/plugins/implicit_prices/total_annotation.beancount

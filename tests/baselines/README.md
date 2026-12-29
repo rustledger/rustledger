@@ -25,12 +25,12 @@ corpus drifted upstream" from "the parser changed":
 
 - Source hash matches AND output hash matches: no change.
 - Source hash matches AND output hash differs: real drift, fails CI.
-- Source hash differs: upstream-corpus change for this file. The
-  output hash is NOT compared (different input, different output is
-  expected). Test logs report this as an `info:` line; regenerate
-  the manifest when convenient. Strict mode does NOT treat this as
-  failure because corpus content drift is outside the PR author's
-  control.
+- Source hash differs: the file is not the one the manifest was
+  written from. The output hash is NOT compared (different input,
+  different output is expected). In default mode this is an `info:`
+  line; strict mode (CI) fails, as it does on a corpus file with no
+  entry and an entry with no file: the corpus is pinned (below), so
+  none of these can happen without a change in the PR.
 
 Manifest:
 
@@ -59,44 +59,76 @@ runs on every PR and push to main. It:
 2. Runs both baseline tests (`corpus_baseline` and `cst_baseline`) with
    `STRICT_BASELINE=1`.
 3. Fails if any committed manifest entry has a different current hash,
-   or if the corpus is smaller than the manifest expects.
+   any corpus file has no entry or any entry no file, or the corpus is
+   smaller than the manifest expects.
 
 Strict mode is what makes the gate a gate. In default mode (no env
 var), the test passes when no entries overlap; local devs without
 the corpus see the test skip, not fail.
 
-## Drift nobody would otherwise see
+## The compat corpus is pinned
 
-The gate above catches a parser change. It cannot catch the manifest
-falling behind the corpus, for two reasons that are both deliberate:
+`scripts/fetch-compat-test-files.sh` fetches every upstream repository at a
+commit it lists (`fetch_repo NAME OWNER/REPO SHA [BRANCH]`), so the
+downloaded corpus is a function of that script: every machine that runs it
+gets the same bytes, and CI caches it under a key that hashes the script
+(`compat-files-v4-<hash>`, no fallback keys). Every manifest in this
+directory is checked against that exact corpus, so a downloaded file with no
+row, a row with no file, a changed source, or a count off its `#@inputs`
+line fails CI, as it does for a tracked fixture (#3557).
 
-- A downloaded corpus file with **no manifest entry** is a warning there,
-  not a failure. Upstream can add a file at any moment and failing would
-  redden unrelated PRs. But the warning goes to a log nobody reads, so
-  such a file can sit with no parser-output coverage at all.
-- The job restores the corpus from a cache keyed on
-  `scripts/fetch-compat-test-files.sh`, and skips the fetch on an exact
-  key hit. That key changes when the *script* changes, never when
-  *upstream* does, so CI replays the corpus that existed when the key was
-  created while the repositories it mirrors keep moving. Every PR sees
-  the same frozen corpus and agrees there is no drift.
+Before the pins each repository was cloned at its branch tip, and the cache
+key hashed only the script. When the cache was evicted the next run
+refetched from upstream HEAD and the corpus changed under unchanged
+manifests (on 2026-12-18, CI compared 757 compat files, the semantic
+manifest said 730, a local fetch gave 732), so the harnesses could only warn
+about a downloaded file, and the warnings went unread.
 
-So drift accumulated until somebody changed the parser, whose PR then
-carried unrelated churn it had to explain (#2186).
+A pinned fetch that fails is an error, after three attempts: a partial
+corpus would not be the pinned one. A repository that disappears upstream
+is removed from the script in a reviewed change.
+
+### Bumping the pins
+
+A bump is a reviewed change that regenerates every manifest reading the
+corpus, in the same PR:
+
+```bash
+# One repository: edit its SHA in scripts/fetch-compat-test-files.sh. All of
+# them: --bump fetches every branch tip and rewrites the SHAs in place
+# (--at-head fetches the tips and prints `pin-bump` lines, leaving the pins).
+./scripts/fetch-compat-test-files.sh --bump
+./scripts/regen-corpus-baselines.sh          # parser and CST
+# then the parse-error and semantic parity manifests with --update, as
+# their sections below show (CI's tools: beancount 3.2.3, ptadiff at the
+# manifest's revision, the plugins in tests/compatibility/plugin-requirements.txt)
+git diff --stat scripts/fetch-compat-test-files.sh tests/baselines/
+```
+
+Explain the manifest changes in the PR: with the corpus pinned, every one
+of them comes from the bump or from a code change in the same PR.
+
+## Drift behind the pins
+
+What no PR sees is upstream moving on behind the pins: new files, changed
+files, deleted ones. Before the pins it surfaced at random, on whichever PR
+ran after a cache eviction, which then carried unrelated churn it had to
+explain (#2186).
 
 `Corpus Baseline Drift` (`.github/workflows/corpus-baseline-drift.yml`)
-covers that gap. Weekly, it fetches the corpus **fresh — deliberately not
-from the cache, which is the whole point** — regenerates, and opens an
-issue describing any drift, separating new-file/changed-hash/removed-file
-cases because they need different responses. It reports; it never gates,
-and it closes its own issue when both manifests match a fresh corpus
-again. It checks both manifests; the CST one was left out until #2511
-and had fallen ~26 entries behind.
+reports it. Weekly, it fetches every repository **at its branch tip**
+(`--at-head`, not from the cache), regenerates the parser and CST
+manifests, and opens an issue describing what a bump would change,
+separating new-file/changed-hash/removed-file cases because they need
+different responses. Its fetch log's `pin-bump` lines are the new pins. It
+reports; it never gates, and it closes its own issue when both manifests
+match the tips again. It checks both manifests; the CST one was left out
+until #2511 and had fallen ~26 entries behind.
 
 It refuses to report at all when the fetch comes up more than 50 files
-short. Fetching into an empty checkout means each tolerated clone failure
-is simply missing files, and regenerating against a partial corpus would
-present them as upstream deletions.
+short. The branch-tip fetch tolerates a few failed clones, each simply
+missing files, and regenerating against a partial corpus would present them
+as upstream deletions.
 
 Run it yourself with `python3 scripts/corpus-baseline-drift.py --dry-run`,
 which prints what it would file and leaves the manifests as it found them.
@@ -106,7 +138,7 @@ which prints what it would file and leaves the manifests as it found them.
 When a parser change shifts output bytes intentionally:
 
 ```bash
-# Download corpus if needed (one-time, ~3 minutes).
+# Download the pinned corpus if needed (~2 minutes).
 ./scripts/fetch-compat-test-files.sh
 
 # Regenerate both manifests.
@@ -163,15 +195,17 @@ every PR with `--check`:
   failing.
 - A category key whose count differs from its `@ categories` row is a
   stale pin too: the same inputs mismatch, but differently.
-- A run that does not cover the pinned inputs fails: a `fuzz`, `matrix` or
-  `gen` count that differs from the manifest's `#@inputs` line, a pinned id
-  of theirs that is not among the inputs (an empty or partial fuzz
-  directory would otherwise read as "no regressions"), or a generator
-  sample, category key or ptadiff commit other than the pinned ones.
+- A run that does not cover the pinned inputs fails: a `fuzz`, `matrix`,
+  `gen` or `compat` count that differs from the manifest's `#@inputs` line,
+  a pinned id of theirs that is not among the inputs (an empty or partial
+  fuzz directory or corpus would otherwise read as "no regressions"), or a
+  generator sample, category key or ptadiff commit other than the pinned
+  ones.
+- A downloaded (`compat`) file with no row fails: the corpus is pinned, so
+  its content changed with a pin bump that did not run `--update`.
 - A tracked ledger with no row (a test `.beancount` added or edited by the
-  PR) or a downloaded one (upstream changed it) only warns, and the log
-  prints the `pin-row` line that pins it. Pin it with the steps below, or
-  copy the row.
+  PR) only warns, and the log prints the `pin-row` line that pins it. Pin
+  it with the steps below, or copy the row.
 
 The job is advisory until a maintainer adds it to the branch's required
 checks.
@@ -204,12 +238,11 @@ rm -rf "$fuzz"
 ```
 
 `--update` needs `--fuzz-dir`, `--fuzz-commit` and `--compat-dir`; without
-the fuzz corpus it would drop every fuzz pin. It keeps the `compat` rows of
-contents the run did not see, because
-the downloaded corpus differs between machines: CI replays a cached copy,
-and a local fetch is usually newer. To pin the files CI sees but your copy
-does not (or a tracked ledger the warning names), take the `pin-row` lines
-its log prints for them:
+the fuzz corpus it would drop every fuzz pin. It writes a `compat` row for
+exactly the files of the run: the pinned corpus is the same on every
+machine, so run it on a fresh `./scripts/fetch-compat-test-files.sh`. To pin
+a tracked ledger the warning names without a local run, take the `pin-row`
+line CI's log prints for it:
 
 ```bash
 gh run view <run-id> --log --job <job-id> \
@@ -243,8 +276,11 @@ runs it on every PR with `--check`, with the same rules as the parse-error
 job: a ledger pinned as matching (or as a deviation) that now mismatches is
 a regression; any pin that moved (a ledger that now matches, a changed
 category, a category or deviation count) is a stale pin, fixed by
-`--update`; a run that does not cover the pinned sample fails; an unpinned
-compat file only warns, with its `pin-row`.
+`--update`; a run that does not cover the pinned inputs fails (a
+generated, `compat` or `compat-in-tree` count off its `#@inputs` line, or a
+pinned compat file the run did not see); and a compat file with no row,
+tracked or downloaded, fails with its `pin-row` (#3546, #3557). `--update`
+writes exactly the run's compat files, so run it on the pinned corpus.
 
 To update the pin:
 

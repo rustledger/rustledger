@@ -668,7 +668,11 @@ fn query_value(v: &Value) -> wit::QueryValue {
                 IntervalUnit::Year => wit::IntervalUnit::Year,
             },
         }),
-        Value::Object(_) | Value::Set(_) => Q::Json(value_to_json(v).to_string()),
+        // A per-type `meta` goes as the object it renders as, without its
+        // location keys (#3517): the same `json` case and content as before.
+        Value::Object(_) | Value::TableMeta(_) | Value::Set(_) => {
+            Q::Json(value_to_json(v).to_string())
+        }
     }
 }
 
@@ -697,13 +701,14 @@ fn value_to_json(value: &Value) -> Json {
             serde_json::json!({ "positions": positions })
         }
         Value::StringSet(set) => serde_json::json!(set),
-        Value::Object(obj) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in obj.as_ref() {
-                map.insert(k.clone(), value_to_json(v));
-            }
-            Json::Object(map)
-        }
+        Value::Object(_) | Value::TableMeta(_) => Json::Object(
+            value
+                .rendered_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), value_to_json(v)))
+                .collect(),
+        ),
         Value::Metadata(m) => {
             // `Display`, matching the canonical CLI, not `Debug`.
             let obj: serde_json::Map<String, Json> = m
@@ -765,7 +770,7 @@ const fn value_datatype(value: &Value) -> &'static str {
         Value::Position(_) => "Position",
         Value::Inventory(_) => "Inventory",
         Value::StringSet(_) | Value::Set(_) => "set",
-        Value::Object(_) => "object",
+        Value::Object(_) | Value::TableMeta(_) => "object",
         Value::Metadata(_) => "Metadata",
         Value::Interval(_) => "Interval",
     }
@@ -3353,6 +3358,28 @@ mod tests {
                 ("1".to_string(), Some("90".to_string())),
             ]
         );
+    }
+
+    /// A per-type table's `meta` (#3517) goes over the wire as the `json`
+    /// object it always was, its location and `__*` keys left out as every
+    /// renderer leaves them: the contract is unchanged.
+    #[test]
+    fn table_meta_lowers_to_json_without_hidden_keys_3517() {
+        use rustledger_query::Value;
+        let map = [
+            ("__automatic__", Value::Boolean(true)),
+            ("filename", Value::String("a.beancount".into())),
+            ("kind", Value::String("k".into())),
+            ("lineno", Value::Integer(2)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let wit::QueryValue::Json(json) = super::query_value(&Value::TableMeta(Box::new(map)))
+        else {
+            panic!("a per-type meta lowers to `json`");
+        };
+        assert_eq!(json, r#"{"kind":"k"}"#);
     }
 
     #[test]

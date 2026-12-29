@@ -41,7 +41,7 @@ pub mod returns;
 // `rustledger_core::Directive::Query`. Power users still reach AST types via
 // the `ast` module.
 pub use error::{ParseError, QueryError};
-pub use executor::{Executor, Interval, IntervalUnit, QueryResult, Value};
+pub use executor::{Executor, Interval, IntervalUnit, QueryResult, Value, is_hidden_meta_key};
 pub use parser::parse;
 pub use positions::{OutputPosition, netted_positions, output_positions};
 pub use price::PriceDatabase;

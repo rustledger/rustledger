@@ -2184,12 +2184,10 @@ impl Executor<'_> {
         };
 
         // A table without the requested helper column has one metadata map
-        // per row, the entry's, and every metadata function reads it there:
-        // from its hidden `_entry_meta` when the table carries one (the
-        // per-type tables, `#transactions` to `#commodities`, add it with the
-        // `filename` / `lineno` keys for a query that can read them, #3490),
-        // else from the visible `meta` (as on `#entries`, where the entry's
-        // metadata IS the row's metadata and has the location keys). This
+        // per row, the entry's, and every metadata function reads it there,
+        // from the visible `meta`: on `#entries` and on the per-type tables
+        // (`#transactions` to `#prices`) the entry's metadata IS the row's
+        // metadata, with the location keys (#3490, #3517). This
         // cannot misfire on `#postings`, which carries `meta`, `_entry_meta`
         // and `_posting_meta` as three DISTINCT values: the fallback is
         // reached only when the requested helper column is absent.
@@ -2199,7 +2197,7 @@ impl Executor<'_> {
             .unwrap_or("meta");
 
         if let Some(&idx) = column_map.get(meta_col)
-            && let Some(Value::Object(meta)) = row.get(idx)
+            && let Some(Value::Object(meta) | Value::TableMeta(meta)) = row.get(idx)
             && let Some(val) = meta.get(&key)
         {
             return Ok(val.clone());

@@ -3753,7 +3753,7 @@ fn system_tables_describe_their_real_columns() {
                 "metadata" | "dict" | "transaction" | "open" | "close"
             )
         }
-        Value::Metadata(_) => matches!(declared, "metadata" | "dict"),
+        Value::Metadata(_) | Value::TableMeta(_) => matches!(declared, "metadata" | "dict"),
         Value::StringSet(_) | Value::Set(_) => matches!(declared, "set" | "frozenset" | "set[str]"),
         other => other.type_name() == declared,
     };
@@ -4312,11 +4312,21 @@ fn test_prices_meta_lineno_filename_and_source_order() {
             .unwrap(),
         )
         .unwrap();
-    // The `meta` column has the written keys only, as bean-query's (#2162).
-    let note_meta = Value::Object(Box::new(std::collections::BTreeMap::from([(
-        "note".to_string(),
-        Value::String("spot".to_string()),
-    )])));
+    // The `meta` column holds the location too, as bean-query's (#3517);
+    // only rendering hides it (#2162).
+    let meta = |lineno: i64, note: Option<&str>| {
+        let mut map = std::collections::BTreeMap::from([
+            (
+                "filename".to_string(),
+                Value::String("prices.beancount".to_string()),
+            ),
+            ("lineno".to_string(), Value::Integer(lineno)),
+        ]);
+        if let Some(note) = note {
+            map.insert("note".to_string(), Value::String(note.to_string()));
+        }
+        Value::TableMeta(Box::new(map))
+    };
     assert_eq!(
         res.rows,
         vec![
@@ -4325,20 +4335,20 @@ fn test_prices_meta_lineno_filename_and_source_order() {
                 Value::String("prices.beancount".to_string()),
                 Value::Integer(2),
                 Value::Null,
-                Value::Object(Box::default()),
+                meta(2, None),
             ],
             vec![
                 Value::String("AAA".to_string()),
                 Value::String("prices.beancount".to_string()),
                 Value::Integer(3),
                 Value::String("spot".to_string()),
-                note_meta,
+                meta(3, Some("spot")),
             ],
         ]
     );
 
-    // SELECT * keeps bean-query's three columns: neither `meta` nor the
-    // hidden `_entry_meta` a location query adds.
+    // SELECT * keeps bean-query's three columns, without `meta`, with or
+    // without a location query.
     for query in [
         "SELECT * FROM #prices",
         "SELECT * FROM #prices WHERE meta('lineno') > 0",

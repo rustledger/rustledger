@@ -209,6 +209,7 @@ impl Executor<'_> {
             | Value::Set(_)
             | Value::Metadata(_)
             | Value::Object(_)
+            | Value::TableMeta(_)
             | Value::Interval(_) => Ok(Value::String(Self::value_to_string(val))),
             Value::Null => Ok(Value::Null),
         }

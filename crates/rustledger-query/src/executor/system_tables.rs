@@ -244,7 +244,7 @@ impl Executor<'_> {
     /// bean-query's column holds the entry's whole `meta` dict, location
     /// included: its parser builds every entry's `meta` from `filename` /
     /// `lineno` and then adds the written keys, so a written `lineno:`
-    /// replaces the location, as [`Self::augmented_meta`] lets it. Only its
+    /// replaces the location, as [`Self::augmented_meta_map`] lets it. Only its
     /// renderer leaves `filename`, `lineno` and `__*` keys out of the printed
     /// cell, which is what [`Value::TableMeta`] carries to every renderer
     /// (#3517). So `meta['lineno']`, `str(meta)` and DISTINCT read the
@@ -262,7 +262,7 @@ impl Executor<'_> {
         location_meta: bool,
     ) -> Value {
         let map = if location_meta {
-            Self::metadata_map(&Self::augmented_meta(meta, self.get_source_location(idx)))
+            Self::augmented_meta_map(meta, self.get_source_location(idx))
         } else {
             Self::metadata_map(meta)
         };

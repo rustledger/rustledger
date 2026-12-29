@@ -160,6 +160,26 @@ impl Executor<'_> {
         meta
     }
 
+    /// [`Self::augmented_meta`] as the key-ordered map a `meta` cell holds,
+    /// built without the intermediate copy of `raw` (a per-type table's
+    /// `meta`, #3517): the same keys and values, a key the directive writes
+    /// itself winning over the location, as there and in
+    /// [`Self::meta_lookup`].
+    pub(crate) fn augmented_meta_map(
+        raw: &Metadata,
+        loc: Option<&SourceLocation>,
+    ) -> std::collections::BTreeMap<String, Value> {
+        let mut map = Self::metadata_map(raw);
+        for key in ["filename", "lineno"] {
+            if !map.contains_key(key)
+                && let Some(value) = Self::source_location_meta_key(loc, key)
+            {
+                map.insert(key.to_string(), Self::meta_value_to_value(Some(&value)));
+            }
+        }
+        map
+    }
+
     /// Convert a `MetaValue` to a `Value`.
     pub(crate) fn meta_value_to_value(mv: Option<&MetaValue>) -> Value {
         match mv {

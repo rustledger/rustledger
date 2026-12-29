@@ -37,7 +37,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use rustledger_loader::{FileSystem, LoadError, SourceText};
+use rustledger_loader::{FileSystem, LoadError, SourceText, normalize_path_text};
 use wasm_bindgen::JsValue;
 
 /// The host functions installed for the duration of one entry-point call.
@@ -211,11 +211,11 @@ impl FileSystem for HostFs {
         {
             Some(real) => PathBuf::from(real),
             // No `realpath`, or the host could not resolve it. Fall back to
-            // the same textual normalization the virtual backend applies, so
-            // `./j/x` and `j/x` stay ONE file — otherwise the loader reads it
-            // twice and doubles everything in it. What this cannot collapse is
-            // a symlink or a case-fold, which is what `realpath` is for.
-            None => textual_normalize(&display),
+            // the loader's textual normalization, so `./j/x` and `j/x` stay
+            // ONE file — otherwise the loader reads it twice and doubles
+            // everything in it. What this cannot collapse is a symlink or a
+            // case-fold, which is what `realpath` is for.
+            None => normalize_path_text(path),
         }
     }
 
@@ -223,7 +223,7 @@ impl FileSystem for HostFs {
         // The path as opened, without `realpath`: includes resolve next to a
         // symlink, as beancount resolves them (#2635). `normalize` above
         // stays the file's identity.
-        textual_normalize(&path.display().to_string())
+        normalize_path_text(path)
     }
 
     fn supports_parallel_read(&self) -> bool {
@@ -255,30 +255,6 @@ impl FileSystem for HostFs {
         matched.sort();
         Ok(matched)
     }
-}
-
-/// The clean-up the virtual backend applies: forward slashes, no leading
-/// `./`, `..` resolved. Mirrors the loader's private `normalize_vfs_path`; if
-/// the two drift, a path spelled two ways is two files here and one there.
-fn textual_normalize(path: &str) -> PathBuf {
-    let normalized = path.replace('\\', "/");
-    let stripped = normalized.strip_prefix("./").unwrap_or(&normalized);
-    let mut components: Vec<&str> = Vec::new();
-    for part in stripped.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                components.pop();
-            }
-            other => components.push(other),
-        }
-    }
-    let joined = components.join("/");
-    PathBuf::from(if stripped.starts_with('/') {
-        format!("/{joined}")
-    } else {
-        joined
-    })
 }
 
 /// The load error for a `readFile` that threw `thrown`: an I/O error, which
@@ -324,7 +300,6 @@ fn not_found(path: &Path, message: &str) -> LoadError {
 
 #[cfg(test)]
 mod tests {
-    use super::textual_normalize;
     use std::path::PathBuf;
 
     /// A `readFile` that threw an error `code` other than `ENOENT` is a file
@@ -343,6 +318,17 @@ mod tests {
         assert!(!blocks(None));
     }
 
+    /// `HostFs`'s spelling of `path` with no host installed: `normalize` falls
+    /// back to the textual normalization when there is no `realpath`, and
+    /// `normalize_lexical` always applies it. Both must agree.
+    fn spelled(path: &str) -> PathBuf {
+        use rustledger_loader::FileSystem;
+        let path = std::path::Path::new(path);
+        let lexical = super::HostFs.normalize_lexical(path);
+        assert_eq!(super::HostFs.normalize(path), lexical, "{}", path.display());
+        lexical
+    }
+
     #[test]
     fn the_fallback_collapses_paths_that_name_one_file() {
         // Without a host `realpath`, this is all that keeps `./j/x` and `j/x`
@@ -356,13 +342,13 @@ mod tests {
             "j/y/../x.beancount",
         ] {
             assert_eq!(
-                textual_normalize(spelling),
+                spelled(spelling),
                 PathBuf::from("j/x.beancount"),
                 "{spelling} names the same file"
             );
         }
         assert_eq!(
-            textual_normalize("j\\x.beancount"),
+            spelled("j\\x.beancount"),
             PathBuf::from("j/x.beancount"),
             "a Windows separator names the same file too"
         );
@@ -371,8 +357,28 @@ mod tests {
     #[test]
     fn the_fallback_keeps_an_absolute_path_absolute() {
         assert_eq!(
-            textual_normalize("/ledger/./j/../main.beancount"),
+            spelled("/ledger/./j/../main.beancount"),
             PathBuf::from("/ledger/main.beancount")
         );
+        assert_eq!(
+            spelled("/ledger/../../main.beancount"),
+            PathBuf::from("/main.beancount")
+        );
+    }
+
+    /// #3525: a `..` above a relative root names a file outside it, so it is
+    /// kept. The copy of the normalization this used popped an empty stack,
+    /// so `../x/a.bean` was opened as `x/a.bean`.
+    #[test]
+    fn the_fallback_keeps_a_leading_dotdot() {
+        for (spelling, expected) in [
+            ("../x/a.bean", "../x/a.bean"),
+            ("./../x/a.bean", "../x/a.bean"),
+            ("sub/../../x/a.bean", "../x/a.bean"),
+            ("../../x/../a.bean", "../../a.bean"),
+            ("..\\x\\a.bean", "../x/a.bean"),
+        ] {
+            assert_eq!(spelled(spelling), PathBuf::from(expected), "{spelling}");
+        }
     }
 }

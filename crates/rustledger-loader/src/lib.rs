@@ -78,7 +78,7 @@ pub use options::{
     is_read_only_option, known_options, option_value_kind, resolve_leaf_account,
 };
 pub use source_map::{IncludeGlob, LineIndex, SourceFile, SourceMap, SourceText, line_col_in};
-pub use vfs::{DiskFileSystem, FileSystem, VirtualFileSystem};
+pub use vfs::{DiskFileSystem, FileSystem, VirtualFileSystem, normalize_path_text};
 
 // Re-export processing API when features are enabled
 /// Shared option→validation mapping and document-dir resolution — single source

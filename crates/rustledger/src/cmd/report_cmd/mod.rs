@@ -1462,24 +1462,6 @@ pub(super) fn truncate_label(s: &str, width: usize) -> String {
     format!("…{tail}")
 }
 
-#[derive(Default)]
-pub(super) struct LedgerStats {
-    pub transactions: usize,
-    pub postings: usize,
-    pub accounts: usize,
-    pub commodities: usize,
-    pub balance_assertions: usize,
-    pub prices: usize,
-    pub pads: usize,
-    pub events: usize,
-    pub notes: usize,
-    pub documents: usize,
-    pub queries: usize,
-    pub custom: usize,
-    pub first_date: Option<NaiveDate>,
-    pub last_date: Option<NaiveDate>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Diagnostic, DiagnosticsAfterOut, DiagnosticsToWriter, SharedOut};

@@ -1,0 +1,3 @@
+SELECT dater() OVER (PARTITION BY aate),
+    n(nr) OVER (PARTITION BY date),
+ax(Rber) OVER (PARTITION BY ao)

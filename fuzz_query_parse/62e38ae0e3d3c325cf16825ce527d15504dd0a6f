@@ -1,4 +1,0 @@
-SELECT	-B OVER (PARTITION BY a,er,
-
-
-C

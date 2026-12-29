@@ -6794,15 +6794,14 @@ fn empty_metadata_is_an_empty_map_not_null() {
     for table in ["#notes", "#events"] {
         let result = execute_query(&format!("SELECT meta FROM {table}"), &directives);
         assert_eq!(result.len(), 1, "{table} returned no row to assert on");
-        // Assert the exact value, not merely non-Null: a weaker check would
-        // also pass if per-table `meta` picked up the synthetic `filename` /
-        // `lineno` keys, which bean-query does NOT put there and which this
-        // change deliberately confines to #entries.
+        // Assert the exact value, not merely non-Null. Without a source map
+        // there is no location either, so the map is empty, not just its
+        // printed form (which hides `filename` / `lineno`, #3517).
         match &result.rows[0][0] {
-            Value::Object(map) => assert!(
+            Value::TableMeta(map) => assert!(
                 map.is_empty(),
                 "{table} meta should be an EMPTY map for a directive with no \
-                 metadata; got {map:?}. Synthetic keys belong on #entries only."
+                 metadata and no location; got {map:?}."
             ),
             other => panic!(
                 "{table} meta should be an empty map, got {other:?}; \
@@ -6866,13 +6865,13 @@ fn entries_meta_carries_filename_and_lineno() {
 }
 
 #[test]
-fn source_keys_reach_entries_meta_but_not_per_table_meta() {
-    // The split this change depends on, pinned from both sides at once: the
-    // SAME directive, through the SAME executor, must carry `filename` /
-    // `lineno` in `#entries.meta` and must NOT carry them in `#notes.meta`.
-    // bean-query behaves exactly this way (measured), so putting the
-    // augmentation in the shared conversion instead would silently break the
-    // five per-table columns #2161 brought into agreement (#2162).
+fn source_keys_reach_entries_meta_and_per_table_meta_unprinted() {
+    // The split, pinned from both sides at once: the SAME directive, through
+    // the SAME executor, carries `filename` / `lineno` in `#entries.meta`,
+    // which prints them, and in `#notes.meta`, which does not. bean-query
+    // behaves exactly this way (measured): both are the entry's whole dict,
+    // and only the per-table column's renderer hides the two keys (#2162,
+    // #3517).
     use rustledger_loader::SourceMap;
     use rustledger_parser::{Span, Spanned};
 
@@ -6911,21 +6910,27 @@ fn source_keys_reach_entries_meta_but_not_per_table_meta() {
         other => panic!("#entries.meta should be a map, got {other:?}"),
     }
 
+    // The per-table `meta` holds them too, as bean-query's dict does, and
+    // only prints without them (#3517).
     let notes = executor
         .execute(&parse("SELECT meta FROM #notes").expect("should parse"))
         .expect("query should execute");
-    match &notes.rows[0][0] {
-        Value::Object(map) => {
+    let cell = &notes.rows[0][0];
+    match cell {
+        Value::TableMeta(map) => {
             for key in ["filename", "lineno"] {
                 assert!(
-                    !map.contains_key(key),
-                    "#notes.meta picked up `{key}`; bean-query keeps source keys \
-                     out of per-table meta. Did the augmentation move into the \
-                     shared conversion? got {map:?}"
+                    map.contains_key(key),
+                    "#notes.meta lost `{key}`, got {map:?}"
                 );
             }
+            assert_eq!(
+                cell.rendered_object().expect("a map").count(),
+                0,
+                "#notes.meta prints its source keys; bean-query hides them, got {map:?}"
+            );
         }
-        other => panic!("#notes.meta should be a map, got {other:?}"),
+        other => panic!("#notes.meta should be a per-table meta, got {other:?}"),
     }
 }
 
@@ -7234,21 +7239,26 @@ fn transactions_meta_is_selectable_but_hidden_from_the_wildcard() {
         .execute(&parse("SELECT meta FROM #transactions").expect("should parse"))
         .expect("query should execute");
     assert_eq!(meta.columns, vec!["meta"], "meta must resolve by name");
-    match &meta.rows[0][0] {
-        Value::Object(map) => {
+    let cell = &meta.rows[0][0];
+    match cell {
+        Value::TableMeta(map) => {
             assert_eq!(
                 map.get("mtxn"),
                 Some(&Value::String("tv".to_string())),
                 "the transaction's own metadata must come through"
             );
-            for key in ["filename", "lineno"] {
-                assert!(
-                    !map.contains_key(key),
-                    "per-table meta must not carry `{key}`; only #entries does (#2162)"
-                );
-            }
+            let printed: Vec<&String> = cell
+                .rendered_object()
+                .expect("a map")
+                .map(|(k, _)| k)
+                .collect();
+            assert_eq!(
+                printed,
+                ["mtxn"],
+                "per-table meta must not print the source keys (#2162, #3517)"
+            );
         }
-        other => panic!("#transactions.meta should be a map, got {other:?}"),
+        other => panic!("#transactions.meta should be a per-table meta, got {other:?}"),
     }
 
     // The source-mapped executor above is the CLI's path. wasm and the FFI
@@ -7273,7 +7283,7 @@ fn transactions_meta_is_selectable_but_hidden_from_the_wildcard() {
     let user_key = |q: &str| -> Option<Value> {
         let r = execute_query(q, &directives);
         match &r.rows[0][0] {
-            Value::Object(map) => map.get("mtxn").cloned(),
+            Value::Object(map) | Value::TableMeta(map) => map.get("mtxn").cloned(),
             other => panic!("{q} should yield a map, got {other:?}"),
         }
     };

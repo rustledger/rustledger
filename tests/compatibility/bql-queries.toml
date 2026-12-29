@@ -327,6 +327,27 @@ name = "location-meta-prices-table"
 query = "SELECT meta('lineno') AS l, meta('filename') AS f FROM #prices"
 notes = "Each price directive's location through meta(); NULL before #3493"
 
+# ----------------------------------------------------------------------
+# The per-type tables' `meta` column holds the location too (#3517):
+# bean-query's column is the entry's whole metadata dict, which only its
+# renderer prints without `filename` / `lineno` / `__*` keys, so a
+# subscript and `IN` read them. rledger answered NULL / FALSE before #3517.
+# ----------------------------------------------------------------------
+[[query]]
+name = "location-meta-subscript-transactions-table"
+query = "SELECT meta['lineno'] AS l, meta['filename'] AS f FROM #transactions"
+notes = "Each transaction's location through a subscript of the meta column (#3517)"
+
+[[query]]
+name = "location-meta-subscript-balances-table"
+query = "SELECT meta['lineno'] AS l, meta['filename'] AS f FROM #balances"
+notes = "Each balance assertion's location through a subscript of the meta column (#3517)"
+
+[[query]]
+name = "location-meta-in-commodities-table"
+query = "SELECT 'lineno' IN meta AS l, 'filename' IN meta AS f, meta['lineno'] AS n FROM #commodities"
+notes = "IN reads the meta column's location keys, which it does not print (#3517)"
+
 [[query]]
 name = "meta-column-prices-table"
 query = "SELECT meta FROM #prices"

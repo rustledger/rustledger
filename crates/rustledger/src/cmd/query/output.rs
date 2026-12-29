@@ -496,9 +496,10 @@ impl<'c, 'k> CellRenderer<'c, 'k> {
                 let plural = if interval.count.abs() == 1 { "" } else { "s" };
                 let _ = write!(out, "{} {}{}", interval.count, unit_str, plural);
             }
-            Value::Object(obj) => {
+            // A per-type `meta` prints without its location keys (#3517).
+            Value::Object(_) | Value::TableMeta(_) => {
                 out.push('{');
-                for (i, (k, v)) in obj.iter().enumerate() {
+                for (i, (k, v)) in value.rendered_object().into_iter().flatten().enumerate() {
                     if i > 0 {
                         out.push_str(", ");
                     }
@@ -567,13 +568,16 @@ fn value_to_json(value: &Value) -> serde_json::Value {
                 rustledger_query::IntervalUnit::Year => "year",
             },
         }),
-        Value::Object(obj) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in obj.as_ref() {
-                map.insert(k.clone(), value_to_json(v));
-            }
-            serde_json::Value::Object(map)
-        }
+        // A per-type `meta` without its location keys, as text prints it
+        // (#3517).
+        Value::Object(_) | Value::TableMeta(_) => serde_json::Value::Object(
+            value
+                .rendered_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), value_to_json(v)))
+                .collect(),
+        ),
         Value::Null => serde_json::Value::Null,
     }
 }

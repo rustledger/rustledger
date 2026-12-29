@@ -4,11 +4,14 @@
 //!
 //! bean-query's `meta()` reads the entry's full metadata dict, which its
 //! parser fills with `filename` and `lineno`, so `meta('lineno')` gives the
-//! directive's location on every table. Their `meta` COLUMN leaves the two
-//! keys out (#2162), and that stays. rledger keeps the location in spans and
-//! synthesizes the keys at the BQL boundary (`augmented_meta`); these tables
-//! built their rows from the raw maps only, so `meta('lineno')` and
-//! `meta('filename')` were NULL here while `#entries` answered.
+//! directive's location on every table. Their `meta` COLUMN is that same
+//! dict, which only its renderer prints without `filename`, `lineno` and
+//! `__*` keys (#2162, #3517): `meta['lineno']` and `str(meta)` read the
+//! location. rledger keeps the location in spans and synthesizes the keys at
+//! the BQL boundary (`augmented_meta`); these tables built their rows from
+//! the raw maps only, so `meta('lineno')` and `meta('filename')` were NULL
+//! here while `#entries` answered (#3490), and `meta['lineno']` stayed NULL
+//! after that (#3517).
 //!
 //! Expected values are bean-query's (beanquery 0.2.0 on beancount 3.2.3,
 //! `SELECT meta('lineno'), meta('filename'), meta FROM #<table>`) on the same
@@ -205,34 +208,46 @@ fn test_meta_user_keys_still_resolve_on_per_type_tables() {
     );
 }
 
-/// The `meta` column (the first selected) of `query`, row by row, as
-/// `key=value` texts.
+/// The `meta` column (the first selected) of `query`, row by row, as the
+/// `key=value` texts every renderer prints.
 fn meta_column(query: &str) -> Vec<Vec<String>> {
     rows(query)
         .iter()
-        .map(|row| match &row[0] {
-            Value::Object(map) => map
-                .iter()
-                .map(|(k, v)| format!("{k}={}", cell(v)))
-                .collect(),
-            other => panic!("{query}: meta is not a map: {other:?}"),
-        })
+        .map(|row| printed_entries(query, &row[0]))
         .collect()
 }
 
-/// Drift guard: on every per-type table, each metadata function answers the
-/// location keys exactly as `meta()` on `#entries` does for the same
-/// directives, in the same order, and with the full filename. The two read
-/// metadata through different columns (`#entries`' visible `meta`, the
-/// per-type tables' hidden `_entry_meta`); #3490 was the per-type side
-/// missing the keys. And the visible `meta` column still leaves them out
-/// (#2162), including in the very query that adds `_entry_meta`.
+/// A per-type `meta` cell as the `key=value` texts a renderer prints.
+fn printed_entries(query: &str, value: &Value) -> Vec<String> {
+    assert!(
+        matches!(value, Value::TableMeta(_)),
+        "{query}: meta is not a per-type meta: {value:?}"
+    );
+    value
+        .rendered_object()
+        .expect("an object")
+        .map(|(k, v)| format!("{k}={}", cell(v)))
+        .collect()
+}
+
+/// Drift guard: on every per-type table, each metadata function and each
+/// subscript of the `meta` column answers the location keys exactly as
+/// `meta()` on `#entries` does for the same directives, in the same order,
+/// and with the full filename, and `str(meta)` is `#entries`' `str(meta)`.
+/// The two tables build their `meta` cells in different places; #3490 and
+/// #3517 were the per-type side missing the keys. And the printed `meta`
+/// column still leaves them out (#2162), with or without a query that reads
+/// the location.
 #[test]
 fn test_location_meta_per_type_tables_match_entries_table() {
     for (from, kind) in TABLES {
-        for function in ["meta", "entry_meta", "any_meta"] {
+        for function in ["meta", "entry_meta", "any_meta", "subscript"] {
             for key in ["lineno", "filename"] {
-                let expr = format!("{function}('{key}')");
+                let expr = if function == "subscript" {
+                    format!("meta['{key}']")
+                } else {
+                    format!("{function}('{key}')")
+                };
                 let entries = rows(&format!(
                     "SELECT meta('{key}') FROM #entries WHERE type = '{kind}'"
                 ));
@@ -248,10 +263,19 @@ fn test_location_meta_per_type_tables_match_entries_table() {
             }
         }
 
-        // The `meta` column: the written keys only, with or without a query
-        // that makes the table carry the location, and never a key named
-        // `filename` or `lineno`, not even the included transaction's own
-        // `lineno: 999` (#3492).
+        // The whole dict, as `#entries` holds it, location keys included.
+        assert_eq!(
+            rows(&format!("SELECT str(meta) FROM {from}")),
+            rows(&format!(
+                "SELECT str(meta) FROM #entries WHERE type = '{kind}'"
+            )),
+            "{from} str(meta)"
+        );
+
+        // The printed `meta` column: the written keys only, with or without
+        // a query that makes the table carry the location, and never a key
+        // named `filename` or `lineno`, not even the included transaction's
+        // own `lineno: 999` (#3492).
         let plain = meta_column(&format!("SELECT meta FROM {from}"));
         for entry in plain.iter().flatten() {
             assert!(
@@ -268,8 +292,8 @@ fn test_location_meta_per_type_tables_match_entries_table() {
 }
 
 #[test]
-fn test_hidden_entry_meta_not_in_wildcard_on_per_type_tables() {
-    // The hidden column a location query adds stays out of `SELECT *`.
+fn test_location_query_leaves_wildcard_unchanged_on_per_type_tables() {
+    // A query that reads the location adds no column to `SELECT *`.
     for (from, _) in TABLES {
         let plain = rows(&format!("SELECT * FROM {from}"));
         let with_location = rows(&format!("SELECT * FROM {from} WHERE meta('lineno') > 0"));
@@ -327,10 +351,10 @@ fn written_location_rows(query: &str) -> Vec<Vec<Value>> {
         .rows
 }
 
-/// A map cell as `key=value` texts.
+/// A map cell's whole content as `key=value` texts.
 fn object_entries(query: &str, value: &Value) -> Vec<String> {
     match value {
-        Value::Object(map) => map
+        Value::Object(map) | Value::TableMeta(map) => map
             .iter()
             .map(|(k, v)| format!("{k}={}", cell(v)))
             .collect(),
@@ -339,25 +363,34 @@ fn object_entries(query: &str, value: &Value) -> Vec<String> {
 }
 
 /// bean-query (beanquery 0.2.0 on beancount 3.2.3) on `WRITTEN_LOCATION`:
-/// `SELECT meta, meta('lineno'), meta('filename') FROM #<table>` gives
-/// `{'kind': 'k'},999,x` on every per-type table. Its parser lets the written
-/// keys replace the location, and the per-type `meta` column drops the two
-/// names whatever their source, while `meta()` answers the written values.
+/// `SELECT meta, meta('lineno'), meta('filename'), meta['lineno'],
+/// meta['filename'] FROM #<table>` gives `{'kind': 'k'},999,x,999,x` on every
+/// per-type table. Its parser lets the written keys replace the location;
+/// the column holds them, and its renderer drops the two names whatever
+/// their source.
 #[test]
-fn test_meta_column_drops_written_location_keys_on_per_type_tables() {
+fn test_meta_column_hides_written_location_keys_on_per_type_tables() {
     for (from, _) in TABLES {
-        let query = format!("SELECT meta, meta('lineno'), meta('filename') FROM {from}");
+        let query = format!(
+            "SELECT meta, meta('lineno'), meta('filename'), meta['lineno'], \
+             meta['filename'] FROM {from}"
+        );
         let rows = written_location_rows(&query);
         assert_eq!(rows.len(), 1, "{from}");
         let row = &rows[0];
-        assert_eq!(object_entries(&query, &row[0]), ["kind=k"], "{from}");
-        assert_eq!(cell(&row[1]), "999", "{from}");
-        assert_eq!(cell(&row[2]), "x", "{from}");
+        assert_eq!(printed_entries(&query, &row[0]), ["kind=k"], "{from}");
+        assert_eq!(
+            object_entries(&query, &row[0]),
+            ["filename=x", "kind=k", "lineno=999"],
+            "{from}"
+        );
+        let rest: Vec<String> = row[1..].iter().map(cell).collect();
+        assert_eq!(rest, ["999", "x", "999", "x"], "{from}");
 
-        // The column alone, in a query that does not carry the location.
+        // The column alone prints the same.
         let query = format!("SELECT meta FROM {from}");
         let rows = written_location_rows(&query);
-        assert_eq!(object_entries(&query, &rows[0][0]), ["kind=k"], "{from}");
+        assert_eq!(printed_entries(&query, &rows[0][0]), ["kind=k"], "{from}");
     }
 }
 
@@ -374,4 +407,90 @@ fn test_entries_meta_keeps_written_location_keys() {
         entries.sort();
         assert_eq!(entries, ["filename=x", "kind=k", "lineno=999"], "{kind}");
     }
+}
+
+/// Two events without keys of their own, then two whose `lineno` is written,
+/// one per line.
+const SAME_PRINTED_META: &str = r#"2020-01-01 event "a" "x"
+2020-01-02 event "a" "x"
+2020-01-03 event "b" "y"
+  lineno: 999
+2020-01-04 event "b" "y"
+  lineno: 999
+"#;
+
+fn same_printed_meta_rows(query: &str) -> Vec<Vec<Value>> {
+    let mut vfs = VirtualFileSystem::new();
+    vfs.add_file(MAIN_PATH, SAME_PRINTED_META);
+    let raw = Loader::new()
+        .with_filesystem(Box::new(vfs))
+        .load(Path::new(MAIN_PATH))
+        .expect("loads");
+    let ledger = process(raw, &LoadOptions::default()).expect("processes");
+    let mut executor = Executor::new_with_sources(&ledger.directives, &ledger.source_map);
+    executor
+        .execute(&parse(query).expect("parses"))
+        .unwrap_or_else(|e| panic!("{query}: {e}"))
+        .rows
+}
+
+/// bean-query on `SAME_PRINTED_META`: `SELECT DISTINCT meta FROM #events`
+/// prints `{}` three times, since its DISTINCT compares the whole dict: the
+/// first two differ by line, the last two (same file, written `lineno: 999`)
+/// are one value. `'lineno' IN meta` and `'filename' IN meta` are TRUE on
+/// every row (#3517).
+#[test]
+fn test_distinct_and_in_read_hidden_meta_keys() {
+    let query = "SELECT DISTINCT meta FROM #events";
+    let rows = same_printed_meta_rows(query);
+    assert_eq!(rows.len(), 3, "{query}: {rows:?}");
+    for row in &rows {
+        assert!(printed_entries(query, &row[0]).is_empty(), "{query}");
+    }
+
+    let rows = same_printed_meta_rows(
+        "SELECT 'lineno' IN meta, 'filename' IN meta, 'kind' IN meta FROM #events",
+    );
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert_eq!(
+            row,
+            [
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Boolean(false)
+            ]
+        );
+    }
+}
+
+/// The one rule of what a printed per-type `meta` hides, bean-query's
+/// `MetadataRenderer`: `filename`, `lineno` and every `__*` key, a plugin's
+/// bookkeeping key too; an `Object` prints every key.
+#[test]
+fn test_rendered_object_hides_location_and_dunder_keys() {
+    let map: std::collections::BTreeMap<String, Value> = [
+        "__automatic__",
+        "_one",
+        "filename",
+        "filename2",
+        "kind",
+        "lineno",
+    ]
+    .into_iter()
+    .map(|k| (k.to_string(), Value::Boolean(true)))
+    .collect();
+    let keys = |value: &Value| -> Vec<String> {
+        value
+            .rendered_object()
+            .expect("an object")
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    assert_eq!(
+        keys(&Value::TableMeta(Box::new(map.clone()))),
+        ["_one", "filename2", "kind"]
+    );
+    assert_eq!(keys(&Value::Object(Box::new(map))).len(), 6);
+    assert!(Value::Null.rendered_object().is_none());
 }

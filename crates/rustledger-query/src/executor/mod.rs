@@ -12,7 +12,7 @@ use types::AccountInfo;
 use types::EntryRef;
 pub use types::{
     CreatedTables, Interval, IntervalUnit, PostingContext, QueryResult, Row, SourceLocation, Table,
-    TransactionRef, Value, WindowContext,
+    TransactionRef, Value, WindowContext, is_hidden_meta_key,
 };
 
 use parking_lot::RwLock;
@@ -3459,11 +3459,15 @@ impl<'a> Executor<'a> {
         // map was built in, as `#prices` once sorted by currency because
         // the price database's map had no order of its own (#2163, until
         // #3493 built it from the directives).
-        let map: std::collections::BTreeMap<String, Value> = meta
-            .iter()
+        Value::Object(Box::new(Self::metadata_map(meta)))
+    }
+
+    /// The entries of [`Self::metadata_to_value`]'s object, for a value that
+    /// holds them another way ([`Value::TableMeta`]).
+    fn metadata_map(meta: &rustledger_core::Metadata) -> std::collections::BTreeMap<String, Value> {
+        meta.iter()
             .map(|(k, v)| (k.to_string(), Self::meta_value_to_value(Some(v))))
-            .collect();
-        Value::Object(Box::new(map))
+            .collect()
     }
 
     /// Whether `name` called with `arity` arguments gives NULL when any
@@ -3792,14 +3796,15 @@ impl<'a> Executor<'a> {
         // Using strip_prefix avoids allocation in the common case.
         let upper = table_name.to_uppercase();
         let normalized = upper.strip_prefix('#').unwrap_or(&upper);
-        // Whether a per-type table adds its hidden `_entry_meta` column: the
-        // entry's metadata WITH the synthetic `filename` / `lineno` keys its
-        // visible `meta` leaves out (#2162). The metadata functions read it,
-        // so `meta('lineno')` answers there as on `#entries` (#3490). Built
-        // only for a query that can read a location key through one of them,
-        // as `#postings` gates its own (#3488), or that names the column.
+        // Whether a per-type table's `meta` cells carry the entry's location
+        // (`filename` / `lineno`), as bean-query's do (#3517). Only a query
+        // that can observe them pays for resolving it: one that reads `meta`
+        // (`meta['lineno']`, `str(meta)`, DISTINCT, and `SELECT *` on
+        // `#commodities`, whose wildcard includes it), or that can read a
+        // location key through a metadata function, which reads `meta` here
+        // (#3490), as `#postings` gates its own (#3488).
         let location_meta =
-            || query_may_read_location_meta(query) || query_references_column(query, "_entry_meta");
+            || query_may_read_location_meta(query) || query_reads_column(query, "meta");
 
         Ok(match normalized {
             "PRICES" => Some(self.build_prices_table(location_meta())),
@@ -4042,7 +4047,7 @@ pub(super) const META_FUNCTIONS: &[&str] = &["META", "ENTRY_META", "ANY_META", "
 /// string literal at all (a column, an expression), whose value the scan
 /// cannot know in advance. `meta('pk')` cannot, so `#postings` builds its
 /// hidden metadata columns without the location keys for it (#3488), and the
-/// per-type tables leave out their hidden `_entry_meta` (#3490).
+/// per-type tables their `meta` (#3490, #3517).
 fn query_may_read_location_meta(query: &SelectQuery) -> bool {
     query_calls_function_where(query, &|name, args| {
         META_FUNCTIONS.iter().any(|n| name.eq_ignore_ascii_case(n))

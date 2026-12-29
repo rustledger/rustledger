@@ -35,6 +35,7 @@ const fn variant(value: &Value) -> &'static str {
         Value::Metadata(_) => "Metadata",
         Value::Interval(_) => "Interval",
         Value::Object(_) => "Object",
+        Value::TableMeta(_) => "TableMeta",
         Value::Null => "Null",
     }
 }
@@ -231,6 +232,31 @@ fn value_and_twin() -> impl Strategy<Value = (Value, Value)> {
                     .collect();
                 (Value::Object(Box::new(obj)), Value::Object(Box::new(twin)))
             }),
+        // A per-type `meta`, its location keys included: they take part in
+        // the equivalence (#3517), so two maps that differ only in a hidden
+        // key are drawn here as unrelated values.
+        (
+            prop::collection::btree_map(
+                prop_oneof![Just("filename"), Just("lineno"), Just("__k"), Just("a")],
+                decimal(),
+                0..4
+            ),
+            0u32..3,
+        )
+            .prop_map(|(entries, k)| {
+                let obj: BTreeMap<String, Value> = entries
+                    .iter()
+                    .map(|(key, d)| ((*key).to_string(), Value::Number(*d)))
+                    .collect();
+                let twin: BTreeMap<String, Value> = entries
+                    .iter()
+                    .map(|(key, d)| ((*key).to_string(), Value::Number(rescale(*d, k))))
+                    .collect();
+                (
+                    Value::TableMeta(Box::new(obj)),
+                    Value::TableMeta(Box::new(twin)),
+                )
+            }),
     ]
 }
 
@@ -305,6 +331,27 @@ fn test_same_value_tells_apart_what_python_does() {
     // A boolean is not an integer, though Python's `True == 1`: no BQL
     // column holds both.
     assert!(!Value::Boolean(true).same_value(&Value::Integer(1)));
+
+    // A per-type `meta` is its whole dict, hidden keys included, as
+    // bean-query's DISTINCT compares it: two entries without keys of their
+    // own on different lines are two values, though both print `{}` (#3517).
+    let table_meta = |lineno: i64| {
+        Value::TableMeta(Box::new(BTreeMap::from([
+            ("filename".to_string(), Value::String("a.beancount".into())),
+            ("lineno".to_string(), Value::Integer(lineno)),
+        ])))
+    };
+    assert!(!table_meta(2).same_value(&table_meta(3)));
+    assert!(table_meta(2).same_value(&table_meta(2)));
+    assert_ne!(
+        hash_single_value(&table_meta(2)),
+        hash_single_value(&table_meta(3))
+    );
+    // Never the same as an object holding the same map: no column holds both.
+    let Value::TableMeta(map) = table_meta(2) else {
+        unreachable!()
+    };
+    assert!(!table_meta(2).same_value(&Value::Object(map)));
 }
 
 /// Numbers hash by value at the edges too: negative zero is zero (`Decimal`

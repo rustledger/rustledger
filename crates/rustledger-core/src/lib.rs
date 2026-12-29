@@ -48,6 +48,7 @@ pub mod cost;
 pub mod decimal;
 pub mod directive;
 pub mod display_context;
+pub mod document_path;
 pub mod extract;
 pub mod fast_paths;
 pub mod format;

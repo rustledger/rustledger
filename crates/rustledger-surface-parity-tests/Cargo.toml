@@ -17,6 +17,9 @@ rustledger-lsp = { path = "../rustledger-lsp" }
 rustledger-core.workspace = true
 rustledger-loader = { workspace = true, features = ["plugins", "validation"] }
 rustledger-parser.workspace = true
+# The `document_discovery` plugin, whose resolution of an existing document
+# is compared with the loader's (`document_path_parity`).
+rustledger-plugin.workspace = true
 # The import codes, to tell the importer's diagnostics from the command's
 # other warnings (`import_outcomes_parity`).
 rustledger-importer.workspace = true

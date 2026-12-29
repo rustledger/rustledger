@@ -1151,8 +1151,65 @@ pub fn fills_decimal(number: Decimal) -> bool {
         .is_some_and(|l| l + 1 >= 28)
 }
 
+/// `number` as Python's `str(Decimal)` writes it: the decimal spec's
+/// to-scientific-string.
+///
+/// Plain unless the adjusted exponent (`digits - scale - 1`, a zero
+/// coefficient counting as one digit) is below -6; then the first
+/// coefficient digit, the rest after a point, and the adjusted exponent.
+/// Every coefficient digit is kept, trailing zeros included:
+///
+/// ```text
+///   0.000001    ->  0.000001
+///   0.0000001   ->  1E-7
+///   0.00000010  ->  1.0E-7
+///   -0.00000012 ->  -1.2E-7
+///   0.0000000   ->  0E-7
+/// ```
+///
+/// Python also goes exponential for a positive exponent (`1E+2`), which a
+/// `rust_decimal` cannot hold, so that branch never arises here.
+///
+/// The one rendering of a bare number wherever bean-query calls `str()`:
+/// its number column, the BQL `str()` function and a PIVOT BY header (#2053,
+/// #3543). The `check_average_cost` plugin keeps its own copy (`to_str`
+/// there) because it formats a `BigDecimal`, which can hold a positive
+/// exponent.
+#[must_use]
+pub fn python_str(number: Decimal) -> String {
+    let scale = i64::from(number.scale());
+    let coefficient = number.mantissa().unsigned_abs().to_string();
+    let adjusted = coefficient.len() as i64 - scale - 1;
+    if adjusted >= -6 {
+        return number.to_string();
+    }
+    let sign = if number.is_sign_negative() { "-" } else { "" };
+    let (head, tail) = coefficient.split_at(1);
+    let point = if tail.is_empty() { "" } else { "." };
+    format!("{sign}{head}{point}{tail}E{adjusted}")
+}
+
 #[cfg(test)]
 mod tests {
+    /// Expected strings are bean-query 0.2.0's `str(number)` on a ledger
+    /// posting each value (beancount 3.2.3).
+    #[test]
+    fn python_str_matches_bean_query_str() {
+        for (input, want) in [
+            ("0.0000001", "1E-7"),
+            ("0.000001", "0.000001"),
+            ("0.00000010", "1.0E-7"),
+            ("100", "100"),
+            ("-0.00000012", "-1.2E-7"),
+            ("0.0000000", "0E-7"),
+            ("0.01", "0.01"),
+            ("1.0000000", "1.0000000"),
+        ] {
+            let value = Decimal::from_str_exact(input).expect("literal");
+            assert_eq!(python_str(value), want, "input {input}");
+        }
+    }
+
     /// `with_ideal_scale` must never produce a `Decimal` above
     /// `Decimal::MAX_SCALE`, however large the ideal it is asked for.
     ///

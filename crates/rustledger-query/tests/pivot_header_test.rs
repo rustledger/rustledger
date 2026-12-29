@@ -124,3 +124,78 @@ fn test_pivot_header_boolean_and_null() {
         ["account/l", "None"]
     );
 }
+
+/// A number is headed as Python's `str(Decimal)` writes it: exponential once
+/// the adjusted exponent is below -6, every coefficient digit kept (#3543).
+/// `0.0000001` and `0.00000010` are one value, so one column, headed as the
+/// first written.
+#[test]
+fn test_pivot_header_number_exponent_form() {
+    let ledger = r#"
+2024-01-01 open Assets:A
+2024-01-01 open Income:B
+2024-01-02 * "x"
+  Assets:A   0.0000001 USD
+  Income:B
+2024-01-02 * "x"
+  Assets:A   0.000001 USD
+  Income:B
+2024-01-02 * "x"
+  Assets:A   0.00000010 USD
+  Income:B
+2024-01-02 * "x"
+  Assets:A   100 USD
+  Income:B
+2024-01-02 * "x"
+  Assets:A   -0.00000012 USD
+  Income:B
+2024-01-02 * "x"
+  Assets:A   0.0000000 USD
+  Income:B
+2024-01-02 * "x"
+  Assets:A   0.01 USD
+  Income:B
+"#;
+    let directives: Vec<Directive> = rustledger_parser::parse(ledger)
+        .directives
+        .iter()
+        .map(|d| (**d).clone())
+        .collect();
+    let run = |bql: &str| {
+        let query = parse(bql).unwrap_or_else(|e| panic!("{bql}: {e:?}"));
+        Executor::new(&directives)
+            .execute(&query)
+            .unwrap_or_else(|e| panic!("{bql}: {e}"))
+    };
+    assert_eq!(
+        run(
+            "SELECT account, number, count(*) WHERE account = 'Assets:A' \
+             GROUP BY account, number PIVOT BY account, number"
+        )
+        .columns,
+        [
+            "account/number",
+            "-1.2E-7",
+            "0E-7",
+            "1E-7",
+            "0.000001",
+            "0.01",
+            "100"
+        ]
+    );
+    // BQL `str()` of the same numbers, bean-query's `str(number)`.
+    let strs: Vec<String> = run("SELECT str(number) WHERE account = 'Assets:A'")
+        .rows
+        .iter()
+        .map(|r| match &r[0] {
+            rustledger_query::Value::String(s) => s.clone(),
+            other => panic!("not a string: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        strs,
+        [
+            "1E-7", "0.000001", "1.0E-7", "100", "-1.2E-7", "0E-7", "0.01"
+        ]
+    );
+}

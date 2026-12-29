@@ -455,7 +455,8 @@ impl Executor<'_> {
     ///
     /// The BQL `str()` rendering ([`Self::value_to_str`]), so a header reads
     /// as the value converts: a position is `10 HOOL {10 USD, 2024-01-02}`,
-    /// with no space inside the braces. This was the cell-grouping string
+    /// with no space inside the braces, and a number is `1E-7` for
+    /// `0.0000001` (#3543). This was the cell-grouping string
     /// [`Self::value_to_string`], which writes `{ 10 USD, …}` (#3520). Two
     /// values differ from `str()`, because bean-query's `str()` special-cases
     /// them and its header does not: a boolean is `True` / `False` (`str()`

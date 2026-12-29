@@ -1517,7 +1517,8 @@ mod parse_error_mapping_parity {
         assert_eq!(
             loader_findings(balance),
             [(
-                "Balance failed for Assets:A: expected 2 USD, got 1 USD".to_string(),
+                "Balance failed for Assets:A: expected 2 USD, got 1 USD (1 USD too little)"
+                    .to_string(),
                 Some("E2001".to_string()),
                 Some("validate".to_string()),
                 None,

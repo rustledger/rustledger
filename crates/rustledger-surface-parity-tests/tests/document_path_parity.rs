@@ -301,3 +301,147 @@ fn test_absolute_document_path_is_kept_as_written() {
     .unwrap();
     assert_every_surface_reports(&main, "Assets:Cash", &written);
 }
+
+/// The resolvers outside the loader (#3519): the `document_discovery`
+/// plugin's view of an existing document and the LSP's document link resolve
+/// a relative path by the loader's rule, onto the directory the file was
+/// opened from, `..` collapsed textually.
+///
+/// `root/ledger/view` links to `root/real/sub`, and `m.beancount` (in
+/// `real/sub`, opened as `ledger/view/m.beancount`) names
+/// `../Docs/Assets/Cash/2026-11-04.r.pdf`. Beancount and the loader resolve it
+/// to `root/ledger/Docs/...`, which exists; the OS, following the link before
+/// `..`, lands on `root/real/Docs/...`, which does not. `symlinked` false is
+/// the same layout with no link (a plain relative path).
+fn resolver_layout(root: &Path, symlinked: bool) -> (PathBuf, PathBuf) {
+    let docs = root.join("ledger/Docs/Assets/Cash");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("2026-11-04.r.pdf"), "%PDF").unwrap();
+    let ledger_dir = root.join("ledger/view");
+    if symlinked {
+        std::fs::create_dir_all(root.join("real/sub")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../real/sub", &ledger_dir).unwrap();
+    } else {
+        std::fs::create_dir_all(&ledger_dir).unwrap();
+    }
+    let file = ledger_dir.join("m.beancount");
+    std::fs::write(
+        &file,
+        "2026-01-01 open Assets:Cash\n\
+         2026-11-04 document Assets:Cash \"../Docs/Assets/Cash/2026-11-04.r.pdf\"\n",
+    )
+    .unwrap();
+    let main = root.join("main.beancount");
+    std::fs::write(&main, "include \"ledger/view/m.beancount\"\n").unwrap();
+    (main, file)
+}
+
+/// The loader's path for the one `document` of the ledger at `main`.
+fn loaded_document_path(main: &Path) -> PathBuf {
+    let loaded = rustledger_loader::Loader::new().load(main).expect("load");
+    let paths: Vec<PathBuf> = loaded
+        .directives
+        .iter()
+        .filter_map(|d| match &d.value {
+            rustledger_core::Directive::Document(doc) => Some(PathBuf::from(&doc.path)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    paths.into_iter().next().unwrap()
+}
+
+fn check_resolvers_agree_with_the_loader(symlinked: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (main, file) = resolver_layout(root, symlinked);
+    let loaded = loaded_document_path(&main);
+    assert_eq!(
+        loaded,
+        root.join("ledger/Docs/Assets/Cash/2026-11-04.r.pdf"),
+        "the loader resolves as beancount does"
+    );
+    assert!(loaded.exists());
+
+    // The plugin, given the file's entries as parsed (path as written) at the
+    // path the file was opened by, and the documents root: the document the
+    // file names is the one the scan finds, so nothing is added. A plugin
+    // that resolved elsewhere would add it a second time.
+    let source = std::fs::read_to_string(&file).unwrap();
+    let wrappers: Vec<_> = rustledger_parser::parse(&source)
+        .directives
+        .iter()
+        .map(|d| {
+            rustledger_plugin::directive_to_wrapper_with_location(
+                &d.value,
+                Some(file.display().to_string()),
+                Some(1),
+            )
+        })
+        .collect();
+    let docs_root = root.join("ledger/Docs");
+    let input = rustledger_plugin::PluginInput {
+        directives: wrappers,
+        options: rustledger_plugin::PluginOptions::default(),
+        config: Some(rustledger_plugin::document_discovery_config(
+            root,
+            &[docs_root.display().to_string()],
+        )),
+    };
+    let output = rustledger_plugin::NativePlugin::process(
+        &rustledger_plugin::native::DocumentDiscoveryPlugin,
+        input,
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let inserted: Vec<_> = output
+        .ops
+        .iter()
+        .filter(|op| matches!(op, rustledger_plugin::PluginOp::Insert(_)))
+        .collect();
+    assert!(
+        inserted.is_empty(),
+        "the plugin re-discovered the loader's document {}: {inserted:?}",
+        loaded.display()
+    );
+
+    // The LSP's link on the file as the editor opened it: it targets the
+    // loader's file and finds it.
+    let uri = rustledger_lsp::path_to_uri(&file).unwrap();
+    let params = lsp_types::DocumentLinkParams {
+        text_document: lsp_types::TextDocumentIdentifier { uri },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let links = rustledger_lsp::handlers::document_links::handle_document_links(
+        &params,
+        &source,
+        &rustledger_parser::parse(&source),
+        rustledger_lsp::handlers::utils::PositionEncoding::Utf16,
+    )
+    .expect("links");
+    assert_eq!(links.len(), 1, "{links:?}");
+    let resolved = rustledger_lsp::handlers::document_links::handle_document_link_resolve(
+        links.into_iter().next().unwrap(),
+    );
+    assert_eq!(
+        resolved.target,
+        Some(rustledger_lsp::path_to_uri(&loaded.canonicalize().unwrap()).unwrap()),
+        "the LSP link targets the loader's document"
+    );
+    assert_eq!(
+        resolved.tooltip.as_deref(),
+        Some("Open document: ../Docs/Assets/Cash/2026-11-04.r.pdf")
+    );
+}
+
+#[test]
+fn test_resolvers_agree_with_the_loader_on_a_relative_path() {
+    check_resolvers_agree_with_the_loader(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_resolvers_agree_with_the_loader_through_a_symlinked_include() {
+    check_resolvers_agree_with_the_loader(true);
+}

@@ -163,6 +163,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
 | Q-24 | `x$` against a string ending in a newline | N | matches | no match | py_regex.rs | none | yes |
 | Q-25 | A pair with no price, directly or through a position's cost currency | F | `getprice` is NULL and `convert` leaves the amount unconverted | chained through one other currency, ranked by the most recent oldest leg | #3453, #2158 | `test_price_lookup_chained_path_only_where_bean_query_has_none` | yes |
+| Q-26 | `lineno`, `filename`, `location`, `meta('lineno')` and `any_meta('lineno')` of a posting a plugin created (`currency_accounts`) | F | `NULL` | the transaction's location | #1510, #3489, #3495 | `plugin_posting_location.rs` | yes |
 
 ### Reports
 

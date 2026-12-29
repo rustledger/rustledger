@@ -2500,3 +2500,301 @@ fn deeply_nested_amount_is_parsed_and_served() {
         .collect();
     assert_eq!(found, [(4, true)], "{diagnostics:?}");
 }
+
+/// The codes of `diagnostics`, for assertions and failure messages.
+fn diagnostic_codes(diagnostics: &[lsp_types::Diagnostic]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .map(|d| match &d.code {
+            Some(lsp_types::NumberOrString::String(s)) => s.clone(),
+            Some(lsp_types::NumberOrString::Number(n)) => n.to_string(),
+            None => String::new(),
+        })
+        .collect()
+}
+
+/// A condition on the codes of the latest `publishDiagnostics` for a file.
+type Want<'a> = (&'a str, &'a dyn Fn(&[String]) -> bool);
+
+/// Wait until the latest `publishDiagnostics` for each file of `wants` has
+/// codes its condition accepts, and return those codes, in order. The files
+/// may be published in any order, and a file's earlier sets (an intermediate
+/// one) are skipped; panics, listing every set seen, if that state is not
+/// reached in time.
+fn wait_for_codes(client: &mut LspTestClient, what: &str, wants: &[Want<'_>]) -> Vec<Vec<String>> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut latest: Vec<Option<Vec<String>>> = vec![None; wants.len()];
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    while let Some(msg) =
+        client.recv_with_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if let lsp_server::Message::Notification(n) = msg
+            && n.method == "textDocument/publishDiagnostics"
+        {
+            let p: lsp_types::PublishDiagnosticsParams =
+                serde_json::from_value(n.params).expect("valid publishDiagnostics");
+            let codes = diagnostic_codes(&p.diagnostics);
+            seen.push((p.uri.as_str().to_string(), codes.clone()));
+            for (i, (uri, _)) in wants.iter().enumerate() {
+                if same_file_even_deleted(&p.uri, uri) {
+                    latest[i] = Some(codes.clone());
+                }
+            }
+            let done = wants
+                .iter()
+                .zip(&latest)
+                .all(|((_, want), codes)| codes.as_deref().is_some_and(want));
+            if done {
+                return latest.into_iter().flatten().collect();
+            }
+        }
+    }
+    panic!("{what}: not reached; saw {seen:?}");
+}
+
+/// [`same_file`], also for a file that no longer exists: the same name in
+/// the same directory, the directories compared resolved. The server spells a
+/// path as the loader resolved it and a test as its temp dir is spelled (on
+/// Windows `RUNNER~1` against `runneradmin`), and a deleted file cannot be
+/// resolved to tell the two apart.
+fn same_file_even_deleted(uri: &lsp_types::Uri, expected: &str) -> bool {
+    if same_file(uri, expected) {
+        return true;
+    }
+    let Ok(expected) = expected.parse::<lsp_types::Uri>() else {
+        return false;
+    };
+    let (Ok(a), Ok(b)) = (
+        rustledger_lsp::uri_to_path(uri),
+        rustledger_lsp::uri_to_path(&expected),
+    ) else {
+        return false;
+    };
+    let (a, b) = (a.into_path_buf(), b.into_path_buf());
+    let dir = |p: &std::path::Path| p.parent().and_then(|d| d.canonicalize().ok());
+    a.file_name() == b.file_name() && dir(&a).is_some() && dir(&a) == dir(&b)
+}
+
+/// [`wait_for_codes`] for one file.
+fn wait_for(
+    client: &mut LspTestClient,
+    uri: &str,
+    what: &str,
+    want: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    wait_for_codes(client, what, &[(uri, &want)]).remove(0)
+}
+/// A ledger whose journal includes `txns/*.bean`, as in #3474: `main.bean`
+/// opens the accounts and asserts the balance that two months of lunches
+/// leave, and `txns/2024-01.bean` holds the first. Until a second month is
+/// part of the ledger, `main.bean` has a balance error (E2001), which is how
+/// the tests see which files the server's ledger holds.
+fn include_glob_ledger() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let main = tmp.path().join("main.bean");
+    let txns = tmp.path().join("txns");
+    std::fs::create_dir(&txns).expect("mkdir txns");
+    std::fs::write(
+        &main,
+        "include \"txns/*.bean\"\n\n\
+         2024-01-01 open Assets:Bank     USD\n\
+         2024-01-01 open Expenses:Food   USD\n\n\
+         2024-03-01 balance Assets:Bank  -20.00 USD\n",
+    )
+    .expect("write main");
+    std::fs::write(txns.join("2024-01.bean"), lunch("2024-01-05")).expect("write january");
+    (tmp, main, txns)
+}
+
+fn lunch(date: &str) -> String {
+    format!(
+        "{date} * \"Shop\" \"Lunch\"\n  Expenses:Food    10.00 USD\n  Assets:Bank     -10.00 USD\n"
+    )
+}
+
+/// #3474, the reporter's steps: a file created in the editor under the
+/// journal's include glob after the server started, typed and saved, is
+/// validated as part of the ledger once saved, as `rledger check main.bean`
+/// reads it. It used to be validated alone until the server restarted, every
+/// account it uses reported never opened (E1001).
+///
+/// Only `didOpen` and `didSave` reach the server here, as from a client
+/// that watches no files. Deleting the file then reloads the journal again:
+/// `main.bean`'s balance error is back.
+#[test]
+fn a_file_saved_under_an_include_glob_joins_the_journal() {
+    use lsp_types::{
+        DidCloseTextDocumentParams, DidSaveTextDocumentParams, FileChangeType, FileEvent,
+        TextDocumentIdentifier,
+    };
+
+    let (_tmp, main, txns) = include_glob_ledger();
+    let mut client = LspTestClient::spawn_with_journal(Some(main.clone()));
+    client.initialize();
+    let main_uri = uri_for(&main);
+    client.open_document(
+        &main_uri,
+        &std::fs::read_to_string(&main).expect("read main"),
+    );
+    wait_for(&mut client, &main_uri, "one month: balance error", |c| {
+        c == ["E2001"]
+    });
+
+    // A new buffer, not on disk yet: beancount would not read it either, so
+    // it is validated alone.
+    let february = txns.join("2024-02.bean");
+    let february_uri = uri_for(&february);
+    let text = lunch("2024-02-05");
+    client.open_document(&february_uri, &text);
+    wait_for(&mut client, &february_uri, "unsaved: alone", |c| {
+        c == ["E1001", "E1001"]
+    });
+
+    // Saved: on disk, so part of the ledger.
+    std::fs::write(&february, &text).expect("save february");
+    let identifier = TextDocumentIdentifier {
+        uri: february_uri.parse().expect("uri"),
+    };
+    client.notify::<lsp_types::notification::DidSaveTextDocument>(DidSaveTextDocumentParams {
+        text_document: identifier.clone(),
+        text: None,
+    });
+    // Validated with the journal, so no E1001, and the balance holds.
+    wait_for_codes(
+        &mut client,
+        "saved: part of the journal",
+        &[
+            (&february_uri, &|c: &[String]| c.is_empty()),
+            (&main_uri, &|c: &[String]| c.is_empty()),
+        ],
+    );
+
+    // Deleted: the client closes the buffer and reports the file gone.
+    client.notify::<lsp_types::notification::DidCloseTextDocument>(DidCloseTextDocumentParams {
+        text_document: identifier,
+    });
+    std::fs::remove_file(&february).expect("delete february");
+    client.notify::<lsp_types::notification::DidChangeWatchedFiles>(
+        lsp_types::DidChangeWatchedFilesParams {
+            changes: vec![FileEvent {
+                uri: february_uri.parse().expect("uri"),
+                typ: FileChangeType::DELETED,
+            }],
+        },
+    );
+    wait_for(
+        &mut client,
+        &main_uri,
+        "deleted: balance error again",
+        |c| c == ["E2001"],
+    );
+}
+
+/// #3474 through the watcher: a file created on disk under the include glob,
+/// never opened, joins the ledger on its `Created` event; deleted, it leaves
+/// it, and the diagnostics it had are cleared.
+#[test]
+fn a_watched_file_created_or_deleted_under_an_include_glob_reloads_the_journal() {
+    use lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
+
+    let (_tmp, main, txns) = include_glob_ledger();
+    let mut client = LspTestClient::spawn_with_journal(Some(main.clone()));
+    client.initialize();
+    let main_uri = uri_for(&main);
+    client.open_document(
+        &main_uri,
+        &std::fs::read_to_string(&main).expect("read main"),
+    );
+    wait_for(&mut client, &main_uri, "one month: balance error", |c| {
+        c == ["E2001"]
+    });
+
+    let notify = |client: &LspTestClient, uri: &str, typ: FileChangeType| {
+        client.notify::<lsp_types::notification::DidChangeWatchedFiles>(
+            DidChangeWatchedFilesParams {
+                changes: vec![FileEvent {
+                    uri: uri.parse().expect("uri"),
+                    typ,
+                }],
+            },
+        );
+    };
+
+    // February, with a second, unbalanced transaction: an error the server
+    // reports for the unopened file only once the ledger holds it.
+    let february = txns.join("2024-02.bean");
+    let february_uri = uri_for(&february);
+    std::fs::write(
+        &february,
+        format!(
+            "{}\n2024-02-06 * \"Shop\" \"Dinner\"\n  Expenses:Food    3.00 USD\n  Assets:Bank     -5.00 USD\n",
+            lunch("2024-02-05")
+        ),
+    )
+    .expect("create february");
+    notify(&client, &february_uri, FileChangeType::CREATED);
+    let codes = wait_for(&mut client, &february_uri, "created: its own error", |c| {
+        !c.is_empty()
+    });
+    assert!(
+        !codes.iter().any(|c| c == "E1001"),
+        "validated alone, not with the journal: {codes:?}"
+    );
+
+    std::fs::remove_file(&february).expect("delete february");
+    notify(&client, &february_uri, FileChangeType::DELETED);
+    wait_for_codes(
+        &mut client,
+        "deleted: its diagnostics cleared, the balance error back",
+        &[
+            (&february_uri, &|c: &[String]| c.is_empty()),
+            (&main_uri, &|c: &[String]| c == ["E2001"]),
+        ],
+    );
+}
+
+/// A hidden file under the glob is no part of the ledger, as beancount
+/// leaves it out (#3524): its creation, save and open reload nothing, and it
+/// is validated alone.
+#[test]
+fn a_hidden_file_under_an_include_glob_stays_out_of_the_journal() {
+    use lsp_types::{
+        DidChangeWatchedFilesParams, DidSaveTextDocumentParams, FileChangeType, FileEvent,
+        TextDocumentIdentifier,
+    };
+
+    let (_tmp, main, txns) = include_glob_ledger();
+    let mut client = LspTestClient::spawn_with_journal(Some(main.clone()));
+    client.initialize();
+    let main_uri = uri_for(&main);
+    client.open_document(
+        &main_uri,
+        &std::fs::read_to_string(&main).expect("read main"),
+    );
+    wait_for(&mut client, &main_uri, "one month: balance error", |c| {
+        c == ["E2001"]
+    });
+
+    let hidden = txns.join(".2024-02.bean");
+    let hidden_uri = uri_for(&hidden);
+    let text = lunch("2024-02-05");
+    std::fs::write(&hidden, &text).expect("create hidden");
+    client.notify::<lsp_types::notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: hidden_uri.parse().expect("uri"),
+            typ: FileChangeType::CREATED,
+        }],
+    });
+    client.notify::<lsp_types::notification::DidSaveTextDocument>(DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier {
+            uri: hidden_uri.parse().expect("uri"),
+        },
+        text: None,
+    });
+    client.open_document(&hidden_uri, &text);
+    // Had it joined the ledger, its accounts would be open and `main.bean`'s
+    // balance would hold.
+    wait_for(&mut client, &hidden_uri, "hidden: validated alone", |c| {
+        c == ["E1001", "E1001"]
+    });
+}

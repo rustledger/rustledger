@@ -43,14 +43,11 @@ use crate::FileSystem;
 /// next to its file.
 #[must_use]
 pub fn resolve_document_path(fs: &dyn FileSystem, dir: &Path, written: &str) -> Option<String> {
-    let written_path = Path::new(written);
-    if written_path.is_absolute() {
-        return None;
-    }
-    fs.normalize_lexical(&dir.join(written_path))
-        .into_os_string()
-        .into_string()
-        .ok()
+    // The rule itself lives in core, shared with the `document_discovery`
+    // plugin, which sits below the loader and resolves on disk (#3519).
+    rustledger_core::document_path::resolve_document_path_with(dir, written, |p| {
+        fs.normalize_lexical(p)
+    })
 }
 
 /// Resolve the path of every `document` in `directives`, each next to its file.

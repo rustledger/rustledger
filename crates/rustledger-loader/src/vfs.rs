@@ -7,6 +7,7 @@
 use crate::LoadError;
 use crate::include_glob::{expand_include_glob, match_include_glob, resolve_glob_dir};
 use crate::source_map::SourceText;
+use rustledger_core::document_path::lexical_absolute;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -176,39 +177,6 @@ impl FileSystem for DiskFileSystem {
     }
 }
 
-/// `path` made absolute against the current directory, with `.` dropped and
-/// `..` popping the previous component textually — Python's
-/// `path.normpath(path.join(os.getcwd(), p))`, which is how beancount spells
-/// every file it opens. Symlinks are not consulted.
-fn lexical_absolute(path: &Path) -> PathBuf {
-    let mut result = if path.is_absolute() {
-        PathBuf::new()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd
-    } else {
-        // Last resort: no working directory to anchor a relative path.
-        PathBuf::new()
-    };
-    for component in path.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                result.pop();
-            }
-            std::path::Component::Normal(s) => {
-                result.push(s);
-            }
-            std::path::Component::CurDir => {}
-            std::path::Component::RootDir => {
-                result.push(component.as_os_str());
-            }
-            std::path::Component::Prefix(p) => {
-                result = PathBuf::from(p.as_os_str());
-            }
-        }
-    }
-    result
-}
-
 /// In-memory virtual filesystem for WASM and testing.
 ///
 /// This implementation stores files in a `HashMap`, allowing the loader
@@ -334,41 +302,100 @@ impl FileSystem for VirtualFileSystem {
 
 /// Normalize a path for virtual filesystem storage and lookup.
 ///
-/// This handles:
-/// - Converting backslashes to forward slashes
-/// - Removing leading `./`
-/// - Simplifying `..` components where possible
+/// [`normalize_path_text`] with any root dropped: the virtual filesystem is a
+/// flat map with no root, so `/a.beancount` and `a.beancount` are one key
+/// (and a `..` at the start of either is kept, as it always was here). The
+/// `.` / `..` rule is [`collapse_dot_segments`], the one
+/// [`normalize_path_text`] applies, so the two cannot drift.
 fn normalize_vfs_path(path: &Path) -> PathBuf {
-    let path_str = path.to_string_lossy();
-
-    // Convert backslashes to forward slashes
-    let normalized = path_str.replace('\\', "/");
-
-    // Remove leading ./
-    let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-
-    // Build normalized path
-    let mut components = Vec::new();
-    for part in normalized.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                // Only pop if we have non-root components
-                if !components.is_empty() && components.last() != Some(&"..") {
-                    components.pop();
-                } else {
-                    components.push("..");
-                }
-            }
-            _ => components.push(part),
-        }
-    }
-
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let components = collapse_dot_segments(&normalized, false);
     if components.is_empty() {
         PathBuf::from(".")
     } else {
         PathBuf::from(components.join("/"))
     }
+}
+
+/// A path cleaned up textually, never touching a filesystem: backslashes
+/// become `/`, empty and `.` segments are dropped, and `..` removes the
+/// segment before it.
+///
+/// A `..` with no segment before it is kept when the path is relative
+/// (`../x/a.beancount` names a file outside the directory it is relative to)
+/// and dropped at a root (`/..` is `/`), as Python's `os.path.normpath` does.
+/// A root is a leading `/` or a drive (`C:/`, once backslashes are
+/// converted). An empty relative result is `.`.
+///
+/// This is the normalization for a backend whose paths are text its host
+/// interprets: the WASM host filesystem's, and (with the root dropped) the
+/// [`VirtualFileSystem`]'s. A disk path is made absolute by
+/// [`DiskFileSystem`] instead.
+///
+/// # Example
+///
+/// ```
+/// use rustledger_loader::normalize_path_text;
+/// use std::path::{Path, PathBuf};
+///
+/// assert_eq!(
+///     normalize_path_text(Path::new("sub/../../x/a.bean")),
+///     PathBuf::from("../x/a.bean")
+/// );
+/// assert_eq!(
+///     normalize_path_text(Path::new("/ledger/../../a.bean")),
+///     PathBuf::from("/a.bean")
+/// );
+/// assert_eq!(
+///     normalize_path_text(Path::new(".\\j\\x.bean")),
+///     PathBuf::from("j/x.bean")
+/// );
+/// ```
+#[must_use]
+pub fn normalize_path_text(path: &Path) -> PathBuf {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let (root, rest) = split_root(&normalized);
+    let components = collapse_dot_segments(rest, root.is_some());
+    match root {
+        Some(root) => PathBuf::from(format!("{root}{}", components.join("/"))),
+        None if components.is_empty() => PathBuf::from("."),
+        None => PathBuf::from(components.join("/")),
+    }
+}
+
+/// `path` (separators already `/`) split into its root, `/` or a drive such
+/// as `C:/`, and the rest.
+fn split_root(path: &str) -> (Option<&str>, &str) {
+    if let Some(rest) = path.strip_prefix('/') {
+        return (Some("/"), rest);
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        return (Some(&path[..3]), &path[3..]);
+    }
+    (None, path)
+}
+
+/// The segments of a `/`-separated `path` with empty and `.` segments
+/// dropped and each `..` removing the segment before it. A `..` with nothing
+/// before it to remove is dropped when the path is `rooted` (nothing is above
+/// a root) and kept otherwise.
+fn collapse_dot_segments(path: &str, rooted: bool) -> Vec<&str> {
+    let mut components: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => match components.last() {
+                Some(&last) if last != ".." => {
+                    components.pop();
+                }
+                _ if rooted => {}
+                _ => components.push(".."),
+            },
+            _ => components.push(part),
+        }
+    }
+    components
 }
 
 #[cfg(test)]
@@ -397,6 +424,82 @@ mod tests {
             normalize_vfs_path(Path::new("foo\\bar")),
             PathBuf::from("foo/bar")
         );
+    }
+
+    /// The virtual filesystem's key drops a root and keeps a `..` at the
+    /// start, as it always has (`/..` is a `..`: there is no root here).
+    #[test]
+    fn test_normalize_vfs_path_drops_root_and_keeps_leading_dotdot() {
+        for (path, expected) in [
+            ("../x/a.bean", "../x/a.bean"),
+            ("sub/../../x/a.bean", "../x/a.bean"),
+            ("/ledger/a.bean", "ledger/a.bean"),
+            ("/../a.bean", "../a.bean"),
+            ("", "."),
+            ("./", "."),
+        ] {
+            assert_eq!(
+                normalize_vfs_path(Path::new(path)),
+                PathBuf::from(expected),
+                "{path}"
+            );
+        }
+    }
+
+    /// #3525: `..` above a relative root is kept, `..` above an absolute
+    /// root is dropped, `.` and empty segments go, backslashes are `/`.
+    #[test]
+    fn test_normalize_path_text_shapes() {
+        for (path, expected) in [
+            // `..` above a relative root names a file outside it.
+            ("../x/a.bean", "../x/a.bean"),
+            ("./../x/a.bean", "../x/a.bean"),
+            ("sub/../../x/a.bean", "../x/a.bean"),
+            ("../../x/../a.bean", "../../a.bean"),
+            ("..", ".."),
+            // Nothing is above a root.
+            ("/..", "/"),
+            ("/../a.bean", "/a.bean"),
+            ("/ledger/../../a.bean", "/a.bean"),
+            ("/ledger/./j/../main.beancount", "/ledger/main.beancount"),
+            ("//ledger//a.bean", "/ledger/a.bean"),
+            // `./` and `.` segments.
+            ("./j/x.beancount", "j/x.beancount"),
+            ("j/./x.beancount", "j/x.beancount"),
+            ("j/", "j"),
+            (".", "."),
+            ("./", "."),
+            ("", "."),
+            ("j/..", "."),
+            // Windows separators and drives.
+            ("j\\x.beancount", "j/x.beancount"),
+            ("..\\x\\a.bean", "../x/a.bean"),
+            ("C:\\ledger\\..\\a.bean", "C:/a.bean"),
+            ("C:\\..\\a.bean", "C:/a.bean"),
+            ("C:/", "C:/"),
+        ] {
+            assert_eq!(
+                normalize_path_text(Path::new(path)),
+                PathBuf::from(expected),
+                "{path}"
+            );
+        }
+    }
+
+    /// A normalized path is a fixed point: normalizing it again changes
+    /// nothing, so the loader's "already loaded" set sees one spelling.
+    #[test]
+    fn test_normalize_path_text_is_idempotent() {
+        for path in [
+            "../x/a.bean",
+            "/ledger/../../a.bean",
+            "C:\\..\\a.bean",
+            "a/../../..",
+            "",
+        ] {
+            let once = normalize_path_text(Path::new(path));
+            assert_eq!(normalize_path_text(&once), once, "{path}");
+        }
     }
 
     #[test]

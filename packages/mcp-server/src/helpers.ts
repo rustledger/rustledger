@@ -21,6 +21,129 @@ const INCLUDE_PATTERN = '^\\uFEFF?include\\s+"([^"]+)"[ \\t]*(?:;[^\\r\\n]*)?[ \
 /** Glob metacharacters beancount honors in an `include`. */
 const GLOB_CHARS = /[*?[\]]/;
 
+/** A pattern name with a wildcard, as the loader's `is_glob_pattern` sees it. */
+const WILDCARD = /[*?[]/;
+
+/** A path separator: `/`, and on Windows a backslash too. */
+const SEPARATOR = path.sep === "\\" ? /[\\/]/ : /\//;
+
+/**
+ * The names between the separators of `p`, without `.` and empty ones. A
+ * leading empty name stays: it marks an absolute path.
+ */
+function pathNames(p: string): string[] {
+  return p.split(SEPARATOR).filter((name, i) => name !== "." && (i === 0 || name !== ""));
+}
+
+/**
+ * One name of a pattern as a regular expression, by Python's `fnmatch`: `*`
+ * any run of characters, `?` one, `[...]` a class (`[!...]` negated), a `[`
+ * without its `]` itself.
+ */
+function nameRegExp(part: string): RegExp | null {
+  const escape = (c: string): string => c.replace(/[\\^$.*+?()[\]{}|\/-]/g, "\\$&");
+  let re = "";
+  for (let i = 0; i < part.length; i++) {
+    const c = part[i];
+    if (c === "*") {
+      re += ".*";
+    } else if (c === "?") {
+      re += ".";
+    } else if (c === "[") {
+      let j = i + 1;
+      if (part[j] === "!") j++;
+      if (part[j] === "]") j++;
+      while (j < part.length && part[j] !== "]") j++;
+      if (j >= part.length) {
+        re += "\\[";
+        continue;
+      }
+      let body = part.slice(i + 1, j);
+      const negated = body.startsWith("!");
+      if (negated) body = body.slice(1);
+      // Each character literal but the `-` of a range.
+      const cls = body
+        .split("")
+        .map((ch, k) => (ch === "-" && k > 0 && k < body.length - 1 ? "-" : escape(ch)))
+        .join("");
+      re += `[${negated ? "^" : ""}${cls}]`;
+      i = j;
+    } else {
+      re += escape(c);
+    }
+  }
+  try {
+    return new RegExp(`^${re}$`, "s");
+  } catch {
+    // A range out of order (`[z-a]`), which matches nothing.
+    return null;
+  }
+}
+
+/**
+ * Whether one name of an include pattern matches one name of a path, by
+ * beancount's rule. Ported from `name_matches` in
+ * `crates/rustledger-loader/src/include_glob.rs` (#3524); a change to either
+ * is a change to both, and `includeGlobMatches`' tests pin the cases.
+ */
+function nameMatches(part: string, name: string, foldCase: boolean): boolean {
+  // A name without a wildcard was looked up by the filesystem, which decided
+  // its case: Node returns only paths that exist.
+  if (!WILDCARD.test(part)) return part.toLowerCase() === name.toLowerCase();
+  // A wildcard matches a hidden name only where the pattern spells the dot,
+  // and never `..`.
+  if ((name.startsWith(".") && !part.startsWith(".")) || name === "..") return false;
+  const fold = (t: string): string => (foldCase ? t.toLowerCase() : t);
+  return nameRegExp(fold(part))?.test(fold(name)) ?? false;
+}
+
+/**
+ * Whether the include pattern `pattern` matches `matched`, a path Node's
+ * `fs.globSync` returned for it, by the rule of beancount's
+ * `glob.glob(pattern, recursive=True)`, which the loader follows (#3527).
+ *
+ * Node's glob differs from it twice, and only ever by matching more: a class
+ * that holds a dot (`[.]hidden.beancount`) matches a hidden name, and on macOS
+ * a wildcard ignores case, where beancount's minds it (Python lower-cases both
+ * sides on Windows only). This is the check that takes those matches back out.
+ *
+ * Ported from `path_matches` in `crates/rustledger-loader/src/include_glob.rs`
+ * (see `nameMatches`). `pattern` is normalized first, as Node normalizes the
+ * paths it returns (`sub/../*` gives `a.beancount`).
+ *
+ * @param foldCase - Whether case is ignored, as beancount ignores it on
+ *   Windows only.
+ */
+export function includeGlobMatches(
+  pattern: string,
+  matched: string,
+  foldCase: boolean = process.platform === "win32"
+): boolean {
+  const parts = pathNames(path.normalize(pattern));
+  const recursive = (i: number): boolean => parts[i] === "**";
+  // `reached[i]`: the names so far can be matched by `parts[..i]`; `**` also
+  // matches no name at all.
+  const skipRecursive = (reached: boolean[]): void => {
+    for (let i = 0; i < parts.length; i++) {
+      if (recursive(i)) reached[i + 1] ||= reached[i];
+    }
+  };
+  let reached = parts.map(() => false).concat(false);
+  reached[0] = true;
+  skipRecursive(reached);
+  for (const name of pathNames(matched)) {
+    const next = parts.map(() => false).concat(false);
+    for (let i = 0; i < parts.length; i++) {
+      if (reached[i] && nameMatches(parts[i], name, foldCase)) {
+        next[recursive(i) ? i : i + 1] = true;
+      }
+    }
+    skipRecursive(next);
+    reached = next;
+  }
+  return reached[parts.length];
+}
+
 /**
  * Resolve one `include` target to the absolute paths it names.
  *
@@ -32,8 +155,10 @@ const GLOB_CHARS = /[*?[\]]/;
  *
  * Matches are sorted so the assembled source is stable run to run
  * (`fs.globSync` gives no ordering guarantee), directories are dropped since
- * only files can be included, and a pattern matching nothing is an error with
- * the wording both reference tools use.
+ * only files can be included, a match beancount's glob would not make (a
+ * hidden file, a name of another case on macOS) is dropped by
+ * `includeGlobMatches`, and a pattern matching nothing is an error with the
+ * wording both reference tools use.
  */
 function resolveIncludeTargets(includePath: string, baseDir: string): string[] {
   if (!GLOB_CHARS.test(includePath)) {
@@ -42,6 +167,7 @@ function resolveIncludeTargets(includePath: string, baseDir: string): string[] {
 
   const matches = fs
     .globSync(includePath, { cwd: baseDir })
+    .filter((m) => includeGlobMatches(includePath, m))
     .map((m) => path.resolve(baseDir, m))
     .filter((m) => {
       try {

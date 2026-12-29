@@ -357,20 +357,15 @@ pub fn validate_balance_late(
             ErrorCode::BalanceAssertionFailed
         };
 
+        let off_by = how_far_off(actual, expected, &bal.amount.currency);
         let message = if is_explicit {
             format!(
-                "Balance exceeds explicit tolerance for {}: expected {} {} ~ {}, got {} {} (difference: {})",
-                bal.account,
-                expected,
-                bal.amount.currency,
-                tolerance,
-                actual,
-                bal.amount.currency,
-                difference
+                "Balance exceeds explicit tolerance for {}: expected {} {} ~ {}, got {} {} ({off_by})",
+                bal.account, expected, bal.amount.currency, tolerance, actual, bal.amount.currency,
             )
         } else {
             format!(
-                "Balance failed for {}: expected {} {}, got {} {}",
+                "Balance failed for {}: expected {} {}, got {} {} ({off_by})",
                 bal.account, expected, bal.amount.currency, actual, bal.amount.currency
             )
         };
@@ -382,6 +377,30 @@ pub fn validate_balance_late(
         }
         errors.push(error);
     }
+}
+
+/// How far a failed balance assertion is off, as beancount's
+/// `beancount.ops.balance` words it (#3497): the absolute difference between
+/// what the account holds and what was asserted, then `too much` when it
+/// holds more and `too little` when it holds less.
+///
+/// The number is the plain difference, at the larger scale of the two (as
+/// Python's `Decimal` subtraction gives it: `150000.00` against `145000` is
+/// `5000.00`), rendered like the expected and actual numbers of the same
+/// message. Unlike beancount, the currency follows the number, as it follows
+/// every other number in rledger's message.
+fn how_far_off(
+    actual: rust_decimal::Decimal,
+    expected: rust_decimal::Decimal,
+    currency: &str,
+) -> String {
+    let diff = actual - expected;
+    let direction = if diff > rust_decimal::Decimal::ZERO {
+        "too much"
+    } else {
+        "too little"
+    };
+    format!("{} {currency} {direction}", diff.abs())
 }
 
 /// Beancount's "Attempt to pad an entry with cost" (`beancount/ops/pad.py`),

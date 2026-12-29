@@ -1,11 +1,12 @@
 //! `rledger lint time-order` — report same-day transactions on one account
-//! whose file order contradicts their `time` metadata (#3472).
+//! whose booking order contradicts their `time` metadata (#3472).
 //!
 //! The convention: a transaction's `time` metadata is an RFC 3339 instant
 //! with the offset its source gave (`"2024-01-15T09:31:07+01:00"`). Booking
 //! order decides which lots a reduction takes, so rledger never reorders by
-//! `time`: file position stays the order. This lint is the opt-in help for
-//! someone who wants the file to agree with the clock; it changes nothing.
+//! `time`: booking order (date, then file rank, then position) stays the
+//! order. This lint is the opt-in help for someone who wants the files to
+//! agree with the clock; it changes nothing.
 //!
 //! Two transactions are compared when they have the same date and share an
 //! account, and both have a valid `time`. The lint reports a transaction
@@ -43,7 +44,7 @@ use super::load::{load_source, warn_load_errors};
 use crate::cmd::messages::Messages;
 use crate::cmd::report_cmd::Diagnostics;
 
-/// Report same-day transactions whose order in the file contradicts `time`.
+/// Report same-day transactions whose booking order contradicts `time`.
 #[derive(Parser, Debug)]
 #[command(author, version = crate::VERSION, about, long_about = None)]
 pub struct Args {
@@ -279,7 +280,7 @@ mod tests {
 
     #[test]
     fn silent_when_offsets_make_order_right() {
-        // 09:30+01:00 = 08:30Z is after 09:00+02:00 = 07:00Z... file order matches.
+        // 09:30+01:00 = 08:30Z is after 09:00+02:00 = 07:00Z... booking order matches.
         let out = lint_text(&format!(
             "{}{}",
             txn(

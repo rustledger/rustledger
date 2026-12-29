@@ -484,6 +484,39 @@ mod tests {
         assert!(target.as_str().ends_with("/b.bean"), "{target:?}");
     }
 
+    /// #3526: on Windows beancount's glob ignores case, in a wildcard part
+    /// (`fnmatch` lower-cases both sides there) and in a part without one (the
+    /// filesystem looks it up). The loader's own test of this cannot run on
+    /// Windows in CI; this crate's tests do (`LSP (windows-latest)`).
+    #[cfg(windows)]
+    #[test]
+    fn test_document_link_resolve_glob_ignores_case_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Sub")).unwrap();
+        std::fs::write(dir.path().join("Sub").join("b.Bean"), "").unwrap();
+        std::fs::write(dir.path().join("Sub").join(".c.bean"), "").unwrap();
+
+        let link = DocumentLink {
+            range: Range {
+                start: Position::new(0, 9),
+                end: Position::new(0, 20),
+            },
+            target: None,
+            tooltip: None,
+            data: Some(serde_json::json!({
+                "path": "SUB/*.BEAN",
+                "base_uri": dir_uri(dir.path()),
+                "kind": "include",
+            })),
+        };
+
+        let resolved = handle_document_link_resolve(link);
+        let tooltip = resolved.tooltip.unwrap();
+        assert!(tooltip.contains("Open 1 included"), "tooltip: {tooltip}");
+        let target = resolved.target.expect("a target");
+        assert!(target.as_str().ends_with("/b.Bean"), "{target:?}");
+    }
+
     #[test]
     fn test_document_link_resolve_glob_no_match() {
         // A glob that matches nothing is the one case that *should* warn.

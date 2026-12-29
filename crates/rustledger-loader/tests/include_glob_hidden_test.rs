@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use rustledger_loader::{
-    DiskFileSystem, FileSystem, Loader, VirtualFileSystem, match_include_glob,
+    DiskFileSystem, FileSystem, GlobCase, Loader, VirtualFileSystem, match_include_glob,
 };
 
 const FILES: &[&str] = &[
@@ -106,7 +106,8 @@ fn paths(names: &[&str]) -> Vec<PathBuf> {
 #[test]
 fn test_match_include_glob_follows_python_glob() {
     for (pattern, expected) in CASES {
-        let matched = match_include_glob(pattern, paths(FILES)).expect("a valid pattern");
+        let matched = match_include_glob(pattern, paths(FILES), GlobCase::Sensitive)
+            .expect("a valid pattern");
         assert_eq!(matched, paths(expected), "{pattern}");
     }
 }
@@ -114,14 +115,90 @@ fn test_match_include_glob_follows_python_glob() {
 /// A pattern that ends with a separator names directories, never a file.
 #[test]
 fn test_match_include_glob_of_directories_matches_no_file() {
-    assert_eq!(match_include_glob("x/*/", paths(FILES)), Ok(Vec::new()));
+    assert_eq!(
+        match_include_glob("x/*/", paths(FILES), GlobCase::Sensitive),
+        Ok(Vec::new())
+    );
 }
 
 /// The position in an error counts from the start of the pattern.
 #[test]
 fn test_match_include_glob_reports_an_invalid_pattern() {
-    let error = match_include_glob("x/sub/[a", paths(FILES)).expect_err("an unclosed `[`");
+    let error = match_include_glob("x/sub/[a", paths(FILES), GlobCase::Sensitive)
+        .expect_err("an unclosed `[`");
     assert!(error.contains("position 6"), "{error}");
+}
+
+/// Files whose names differ from the patterns of [`CASE_CASES`] in case only.
+const CASE_FILES: &[&str] = &[
+    "x/a.beancount",
+    "x/B.Beancount",
+    "x/.h.beancount",
+    "x/sub/c.BEANCOUNT",
+];
+
+/// Pattern, and the files of [`CASE_FILES`] that Python's `glob.glob` returns
+/// on POSIX, where `os.path.normcase` leaves names as they are, and on
+/// Windows, where it lower-cases name and pattern (#3526).
+#[allow(clippy::type_complexity)]
+const CASE_CASES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "x/*.beancount",
+        &["x/a.beancount"],
+        &["x/B.Beancount", "x/a.beancount"],
+    ),
+    ("x/*.BEANCOUNT", &[], &["x/B.Beancount", "x/a.beancount"]),
+    (
+        "x/[a-b]*",
+        &["x/a.beancount"],
+        &["x/B.Beancount", "x/a.beancount"],
+    ),
+    ("x/[!a]*", &["x/B.Beancount"], &["x/B.Beancount"]),
+    // Case does not make a name hidden or not.
+    ("x/.*.BEANCOUNT", &[], &["x/.h.beancount"]),
+    (
+        "x/**/*.beancount",
+        &["x/a.beancount"],
+        &["x/B.Beancount", "x/a.beancount", "x/sub/c.BEANCOUNT"],
+    ),
+];
+
+/// The rule's both ways with letter case, for paths as text: on Windows a
+/// part without a wildcard names the file of any case too, as the
+/// filesystem's `os.path.lexists` finds it there.
+#[test]
+fn test_match_include_glob_follows_python_glob_on_case() {
+    for (pattern, posix, windows) in CASE_CASES {
+        let glob = |case| match_include_glob(pattern, paths(CASE_FILES), case);
+        assert_eq!(glob(GlobCase::Sensitive), Ok(paths(posix)), "{pattern}");
+        assert_eq!(glob(GlobCase::Insensitive), Ok(paths(windows)), "{pattern}");
+    }
+    let glob = |case| match_include_glob("X/SUB/*", paths(CASE_FILES), case);
+    assert_eq!(glob(GlobCase::Sensitive), Ok(Vec::new()));
+    assert_eq!(
+        glob(GlobCase::Insensitive),
+        Ok(paths(&["x/sub/c.BEANCOUNT"]))
+    );
+}
+
+/// On disk, case counts except on Windows, as in beancount there. The
+/// patterns differ from the files in their wildcard parts only, which the
+/// walk compares, not the filesystem. The Windows side runs in CI's
+/// `LSP (windows-latest)` job, through the LSP's include links.
+#[test]
+fn test_disk_glob_minds_case_except_on_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in CASE_FILES {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, "").expect("write");
+    }
+    for (pattern, posix, windows) in CASE_CASES {
+        let mut matched = disk_glob(dir.path(), pattern);
+        matched.retain(|path| path.is_file());
+        let expected = if cfg!(windows) { windows } else { posix };
+        assert_eq!(matched, under(dir.path(), expected), "{pattern}");
+    }
 }
 
 /// A temp dir holding [`FILES`], all empty.

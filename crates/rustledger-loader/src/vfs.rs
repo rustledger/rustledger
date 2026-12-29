@@ -5,7 +5,7 @@
 //! file maps (useful for WASM environments).
 
 use crate::LoadError;
-use crate::include_glob::{expand_include_glob, match_include_glob, resolve_glob_dir};
+use crate::include_glob::{GlobCase, expand_include_glob, match_include_glob, resolve_glob_dir};
 use crate::source_map::SourceText;
 use std::collections::HashMap;
 use std::fs;
@@ -75,8 +75,8 @@ pub trait FileSystem: Send + Sync + std::fmt::Debug {
 
     /// Expand a glob pattern and return matching paths, sorted.
     ///
-    /// The rule for hidden files is beancount's, see
-    /// [`match_include_glob`].
+    /// The rule for hidden files and for letter case is beancount's, see
+    /// [`match_include_glob`] and [`GlobCase`].
     ///
     /// # Errors
     ///
@@ -168,7 +168,7 @@ impl FileSystem for DiskFileSystem {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
-        expand_include_glob(pattern, &|dir| fs::read_dir(dir))
+        expand_include_glob(pattern, &|dir| fs::read_dir(dir), GlobCase::DISK)
     }
 
     fn supports_parallel_read(&self) -> bool {
@@ -328,7 +328,7 @@ impl FileSystem for VirtualFileSystem {
         // memory. `sub/../x/*` is `x/*`; a `..` after a wildcard stays, and
         // matches nothing.
         let pattern = resolve_glob_dir(&pattern.replace('\\', "/"), normalize_vfs_path);
-        match_include_glob(&pattern, self.files.keys().cloned())
+        match_include_glob(&pattern, self.files.keys().cloned(), GlobCase::Sensitive)
     }
 }
 

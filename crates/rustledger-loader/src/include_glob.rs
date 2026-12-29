@@ -10,14 +10,70 @@
 //! - `**` matches any number of names, none of them hidden.
 //! - A part without a wildcard matches that name, hidden or not.
 //!
+//! Letter case counts, except on disk on Windows ([`GlobCase`], #3526).
+//! Python's `fnmatch` puts both a name and the pattern through
+//! `os.path.normcase`, which lower-cases them on Windows and leaves them as
+//! they are elsewhere, macOS included; a part without a wildcard is looked up
+//! by the filesystem (`os.path.lexists`), which on Windows ignores case too.
+//! So on Windows `x/*.Beancount` matches `x/a.beancount`, and on macOS it does
+//! not. Paths that exist only in memory, and those a WASM host's `glob` answers
+//! with, are compared case-sensitively everywhere: no filesystem decides for
+//! them, and a wasm target is no Windows target.
+//!
 //! The `glob` crate's `require_literal_leading_dot` is another rule: on disk
 //! `.*.beancount` then finds nothing, and it panics on a name that is not
 //! UTF-8. So the crate compares single names only, in [`name_matches`].
 
 use glob::Pattern;
+use std::borrow::Cow;
 use std::fs::{DirEntry, ReadDir};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+
+/// Whether an include glob tells upper from lower case (#3526).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobCase {
+    /// `A` and `a` differ: Python's glob on POSIX, macOS included.
+    Sensitive,
+    /// Name and pattern are lower-cased before they are compared: Python's
+    /// glob on Windows, where `os.path.normcase` lower-cases both.
+    Insensitive,
+}
+
+impl GlobCase {
+    /// The rule for paths on disk, as beancount's glob applies it on this
+    /// platform: insensitive on Windows only.
+    pub const DISK: Self = if cfg!(windows) {
+        Self::Insensitive
+    } else {
+        Self::Sensitive
+    };
+
+    /// `text` as this rule compares it. Lower-cased one character at a time,
+    /// as Windows' `LCMapStringEx(LCMAP_LOWERCASE)` behind `normcase` does,
+    /// with no rule that looks at the characters around one.
+    fn fold(self, text: &str) -> Cow<'_, str> {
+        match self {
+            Self::Sensitive => Cow::Borrowed(text),
+            Self::Insensitive => Cow::Owned(text.chars().flat_map(char::to_lowercase).collect()),
+        }
+    }
+}
+
+/// One part of a pattern: one name, `**`, or a name with wildcards.
+struct Part {
+    /// The part as written, which a part without a wildcard adds to a path.
+    written: Pattern,
+    /// The part as [`GlobCase::fold`] made it, which names are compared with.
+    folded: Pattern,
+    case: GlobCase,
+}
+
+impl Part {
+    fn as_str(&self) -> &str {
+        self.written.as_str()
+    }
+}
 
 /// The `candidates` that the include glob `pattern` matches, sorted, for a
 /// backend that has a list of files rather than a tree.
@@ -31,14 +87,18 @@ use std::path::{Component, Path, PathBuf};
 /// Candidates are files: a pattern that ends with a separator, which names
 /// directories, matches none.
 ///
+/// `case` is [`GlobCase::DISK`] for paths that are, or will be, on disk, and
+/// [`GlobCase::Sensitive`] for paths that exist only in memory.
+///
 /// # Errors
 ///
 /// Returns an error string if the pattern is invalid.
 pub fn match_include_glob(
     pattern: &str,
     candidates: impl IntoIterator<Item = PathBuf>,
+    case: GlobCase,
 ) -> Result<Vec<PathBuf>, String> {
-    let parts = parse(pattern)?;
+    let parts = parse(pattern, case)?;
     if pattern.ends_with(std::path::is_separator) {
         return Ok(Vec::new());
     }
@@ -83,9 +143,13 @@ pub fn resolve_glob_dir(pattern: &str, resolve_dir: impl Fn(&Path) -> PathBuf) -
 /// `read_dir` lists a directory. One that cannot be listed is skipped, as is
 /// an entry that cannot be read: the loader reports a missing or unreadable
 /// file when it reads it.
+///
+/// `case` decides how a wildcard part compares names; a part without one is
+/// looked up as written, so the filesystem decides its case, as in Python.
 pub fn expand_include_glob(
     pattern: &str,
     read_dir: &impl Fn(&Path) -> io::Result<ReadDir>,
+    case: GlobCase,
 ) -> Result<Vec<PathBuf>, String> {
     // The root is no part of the pattern: `C:` and a name do not join to a
     // path under the root of `C:`.
@@ -97,7 +161,7 @@ pub fn expand_include_glob(
     }
     // The whole pattern first, so an error's position counts from its start.
     Pattern::new(pattern).map_err(|e| e.to_string())?;
-    let parts = parse(&rest.as_path().to_string_lossy())?;
+    let parts = parse(&rest.as_path().to_string_lossy(), case)?;
 
     let mut found = Vec::new();
     walk(&root, &parts, read_dir, &mut found);
@@ -118,7 +182,7 @@ pub fn expand_include_glob(
 /// loop of them ends where the system refuses to resolve the path.
 fn walk(
     dir: &Path,
-    parts: &[Pattern],
+    parts: &[Part],
     read_dir: &impl Fn(&Path) -> io::Result<ReadDir>,
     found: &mut Vec<PathBuf>,
 ) {
@@ -171,11 +235,18 @@ fn is_dir(entry: &DirEntry) -> bool {
 }
 
 /// The parts of `pattern`, one per name.
-fn parse(pattern: &str) -> Result<Vec<Pattern>, String> {
+fn parse(pattern: &str, case: GlobCase) -> Result<Vec<Part>, String> {
     // The whole pattern first, so an error's position counts from its start.
     Pattern::new(pattern).map_err(|e| e.to_string())?;
+    let new = |text: &str| Pattern::new(text).map_err(|e| e.to_string());
     names(pattern)
-        .map(|name| Pattern::new(name).map_err(|e| e.to_string()))
+        .map(|name| {
+            Ok(Part {
+                written: new(name)?,
+                folded: new(&case.fold(name))?,
+                case,
+            })
+        })
         .collect()
 }
 
@@ -189,7 +260,7 @@ fn names(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether `parts` match all of `path`.
-fn path_matches(parts: &[Pattern], path: &str) -> bool {
+fn path_matches(parts: &[Part], path: &str) -> bool {
     // `reached[i]`: the names so far can be matched by `parts[..i]`. Tracking
     // every way at once keeps a pattern with many `**` linear per name.
     let mut reached = vec![false; parts.len() + 1];
@@ -209,7 +280,7 @@ fn path_matches(parts: &[Pattern], path: &str) -> bool {
 }
 
 /// `**` also matches no name at all.
-fn skip_recursive(parts: &[Pattern], reached: &mut [bool]) {
+fn skip_recursive(parts: &[Part], reached: &mut [bool]) {
     for (i, part) in parts.iter().enumerate() {
         if is_recursive(part) {
             reached[i + 1] |= reached[i];
@@ -217,18 +288,21 @@ fn skip_recursive(parts: &[Pattern], reached: &mut [bool]) {
     }
 }
 
-fn is_recursive(part: &Pattern) -> bool {
+fn is_recursive(part: &Part) -> bool {
     part.as_str() == "**"
 }
 
 /// The rule: whether one part of a pattern matches one name. For `**`, whether
 /// the name can be one of those it matches.
-fn name_matches(part: &Pattern, name: &str) -> bool {
+fn name_matches(part: &Part, name: &str) -> bool {
     let part_text = part.as_str();
+    let folded = part.case.fold(name);
     if !crate::is_glob_pattern(part_text) {
-        return part_text == name;
+        return part.case.fold(part_text) == folded;
     }
-    (!name.starts_with('.') || part_text.starts_with('.')) && name != ".." && part.matches(name)
+    (!name.starts_with('.') || part_text.starts_with('.'))
+        && name != ".."
+        && part.folded.matches(&folded)
 }
 
 #[cfg(test)]
@@ -262,10 +336,14 @@ mod tests {
         let listed = |pattern: &str| {
             let listed = RefCell::new(Vec::new());
             let pattern = dir.path().join(pattern);
-            expand_include_glob(&pattern.to_string_lossy(), &|path: &Path| {
-                listed.borrow_mut().push(path.to_path_buf());
-                std::fs::read_dir(path)
-            })
+            expand_include_glob(
+                &pattern.to_string_lossy(),
+                &|path: &Path| {
+                    listed.borrow_mut().push(path.to_path_buf());
+                    std::fs::read_dir(path)
+                },
+                GlobCase::Sensitive,
+            )
             .expect("a valid pattern");
             let mut listed = listed.into_inner();
             listed.sort();

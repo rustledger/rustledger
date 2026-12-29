@@ -10,10 +10,60 @@
 //! meanings of "commodities" are two fields: [`LedgerStats::commodities_declared`]
 //! and [`LedgerStats::currencies_used`]. `ledger_stats_parity_test` pins that
 //! the two commands report the same number for every statistic they share.
+//!
+//! `rledger report commodities` lists the currencies these counts are taken
+//! over, from the same [`LedgerCurrencies`] walk (#3547);
+//! `report_commodities_test` pins that the list agrees with the counts.
 
 use rustledger_core::{Directive, NaiveDate, visit_currencies};
 use serde_json::Value;
 use std::collections::BTreeSet;
+
+/// The currencies a ledger's directive stream declares and uses: the one walk
+/// behind both `report stats` ([`LedgerStats::commodities_declared`],
+/// [`LedgerStats::currencies_used`]) and `report commodities` (their union,
+/// [`LedgerCurrencies::all`]), so the list and the counts cannot drift
+/// (#3547). Uses come from [`visit_currencies`], the canonical walk.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LedgerCurrencies<'a> {
+    /// Currencies named by a `commodity` directive.
+    pub declared: BTreeSet<&'a str>,
+    /// Currencies named by any directive other than a `commodity` declaration,
+    /// at every position [`visit_currencies`] walks.
+    pub used: BTreeSet<&'a str>,
+}
+
+impl<'a> LedgerCurrencies<'a> {
+    /// Collect the currencies of `directives`.
+    #[must_use]
+    pub fn collect(directives: impl IntoIterator<Item = &'a Directive>) -> Self {
+        let mut currencies = Self::default();
+        for directive in directives {
+            currencies.add(directive);
+        }
+        currencies
+    }
+
+    /// Record the currencies one directive declares or uses.
+    pub fn add(&mut self, directive: &'a Directive) {
+        if let Directive::Commodity(comm) = directive {
+            // A declaration is not a use: the currency a `commodity` directive
+            // names is what `declared` holds.
+            self.declared.insert(comm.currency.as_str());
+        } else {
+            visit_currencies(directive, &mut |currency| {
+                self.used.insert(currency);
+            });
+        }
+    }
+
+    /// Every currency declared or used, sorted: what `report commodities`
+    /// lists.
+    #[must_use]
+    pub fn all(&self) -> BTreeSet<&'a str> {
+        self.declared.union(&self.used).copied().collect()
+    }
+}
 
 /// Counts over a ledger's directive stream.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -64,8 +114,7 @@ impl LedgerStats {
     #[must_use]
     pub fn compute<'a>(directives: impl IntoIterator<Item = &'a Directive>) -> Self {
         let mut stats = Self::default();
-        let mut declared: BTreeSet<&str> = BTreeSet::new();
-        let mut used: BTreeSet<&str> = BTreeSet::new();
+        let mut currencies = LedgerCurrencies::default();
 
         for directive in directives {
             stats.total_directives += 1;
@@ -78,9 +127,6 @@ impl LedgerStats {
                 }
                 Directive::Open(_) => stats.accounts += 1,
                 Directive::Balance(_) => stats.balance_assertions += 1,
-                Directive::Commodity(comm) => {
-                    declared.insert(comm.currency.as_str());
-                }
                 Directive::Price(_) => stats.prices += 1,
                 Directive::Pad(_) => stats.pads += 1,
                 Directive::Event(_) => stats.events += 1,
@@ -88,19 +134,13 @@ impl LedgerStats {
                 Directive::Document(_) => stats.documents += 1,
                 Directive::Query(_) => stats.queries += 1,
                 Directive::Custom(_) => stats.custom += 1,
-                Directive::Close(_) => {}
+                Directive::Commodity(_) | Directive::Close(_) => {}
             }
-            // A declaration is not a use: the currency a `commodity` directive
-            // names is what `commodities_declared` counts.
-            if !matches!(directive, Directive::Commodity(_)) {
-                visit_currencies(directive, &mut |currency| {
-                    used.insert(currency);
-                });
-            }
+            currencies.add(directive);
         }
 
-        stats.commodities_declared = declared.len();
-        stats.currencies_used = used.len();
+        stats.commodities_declared = currencies.declared.len();
+        stats.currencies_used = currencies.used.len();
         stats
     }
 

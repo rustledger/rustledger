@@ -46,8 +46,8 @@ use crate::vfs::Vfs;
 use crossbeam_channel::{Receiver, Sender};
 use lsp_types::notification::{
     DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles,
-    DidChangeWorkspaceFolders, DidCloseTextDocument, DidOpenTextDocument, Notification,
-    PublishDiagnostics,
+    DidChangeWorkspaceFolders, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+    Notification, PublishDiagnostics,
 };
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
@@ -308,6 +308,50 @@ pub struct MainLoopState {
     /// assert that a burst of edits costs exactly one.
     #[cfg_attr(not(test), allow(dead_code))]
     diagnostics_passes: u64,
+    /// The `include` glob patterns the client was last asked to watch, or
+    /// `None` before the file watchers are registered (at `initialized`).
+    /// A load whose globs differ registers the watchers again, so a file
+    /// created under a glob raises a watched-file event whatever its
+    /// extension and wherever the glob points (#3474).
+    watched_include_globs: Option<Vec<String>>,
+    /// Watcher registrations sent so far, which numbers their request ids.
+    watcher_registrations: u64,
+}
+
+/// A client watcher for the include glob `pattern`, an absolute pattern as
+/// the loader expanded it: the pattern after the directory before its first
+/// wildcard, relative to that directory. LSP glob syntax reads `*`, `?`, `**`
+/// and `[...]` as Python's glob does; a watcher that sees more than the glob
+/// names costs a match per event and no reload (see
+/// [`LedgerState::matches_include_glob`](crate::ledger_state::LedgerState::matches_include_glob)).
+///
+/// `None` for a pattern with no directory to watch from.
+fn include_glob_watcher(pattern: &str) -> Option<lsp_types::FileSystemWatcher> {
+    // The loader's own split, so the two cannot name different directories.
+    let dir = std::cell::RefCell::new(None);
+    rustledger_loader::resolve_glob_dir(pattern, |d| {
+        *dir.borrow_mut() = Some(d.to_path_buf());
+        d.to_path_buf()
+    });
+    let dir = dir.into_inner()?;
+    let rest = pattern.get(dir.as_os_str().len()..)?;
+    // LSP globs separate with `/` only.
+    let rest = if std::path::MAIN_SEPARATOR == '/' {
+        rest.to_string()
+    } else {
+        rest.replace(std::path::MAIN_SEPARATOR, "/")
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let base_uri = crate::path_to_uri(&dir).ok()?;
+    Some(lsp_types::FileSystemWatcher {
+        glob_pattern: lsp_types::GlobPattern::Relative(lsp_types::RelativePattern {
+            base_uri: lsp_types::OneOf::Right(base_uri),
+            pattern: rest,
+        }),
+        kind: Some(lsp_types::WatchKind::all()),
+    })
 }
 
 /// The `file_id` of the ledger file at `canonical`, if it is one. Compared
@@ -416,6 +460,8 @@ impl MainLoopState {
             diagnostics_schedule: DiagnosticsSchedule::new(DIAGNOSTICS_DEBOUNCE),
             clock: Box::new(Instant::now),
             diagnostics_passes: 0,
+            watched_include_globs: None,
+            watcher_registrations: 0,
         }
     }
 
@@ -466,7 +512,40 @@ impl MainLoopState {
                 Ok(_) => self.forget_clean_parses_of_loaded_buffers(),
                 Err(e) => tracing::error!("Failed to reload journal file: {e}"),
             }
+            self.sync_include_glob_watchers();
         }
+    }
+
+    /// Whether `path` is a file on disk that one of the journal's `include`
+    /// globs names but the loaded ledger does not hold: one created under the
+    /// glob since the load (#3474). Loading again is what makes it part of
+    /// the ledger; until then every account it uses reads as never opened.
+    ///
+    /// False for a file no glob names, so an unrelated file costs no reload.
+    fn is_unloaded_glob_member(&self, path: &std::path::Path) -> bool {
+        if self.journal_file.is_none() || !path.is_file() {
+            return false;
+        }
+        let ledger = self.ledger_state.read();
+        !ledger.contains_file(path) && ledger.matches_include_glob(path)
+    }
+
+    /// Reload the journal when `path` is new under one of its include globs
+    /// (see [`Self::is_unloaded_glob_member`]), then revalidate every open
+    /// document against the new ledger. Returns whether it reloaded.
+    fn reload_for_new_glob_member(&mut self, path: &std::path::Path) -> bool {
+        if !self.is_unloaded_glob_member(path) {
+            return false;
+        }
+        tracing::info!(
+            "Reloading journal: {} is new under an include glob",
+            path.display()
+        );
+        // Before the load, for the reason `on_did_open` gives.
+        self.bump_revision();
+        self.reload_journal();
+        self.revalidate_open_documents();
+        true
     }
 
     /// After a load of the ledger: every open buffer whose current text is
@@ -478,7 +557,8 @@ impl MainLoopState {
     /// clean text a diagnostics pass saw. A buffer whose text differs from
     /// what was loaded (unsaved edits on top of the save) keeps it.
     ///
-    /// There is no `didSave` handler: the watched-file change that a save
+    /// `didSave` reloads only for a file new under an include glob
+    /// ([`Self::on_did_save`]): otherwise the watched-file change that a save
     /// raises, and the reload it triggers, is the save signal. Matching the
     /// text, not the event, also covers a root adopted from a file already
     /// saved broken, and an external write that happens to equal the buffer.
@@ -1830,6 +1910,13 @@ impl MainLoopState {
                     self.on_did_close(params);
                 }
             }
+            DidSaveTextDocument::METHOD => {
+                if let Ok(params) =
+                    serde_json::from_value::<lsp_types::DidSaveTextDocumentParams>(notif.params)
+                {
+                    self.on_did_save(&params);
+                }
+            }
             DidChangeWatchedFiles::METHOD => {
                 if let Ok(params) =
                     serde_json::from_value::<lsp_types::DidChangeWatchedFilesParams>(notif.params)
@@ -1984,6 +2071,20 @@ impl MainLoopState {
         self.bump_revision();
 
         let adopted = self.adopt_as_journal_if_it_has_includes(&uri);
+        if adopted {
+            self.sync_include_glob_watchers();
+        }
+
+        // A file created under one of the journal's include globs since the
+        // load is part of the ledger as `rledger check` reads it, but not of
+        // the one loaded (#3474). Reloading revalidates every open document,
+        // this one included.
+        if !adopted
+            && let Ok(path) = uri_to_path(&uri)
+            && self.reload_for_new_glob_member(path.as_path())
+        {
+            return;
+        }
 
         if adopted {
             // Adoption changes the ledger EVERY open document is validated
@@ -2251,6 +2352,19 @@ impl MainLoopState {
         }
     }
 
+    /// Handle textDocument/didSave notification.
+    ///
+    /// Only for a file new under one of the journal's include globs (#3474):
+    /// a buffer created in the editor and saved there is on disk from now
+    /// on, and a client that watches no files says so with this alone. Any
+    /// other save does nothing here: the watched-file change it raises is
+    /// the save signal (see [`Self::forget_clean_parses_of_loaded_buffers`]).
+    fn on_did_save(&mut self, params: &lsp_types::DidSaveTextDocumentParams) {
+        if let Ok(path) = uri_to_path(&params.text_document.uri) {
+            self.reload_for_new_glob_member(path.as_path());
+        }
+    }
+
     /// Handle textDocument/didClose notification.
     fn on_did_close(&mut self, params: lsp_types::DidCloseTextDocumentParams) {
         let uri = params.text_document.uri;
@@ -2321,10 +2435,15 @@ impl MainLoopState {
             // ledger has a load error, any change may be what fixes it (the
             // missing include created, say), and that file is not part of
             // the ledger yet, so reload on it too; otherwise the error stays
-            // published after its cause is gone (#2959).
+            // published after its cause is gone (#2959). A file one of the
+            // journal's include globs names is part of the ledger once it
+            // exists and leaves it when deleted, whether or not the last load
+            // read it (#3474).
             if let Ok(path) = uri_to_path(&change.uri) {
                 let ledger_guard = self.ledger_state.read();
-                if ledger_guard.contains_file(&path) || ledger_guard.load_errors().next().is_some()
+                if ledger_guard.contains_file(&path)
+                    || ledger_guard.load_errors().next().is_some()
+                    || ledger_guard.matches_include_glob(&path)
                 {
                     should_reload_journal = true;
                 }
@@ -2350,9 +2469,17 @@ impl MainLoopState {
             self.probed_roots.clear();
         }
 
-        // Re-validate open documents once after processing all changes
-        if should_revalidate {
+        // Re-validate open documents once after processing all changes. A
+        // reload revalidates whatever the file's extension: a glob may name
+        // files that are neither `.beancount` nor `.bean`.
+        if should_revalidate || should_reload_journal {
             self.revalidate_open_documents();
+        }
+        // With no ledger buffer open, nothing above republished the unopened
+        // files, so a file the reload dropped (deleted from under a glob)
+        // would keep the diagnostics it had.
+        if should_reload_journal && self.open_ledger_documents().is_empty() {
+            self.publish_unopened_diagnostics();
         }
     }
 
@@ -2382,7 +2509,7 @@ impl MainLoopState {
     }
 
     /// Register file watchers with the client.
-    fn register_file_watchers(&self) {
+    fn register_file_watchers(&mut self) {
         // Create a registration request for file watching
         let watchers = vec![
             lsp_types::FileSystemWatcher {
@@ -2419,6 +2546,74 @@ impl MainLoopState {
 
         self.send(lsp_server::Message::Request(request));
         tracing::info!("Registered file watchers for *.beancount and *.bean files");
+
+        self.watched_include_globs = Some(Vec::new());
+        self.sync_include_glob_watchers();
+    }
+
+    /// Ask the client to watch the loaded journal's `include` globs, when
+    /// they differ from the ones it was last asked to watch (#3474).
+    ///
+    /// The extension watchers above cover a glob that names `.beancount` or
+    /// `.bean` files inside the workspace. This one also covers a glob that
+    /// names other files, or points outside the workspace, so that a file
+    /// created under it or deleted from it still raises the watched-file
+    /// event that reloads the journal. Nothing is sent before the watchers
+    /// are first registered, nor when the globs are unchanged.
+    fn sync_include_glob_watchers(&mut self) {
+        const ID: &str = "include-glob-watcher";
+        let Some(watched) = &self.watched_include_globs else {
+            return;
+        };
+        let patterns = self.ledger_state.read().include_glob_patterns();
+        if *watched == patterns {
+            return;
+        }
+        if !watched.is_empty() {
+            let params = lsp_types::UnregistrationParams {
+                unregisterations: vec![lsp_types::Unregistration {
+                    id: ID.to_string(),
+                    method: "workspace/didChangeWatchedFiles".to_string(),
+                }],
+            };
+            self.send_watcher_request(
+                "client/unregisterCapability",
+                serde_json::to_value(params).unwrap_or_default(),
+            );
+        }
+        let watchers: Vec<_> = patterns
+            .iter()
+            .filter_map(|pattern| include_glob_watcher(pattern))
+            .collect();
+        if !watchers.is_empty() {
+            let params = lsp_types::RegistrationParams {
+                registrations: vec![lsp_types::Registration {
+                    id: ID.to_string(),
+                    method: "workspace/didChangeWatchedFiles".to_string(),
+                    register_options: Some(
+                        serde_json::to_value(lsp_types::DidChangeWatchedFilesRegistrationOptions {
+                            watchers,
+                        })
+                        .unwrap_or_default(),
+                    ),
+                }],
+            };
+            self.send_watcher_request(
+                "client/registerCapability",
+                serde_json::to_value(params).unwrap_or_default(),
+            );
+            tracing::info!("Registered file watchers for include globs {patterns:?}");
+        }
+        self.watched_include_globs = Some(patterns);
+    }
+
+    /// Send a (un)registration request with an id of its own.
+    fn send_watcher_request(&mut self, method: &str, params: serde_json::Value) {
+        self.watcher_registrations += 1;
+        let id = format!("include-glob-watchers-{}", self.watcher_registrations);
+        let request =
+            lsp_server::Request::new(lsp_server::RequestId::from(id), method.to_string(), params);
+        self.send(lsp_server::Message::Request(request));
     }
 
     /// When the earliest debounced diagnostics pass falls due, if any. The
@@ -5568,5 +5763,68 @@ mod tests {
             Some(vec![]),
             "cleared once fixed: {published:?}"
         );
+    }
+
+    /// An include glob is watched relative to the directory before its first
+    /// wildcard (#3474).
+    #[test]
+    fn test_include_glob_watcher_is_relative_to_the_glob_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pattern = dir.path().join("txns").join("**").join("*.bean");
+        let watcher = include_glob_watcher(&pattern.display().to_string()).expect("a watcher");
+        let lsp_types::GlobPattern::Relative(relative) = watcher.glob_pattern else {
+            panic!("a relative pattern: {:?}", watcher.glob_pattern);
+        };
+        let lsp_types::OneOf::Right(base) = relative.base_uri else {
+            panic!("a base URI");
+        };
+        let base = uri_to_path(&base).expect("a file URI").into_path_buf();
+        assert_eq!(base, dir.path().join("txns"));
+        assert_eq!(relative.pattern, "**/*.bean");
+        assert!(include_glob_watcher("*.bean").is_none(), "no directory");
+    }
+
+    /// The watchers follow the journal's globs: registered with the others
+    /// at `initialized`, registered again (after unregistering) only when a
+    /// reload changes them.
+    #[test]
+    fn test_include_glob_watchers_follow_the_journal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let main = dir.path().join("main.bean");
+        std::fs::write(&main, "include \"txns/*.bean\"\n").expect("write main");
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let mut state = MainLoopState::new(sender, Some(main.clone()));
+        let methods = |receiver: &crossbeam_channel::Receiver<lsp_server::Message>| {
+            receiver
+                .try_iter()
+                .filter_map(|m| match m {
+                    lsp_server::Message::Request(r) => Some((r.method, r.params.to_string())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        state.register_file_watchers();
+        let sent = methods(&receiver);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[1].0 == "client/registerCapability" && sent[1].1.contains("*.bean"));
+
+        state.reload_journal();
+        assert!(methods(&receiver).is_empty(), "same globs, nothing sent");
+
+        std::fs::write(&main, "include \"other/*.beancount\"\n").expect("rewrite main");
+        state.reload_journal();
+        let sent = methods(&receiver);
+        let names: Vec<&str> = sent.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(
+            names,
+            ["client/unregisterCapability", "client/registerCapability"]
+        );
+        assert!(sent[1].1.contains("*.beancount"), "{sent:?}");
+
+        std::fs::write(&main, "").expect("no globs");
+        state.reload_journal();
+        let names: Vec<String> = methods(&receiver).into_iter().map(|(m, _)| m).collect();
+        assert_eq!(names, ["client/unregisterCapability"]);
     }
 }

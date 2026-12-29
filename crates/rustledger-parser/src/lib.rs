@@ -1213,7 +1213,7 @@ mod currency_at {
         // USD: declared (not a use), then a constraint, a cost, a total
         // price and a balance. EUR: only in the commodity's metadata, which
         // is a use, not a declaration.
-        let source = r#"2024-01-01 commodity USD
+        let source = r"2024-01-01 commodity USD
   alias: EUR
 2024-01-01 open Assets:Cash USD
 2024-01-01 open Assets:Broker
@@ -1221,7 +1221,7 @@ mod currency_at {
   Assets:Broker  1 STOCK {10 USD}
   Assets:Cash   -10 USD @@ 10 USD
 2024-01-03 balance Assets:Cash -10 USD
-"#;
+";
         let result = parse(source);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.commodity_declaration_spans().len(), 1);

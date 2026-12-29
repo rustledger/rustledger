@@ -677,7 +677,7 @@ impl ParsedLedger {
 /// declare or use, sorted, from [`rustledger_core::LedgerCurrencies`], the
 /// walk `rledger report commodities` and `report stats` share, so this list
 /// cannot drift from theirs (#3559).
-pub(crate) fn currency_list(directives: &[Directive]) -> Vec<&str> {
+pub fn currency_list(directives: &[Directive]) -> Vec<&str> {
     rustledger_core::LedgerCurrencies::collect(directives)
         .all()
         .into_iter()

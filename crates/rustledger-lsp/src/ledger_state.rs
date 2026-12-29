@@ -4,7 +4,7 @@
 //! the full ledger state from a root journal file and all its includes.
 
 use parking_lot::RwLock;
-use rustledger_core::{Directive, PriceAnnotation};
+use rustledger_core::Directive;
 use rustledger_loader::{Ledger, LoadOptions, Loader, process};
 use rustledger_parser::Spanned;
 use std::collections::{HashMap, HashSet};
@@ -26,17 +26,6 @@ pub fn discover_journal_file(workspace_root: &Path) -> Option<PathBuf> {
         ),
     }
     found
-}
-
-/// Extract currency from a price annotation if available. `kind`
-/// (Unit vs Total) doesn't change the currency; we just walk the
-/// underlying amount.
-fn extract_price_currency(price: &PriceAnnotation) -> Option<String> {
-    price
-        .amount
-        .as_ref()
-        .and_then(|inc| inc.currency())
-        .map(str::to_string)
 }
 
 /// Configuration for the LSP server, parsed from initialization options.
@@ -563,23 +552,18 @@ impl LedgerState {
         self.links.clear();
 
         let mut accounts_set: HashSet<String> = HashSet::new();
-        let mut currencies_set: HashSet<String> = HashSet::new();
         let mut payees_set: HashSet<String> = HashSet::new();
 
         for spanned in directives {
             match &spanned.value {
                 Directive::Open(open) => {
                     accounts_set.insert(open.account.to_string());
-                    for currency in &open.currencies {
-                        currencies_set.insert(currency.to_string());
-                    }
                 }
                 Directive::Close(close) => {
                     accounts_set.insert(close.account.to_string());
                 }
                 Directive::Balance(balance) => {
                     accounts_set.insert(balance.account.to_string());
-                    currencies_set.insert(balance.amount.currency.to_string());
                 }
                 Directive::Pad(pad) => {
                     accounts_set.insert(pad.account.to_string());
@@ -591,26 +575,7 @@ impl LedgerState {
                     }
                     for posting in &txn.postings {
                         accounts_set.insert(posting.account.to_string());
-                        if let Some(units) = &posting.units
-                            && let Some(currency) = units.currency()
-                        {
-                            currencies_set.insert(currency.to_string());
-                        }
-                        if let Some(cost) = &posting.cost
-                            && let Some(currency) = &cost.currency
-                        {
-                            currencies_set.insert(currency.to_string());
-                        }
-                        // Extract currency from price annotation
-                        if let Some(price) = &posting.price
-                            && let Some(currency) = extract_price_currency(price)
-                        {
-                            currencies_set.insert(currency);
-                        }
                     }
-                }
-                Directive::Commodity(commodity) => {
-                    currencies_set.insert(commodity.currency.to_string());
                 }
                 Directive::Document(doc) => {
                     accounts_set.insert(doc.account.to_string());
@@ -624,16 +589,17 @@ impl LedgerState {
 
         self.accounts = accounts_set.into_iter().collect();
         self.accounts.sort();
-        self.currencies = currencies_set.into_iter().collect();
-        self.currencies.sort();
         self.payees = payees_set.into_iter().collect();
         self.payees.sort();
 
-        // Tags and links delegate to the core visitor (the canonical
-        // enumeration point) rather than a hand-rolled walk, so the
-        // ledger sees tags/links in every position they can occur
-        // (transaction/document fields, metadata, Custom values), and
-        // stays in lockstep with the LSP's per-file extraction.
+        // Currencies, tags and links delegate to the core visitor (the
+        // canonical enumeration point) rather than a hand-rolled walk, so
+        // the ledger sees them in every position they can occur (`price`
+        // directives, metadata, Custom values, ...), and stays in lockstep
+        // with the LSP's per-file extraction. The currency walk used to be
+        // hand-rolled and missed `price` directives and metadata (#3547).
+        self.currencies =
+            rustledger_core::extract_currencies_iter(directives.iter().map(|s| &s.value));
         self.tags = rustledger_core::extract_tags_iter(directives.iter().map(|s| &s.value));
         self.links = rustledger_core::extract_links_iter(directives.iter().map(|s| &s.value));
     }
@@ -821,5 +787,50 @@ mod include_glob_tests {
             .expect("load");
         assert!(!state.matches_include_glob(&dir.path().join("x.beancount")));
         assert!(state.include_glob_patterns().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod completion_data_tests {
+    use super::*;
+
+    /// The ledger-wide currency list (offered by completion in every file)
+    /// reaches every position the core visitor walks, not only the units,
+    /// costs, prices, balances, constraints and declarations the old
+    /// hand-rolled walk did (#3547): a `price` directive's two sides, an
+    /// amount in metadata, and an amount in a `custom` directive.
+    #[test]
+    fn test_extract_completion_data_currencies_match_the_core_visitor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("main.beancount");
+        std::fs::write(
+            &root,
+            "2024-01-01 commodity DECLARED\n\
+             2024-01-01 open Assets:Broker STOCK,CONSTR\n\
+             2024-01-01 open Assets:Cash\n\
+             2024-01-02 * \"buy\"\n  \
+               fee: 1 METAFEE\n  \
+               Assets:Broker  1 STOCK {10 CAD}\n  \
+               Assets:Cash   -7 USD @@ 10 CAD\n\
+             2024-01-03 price STOCK 11 PRICED\n\
+             2024-01-04 custom \"budget\" Assets:Cash \"monthly\" 100 JPY\n",
+        )
+        .expect("write");
+        let mut state = LedgerState::new();
+        state.load(&root).expect("load");
+
+        let ledger = state.ledger().expect("loaded");
+        let expected =
+            rustledger_core::extract_currencies_iter(ledger.directives.iter().map(|s| &s.value));
+        assert_eq!(state.currencies(), expected.as_slice());
+        for currency in [
+            "DECLARED", "STOCK", "CONSTR", "CAD", "USD", "METAFEE", "PRICED", "JPY",
+        ] {
+            assert!(
+                state.currencies().iter().any(|c| c == currency),
+                "{currency} missing from {:?}",
+                state.currencies()
+            );
+        }
     }
 }

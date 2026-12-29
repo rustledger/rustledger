@@ -1,9 +1,18 @@
 //! Commodities report - List all commodities/currencies.
+//!
+//! The list is every currency the ledger declares (`commodity` directives) or
+//! uses anywhere `rustledger_core::visit_currencies` looks: account
+//! constraints, posting units, costs and prices, balances, `price` directives,
+//! and currency or amount metadata and `custom` values. It comes from
+//! [`LedgerCurrencies`], the walk `report stats` counts with, so the list's
+//! length is always `commodities_declared` and `currencies_used` combined
+//! without double counting (#3547; this report used to walk units, balances
+//! and prices on its own and missed the rest).
 
 use super::OutputFormat;
+use crate::cmd::ledger_stats::LedgerCurrencies;
 use anyhow::Result;
 use rustledger_core::Directive;
-use std::collections::BTreeSet;
 use std::io::Write;
 
 /// Generate a commodities list.
@@ -12,33 +21,10 @@ pub(super) fn report_commodities<W: Write>(
     format: &OutputFormat,
     writer: &mut W,
 ) -> Result<()> {
-    let mut commodities: BTreeSet<&str> = BTreeSet::new();
-
-    for directive in directives {
-        match directive {
-            Directive::Commodity(comm) => {
-                commodities.insert(&comm.currency);
-            }
-            Directive::Transaction(txn) => {
-                for posting in &txn.postings {
-                    if let Some(amount) = posting.amount() {
-                        commodities.insert(&amount.currency);
-                    }
-                }
-            }
-            Directive::Balance(bal) => {
-                commodities.insert(&bal.amount.currency);
-            }
-            Directive::Price(price) => {
-                commodities.insert(&price.currency);
-                commodities.insert(&price.amount.currency);
-            }
-            _ => {}
-        }
-    }
-
-    let commodities: Vec<_> = commodities.into_iter().collect();
-
+    let commodities: Vec<_> = LedgerCurrencies::collect(directives)
+        .all()
+        .into_iter()
+        .collect();
     match format {
         OutputFormat::Csv => {
             writeln!(writer, "commodity")?;

@@ -106,17 +106,6 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             .map(crate::AbsPathBuf::into_path_buf);
         let matches = data.get("matches").and_then(serde_json::Value::as_u64);
 
-        // Resolve the path. A `document` path through the loader's own
-        // resolver, so the link names the file the loaded entry names
-        // (#3519); an `include` as the loader joins it.
-        let resolved_path = if looked_up.is_some() {
-            looked_up
-        } else if kind == "document" {
-            resolve_document_target(path, base_dir.as_deref())
-        } else {
-            resolve_full_path(path, base_dir.as_deref())
-        };
-
         // A glob `include` (e.g. `transactions/*.bean`) is valid — the loader
         // expands it on load — so a literal path-exists check wrongly reports
         // "File not found" for the pattern (issue #1647). Only `include` paths
@@ -125,6 +114,21 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
         // glob-detect those. `is_glob_pattern` is the loader's own detector,
         // shared so the two cannot disagree.
         let is_glob = kind == "include" && rustledger_loader::is_glob_pattern(path);
+
+        // Resolve the path. A `document` path through the loader's own
+        // resolver, so the link names the file the loaded entry names
+        // (#3519); a literal `include` as the loader spells the file it opens
+        // (#3545); a glob `include` as the pattern the loader expands, its
+        // `..` left for the expansion, as the loader and beancount leave it.
+        let resolved_path = if looked_up.is_some() {
+            looked_up
+        } else if kind == "document" {
+            resolve_document_target(path, base_dir.as_deref())
+        } else if is_glob {
+            resolve_full_path(path, base_dir.as_deref())
+        } else {
+            resolve_include_target(path, base_dir.as_deref())
+        };
 
         // For a glob, the first match (the clickable target) and the count, by
         // the loader's own expansion, so the link names the files a load reads.
@@ -142,7 +146,15 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             {
                 Some(Ok(paths)) => {
                     let count = paths.len();
-                    (paths.into_iter().next(), count, true)
+                    // Each match spelled as the loader opens it
+                    // (`normalize_lexical`, as `Loader::load_recursive` does
+                    // per matched path), so a `..` the expansion kept
+                    // collapses textually here as it does there (#3545).
+                    let first = paths
+                        .into_iter()
+                        .next()
+                        .map(|p| DiskFileSystem.normalize_lexical(&p));
+                    (first, count, true)
                 }
                 Some(Err(_)) => (None, 0, false),
                 None => (None, 0, true),
@@ -168,27 +180,24 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             resolved_path.clone()
         };
         if let Some(ref full_path) = target_path {
-            // Resolve through the OS before converting. `full_path` is a
-            // `Path::join` of the ledger's base and a possibly-relative
-            // include, so it can carry `..` — and POSIX applies `..` AFTER
-            // symlink resolution, which no lexical pass can reproduce. With
-            // `/base/view -> /base/real/ledger`, `/base/view/../attachments/x`
-            // EXISTS (the kernel lands on `/base/real/attachments/x`) while any
-            // textual normalization yields `/base/attachments/x`, which does
-            // not. `path_to_uri` deliberately does not normalize for exactly
-            // this reason, so the resolution belongs here, where we already
-            // know whether the file is there.
+            // Resolve symlinks through the OS before converting, as the
+            // loader's file identity (`DiskFileSystem::normalize`) does, so
+            // the target is the file `rledger check` reads, spelled as its
+            // source map spells it.
             //
-            // This also makes the target agree with the tooltip (which asks
-            // `exists()`) and with the loader (which canonicalizes its source
-            // map), so a link names the file `rledger check` actually reads.
+            // Every path arrives here with its `.` and `..` already collapsed
+            // textually, as beancount (`normpath`) and the loader
+            // (`normalize_lexical`) collapse them: a `document` path by
+            // `resolve_document_target`, a literal `include` by
+            // `resolve_include_target`, a glob's first match above. That
+            // order matters: POSIX applies `..` AFTER following a symlink, so
+            // with `a/link -> ../b/c`, `canonicalize("a/link/../x")` lands on
+            // `b/x` while the loader reads `a/x` (#3545). `path_to_uri`
+            // deliberately does not normalize, so the resolution belongs here.
+            //
             // When the file does NOT exist there is nothing to resolve and the
-            // un-normalized path is the honest answer; the tooltip says
+            // lexical path is the honest answer; the tooltip says
             // "File not found" in that case anyway.
-            //
-            // A `document` path arrives here with its `..` already collapsed
-            // textually (`resolve_document_target`), as beancount and the
-            // loader collapse it, so for it only symlinks remain to resolve.
             let resolved_target =
                 std::fs::canonicalize(full_path).unwrap_or_else(|_| full_path.clone());
             match crate::path_to_uri(&resolved_target) {
@@ -257,6 +266,24 @@ fn resolve_full_path(path: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     } else {
         base_dir.map(|base| base.join(path))
     }
+}
+
+/// Where a literal `include` path points: the file the loader opens for it.
+///
+/// `Loader::load_recursive` joins the include onto the including file's
+/// directory and spells the result with
+/// [`FileSystem::normalize_lexical`] (absolute, `.` and `..` collapsed
+/// textually, symlinks kept), as beancount's `normpath` does. This calls the
+/// same function on the same join, so the link cannot drift from it. Unlike a
+/// `document` path, an absolute include is collapsed too: the loader joins
+/// (which keeps an absolute path) and normalizes either way.
+///
+/// Not [`resolve_full_path`]'s plain join: with a symlinked directory on the
+/// way, the OS applies `..` after following the link, so the plain join can
+/// name another file than the one `rledger check` reads (#3545).
+fn resolve_include_target(path: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+    let joined = resolve_full_path(path, base_dir)?;
+    Some(DiskFileSystem.normalize_lexical(&joined))
 }
 
 /// Where a `document` directive's path points, by the loader's resolver
@@ -1012,6 +1039,128 @@ mod uri_resolution_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The #3545 layout: `a/link -> ../b/c`, with an `x.beancount` in both
+    /// `a/` and `b/`. The loader (and beancount 3.2.3) collapse `..` by text
+    /// and read `a/x.beancount`; the OS, following `a/link` first, would land
+    /// on `b/x.beancount`.
+    #[cfg(unix)]
+    fn symlinked_include_layout() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("a")).expect("mkdir");
+        std::fs::create_dir_all(root.join("b/c")).expect("mkdir");
+        std::os::unix::fs::symlink("../b/c", root.join("a/link")).expect("symlink");
+        std::fs::write(
+            root.join("a/x.beancount"),
+            "2020-01-01 open Assets:LoaderLexical\n",
+        )
+        .expect("write");
+        std::fs::write(
+            root.join("b/x.beancount"),
+            "2020-01-01 open Assets:OsResolved\n",
+        )
+        .expect("write");
+        tmp
+    }
+
+    /// The include link's target for `include "<path>"` in `root/main.beancount`.
+    #[cfg(unix)]
+    fn include_link_target(root: &Path, path: &str) -> (PathBuf, String) {
+        let link = DocumentLink {
+            range: lsp_types::Range {
+                start: lsp_types::Position::new(0, 9),
+                end: lsp_types::Position::new(0, 30),
+            },
+            target: None,
+            tooltip: None,
+            data: Some(serde_json::json!({
+                "path": path,
+                "base_uri": dir_uri(root),
+                "kind": "include",
+            })),
+        };
+        let resolved = handle_document_link_resolve(link);
+        let tooltip = resolved.tooltip.clone().unwrap_or_default();
+        let target = resolved
+            .target
+            .expect("an existing include must be clickable");
+        let target = crate::uri_to_path(&target)
+            .expect("target inverts")
+            .into_path_buf();
+        (target, tooltip)
+    }
+
+    /// The file the loader reads for `include "<path>"` in
+    /// `root/main.beancount`, as its source map spells it.
+    #[cfg(unix)]
+    fn loader_included_file(root: &Path, path: &str) -> PathBuf {
+        let main = root.join("main.beancount");
+        std::fs::write(&main, format!("include \"{path}\"\n")).expect("write");
+        let loaded = rustledger_loader::Loader::new().load(&main).expect("load");
+        let canonical_main = main.canonicalize().expect("canon");
+        let files: Vec<PathBuf> = loaded
+            .source_map
+            .files()
+            .iter()
+            .map(|f| f.path.clone())
+            .filter(|p| *p != canonical_main)
+            .collect();
+        assert_eq!(
+            files.len(),
+            1,
+            "the loader reads one included file: {files:?}"
+        );
+        files[0].clone()
+    }
+
+    /// #3545: a literal `include` whose `..` follows a symlinked directory
+    /// links to the file the loader reads, `..` collapsed by text first, not
+    /// to the one the OS reaches by following the link.
+    ///
+    /// `cfg(unix)`: creating a symlink on Windows needs elevation or developer
+    /// mode, so the fixture cannot be built there.
+    #[cfg(unix)]
+    #[test]
+    fn test_document_link_resolve_include_dot_dot_after_symlink_is_the_loaders_file() {
+        let tmp = symlinked_include_layout();
+        let root = tmp.path();
+        let (target, tooltip) = include_link_target(root, "a/link/../x.beancount");
+        assert!(
+            tooltip.starts_with("Open included file"),
+            "the loader reads this file, so the tooltip must say so: {tooltip}"
+        );
+        assert_eq!(
+            target,
+            loader_included_file(root, "a/link/../x.beancount"),
+            "the link must name the file the loader reads"
+        );
+        assert_eq!(
+            target,
+            root.join("a/x.beancount").canonicalize().expect("canon"),
+            "beancount 3.2.3 reads a/x.beancount too"
+        );
+    }
+
+    /// #3545, glob form: the pattern is expanded as the loader expands it, and
+    /// its first match spelled as the loader opens it, so a `..` after a
+    /// symlinked directory names the loader's file here too.
+    #[cfg(unix)]
+    #[test]
+    fn test_document_link_resolve_glob_include_dot_dot_after_symlink_is_the_loaders_file() {
+        let tmp = symlinked_include_layout();
+        let root = tmp.path();
+        let (target, tooltip) = include_link_target(root, "a/link/../x*.beancount");
+        assert!(
+            tooltip.starts_with("Open 1 included file(s)"),
+            "one file matches: {tooltip}"
+        );
+        assert_eq!(
+            target,
+            loader_included_file(root, "a/link/../x*.beancount"),
+            "the link must name the file the loader reads"
+        );
     }
 
     /// A `..` that crosses a symlink collapses textually, as beancount and

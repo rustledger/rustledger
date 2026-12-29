@@ -861,6 +861,14 @@ impl SourceMap {
     /// validation findings and the WASM surface's. Each surface re-derived
     /// it once, and the copies drifted (a column left out, a column counted
     /// in bytes; #2946).
+    ///
+    /// Differs from beancount deliberately: a location is always the span's
+    /// real position, never a directive's metadata. beancount takes an
+    /// entry's location from its `filename` / `lineno` metadata, so a written
+    /// `lineno: 999` moves the entry and its errors to line 999; here the
+    /// written keys stay ordinary metadata and the entry stays where it is
+    /// written, which is what editors and the LSP need (compatibility.md
+    /// L-11, #23; #3521). Pinned by `tests/written_location_meta_test.rs`.
     #[must_use]
     pub fn locate(&self, file_id: u16, offset: usize) -> Option<crate::ErrorLocation> {
         let Some(file) = self.get(usize::from(file_id)) else {

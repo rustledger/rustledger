@@ -1,0 +1,38 @@
+; A directive of each per-type table writing its own `filename` and `lineno`
+; keys (#3492). beancount's parser lets them replace the location, and
+; bean-query's per-type `meta` column drops both names whatever their source,
+; so every `meta` cell is `{}` while `meta('lineno')` answers 999. No other
+; keys, so the cells compare without the dict rendering difference (Q-11).
+; beancount places each of these entries at `written:999`, rledger at its real
+; line: a deliberate difference (compatibility.md L-11, #23), which semantic
+; parity counts as its `written-location` deviation (#3521).
+; No `document`: a missing file is an error, and `#documents` is pinned by
+; crates/rustledger-query/tests/typetable_location_meta.rs.
+
+2020-01-01 open Assets:Cash EUR
+
+2020-01-01 commodity EUR
+  filename: "written"
+  lineno: 999
+
+2020-01-02 price EUR 1.10 USD
+  filename: "written"
+  lineno: 999
+
+2020-01-03 note Assets:Cash "n"
+  filename: "written"
+  lineno: 999
+
+2020-01-04 * "t"
+  filename: "written"
+  lineno: 999
+  Assets:Cash  1 EUR
+  Assets:Cash -1 EUR
+
+2020-01-05 balance Assets:Cash 0 EUR
+  filename: "written"
+  lineno: 999
+
+2020-01-06 event "e" "d"
+  filename: "written"
+  lineno: 999

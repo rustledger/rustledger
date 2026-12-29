@@ -368,7 +368,125 @@ def _custom_display_precision(m) -> bool:
     )
 
 
+#: A directive's own metadata line: `  key: value`, indented, the key as
+#: beancount's lexer reads one.
+_META_LINE = re.compile(r"^[ \t]+([a-z][a-zA-Z0-9_-]*):[ \t]*(.*?)[ \t]*$")
+_DIRECTIVE = re.compile(r"^\d{4}-\d\d-\d\d[ \t]")
+_LOCATION_KEYS = ("filename", "lineno")
+
+
+def _meta_value(raw: str) -> str:
+    """A written location value as beancount holds it: the text of a
+    string, else the token (a number such as `999`)."""
+    if raw.startswith('"'):
+        end = raw.find('"', 1)
+        return raw[1:end] if end > 0 else raw[1:]
+    words = raw.split(";", 1)[0].split()
+    return words[0] if words else ""
+
+
+def _written_locations(texts: dict) -> list[tuple[str, int, str | None, str | None]]:
+    """Every directive whose own metadata (before its first posting) writes
+    `filename:` or `lineno:`: `(file, line, written filename, written
+    lineno)`, a value None where it is not written."""
+    out = []
+    for path, text in texts.items():
+        lines = text.split("\n")
+        for n, line in enumerate(lines):
+            if not _DIRECTIVE.match(line):
+                continue
+            written: dict[str, str] = {}
+            for follow in lines[n + 1 :]:
+                if not follow.strip() or follow[:1] not in (" ", "\t"):
+                    break
+                if follow.lstrip().startswith(";"):
+                    continue
+                meta = _META_LINE.match(follow)
+                if not meta:
+                    break  # a posting: the metadata after it is the posting's
+                if meta.group(1) in _LOCATION_KEYS:
+                    written.setdefault(meta.group(1), _meta_value(meta.group(2)))
+            if written:
+                out.append((path, n + 1, written.get("filename"), written.get("lineno")))
+    return out
+
+
+def _written_location(m) -> bool:
+    """Validation and Loading L-11, Known Difference 23 (A Written
+    `filename` or `lineno`): beancount takes an entry's location from its
+    metadata, so a directive that writes `filename:` / `lineno:` is placed
+    there, its errors included, while rledger always places it at its real
+    position. The snapshots pair entries and errors by location, so every
+    such directive is unpaired.
+
+    Explains a ledger only when that relocation is the WHOLE difference.
+    beancount's entries and errors at each written location (as the
+    format's normalizers leave it: an unknown file is nowhere, an error is
+    on its directive's first line) and rledger's at the real position of
+    the directive that writes it are given one shared location per
+    directive; an entry its side reports an error at that location in is
+    left out, as `drop-errored-entries` does; and the two snapshots must
+    then be identical. Any other difference, or a written location that
+    lands on another directive, stays a mismatch."""
+    texts = {m.main: m.ledger.text, **m.ledger.files}
+    written = _written_locations(texts)
+    if not written:
+        return False
+    import ptadiff
+    from ptadiff.snapshot import canonicalize, first_diff
+
+    fmt = ptadiff.get_format("beancount")
+
+    def nowhere(f: str) -> bool:
+        return not f or f.startswith("<") or (f != m.main and f not in m.ledger.files)
+
+    def oracle_loc(path, line, wfile, wline, *, error):
+        f = path if wfile is None else wfile
+        try:
+            n = line if wline is None else int(wline)
+        except ValueError:
+            n = 0
+        if error and f in texts and n > 0:
+            n = fmt.directive_lines(texts[f], n)[0]
+        return ("", 0) if nowhere(f) or (error and not n) else (f, n)
+
+    # (oracle's location -> shared, rledger's location -> shared), per kind.
+    entries_to: tuple[dict, dict] = ({}, {})
+    errors_to: tuple[dict, dict] = ({}, {})
+    for path, line, wfile, wline in written:
+        at = oracle_loc(path, line, wfile, wline, error=False)
+        shared = f"<written {at[0]}:{at[1]}>"
+        entries_to[0].setdefault(at, shared)
+        errors_to[0].setdefault(oracle_loc(path, line, wfile, wline, error=True), shared)
+        entries_to[1].setdefault((path, line), shared)
+        errors_to[1].setdefault((path, line), shared)
+
+    def relocate(snap, side):
+        errors = []
+        for e in snap["errors"]:
+            shared = errors_to[side].get((e["file"], e["line"]))
+            errors.append(e if shared is None else {**e, "file": shared, "line": 0})
+        errored = {e["file"] for e in errors if e["line"] == 0}
+        entries = []
+        for e in snap["entries"]:
+            shared = entries_to[side].get((e.get("file", ""), e.get("line", 0)))
+            if shared is not None:
+                if shared in errored:
+                    continue
+                e = {**e, "file": shared, "line": 0}
+            entries.append(e)
+        return canonicalize({**snap, "errors": errors, "entries": entries})
+
+    return first_diff(relocate(m.oracle, 0), relocate(m.impl, 1)) is None
+
+
 DEVIATIONS = [
+    Deviation(
+        "written-location",
+        f"{COMPAT} #23 (A Written `filename` or `lineno`)",
+        _written_location,
+        "an entry placed at its real position, not at a written filename/lineno",
+    ),
     Deviation(
         "custom-display-precision",
         f"{COMPAT} #5 (BQL Display Precision)",

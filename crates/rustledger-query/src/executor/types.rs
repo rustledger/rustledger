@@ -213,15 +213,25 @@ impl Value {
     /// * An interval compares as dateutil's `relativedelta`, which folds
     ///   weeks into days and years into months: `12 MONTH` is `1 YEAR`.
     ///
-    /// Differs from bean-query 0.2.0 in one place, deliberately (a bug of
-    /// its, not copied): its DISTINCT hashes an amount, position or inventory
-    /// column with `pickle.dumps` (`beanquery/hashable.py`), whose bytes carry
-    /// each number's scale, while comparing those values with `==`. Its hash
-    /// and its equality disagree, so it keeps `1.0 USD` and `1.00 USD` apart
-    /// under DISTINCT and merges them under GROUP BY (which hashes with
-    /// `Amount.__hash__`). Here both follow `==`, as its GROUP BY and its
-    /// DISTINCT on a decimal column already do. Pinned by
-    /// `test_distinct_amount_merges_scales_unlike_bean_query`.
+    /// Differs from bean-query 0.2.0 in two places, deliberately
+    /// (compatibility.md Q-26, Q-27):
+    ///
+    /// * A bug of its, not copied: its DISTINCT hashes an amount, position
+    ///   or inventory column with `pickle.dumps` (`beanquery/hashable.py`),
+    ///   whose bytes carry each number's scale, while comparing those values
+    ///   with `==`. Its hash and its equality disagree, so it keeps
+    ///   `1.0 USD` and `1.00 USD` apart under DISTINCT and merges them under
+    ///   GROUP BY (which hashes with `Amount.__hash__`). Here both follow
+    ///   `==`, as its GROUP BY and its DISTINCT on a decimal column already
+    ///   do. Pinned by `test_distinct_amount_merges_scales_unlike_bean_query`.
+    /// * A boolean is never the same value as a number. Python's `True == 1`
+    ///   (and `True == Decimal(1)`), so bean-query's GROUP BY over a column
+    ///   holding both, such as `meta('kk')` over a `kk: TRUE` and a `kk: 1`,
+    ///   makes one group of them (its DISTINCT, through `pickle.dumps`,
+    ///   keeps them apart). `TRUE` and `1` are different BQL values, of
+    ///   different types, so they stay apart in both (the fallback arm
+    ///   below). Pinned by
+    ///   `test_true_and_one_stay_apart_unlike_bean_query_group_by`.
     ///
     /// The derived `PartialEq` stays structural (an integer is not a number,
     /// order counts): tests and the evaluator rely on telling those apart.

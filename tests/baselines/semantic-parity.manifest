@@ -29,6 +29,7 @@
 7	custom-display-precision
 5	cross-file-booking-order
 1	total-cost-half-cent
+1	written-location
 @ mismatches
 @ ledgers
 compat	8a31f73f5560	match	tests/compatibility/files/apyb-financeiro/financeiro_2020-01.beancount
@@ -361,6 +362,7 @@ compat	b442b291705d	match	tests/compatibility/files/beangulp/examples_tests_utra
 compat	de5e3dcf4fb9	match	tests/compatibility/files/beanpost/tests_test.beancount
 compat	ed14a292394c	match	tests/compatibility/files/bql/balances_account_order.beancount
 compat	bca2d75e9a73	match	tests/compatibility/files/bql/balances_renamed_roots.beancount
+compat	7d5bb7287999	deviation:written-location	tests/compatibility/files/bql/written_location_meta.beancount
 compat	30afb01bdfbf	crash	tests/compatibility/files/community-wileykestner/plugin-example.beancount
 compat	e9246b58cae6	match	tests/compatibility/files/cookbook-beancount-llm/bc_scripts_my_accounts.beancount
 compat	3efd7d2cea9c	match	tests/compatibility/files/costs/compound_hash.beancount

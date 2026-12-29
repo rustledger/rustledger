@@ -134,6 +134,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | L-8 | ... with an include under an unreadable directory | F | treats it as missing, answers | refuses | #2861 | `test_blocks_queries_refuses_an_include_under_a_locked_directory` | test |
 | L-9 | A symlink cycle under a documents root | F | `os.walk` does not finish | stops and warns | #1997 | `symlink_cycle_terminates_and_warns` | test |
 | L-10 | A missing include, an include glob that matches nothing or cannot be expanded, a missing documents root | O | at `<load>:0`, or its file at line 0 | on the `include` or `option "documents"` line that names it | #3238, #3234 | `test_missing_include_is_located_at_its_include`, `test_glob_no_match_is_located_at_its_include`, `test_missing_documents_root_is_located_at_its_option` | yes |
+| L-11 | A directive that writes `filename:` / `lineno:` metadata | O | the entry and its errors move there (`ledger.beancount:999`; a `document` with `filename: "elsewhere.beancount"`, `lineno: 42` is reported at `elsewhere.beancount:42`) | its real position; the keys stay ordinary metadata | #3521, §23 | `tests/written_location_meta_test.rs` | yes |
 
 ### BQL
 
@@ -163,6 +164,8 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
 | Q-24 | `x$` against a string ending in a newline | N | matches | no match | py_regex.rs | none | yes |
 | Q-25 | A pair with no price, directly or through a position's cost currency | F | `getprice` is NULL and `convert` leaves the amount unconverted | chained through one other currency, ranked by the most recent oldest leg | #3453, #2158 | `test_price_lookup_chained_path_only_where_bean_query_has_none` | yes |
+| Q-26 | DISTINCT over amounts, positions or inventories that differ only by scale (`1.0 USD`, `1.00 USD`) | F | two rows, while `GROUP BY` makes one group of them | one value in both | #3512, #3515 | `test_distinct_amount_merges_scales_unlike_bean_query` | yes |
+| Q-27 | `TRUE` and `1` in one column (`meta('kk')` over a `kk: TRUE` and a `kk: 1`) | F | `GROUP BY` makes one group of them (`True,2`), `DISTINCT` keeps both | two values in both | #3521, #3515 | `test_true_and_one_stay_apart_unlike_bean_query_group_by` | yes |
 
 ### Reports
 
@@ -1095,6 +1098,63 @@ This is deliberate: the written order is the author's, and regrouping it is
 an artifact of how beancount's booking walks currency groups. The semantic
 differential (`scripts/compat-semantic-parity.py`) counts a ledger whose
 only difference is this regrouping as this deviation.
+
+### 23. A Written `filename` or `lineno`
+
+Beancount takes an entry's location from its metadata: the parser sets
+`filename` and `lineno` to the real position, then a key the directive
+writes itself replaces them. So a directive that writes `lineno:` or
+`filename:` is placed there, and so are its errors. rustledger always
+places an entry at its real position: errors, LSP ranges and BQL's
+location columns all use it, and the written keys stay ordinary metadata.
+
+```beancount
+2024-01-01 open Assets:Cash USD
+2024-01-01 open Expenses:Food USD
+
+2024-01-02 * "lunch"
+  lineno: 999
+  Assets:Cash   -10 USD
+  Expenses:Food   9 USD
+
+2024-01-03 document Assets:Cash "missing.pdf"
+  filename: "elsewhere.beancount"
+  lineno: 42
+```
+
+| | the unbalanced transaction | the missing document |
+|---|---|---|
+| `bean-check` 3.2.3 | `ledger.beancount:999: Transaction does not balance: (-1 USD)` | `elsewhere.beancount:42: File does not exist` |
+| `rledger check` | `E3001` at `ledger.beancount:4` | `E8001` at `ledger.beancount:9` |
+
+In BQL, the location columns differ and the metadata functions agree: both
+tools' `meta()` and `entry_meta()` read the written keys. On the same
+ledger with the transaction balanced:
+
+| query | bean-query 0.2.0 | `rledger query` |
+|---|---|---|
+| `SELECT type, lineno FROM #entries` | `999` for the transaction, `42` for the document | `4` and `9`, the real lines |
+| `SELECT filename FROM #entries WHERE type = 'document'` | `elsewhere.beancount` | the ledger's path |
+| `SELECT meta('lineno') FROM #transactions` | `999` | `999` |
+| `SELECT entry_meta('lineno'), meta('lineno')` (postings) | `999`, and each posting's own line (`6`, `7`) | the same |
+| `SELECT meta('filename'), meta('lineno') FROM #documents` | `elsewhere.beancount`, `42` | the same |
+
+A posting is not moved in either tool: beancount sets a posting's
+`filename` and `lineno` before its written keys, so it reports a written one
+as a repeated key (`Duplicate posting metadata field`), and so does
+rustledger. Q-13 is the same rule for the `lineno` column read past a
+metadata key of that name.
+
+This is deliberate: the real position is what an editor, the LSP and a
+reader of an error need, and a written location key is almost always
+accidental or left by a converter. Checked with bean-check 3.2.3,
+bean-query 0.2.0 and rustledger at `dcc8fc48fe1`. Pinned by
+`crates/rustledger-loader/tests/written_location_meta_test.rs`, and named
+at `rustledger_loader::SourceMap::locate`. The semantic differential
+(`scripts/compat-semantic-parity.py`) counts a ledger whose only difference
+is this relocation as this deviation (`written-location`), which is how the
+fixture `tests/compatibility/files/bql/written_location_meta.beancount` is
+compared there.
 
 ## Parse-Error Differences
 

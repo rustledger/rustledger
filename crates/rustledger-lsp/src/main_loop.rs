@@ -1308,7 +1308,16 @@ impl MainLoopState {
         let uri = &params.text_document.uri;
         let (text, parse_result) = self.get_document_data(uri);
 
-        let response = handle_document_links(&params, &text, &parse_result, self.position_encoding);
+        // The loaded ledger's `document` entries, which a bare filename in
+        // `document:` metadata is looked up in (#3483).
+        let ledger_guard = self.ledger_state.read();
+        let response = handle_document_links(
+            &params,
+            &text,
+            &parse_result,
+            ledger_guard.directives(),
+            self.position_encoding,
+        );
 
         serde_json::to_value(response).map_err(|e| e.to_string())
     }

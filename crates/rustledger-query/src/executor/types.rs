@@ -144,11 +144,60 @@ pub enum Value {
     Interval(Interval),
     /// Structured object (for entry, meta columns). Boxed to reduce enum size.
     Object(Box<BTreeMap<String, Self>>),
+    /// The `meta` column of a per-type table (`#transactions`, `#balances`,
+    /// `#notes`, `#events`, `#documents`, `#commodities`, `#prices`): the
+    /// entry's full metadata, location keys included, of which rendering
+    /// prints only the keys [`is_hidden_meta_key`] does not hide.
+    ///
+    /// bean-query 0.2.0 types that column `Metadata`, a plain `dict` whose
+    /// renderer (`MetadataRenderer` in `beanquery/sources/beancount.py`)
+    /// leaves out `filename`, `lineno` and every `__*` key. Only the printed
+    /// cell hides them: `meta['lineno']`, `'lineno' IN meta`, `str(meta)`
+    /// and DISTINCT read the whole dict (#3517). `#entries.meta` and the
+    /// `#postings` `meta` are typed `dict` there and print every key, so
+    /// they stay [`Value::Object`] / [`Value::Metadata`].
+    ///
+    /// Everything but a renderer reads it as the object it holds; a
+    /// renderer reads it through [`Value::rendered_object`].
+    TableMeta(Box<BTreeMap<String, Self>>),
     /// NULL value.
     Null,
 }
 
+/// Whether rendering a [`Value::TableMeta`] leaves out the key `key`.
+///
+/// `filename`, `lineno` and every key starting `__`: the keys bean-query's
+/// `MetadataRenderer` drops by name, whatever their source (the location, a
+/// key the directive writes itself, a plugin's `__*` bookkeeping key).
+///
+/// The one definition of "hidden on render": every output (the CLI's text,
+/// CSV and JSON, WASM, the FFI component) reads a per-type `meta` cell
+/// through [`Value::rendered_object`], which applies it.
+#[must_use]
+pub fn is_hidden_meta_key(key: &str) -> bool {
+    matches!(key, "filename" | "lineno") || key.starts_with("__")
+}
+
 impl Value {
+    /// The entries a renderer prints for an object value: every entry of a
+    /// [`Value::Object`], and those of a [`Value::TableMeta`] whose key
+    /// [`is_hidden_meta_key`] does not hide. `None` for any other variant.
+    ///
+    /// Renderers only: evaluation (subscripts, `IN`, `str()`, equality)
+    /// reads the whole map.
+    #[must_use]
+    pub fn rendered_object(&self) -> Option<impl Iterator<Item = (&String, &Self)>> {
+        let (map, hides) = match self {
+            Self::Object(map) => (map, false),
+            Self::TableMeta(map) => (map, true),
+            _ => return None,
+        };
+        Some(
+            map.iter()
+                .filter(move |(key, _)| !(hides && is_hidden_meta_key(key))),
+        )
+    }
+
     /// The value's type in the names bean-query's `.describe` gives column
     /// types (`POSTING_COLUMNS` uses the same ones). `Null` has no type of
     /// its own and answers `object`, bean-query's name for an untyped column.
@@ -163,7 +212,7 @@ impl Value {
             Self::Position(_) => "position",
             Self::Inventory(_) => "inventory",
             Self::StringSet(_) | Self::Set(_) => "set",
-            Self::Metadata(_) => "dict",
+            Self::Metadata(_) | Self::TableMeta(_) => "dict",
             Self::Interval(_) => "interval",
             Self::Object(_) | Self::Null => "object",
         }
@@ -243,7 +292,11 @@ impl Value {
                         .all(|(k, v)| b.get(k).is_some_and(|w| same_meta_value(v, w)))
             }
             (Self::Interval(a), Self::Interval(b)) => interval_parts(a) == interval_parts(b),
-            (Self::Object(a), Self::Object(b)) => {
+            // Hidden keys count, as in bean-query, whose DISTINCT compares
+            // the whole dict: two `{}` cells of different lines are two
+            // values there (#3517). An object and a per-type `meta` are never
+            // the same value: no column holds both.
+            (Self::Object(a), Self::Object(b)) | (Self::TableMeta(a), Self::TableMeta(b)) => {
                 a.len() == b.len()
                     && a.iter()
                         .zip(b.iter())
@@ -344,15 +397,24 @@ impl Value {
             }
             Self::Object(obj) => {
                 11u8.hash(state);
-                // A BTreeMap: iteration is in key order already.
-                obj.len().hash(state);
-                for (k, v) in obj.as_ref() {
-                    k.hash(state);
-                    v.hash_value(state);
-                }
+                hash_object(obj, state);
             }
             Self::Null => 12u8.hash(state),
+            // Hidden keys included, as `same_value` counts them.
+            Self::TableMeta(obj) => {
+                13u8.hash(state);
+                hash_object(obj, state);
+            }
         }
+    }
+}
+
+/// Feed an object's entries: a `BTreeMap`, so already in key order.
+fn hash_object<H: Hasher>(obj: &BTreeMap<String, Value>, state: &mut H) {
+    obj.len().hash(state);
+    for (k, v) in obj {
+        k.hash(state);
+        v.hash_value(state);
     }
 }
 

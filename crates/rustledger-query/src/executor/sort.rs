@@ -565,7 +565,9 @@ impl Executor<'_> {
                 format!("{{{}}}", pairs.join(", "))
             }
             Value::Interval(i) => format!("{} {:?}", i.count, i.unit),
-            Value::Object(obj) => {
+            // `str(meta)` on a per-type table prints its location keys too,
+            // as bean-query's `str()` of that dict does (#3517).
+            Value::Object(obj) | Value::TableMeta(obj) => {
                 // Format object as {key: value, ...}
                 let pairs: Vec<String> = obj
                     .iter()

@@ -398,7 +398,7 @@ impl Executor<'_> {
             Value::StringSet(s) => !s.is_empty(),
             Value::Set(s) => !s.is_empty(),
             Value::Metadata(m) => !m.is_empty(),
-            Value::Object(o) => !o.is_empty(),
+            Value::Object(o) | Value::TableMeta(o) => !o.is_empty(),
             // Date, Amount, Position, Inventory, Interval — present implies truthy.
             Value::Date(_)
             | Value::Amount(_)
@@ -465,7 +465,9 @@ impl Executor<'_> {
             // A mapping contains its keys, which are always strings, so a
             // key of any other type is simply absent, as in Python.
             Value::Metadata(meta) => Ok(matches!(left, Value::String(k) if meta.contains_key(k))),
-            Value::Object(obj) => Ok(matches!(left, Value::String(k) if obj.contains_key(k))),
+            Value::Object(obj) | Value::TableMeta(obj) => {
+                Ok(matches!(left, Value::String(k) if obj.contains_key(k)))
+            }
             // Fall back to scalar equality so `x IN ('a')` ≡ `x = 'a'`
             // (issue #916). bean-query answers `contains` here too, which
             // for a string is a substring test.

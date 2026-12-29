@@ -38,7 +38,7 @@ parse errors, so fix these before anything else.
 | `E1002` | duplicate open | delete the second `open` |
 | `E1003` | Posting to inactive account X (closed on D) | the account was closed before this entry: fix the date, the account, or move the `close` |
 | `E1005` | Invalid account name | the root must be `Assets`, `Liabilities`, `Equity`, `Income` or `Expenses` (or a root renamed with `option "name_assets"` etc.) |
-| `E2001` | Balance failed for X: expected A, got B | a transaction is missing, duplicated or has the wrong amount before that date; see below |
+| `E2001` | Balance failed for X: expected A, got B (D too little) | a transaction is missing, duplicated or has the wrong amount before that date; see below |
 | `E2003` | Unused Pad entry | the `pad` has no later `balance` for that account, or the balance already held |
 | `E3001` | Transaction does not balance: residual R | the postings' weights do not sum to zero; correct the wrong amount, or leave one posting's amount blank to be filled in |
 | `E3002` | N postings with missing amounts | only one posting per currency may omit its amount |
@@ -61,7 +61,7 @@ dated the same day are not included. So
 2024-01-05 balance Assets:Cash 10 USD
 ```
 
-fails (`got 0 USD`); the assertion belongs on 2024-01-06. Otherwise, list
+fails (`got 0 USD (10 USD too little)`); the assertion belongs on 2024-01-06. Otherwise, list
 what happened to the account before the assertion and compare with the
 statement:
 

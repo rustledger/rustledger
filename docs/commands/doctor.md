@@ -100,6 +100,28 @@ rledger doctor parse ledger.beancount
 rledger doctor stats ledger.beancount
 ```
 
+Output:
+
+```
+Ledger Statistics for ledger.beancount
+============================================================
+
+Date range: 2024-01-05 to 2024-01-07
+
+Directives:                    9
+  Transactions:                3
+  Postings:                    6
+  Accounts:                    5
+  Commodities declared:        0
+  Currencies used:             2
+  Balances:                    0
+  Prices:                      1
+
+Parse errors:                  0
+```
+
+The statistics are computed by the same function as [`rledger report stats`](report.md#statistics), over the same ledger: after includes and plugins, so they agree on every row both print (`Directives` is `total_directives`, `Balances` is `balance_assertions`; see there for what `Commodities declared` and `Currencies used` count). `doctor stats` adds the number of parse errors and, unlike `report`, still counts a file that did not parse; `report stats` adds the counts of the other directive kinds and JSON and CSV output.
+
 ### Roundtrip Test
 
 Verify parse/format roundtrip:

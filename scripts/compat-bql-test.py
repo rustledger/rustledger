@@ -637,7 +637,9 @@ KNOWN_RUST_DIVERGENCES: set[tuple[str, str]] = {
     # show the transaction's line. Every row of a posting the source file
     # wrote matches. The same fallback drives the `lineno`, `filename` and
     # `location` columns, so changing it is its own decision, not part of a
-    # metadata fix.
+    # metadata fix. Kept deliberately (#3495): pinned by
+    # crates/rustledger-query/tests/plugin_posting_location.rs, Q-26 in
+    # docs/reference/compatibility.md.
     (
         "tests/compatibility/files/beancount-lazy-plugins/tests_data_cool_fund_example.beancount",
         "location-meta-postings-table",

@@ -27,7 +27,7 @@ rledger lint <LINT> <FILE>... [OPTIONS]
 | `cross-group` | Transactions touching more than one configured account group |
 | `closed-nonempty` | Accounts closed while still holding a balance (`check` stays silent on these, as `bean-check` does) |
 | `control-chars` | Control characters in narrations, payees, metadata and comments |
-| `time-order` | Same-day transactions on one account whose file order contradicts their RFC 3339 `time` metadata (opt-in; nothing is reordered) |
+| `time-order` | Same-day transactions on one account whose booking order (date, then file rank, then position in the file) contradicts their RFC 3339 `time` metadata (opt-in; nothing is reordered) |
 
 Every lint takes `-f, --format <text|json>`.
 
@@ -247,7 +247,7 @@ persistent transfer lifecycle.
 
 ## time-order
 
-Reports same-day transactions on one account whose order in the file
+Reports same-day transactions on one account whose booking order
 contradicts their `time` metadata:
 
 ```bash
@@ -271,5 +271,5 @@ it is before `09:30+01:00` (08:30Z).
 - It reads the source as written, as `control-chars` does, and warns on load
   errors. Exit 0 whether or not it finds anything.
 
-Nothing is reordered, by this lint or by booking: file position decides which
-lots a reduction takes, so the fix is to reorder the entries in the file.
+Nothing is reordered, by this lint or by booking: booking order decides which
+lots a reduction takes, so the fix is to reorder the entries in the files.

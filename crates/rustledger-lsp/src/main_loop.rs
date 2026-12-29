@@ -5770,7 +5770,9 @@ mod tests {
     #[test]
     fn test_include_glob_watcher_is_relative_to_the_glob_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let pattern = dir.path().join("txns").join("**").join("*.bean");
+        let txns = dir.path().join("txns");
+        std::fs::create_dir(&txns).expect("mkdir");
+        let pattern = txns.join("**").join("*.bean");
         let watcher = include_glob_watcher(&pattern.display().to_string()).expect("a watcher");
         let lsp_types::GlobPattern::Relative(relative) = watcher.glob_pattern else {
             panic!("a relative pattern: {:?}", watcher.glob_pattern);
@@ -5779,7 +5781,11 @@ mod tests {
             panic!("a base URI");
         };
         let base = uri_to_path(&base).expect("a file URI").into_path_buf();
-        assert_eq!(base, dir.path().join("txns"));
+        // Resolved on both sides: a URI round trip may respell a Windows path.
+        assert_eq!(
+            base.canonicalize().expect("base exists"),
+            txns.canonicalize().expect("txns exists")
+        );
         assert_eq!(relative.pattern, "**/*.bean");
         assert!(include_glob_watcher("*.bean").is_none(), "no directory");
     }

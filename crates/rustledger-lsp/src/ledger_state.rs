@@ -782,10 +782,11 @@ mod include_glob_tests {
         assert!(!state.matches_include_glob(&txns.join("notes.txt")));
         assert!(!state.matches_include_glob(&txns.join("sub/c.beancount")));
         assert!(!state.matches_include_glob(&dir.path().join("main.beancount")));
-        assert_eq!(
-            state.include_glob_patterns(),
-            [txns.join("*.beancount").display().to_string()]
-        );
+        // As `Path`s: the loader joins `txns/*.beancount` as written, which
+        // on Windows mixes separators.
+        let patterns = state.include_glob_patterns();
+        assert_eq!(patterns.len(), 1, "{patterns:?}");
+        assert_eq!(Path::new(&patterns[0]), txns.join("*.beancount"));
     }
 
     /// A path spelled through a symlink to the ledger's directory still

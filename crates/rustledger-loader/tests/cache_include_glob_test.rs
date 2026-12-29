@@ -44,9 +44,16 @@ fn write_tree(root: &Path, files: &[(&str, &str)]) {
 /// Load `main` fresh and save its cache entry under `env`, as `rledger`
 /// does; returns the number of transactions the load read.
 fn load_and_save(main: &Path, env: &CacheEnv) -> usize {
+    let entry = fresh_entry(main);
+    save_cache_entry_in(main, &entry, env).expect("save");
+    transactions(&entry)
+}
+
+/// The cache entry of a fresh load of `main`.
+fn fresh_entry(main: &Path) -> CacheEntry {
     let cold = Loader::new().load(main).expect("loads");
     assert!(cold.errors.is_empty(), "{:?}", cold.errors);
-    let entry = CacheEntry {
+    CacheEntry {
         directives: cold.directives.clone(),
         options: CachedOptions::from(&cold.options),
         plugins: Vec::new(),
@@ -63,9 +70,7 @@ fn load_and_save(main: &Path, env: &CacheEnv) -> usize {
             .iter()
             .map(CachedGlob::from)
             .collect(),
-    };
-    save_cache_entry_in(main, &entry, env).expect("save");
-    transactions(&entry)
+    }
 }
 
 fn transactions(entry: &CacheEntry) -> usize {
@@ -123,6 +128,42 @@ fn test_cache_new_file_not_matching_glob_still_hits() {
 
     write_tree(dir.path(), &[("tx/notes.txt", "not a ledger\n")]);
     assert!(load_cache_entry_in(&main, &env).is_some());
+}
+
+/// A new hidden file is not one the glob matches (#3518), in the globbed
+/// directory or, under `**`, in a hidden one.
+#[test]
+fn test_cache_new_hidden_file_still_hits() {
+    let (dir, main) = issue_ledger();
+    write_tree(
+        dir.path(),
+        &[("main.bean", &MAIN.replace("tx/*.bean", "tx/**/*.bean"))],
+    );
+    let env = CacheEnv::default();
+    assert_eq!(load_and_save(&main, &env), 1);
+
+    write_tree(
+        dir.path(),
+        &[("tx/._jan.bean", FEB), ("tx/.old/feb.bean", FEB)],
+    );
+    let hit = load_cache_entry_in(&main, &env).expect("a hidden file changes nothing");
+    assert_eq!(transactions(&hit), 1);
+}
+
+/// An entry whose glob had matched a hidden file, as one saved before #3518,
+/// is refused whatever its version says: the check expands by the new rule.
+#[test]
+fn test_cache_entry_that_read_a_hidden_file_misses() {
+    let (dir, main) = issue_ledger();
+    write_tree(dir.path(), &[("tx/.feb.bean", FEB)]);
+    let env = CacheEnv::default();
+    let mut entry = fresh_entry(&main);
+    let tx = dir.path().join("tx");
+    entry.globs[0].matches = [".feb.bean", "jan.bean"]
+        .map(|name| tx.join(name).to_string_lossy().into_owned())
+        .to_vec();
+    save_cache_entry_in(&main, &entry, &env).expect("save");
+    assert!(load_cache_entry_in(&main, &env).is_none());
 }
 
 #[test]

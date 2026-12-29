@@ -17,7 +17,7 @@
 //!
 //! The ledger is also loaded once right after the backup is written, before
 //! anything else is touched: the backup sits in FILE's directory, and an
-//! include pattern that matches it (`years/*` when FILE is in `years/`) would
+//! include pattern that matches it (`years/.*` when FILE is in `years/`) would
 //! make the backup itself part of the ledger. That is refused, and the fresh
 //! backup removed, while the originals are still untouched.
 //!

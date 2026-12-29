@@ -770,7 +770,9 @@ pub fn validate_file_map(
 ///   `code` on what it throws.
 /// - `glob(pattern) => string[]` — optional. Without it, a glob `include`
 ///   reports "does not match any files", as a backend without glob support
-///   does.
+///   does. Return paths spelled as the pattern is (relative for a relative
+///   one), as Node's `fs.globSync` does: a path the pattern does not match by
+///   the loader's rule, such as a hidden file for `*`, is left out.
 /// - `realpath(path) => string` — optional, and the interesting one. The
 ///   loader de-duplicates by the path this returns, so a host that resolves
 ///   symlinks (and, on a case-insensitive filesystem, case) gets a file

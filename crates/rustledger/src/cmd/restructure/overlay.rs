@@ -7,7 +7,9 @@
 //! planned files from memory, hides the files the plan removes, and passes
 //! everything else through to the disk.
 
-use rustledger_loader::{DiskFileSystem, FileSystem, LoadError, SourceText};
+use rustledger_loader::{
+    DiskFileSystem, FileSystem, LoadError, SourceText, match_include_glob, resolve_glob_dir,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -139,21 +141,10 @@ impl FileSystem for OverlayFs {
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
         // Planned files are keyed by their resolved path, but the loader
         // passes the pattern as written under the including file's directory
-        // (`/ledger/./sub/*.beancount`, `/ledger/../x/*`). Resolve the part
-        // before the first glob character the same way the keys were, or a
-        // planned file the real glob will find goes unseen.
-        let resolved = match pattern.find(['*', '?', '[']) {
-            Some(at) => match pattern[..at].rfind(['/', std::path::MAIN_SEPARATOR]) {
-                Some(sep) => format!(
-                    "{}/{}",
-                    normalize(Path::new(&pattern[..sep])).to_string_lossy(),
-                    &pattern[sep + 1..]
-                ),
-                None => pattern.to_string(),
-            },
-            None => normalize(Path::new(pattern)).to_string_lossy().into_owned(),
-        };
-        let pat = glob::Pattern::new(&resolved).map_err(|e| e.to_string())?;
+        // (`/ledger/./sub/*.beancount`, `/ledger/../x/*`). Resolve that part
+        // through symlinks, as `normalize` did the keys, or a planned file the
+        // real glob will find goes unseen.
+        let resolved = resolve_glob_dir(pattern, normalize);
         let mut matched: Vec<PathBuf> = DiskFileSystem
             .glob(pattern)?
             .into_iter()
@@ -162,11 +153,7 @@ impl FileSystem for OverlayFs {
         // A planned file the pattern matches is part of the planned ledger: a
         // root that already includes `ledger/*.beancount` would pick up period
         // files written into `ledger/`, and the check must see that.
-        for planned in self.files.keys() {
-            if pat.matches_path(planned) {
-                matched.push(planned.clone());
-            }
-        }
+        matched.extend(match_include_glob(&resolved, self.files.keys().cloned())?);
         matched.sort();
         matched.dedup_by(|a, b| normalize(a) == normalize(b));
         Ok(matched)

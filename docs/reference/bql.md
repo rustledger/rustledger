@@ -444,7 +444,8 @@ NULL, and amounts, positions and inventories compare in `ORDER BY`'s order
 
 A function given a `NULL` argument returns `NULL`, as in bean-query, so one
 row with no payee reads as a blank rather than failing the query:
-`substr(payee, 0, 2)` and `meta(payee)` are `NULL` where `payee` is, and
+`substr(payee, 0, 2)` and `meta(payee)` are `NULL` where `payee` is, as are
+`-cost_number` and `cost_number BETWEEN 1 AND 2` where there is no cost, and
 `getitem(x, NULL, default)` is the default for a non-`NULL` `x` (a `NULL` `x`
 gives `NULL`). `empty(NULL)` and `convert(NULL, 'USD')` are `NULL` too: a missing
 inventory is not known to be empty, and a missing amount is not zero (an
@@ -493,6 +494,7 @@ Python repr (`frozenset({'t1'})`).
 | `quarter(date)` | Extract quarter | `1` |
 | `weekday(date)` | Day-of-week name (`Mon`..`Sun`) | `Fri` |
 | `today()` | Current date | `2024-03-15` |
+| `parse_date(str[, format])` | Date read from text; without a `format`, ISO, `MM/DD/YYYY` or a month name, a two-digit year being the one within 50 years of today | `2024-03-15` |
 | `yearmonth(date)` | First of that month, as a date | `2024-03-01` |
 
 ### Amount Functions
@@ -558,6 +560,7 @@ and NULL when there are several.
 | `grep(regex, str)` | The part of `str` the regex matches, else `NULL` |
 | `grepn(regex, str, n)` | Group `n` of the regex's match in `str`, else `NULL` |
 | `subst(regex, replacement, str)` | `str` with every match replaced, as Python's `re.sub` |
+| `splitcomp(str, delim, n)` | Part `n` of `str` split at `delim`, from 0; a negative `n` counts from the end (`-1` is the last part); `NULL` when there is no such part |
 | `has_account(regex)` | True if **any** posting on the entry has a matching account |
 
 `has_account()` asks about the whole entry, not the current posting, so it is

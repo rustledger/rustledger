@@ -8,6 +8,7 @@
 
 use lsp_types::{DocumentLink, DocumentLinkParams, Range, Uri};
 use rustledger_core::Directive;
+use rustledger_loader::{DiskFileSystem, FileSystem};
 use rustledger_parser::ParseResult;
 use std::path::{Path, PathBuf};
 
@@ -88,10 +89,10 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
         // shared so the two cannot disagree.
         let is_glob = kind == "include" && rustledger_loader::is_glob_pattern(path);
 
-        // For a glob, enumerate matches once: keep only the FIRST match as an
-        // owned String (the clickable target) plus a count — no String-per-match
-        // allocation. `pattern_ok` distinguishes a syntactically invalid pattern
-        // (the loader reports a distinct error) from one that matches nothing.
+        // For a glob, the first match (the clickable target) and the count, by
+        // the loader's own expansion, so the link names the files a load reads.
+        // `pattern_ok` distinguishes a syntactically invalid pattern (the
+        // loader reports a distinct error) from one that matches nothing.
         let (glob_first, glob_count, pattern_ok) = if is_glob {
             // `glob` takes a `&str` pattern, so a PATTERN under a non-UTF-8
             // directory is still lossy — a limitation of that crate, not of the
@@ -100,18 +101,11 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
             // lossless now, which is what #1877 was about.
             match resolved_path
                 .as_ref()
-                .map(|p| glob::glob(&p.to_string_lossy()))
+                .map(|p| DiskFileSystem.glob(&p.to_string_lossy()))
             {
                 Some(Ok(paths)) => {
-                    let mut first: Option<PathBuf> = None;
-                    let mut count = 0usize;
-                    for entry in paths.flatten() {
-                        if first.is_none() {
-                            first = Some(entry);
-                        }
-                        count += 1;
-                    }
-                    (first, count, true)
+                    let count = paths.len();
+                    (paths.into_iter().next(), count, true)
                 }
                 Some(Err(_)) => (None, 0, false),
                 None => (None, 0, true),
@@ -459,6 +453,35 @@ mod tests {
             resolved.target.is_some(),
             "glob link should still be clickable"
         );
+    }
+
+    #[test]
+    fn test_document_link_resolve_glob_leaves_out_hidden_files() {
+        // #3518: the link counts and opens the files a load reads. `.a.bean`
+        // sorts first, so it was the target.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".a.bean"), "").unwrap();
+        std::fs::write(dir.path().join("b.bean"), "").unwrap();
+
+        let link = DocumentLink {
+            range: Range {
+                start: Position::new(0, 9),
+                end: Position::new(0, 20),
+            },
+            target: None,
+            tooltip: None,
+            data: Some(serde_json::json!({
+                "path": "*.bean",
+                "base_uri": dir_uri(dir.path()),
+                "kind": "include",
+            })),
+        };
+
+        let resolved = handle_document_link_resolve(link);
+        let tooltip = resolved.tooltip.unwrap();
+        assert!(tooltip.contains("Open 1 included"), "tooltip: {tooltip}");
+        let target = resolved.target.expect("a target");
+        assert!(target.as_str().ends_with("/b.bean"), "{target:?}");
     }
 
     #[test]

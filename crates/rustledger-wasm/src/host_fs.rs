@@ -245,16 +245,23 @@ impl FileSystem for HostFs {
         };
         let value = Self::call1(&f, &receiver, pattern)?;
         let array = js_sys::Array::from(&value);
-        let mut matched: Vec<PathBuf> = array
-            .iter()
-            .filter_map(|v| v.as_string())
-            .map(PathBuf::from)
-            .collect();
-        // Sorted for the same reason the disk backend sorts: the assembled
-        // ledger must not depend on the order a host happened to list in.
-        matched.sort();
-        Ok(matched)
+        host_matches(pattern, array.iter().filter_map(|v| v.as_string()))
     }
+}
+
+/// The paths a host's `glob` answered with that the loader's own rule matches
+/// too (#3518): glob libraries differ on hidden files, and the ledger must not
+/// depend on the host's. Pattern and paths get the same clean-up first, which
+/// the loader applies to a match anyway. Sorted, as the disk backend's are:
+/// the assembled ledger must not depend on the order a host listed in.
+fn host_matches(
+    pattern: &str,
+    answer: impl Iterator<Item = String>,
+) -> Result<Vec<PathBuf>, String> {
+    rustledger_loader::match_include_glob(
+        &normalize_path_text(Path::new(pattern)).to_string_lossy(),
+        answer.map(|path| normalize_path_text(Path::new(&path))),
+    )
 }
 
 /// The load error for a `readFile` that threw `thrown`: an I/O error, which
@@ -327,6 +334,35 @@ mod tests {
         let lexical = super::HostFs.normalize_lexical(path);
         assert_eq!(super::HostFs.normalize(path), lexical, "{}", path.display());
         lexical
+    }
+
+    /// A host whose glob also lists hidden files, in its own order and
+    /// spelling, gives the matches the disk backend gives.
+    #[test]
+    fn test_host_matches_leaves_out_hidden_files() {
+        let answer = ["./j/b.bean", "j/.a.bean", "j\\a.bean", "j/.git/c.bean"];
+        let matches = |pattern| super::host_matches(pattern, answer.map(String::from).into_iter());
+        assert_eq!(
+            matches("./j/*.bean"),
+            Ok(vec![PathBuf::from("j/a.bean"), PathBuf::from("j/b.bean")])
+        );
+        assert_eq!(matches("j/.*.bean"), Ok(vec![PathBuf::from("j/.a.bean")]));
+    }
+
+    /// #3525: a glob above a relative root keeps its `..`, in the pattern and
+    /// in the host's answer, so it matches the files outside the root and not
+    /// same-named ones inside it.
+    #[test]
+    fn test_host_matches_keeps_a_leading_dotdot() {
+        let answer = ["../j/a.bean", "./../j/b.bean", "j/c.bean"];
+        let matched = super::host_matches("../j/*.bean", answer.map(String::from).into_iter());
+        assert_eq!(
+            matched,
+            Ok(vec![
+                PathBuf::from("../j/a.bean"),
+                PathBuf::from("../j/b.bean")
+            ])
+        );
     }
 
     #[test]

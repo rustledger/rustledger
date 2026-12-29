@@ -1,0 +1,1 @@
+- **BQL `getprice()` reads a currency in any case, as bean-query does**: `getprice('hool', 'usd')` was `NULL` where `getprice('HOOL', 'USD')` had a price (#3505).

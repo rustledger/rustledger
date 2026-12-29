@@ -56,6 +56,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # The beancount oracle every job here installs, in one place. The parity
+  # manifests and compat baselines record these versions' verdicts, so a bump
+  # re-pins them in the same PR (tests/baselines/README.md).
+  # random-ledgers.yml pins the same two versions on its own.
+  BEANCOUNT_VERSION: '3.2.3'
+  BEANQUERY_VERSION: '0.2.0'
 jobs:
   # Whether this PR can change anything compat measures. Same shape as
   # ci.yml's `changes` job. Non-PR events always run.
@@ -133,9 +139,15 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: |
-          pip install beancount beanquery matplotlib pyyaml
+          # Every oracle package is pinned (versions as main's CI installed
+          # them on 2026-12-29), so an upstream release cannot move a
+          # verdict; bump deliberately. beangrow is the oracle for the cash
+          # flows only (the rate is solved independently, see the returns
+          # fuzz step), so its own unpinned dependencies, scipy among them,
+          # do not reach a verdict.
+          pip install "beancount==$BEANCOUNT_VERSION" "beanquery==$BEANQUERY_VERSION" matplotlib==3.11.2 pyyaml==6.0.5
           # beangrow: the differential partner for `report returns`.
-          pip install beangrow
+          pip install beangrow==1.0.1
           # Third-party plugins used by test files. Compat tests rely on
           # them — a silent install failure means tests using these
           # plugins get skipped and we get false-green CI. Fail loudly
@@ -1678,7 +1690,7 @@ jobs:
           python-version: '3.11'
       - name: Install beancount, beanprice and beancount-options
         run: |
-          pip install beancount beanprice
+          pip install "beancount==$BEANCOUNT_VERSION" beanprice==2.1.0
           # The Python counterparts of the option plugins, for
           # options_plugins_parity, which also reads the checkout's shared
           # cases (tests/cases/). Pinned to an immutable commit, as the
@@ -1720,9 +1732,9 @@ jobs:
           # beanquery 0.2.0 as well: query_text_layout_parity compares
           # `rledger query`'s text table with the bean-query of exactly
           # these versions (its recordings name them).
-          "$RUNNER_TEMP/bc-drift/bin/pip" install beancount==3.2.3 beanquery==0.2.0 \
+          "$RUNNER_TEMP/bc-drift/bin/pip" install "beancount==$BEANCOUNT_VERSION" "beanquery==$BEANQUERY_VERSION" \
             "ptadiff @ git+https://github.com/rustledger/pta-standards@${rev}#subdirectory=tooling/differential"
-          "$RUNNER_TEMP/bc-drift/bin/python" -I -c "import beancount, ptadiff; assert beancount.__version__ == '3.2.3'"
+          "$RUNNER_TEMP/bc-drift/bin/python" -I -c "import beancount, ptadiff; assert beancount.__version__ == '$BEANCOUNT_VERSION'"
           "$RUNNER_TEMP/bc-drift/bin/bean-query" --version
           git fetch --depth=1 origin "$commit"
           mkdir -p "$RUNNER_TEMP/fuzz"
@@ -1868,10 +1880,10 @@ jobs:
       - name: Install beancount 3.2.3
         # Pinned: the manifest records 3.2.3's verdicts, and a newer parser
         # would show up as rledger regressions.
-        run: pip install beancount==3.2.3
+        run: pip install "beancount==$BEANCOUNT_VERSION"
       - name: Assert beancount's parser is importable (no silent skips)
         run: |
-          python -I -c "import beancount, beancount.parser.parser; print(beancount.__version__); assert beancount.__version__ == '3.2.3'"
+          python -I -c "import beancount, beancount.parser.parser; print(beancount.__version__); assert beancount.__version__ == '$BEANCOUNT_VERSION'"
       # Same cache, key and fetch as parser-baselines.yml.
       - name: Cache compatibility test files
         id: cache-compat-files
@@ -2018,10 +2030,10 @@ jobs:
         # plugins the corpus loads too, or every ledger that loads one has
         # no beancount verdict and its plugin is never compared (#3234);
         # beancount is pinned in the same install so none of them moves it.
-        run: pip install beancount==3.2.3 -r tests/compatibility/plugin-requirements.txt
+        run: pip install "beancount==$BEANCOUNT_VERSION" -r tests/compatibility/plugin-requirements.txt
       - name: Assert beancount's loader and the plugins are importable (no silent skips)
         run: |
-          python -I -c "import beancount, beancount.loader; print(beancount.__version__); assert beancount.__version__ == '3.2.3'"
+          python -I -c "import beancount, beancount.loader; print(beancount.__version__); assert beancount.__version__ == '$BEANCOUNT_VERSION'"
           python -I -c "import beanahead, tariochbctools, beancount_reds_plugins, beancount_lazy_plugins"
       # Same cache, key and fetch as parser-baselines.yml.
       - name: Cache compatibility test files

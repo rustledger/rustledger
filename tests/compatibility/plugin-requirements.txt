@@ -15,8 +15,9 @@
 # tariochbctools 1.7.1 is its last release that installs on the jobs'
 # Python 3.11 (1.8.0 needs Python >= 3.12).
 #
-# The plugins' own dependencies are left unpinned: beancount is pinned by the
-# semantic-parity job's install line, and of the rest only python-dateutil
+# The plugins' own dependencies are left unpinned: beancount and beanquery
+# are pinned by both jobs' install lines (`BEANCOUNT_VERSION` /
+# `BEANQUERY_VERSION` in compat.yml), and of the rest only python-dateutil
 # reaches the oracle (beanquery's date functions), held below 3 by
 # blockcypher's `<3.0.0`.
 beanahead==0.5.2

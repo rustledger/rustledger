@@ -669,7 +669,12 @@ impl<'k> AmountColumn<'k> {
         if let Some(chars) = added {
             self.currency_width = self.currency_width.max(chars);
         }
-        self.ctx.update(quantized, currency);
+        // The places beancount's quantize gives it, which `quantized` cannot
+        // always hold: `78.15` at 28 places is 30 digits, one more than a
+        // `Decimal` has, and counting its 27 showed every cost of the column
+        // a zero short (#3520).
+        self.ctx
+            .update_places(slot.ledger.quantized_scale(number), currency);
     }
 
     /// beancount's `DisplayContext._build_dot`: one width for the column,

@@ -356,7 +356,9 @@ Note: PIVOT BY must reference a SELECT output column, either by name or by its 1
 The new columns are the second column's values sorted by value, NULL first, as
 bean-query sorts them. The rows follow the query's `ORDER BY`, applied before
 the pivot, and are sorted by the first column's values when there is none.
-`LIMIT` counts the pivoted rows.
+`LIMIT` counts the pivoted rows. Each new column is headed by its value as
+bean-query heads it, Python's `str()` of the value: `10 HOOL {10 USD, 2024-01-02}`,
+`2024-01-02`, `True` / `False`, and `None` for NULL.
 
 ## Aggregate Functions
 

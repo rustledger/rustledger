@@ -56,6 +56,9 @@ extend-exclude = [
   "tests/baselines/semantic-parity.manifest",
   # Hex hashes of matrix inputs (#2928), which read as misspellings.
   "crates/rustledger-parser/tests/data/bom_combination_matrix_matching.tsv",
+  # bean-query's recorded stdout, byte for byte: it cuts a header to its
+  # column's width, which reads as misspellings.
+  "crates/rustledger/tests/fixtures/query_text_layout/*.expected",
   # Vendored byte for byte from pta-standards (British spelling); the table
   # generator checks its hash, so it is not edited here.
   "crates/rustledger-parser/grammar/beancount.y",

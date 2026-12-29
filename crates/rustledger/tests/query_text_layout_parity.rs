@@ -38,7 +38,7 @@ const SKIP_MARKER: &str = "Skipping: bean-query not available";
 const BEAN_QUERY_VERSION: &str = "beanquery 0.2.0, beancount 3.2.3";
 
 /// The ledgers, under `tests/fixtures/query_text_layout/`.
-const LEDGERS: &[&str] = &["broker", "mixed", "precision"];
+const LEDGERS: &[&str] = &["broker", "mixed", "precision", "wide_scale"];
 
 /// The queries, run on every ledger.
 ///

@@ -368,7 +368,7 @@ impl Executor<'_> {
             result.columns[key_col_idx], result.columns[pivot_value_col_idx]
         ));
         for pv in &pivot_values {
-            let pv_str = Self::value_to_string(pv);
+            let pv_str = Self::pivot_header(pv);
             if value_col_idxs.len() == 1 {
                 new_columns.push(pv_str);
             } else {
@@ -450,6 +450,27 @@ impl Executor<'_> {
 
         Ok(new_result)
     }
+    /// A spread value as a PIVOT BY column header: Python's `str()` of it,
+    /// as bean-query's `EvalPivot` names the column (`f'{key}'`).
+    ///
+    /// The BQL `str()` rendering ([`Self::value_to_str`]), so a header reads
+    /// as the value converts: a position is `10 HOOL {10 USD, 2024-01-02}`,
+    /// with no space inside the braces. This was the cell-grouping string
+    /// [`Self::value_to_string`], which writes `{ 10 USD, …}` (#3520). Two
+    /// values differ from `str()`, because bean-query's `str()` special-cases
+    /// them and its header does not: a boolean is `True` / `False` (`str()`
+    /// gives `TRUE` / `FALSE`), and NULL is `None` (`str()` gives NULL).
+    pub(super) fn pivot_header(val: &Value) -> String {
+        match val {
+            Value::Boolean(b) => if *b { "True" } else { "False" }.to_string(),
+            Value::Null => "None".to_string(),
+            _ => match Self::value_to_str(val) {
+                Ok(Value::String(s)) => s,
+                _ => Self::value_to_string(val),
+            },
+        }
+    }
+
     pub(super) fn find_pivot_column(
         &self,
         result: &QueryResult,

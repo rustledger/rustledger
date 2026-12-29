@@ -100,12 +100,13 @@ fn rows_follow_the_order_by_and_are_sorted_by_key_without_one() {
 }
 
 /// bean-query fails on a NULL among the spread values; here it is a column,
-/// first, as ORDER BY sorts NULL.
+/// first, as ORDER BY sorts NULL. It is headed `None`, as bean-query heads
+/// the column of a NULL that is the only spread value (#3520).
 #[test]
 fn a_null_spread_value_is_the_first_column() {
     let (columns, rows) = run("SELECT year, payee, count(*) WHERE account = 'Assets:A' \
          GROUP BY year, payee PIVOT BY year, payee");
-    assert_eq!(columns, vec!["year/payee", "NULL", "Cafe", "Shop"]);
+    assert_eq!(columns, vec!["year/payee", "None", "Cafe", "Shop"]);
     assert_eq!(row_keys(&rows), vec!["2024", "2025"]);
 }
 

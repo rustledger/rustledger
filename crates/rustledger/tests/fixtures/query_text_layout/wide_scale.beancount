@@ -1,0 +1,18 @@
+; Layout fixture for query_text_layout_parity (#3520): a USD price written as
+; `(1 / 3.75)` carries 28 decimal places, so every USD number in a position
+; column is shown at 28 places. `78.15` at 28 places has 30 digits, one more
+; than a rust_decimal holds; bean-query still shows all 28. The shape of
+; tests/regressions/issue-3452.beancount.
+option "inferred_tolerance_default" "*:0.001"
+
+2024-01-01 open Assets:Cash        EUR
+2024-01-01 open Assets:Stock       HOOL
+2024-01-01 open Equity:Opening
+
+2024-01-02 * "Fund the account"
+  Assets:Cash        10000.00 EUR
+  Equity:Opening
+
+2024-01-03 * "Buy"
+  Assets:Stock       11 HOOL {78.15 USD}
+  Assets:Cash           @ (1 / 3.75) USD

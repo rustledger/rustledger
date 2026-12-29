@@ -22,38 +22,19 @@ use rustledger_lsp::handlers::utils::{LineIndex, PositionEncoding};
 use std::collections::BTreeMap;
 
 /// One currency at each position `visit_currencies` walks, with a declared
-/// currency that is used (USD) and one that is not (UNUSED). The same ledger
-/// as `rustledger/tests/report_commodities_test.rs`'s `EVERY_POSITION`, plus a
-/// currency in a `commodity` directive's metadata (META, a use, not a
-/// declaration).
-const EVERY_POSITION: &str = r#"2024-01-01 commodity USD
-  alias: META
-2024-01-01 commodity UNUSED
-2024-01-01 open Assets:Broker STOCK,CONSTR
-  limit: 5 OPENMETA
-2024-01-01 open Assets:Cash
-2024-01-01 open Expenses:Fees
-2024-01-02 * "buy"
-  fee: 1 TXNMETA
-  Assets:Broker  1 STOCK {10 CAD}
-    lot-note: 2 POSTMETA
-  Assets:Cash   -7 USD @@ 10 CAD
-2024-01-03 * "fee"
-  Expenses:Fees  1 EUR @ 1.1 USD
-  Assets:Cash   -1.1 USD
-2024-01-04 balance Assets:Cash -8.1 USD
-2024-01-05 price STOCK 11 GBP
-2024-01-06 price CHF 1.1 USD
-2024-01-07 note Assets:Cash "rate"
-  rate: AUD
-2024-01-08 custom "budget" Assets:Cash "monthly" 100 JPY
-"#;
+/// currency that is used (USD) and one that is not (UNUSED), and a currency in
+/// a `commodity` directive's metadata (META, a use, not a declaration).
+/// Files rather than literals, so a test outside Rust (the MCP server's) can
+/// read the same ledger and list instead of a copy that could drift.
+const EVERY_POSITION: &str = include_str!("fixtures/every_currency_position.beancount");
 
-/// Every currency of [`EVERY_POSITION`], sorted.
-const EXPECTED: &[&str] = &[
-    "AUD", "CAD", "CHF", "CONSTR", "EUR", "GBP", "JPY", "META", "OPENMETA", "POSTMETA", "STOCK",
-    "TXNMETA", "UNUSED", "USD",
-];
+/// What `rledger report commodities` lists for [`EVERY_POSITION`].
+const EXPECTED_JSON: &str = include_str!("fixtures/every_currency_position.json");
+
+/// [`EXPECTED_JSON`], parsed.
+fn expected() -> Vec<String> {
+    serde_json::from_str(EXPECTED_JSON).expect("expected list JSON")
+}
 
 /// `rledger report commodities --format json`, run in-process through the
 /// library entry point the binary runs.
@@ -89,7 +70,7 @@ fn cli_commodities(source: &str) -> Vec<String> {
 #[test]
 fn test_wasm_get_currencies_matches_report_commodities() {
     let cli = cli_commodities(EVERY_POSITION);
-    assert_eq!(cli, EXPECTED, "`rledger report commodities`");
+    assert_eq!(cli, expected(), "`rledger report commodities`");
 
     let parsed = rustledger_wasm::surface_probe::parsed_ledger_currencies(EVERY_POSITION);
     assert_eq!(
@@ -176,17 +157,17 @@ fn test_wasm_hover_currency_count_matches_lsp() {
     // used in two prices, two units and a balance (its declaration does not
     // count); STOCK in a constraint, units and a `price` directive; CAD in a
     // cost and a total price; UNUSED nowhere; the rest once each.
-    let expected: BTreeMap<String, usize> = EXPECTED
-        .iter()
+    let expected: BTreeMap<String, usize> = expected()
+        .into_iter()
         .map(|c| {
-            let n = match *c {
+            let n = match c.as_str() {
                 "USD" => 5,
                 "STOCK" => 3,
                 "CAD" => 2,
                 "UNUSED" => 0,
                 _ => 1,
             };
-            ((*c).to_owned(), n)
+            (c, n)
         })
         .collect();
     assert_eq!(counts, expected);

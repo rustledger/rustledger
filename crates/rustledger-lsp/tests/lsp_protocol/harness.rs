@@ -163,6 +163,9 @@ impl LspTestClient {
                 workspace_roots,
                 config.root_scan_limits,
                 PositionEncoding::Utf8,
+                // What the client declared, as production passes it, so a
+                // test's client decides whether watchers are registered.
+                init.map(|p| p.capabilities).unwrap_or_default(),
                 |_code| {},
             );
         });
@@ -193,6 +196,16 @@ impl LspTestClient {
     /// sits above the opened file needs one; without, the server is in
     /// single-file mode and searches only the file's own directory.
     pub fn initialize_with_workspace(&mut self, folders: &[&std::path::Path]) {
+        self.initialize_with(folders, lsp_types::ClientCapabilities::default());
+    }
+
+    /// [`Self::initialize_with_workspace`], declaring `capabilities` as the
+    /// client's, with UTF-8 positions added when they name no encoding.
+    pub fn initialize_with(
+        &mut self,
+        folders: &[&std::path::Path],
+        mut capabilities: lsp_types::ClientCapabilities,
+    ) {
         let workspace_folders = (!folders.is_empty()).then(|| {
             folders
                 .iter()
@@ -202,15 +215,14 @@ impl LspTestClient {
                 })
                 .collect()
         });
+        capabilities
+            .general
+            .get_or_insert_with(Default::default)
+            .position_encodings
+            .get_or_insert_with(|| vec![lsp_types::PositionEncodingKind::UTF8]);
         let init_params = lsp_types::InitializeParams {
             workspace_folders,
-            capabilities: lsp_types::ClientCapabilities {
-                general: Some(lsp_types::GeneralClientCapabilities {
-                    position_encodings: Some(vec![lsp_types::PositionEncodingKind::UTF8]),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
+            capabilities,
             ..Default::default()
         };
 

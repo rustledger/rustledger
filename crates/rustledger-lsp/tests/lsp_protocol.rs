@@ -2753,6 +2753,116 @@ fn a_watched_file_created_or_deleted_under_an_include_glob_reloads_the_journal()
     );
 }
 
+/// The watched-file registrations a client declaring `dynamic_registration`
+/// and `relative_pattern_support` is sent for `include_glob_ledger`, up to
+/// the diagnostics of `main.bean`, which it opens after `initialized`: one
+/// list of watchers per `client/registerCapability`.
+fn watcher_registrations(
+    dynamic_registration: Option<bool>,
+    relative_pattern_support: Option<bool>,
+) -> Vec<Vec<lsp_types::FileSystemWatcher>> {
+    let (_tmp, main, _txns) = include_glob_ledger();
+    let mut client = LspTestClient::spawn_with_journal(Some(main.clone()));
+    client.initialize_with(
+        &[],
+        lsp_types::ClientCapabilities {
+            workspace: Some(lsp_types::WorkspaceClientCapabilities {
+                did_change_watched_files: Some(
+                    lsp_types::DidChangeWatchedFilesClientCapabilities {
+                        dynamic_registration,
+                        relative_pattern_support,
+                    },
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let main_uri = uri_for(&main);
+    client.open_document(
+        &main_uri,
+        &std::fs::read_to_string(&main).expect("read main"),
+    );
+    // The server handles messages in order, so whatever `initialized` sends
+    // arrives before the diagnostics of the `didOpen` that follows it.
+    let mut registrations = Vec::new();
+    loop {
+        let message = client
+            .recv_with_timeout(std::time::Duration::from_secs(30))
+            .expect("diagnostics for main.bean");
+        match message {
+            lsp_server::Message::Request(request) => {
+                assert_eq!(request.method, "client/registerCapability", "{request:?}");
+                let params: lsp_types::RegistrationParams =
+                    serde_json::from_value(request.params).expect("registration params");
+                for registration in params.registrations {
+                    assert_eq!(registration.method, "workspace/didChangeWatchedFiles");
+                    let options: lsp_types::DidChangeWatchedFilesRegistrationOptions =
+                        serde_json::from_value(registration.register_options.expect("options"))
+                            .expect("watcher options");
+                    registrations.push(options.watchers);
+                }
+            }
+            lsp_server::Message::Notification(notification)
+                if notification.method == "textDocument/publishDiagnostics" =>
+            {
+                let params: lsp_types::PublishDiagnosticsParams =
+                    serde_json::from_value(notification.params).expect("diagnostics");
+                if same_file(&params.uri, &main_uri) {
+                    return registrations;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// #3549: the server registers watched files only with a client that
+/// declares `dynamicRegistration` for them, and uses relative patterns only
+/// with one that declares `relativePatternSupport`. A client that declares
+/// neither still has a file saved under an include glob join the journal
+/// (`a_file_saved_under_an_include_glob_joins_the_journal` runs with one).
+///
+/// The harness finishes the handshake as production does
+/// (`Connection::initialize_finish`, which consumes `initialized`), so this
+/// also pins that the watchers are registered at all: they once waited for
+/// an `initialized` the main loop never saw.
+#[test]
+fn watched_file_registration_follows_the_client_capabilities() {
+    for (dynamic, relative) in [(None, None), (Some(false), Some(true)), (None, Some(true))] {
+        assert_eq!(
+            watcher_registrations(dynamic, relative),
+            Vec::<Vec<lsp_types::FileSystemWatcher>>::new(),
+            "dynamicRegistration {dynamic:?}, relativePatternSupport {relative:?}"
+        );
+    }
+
+    let is_relative = |w: &lsp_types::FileSystemWatcher| {
+        matches!(w.glob_pattern, lsp_types::GlobPattern::Relative(_))
+    };
+    for (relative, want_relative) in [(None, false), (Some(false), false), (Some(true), true)] {
+        let registrations = watcher_registrations(Some(true), relative);
+        assert_eq!(registrations.len(), 2, "{registrations:?}");
+        assert!(
+            registrations[0].iter().all(|w| !is_relative(w)),
+            "the extension watchers are strings: {registrations:?}"
+        );
+        assert_eq!(
+            registrations[1].len(),
+            1,
+            "one include glob: {registrations:?}"
+        );
+        let glob = &registrations[1][0].glob_pattern;
+        assert_eq!(is_relative(&registrations[1][0]), want_relative, "{glob:?}");
+        match glob {
+            lsp_types::GlobPattern::Relative(relative) => assert_eq!(relative.pattern, "*.bean"),
+            lsp_types::GlobPattern::String(string) => {
+                assert!(string.ends_with("/txns/*.bean"), "{string}");
+            }
+        }
+    }
+}
+
 /// A hidden file under the glob is no part of the ledger, as beancount
 /// leaves it out (#3524): its creation, save and open reload nothing, and it
 /// is validated alone.

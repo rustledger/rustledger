@@ -229,6 +229,11 @@ pub struct MainLoopState {
     /// UTF-16). Handler code emitting `Position`s must consult this
     /// so positions align with what the client expects.
     pub position_encoding: crate::handlers::utils::PositionEncoding,
+    /// The capabilities the client sent with `initialize`. Consulted before
+    /// asking the client for anything it may not support: watched-file
+    /// registration and the patterns it may use (#3549). The default, which
+    /// a state built without `initialize` gets, declares nothing.
+    pub client_capabilities: lsp_types::ClientCapabilities,
     /// Full ledger state (loaded from journal file if configured).
     pub ledger_state: SharedLedgerState,
     /// What each candidate root was found to reach, once probed.
@@ -309,13 +314,41 @@ pub struct MainLoopState {
     #[cfg_attr(not(test), allow(dead_code))]
     diagnostics_passes: u64,
     /// The `include` glob patterns the client was last asked to watch, or
-    /// `None` before the file watchers are registered (at `initialized`).
+    /// `None` before the file watchers are registered (when the main loop
+    /// starts), and for good with a client that registers none.
     /// A load whose globs differ registers the watchers again, so a file
     /// created under a glob raises a watched-file event whatever its
     /// extension and wherever the glob points (#3474).
     watched_include_globs: Option<Vec<String>>,
     /// Watcher registrations sent so far, which numbers their request ids.
     watcher_registrations: u64,
+}
+
+/// What the client accepts of `workspace/didChangeWatchedFiles`
+/// registration, read from the capabilities it sent with `initialize`
+/// (#3549).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WatcherSupport {
+    /// `dynamicRegistration`: the server may send `client/registerCapability`
+    /// for watchers at all. The spec allows it only when this is true.
+    dynamic_registration: bool,
+    /// `relativePatternSupport` (LSP 3.17): a watcher may use a
+    /// [`lsp_types::RelativePattern`]; without it only string patterns.
+    relative_patterns: bool,
+}
+
+impl WatcherSupport {
+    /// Absent means false, as the spec reads it.
+    fn of(capabilities: &lsp_types::ClientCapabilities) -> Self {
+        let watched = capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.did_change_watched_files.as_ref());
+        Self {
+            dynamic_registration: watched.and_then(|w| w.dynamic_registration) == Some(true),
+            relative_patterns: watched.and_then(|w| w.relative_pattern_support) == Some(true),
+        }
+    }
 }
 
 /// A client watcher for the include glob `pattern`, an absolute pattern as
@@ -325,8 +358,13 @@ pub struct MainLoopState {
 /// names costs a match per event and no reload (see
 /// [`LedgerState::matches_include_glob`](crate::ledger_state::LedgerState::matches_include_glob)).
 ///
+/// With `relative`, a [`lsp_types::RelativePattern`] on that directory's URI.
+/// Without (a client that does not declare `relativePatternSupport`, #3549),
+/// one string pattern: the same directory, as [`glob_literal_dir`] spells it,
+/// followed by the same rest.
+///
 /// `None` for a pattern with no directory to watch from.
-fn include_glob_watcher(pattern: &str) -> Option<lsp_types::FileSystemWatcher> {
+fn include_glob_watcher(pattern: &str, relative: bool) -> Option<lsp_types::FileSystemWatcher> {
     // The loader's own split, so the two cannot name different directories.
     let dir = std::cell::RefCell::new(None);
     rustledger_loader::resolve_glob_dir(pattern, |d| {
@@ -345,13 +383,77 @@ fn include_glob_watcher(pattern: &str) -> Option<lsp_types::FileSystemWatcher> {
         return None;
     }
     let base_uri = crate::path_to_uri(&dir).ok()?;
-    Some(lsp_types::FileSystemWatcher {
-        glob_pattern: lsp_types::GlobPattern::Relative(lsp_types::RelativePattern {
+    let glob_pattern = if relative {
+        lsp_types::GlobPattern::Relative(lsp_types::RelativePattern {
             base_uri: lsp_types::OneOf::Right(base_uri),
             pattern: rest,
-        }),
+        })
+    } else {
+        // Spelled from the base URI's path, so both forms name one directory:
+        // `..` removed and a Windows `\\?\` prefix dropped the same way.
+        let base = crate::uri_to_path(&base_uri).ok()?;
+        let mut string = glob_literal_dir(base.as_path())?;
+        string.push_str(&rest);
+        lsp_types::GlobPattern::String(string)
+    };
+    Some(lsp_types::FileSystemWatcher {
+        glob_pattern,
         kind: Some(lsp_types::WatchKind::all()),
     })
+}
+
+/// The absolute directory `dir` as the start of an LSP string glob, ending
+/// in `/`: separators as `/`, a Windows drive as `C:/`, a UNC share as
+/// `//server/share/`, and each name's glob metacharacters made literal.
+///
+/// The spec defines no escape, and clients differ: neovim escapes with `\`,
+/// VS Code reads `\` as a separator. A one-character class is literal in
+/// both, so `*`, `?`, `[`, `{` and `}` become `[*]` and so on. `]` has no
+/// spelling both read (VS Code needs `[]]`, which neovim rejects), nor has
+/// `\` in a name: each becomes `?`, which matches it and any other single
+/// character, so the watcher sees more than the glob names and never less.
+///
+/// `None` for a path that is not UTF-8, or has a prefix no glob can name.
+fn glob_literal_dir(dir: &std::path::Path) -> Option<String> {
+    use std::path::{Component, Prefix};
+    fn push_literal(out: &mut String, name: &str) {
+        for ch in name.chars() {
+            match ch {
+                '*' | '?' | '[' | '{' | '}' => {
+                    out.push('[');
+                    out.push(ch);
+                    out.push(']');
+                }
+                ']' | '\\' => out.push('?'),
+                _ => out.push(ch),
+            }
+        }
+    }
+    let mut out = String::new();
+    for component in dir.components() {
+        match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                    out.push(char::from(drive));
+                    out.push(':');
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    out.push_str("//");
+                    push_literal(&mut out, server.to_str()?);
+                    out.push('/');
+                    push_literal(&mut out, share.to_str()?);
+                }
+                Prefix::Verbatim(_) | Prefix::DeviceNS(_) => return None,
+            },
+            Component::RootDir => out.push('/'),
+            Component::Normal(name) => {
+                push_literal(&mut out, name.to_str()?);
+                out.push('/');
+            }
+            Component::CurDir | Component::ParentDir => return None,
+        }
+    }
+    Some(out)
 }
 
 /// The `file_id` of the ledger file at `canonical`, if it is one. Compared
@@ -438,6 +540,7 @@ impl MainLoopState {
             // encoding after `initialize`. Construction without
             // initialize (e.g., in tests) gets the spec-safe value.
             position_encoding: crate::handlers::utils::PositionEncoding::Utf16,
+            client_capabilities: lsp_types::ClientCapabilities::default(),
             ledger_state,
             probed_roots: HashMap::new(),
             journal_file,
@@ -804,7 +907,8 @@ impl MainLoopState {
             Message::Request(req) => self.handle_request(req),
             Message::Notification(notif) => self.handle_notification(notif),
             Message::Response(_resp) => {
-                // We don't currently send requests to the client
+                // Answers to our watcher (un)registrations. Nothing waits on
+                // them: a client that refuses one still reloads on save.
             }
         }
     }
@@ -1949,9 +2053,11 @@ impl MainLoopState {
                 }
             }
             "initialized" => {
-                tracing::info!("Client initialized");
-                // Register for file watching after initialization
-                self.register_file_watchers();
+                // Never reaches the loop: `Connection::initialize_finish`
+                // consumes it, and the loop registers the file watchers
+                // when it starts instead (see `run_main_loop_with_exit_action`).
+                // Registering here as well would ask twice.
+                tracing::debug!("Ignoring a repeated `initialized` notification");
             }
             "exit" => {
                 tracing::info!("Exit notification received");
@@ -2517,8 +2623,22 @@ impl MainLoopState {
         }
     }
 
-    /// Register file watchers with the client.
+    /// Register file watchers with the client, if it accepts dynamic
+    /// registration for them.
+    ///
+    /// A client that does not set `workspace.didChangeWatchedFiles
+    /// .dynamicRegistration` is sent nothing, now or when the include globs
+    /// change (#3549): the spec allows no registration then. It still has
+    /// the journal reloaded when it saves or opens a file created under an
+    /// include glob (`didSave`, `didOpen`, #3474).
     fn register_file_watchers(&mut self) {
+        if !WatcherSupport::of(&self.client_capabilities).dynamic_registration {
+            tracing::info!(
+                "Client does not support dynamic registration of watched files; \
+                 not registering file watchers"
+            );
+            return;
+        }
         // Create a registration request for file watching
         let watchers = vec![
             lsp_types::FileSystemWatcher {
@@ -2568,7 +2688,12 @@ impl MainLoopState {
     /// names other files, or points outside the workspace, so that a file
     /// created under it or deleted from it still raises the watched-file
     /// event that reloads the journal. Nothing is sent before the watchers
-    /// are first registered, nor when the globs are unchanged.
+    /// are first registered, nor when the globs are unchanged, so nothing at
+    /// all to a client that registers no watchers (#3549).
+    ///
+    /// The watchers are relative patterns when the client declares
+    /// `relativePatternSupport`, and string patterns naming the same files
+    /// otherwise (see [`include_glob_watcher`]).
     fn sync_include_glob_watchers(&mut self) {
         const ID: &str = "include-glob-watcher";
         let Some(watched) = &self.watched_include_globs else {
@@ -2590,9 +2715,10 @@ impl MainLoopState {
                 serde_json::to_value(params).unwrap_or_default(),
             );
         }
+        let relative = WatcherSupport::of(&self.client_capabilities).relative_patterns;
         let watchers: Vec<_> = patterns
             .iter()
-            .filter_map(|pattern| include_glob_watcher(pattern))
+            .filter_map(|pattern| include_glob_watcher(pattern, relative))
             .collect();
         if !watchers.is_empty() {
             let params = lsp_types::RegistrationParams {
@@ -3210,6 +3336,10 @@ fn ok_response(id: lsp_server::RequestId, result: serde_json::Value) -> lsp_serv
 /// messages and results from background task threads, keeping the main
 /// loop responsive while expensive requests run in parallel.
 ///
+/// Call it once the `initialize` handshake is over (after
+/// `Connection::initialize_finish`): it registers the file watchers the
+/// client supports as it starts.
+///
 /// # Arguments
 ///
 /// * `receiver` - Channel to receive LSP messages from the client
@@ -3218,6 +3348,9 @@ fn ok_response(id: lsp_server::RequestId, result: serde_json::Value) -> lsp_serv
 /// * `workspace_roots` - The client's workspace folders; they bound the root
 ///   search when no journal file is configured (empty is single-file mode)
 /// * `root_scan_limits` - How much that search's include scan may read
+/// * `position_encoding` - The position encoding negotiated at `initialize`
+/// * `client_capabilities` - The capabilities the client sent with
+///   `initialize`, which decide whether and how files are watched (#3549)
 ///
 /// # Returns
 ///
@@ -3237,6 +3370,7 @@ pub fn run_main_loop(
     workspace_roots: Vec<PathBuf>,
     root_scan_limits: rustledger_loader::RootScanLimits,
     position_encoding: crate::handlers::utils::PositionEncoding,
+    client_capabilities: lsp_types::ClientCapabilities,
 ) -> i32 {
     // No-op exit_action: the actual process termination (if any) is
     // the caller's responsibility, performed AFTER io_threads.join()
@@ -3249,6 +3383,7 @@ pub fn run_main_loop(
         workspace_roots,
         root_scan_limits,
         position_encoding,
+        client_capabilities,
         |_code| {},
     )
 }
@@ -3281,6 +3416,7 @@ pub fn run_main_loop(
 ///         Vec::new(),
 ///         rustledger_loader::RootScanLimits::default(),
 ///         PositionEncoding::Utf8,
+///         lsp_types::ClientCapabilities::default(),
 ///         |_code| {}, // test harness: don't terminate the process
 ///     );
 /// });
@@ -3295,6 +3431,7 @@ pub fn run_main_loop_with_exit_action<F>(
     workspace_roots: Vec<PathBuf>,
     root_scan_limits: rustledger_loader::RootScanLimits,
     position_encoding: crate::handlers::utils::PositionEncoding,
+    client_capabilities: lsp_types::ClientCapabilities,
     exit_action: F,
 ) -> i32
 where
@@ -3305,9 +3442,17 @@ where
         .with_root_scan_limits(root_scan_limits)
         .with_exit_action(exit_action);
     state.position_encoding = position_encoding;
+    state.client_capabilities = client_capabilities;
     let task_receiver = state.task_receiver.clone();
 
     tracing::info!("Main loop started");
+
+    // The handshake is over when the loop starts: production and the test
+    // harness both finish it with `Connection::initialize_finish`, which
+    // waits for the client's `initialized` and consumes it, so the loop never
+    // sees that notification. Registering the watchers on it meant they were
+    // never registered at all (#3549).
+    state.register_file_watchers();
 
     let exit_code = loop {
         // Wake for the earliest debounced diagnostics pass, or never when
@@ -5774,6 +5919,55 @@ mod tests {
         );
     }
 
+    /// Client capabilities declaring `workspace.didChangeWatchedFiles` with
+    /// `dynamic_registration` and `relative_pattern_support` as given.
+    fn watched_files_capabilities(
+        dynamic_registration: Option<bool>,
+        relative_pattern_support: Option<bool>,
+    ) -> lsp_types::ClientCapabilities {
+        lsp_types::ClientCapabilities {
+            workspace: Some(lsp_types::WorkspaceClientCapabilities {
+                did_change_watched_files: Some(
+                    lsp_types::DidChangeWatchedFilesClientCapabilities {
+                        dynamic_registration,
+                        relative_pattern_support,
+                    },
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The requests the server has sent so far, as (method, params).
+    fn sent_requests(
+        receiver: &crossbeam_channel::Receiver<lsp_server::Message>,
+    ) -> Vec<(String, serde_json::Value)> {
+        receiver
+            .try_iter()
+            .filter_map(|m| match m {
+                lsp_server::Message::Request(r) => Some((r.method, r.params)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The watchers of every registration in a `client/registerCapability`.
+    fn registered_watchers(params: &serde_json::Value) -> Vec<lsp_types::FileSystemWatcher> {
+        let params: lsp_types::RegistrationParams =
+            serde_json::from_value(params.clone()).expect("registration params");
+        params
+            .registrations
+            .into_iter()
+            .flat_map(|r| {
+                let options: lsp_types::DidChangeWatchedFilesRegistrationOptions =
+                    serde_json::from_value(r.register_options.expect("options"))
+                        .expect("watcher options");
+                options.watchers
+            })
+            .collect()
+    }
+
     /// An include glob is watched relative to the directory before its first
     /// wildcard (#3474).
     #[test]
@@ -5782,7 +5976,8 @@ mod tests {
         let txns = dir.path().join("txns");
         std::fs::create_dir(&txns).expect("mkdir");
         let pattern = txns.join("**").join("*.bean");
-        let watcher = include_glob_watcher(&pattern.display().to_string()).expect("a watcher");
+        let watcher =
+            include_glob_watcher(&pattern.display().to_string(), true).expect("a watcher");
         let lsp_types::GlobPattern::Relative(relative) = watcher.glob_pattern else {
             panic!("a relative pattern: {:?}", watcher.glob_pattern);
         };
@@ -5796,12 +5991,149 @@ mod tests {
             txns.canonicalize().expect("txns exists")
         );
         assert_eq!(relative.pattern, "**/*.bean");
-        assert!(include_glob_watcher("*.bean").is_none(), "no directory");
+        assert!(
+            include_glob_watcher("*.bean", true).is_none(),
+            "no directory"
+        );
+        assert!(
+            include_glob_watcher("*.bean", false).is_none(),
+            "no directory"
+        );
+    }
+
+    /// Without `relativePatternSupport`, an include glob is watched with one
+    /// string pattern: the directory the relative form is based on, its glob
+    /// metacharacters made literal, then the same rest (#3549).
+    #[test]
+    fn test_include_glob_watcher_string_names_the_relative_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // `{b,c}` is an alternation and `]` closes a class in an LSP glob;
+        // both are ordinary characters in a directory name, and in Python's
+        // glob, which reads the directory before the first `*?[` literally.
+        let dir = tmp.path().join("a]{b,c}");
+        std::fs::create_dir(&dir).expect("mkdir");
+        let pattern = dir.join("**").join("*.bean").display().to_string();
+
+        let relative = include_glob_watcher(&pattern, true).expect("a relative watcher");
+        let lsp_types::GlobPattern::Relative(relative) = relative.glob_pattern else {
+            panic!("a relative pattern");
+        };
+        let lsp_types::OneOf::Right(base_uri) = relative.base_uri else {
+            panic!("a base URI");
+        };
+        let base = uri_to_path(&base_uri).expect("a file URI");
+
+        let watcher = include_glob_watcher(&pattern, false).expect("a string watcher");
+        assert_eq!(watcher.kind, Some(lsp_types::WatchKind::all()));
+        let lsp_types::GlobPattern::String(string) = watcher.glob_pattern else {
+            panic!("a string pattern: {:?}", watcher.glob_pattern);
+        };
+        assert_eq!(
+            string,
+            format!(
+                "{}{}",
+                glob_literal_dir(base.as_path()).expect("a literal dir"),
+                relative.pattern
+            )
+        );
+        assert!(
+            string.ends_with("/a?[{]b,c[}]/**/*.bean"),
+            "metacharacters literal, `]` widened to `?`: {string}"
+        );
+        assert!(!string.contains('\\'), "`/` separators only: {string}");
+    }
+
+    /// The literal spelling of a directory, platform prefixes included.
+    #[test]
+    fn test_glob_literal_dir_spells_roots_and_escapes_names() {
+        if cfg!(windows) {
+            assert_eq!(
+                glob_literal_dir(std::path::Path::new(r"C:\Users\x[1]")).as_deref(),
+                Some("C:/Users/x[[]1?/")
+            );
+            assert_eq!(
+                glob_literal_dir(std::path::Path::new(r"\\?\C:\ledger")).as_deref(),
+                Some("C:/ledger/")
+            );
+            assert_eq!(
+                glob_literal_dir(std::path::Path::new(r"\\server\share\ledger")).as_deref(),
+                Some("//server/share/ledger/")
+            );
+        } else {
+            assert_eq!(
+                glob_literal_dir(std::path::Path::new("/")).as_deref(),
+                Some("/")
+            );
+            assert_eq!(
+                glob_literal_dir(std::path::Path::new("/l*d?g[e]r/{x}\\y")).as_deref(),
+                Some("/l[*]d[?]g[[]e?r/[{]x[}]?y/")
+            );
+        }
+    }
+
+    /// A client that does not declare `dynamicRegistration` for watched files
+    /// is sent no registration, when the loop starts or when the include globs
+    /// change, and no unregistration either (#3549).
+    #[test]
+    fn test_no_watcher_registration_without_dynamic_registration() {
+        for capabilities in [
+            lsp_types::ClientCapabilities::default(),
+            watched_files_capabilities(None, Some(true)),
+            watched_files_capabilities(Some(false), Some(true)),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let main = dir.path().join("main.bean");
+            std::fs::write(&main, "include \"txns/*.bean\"\n").expect("write main");
+            let (sender, receiver) = crossbeam_channel::unbounded();
+            let mut state = MainLoopState::new(sender, Some(main.clone()));
+            state.client_capabilities = capabilities.clone();
+
+            state.register_file_watchers();
+            std::fs::write(&main, "include \"other/*.beancount\"\n").expect("rewrite main");
+            state.reload_journal();
+            std::fs::write(&main, "").expect("no globs");
+            state.reload_journal();
+            assert_eq!(sent_requests(&receiver), [], "{capabilities:?}");
+        }
+    }
+
+    /// With `dynamicRegistration` but no `relativePatternSupport`, every
+    /// watcher is a string pattern (#3549).
+    #[test]
+    fn test_watchers_are_strings_without_relative_pattern_support() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let main = dir.path().join("main.bean");
+        std::fs::write(&main, "include \"txns/*.bean\"\n").expect("write main");
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let mut state = MainLoopState::new(sender, Some(main.clone()));
+        state.client_capabilities = watched_files_capabilities(Some(true), None);
+
+        state.register_file_watchers();
+        let sent = sent_requests(&receiver);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let watchers: Vec<_> = sent
+            .iter()
+            .inspect(|(method, _)| assert_eq!(method, "client/registerCapability"))
+            .flat_map(|(_, params)| registered_watchers(params))
+            .collect();
+        let patterns: Vec<String> = watchers
+            .into_iter()
+            .map(|w| match w.glob_pattern {
+                lsp_types::GlobPattern::String(s) => s,
+                relative @ lsp_types::GlobPattern::Relative(_) => {
+                    panic!("a relative pattern: {relative:?}")
+                }
+            })
+            .collect();
+        assert_eq!(patterns[..2], ["**/*.beancount", "**/*.bean"]);
+        assert_eq!(patterns.len(), 3, "{patterns:?}");
+        assert!(patterns[2].ends_with("/txns/*.bean"), "{patterns:?}");
     }
 
     /// The watchers follow the journal's globs: registered with the others
-    /// at `initialized`, registered again (after unregistering) only when a
-    /// reload changes them.
+    /// when the loop starts, registered again (after unregistering) only when a
+    /// reload changes them. A client declaring both capabilities gets
+    /// relative patterns for them.
     #[test]
     fn test_include_glob_watchers_follow_the_journal() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5809,37 +6141,41 @@ mod tests {
         std::fs::write(&main, "include \"txns/*.bean\"\n").expect("write main");
         let (sender, receiver) = crossbeam_channel::unbounded();
         let mut state = MainLoopState::new(sender, Some(main.clone()));
-        let methods = |receiver: &crossbeam_channel::Receiver<lsp_server::Message>| {
-            receiver
-                .try_iter()
-                .filter_map(|m| match m {
-                    lsp_server::Message::Request(r) => Some((r.method, r.params.to_string())),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
+        state.client_capabilities = watched_files_capabilities(Some(true), Some(true));
 
         state.register_file_watchers();
-        let sent = methods(&receiver);
+        let sent = sent_requests(&receiver);
         assert_eq!(sent.len(), 2, "{sent:?}");
-        assert!(sent[1].0 == "client/registerCapability" && sent[1].1.contains("*.bean"));
+        assert_eq!(sent[1].0, "client/registerCapability");
+        let watchers = registered_watchers(&sent[1].1);
+        assert_eq!(watchers.len(), 1, "{watchers:?}");
+        let lsp_types::GlobPattern::Relative(relative) = &watchers[0].glob_pattern else {
+            panic!("a relative pattern: {watchers:?}");
+        };
+        assert_eq!(relative.pattern, "*.bean");
 
         state.reload_journal();
-        assert!(methods(&receiver).is_empty(), "same globs, nothing sent");
+        assert!(
+            sent_requests(&receiver).is_empty(),
+            "same globs, nothing sent"
+        );
 
         std::fs::write(&main, "include \"other/*.beancount\"\n").expect("rewrite main");
         state.reload_journal();
-        let sent = methods(&receiver);
+        let sent = sent_requests(&receiver);
         let names: Vec<&str> = sent.iter().map(|(m, _)| m.as_str()).collect();
         assert_eq!(
             names,
             ["client/unregisterCapability", "client/registerCapability"]
         );
-        assert!(sent[1].1.contains("*.beancount"), "{sent:?}");
+        assert!(sent[1].1.to_string().contains("*.beancount"), "{sent:?}");
 
         std::fs::write(&main, "").expect("no globs");
         state.reload_journal();
-        let names: Vec<String> = methods(&receiver).into_iter().map(|(m, _)| m).collect();
+        let names: Vec<String> = sent_requests(&receiver)
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
         assert_eq!(names, ["client/unregisterCapability"]);
     }
 }

@@ -221,6 +221,67 @@ fn test_check_invalid_account_root_is_parse_phase() {
     );
 }
 
+/// #3497: a failed balance assertion says how far off it is, as beancount's
+/// `Balance failed ... (5000.00 too little)` does, with `render_commas` on
+/// or off (beancount's message renders no commas, and neither does ours).
+#[test]
+fn test_check_balance_failed_message_shows_difference() {
+    let rledger = common::rledger_binary();
+    let tmp_dir = tempfile::tempdir().expect("tempdir");
+    for commas in ["TRUE", "FALSE"] {
+        let path = tmp_dir.path().join(format!("commas-{commas}.beancount"));
+        std::fs::write(
+            &path,
+            format!(
+                "option \"render_commas\" \"{commas}\"\n\
+                 2020-01-01 open Assets:Bank\n\
+                 2020-01-01 open Equity:Opening\n\
+                 2020-01-02 * \"x\"\n  Assets:Bank  145000.00 USD\n  Equity:Opening\n\
+                 2020-01-03 balance Assets:Bank 150000.00 USD\n\
+                 2020-01-04 balance Assets:Bank 140000 USD\n\
+                 2020-01-05 balance Assets:Bank 145000.10 ~ 0.05 USD\n"
+            ),
+        )
+        .expect("write");
+
+        let output = Command::new(&rledger)
+            .args(["check", "--format", "json", "--no-cache"])
+            .arg(&path)
+            .output()
+            .expect("Failed to run rledger check");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json: serde_json::Value =
+            serde_json::from_str(&stdout).expect("check --format json should produce valid JSON");
+        let messages: Vec<(&str, &str)> = json["diagnostics"]
+            .as_array()
+            .expect("diagnostics array missing")
+            .iter()
+            .filter_map(|d| Some((d["code"].as_str()?, d["message"].as_str()?)))
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                (
+                    "E2001",
+                    "Balance failed for Assets:Bank: expected 150000.00 USD, \
+                     got 145000.00 USD (5000.00 USD too little)"
+                ),
+                (
+                    "E2001",
+                    "Balance failed for Assets:Bank: expected 140000 USD, \
+                     got 145000.00 USD (5000.00 USD too much)"
+                ),
+                (
+                    "E2002",
+                    "Balance exceeds explicit tolerance for Assets:Bank: \
+                     expected 145000.10 USD ~ 0.05, got 145000.00 USD (0.10 USD too little)"
+                ),
+            ],
+            "render_commas {commas}: {json}"
+        );
+    }
+}
+
 /// Regression for issue #737: a wildcard reduction `-5 AAPL {}` against an
 /// inventory holding lots at different costs must produce exactly one
 /// "Ambiguous" diagnostic from the booking engine — not zero (the original

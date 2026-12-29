@@ -100,7 +100,7 @@ This document catalogs all validation errors and warnings with their trigger con
 
 **Condition:** Account balance doesn't match assertion.
 
-**Message:** `Balance assertion failed for {account}: expected {expected} {currency}, got {actual} (difference: {diff})`
+**Message:** `Balance failed for {account}: expected {expected} {currency}, got {actual} {currency} ({difference} {currency} too much|too little)`
 
 **Severity:** Error
 
@@ -119,7 +119,7 @@ This document catalogs all validation errors and warnings with their trigger con
 
 **Condition:** Balance is within default tolerance but exceeds explicit tolerance.
 
-**Message:** `Balance {actual} exceeds tolerance {tolerance} for assertion {expected}`
+**Message:** `Balance exceeds explicit tolerance for {account}: expected {expected} {currency} ~ {tolerance}, got {actual} {currency} ({difference} {currency} too much|too little)`
 
 **Severity:** Error
 

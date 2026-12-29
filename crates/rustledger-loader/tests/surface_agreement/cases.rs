@@ -168,7 +168,7 @@ pub const SURFACE_CASES: &[SurfaceCase] = &[
             Finding {
                 code: "E2001",
                 line: 18,
-                message: "Balance failed for Assets:Cash: expected 0 USD, got -2100 USD",
+                message: "Balance failed for Assets:Cash: expected 0 USD, got -2100 USD (2100 USD too little)",
             },
         ],
         closes_nonempty: false,
@@ -201,7 +201,7 @@ garbage
             Finding {
                 code: "E2001",
                 line: 10,
-                message: "Balance failed for Assets:Bank: expected 0 USD, got 100 USD",
+                message: "Balance failed for Assets:Bank: expected 0 USD, got 100 USD (100 USD too much)",
             },
         ],
         closes_nonempty: false,

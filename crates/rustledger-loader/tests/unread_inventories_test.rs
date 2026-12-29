@@ -90,7 +90,7 @@ fn test_unread_inventories_balance_pad_close_on_skipped_accounts() {
         [
             (
                 "E2001".to_string(),
-                "Balance failed for Expenses:Food: expected 99.00 USD, got 12.50 USD".to_string()
+                "Balance failed for Expenses:Food: expected 99.00 USD, got 12.50 USD (86.50 USD too little)".to_string()
             ),
             (
                 "E1004".to_string(),

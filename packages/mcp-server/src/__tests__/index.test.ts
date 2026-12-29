@@ -21,6 +21,23 @@ beforeAll(() => {
   rustledger.init();
 });
 
+// One currency at each position `visit_currencies` walks, and what `rledger
+// report commodities --format json` prints for it: the files the Rust drift
+// guard `currency_surface_parity.rs` (rustledger-surface-parity-tests) pins
+// `getCurrencies()` against `rledger report commodities` with, read here
+// rather than copied so the two suites cannot test different ledgers (#3559).
+const CURRENCY_FIXTURES = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../crates/rustledger-surface-parity-tests/tests/fixtures',
+);
+const EVERY_CURRENCY_POSITION = fs.readFileSync(
+  path.join(CURRENCY_FIXTURES, 'every_currency_position.beancount'),
+  'utf8',
+);
+const EVERY_CURRENCY: string[] = JSON.parse(
+  fs.readFileSync(path.join(CURRENCY_FIXTURES, 'every_currency_position.json'), 'utf8'),
+);
+
 // Sample ledger for testing
 // Note: Transactions must be in chronological order for balance assertion to work
 const SAMPLE_LEDGER = `
@@ -793,6 +810,26 @@ describe('Tool Handlers', () => {
       expect(result.isError).toBeFalsy();
       const commodities = JSON.parse(result.content[0].text);
       expect(commodities).toContain('USD');
+    });
+  
+    // The tools used to walk units, prices and declarations themselves and
+    // missed costs, `@`/`@@` prices, balances, constraints, metadata and
+    // `custom` values (#3559).
+    it('lists every currency rledger report commodities lists', () => {
+      const result = handleToolCall('list_commodities', { source: EVERY_CURRENCY_POSITION });
+      expect(result.isError).toBeFalsy();
+      expect(JSON.parse(result.content[0].text)).toEqual(EVERY_CURRENCY);
+    });
+  });
+
+  describe('ledger_stats currencies', () => {
+    it('counts every currency rledger report commodities lists', () => {
+      const result = handleToolCall('ledger_stats', { source: EVERY_CURRENCY_POSITION });
+      expect(result.isError).toBeFalsy();
+      const stats = JSON.parse(result.content[0].text);
+      expect(stats.currencies).toEqual(EVERY_CURRENCY);
+      expect(stats.currency_count).toBe(EVERY_CURRENCY.length);
+      expect(stats.commodities).toBe(2);
     });
   });
 

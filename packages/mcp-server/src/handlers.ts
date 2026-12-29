@@ -492,7 +492,6 @@ function handleLedgerStats(args: ToolArguments | undefined): ToolResponse {
     queries: 0,
     custom: 0,
     unique_accounts: new Set<string>(),
-    unique_currencies: new Set<string>(),
     date_range: { first: "", last: "" },
     is_valid: ledger.isValid(),
     error_count: ledger.getErrors().length,
@@ -511,9 +510,6 @@ function handleLedgerStats(args: ToolArguments | undefined): ToolResponse {
         stats.transactions++;
         for (const p of d.postings) {
           stats.unique_accounts.add(p.account);
-          if (p.units?.currency) {
-            stats.unique_currencies.add(p.units.currency);
-          }
         }
         break;
       case "open":
@@ -528,7 +524,6 @@ function handleLedgerStats(args: ToolArguments | undefined): ToolResponse {
         break;
       case "commodity":
         stats.commodities++;
-        stats.unique_currencies.add(d.currency);
         break;
       case "price":
         stats.prices++;
@@ -554,15 +549,19 @@ function handleLedgerStats(args: ToolArguments | undefined): ToolResponse {
     }
   }
 
+  // Every currency declared or used, from the walk `rledger report
+  // commodities` and `report stats` share (#3559): this used to collect only
+  // posting units and `commodity` declarations here.
+  const currencies = ledger.getCurrencies();
   ledger.free();
 
-  // Destructure to exclude Set fields, then build clean output
-  const { unique_accounts, unique_currencies, ...baseStats } = stats;
+  // Destructure to exclude the Set field, then build clean output
+  const { unique_accounts, ...baseStats } = stats;
   const output = {
     ...baseStats,
     account_count: unique_accounts.size,
-    currency_count: unique_currencies.size,
-    currencies: Array.from(unique_currencies),
+    currency_count: currencies.length,
+    currencies,
   };
 
   return jsonResponse(output);
@@ -604,28 +603,14 @@ function handleListCommodities(args: ToolArguments | undefined): ToolResponse {
   const validation = validateArgs(args, ["source"]);
   if (validation) return validation;
 
+  // `rledger report commodities`' list, from the same walk (#3559). This
+  // used to walk commodity declarations, posting units and prices here, and
+  // missed costs, `@`/`@@` prices, balances, account constraints, metadata
+  // and `custom` values.
   const ledger = new rustledger.ParsedLedger(args!.source!);
-  const directives = ledger.getDirectives();
-
-  const commodities = new Set<string>();
-
-  for (const d of directives as Directive[]) {
-    if (d.type === "commodity") {
-      commodities.add(d.currency);
-    } else if (d.type === "price") {
-      commodities.add(d.currency);
-      commodities.add(d.amount.currency);
-    } else if (d.type === "transaction") {
-      for (const p of d.postings) {
-        if (p.units?.currency) {
-          commodities.add(p.units.currency);
-        }
-      }
-    }
-  }
-
+  const commodities = ledger.getCurrencies();
   ledger.free();
-  return jsonResponse(Array.from(commodities).sort());
+  return jsonResponse(commodities);
 }
 
 function handleAccountActivity(args: ToolArguments | undefined): ToolResponse {

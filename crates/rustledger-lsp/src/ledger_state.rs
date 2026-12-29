@@ -399,6 +399,67 @@ impl LedgerState {
         }
     }
 
+    /// Whether `path` is a file one of the ledger's `include` globs names,
+    /// whether or not the load read it (#3474).
+    ///
+    /// The loaded files alone cannot answer for a file created under a glob
+    /// after the load, nor for one deleted since. The rule is the loader's
+    /// own, [`rustledger_loader::match_include_glob`] on each pattern of
+    /// [`rustledger_loader::SourceMap::include_globs`], so a hidden file is
+    /// left out here exactly as the loader leaves it out.
+    ///
+    /// The pattern is spelled as the loader spelled the including file, and
+    /// `path` as the client spells it. Both are tried as written, then both
+    /// with their directories resolved on disk (the pattern's up to its first
+    /// wildcard, the path's parent, so a deleted file still resolves): a
+    /// ledger reached through a symlink then still matches. Touches the disk
+    /// only when the ledger has a glob and the written spellings differ.
+    pub fn matches_include_glob(&self, path: &Path) -> bool {
+        let Some(ledger) = &self.ledger else {
+            return false;
+        };
+        let globs = ledger.source_map.include_globs();
+        if globs.is_empty() {
+            return false;
+        }
+        let matches = |pattern: &str, path: &Path| {
+            // These are paths on disk, so they follow the disk's case rule
+            // (insensitive on Windows, #3526).
+            rustledger_loader::match_include_glob(
+                pattern,
+                [path.to_path_buf()],
+                rustledger_loader::GlobCase::DISK,
+            )
+            .is_ok_and(|matched| !matched.is_empty())
+        };
+        if globs.iter().any(|glob| matches(&glob.pattern, path)) {
+            return true;
+        }
+        let resolve = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let resolved = match (path.parent(), path.file_name()) {
+            (Some(dir), Some(name)) => resolve(dir).join(name),
+            _ => return false,
+        };
+        globs.iter().any(|glob| {
+            let pattern = rustledger_loader::resolve_glob_dir(&glob.pattern, resolve);
+            matches(&pattern, &resolved)
+        })
+    }
+
+    /// Every distinct `include` glob pattern of the loaded ledger, as the
+    /// loader expanded it: joined to the including file's directory.
+    pub fn include_glob_patterns(&self) -> Vec<String> {
+        let mut patterns: Vec<String> = self
+            .ledger
+            .iter()
+            .flat_map(|ledger| ledger.source_map.include_globs())
+            .map(|glob| glob.pattern.clone())
+            .collect();
+        patterns.sort();
+        patterns.dedup();
+        patterns
+    }
+
     /// Get all accounts from the full ledger.
     pub fn accounts(&self) -> &[String] {
         &self.accounts
@@ -685,5 +746,80 @@ mod grouping_style_tests {
         let mut state = LedgerState::new();
         state.load(&root).expect("load");
         assert!(!state.grouping_style_for(&root).groups_anything());
+    }
+}
+
+#[cfg(test)]
+mod include_glob_tests {
+    use super::*;
+
+    /// `main.beancount` includes `txns/*.beancount`, which holds one file.
+    fn ledger_with_glob() -> (tempfile::TempDir, LedgerState) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let txns = dir.path().join("txns");
+        std::fs::create_dir(&txns).expect("mkdir");
+        std::fs::write(
+            dir.path().join("main.beancount"),
+            "include \"txns/*.beancount\"\n2024-01-01 open Assets:Bank\n",
+        )
+        .expect("write main");
+        std::fs::write(txns.join("a.beancount"), "").expect("write a");
+        let mut state = LedgerState::new();
+        state
+            .load(&dir.path().join("main.beancount"))
+            .expect("load");
+        (dir, state)
+    }
+
+    /// The loader's rule, for files the load never read: one created since,
+    /// one that does not exist (deleted), but not a hidden one, another
+    /// extension, or a file in a subdirectory `*` does not reach.
+    #[test]
+    fn test_matches_include_glob_names_files_the_load_did_not_read() {
+        let (dir, state) = ledger_with_glob();
+        let txns = dir.path().join("txns");
+        std::fs::write(txns.join("b.beancount"), "").expect("write b");
+        std::fs::write(txns.join(".hidden.beancount"), "").expect("write hidden");
+
+        assert!(state.matches_include_glob(&txns.join("a.beancount")));
+        assert!(state.matches_include_glob(&txns.join("b.beancount")));
+        assert!(state.matches_include_glob(&txns.join("gone.beancount")));
+        assert!(!state.matches_include_glob(&txns.join(".hidden.beancount")));
+        assert!(!state.matches_include_glob(&txns.join("notes.txt")));
+        assert!(!state.matches_include_glob(&txns.join("sub/c.beancount")));
+        assert!(!state.matches_include_glob(&dir.path().join("main.beancount")));
+        // As `Path`s: the loader joins `txns/*.beancount` as written, which
+        // on Windows mixes separators.
+        let patterns = state.include_glob_patterns();
+        assert_eq!(patterns.len(), 1, "{patterns:?}");
+        assert_eq!(Path::new(&patterns[0]), txns.join("*.beancount"));
+    }
+
+    /// A path spelled through a symlink to the ledger's directory still
+    /// matches, a deleted file included.
+    #[cfg(unix)]
+    #[test]
+    fn test_matches_include_glob_through_a_symlink() {
+        let (dir, state) = ledger_with_glob();
+        let other = tempfile::tempdir().expect("tempdir");
+        let link = other.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).expect("symlink");
+        assert!(state.matches_include_glob(&link.join("txns/a.beancount")));
+        assert!(state.matches_include_glob(&link.join("txns/new.beancount")));
+        assert!(!state.matches_include_glob(&link.join("txns/.new.beancount")));
+    }
+
+    /// No glob, no match, and nothing loaded, no match.
+    #[test]
+    fn test_matches_include_glob_without_a_glob() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("main.beancount"), "").expect("write");
+        assert!(!LedgerState::new().matches_include_glob(&dir.path().join("main.beancount")));
+        let mut state = LedgerState::new();
+        state
+            .load(&dir.path().join("main.beancount"))
+            .expect("load");
+        assert!(!state.matches_include_glob(&dir.path().join("x.beancount")));
+        assert!(state.include_glob_patterns().is_empty());
     }
 }

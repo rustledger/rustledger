@@ -178,6 +178,12 @@ Or use `rledger doctor missing-open` to generate them.
 ; But actual balance is 950.00 USD
 ```
 
+The message says how far off the account is, as beancount's does: `too little` when the account holds less than asserted, `too much` when it holds more.
+
+```text
+Balance failed for Assets:Checking: expected 1000.00 USD, got 950.00 USD (50.00 USD too little)
+```
+
 **Fix**:
 
 1. Check for missing transactions
@@ -186,7 +192,11 @@ Or use `rledger doctor missing-open` to generate them.
 
 ### E2002: Balance Exceeds Tolerance
 
-**Cause**: A balance assertion written with an explicit tolerance (`2024-01-31 balance Assets:Bank  100.00 ~ 0.05 USD`) is off by more than that tolerance. An assertion without one that fails is `E2001`.
+**Cause**: A balance assertion written with an explicit tolerance (`2024-01-31 balance Assets:Bank  100.00 ~ 0.05 USD`) is off by more than that tolerance. An assertion without one that fails is `E2001`. The message ends with the difference the same way:
+
+```text
+Balance exceeds explicit tolerance for Assets:Bank: expected 100.00 USD ~ 0.05, got 99.90 USD (0.10 USD too little)
+```
 
 **Fix**: Adjust the balance assertion or find the discrepancy.
 

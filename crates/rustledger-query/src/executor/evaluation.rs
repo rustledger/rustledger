@@ -280,7 +280,7 @@ impl Executor<'_> {
     pub(super) fn eval_attribute(value: Value, name: &str) -> Result<Value, QueryError> {
         let lower = name.to_ascii_lowercase();
         match value {
-            Value::Object(mut obj) => Ok(obj
+            Value::Object(mut obj) | Value::TableMeta(mut obj) => Ok(obj
                 .remove(name)
                 .or_else(|| obj.remove(&lower))
                 .unwrap_or(Value::Null)),
@@ -365,7 +365,7 @@ impl Executor<'_> {
             Value::Metadata(meta) => Ok(meta
                 .get(key)
                 .map(|value| Self::meta_value_to_value(Some(value)))),
-            Value::Object(obj) => Ok(obj.get(key).cloned()),
+            Value::Object(obj) | Value::TableMeta(obj) => Ok(obj.get(key).cloned()),
             Value::Null => Ok(Some(Value::Null)),
             other => Err(QueryError::Type(format!(
                 "cannot subscript with '{key}': operand {other:?} is not a mapping"

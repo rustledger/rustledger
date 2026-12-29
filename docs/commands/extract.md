@@ -168,7 +168,7 @@ statement's `DTASOF`, because a beancount `balance` asserts the balance at the
 > it will not add up:
 >
 > ```
-> Balance failed for Assets:Bank:Checking: expected 1234.56 USD, got -50.00 USD
+> Balance failed for Assets:Bank:Checking: expected 1234.56 USD, got -50.00 USD (1284.56 USD too little)
 > ```
 >
 > Give the account its opening balance (the usual `Equity:Opening-Balances`

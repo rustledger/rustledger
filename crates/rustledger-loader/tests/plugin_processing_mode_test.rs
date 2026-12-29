@@ -314,6 +314,8 @@ fn test_declared_builtins_on_a_pad_and_its_balances() {
             .filter(|e| e.code == "E2001")
             .map(|e| {
                 let got = e.message.split("got ").nth(1).unwrap_or_default();
+                // What it found, without how far off that is (#3497).
+                let got = got.split(" (").next().unwrap_or_default();
                 let expected = e.message.split("expected ").nth(1).unwrap_or_default();
                 format!("{} / {got}", expected.split(',').next().unwrap_or_default())
             })

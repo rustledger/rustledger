@@ -324,13 +324,16 @@ pub fn value_to_cell(value: &rustledger_query::Value) -> CellValue {
             let plural = if interval.count.abs() == 1 { "" } else { "s" };
             CellValue::String(format!("{} {}{}", interval.count, unit_str, plural))
         }
-        Value::Object(map) => {
-            let converted: std::collections::HashMap<String, Box<CellValue>> = map
-                .iter()
+        // A per-type `meta` without its location keys, as the CLI prints it
+        // (#3517).
+        Value::Object(_) | Value::TableMeta(_) => CellValue::Object(
+            value
+                .rendered_object()
+                .into_iter()
+                .flatten()
                 .map(|(k, v)| (k.clone(), Box::new(value_to_cell(v))))
-                .collect();
-            CellValue::Object(converted)
-        }
+                .collect(),
+        ),
         Value::Null => CellValue::Null,
     }
 }
@@ -582,6 +585,26 @@ mod tests {
                 .any(|v| v.value_type == "bool" && matches!(v.value, MetaValueJson::Bool(true))),
             "values should include `TRUE` bool: {values:?}",
         );
+    }
+
+    /// A per-type table's `meta` (#3517) is the object the CLI prints,
+    /// without its location and `__*` keys.
+    #[test]
+    fn table_meta_cell_hides_location_keys_3517() {
+        use rustledger_query::Value;
+        let map = [
+            ("__automatic__", Value::Boolean(true)),
+            ("filename", Value::String("a.beancount".into())),
+            ("kind", Value::String("k".into())),
+            ("lineno", Value::Integer(2)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let CellValue::Object(cell) = value_to_cell(&Value::TableMeta(Box::new(map))) else {
+            panic!("a per-type meta is an object cell");
+        };
+        assert_eq!(cell.keys().collect::<Vec<_>>(), ["kind"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { initSync } from '@rustledger/wasm';
 import * as rustledger from '@rustledger/wasm';
 import { handleToolCall } from '../handlers.js';
-import { validateArgs, formatErrors, formatValidation, fatalErrors, formatQueryResult, queryResponse, formatCell, textResponse, errorResponse, jsonResponse, collectLedgerFiles, withIncludedContext } from '../helpers.js';
+import { validateArgs, formatErrors, formatValidation, fatalErrors, formatQueryResult, queryResponse, formatCell, textResponse, errorResponse, jsonResponse, collectLedgerFiles, withIncludedContext, includeGlobMatches } from '../helpers.js';
 import { TOOLS } from '../tools.js';
 import { RESOURCES, getResourceContents } from '../resources.js';
 import { PROMPTS, getPrompt } from '../prompts.js';
@@ -1015,6 +1015,89 @@ describe('Prompts', () => {
 // ============================================================================
 // Include Resolution Tests
 // ============================================================================
+describe('includeGlobMatches', () => {
+  // The loader's table (`crates/rustledger-loader/tests/include_glob_hidden_test.rs`,
+  // `FILES` and `CASES`), each checked against beancount 3.2.3's
+  // `glob.glob(pattern, recursive=True)`: the port must keep what it keeps.
+  const FILES = [
+    'outside.beancount',
+    'x/a.beancount',
+    'x/.hidden.beancount',
+    'x/._a.beancount',
+    'x/notes.txt',
+    'x/sub/b.beancount',
+    'x/sub/.c.beancount',
+    'x/sub/deep/d.beancount',
+    'x/sub/.old/e.beancount',
+    'x/.git/f.beancount',
+    'x/.git/.g.beancount',
+    'x/.git/refs/h.beancount',
+  ];
+  const CASES: [string, string[]][] = [
+    ['x/*.beancount', ['x/a.beancount']],
+    ['x/?a.beancount', []],
+    ['x/?_a.beancount', []],
+    ['x/[.]hidden.beancount', []],
+    ['x/[!a]*.beancount', []],
+    ['x/.*.beancount', ['x/._a.beancount', 'x/.hidden.beancount']],
+    ['x/._*.beancount', ['x/._a.beancount']],
+    ['x/.?idden.beancount', ['x/.hidden.beancount']],
+    ['x/*/*.beancount', ['x/sub/b.beancount']],
+    ['*/a.beancount', ['x/a.beancount']],
+    ['x/**/*.beancount', ['x/a.beancount', 'x/sub/b.beancount', 'x/sub/deep/d.beancount']],
+    ['x/**/.*.beancount', ['x/._a.beancount', 'x/.hidden.beancount', 'x/sub/.c.beancount']],
+    ['x/**', ['x/a.beancount', 'x/notes.txt', 'x/sub/b.beancount', 'x/sub/deep/d.beancount']],
+    ['**/sub/**', ['x/sub/b.beancount', 'x/sub/deep/d.beancount']],
+    ['x/.git/*.beancount', ['x/.git/f.beancount']],
+    ['x/.git/**/*.beancount', ['x/.git/f.beancount', 'x/.git/refs/h.beancount']],
+    ['x/**/.old/*.beancount', ['x/sub/.old/e.beancount']],
+    ['x/.*/*.beancount', ['x/.git/f.beancount']],
+    ['x/./*.beancount', ['x/a.beancount']],
+  ];
+
+  it.each(CASES)('matches %s as beancount does', (pattern, expected) => {
+    const matched = FILES.filter((f) => includeGlobMatches(pattern, f, false)).sort();
+    expect(matched).toEqual([...expected].sort());
+  });
+
+  it('minds case in a wildcard except where told to fold it, as on Windows', () => {
+    // beancount minds case on POSIX, macOS included, where Node's glob does
+    // not; on Windows Python's `normcase` lower-cases both sides (#3526).
+    const files = ['x/a.beancount', 'x/B.Beancount', 'x/.h.beancount', 'x/sub/c.BEANCOUNT'];
+    const glob = (pattern: string, fold: boolean) =>
+      files.filter((f) => includeGlobMatches(pattern, f, fold)).sort();
+    expect(glob('x/*.beancount', false)).toEqual(['x/a.beancount']);
+    expect(glob('x/*.beancount', true)).toEqual(['x/B.Beancount', 'x/a.beancount']);
+    expect(glob('x/[a-b]*', false)).toEqual(['x/a.beancount']);
+    expect(glob('x/[a-b]*', true)).toEqual(['x/B.Beancount', 'x/a.beancount']);
+    expect(glob('x/.*.BEANCOUNT', false)).toEqual([]);
+    expect(glob('x/.*.BEANCOUNT', true)).toEqual(['x/.h.beancount']);
+    expect(glob('x/**/*.beancount', true)).toEqual(
+      ['x/B.Beancount', 'x/a.beancount', 'x/sub/c.BEANCOUNT']);
+  });
+
+  it('reads a class, a `[` left open and a range out of order as fnmatch does', () => {
+    expect(includeGlobMatches('[!b]*', 'a', false)).toBe(true);
+    expect(includeGlobMatches('[!b]*', 'b', false)).toBe(false);
+    expect(includeGlobMatches('[]a]', ']', false)).toBe(true);
+    expect(includeGlobMatches('[^a]', '^', false)).toBe(true);
+    expect(includeGlobMatches('a[b', 'a[b', false)).toBe(true);
+    expect(includeGlobMatches('[a-c]', 'b', false)).toBe(true);
+    expect(includeGlobMatches('[a-]', '-', false)).toBe(true);
+    expect(includeGlobMatches('[z-a]', 'b', false)).toBe(false);
+    expect(includeGlobMatches('a.(b)+', 'a.(b)+', false)).toBe(true);
+    expect(includeGlobMatches('*.bean', 'abean', false)).toBe(false);
+  });
+
+  it('agrees with the paths Node returns for `..` and absolute patterns', () => {
+    // Node normalizes `sub/../a` to `a`; the pattern is normalized alike.
+    expect(includeGlobMatches('sub/../*.beancount', 'a.beancount', false)).toBe(true);
+    expect(includeGlobMatches('../x/*.beancount', '../x/a.beancount', false)).toBe(true);
+    expect(includeGlobMatches('/l/x/*.beancount', '/l/x/a.beancount', false)).toBe(true);
+    expect(includeGlobMatches('/l/x/*.beancount', '/l/x/.a.beancount', false)).toBe(false);
+  });
+});
+
 describe('collectLedgerFiles', () => {
   // Discovery only. Include SEMANTICS — resolution order, glob expansion, a
   // file reached twice, cycles, and which file and line an error belongs to —
@@ -1149,6 +1232,16 @@ describe('collectLedgerFiles', () => {
     expect(rustledger.validateMultiFile(files, entry).errors[0].message).toContain(
       'Duplicate filename parsed'
     );
+  });
+
+  it('does not collect a hidden file a class matches, as the loader does not load it', () => {
+    // #3527: Node's glob lets `[.]` match a leading dot; beancount's does not.
+    write('ghid/x/.hidden.beancount', '2020-03-01 open Assets:Hidden USD\n');
+    write('ghid/x/a.beancount', '2020-03-01 open Assets:Shown USD\n');
+    const main = write('ghid/main.beancount',
+      'include "x/[.]hidden.beancount"\ninclude "x/[.a]*.beancount"\n');
+    const { files } = collectLedgerFiles(main);
+    expect(Object.keys(files).sort()).toEqual(['main.beancount', 'x/a.beancount']);
   });
 
   it('leaves a glob that matches nothing to the loader', () => {
@@ -1461,6 +1554,18 @@ describe('withIncludedContext', () => {
     const full = withIncludedContext(edited, d);
     const occurrences = full.split('Assets:Shared').length - 1;
     expect(occurrences).toBe(1);
+    fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  it('leaves out a hidden file a class matches, as the loader does (#3527)', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-hidden-'));
+    fs.writeFileSync(path.join(d, '.old.beancount'), '2024-01-01 open Assets:Old USD');
+    fs.writeFileSync(path.join(d, 'new.beancount'), '2024-01-01 open Assets:New USD');
+    const full = withIncludedContext('include "[.n]*.beancount"\n', d);
+    expect(full).toContain('Assets:New');
+    expect(full).not.toContain('Assets:Old');
+    expect(() => withIncludedContext('include "[.]old.beancount"\n', d)).toThrow(
+      /does not match any files/);
     fs.rmSync(d, { recursive: true, force: true });
   });
 

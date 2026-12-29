@@ -766,7 +766,9 @@ rledger report ledger.beancount stats
 rledger report ledger.beancount stats -f json
 ```
 
-`-f json` prints one object and `-f csv` prints `key,value` rows, both with the same keys in this order: `transactions`, `postings`, `accounts`, `commodities`, `balance_assertions`, `prices`, `pads`, `events`, `notes`, `documents`, `queries`, `custom`, `total_directives`, `first_date`, `last_date`. The dates are `null` (JSON) or empty (CSV) when the ledger has no transactions.
+`-f json` prints one object and `-f csv` prints `key,value` rows, both with the same keys in this order: `transactions`, `postings`, `accounts`, `commodities_declared`, `currencies_used`, `balance_assertions`, `prices`, `pads`, `events`, `notes`, `documents`, `queries`, `custom`, `total_directives`, `first_date`, `last_date`. The dates are `null` (JSON) or empty (CSV) when the ledger has no transactions.
+
+The counts are of the ledger after includes and plugins, so an entry a plugin adds (an `auto_accounts` open, an `implicit_prices` price) counts. `commodities_declared` is the number of distinct currencies a `commodity` directive declares; `currencies_used` is the number of distinct currencies anything else names: account currency constraints, posting units, costs and prices, balance assertions, both sides of a `price` directive, and currency metadata. A currency declared and never used counts only in the first; one used and never declared only in the second. [`rledger doctor stats`](doctor.md#statistics) computes the same statistics and prints a subset of them.
 
 Output:
 
@@ -781,20 +783,21 @@ Date Range:
   Last:  2024-01-07
 
 Directives:
-  Transactions:            3
-  Postings:                6
-  Accounts:                5
-  Commodities:             0
-  Balance Assertions:      0
-  Prices:                  1
-  Pads:                    0
-  Events:                  0
-  Notes:                   0
-  Documents:               0
-  Queries:                 0
-  Custom:                  0
+  Transactions:              3
+  Postings:                  6
+  Accounts:                  5
+  Commodities declared:      0
+  Currencies used:           2
+  Balance Assertions:        0
+  Prices:                    1
+  Pads:                      0
+  Events:                    0
+  Notes:                     0
+  Documents:                 0
+  Queries:                   0
+  Custom:                    0
 
-Total Directives:          9
+Total Directives:            9
 ```
 
 ### Output Formats

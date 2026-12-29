@@ -23,6 +23,13 @@
 //! The `glob` crate's `require_literal_leading_dot` is another rule: on disk
 //! `.*.beancount` then finds nothing, and it panics on a name that is not
 //! UTF-8. So the crate compares single names only, in [`name_matches`].
+//!
+//! The MCP server collects a ledger's files with Node's `fs.globSync`, which
+//! matches more than this rule, and takes the extra matches back out with a
+//! TypeScript port of [`name_matches`] and [`path_matches`]
+//! (`includeGlobMatches` in `packages/mcp-server/src/helpers.ts`, #3527). A
+//! change to the rule here is a change there; its tests carry this module's
+//! table of cases.
 
 use glob::Pattern;
 use std::borrow::Cow;

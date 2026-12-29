@@ -258,8 +258,20 @@ pub fn start_stdio() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
     // Build server capabilities
     let capabilities = lsp_types::ServerCapabilities {
         position_encoding,
-        text_document_sync: Some(lsp_types::TextDocumentSyncCapability::Kind(
-            lsp_types::TextDocumentSyncKind::FULL,
+        // `save`: a file created under an include glob joins the ledger when
+        // it is saved, and a client that watches no files says so with
+        // `didSave` alone (#3474). Without the text: it is read from disk.
+        text_document_sync: Some(lsp_types::TextDocumentSyncCapability::Options(
+            lsp_types::TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(lsp_types::TextDocumentSyncKind::FULL),
+                save: Some(lsp_types::TextDocumentSyncSaveOptions::SaveOptions(
+                    lsp_types::SaveOptions {
+                        include_text: Some(false),
+                    },
+                )),
+                ..Default::default()
+            },
         )),
         completion_provider: Some(lsp_types::CompletionOptions {
             trigger_characters: Some(vec![

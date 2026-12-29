@@ -600,7 +600,7 @@ pub fn load_file_with_fs(
         if let Some(sf) = ledger.source_map.get(file_id) {
             let (line, _col) = sf.line_col(spanned.span.start());
             directive_lines.push(line as u32);
-            directive_files.push(sf.path.display().to_string());
+            directive_files.push(sf.display_path().display().to_string());
         } else {
             directive_lines.push(0);
             directive_files.push("<unknown>".to_string());
@@ -650,7 +650,7 @@ pub fn load_file_with_fs(
         .source_map
         .files()
         .iter()
-        .map(|sf| sf.path.display().to_string())
+        .map(|sf| sf.display_path().display().to_string())
         .collect();
 
     Ok(FileLoad {

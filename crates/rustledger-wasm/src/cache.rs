@@ -915,7 +915,10 @@ use crate::types::{Error, LedgerOptions};
 /// move: an include glob over the in-memory files leaves out hidden ones, as
 /// beancount's does, its `*` no longer matches across a `/`, and a `..`
 /// before its first wildcard is resolved.
-pub const CACHE_VERSION: u32 = 187;
+/// v188: loader v100 (#3494): a `Ledger`'s option sites and error locations
+/// name a file by the path it was opened by, symlinks kept, where they named
+/// the symlink's target.
+pub const CACHE_VERSION: u32 = 188;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -947,7 +950,7 @@ pub const CACHE_VERSION: u32 = 187;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 99;
+const LOADER_CACHE_VERSION_PIN: u32 = 100;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

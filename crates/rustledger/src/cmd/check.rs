@@ -784,7 +784,7 @@ fn check<W: Write>(
                     if let Some(file) = source_map.get(spanned.file_id as usize) {
                         let (line, _col) = file.line_col(spanned.span.start());
                         (
-                            Some(file.path.to_string_lossy().into_owned()),
+                            Some(file.display_path().to_string_lossy().into_owned()),
                             u32::try_from(line).ok(),
                         )
                     } else {

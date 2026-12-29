@@ -559,7 +559,7 @@ impl LedgerErrorRenderer {
             // happens at most once per file_id per renderer lifetime.
             let indexed = self.sources.entry(file_id).or_insert_with(|| {
                 IndexedSource::new(
-                    &source_file.path.display().to_string(),
+                    &source_file.display_path().display().to_string(),
                     source_file.source.as_ref(),
                 )
             });

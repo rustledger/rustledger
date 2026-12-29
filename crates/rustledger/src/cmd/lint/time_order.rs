@@ -130,10 +130,11 @@ pub fn run_with_writer<W: std::io::Write>(
                 continue;
             };
             let source = loaded.source_map.get(spanned.file_id as usize);
-            let file = source.map(|f| f.path.display().to_string());
+            let file = source.map(|f| f.display_path().display().to_string());
             let line = source.map(|f| f.line_col(spanned.span.start()).0);
-            let new =
-                source.is_none_or(|f| reported.insert((f.path.clone(), spanned.span.start())));
+            let new = source.is_none_or(|f| {
+                reported.insert((f.display_path().to_path_buf(), spanned.span.start()))
+            });
             let finding = |kind, message| Finding {
                 kind,
                 file: file.clone(),

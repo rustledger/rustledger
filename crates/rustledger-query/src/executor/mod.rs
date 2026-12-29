@@ -310,7 +310,7 @@ fn location_in(source_map: &SourceMap, file_id: u16, span_start: usize) -> Optio
     if let Some(file) = source_map.get(file_id as usize) {
         let (line, _) = file.line_col(span_start);
         return Some(SourceLocation {
-            filename: file.path.display().to_string(),
+            filename: file.display_path().display().to_string(),
             lineno: line,
         });
     }

@@ -255,7 +255,7 @@ pub fn run_with_writer<W: std::io::Write>(
                 continue;
             }
             let line = file.map(|f| f.line_col(spanned.span.start()).0);
-            let file = file.map(|f| f.path.display().to_string());
+            let file = file.map(|f| f.display_path().display().to_string());
             findings.extend(found.into_iter().map(|(field, text)| Finding {
                 file: file.clone(),
                 line,

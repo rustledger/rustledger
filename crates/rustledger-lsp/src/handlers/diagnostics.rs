@@ -217,10 +217,7 @@ fn ledger_error_severity(error: &LedgerError) -> DiagnosticSeverity {
 /// one.
 fn ledger_error_file_id(error: &LedgerError, source_map: &SourceMap) -> Option<u16> {
     let location = error.location.as_ref()?;
-    let file = source_map
-        .files()
-        .iter()
-        .find(|file| file.path == location.file)?;
+    let file = source_map.get_by_path(&location.file)?;
     u16::try_from(file.id).ok()
 }
 
@@ -1655,6 +1652,41 @@ pub(crate) fn ledger_diagnostics_multi(
 mod tests {
     use super::*;
     use rustledger_parser::parse;
+
+    /// #3494: an error is located by the path its file was opened by
+    /// (`SourceFile::display_path`), which for a file reached through a
+    /// symlink is not the file's identity; the LSP still finds the file it is
+    /// in, so the diagnostic is published there rather than dropped.
+    #[test]
+    fn test_ledger_error_file_id_finds_a_file_by_its_opened_path() {
+        let mut map = SourceMap::new();
+        map.add_file("/l/main.beancount".into(), "".into());
+        let linked = map.add_opened_file(
+            "/real/inc.beancount".into(),
+            "/l/inc.beancount".into(),
+            "x\n".into(),
+        );
+        let at = |file: &str| {
+            LedgerError::error("E1001", "x").with_location(rustledger_loader::ErrorLocation {
+                file: file.into(),
+                line: 1,
+                column: 1,
+            })
+        };
+        let linked = u16::try_from(linked).unwrap();
+        assert_eq!(
+            ledger_error_file_id(&at("/l/inc.beancount"), &map),
+            Some(linked)
+        );
+        assert_eq!(
+            ledger_error_file_id(&at("/real/inc.beancount"), &map),
+            Some(linked)
+        );
+        assert_eq!(
+            ledger_error_file_id(&at("/elsewhere.beancount"), &map),
+            None
+        );
+    }
 
     /// A view's plugins: each file in the view declares its parse's plugins
     /// in place of its stored ones; files outside the view keep theirs; and

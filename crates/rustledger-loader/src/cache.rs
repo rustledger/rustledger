@@ -1096,13 +1096,20 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     beancount's does. The glob check already refuses a v98 entry of a load
 ///     that read one, since the glob no longer matches it; the version refuses
 ///     it without that check. No archived encoding moves.
+/// v100: OUTPUT moved (#3494). An option's site names its file by the path
+///     the load opened it by (`SourceFile::display_path`), symlinks kept, where
+///     it named the symlink's target; a v99 entry for a symlinked ledger
+///     would keep reporting the target. A hit is also refused when the entry
+///     file was opened by another path. No archived encoding moves.
+///     `rustledger-wasm`'s `Ledger` archives the option sites, so it bumps
+///     its own version.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 99;
+pub const CACHE_VERSION: u32 = 100;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -1334,7 +1341,31 @@ pub fn load_cache_entry(main_file: &Path) -> Option<CacheEntry> {
 pub fn load_cache_entry_in(main_file: &Path, env: &CacheEnv) -> Option<CacheEntry> {
     let data = read_cache_archive(main_file, env)?;
     let archived = access_fresh_archive(&data)?;
+    if !opened_as_cached(archived, main_file) {
+        return None;
+    }
     deserialize_entry(archived)
+}
+
+/// Whether the cached load was of `main_file` opened by the same path: the
+/// entry's first file, the entry file as that load opened it, is `main_file`
+/// once both are made absolute with `.` and `..` folded, symlinks kept
+/// ([`crate::FileSystem::normalize_lexical`]).
+///
+/// A cache file can be shared by two spellings of one ledger (a
+/// `BEANCOUNT_LOAD_CACHE_FILENAME` with no `{filename}` in it serves every
+/// ledger), and the spelling matters: the entry's files are the paths the
+/// load opened, which every location reports (#3494), and the includes
+/// resolve next to the path opened, not its target (#2635). So a ledger
+/// opened through a symlink does not take the entry its target saved, nor
+/// another ledger's. Stricter than beancount, whose pickle cache checks the
+/// loaded files' hash only.
+fn opened_as_cached(archived: &ArchivedCacheFile<'_>, main_file: &Path) -> bool {
+    let fs = crate::DiskFileSystem;
+    archived.value.files.first().is_some_and(|first| {
+        crate::FileSystem::normalize_lexical(&fs, Path::new(first.as_str()))
+            == crate::FileSystem::normalize_lexical(&fs, main_file)
+    })
 }
 
 /// `fs::read`, reading a large file several pieces at once
@@ -2519,7 +2550,9 @@ mod tests {
         // encoding moves.
         // v99 leaves hidden files out of an include glob (loader output only);
         // no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 99;
+        // v100 names files by their opened path (loader output only); no
+        // archived encoding moves.
+        const FIXTURE_VERSION: u32 = 100;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2721,7 +2754,9 @@ mod tests {
         // layout is unchanged.
         // v99 leaves hidden files out of an include glob (loader output only);
         // the `MetaValue` layout is unchanged.
-        const FIXTURE_VERSION: u32 = 99;
+        // v100 names files by their opened path (loader output only); the
+        // `MetaValue` layout is unchanged.
+        const FIXTURE_VERSION: u32 = 100;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(
@@ -3093,6 +3128,51 @@ mod tests {
         assert_eq!(file.opened_path, link);
         assert_eq!(file.path, target.canonicalize().unwrap());
         assert_eq!(file.dir(), dir.path().join("view"));
+    }
+
+    /// #3494: one cache file serving a ledger by two paths (a
+    /// `BEANCOUNT_LOAD_CACHE_FILENAME` with no `{filename}`) hits only for
+    /// the path its entry was saved by, so a hit never reports the files by
+    /// the other path: the link's entry is not served for its target, nor the
+    /// target's for the link, while each still hits for itself.
+    #[cfg(unix)]
+    #[test]
+    fn test_load_cache_entry_hits_only_for_the_path_it_was_opened_by() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("real")).unwrap();
+        let target = dir.path().join("real/main.beancount");
+        std::fs::write(&target, "2024-01-01 open Assets:A\n").unwrap();
+        let link = dir.path().join("main.beancount");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let env = CacheEnv {
+            filename_pattern: Some(dir.path().join("shared.cache").display().to_string()),
+            disabled: false,
+        };
+        let entry = |opened: &Path| CacheEntry {
+            directives: vec![],
+            options: CachedOptions::from(&Options::new()),
+            plugins: vec![],
+            files: vec![opened.to_string_lossy().into_owned()],
+            includes: Vec::new(),
+            globs: Vec::new(),
+        };
+
+        save_cache_entry_in(&link, &entry(&link), &env).expect("save");
+        assert!(load_cache_entry_in(&link, &env).is_some(), "the link hits");
+        assert!(
+            load_cache_entry_in(&target, &env).is_none(),
+            "not the target"
+        );
+        // The same path spelled with a `.` is the same path.
+        let dotted = dir.path().join("./main.beancount");
+        assert!(load_cache_entry_in(&dotted, &env).is_some(), "`./` folded");
+
+        save_cache_entry_in(&target, &entry(&target), &env).expect("save");
+        assert!(
+            load_cache_entry_in(&target, &env).is_some(),
+            "the target hits"
+        );
+        assert!(load_cache_entry_in(&link, &env).is_none(), "not the link");
     }
 
     #[test]

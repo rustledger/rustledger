@@ -7,8 +7,12 @@
 ;              the tie, and half-even then books `-3223.688`.
 ; Expected: No errors, Assets:Cash booked -3223.688 EUR (bean-check and
 ;           beancount.loader, beancount 3.2.3).
+;           The cost shows at the 28 places the price gives USD, as
+;           bean-query shows it: 30 digits, one more than a rust_decimal
+;           holds, which showed it a zero short (#3520).
 ; ASSERT: no_errors
 ; ASSERT: query "SELECT str(number) WHERE account = 'Assets:Cash' AND date = 2024-01-03" contains "-3223.688"
+; ASSERT: query "SELECT position WHERE account = 'Assets:Stock'" contains "{ 78.1500000000000000000000000000 USD}"
 
 option "inferred_tolerance_default" "*:0.001"
 

@@ -107,6 +107,38 @@ impl AmountNumberFormat {
             // Writing to a `String` cannot fail.
             let _ = write!(out, "{raw}");
         }
+        // `rescale` stops short of `dp` when the padded mantissa would not
+        // fit in 96 bits (`78.15` holds at most 27 places, 29 digits), and
+        // never goes past `Decimal::MAX_SCALE`. Python formats the number at
+        // the full precision whatever its digit count, so the zeros the
+        // `Decimal` could not hold are written here (#3520). They are exact:
+        // only padding is ever cut short, rounding always reaches `dp`.
+        if let Some(dp) = self.precision
+            && raw.scale() < dp
+        {
+            if raw.scale() == 0 {
+                out.push('.');
+            }
+            for _ in raw.scale()..dp {
+                out.push('0');
+            }
+        }
+    }
+
+    /// The number of decimal places [`Self::quantize`] gives `number` in
+    /// Python: exactly the precision, or the number's own scale for a
+    /// currency with no precision.
+    ///
+    /// Not always `self.quantize(number).scale()`: a quantized number with
+    /// more digits than `rust_decimal`'s 96-bit coefficient holds keeps a
+    /// smaller scale (`78.15` at 28 places has 30 digits, so it stays at 27),
+    /// where beancount's quantize, computed with `dp + 12` digits of
+    /// precision, has all of them (#3520). A display context counting the
+    /// places of quantized numbers (bean-query's column contexts) counts
+    /// these.
+    #[must_use]
+    pub fn quantized_scale(&self, number: Decimal) -> u32 {
+        self.precision.unwrap_or_else(|| number.scale())
     }
 
     /// The fast path of [`Self::push_to`] (the "amount-number fast
@@ -574,8 +606,14 @@ impl DisplayContext {
     /// `get_precision` calls reflect the new sample under the active
     /// [`Precision`] policy.
     pub fn update(&mut self, number: Decimal, currency: &str) {
-        let dp = Self::decimal_precision(number);
-        self.distributions.entry(currency).update(dp);
+        self.update_places(Self::decimal_precision(number), currency);
+    }
+
+    /// [`Self::update`] with the number of decimal places given directly,
+    /// for a number whose places its `Decimal` cannot hold (see
+    /// [`AmountNumberFormat::quantized_scale`]).
+    pub fn update_places(&mut self, places: u32, currency: &str) {
+        self.distributions.entry(currency).update(places);
     }
 
     /// Update the display context from another display context.
@@ -1606,6 +1644,74 @@ mod tests {
             format.push_to(number, &mut via_push_to);
             assert_eq!(via_push_to, general);
         }
+    }
+
+    /// A number padded to more digits than a `Decimal` holds is shown at
+    /// the full precision, as Python's `'{:.28f}'` shows it: `78.15` at 28
+    /// places is 30 digits, and `rescale` stopped at 27 places, so every cost
+    /// of the `issue-3452` ledger was a zero short of bean-query (#3520).
+    /// Python's output for each, `format(Decimal(n), f'.{dp}f')`.
+    #[test]
+    fn test_amount_number_format_pads_past_decimal_digits() {
+        let at = |precision, commas| AmountNumberFormat { precision, commas };
+        let cases: &[(AmountNumberFormat, Decimal, &str)] = &[
+            (
+                at(Some(28), false),
+                dec!(78.15),
+                "78.1500000000000000000000000000",
+            ),
+            (
+                at(Some(28), false),
+                dec!(-859.65),
+                "-859.6500000000000000000000000000",
+            ),
+            (
+                at(Some(28), false),
+                dec!(78),
+                "78.0000000000000000000000000000",
+            ),
+            (
+                at(Some(28), true),
+                dec!(12345.5),
+                "12,345.5000000000000000000000000000",
+            ),
+            (
+                at(Some(30), false),
+                dec!(1.5),
+                "1.500000000000000000000000000000",
+            ),
+            // A rounding is never cut short: exactly `dp` places.
+            (
+                at(Some(27), false),
+                dec!(0.2666666666666666666666666667),
+                "0.266666666666666666666666667",
+            ),
+        ];
+        for &(format, number, want) in cases {
+            let mut out = String::from("x");
+            format.push_to(number, &mut out);
+            assert_eq!(out, format!("x{want}"), "{number} {format:?}");
+        }
+    }
+
+    /// `quantized_scale` is the places Python's quantize gives, where the
+    /// quantized `Decimal` holds fewer (#3520).
+    #[test]
+    fn test_amount_number_format_quantized_scale() {
+        let at = |precision| AmountNumberFormat {
+            precision,
+            commas: false,
+        };
+        assert_eq!(at(Some(28)).quantize(dec!(78.15)).scale(), 27);
+        assert_eq!(at(Some(28)).quantized_scale(dec!(78.15)), 28);
+        assert_eq!(at(Some(2)).quantized_scale(dec!(1.005)), 2);
+        assert_eq!(at(None).quantized_scale(dec!(1.005)), 3);
+
+        let mut ctx = DisplayContext::new();
+        ctx.update_places(28, "USD");
+        ctx.update(dec!(1.5), "USD");
+        ctx.update_places(28, "USD");
+        assert_eq!(ctx.get_precision("USD"), Some(28));
     }
 
     /// A `Decimal` from its parts, its high word mostly zero so most draws

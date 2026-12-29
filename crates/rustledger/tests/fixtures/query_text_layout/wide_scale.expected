@@ -1,0 +1,195 @@
+### QUERY: SELECT account, position ORDER BY date, account, currency, number
+   account                             position                      
+--------------  -----------------------------------------------------
+Assets:Cash      10000.00 EUR                                        
+Equity:Opening  -10000.00 EUR                                        
+Assets:Cash      -3223.69 EUR                                        
+Assets:Stock        11    HOOL { 78.1500000000000000000000000000 USD}
+### QUERY: SELECT account, position, cost(position), units(position) ORDER BY date, account, currency, number
+   account                             position                                     cost(position)              units(position
+--------------  -----------------------------------------------------  ---------------------------------------  --------------
+Assets:Cash      10000.00 EUR                                           10000.00                           EUR   10000.00 EUR 
+Equity:Opening  -10000.00 EUR                                          -10000.00                           EUR  -10000.00 EUR 
+Assets:Cash      -3223.69 EUR                                           -3223.69                           EUR   -3223.69 EUR 
+Assets:Stock        11    HOOL { 78.1500000000000000000000000000 USD}     859.6500000000000000000000000000 USD      11    HOOL
+### QUERY: SELECT date, flag, payee, narration, account, position ORDER BY date, account, currency, number
+   date     f  p     narration         account                             position                      
+----------  -  -  ----------------  --------------  -----------------------------------------------------
+2024-01-02  *     Fund the account  Assets:Cash      10000.00 EUR                                        
+2024-01-02  *     Fund the account  Equity:Opening  -10000.00 EUR                                        
+2024-01-03  *     Buy               Assets:Cash      -3223.69 EUR                                        
+2024-01-03  *     Buy               Assets:Stock        11    HOOL { 78.1500000000000000000000000000 USD}
+### QUERY: SELECT date, account, number, currency ORDER BY date, account, currency, number
+   date        account        number    curr
+----------  --------------  ----------  ----
+2024-01-02  Assets:Cash      10000.00   EUR 
+2024-01-02  Equity:Opening  -10000.00   EUR 
+2024-01-03  Assets:Cash      -3223.688  EUR 
+2024-01-03  Assets:Stock        11      HOOL
+### QUERY: SELECT account, sum(position) GROUP BY account ORDER BY account
+   account                              sum(position)                         
+--------------  --------------------------------------------------------------
+Assets:Cash       6776.31 EUR                                                 
+Assets:Stock                    11 HOOL { 78.1500000000000000000000000000 USD}
+Equity:Opening  -10000.00 EUR                                                 
+### QUERY: SELECT account, sum(position) AS total GROUP BY account ORDER BY account
+   account                                  total                             
+--------------  --------------------------------------------------------------
+Assets:Cash       6776.31 EUR                                                 
+Assets:Stock                    11 HOOL { 78.1500000000000000000000000000 USD}
+Equity:Opening  -10000.00 EUR                                                 
+### QUERY: SELECT sum(position)
+                        sum(position)                        
+-------------------------------------------------------------
+-3223.69 EUR   11 HOOL { 78.1500000000000000000000000000 USD}
+### QUERY: SELECT currency, sum(number) GROUP BY currency ORDER BY currency
+curr  sum(numbe
+----  ---------
+EUR   -3223.688
+HOOL     11    
+### QUERY: SELECT account, count(*) GROUP BY account ORDER BY account
+   account      c
+--------------  -
+Assets:Cash     2
+Assets:Stock    1
+Equity:Opening  1
+### QUERY: SELECT tags, links, narration ORDER BY date, account, currency, number
+t  l     narration    
+-  -  ----------------
+      Fund the account
+      Fund the account
+      Buy             
+      Buy             
+### QUERY: SELECT date, year, month, day ORDER BY date
+   date     year  m  d
+----------  ----  -  -
+2024-01-02  2024  1  2
+2024-01-02  2024  1  2
+2024-01-03  2024  1  3
+2024-01-03  2024  1  3
+### QUERY: SELECT payee, narration WHERE payee = '' ORDER BY date, account, currency, number
+### QUERY: SELECT account, account ~ 'Expenses' AS is_expense, account ~ 'Assets' AS a ORDER BY account
+   account      is_ex    a  
+--------------  -----  -----
+Assets:Cash     FALSE  TRUE 
+Assets:Cash     FALSE  TRUE 
+Assets:Stock    FALSE  TRUE 
+Equity:Opening  FALSE  FALSE
+### QUERY: SELECT number, number * 2, -number ORDER BY date, account, currency, number
+  number    number * 2   -number  
+----------  ----------  ----------
+ 10000.00    20000.00   -10000.00 
+-10000.00   -20000.00    10000.00 
+ -3223.688   -6447.376    3223.688
+    11          22         -11    
+### QUERY: SELECT account, cost_number, cost_currency, cost_date, cost_label ORDER BY date, account, currency, number
+   account      cost_  cos  cost_date   c
+--------------  -----  ---  ----------  -
+Assets:Cash                              
+Equity:Opening                           
+Assets:Cash                              
+Assets:Stock    78.15  USD  2024-01-03   
+### QUERY: SELECT meta('meta1'), entry_meta('meta1') ORDER BY date, account, currency, number
+m  e
+-  -
+    
+    
+    
+    
+### QUERY: SELECT account, units(sum(position)), cost(sum(position)) GROUP BY account ORDER BY account
+   account        units(sum(position))                   cost(sum(position))                 
+--------------  -----------------------  ----------------------------------------------------
+Assets:Cash       6776.31 EUR              6776.31 EUR                                       
+Assets:Stock                    11 HOOL                  859.6500000000000000000000000000 USD
+Equity:Opening  -10000.00 EUR            -10000.00 EUR                                       
+### QUERY: SELECT date, narration WHERE FALSE
+### QUERY: SELECT length(narration), narration ORDER BY date, account, currency, number
+le     narration    
+--  ----------------
+16  Fund the account
+16  Fund the account
+ 3  Buy             
+ 3  Buy             
+### QUERY: SELECT 1.5, 10, -3.25, 0.001 LIMIT 1
+1.5  10  -3.25  0.001
+---  --  -----  -----
+1.5  10  -3.25  0.001
+### QUERY: SELECT first(date), last(date), min(number), max(number)
+first(date  last(date)  min(numbe  max(numb
+----------  ----------  ---------  --------
+2024-01-02  2024-01-03  -10000.00  10000.00
+### QUERY: SELECT account, first(position), last(position) GROUP BY account ORDER BY account
+   account                         first(position)                                         last(position)                   
+--------------  -----------------------------------------------------  -----------------------------------------------------
+Assets:Cash      10000.00 EUR                                           -3223.69 EUR                                        
+Assets:Stock        11    HOOL { 78.1500000000000000000000000000 USD}      11    HOOL { 78.1500000000000000000000000000 USD}
+Equity:Opening  -10000.00 EUR                                          -10000.00 EUR                                        
+### QUERY: SELECT account, number ORDER BY number, account
+   account        number  
+--------------  ----------
+Equity:Opening  -10000.00 
+Assets:Cash      -3223.688
+Assets:Stock        11    
+Assets:Cash      10000.00 
+### QUERY: SELECT parent(account), root(account, 1), leaf(account) ORDER BY date, account, currency, number
+parent  root(a  leaf(ac
+------  ------  -------
+Assets  Assets  Cash   
+Equity  Equity  Opening
+Assets  Assets  Cash   
+Assets  Assets  Stock  
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses|Assets:Crypto' GROUP BY account ORDER BY account
+### QUERY: SELECT account, sum(position) WHERE account ~ 'Expenses' GROUP BY account ORDER BY account
+### QUERY: SELECT date, account, units(position), cost(position) WHERE cost_number IS NOT NULL ORDER BY date, account, currency, number
+   date       account     units(po              cost(position)           
+----------  ------------  --------  -------------------------------------
+2024-01-03  Assets:Stock   11 HOOL   859.6500000000000000000000000000 USD
+### QUERY: SELECT account, sum(units(position)) GROUP BY account ORDER BY account
+   account        sum(units(position)) 
+--------------  -----------------------
+Assets:Cash       6776.31 EUR          
+Assets:Stock                    11 HOOL
+Equity:Opening  -10000.00 EUR          
+### QUERY: SELECT narration, number WHERE number < 0 ORDER BY number, narration
+   narration        number  
+----------------  ----------
+Fund the account  -10000.00 
+Buy                -3223.688
+### QUERY: SELECT date, cost_date, cost_label ORDER BY date, account, currency, number
+   date     cost_date   c
+----------  ----------  -
+2024-01-02               
+2024-01-02               
+2024-01-03               
+2024-01-03  2024-01-03   
+### QUERY: SELECT str(number), currency ORDER BY currency, number
+str(numbe  curr
+---------  ----
+-10000.00  EUR 
+-3223.688  EUR 
+10000.00   EUR 
+11         HOOL
+### QUERY: SELECT DISTINCT currency ORDER BY currency
+curr
+----
+EUR 
+HOOL
+### QUERY: SELECT * FROM #prices
+### QUERY: BALANCES
+   account                             SUM((position))                        
+--------------  --------------------------------------------------------------
+Assets:Cash       6776.31 EUR                                                 
+Assets:Stock                    11 HOOL { 78.1500000000000000000000000000 USD}
+Equity:Opening  -10000.00 EUR                                                 
+### QUERY: BALANCES AT cost
+   account                      SUM(cost(position))                 
+--------------  ----------------------------------------------------
+Assets:Cash       6776.31 EUR                                       
+Assets:Stock                    859.6500000000000000000000000000 USD
+Equity:Opening  -10000.00 EUR                                       
+### QUERY: JOURNAL 'Assets'
+   date     f  M  MAXWIDTH(narrati    account                            position                                                   balance                            
+----------  -  -  ----------------  ------------  -----------------------------------------------------  --------------------------------------------------------------
+2024-01-02  *     Fund the account  Assets:Cash    10000.00 EUR                                           10000.00 EUR                                                 
+2024-01-03  *     Buy               Assets:Stock      11    HOOL { 78.1500000000000000000000000000 USD}   10000.00 EUR   11 HOOL { 78.1500000000000000000000000000 USD}
+2024-01-03  *     Buy               Assets:Cash    -3223.69 EUR                                            6776.31 EUR   11 HOOL { 78.1500000000000000000000000000 USD}

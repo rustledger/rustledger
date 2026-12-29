@@ -2536,7 +2536,7 @@ fn wait_for_codes(client: &mut LspTestClient, what: &str, wants: &[Want<'_>]) ->
             let codes = diagnostic_codes(&p.diagnostics);
             seen.push((p.uri.as_str().to_string(), codes.clone()));
             for (i, (uri, _)) in wants.iter().enumerate() {
-                if same_file(&p.uri, uri) {
+                if same_file_even_deleted(&p.uri, uri) {
                     latest[i] = Some(codes.clone());
                 }
             }
@@ -2550,6 +2550,29 @@ fn wait_for_codes(client: &mut LspTestClient, what: &str, wants: &[Want<'_>]) ->
         }
     }
     panic!("{what}: not reached; saw {seen:?}");
+}
+
+/// [`same_file`], also for a file that no longer exists: the same name in
+/// the same directory, the directories compared resolved. The server spells a
+/// path as the loader resolved it and a test as its temp dir is spelled (on
+/// Windows `RUNNER~1` against `runneradmin`), and a deleted file cannot be
+/// resolved to tell the two apart.
+fn same_file_even_deleted(uri: &lsp_types::Uri, expected: &str) -> bool {
+    if same_file(uri, expected) {
+        return true;
+    }
+    let Ok(expected) = expected.parse::<lsp_types::Uri>() else {
+        return false;
+    };
+    let (Ok(a), Ok(b)) = (
+        rustledger_lsp::uri_to_path(uri),
+        rustledger_lsp::uri_to_path(&expected),
+    ) else {
+        return false;
+    };
+    let (a, b) = (a.into_path_buf(), b.into_path_buf());
+    let dir = |p: &std::path::Path| p.parent().and_then(|d| d.canonicalize().ok());
+    a.file_name() == b.file_name() && dir(&a).is_some() && dir(&a) == dir(&b)
 }
 
 /// [`wait_for_codes`] for one file.

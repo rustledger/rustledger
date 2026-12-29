@@ -1310,14 +1310,10 @@ impl Executor<'_> {
             let day = Value::Integer(i64::from(txn.date.day()));
 
             // Per-posting source location (the posting's own span), falling back
-            // to the transaction's when the posting has no real span. The same
-            // fallback as the default source's `resolved_source_location`, and
-            // the same deliberate difference from bean-query (#3495): a
-            // plugin-created posting gets the transaction's location where
-            // bean-query gives NULL.
-            let posting_loc = self
-                .span_source_location(posting.file_id, posting.span.start())
-                .or_else(|| source_loc.cloned());
+            // to the transaction's when the posting has no real span: the
+            // default source's `resolved_source_location`, with its deliberate
+            // difference from bean-query (#3495).
+            let posting_loc = self.resolved_source_location(&ctx);
             let loc = posting_loc.as_ref();
             let (filename, lineno, location) = (
                 Self::source_filename_value(loc),

@@ -73,19 +73,17 @@ every category key and deviation, the id of every generated ledger that
 does not match, and the verdict of every compat file. `--check` fails on a
 regression (a ledger pinned as matching that no longer does), on any pin
 that moved (`--update` and commit, which is how parity is ratcheted), and on
-a run that does not cover the pinned inputs: a generated or in-tree count
-that differs from its `#@inputs` line, or an in-tree fixture with no row
-(#3546: one was added without a pin and CI stayed green).
+a run that does not cover the pinned inputs: a generated, compat or in-tree
+count that differs from its `#@inputs` line, a compat file with no row, or a
+row whose content the run did not see.
 
-A DOWNLOADED file with no row only warns, and prints the `pin-row` line that
-pins it, by decision (#2900, #3071): the downloaded corpus differs between
-machines and over time (CI replays a cached copy that is refetched from
-upstream HEAD whenever the cache is evicted, a local fetch is usually
-newer), so failing on it would turn every pull request red the day the
-cache is refreshed. For the same reason `#@inputs compat` (every compat
-file) is recorded but not checked, and `--update` keeps the rows of
-contents the run did not see: pin the files only CI's copy has by copying
-its `pin-row` lines into `@ ledgers`.
+Compat files are held to that whether they are tracked or downloaded. The
+downloaded corpus is fetched at the commits `scripts/fetch-compat-test-files.sh`
+pins, so it is the same on every machine and changes only with a reviewed
+bump of those pins, which regenerates this manifest (#3557). Before the pins
+it was refetched from upstream HEAD whenever CI's cache was evicted, so an
+unpinned downloaded file could only warn (#2900, #3071), and only the in-tree
+fixtures failed (#3546). `--update` writes exactly the run's compat files.
 
     pip install "ptadiff @ git+https://github.com/rustledger/pta-standards@<rev>#subdirectory=tooling/differential"
     cargo build --release -p rustledger-loader --example semantic_snapshot
@@ -207,7 +205,7 @@ COMPAT_TREE = "tests/compatibility/files"
 def tracked_compat_files():
     """The paths under `tests/compatibility/files`, relative to it, that this
     repository tracks. Fails rather than guess: with no answer every in-tree
-    fixture would read as downloaded, and only warn when unpinned."""
+    fixture would read as downloaded, and the `compat-in-tree` count be 0."""
     r = subprocess.run(
         ["git", "-C", str(ROOT), "ls-files", "-z", "--", COMPAT_TREE],
         capture_output=True,
@@ -334,13 +332,6 @@ def write_baseline(path, inputs, verdicts, revision):
         source, label, _ = inputs.items[cid]
         if source != "gen":
             rows[cid] = (source, cid, verdict_label(verdicts[cid]), label)
-    # The downloaded corpus differs between machines (CI replays a cached
-    # copy, a local fetch is usually newer), so a pinned row this run did
-    # not see is kept, as the parse-error manifest keeps its own.
-    _, old_sections = read_baseline(path)
-    for row in old_sections.get("ledgers", []):
-        if len(row) == 4 and row[1] not in rows:
-            rows[row[1]] = tuple(row)
     for row in sorted(rows.values(), key=lambda r: (r[3], r[1])):
         out.append("\t".join(row))
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
@@ -357,14 +348,20 @@ def run_check(inputs, verdicts, meta, sections, revision, out=print):
         errors.append(f"ptadiff is at {revision!r}, the manifest pins {meta.get('ptadiff-rev')!r}")
     if inputs.seen["gen"] != meta["inputs"].get("gen"):
         errors.append(f"{inputs.seen['gen']} generated ledgers, pinned {meta['inputs'].get('gen')}")
-    # The in-tree fixtures are fixed by the checkout, so their count is too
-    # (a wrong `--compat-dir`, or a fixture deleted without `--update`). The
-    # downloaded corpus is not, so `#@inputs compat` is not compared: see
-    # the module docs.
-    if inputs.seen[IN_TREE] != meta["inputs"].get(IN_TREE):
-        errors.append(
-            f"{inputs.seen[IN_TREE]} in-tree compat fixtures, pinned {meta['inputs'].get(IN_TREE)}"
-        )
+    # The compat corpus is the checkout's fixtures plus the downloaded files
+    # at the commits the fetch script pins, so both counts are fixed (a wrong
+    # `--compat-dir`, a partial fetch, a fixture or pin changed without
+    # `--update`).
+    for source, what in (("compat", "compat files"), (IN_TREE, "in-tree compat fixtures")):
+        if inputs.seen[source] != meta["inputs"].get(source):
+            errors.append(f"{inputs.seen[source]} {what}, pinned {meta['inputs'].get(source)}")
+    unseen = sorted(
+        row[3] if len(row) >= 4 else row[1]
+        for row in sections.get("ledgers", [])
+        if len(row) >= 2 and row[1] not in verdicts
+    )
+    for label in unseen:
+        errors.append(f"a pinned compat file is not in the run: {label}")
 
     pinned_mismatch = {row[0]: row[1] for row in sections.get("mismatches", [])}
     pinned_ledger = {row[1]: row[2] for row in sections.get("ledgers", []) if len(row) >= 3}
@@ -410,16 +407,12 @@ def run_check(inputs, verdicts, meta, sections, revision, out=print):
     ]
     for message in errors:
         out(f"::error::the run does not cover the pinned inputs: {message}")
-    # An in-tree fixture is fixed by the checkout, so one with no row was
-    # added or edited without `--update` and fails (#3546). A downloaded one
-    # only warns: see the module docs.
-    unpinned_in_tree = 0
+    # Every compat file is fixed by the checkout and the fetch script's pins,
+    # so one with no row was added, edited or re-pinned without `--update`
+    # (#3546, #3557).
     for label, now, source, cid in unpinned:
-        if cid in inputs.in_tree:
-            unpinned_in_tree += 1
-            out(f"::error::no pin for this in-tree fixture ({now}), run --update: {label}")
-        else:
-            out(f"::warning::no pin for this downloaded content ({now}): {label}")
+        what = "in-tree fixture" if cid in inputs.in_tree else "downloaded file"
+        out(f"::error::no pin for this {what} ({now}), run --update: {label}")
         out(f"pin-row\t{source}\t{cid}\t{now}\t{label}")
     for label, was, now in stale:
         out(f"::error::stale pin, {was} -> {now}: {label}")
@@ -427,10 +420,10 @@ def run_check(inputs, verdicts, meta, sections, revision, out=print):
         out(f"::error::regression, matched beancount (or a declared deviation) and now {now}: {label}")
     for key, was, now in moved:
         out(f"::error::stale pin, category count {was} -> {now}: {key}")
-    if errors or regressions or stale or moved or unpinned_in_tree:
+    if errors or regressions or stale or moved or unpinned:
         out(
             f"FAILED: {len(regressions)} regression(s), {len(stale) + len(moved)} stale pin(s), "
-            f"{unpinned_in_tree} unpinned in-tree fixture(s), {len(errors)} coverage error(s)"
+            f"{len(unpinned)} unpinned compat file(s), {len(errors)} coverage error(s)"
         )
         if not regressions:
             out(
@@ -438,7 +431,7 @@ def run_check(inputs, verdicts, meta, sections, revision, out=print):
                 "commit tests/baselines/semantic-parity.manifest."
             )
         return 1
-    out(f"no regressions ({len(unpinned)} unpinned ledger(s))")
+    out("no regressions")
     return 0
 
 
@@ -520,12 +513,12 @@ def self_test():
         if v.status != status:
             failures.append(f"{name}: {v.status} {v.key!r}, expected {status}")
 
-    # `--check` on fixed verdicts: an in-tree fixture with no row, or an
-    # in-tree count off its pin, fails; a downloaded file with no row only
-    # warns (#3546).
-    in_tree, downloaded = "a" * 12, "b" * 12
+    # `--check` on fixed verdicts: a compat file with no row, tracked or
+    # downloaded, a row the run did not see, or a compat or in-tree count
+    # off its pin, fails (#3546, #3557).
+    in_tree, downloaded, gone = "a" * 12, "b" * 12, "c" * 12
 
-    def check(pinned, in_tree_count):
+    def check(pinned, compat_count, in_tree_count):
         inputs = Inputs()
         inputs.items = {in_tree: ("compat", "in-tree", None), downloaded: ("compat", "downloaded", None)}
         inputs.seen.update({"gen": 0, "compat": 2, IN_TREE: 1})
@@ -537,19 +530,22 @@ def self_test():
         meta = {
             "generators": " ".join(GENERATOR_SAMPLE),
             "category-key": CATEGORY_KEY,
-            "inputs": {"gen": 0, IN_TREE: in_tree_count},
+            "inputs": {"gen": 0, "compat": compat_count, IN_TREE: in_tree_count},
         }
-        rows = [["compat", cid, "match", inputs.items[cid][1]] for cid in pinned]
+        rows = [["compat", cid, "match", f"label-{cid}"] for cid in pinned]
         return run_check(inputs, verdicts, meta, {"ledgers": rows}, None, out=lambda _: None)
 
-    for name, pinned, count, code in (
-        ("every file pinned", (in_tree, downloaded), 1, 0),
-        ("a downloaded file unpinned", (in_tree,), 1, 0),
-        ("an in-tree fixture unpinned", (downloaded,), 1, 1),
-        ("an in-tree count off its pin", (in_tree, downloaded), 2, 1),
-        ("no in-tree count pinned", (in_tree, downloaded), None, 1),
+    for name, pinned, compat_count, in_tree_count, code in (
+        ("every file pinned", (in_tree, downloaded), 2, 1, 0),
+        ("a downloaded file unpinned", (in_tree,), 2, 1, 1),
+        ("an in-tree fixture unpinned", (downloaded,), 2, 1, 1),
+        ("a pinned file not in the run", (in_tree, downloaded, gone), 2, 1, 1),
+        ("a compat count off its pin", (in_tree, downloaded), 3, 1, 1),
+        ("no compat count pinned", (in_tree, downloaded), None, 1, 1),
+        ("an in-tree count off its pin", (in_tree, downloaded), 2, 2, 1),
+        ("no in-tree count pinned", (in_tree, downloaded), 2, None, 1),
     ):
-        got = check(pinned, count)
+        got = check(pinned, compat_count, in_tree_count)
         if got != code:
             failures.append(f"--check with {name}: exit {got}, expected {code}")
     for f in failures:

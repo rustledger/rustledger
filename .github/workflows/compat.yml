@@ -148,10 +148,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tests/compatibility/files
-          # Cache key includes hash of fetch script; v3 removes beancount v2 files with removed plugins
-          key: compat-files-v3-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
-          restore-keys: |
-            compat-files-v3-
+          # The script pins every repository's commit, so this key names the
+          # corpus exactly (#3557). No restore-keys: an older corpus restored on a
+          # miss would be a different corpus.
+          key: compat-files-v4-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
       - name: Fetch compatibility test files
         if: steps.cache-compat-files.outputs.cache-hit != 'true'
         run: |
@@ -1878,13 +1878,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tests/compatibility/files
-          key: compat-files-v3-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
-          restore-keys: |
-            compat-files-v3-
+          # The script pins every repository's commit, so this key names the
+          # corpus exactly (#3557). No restore-keys: an older corpus restored on a
+          # miss would be a different corpus.
+          key: compat-files-v4-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
       - name: Fetch compatibility test files
         if: steps.cache-compat-files.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch-compat-test-files.sh
       - name: Fetch the pinned fuzz corpus
         id: fuzz
@@ -2030,13 +2029,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tests/compatibility/files
-          key: compat-files-v3-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
-          restore-keys: |
-            compat-files-v3-
+          # The script pins every repository's commit, so this key names the
+          # corpus exactly (#3557). No restore-keys: an older corpus restored on a
+          # miss would be a different corpus.
+          key: compat-files-v4-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
       - name: Fetch compatibility test files
         if: steps.cache-compat-files.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch-compat-test-files.sh
       - name: Install ptadiff at the pinned revision
         run: |
@@ -2111,9 +2109,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tests/compatibility/files
-          key: compat-files-v3-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
-          restore-keys: |
-            compat-files-v3-
+          # The script pins every repository's commit, so this key names the
+          # corpus exactly (#3557). No restore-keys: an older corpus restored on a
+          # miss would be a different corpus.
+          key: compat-files-v4-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
       - name: Fetch compatibility test files
         if: steps.cache-compat-files.outputs.cache-hit != 'true'
         run: ./scripts/fetch-compat-test-files.sh

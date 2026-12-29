@@ -25,15 +25,19 @@
 //! Drift policy:
 //! - `source` matches AND `parser` matches: no change.
 //! - `source` matches AND `parser` differs: real parser drift, fails.
-//! - `source` differs: corpus content changed upstream; we warn and
-//!   skip the parser check for that file. Strict mode does NOT
-//!   treat this as failure because a corpus-fetch race is outside
-//!   the PR author's control. Regenerate the manifest to refresh.
-//! - File in manifest but absent from disk: warn (corpus shrank).
-//! - File on disk but absent from manifest: warn in default mode;
-//!   strict mode escalates ONLY for in-tree fixtures (new fixture
-//!   without regen). Downloaded-corpus appearances are subject to
-//!   upstream-fetch race and warn-only.
+//! - `source` differs: the file's content changed; the parser check is
+//!   skipped for it. Warns by default, fails in strict mode.
+//! - File in manifest but absent from disk: warns by default, fails in
+//!   strict mode.
+//! - File on disk but absent from manifest: warns by default, fails in
+//!   strict mode.
+//!
+//! Strict mode (CI) holds every corpus file to its entry, downloaded or
+//! in-tree: `scripts/fetch-compat-test-files.sh` fetches each upstream
+//! repository at a pinned commit, so the downloaded corpus changes only
+//! with a reviewed bump of those pins, which regenerates this manifest
+//! (#3557). Before the pins the corpus was refetched from upstream HEAD
+//! whenever CI's cache was evicted, so only in-tree fixtures could fail.
 //!
 //! ## Fingerprint stability
 //!
@@ -85,8 +89,7 @@ use std::path::{Path, PathBuf};
 
 use baseline_common::{
     CORPUS_ROOT, FileFingerprint, IN_TREE_FIXTURE_PREFIX, MIN_FULL_CORPUS_SIZE, compute_manifest,
-    discover_corpus_files, is_in_tree_fixture, panic_payload_hash, read_committed_manifest,
-    repo_root, write_manifest,
+    discover_corpus_files, panic_payload_hash, read_committed_manifest, repo_root, write_manifest,
 };
 
 /// Relative path to the committed manifest from the repo root.
@@ -160,8 +163,9 @@ fn parser_hash_of(result: &rustledger_parser::ParseResult) -> String {
 ///   and skipped.
 /// - `BASELINE_UPDATE=1`: regenerate the manifest. Use deliberately.
 /// - `STRICT_BASELINE=1`: turn skip-on-small-corpus into a hard
-///   failure, and escalate missing-from-manifest in-tree fixtures
-///   to drift. Used by CI.
+///   failure, and fail on any file with no entry, any entry with no
+///   file, and any changed source (the corpus is pinned, #3557). Used
+///   by CI.
 #[test]
 fn parser_output_matches_baseline() {
     let manifest_abs = repo_root().join(MANIFEST_PATH);
@@ -252,29 +256,16 @@ fn parser_output_matches_baseline() {
         }
     }
 
-    // Only escalate missing-from-manifest in-tree fixtures to strict
-    // failure. Downloaded-corpus appearances are subject to upstream
-    // race; the CI gate would otherwise fire on legitimate upstream
-    // pushes that have nothing to do with parser changes.
-    let unmanifested_in_tree: Vec<&PathBuf> = missing_from_manifest
-        .iter()
-        .filter(|p| is_in_tree_fixture(p))
-        .copied()
-        .collect();
-    // Symmetric in-tree filter for source drift: editing an in-tree
-    // fixture IS a PR-author action (no upstream race), so source drift
-    // on those files should fail strict mode the same way an
-    // unmanifested in-tree fixture does. Without this filter a
-    // contributor could edit `plugins/.../foo.beancount` in a way
-    // that changes parser output and the source-drift bucket would
-    // skip the parser check, leaving the manifest silently desynced.
-    let source_drift_in_tree: Vec<&PathBuf> = source_drift
-        .iter()
-        .filter(|p| is_in_tree_fixture(p))
-        .copied()
-        .collect();
-    let unprotected_in_strict =
-        strict && (!unmanifested_in_tree.is_empty() || !source_drift_in_tree.is_empty());
+    // In strict mode every corpus file must match its entry. The
+    // downloaded corpus is fetched at the commits the fetch script pins
+    // (#3557), so a file with no entry, an entry with no file, or a
+    // changed source means a fixture or a pin changed without a regen
+    // (a changed source also skips the parser check on that file, so
+    // letting it pass would leave the manifest silently desynced).
+    let unprotected_in_strict = strict
+        && (!missing_from_manifest.is_empty()
+            || !source_drift.is_empty()
+            || !missing_from_corpus.is_empty());
     if parser_drift.is_empty() && !unprotected_in_strict {
         if !source_drift.is_empty() {
             eprintln!(
@@ -326,23 +317,28 @@ fn parser_output_matches_baseline() {
             ));
         }
     }
-    if strict && !unmanifested_in_tree.is_empty() {
-        report.push_str(&format!(
-            "\n{} in-tree fixture(s) have no manifest entry (first 10):\n",
-            unmanifested_in_tree.len(),
-        ));
-        for path in unmanifested_in_tree.iter().take(10) {
-            report.push_str(&format!("  {}\n", path.display()));
-        }
-    }
-    if strict && !source_drift_in_tree.is_empty() {
-        report.push_str(&format!(
-            "\n{} in-tree fixture(s) have edited source without a \
-             manifest regen (first 10):\n",
-            source_drift_in_tree.len(),
-        ));
-        for path in source_drift_in_tree.iter().take(10) {
-            report.push_str(&format!("  {}\n", path.display()));
+    if strict {
+        for (paths, what) in [
+            (
+                &missing_from_manifest,
+                "corpus file(s) have no manifest entry",
+            ),
+            (
+                &source_drift,
+                "corpus file(s) have a source that is not the one in the manifest",
+            ),
+            (
+                &missing_from_corpus,
+                "manifest entry/entries refer to files not in the corpus",
+            ),
+        ] {
+            if paths.is_empty() {
+                continue;
+            }
+            report.push_str(&format!("\n{} {what} (first 10):\n", paths.len()));
+            for path in paths.iter().take(10) {
+                report.push_str(&format!("  {}\n", path.display()));
+            }
         }
     }
     panic!(

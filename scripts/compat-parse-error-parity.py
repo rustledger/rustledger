@@ -118,10 +118,11 @@ absent from the manifest is pinned as matching: the fuzz inputs come from the
 commit the manifest pins (`#@fuzz-commit`), the matrix from this checkout,
 and the generator sample from the pinned ptadiff revision (`#@generators`
 records the sample), so all three sets are fixed, and `#@inputs <source> <n>`
-records how many each has. Under `@ categories`, `<count><TAB><key>` rows pin
-how many of those fixed inputs fall in each category key (the `tracked` and
-`compat` ledgers are left out: a downloaded corpus differs between machines,
-and a new tracked ledger only warns).
+records how many each has, and how many `compat` files there are (the
+downloaded corpus is fetched at the commits `scripts/fetch-compat-test-files.sh`
+pins, so it is fixed too, #3557). Under `@ categories`, `<count><TAB><key>`
+rows pin how many of the fuzz, matrix and gen inputs fall in each category key
+(the `tracked` and `compat` ledgers have a row each instead).
 
 With `--check`, the run FAILS when:
 
@@ -131,14 +132,18 @@ With `--check`, the run FAILS when:
     unnoticed);
   * a category key's count differs from its pin (a stale pin too: the same
     inputs mismatch, but differently);
-  * a `fuzz`, `matrix` or `gen` input count differs from `#@inputs`, a pinned
-    id of theirs is not among the inputs, or the generator sample or ptadiff
-    revision is not the pinned one (the run did not compare what the pin
-    covers, e.g. an empty fuzz directory).
+  * a `fuzz`, `matrix`, `gen` or `compat` input count differs from
+    `#@inputs`, a pinned id of theirs is not among the inputs, or the
+    generator sample or ptadiff revision is not the pinned one (the run did
+    not compare what the pin covers, e.g. an empty fuzz directory or a
+    partial corpus fetch);
+  * a `compat` file has no row (its content is not what the pinned corpus
+    holds: a fetch-script pin was bumped without `--update`).
 
-A `tracked` or `compat` input with no row is new content (a test ledger was
-added or edited, or upstream changed a downloaded file). It only warns, and
-prints the `pin-row` line that pins it.
+A `tracked` input with no row is new content (a test ledger was added or
+edited). It only warns, and prints the `pin-row` line that pins it (#2900).
+Before the corpus was pinned, an unpinned `compat` file only warned too: the
+corpus was refetched from upstream HEAD whenever CI's cache was evicted.
 
 Usage (build rledger's side first with `cargo build --release -p
 rustledger-loader --no-default-features --example parse_error_lines`):
@@ -182,6 +187,10 @@ LEDGER_SOURCES = ("tracked", "compat")
 # pinned ptadiff revision. Their counts, and their category-key counts, are
 # pinned.
 FIXED_SOURCES = ("fuzz", "matrix", "gen")
+# Sources whose input count `#@inputs` pins: the fixed ones, and the compat
+# corpus, fetched at the commits `scripts/fetch-compat-test-files.sh` pins
+# (#3557). Its files are pinned one by one, like `tracked` ones.
+COUNTED_SOURCES = FIXED_SOURCES + ("compat",)
 # The generator sample: `name:seed:n` for each of ptadiff's beancount
 # generators. Changing it is a manifest update (`#@generators` pins it).
 GENERATOR_SAMPLE = (
@@ -942,9 +951,7 @@ def read_baseline(path):
     return meta, pins
 
 
-def write_baseline(
-    path, inputs, results, fuzz_commit, previous=None, counts=None, revision=None
-):
+def write_baseline(path, inputs, results, fuzz_commit, counts=None, revision=None):
     """Write the manifest: every ledger in full, then mismatches by section.
 
     `tracked` and `compat` files get one row each, matches included, with
@@ -953,18 +960,14 @@ def write_baseline(
     of thousands, and a path or label per row would make the file several
     megabytes.
 
-    `previous` (the old pins) keeps every `compat` row whose content this run
-    did not see. The downloaded corpus is not the same everywhere (CI replays
-    a cached copy, a local fetch is fresher), so a pin written on one machine
-    must not drop the rows another machine's corpus needs.
+    Only the run's own `compat` files get rows: the corpus is the pinned one
+    everywhere, so a row this run did not see is a file the pins no longer
+    fetch (#3557).
 
     `counts` (`category_counts`) become the `@ categories` rows, largest
     first; `revision` is the ptadiff revision they were computed with.
     """
     ledgers, sections = [], collections.defaultdict(list)
-    for cid, (source, category, label) in (previous or {}).items():
-        if source == "compat" and cid not in results:
-            ledgers.append((source, label, cid, category))
     for cid, (category, _, _) in results.items():
         source, label, _ = inputs.items[cid]
         if source in LEDGER_SOURCES:
@@ -992,7 +995,7 @@ def write_baseline(
             f.write(f"#@ptadiff-rev {revision}\n")
         f.write(f"#@category-key {CATEGORY_KEY}\n")
         f.write(f"#@generators {' '.join(GENERATOR_SAMPLE)}\n")
-        for source in FIXED_SOURCES:
+        for source in COUNTED_SOURCES:
             f.write(f"#@inputs {source} {inputs.seen[source]}\n")
         f.write("@ ledgers\n")
         for source, label, cid, category in sorted(ledgers):
@@ -1062,7 +1065,7 @@ def coverage_errors(inputs, meta, pins, revision=None):
             f"ptadiff is at {revision!r}, the manifest pins {meta.get('ptadiff-rev')!r}"
         )
     pinned = meta.get("inputs", {})
-    for source in FIXED_SOURCES:
+    for source in COUNTED_SOURCES:
         if source not in pinned:
             errors.append(f"the manifest has no `#@inputs {source}` count")
         elif inputs.seen[source] != pinned[source]:
@@ -1073,7 +1076,7 @@ def coverage_errors(inputs, meta, pins, revision=None):
     missing = collections.Counter(
         source
         for cid, (source, _, _) in pins.items()
-        if source in FIXED_SOURCES and cid not in inputs.items
+        if source in COUNTED_SOURCES and cid not in inputs.items
     )
     for source, n in sorted(missing.items()):
         errors.append(f"{n} pinned {source} id(s) are not among the inputs")
@@ -1097,8 +1100,9 @@ def run_check(inputs, results, meta, pins, out=print, counts=None, revision=None
     or, given `counts`, a category key's count that is not its pin:
     `--update` and commit, as the corpus baselines force `BASELINE_UPDATE`),
     and a run that does not cover the pinned inputs (`revision`, the ptadiff
-    revision, is checked against its pin when given). An unpinned tracked or
-    downloaded ledger only warns, with its pin row.
+    revision, is checked against its pin when given), and a downloaded
+    (`compat`) file with no row. An unpinned tracked ledger only warns, with
+    its pin row.
     """
     coverage = coverage_errors(inputs, meta, pins, revision)
     moved = [] if counts is None else category_changes(meta.get("categories", {}), counts)
@@ -1107,9 +1111,16 @@ def run_check(inputs, results, meta, pins, out=print, counts=None, revision=None
     )
     for message in coverage:
         out(f"::error::the run does not cover the pinned inputs: {message}")
+    unpinned_compat = 0
     for label, category, tracked, cid in unpinned:
         source = "tracked" if tracked else "compat"
-        out(f"::warning::no pin for this content ({category}): {label}")
+        if tracked:
+            out(f"::warning::no pin for this content ({category}): {label}")
+        else:
+            # The pinned corpus is the same on every machine, so this file
+            # came with a bump of the fetch script's pins (#3557).
+            unpinned_compat += 1
+            out(f"::error::no pin for this downloaded file ({category}), run --update: {label}")
         # The row that pins it, on a line of its own so it can be copied out
         # of a log (see tests/baselines/README.md).
         out(f"pin-row\t{source}\t{cid}\t{category}\t{label}")
@@ -1122,12 +1133,12 @@ def run_check(inputs, results, meta, pins, out=print, counts=None, revision=None
     for key, pinned, now in moved:
         out(f"::error::stale pin, category count {pinned} -> {now}: {key}")
     stale = len(improvements) + len(changed) + len(moved)
-    if coverage or regressions or stale:
+    if coverage or regressions or stale or unpinned_compat:
         out(
             f"FAILED: {len(regressions)} regression(s), {stale} stale pin(s), "
-            f"{len(coverage)} coverage error(s)"
+            f"{unpinned_compat} unpinned downloaded file(s), {len(coverage)} coverage error(s)"
         )
-        if (stale or coverage) and not regressions:
+        if (stale or coverage or unpinned_compat) and not regressions:
             out(
                 "Parity or the input set changed: run this script with "
                 "--update (see tests/baselines/README.md) and commit "
@@ -1383,7 +1394,7 @@ def self_test():
         "ptadiff-rev": "r1",
         "category-key": CATEGORY_KEY,
         "generators": " ".join(GENERATOR_SAMPLE),
-        "inputs": {"fuzz": 3, "matrix": 0, "gen": 0},
+        "inputs": {"fuzz": 3, "matrix": 0, "gen": 0, "compat": 0},
         "categories": {"k|a b": 2, "k|c": 1},
     }, meta
     assert set(pins) == {ids["f1"], ids["tests/x.beancount"]}, pins
@@ -1403,13 +1414,6 @@ def self_test():
     assert reg == [("f2", "off-by-one")] and unp == [
         ("tests/x.beancount", "rl-extra", True, ids["tests/x.beancount"])
     ], (reg, unp)
-    # --update keeps a compat row whose content this run did not see.
-    with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "m"
-        old = {"aaaaaaaaaaaa": ("compat", "rl-only", "tests/compatibility/files/y")}
-        write_baseline(path, inputs, results, "abc", previous=old)
-        _, kept = read_baseline(path)
-    assert kept["aaaaaaaaaaaa"] == old["aaaaaaaaaaaa"], kept
     # A copied `pin-row` appended after a fuzz section still reads as a pin.
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "m"
@@ -1453,7 +1457,7 @@ def self_test():
         "ptadiff-rev": "r1",
         "category-key": CATEGORY_KEY,
         "generators": " ".join(GENERATOR_SAMPLE),
-        "inputs": {"fuzz": 3, "matrix": 0, "gen": 0},
+        "inputs": {"fuzz": 3, "matrix": 0, "gen": 0, "compat": 0},
         "categories": {"k|a": 1},
     }
     pins = {ids["f1"]: ("fuzz", "rl-only", ""), ids["tests/x.beancount"]: ("tracked", "match", "x")}
@@ -1469,13 +1473,31 @@ def self_test():
     assert code({**results, ids["f1"]: ("off-by-one", [], [])}) == 1  # stale: shape
     no_row = {ids["f1"]: ("fuzz", "rl-only", "")}
     assert code(results, pins=no_row) == 0  # unpinned tracked ledger: warns
-    assert code(results, meta={**meta, "inputs": {"fuzz": 9, "matrix": 0, "gen": 0}}) == 1
+    assert code(results, meta={**meta, "inputs": {**meta["inputs"], "fuzz": 9}}) == 1
+    # The compat corpus is pinned (#3557): its count, a file with no row,
+    # and a pinned file the run did not see all fail.
+    assert code(results, meta={**meta, "inputs": {**meta["inputs"], "compat": 1}}) == 1
+    no_compat_count = {k: v for k, v in meta["inputs"].items() if k != "compat"}
+    assert code(results, meta={**meta, "inputs": no_compat_count}) == 1
+    gone = {**pins, "dddddddddddd": ("compat", "match", "tests/compatibility/files/gone")}
+    assert code(results, pins=gone) == 1
+    with_compat = Inputs()
+    for label, data in (("f1", b"a"), ("f2", b"b"), ("f3", b"\xff"), ("f1-dup", b"a")):
+        with_compat.add("fuzz", label, data)
+    with_compat.add("tracked", "tests/x.beancount", b"c")
+    with_compat.add("compat", "tests/compatibility/files/d/y.beancount", b"d")
+    compat_id = content_id(b"d")
+    compat_results = {**results, compat_id: ("match", [], [])}
+    compat_meta = {**meta, "inputs": {**meta["inputs"], "compat": 1}}
+    pinned_compat = {**pins, compat_id: ("compat", "match", "tests/compatibility/files/d/y.beancount")}
+    assert run_check(with_compat, compat_results, compat_meta, pinned_compat, out=lambda _: None) == 0
+    assert run_check(with_compat, compat_results, compat_meta, pins, out=lambda _: None) == 1
     # A coverage failure (a matrix base added, say) says how to fix it.
     said = []
-    seven = {**meta, "inputs": {"fuzz": 3, "matrix": 7, "gen": 0}}
+    seven = {**meta, "inputs": {**meta["inputs"], "matrix": 7}}
     run_check(inputs, results, seven, pins, out=said.append)
     assert any("--update" in line for line in said), said
-    assert code(results, meta={**meta, "inputs": {"matrix": 0, "gen": 0}}) == 1  # no count
+    assert code(results, meta={**meta, "inputs": {"matrix": 0, "gen": 0, "compat": 0}}) == 1  # no count
     # The category counts: equal passes, any difference (a count, a new key,
     # a vanished key) is a stale pin, and the pinned ptadiff revision, key and
     # generator sample are coverage.
@@ -1672,7 +1694,7 @@ def main():
                 )
 
     if args.update:
-        write_baseline(args.baseline, inputs, results, args.fuzz_commit, pins, counts, revision)
+        write_baseline(args.baseline, inputs, results, args.fuzz_commit, counts, revision)
         print(f"wrote {args.baseline}")
         return 0
     if not args.check:

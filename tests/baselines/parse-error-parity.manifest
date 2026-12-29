@@ -18,6 +18,7 @@
 #@inputs fuzz 44589
 #@inputs matrix 66816
 #@inputs gen 12000
+#@inputs compat 757
 @ ledgers
 compat	8a31f73f5560	match	tests/compatibility/files/apyb-financeiro/financeiro_2020-01.beancount
 compat	92780edc8620	match	tests/compatibility/files/apyb-financeiro/financeiro_2020-02.beancount
@@ -89,7 +90,6 @@ compat	fdfec875e561	match	tests/compatibility/files/apyb-financeiro/financeiro_2
 compat	d378fc01c8f7	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-08.beancount
 compat	ca7fe0fd95d6	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-09.beancount
 compat	259b0dab6f31	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-10.beancount
-compat	e9c4a0bb283a	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-10.beancount
 compat	c6e8b965b8fe	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-11.beancount
 compat	52969f3d7532	match	tests/compatibility/files/apyb-financeiro/financeiro_2025-12.beancount
 compat	9d660a6c6ee9	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-01.beancount
@@ -101,9 +101,9 @@ compat	c0cfd1aa4611	match	tests/compatibility/files/apyb-financeiro/financeiro_2
 compat	2f864d0d342a	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-07.beancount
 compat	c6e7f5c8548f	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-08.beancount
 compat	b9bfe7b9fe3f	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-09.beancount
+compat	beec7e47d2a2	match	tests/compatibility/files/apyb-financeiro/financeiro_2026-10.beancount
 compat	38cdba326c68	match	tests/compatibility/files/apyb-financeiro/financeiro_eventos-concluídos.beancount
-compat	02e3b5dddacf	match	tests/compatibility/files/apyb-financeiro/financeiro_main.beancount
-compat	8456d7b0fff0	match	tests/compatibility/files/apyb-financeiro/financeiro_main.beancount
+compat	84b2bbaddb00	match	tests/compatibility/files/apyb-financeiro/financeiro_main.beancount
 compat	eaeb76489f8a	match	tests/compatibility/files/beanahead/examples_defs__rx_def_INITIAL_COPY.beancount
 compat	11ee1ff2ff71	match	tests/compatibility/files/beanahead/examples_defs_ledger.beancount
 compat	b2d44ed52062	match	tests/compatibility/files/beanahead/examples_defs_rx.beancount
@@ -302,9 +302,7 @@ compat	77aa8d6373ae	match	tests/compatibility/files/beancount-import/testdata_so
 compat	5b0005000bdf	match	tests/compatibility/files/beancount-import/testdata_source_ofx_test_vanguard_xfer_in_journal.beancount
 compat	d80359ffce77	match	tests/compatibility/files/beancount-import/testdata_source_paypal_de_DE_test_basic_import_results.beancount
 compat	31927b3c9aa9	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_basic_import_results.beancount
-compat	a0e589cbfa7a	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_basic_import_results.beancount
 compat	59ca47068048	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_matching_import_results.beancount
-compat	f96b1f17af83	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_matching_import_results.beancount
 compat	7c9fb67708a4	match	tests/compatibility/files/beancount-import/testdata_source_paypal_test_matching_journal.beancount
 compat	f875e0b764c8	match	tests/compatibility/files/beancount-import/testdata_source_schwab_csv_test_basic_import_results.beancount
 compat	ea3412177d63	match	tests/compatibility/files/beancount-import/testdata_source_schwab_csv_test_basic_journal.beancount
@@ -313,9 +311,7 @@ compat	addfd4ba5663	match	tests/compatibility/files/beancount-import/testdata_so
 compat	9fac5e7deac2	match	tests/compatibility/files/beancount-import/testdata_source_ultipro_google_test_20211223_import_results.beancount
 compat	db424ce1a56c	match	tests/compatibility/files/beancount-import/testdata_source_ultipro_google_test_20220107_import_results.beancount
 compat	4cfb793854f4	match	tests/compatibility/files/beancount-import/testdata_source_ultipro_google_test_basic_import_results.beancount
-compat	22786bf650b9	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_basic_import_results.beancount
 compat	65e55bb0a079	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_basic_import_results.beancount
-compat	86d5216f7866	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_invalid_references_import_results.beancount
 compat	ccddab6238c6	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_invalid_references_import_results.beancount
 compat	654c1d1d832f	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_invalid_references_journal.beancount
 compat	6b7d5f57b1d5	match	tests/compatibility/files/beancount-import/testdata_source_venmo_test_matching_journal.beancount
@@ -326,7 +322,6 @@ compat	6206acd10332	match	tests/compatibility/files/beancount-import/testdata_we
 compat	91e9bebaf22c	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_0_transactions.beancount
 compat	c5f3dd1299d5	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_1_transactions.beancount
 compat	7fbdd20da2c6	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_2_additional_transactions.beancount
-compat	a0206bb45259	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_2_additional_transactions.beancount
 compat	918ca2ca2828	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_2_journal.beancount
 compat	ef3a9f1389a4	match	tests/compatibility/files/beancount-import/testdata_webserver_test_check_modification_3_additional_transactions.beancount
 compat	75c4511ec195	match	tests/compatibility/files/beancount-lazy-plugins/tests_data_balance_extended_example.beancount
@@ -364,7 +359,6 @@ compat	de5e3dcf4fb9	match	tests/compatibility/files/beanpost/tests_test.beancoun
 compat	30afb01bdfbf	match	tests/compatibility/files/community-wileykestner/plugin-example.beancount
 compat	e9246b58cae6	match	tests/compatibility/files/cookbook-beancount-llm/bc_scripts_my_accounts.beancount
 compat	77128767e324	match	tests/compatibility/files/donearm-ledger/accounts.beancount
-compat	c15ce763e5dd	match	tests/compatibility/files/donearm-ledger/accounts.beancount
 compat	df216c276f5e	match	tests/compatibility/files/donearm-ledger/all.beancount
 compat	079c8d1b7e6f	match	tests/compatibility/files/donearm-ledger/prices_commodities.beancount
 compat	6ad6602ccc84	match	tests/compatibility/files/double-entry-generator/example_abc_debit_example-abc_debit-output.beancount
@@ -392,10 +386,8 @@ compat	3d8605de1957	match	tests/compatibility/files/double-entry-generator/examp
 compat	ec9e704870be	match	tests/compatibility/files/double-entry-generator/example_icbc_debit-v2_example-icbc-debit-v2-output.beancount
 compat	14d4aca7aa35	match	tests/compatibility/files/double-entry-generator/example_jd_example-jd-output.beancount
 compat	0f70e7780250	match	tests/compatibility/files/double-entry-generator/example_mt_example-mt-output.beancount
-compat	d5bfd0dd43e8	match	tests/compatibility/files/double-entry-generator/example_mt_example-mt-output.beancount
 compat	848812ae9735	match	tests/compatibility/files/double-entry-generator/example_oklink_example-oklink-output.beancount
 compat	bcf05ee4ae41	match	tests/compatibility/files/double-entry-generator/example_spdb_debit_example-spdb_debit-output.beancount
-compat	e16a6ce3e57a	match	tests/compatibility/files/double-entry-generator/example_spdb_debit_example-spdb_debit-output.beancount
 compat	975aaf485c5f	match	tests/compatibility/files/double-entry-generator/example_td_example-td-output.beancount
 compat	10d996866733	match	tests/compatibility/files/double-entry-generator/example_wechat_example-wechat-output.beancount
 compat	fe048f4de4d3	match	tests/compatibility/files/fava-budget-freedom/example.beancount
@@ -435,8 +427,7 @@ compat	f0a98de4d601	match	tests/compatibility/files/fava/contrib_examples_huge-e
 compat	5e4551659d74	match	tests/compatibility/files/fava/contrib_personal_ledger_ledger.beancount
 compat	8663f6d28ecd	match	tests/compatibility/files/fava/tests_data_edit-example.beancount
 compat	66015c1e5d54	match	tests/compatibility/files/fava/tests_data_errors.beancount
-compat	27e01f1cb859	match	tests/compatibility/files/fava/tests_data_example.beancount
-compat	a0536c118513	match	tests/compatibility/files/fava/tests_data_example.beancount
+compat	01ca63900f09	match	tests/compatibility/files/fava/tests_data_example.beancount
 compat	554c53091079	match	tests/compatibility/files/fava/tests_data_extension-report-example.beancount
 compat	c1b74c27dfdc	match	tests/compatibility/files/fava/tests_data_import.beancount
 compat	bc52cd9ba381	match	tests/compatibility/files/fava/tests_data_long-example.beancount
@@ -453,44 +444,47 @@ compat	033b436dbbab	match	tests/compatibility/files/jcornaz-parser/tests_samples
 compat	dc17fe8eab1a	match	tests/compatibility/files/jcornaz-parser/tests_samples_includes.beancount
 compat	70bc2f2a8102	match	tests/compatibility/files/jcornaz-parser/tests_samples_official.beancount
 compat	472135af2b27	match	tests/compatibility/files/jcornaz-parser/tests_samples_simple.beancount
-compat	6657821f5287	match	tests/compatibility/files/ledger2beancount/tests_accounts.beancount
-compat	93f70896b601	match	tests/compatibility/files/ledger2beancount/tests_accounts.beancount
-compat	3a4f9acd8817	match	tests/compatibility/files/ledger2beancount/tests_amounts-decimal-comma.beancount
+compat	550720bd81aa	match	tests/compatibility/files/ledger2beancount/tests_accounts.beancount
+compat	d21df22f125c	match	tests/compatibility/files/ledger2beancount/tests_amounts-apostrophe.beancount
+compat	1e85b06f4fbf	match	tests/compatibility/files/ledger2beancount/tests_amounts-decimal-comma.beancount
 compat	49e8e76730d9	match	tests/compatibility/files/ledger2beancount/tests_amounts-plus-sign-decimal-comma.beancount
 compat	9ca265635d40	match	tests/compatibility/files/ledger2beancount/tests_amounts-plus-sign.beancount
 compat	2a4ef8f477e3	match	tests/compatibility/files/ledger2beancount/tests_amounts.beancount
 compat	8998fb77bde2	match	tests/compatibility/files/ledger2beancount/tests_aux-date.beancount
-compat	c3f1779b4fea	match	tests/compatibility/files/ledger2beancount/tests_balance-assertion.beancount
+compat	bf8b647aa539	match	tests/compatibility/files/ledger2beancount/tests_balance-assertion.beancount
+compat	3c1abb87eb92	match	tests/compatibility/files/ledger2beancount/tests_balance-same-day.beancount
 compat	905eb6e37076	match	tests/compatibility/files/ledger2beancount/tests_bug214.beancount
 compat	b99e39b57845	match	tests/compatibility/files/ledger2beancount/tests_bug237.beancount
 compat	a2b014655482	match	tests/compatibility/files/ledger2beancount/tests_bug245.beancount
+compat	3805897411f8	match	tests/compatibility/files/ledger2beancount/tests_bug258.beancount
+compat	c5127153baeb	match	tests/compatibility/files/ledger2beancount/tests_bug295.beancount
+compat	03ca7ce0c2d5	match	tests/compatibility/files/ledger2beancount/tests_bug297.beancount
 compat	958624196cd6	match	tests/compatibility/files/ledger2beancount/tests_code.beancount
 compat	6ba035f69e2f	match	tests/compatibility/files/ledger2beancount/tests_comments.beancount
-compat	c2d25faf037b	match	tests/compatibility/files/ledger2beancount/tests_commodities.beancount
+compat	09f9b6813504	match	tests/compatibility/files/ledger2beancount/tests_commodities.beancount
+compat	d2d75a7d43e8	match	tests/compatibility/files/ledger2beancount/tests_crlf.beancount
 compat	f1833e59462d	match	tests/compatibility/files/ledger2beancount/tests_dates-month.beancount
-compat	744d393b7196	match	tests/compatibility/files/ledger2beancount/tests_dates.beancount
-compat	56ef85d7f3d3	match	tests/compatibility/files/ledger2beancount/tests_directives.beancount
-compat	b86d512f51e7	match	tests/compatibility/files/ledger2beancount/tests_directives.beancount
+compat	fddbac36983c	match	tests/compatibility/files/ledger2beancount/tests_dates.beancount
+compat	80e6fed0d2b4	match	tests/compatibility/files/ledger2beancount/tests_directives.beancount
 compat	5ff9090855f5	match	tests/compatibility/files/ledger2beancount/tests_fixated.beancount
 compat	b37c644a740a	match	tests/compatibility/files/ledger2beancount/tests_flags.beancount
-compat	7e27d5276174	match	tests/compatibility/files/ledger2beancount/tests_hledger.beancount
-compat	1d1d0a295031	match	tests/compatibility/files/ledger2beancount/tests_ignore.beancount
+compat	0336ede6d01e	match	tests/compatibility/files/ledger2beancount/tests_hledger.beancount
+compat	2b4d2c609fc5	match	tests/compatibility/files/ledger2beancount/tests_ignore.beancount
 compat	4a384c83d3bc	match	tests/compatibility/files/ledger2beancount/tests_include1.beancount
 compat	dca14ffdaa34	match	tests/compatibility/files/ledger2beancount/tests_include2.beancount
 compat	6885967b6999	match	tests/compatibility/files/ledger2beancount/tests_include3.beancount
-compat	07333e1f61be	match	tests/compatibility/files/ledger2beancount/tests_lots.beancount
-compat	e44dd336d8a2	match	tests/compatibility/files/ledger2beancount/tests_lots.beancount
-compat	5ef44eaef899	match	tests/compatibility/files/ledger2beancount/tests_metadata.beancount
-compat	b42c7ab2d122	match	tests/compatibility/files/ledger2beancount/tests_narration.beancount
-compat	fb73616b8056	match	tests/compatibility/files/ledger2beancount/tests_no-config.beancount
+compat	73e3d58c6595	match	tests/compatibility/files/ledger2beancount/tests_lots.beancount
+compat	59aea25e61c3	match	tests/compatibility/files/ledger2beancount/tests_metadata.beancount
+compat	aebd0b8b5618	match	tests/compatibility/files/ledger2beancount/tests_narration.beancount
+compat	9a25fe372c31	match	tests/compatibility/files/ledger2beancount/tests_no-config.beancount
 compat	8a2b27424858	match	tests/compatibility/files/ledger2beancount/tests_non-standard-account-root.beancount
 compat	e06988e4af32	match	tests/compatibility/files/ledger2beancount/tests_option-move_posting_tags.beancount
-compat	99a40e9de6c3	match	tests/compatibility/files/ledger2beancount/tests_payee.beancount
-compat	ca15206574cb	match	tests/compatibility/files/ledger2beancount/tests_prices.beancount
-compat	88dcddf50336	match	tests/compatibility/files/ledger2beancount/tests_spacing.beancount
+compat	69321c145cc2	match	tests/compatibility/files/ledger2beancount/tests_payee.beancount
+compat	6f9340a2fc0c	match	tests/compatibility/files/ledger2beancount/tests_prices.beancount
+compat	6103dccc4592	match	tests/compatibility/files/ledger2beancount/tests_spacing.beancount
 compat	8a20867e0826	match	tests/compatibility/files/ledger2beancount/tests_tags.beancount
 compat	a0c0a6402c58	match	tests/compatibility/files/ledger2beancount/tests_transactions.beancount
-compat	92104f257751	match	tests/compatibility/files/ledger2beancount/tests_virtual-postings.beancount
+compat	5f8521d1832c	match	tests/compatibility/files/ledger2beancount/tests_virtual-postings.beancount
 compat	8898cd396737	match	tests/compatibility/files/parser-lima/examples_data_account-types.beancount
 compat	a927056aea3c	match	tests/compatibility/files/parser-lima/examples_data_custom.beancount
 compat	f20b677a05fc	match	tests/compatibility/files/parser-lima/examples_data_error-account-types.beancount
@@ -526,7 +520,7 @@ compat	75bd18630d5e	match	tests/compatibility/files/parser-lima/test-cases_Parse
 compat	c87b568f1150	match	tests/compatibility/files/parser-lima/test-cases_Simple.CRLF.beancount
 compat	664f96bcaa26	match	tests/compatibility/files/parser-lima/test-cases_Simple.beancount
 compat	8673c3bc5e36	match	tests/compatibility/files/parser-lima/test-cases_Sort.OpenBeforeTransactionSameDate.beancount
-compat	f492af68e93c	match	tests/compatibility/files/pinto-reports/example.beancount
+compat	68e54a8e3275	match	tests/compatibility/files/pinto-reports/example.beancount
 compat	579751e9c2d5	match	tests/compatibility/files/portfolio-eidorb/cdk_demo-function_demo-portfolio.beancount
 compat	b7beddf4cb97	match	tests/compatibility/files/pynomina/nomina_examples_example.beancount
 compat	a7add6e5543e	match	tests/compatibility/files/reds-importers/beancount_reds_importers_example_my.beancount
@@ -578,6 +572,7 @@ tracked	38a0b8824ca7	match	crates/rustledger-loader/tests/fixtures/unknown_plugi
 tracked	f07681451281	match	crates/rustledger-loader/tests/fixtures/with_plugin.beancount
 tracked	213fa8574e66	match	crates/rustledger-loader/tests/fixtures/with_wasm_plugin.beancount
 tracked	0c59bb8c091e	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/arithmetic-price-annotation
+tracked	e663e3a726ee	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/custom-string-escapes
 tracked	8c6698fe9240	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/orphan-sign-in-price-annotation
 tracked	232e3422bfd5	match	crates/rustledger-parser/fuzz/regressions/fuzz_green_eq_red/price-annotation-amount
 tracked	629db4ee7985	match	crates/rustledger-parser/fuzz/regressions/fuzz_parse/crlf-hash-comment-2769
@@ -667,6 +662,10 @@ tracked	a330d6165d3c	match	crates/rustledger/tests/fixtures/options/includes-oth
 tracked	16f8697449b8	match	crates/rustledger/tests/fixtures/options/includes.beancount
 tracked	1434c7d83019	match	crates/rustledger/tests/fixtures/parse-errors.beancount
 tracked	fb562bf2c57d	match	crates/rustledger/tests/fixtures/query-test.beancount
+tracked	1713386c9295	match	crates/rustledger/tests/fixtures/query_text_layout/broker.beancount
+tracked	aa215598e364	match	crates/rustledger/tests/fixtures/query_text_layout/mixed.beancount
+tracked	d9a976b66813	match	crates/rustledger/tests/fixtures/query_text_layout/precision.beancount
+tracked	a320bcb23343	match	crates/rustledger/tests/fixtures/query_text_layout/wide_scale.beancount
 tracked	5847ebbd2cfe	match	crates/rustledger/tests/fixtures/upstream-checks/cases/balance-failed.beancount
 tracked	0ada4ef9e54b	match	crates/rustledger/tests/fixtures/upstream-checks/cases/balance-invalid-currency.beancount
 tracked	75db36989dbc	match	crates/rustledger/tests/fixtures/upstream-checks/cases/balance-unknown-account.beancount
@@ -1011,6 +1010,7 @@ tracked	980ba745b8a8	match	tests/fixtures/lima-tests/Whitespace.IndentError1.bea
 tracked	f9f5f8a5c2ba	match	tests/fixtures/python-plugins/native_preferred.beancount
 tracked	11feb3525540	match	tests/fixtures/python-plugins/test.beancount
 tracked	f3963b575d82	match	tests/fixtures/python-plugins/with_plugins.beancount
+tracked	30a5fcf1dbef	match	tests/fixtures/scoped-auto-accounts.beancount
 tracked	6f6db76e6b4a	match	tests/fixtures/syntax-edge-cases.beancount
 tracked	d9f46e85aba1	match	tests/fixtures/validation-errors.beancount
 tracked	5ba17257f73a	match	tests/regressions/display-precision-most-common.beancount
@@ -1029,6 +1029,10 @@ tracked	29224d8c3f7d	match	tests/regressions/issue-278.beancount
 tracked	27722cca711e	match	tests/regressions/issue-279.beancount
 tracked	ce82ea7281ba	match	tests/regressions/issue-283.beancount
 tracked	3a3007ab9900	match	tests/regressions/issue-333.beancount
+tracked	74e238e08b99	match	tests/regressions/issue-3413.beancount
+tracked	836cef031914	match	tests/regressions/issue-3414.beancount
+tracked	efcf3934d297	match	tests/regressions/issue-3452.beancount
+tracked	f71be833a64e	match	tests/regressions/issue-3460.beancount
 tracked	d8ca3279bd51	match	tests/regressions/issue-365-includes/transactions-feb.beancount
 tracked	7e9c2c5ebb0f	match	tests/regressions/issue-365-includes/transactions-jan.beancount
 tracked	0401a0a42c7e	match	tests/regressions/issue-365.beancount
@@ -1039,6 +1043,33 @@ tracked	0141179c9c21	match	tests/regressions/issue-532.beancount
 tracked	425c15f69eaa	match	tests/regressions/issue-593.beancount
 tracked	b7de69b87a5f	match	tests/regressions/issue-775.beancount
 tracked	75e1aaa08472	match	tests/regressions/precision-meta-on-commodity.beancount
+tracked	6d37a677e205	match	tests/skill-evals/fixtures/add-txn-balance/ledger.beancount
+tracked	9ccda6d4620f	match	tests/skill-evals/fixtures/ambiguous-lot/ledger.beancount
+tracked	e7a544ba6e70	match	tests/skill-evals/fixtures/balance-same-day/ledger.beancount
+tracked	45c027d185a0	match	tests/skill-evals/fixtures/bql-food-total/ledger.beancount
+tracked	0b4b84b4d2ba	match	tests/skill-evals/fixtures/fix-unbalanced-unopened/ledger.beancount
+tracked	23d35a4f4aa2	match	tests/skill-evals/fixtures/format-ledger/ledger.beancount
+tracked	c8fe4c167999	match	tests/skill-evals/fixtures/included-file/main.beancount
+tracked	422d5d4cc7af	match	tests/skill-evals/fixtures/included-file/transactions/2024.beancount
+tracked	7fc8ae3822f1	match	tests/skill-evals/fixtures/trigger-bean/books.bean
+tracked	5c7305e8c501	match	tests/skill-evals/fixtures/trigger-import/ledger.beancount
+tracked	b4522b43abe4	match	tests/skill-evals/selftest/add-txn-balance/added/ledger.beancount
+tracked	6665aa9be53c	match	tests/skill-evals/selftest/add-txn-balance/edited-assertion/ledger.beancount
+tracked	2bb2cfae3880	match	tests/skill-evals/selftest/add-txn-balance/invented-account/ledger.beancount
+tracked	d353b6ec2059	match	tests/skill-evals/selftest/ambiguous-lot/fifo/ledger.beancount
+tracked	dd6190199518	match	tests/skill-evals/selftest/ambiguous-lot/named-lot/ledger.beancount
+tracked	dbdeddff171f	match	tests/skill-evals/selftest/ambiguous-lot/newest-lot/ledger.beancount
+tracked	92079632914d	match	tests/skill-evals/selftest/balance-same-day/changed-amount/ledger.beancount
+tracked	413ec035c998	match	tests/skill-evals/selftest/balance-same-day/moved-transfer/ledger.beancount
+tracked	de2700262736	match	tests/skill-evals/selftest/balance-same-day/next-day/ledger.beancount
+tracked	683c69615645	match	tests/skill-evals/selftest/fix-unbalanced-unopened/fixed/ledger.beancount
+tracked	4770179778d9	match	tests/skill-evals/selftest/fix-unbalanced-unopened/only-opened/ledger.beancount
+tracked	31b79f40fb84	match	tests/skill-evals/selftest/fix-unbalanced-unopened/plug-posting/ledger.beancount
+tracked	b36e0286e074	match	tests/skill-evals/selftest/format-ledger/changed-amount/ledger.beancount
+tracked	2c2f8df008fd	match	tests/skill-evals/selftest/format-ledger/formatted/ledger.beancount
+tracked	c3eedd9c514c	match	tests/skill-evals/selftest/included-file/opened-typo/main.beancount
+tracked	ce6adeb65a48	match	tests/skill-evals/selftest/included-file/opens-in-included/transactions/2024.beancount
+tracked	c4a51c531ce0	match	tests/skill-evals/selftest/included-file/typo-fixed/transactions/2024.beancount
 @ fuzz crash
 02a09eee0a72
 035b6bae0e57

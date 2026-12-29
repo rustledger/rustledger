@@ -32,7 +32,12 @@ running tests:
 ./scripts/fetch-compat-test-files.sh
 ```
 
-This downloads ~800 beancount files from 10+ open source repositories.
+This downloads ~800 beancount files from 100+ open source repositories,
+each at the commit the script pins, so every machine (and CI's cache, keyed
+on the script) gets the same corpus. To take newer upstream files, bump the
+pins (`./scripts/fetch-compat-test-files.sh --bump`, or edit one SHA) and
+regenerate every manifest under `tests/baselines/` in the same PR: see
+[Bumping the pins](../baselines/README.md#bumping-the-pins).
 
 ### In-tree plugin differential fixtures
 

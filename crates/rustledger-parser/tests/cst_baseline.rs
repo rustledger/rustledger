@@ -36,7 +36,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use baseline_common::{in_tree_fixture_dirs, is_in_tree_fixture};
 use rustledger_parser::parse_structured;
 
 const CORPUS_ROOT: &str = "tests/compatibility/files";
@@ -258,11 +257,12 @@ fn write_manifest(manifest: &BTreeMap<PathBuf, Fingerprint>) {
 ///   than `MIN_FULL_CORPUS_SIZE` is skipped (warn).
 /// - `BASELINE_UPDATE=1`: regenerate the manifest from current output.
 /// - `STRICT_BASELINE=1`: turn the corpus-too-small skip into a hard
-///   failure, AND escalate two in-tree-fixture conditions into drift:
-///   (a) in-tree fixture present without a manifest entry; (b) in-
-///   tree fixture with edited source whose manifest entry was not
-///   regenerated. Downloaded-corpus equivalents stay warn-only (race
-///   with upstream pushes is not the PR author's fault).
+///   failure, AND fail on any corpus file, downloaded or in-tree, with
+///   no manifest entry or with a source the manifest does not record,
+///   and on any entry whose file is not in the corpus. The downloaded
+///   corpus is fetched at the commits `fetch-compat-test-files.sh`
+///   pins (#3557), so none of these can come from an upstream push;
+///   before the pins only in-tree fixtures could fail.
 #[test]
 fn cst_output_matches_baseline() {
     let strict = std::env::var_os("STRICT_BASELINE").is_some();
@@ -333,25 +333,14 @@ fn cst_output_matches_baseline() {
         }
     }
 
-    // Mirror corpus_baseline.rs: only ESCALATE in-tree-fixture problems
-    // to strict-mode failure. Downloaded-corpus appearances are subject
-    // to upstream race; an unmanifested-or-edited downloaded fixture
-    // shouldn't fail CI on PRs that don't touch it. But edits under
-    // `tests/compatibility/files/plugins/` ARE PR-author actions
-    // (committed in-tree), and a missing manifest entry or source
-    // drift there means the contributor forgot to regenerate
-    // — exactly the silent-manifest-desync class of bug strict mode
-    // exists to catch.
-    let unmanifested_in_tree: Vec<&PathBuf> = missing_from_manifest
-        .iter()
-        .filter(|p| is_in_tree_fixture(p))
-        .collect();
-    let source_drift_in_tree: Vec<&PathBuf> = source_drift
-        .iter()
-        .filter(|p| is_in_tree_fixture(p))
-        .collect();
-    let unprotected_in_strict =
-        strict && (!unmanifested_in_tree.is_empty() || !source_drift_in_tree.is_empty());
+    // Mirror corpus_baseline.rs: in strict mode every corpus file must
+    // match its entry, the downloaded ones included, since they are
+    // fetched at pinned commits (#3557). Any of these means a fixture
+    // or a pin changed without a regen.
+    let unprotected_in_strict = strict
+        && (!missing_from_manifest.is_empty()
+            || !source_drift.is_empty()
+            || !missing_from_corpus.is_empty());
 
     if token_drift.is_empty()
         && node_drift.is_empty()
@@ -429,26 +418,29 @@ fn cst_output_matches_baseline() {
             );
         }
     }
-    if strict && !unmanifested_in_tree.is_empty() {
+    if strict {
         use std::fmt::Write;
-        let _ = writeln!(
-            &mut report,
-            "\n{} in-tree fixture(s) have no manifest entry (first 10):",
-            unmanifested_in_tree.len(),
-        );
-        for path in unmanifested_in_tree.iter().take(10) {
-            let _ = writeln!(&mut report, "  {}", path.display());
-        }
-    }
-    if strict && !source_drift_in_tree.is_empty() {
-        use std::fmt::Write;
-        let _ = writeln!(
-            &mut report,
-            "\n{} in-tree fixture(s) have edited source without a manifest regen (first 10):",
-            source_drift_in_tree.len(),
-        );
-        for path in source_drift_in_tree.iter().take(10) {
-            let _ = writeln!(&mut report, "  {}", path.display());
+        for (paths, what) in [
+            (
+                &missing_from_manifest,
+                "corpus file(s) have no manifest entry",
+            ),
+            (
+                &source_drift,
+                "corpus file(s) have a source that is not the one in the manifest",
+            ),
+            (
+                &missing_from_corpus,
+                "manifest entry/entries refer to files not in the corpus",
+            ),
+        ] {
+            if paths.is_empty() {
+                continue;
+            }
+            let _ = writeln!(&mut report, "\n{} {what} (first 10):", paths.len());
+            for path in paths.iter().take(10) {
+                let _ = writeln!(&mut report, "  {}", path.display());
+            }
         }
     }
     panic!(
@@ -457,24 +449,4 @@ fn cst_output_matches_baseline() {
          --test cst_baseline\n\nReview the diff against `{MANIFEST_PATH}` \
          and commit.",
     );
-}
-
-/// Every committed corpus directory counts as in-tree for strict mode
-/// (#2511). Only `plugins/` did, so a missing CST entry for a committed
-/// `costs/`, `interpolation/` or `bql/` fixture passed the strict gate.
-#[test]
-fn every_committed_corpus_dir_is_in_tree() {
-    let dirs = in_tree_fixture_dirs();
-    for dir in ["plugins", "costs", "interpolation", "bql"] {
-        assert!(dirs.iter().any(|d| d == dir), "{dir} missing from {dirs:?}");
-        let fixture = Path::new(CORPUS_ROOT).join(dir).join("x.beancount");
-        assert!(is_in_tree_fixture(&fixture), "{}", fixture.display());
-    }
-    assert!(!is_in_tree_fixture(Path::new(
-        "tests/compatibility/files/fava/example.beancount"
-    )));
-    // Not a prefix match on the name: `bql-extra/` is not `bql/`.
-    assert!(!is_in_tree_fixture(Path::new(
-        "tests/compatibility/files/bql-extra/x.beancount"
-    )));
 }

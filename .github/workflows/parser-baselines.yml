@@ -57,23 +57,21 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tests/compatibility/files
-          key: compat-files-v3-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
-          restore-keys: |
-            compat-files-v3-
+          # The script pins every repository's commit, so this key names the
+          # corpus exactly (#3557). No restore-keys: an older corpus restored on a
+          # miss would be a different corpus.
+          key: compat-files-v4-${{ hashFiles('scripts/fetch-compat-test-files.sh') }}
       - name: Fetch compatibility test files
         if: steps.cache-compat-files.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch-compat-test-files.sh
       - name: Verify corpus is populated
         # Compare against the committed manifest's entry count rather
         # than a flat threshold (e.g., the prior `< 100` check). A
         # partial corpus from a flaky upstream fetch could pass the
         # flat threshold but still leave hundreds of manifest entries
-        # as warning-not-failure missing-from-corpus, producing silent
-        # green CI on a degraded corpus. Allowing a generous slack
-        # (50 files) tolerates legitimate upstream churn while still
-        # catching a substantially partial fetch.
+        # as missing-from-corpus. The corpus is pinned now (#3557), so
+        # the strict test below fails on any missing file too; this step
+        # stays as the early, plainer diagnostic for a broken fetch.
         run: |
           set -euo pipefail
           manifest=tests/baselines/parser-corpus.manifest

@@ -18,6 +18,17 @@ const BANK: &str = "Assets:Bank";
 /// separator), `.`, spaces, literal `_XX`-looking runs, and multi-byte
 /// non-ASCII.
 fn text() -> impl Strategy<Value = String> {
+    text_of(0..12)
+}
+
+/// [`text()`] that is never empty: an importer name. Drawn directly rather
+/// than filtered with `prop_assume!`, which rejected about one pair in six
+/// and aborted the nightly x20 run at proptest's 1,024 global rejects.
+fn name() -> impl Strategy<Value = String> {
+    text_of(1..12)
+}
+
+fn text_of(parts: std::ops::Range<usize>) -> impl Strategy<Value = String> {
     prop::collection::vec(
         prop::sample::select(vec![
             "a",
@@ -41,7 +52,7 @@ fn text() -> impl Strategy<Value = String> {
             "\t",
             "%",
         ]),
-        0..12,
+        parts,
     )
     .prop_map(|parts| parts.concat())
 }
@@ -134,8 +145,8 @@ proptest! {
     /// Two different names never produce the same namespace, including a
     /// literal name that looks like an encoding (`My_20Bank` vs `My Bank`).
     #[test]
-    fn different_names_never_share_a_namespace(a in text(), b in text()) {
-        prop_assume!(a != b && !a.is_empty() && !b.is_empty());
+    fn different_names_never_share_a_namespace(a in name(), b in name()) {
+        prop_assume!(a != b);
         let (la, lb) = (wasm_id_link(&a, "1").unwrap(), wasm_id_link(&b, "1").unwrap());
         prop_assert_ne!(la, lb);
     }
@@ -146,9 +157,9 @@ proptest! {
     /// importers' ids never contradict (text decides); the same id matches.
     #[test]
     fn dedup_splits_the_namespace_at_the_first_slash(
-        a in text(), b in text(), id1 in text(), id2 in text(),
+        a in name(), b in name(), id1 in text(), id2 in text(),
     ) {
-        prop_assume!(!a.is_empty() && !b.is_empty() && a != b);
+        prop_assume!(a != b);
         let (Some(a1), Some(a2), Some(b2)) =
             (wasm_id_link(&a, &id1), wasm_id_link(&a, &id2), wasm_id_link(&b, &id2))
         else {

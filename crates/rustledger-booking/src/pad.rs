@@ -1690,7 +1690,9 @@ mod tests {
     /// `rledger check` quadratic (40k such accounts took 46 s).
     #[test]
     fn test_plan_pads_sums_each_balance_over_its_subtree_only() {
-        let n = 2_000;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the work
+        // count asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 100 } else { 2_000 };
         let mut directives = vec![Directive::Open(Open::new(date(2024, 1, 1), "Equity:O"))];
         for i in 0..n {
             let account = format!("Assets:A{i:05}");
@@ -1718,7 +1720,9 @@ mod tests {
     /// 0.36 s).
     #[test]
     fn test_plan_pads_parent_pad_stays_linear() {
-        let n = 400;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the work
+        // count asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 40 } else { 400 };
         let directives = parent_pad_loop(n, "USD", |_, account| {
             vec![moved(account, dec!(1.00), "USD", None)]
         });
@@ -1737,7 +1741,9 @@ mod tests {
     /// every balance after the overflow did).
     #[test]
     fn test_plan_pads_overflowed_group_total_stays_linear() {
-        let n = 300;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the work
+        // count asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 30 } else { 300 };
         let big = dec!(50000000000000000000000000000);
         let mut directives = parent_pad_loop(n, "USD", |_, account| {
             vec![moved(account, dec!(1.00), "USD", None)]
@@ -1782,7 +1788,9 @@ mod tests {
     /// at 20k when every balance read every account that ever held a lot).
     #[test]
     fn test_plan_pads_sold_lots_stay_linear() {
-        let n = 300;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the work
+        // count asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 30 } else { 300 };
         let directives = parent_pad_loop(n, "STK", |_, account| {
             vec![
                 moved(account, dec!(1.00), "STK", None),
@@ -1805,7 +1813,9 @@ mod tests {
     /// s at 5k when every balance read every account holding a lot).
     #[test]
     fn test_plan_pads_kept_lots_stay_linear() {
-        let n = 300;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the work
+        // count asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 30 } else { 300 };
         let directives = parent_pad_loop(n, "STK", |_, account| {
             vec![
                 moved(account, dec!(1.00), "STK", None),
@@ -1827,7 +1837,9 @@ mod tests {
     /// message walked every currency at cost in the ledger).
     #[test]
     fn test_plan_pads_lots_outside_the_group_cost_nothing() {
-        let n = 300;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the work
+        // count asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 30 } else { 300 };
         let mut directives = parent_pad_loop(n, "STK", |_, account| {
             vec![moved(account, dec!(1.00), "STK", None)]
         });
@@ -2844,8 +2856,10 @@ mod tests {
         // O(n x k), which made 40,000 padded accounts take ~35 s in BQL.
         // Count calls to the date accessor: the linear merge makes at most
         // two per element; the old insert made about n x k (25,000,000 here).
-        let n = 5_000;
-        let k = 5_000;
+        // Smaller under Miri (miri.yml caps a crate at 40 minutes); the call
+        // bound asserted below is exact at any size, so the check keeps its strength.
+        let n = if cfg!(miri) { 250 } else { 5_000 };
+        let k = if cfg!(miri) { 250 } else { 5_000 };
         let day = |n: usize| nth_date(n as u64);
         let mut sorted: Vec<NaiveDate> = (0..n).map(day).collect();
         sorted.sort();

@@ -5956,7 +5956,10 @@ mod tests {
         ];
         let n = palette.len();
         let mut checked = 0;
-        for len in 0..=4u32 {
+        // Up to three postings under Miri (miri.yml caps a crate at 40 minutes;
+        // four is 14,641 of the 16,105 shapes). The full four runs natively.
+        let max_len: u32 = if cfg!(miri) { 3 } else { 4 };
+        for len in 0..=max_len {
             for mut code in 0..n.pow(len) {
                 let mut txn = Transaction::new(date(2024, 1, 2), "t");
                 for _ in 0..len {
@@ -5971,7 +5974,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 1 + n + n.pow(2) + n.pow(3) + n.pow(4));
+        assert_eq!(checked, (0..=max_len).map(|len| n.pow(len)).sum::<usize>());
     }
 
     /// #2998: a booking failure restates E3002 only when it is the same

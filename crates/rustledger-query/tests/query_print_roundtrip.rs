@@ -28,7 +28,7 @@ fn roundtrip(query: &str) -> Result<(), String> {
         return Ok(());
     };
     match parse(&printed) {
-        Ok(reparsed) if format!("{tree:?}") == format!("{reparsed:?}") => Ok(()),
+        Ok(reparsed) if print::tree(&tree) == print::tree(&reparsed) => Ok(()),
         Ok(reparsed) => Err(format!(
             "query:   {query:?}\nprinted: {printed:?}\ntree:     {tree:?}\nreparsed: {reparsed:?}"
         )),

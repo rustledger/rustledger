@@ -3001,7 +3001,7 @@ fn inventory_sort_paths_agree() {
         },
     ];
     executor
-        .sort_results(&mut result, &order_by, 2)
+        .sort_results(&mut result, &order_by, &[], 2)
         .expect("sorts");
     let prepared: Vec<String> = result
         .rows

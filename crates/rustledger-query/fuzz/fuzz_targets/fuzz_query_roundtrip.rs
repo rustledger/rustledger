@@ -26,8 +26,8 @@ fuzz_target!(|data: &[u8]| {
     };
     match parse(&printed) {
         Ok(reparsed) => assert_eq!(
-            format!("{tree:?}"),
-            format!("{reparsed:?}"),
+            print::tree(&tree),
+            print::tree(&reparsed),
             "\nquery:   {query:?}\nprinted: {printed:?}"
         ),
         Err(err) => panic!("printed query does not parse: {err}\nquery:   {query:?}\nprinted: {printed:?}"),

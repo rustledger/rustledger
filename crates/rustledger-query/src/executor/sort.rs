@@ -2,7 +2,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::ast::{Expr, Literal, OrderSpec, SortDirection};
+use crate::ast::{Expr, Literal, OrderSpec, SortDirection, Target};
 use crate::error::QueryError;
 
 use super::Executor;
@@ -26,7 +26,7 @@ fn find_column(columns: &[String], name: &str) -> Option<usize> {
         return Some(i);
     }
     // `to_lowercase`, not `eq_ignore_ascii_case`: the headers were produced by
-    // Unicode `to_lowercase` in `expr_to_name` and the alias path, so an
+    // Unicode `to_lowercase` in `target_header` and the alias path, so an
     // ASCII-only comparison here would disagree with them. `SELECT date AS
     // DÄTE ORDER BY DÄTE` heads the result `däte` and then failed to find it
     // (#2164 review).
@@ -39,6 +39,9 @@ impl Executor<'_> {
         &self,
         result: &mut QueryResult,
         order_by: &[OrderSpec],
+        // The SELECT targets, which an ORDER BY expression resolves to by
+        // expression (`order_by_name`), not by its spelling (#3558).
+        targets: &[Target],
         // Number of user-visible SELECT columns. `result.columns` may have
         // trailing hidden ORDER BY columns appended (stripped after sorting),
         // so positional ordinals must be range-checked against this, not
@@ -83,7 +86,7 @@ impl Executor<'_> {
                     // an `abs(number + 1)` header. `abs(number)` worked, which
                     // is why the bug hid here -- an argument has to be compound
                     // before the two spellings part company (#2177 review).
-                    let expr_str = crate::ast::header_name(&spec.expr);
+                    let expr_str = self.order_by_name(&spec.expr, targets);
                     find_column(&result.columns, &func.name)
                         .or_else(|| find_column(&result.columns, &expr_str))
                         .ok_or_else(|| {
@@ -105,7 +108,11 @@ impl Executor<'_> {
                     //
                     // `find_column`'s case-insensitive fallback cannot bridge it:
                     // the two spellings differ by punctuation, not case.
-                    let expr_str = crate::ast::header_name(&spec.expr);
+                    //
+                    // The name is the header of the target holding the same
+                    // expression when there is one, which is the query's own
+                    // text (`SELECT number*2 ORDER BY number * 2`, #3558).
+                    let expr_str = self.order_by_name(&spec.expr, targets);
                     find_column(&result.columns, &expr_str).ok_or_else(|| {
                         QueryError::Evaluation(format!(
                             "ORDER BY expression not found in SELECT: {expr_str}"
@@ -249,6 +256,7 @@ impl Executor<'_> {
         result: &QueryResult,
         pivot_exprs: &[Expr],
         group_by: &Option<Vec<Expr>>,
+        targets: &[Target],
         ordered: bool,
     ) -> Result<QueryResult, QueryError> {
         // The parser uses `at_least(1)` for the PIVOT BY clause and
@@ -278,8 +286,8 @@ impl Executor<'_> {
         // the SECOND column's distinct values become the new columns (matching
         // beanquery — previously these two roles were reversed, which inverted
         // the output axes).
-        let key_col_idx = self.find_pivot_column(result, &pivot_exprs[0])?;
-        let pivot_value_col_idx = self.find_pivot_column(result, &pivot_exprs[1])?;
+        let key_col_idx = self.find_pivot_column(result, &pivot_exprs[0], targets)?;
+        let pivot_value_col_idx = self.find_pivot_column(result, &pivot_exprs[1], targets)?;
 
         // Validation #3: the two columns must differ.
         if pivot_value_col_idx == key_col_idx {
@@ -291,7 +299,7 @@ impl Executor<'_> {
         // result column index and check membership.
         let pivot_in_group_by = gb
             .iter()
-            .filter_map(|expr| self.find_pivot_column(result, expr).ok())
+            .filter_map(|expr| self.find_pivot_column(result, expr, targets).ok())
             .any(|idx| idx == pivot_value_col_idx);
         if !pivot_in_group_by {
             return Err(QueryError::PivotSecondNotInGroupBy);
@@ -476,6 +484,7 @@ impl Executor<'_> {
         &self,
         result: &QueryResult,
         pivot_expr: &Expr,
+        targets: &[Target],
     ) -> Result<usize, QueryError> {
         match pivot_expr {
             Expr::Column(name) => {
@@ -526,7 +535,7 @@ impl Executor<'_> {
                 // would silently be skipped from the membership check
                 // — misreporting `PivotSecondNotInGroupBy` for valid
                 // queries (Copilot review on PR #1037).
-                let expr_str = pivot_expr.to_string();
+                let expr_str = self.order_by_name(pivot_expr, targets);
                 let upper_func = func.name.to_uppercase();
                 result
                     .columns
@@ -544,7 +553,9 @@ impl Executor<'_> {
                 // etc.) try the full expression string against column
                 // names — matches the hidden-column alias convention
                 // used by `find_hidden_order_by_targets`.
-                let expr_str = pivot_expr.to_string();
+                // A target holding the same expression is found by its
+                // header, the query's text, as ORDER BY finds it (#3558).
+                let expr_str = self.order_by_name(pivot_expr, targets);
                 find_column(&result.columns, &expr_str).ok_or_else(|| {
                     QueryError::Evaluation(format!(
                         "PIVOT BY expression '{expr_str}' not found in SELECT"

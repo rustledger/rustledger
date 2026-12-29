@@ -433,17 +433,20 @@ pub fn strip_comments(source: &str) -> Result<std::borrow::Cow<'_, str>, ParseEr
 /// internal nesting limits (rejected up front to bound parse time and stack
 /// depth).
 pub fn parse(source: &str) -> Result<Query, ParseError> {
+    let original = source;
     let stripped = strip_comments(source)?;
     let source = stripped.as_ref();
     if let Some(error) = nesting_error(source) {
         return Err(error);
     }
-    parse_checked(source)
+    parse_checked(source, original)
 }
 
-/// The grammar proper, on input [`nesting_error`] has passed.
-fn parse_checked(source: &str) -> Result<Query, ParseError> {
-    let mut input = Input::new(source);
+/// The grammar proper, on input [`nesting_error`] has passed: `source` with
+/// its comments blanked, and `original`, the query as written, which the
+/// target headers are cut from (the two have the same offsets).
+fn parse_checked(source: &str, original: &str) -> Result<Query, ParseError> {
+    let mut input = Input::with_original(source, original);
     let result: Result<Query, ()> = (|| {
         let query = input.query()?;
         input.ws();
@@ -1799,7 +1802,7 @@ mod tests {
                     if nesting_error(source).is_some() {
                         return false;
                     }
-                    parse_checked(source).is_ok()
+                    parse_checked(source, source).is_ok()
                 })
                 .expect("spawn parse thread")
                 .join()
@@ -2090,7 +2093,10 @@ mod tests {
         ] {
             for (via, result) in [
                 ("parse", on_stack(SMALL_STACK, || parse(&query))),
-                ("grammar", on_stack(SMALL_STACK, || parse_checked(&query))),
+                (
+                    "grammar",
+                    on_stack(SMALL_STACK, || parse_checked(&query, &query)),
+                ),
             ] {
                 let err = result.expect_err("nesting past the limit");
                 assert!(

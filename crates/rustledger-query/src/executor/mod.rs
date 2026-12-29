@@ -1063,6 +1063,18 @@ impl<'a> Executor<'a> {
     /// `location` columns: prefer the posting's own location, falling back to
     /// the enclosing directive's (for synthesized postings or when no source
     /// map is present).
+    ///
+    /// Deliberate difference from bean-query (#3495): for a posting a plugin
+    /// created (`currency_accounts`' neutralizing legs, say), bean-query reads
+    /// the metadata the plugin left on the posting, usually none, so its
+    /// `lineno`, `filename`, `location`, `meta('lineno')` and even
+    /// `any_meta('lineno')` are NULL. rledger gives such a posting the
+    /// transaction's location (#1510), which says where the row came from.
+    /// Registered in `KNOWN_RUST_DIVERGENCES` in `scripts/compat-bql-test.py`
+    /// (#3489) and listed as Q-26 in `docs/reference/compatibility.md`; pinned
+    /// by `crates/rustledger-query/tests/plugin_posting_location.rs`. The
+    /// `#postings` table repeats this fallback in `system_tables.rs`, with a
+    /// comment naming this one; the test covers both sources.
     pub(super) fn resolved_source_location(&self, ctx: &PostingContext) -> Option<SourceLocation> {
         self.posting_source_location(ctx).or_else(|| {
             ctx.directive_index

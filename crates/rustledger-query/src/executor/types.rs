@@ -8,10 +8,13 @@ use rust_decimal::Decimal;
 use rustledger_core::{Amount, Inventory, MetaValue, Metadata, NaiveDate, Position, Transaction};
 
 /// Source location information for a directive.
+///
+/// Cheap to clone: the filename is shared by every location in the same
+/// source file (built once per file, #3548), not copied per directive.
 #[derive(Debug, Clone)]
 pub struct SourceLocation {
-    /// File path.
-    pub filename: String,
+    /// File path, as the source map displays it.
+    pub filename: std::sync::Arc<str>,
     /// Line number (1-based).
     pub lineno: usize,
 }

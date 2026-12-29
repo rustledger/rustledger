@@ -592,8 +592,8 @@ impl Executor<'_> {
             "entry" => {
                 let entry_loc = ctx
                     .directive_index
-                    .and_then(|i| self.get_source_location(i).cloned());
-                Ok(Self::entry_object(&ctx.transaction, entry_loc.as_ref()))
+                    .and_then(|i| self.get_source_location(i));
+                Ok(Self::entry_object(&ctx.transaction, entry_loc))
             }
             // type - directive type. bean-query lowercases it (`transaction`),
             // and the `#postings` table already emits lowercase; the default

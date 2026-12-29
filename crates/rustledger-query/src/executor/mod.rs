@@ -303,22 +303,40 @@ pub fn spanned_from_parts(
 /// beancount's plugin metadata does (#2825). A synthesized id, or one the map
 /// does not know (an entry an embedder handed in), has no location: its
 /// source columns read NULL.
-fn location_in(source_map: &SourceMap, file_id: u16, span_start: usize) -> Option<SourceLocation> {
+///
+/// `file_names` is [`file_names_of`] for `source_map`: a source file's name
+/// is shared by every location in it rather than built per lookup (#3548).
+fn location_in(
+    source_map: &SourceMap,
+    file_names: &[Arc<str>],
+    file_id: u16,
+    span_start: usize,
+) -> Option<SourceLocation> {
     if file_id == rustledger_core::SYNTHESIZED_FILE_ID {
         return None;
     }
     if let Some(file) = source_map.get(file_id as usize) {
         let (line, _) = file.line_col(span_start);
         return Some(SourceLocation {
-            filename: file.display_path().display().to_string(),
+            filename: Arc::clone(file_names.get(file_id as usize)?),
             lineno: line,
         });
     }
     let (name, line) = source_map.placeholder(file_id)?;
     Some(SourceLocation {
-        filename: name.display().to_string(),
+        filename: name.display().to_string().into(),
         lineno: line as usize,
     })
+}
+
+/// The displayed name of every file in `source_map`, indexed by file id:
+/// the `filename` of a location in that file ([`location_in`]).
+fn file_names_of(source_map: &SourceMap) -> Vec<Arc<str>> {
+    source_map
+        .files()
+        .iter()
+        .map(|file| file.display_path().display().to_string().into())
+        .collect()
 }
 
 /// Key discrepancies by source where unambiguous and retain the former
@@ -408,6 +426,9 @@ pub struct Executor<'a> {
     /// lookup per directive, which a query that reads no location paid for
     /// nothing. Never filled without a source map.
     source_locations: std::sync::OnceLock<Vec<Option<SourceLocation>>>,
+    /// The displayed name of each source file, by file id, built on first use
+    /// ([`Self::file_names`]); every [`SourceLocation`] in a file shares it.
+    file_names: std::sync::OnceLock<Vec<Arc<str>>>,
     /// The source map, kept so per-posting source locations (the `lineno` /
     /// `filename` / `location` columns on posting rows) can be resolved from
     /// each posting's own span, not just the enclosing directive's.
@@ -827,6 +848,7 @@ impl<'a> Executor<'a> {
             account_info,
             commodity_meta,
             source_locations: std::sync::OnceLock::new(),
+            file_names: std::sync::OnceLock::new(),
             source_map: None,
             tables: CreatedTables::default(),
             balance_discrepancies: DiscrepancyMap::default(),
@@ -950,6 +972,7 @@ impl<'a> Executor<'a> {
             account_info,
             commodity_meta,
             source_locations: std::sync::OnceLock::new(),
+            file_names: std::sync::OnceLock::new(),
             source_map: Some(source_map),
             tables: CreatedTables::default(),
             balance_discrepancies: DiscrepancyMap::default(),
@@ -1016,9 +1039,17 @@ impl<'a> Executor<'a> {
         };
         self.source_locations
             .get_or_init(|| {
+                let file_names = self.file_names(source_map);
                 spanned
                     .iter()
-                    .map(|spanned| location_in(source_map, spanned.file_id, spanned.span.start()))
+                    .map(|spanned| {
+                        location_in(
+                            source_map,
+                            file_names,
+                            spanned.file_id,
+                            spanned.span.start(),
+                        )
+                    })
                     .collect()
             })
             .get(directive_index)
@@ -1047,7 +1078,13 @@ impl<'a> Executor<'a> {
         file_id: u16,
         span_start: usize,
     ) -> Option<SourceLocation> {
-        location_in(self.source_map?, file_id, span_start)
+        let source_map = self.source_map?;
+        location_in(source_map, self.file_names(source_map), file_id, span_start)
+    }
+
+    /// [`file_names_of`] the source map, built once per executor.
+    fn file_names(&self, source_map: &SourceMap) -> &[Arc<str>] {
+        self.file_names.get_or_init(|| file_names_of(source_map))
     }
 
     /// Resolve a posting's OWN source location from its span, rather than the
@@ -1073,8 +1110,8 @@ impl<'a> Executor<'a> {
     /// Registered in `KNOWN_RUST_DIVERGENCES` in `scripts/compat-bql-test.py`
     /// (#3489) and listed as Q-26 in `docs/reference/compatibility.md`; pinned
     /// by `crates/rustledger-query/tests/plugin_posting_location.rs`. The
-    /// `#postings` table repeats this fallback in `system_tables.rs`, with a
-    /// comment naming this one; the test covers both sources.
+    /// `#postings` table calls this too, so both sources answer alike; the
+    /// test covers both.
     pub(super) fn resolved_source_location(&self, ctx: &PostingContext) -> Option<SourceLocation> {
         self.posting_source_location(ctx).or_else(|| {
             ctx.directive_index

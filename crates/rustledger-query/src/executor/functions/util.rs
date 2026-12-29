@@ -50,16 +50,30 @@ impl Executor<'_> {
         // beanquery exposes `filename`/`lineno` as members of a posting's /
         // entry's metadata. Resolve them per scope: posting metadata carries
         // the POSTING's location, entry metadata the enclosing directive's.
-        let posting_loc = self.resolved_source_location(ctx);
-        let entry_loc = ctx
-            .directive_index
-            .and_then(|i| self.get_source_location(i).cloned());
+        // Only those two keys read a location, so no other key resolves one
+        // (#3548).
+        let reads_location = Self::is_location_meta_key(&key);
+        let posting_loc = || {
+            if reads_location {
+                self.resolved_source_location(ctx)
+            } else {
+                None
+            }
+        };
+        let entry_loc = if reads_location {
+            ctx.directive_index
+                .and_then(|i| self.get_source_location(i))
+        } else {
+            None
+        };
 
         let meta_value = match name {
-            "META" | "POSTING_META" => Self::meta_lookup(&posting.meta, posting_loc.as_ref(), &key),
-            "ENTRY_META" => Self::meta_lookup(&ctx.transaction.meta, entry_loc.as_ref(), &key),
-            "ANY_META" => Self::meta_lookup(&posting.meta, posting_loc.as_ref(), &key)
-                .or_else(|| Self::meta_lookup(&ctx.transaction.meta, entry_loc.as_ref(), &key)),
+            "META" | "POSTING_META" => {
+                Self::meta_lookup(&posting.meta, posting_loc().as_ref(), &key)
+            }
+            "ENTRY_META" => Self::meta_lookup(&ctx.transaction.meta, entry_loc, &key),
+            "ANY_META" => Self::meta_lookup(&posting.meta, posting_loc().as_ref(), &key)
+                .or_else(|| Self::meta_lookup(&ctx.transaction.meta, entry_loc, &key)),
             _ => unreachable!(),
         };
 
@@ -74,7 +88,7 @@ impl Executor<'_> {
     fn source_location_meta_key(loc: Option<&SourceLocation>, key: &str) -> Option<MetaValue> {
         let loc = loc?;
         match key {
-            "filename" => Some(MetaValue::String(loc.filename.clone())),
+            "filename" => Some(MetaValue::String(loc.filename.to_string())),
             // beanquery's lineno is an integer; emit a true `Int` (the `lineno`
             // column is also `Integer`). Falls back to `Number` only on the
             // practically-impossible case of a line number exceeding i64.
@@ -86,9 +100,15 @@ impl Executor<'_> {
         }
     }
 
+    /// Whether `key` is one of the metadata keys
+    /// [`Self::source_location_meta_key`] answers from a location.
+    fn is_location_meta_key(key: &str) -> bool {
+        matches!(key, "filename" | "lineno")
+    }
+
     /// The synthetic `filename` source-location column value.
     pub(crate) fn source_filename_value(loc: Option<&SourceLocation>) -> Value {
-        loc.map_or(Value::Null, |l| Value::String(l.filename.clone()))
+        loc.map_or(Value::Null, |l| Value::String(l.filename.to_string()))
     }
 
     /// The line number as an `i64`, saturating to `i64::MAX` only on the
@@ -321,7 +341,7 @@ mod tests {
 
     fn loc(lineno: usize) -> SourceLocation {
         SourceLocation {
-            filename: "f.bean".to_string(),
+            filename: "f.bean".into(),
             lineno,
         }
     }

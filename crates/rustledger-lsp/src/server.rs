@@ -82,6 +82,7 @@ impl Server {
             workspace_roots(&self.init_params),
             self.config.root_scan_limits,
             self.position_encoding,
+            self.init_params.capabilities,
         );
 
         tracing::info!("Server shutdown complete (exit code {code})");

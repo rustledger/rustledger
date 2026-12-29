@@ -117,6 +117,11 @@ pub struct SourceFile {
     pub id: usize,
     /// Path to the file: its identity, symlinks resolved on disk (see
     /// [`crate::FileSystem::normalize`]). Two includes of one file share it.
+    ///
+    /// For identity only: include cycles, duplicate includes, path security,
+    /// matching the file an editor has open. A path shown to anyone (an error
+    /// location, BQL's `filename`, the `filename` metadata a plugin sees, an
+    /// embedder's file list) is [`Self::display_path`] (#3494).
     pub path: PathBuf,
     /// The path the file was opened by: absolute, `.` and `..` collapsed
     /// textually, symlinks NOT resolved (see
@@ -327,6 +332,24 @@ impl SourceFile {
             char_marks: std::sync::OnceLock::new(),
             text_retained: true,
         }
+    }
+
+    /// The path to show for this file wherever a path leaves the program:
+    /// error locations, BQL's `filename` column and `meta('filename')`, the
+    /// `filename` metadata plugins see, embedders' file lists.
+    ///
+    /// The path it was opened by ([`Self::opened_path`]), symlinks kept, as
+    /// beancount shows it: beancount builds every path by joining an include
+    /// onto its includer's path and never resolves a symlink, so `bean-check`
+    /// and bean-query name a ledger opened as `link.beancount` by that name,
+    /// and a file included through a symlinked directory by the path through
+    /// it (#3494). Identity stays on [`Self::path`].
+    ///
+    /// The one place that decision is made: every surface that shows a path
+    /// asks here rather than choosing a field itself.
+    #[must_use]
+    pub fn display_path(&self) -> &Path {
+        &self.opened_path
     }
 
     /// The directory relative paths in this file resolve against: the parent
@@ -759,10 +782,21 @@ impl SourceMap {
         self.files.get(id)
     }
 
-    /// Get a file by path.
+    /// Get a file by path: the path it is shown by
+    /// ([`SourceFile::display_path`]) or its identity ([`SourceFile::path`]).
+    ///
+    /// Both, because a path handed back to the loader can be either: a
+    /// plugin, an error location or an embedder returns the displayed path it
+    /// was given, while a caller that resolved symlinks itself has the
+    /// identity. The two cannot name different files: a file's displayed path
+    /// resolves to its identity, so a displayed path equal to another file's
+    /// identity names that same file.
     #[must_use]
     pub fn get_by_path(&self, path: &std::path::Path) -> Option<&SourceFile> {
-        self.files.iter().find(|f| f.path == path)
+        self.files
+            .iter()
+            .find(|f| f.display_path() == path)
+            .or_else(|| self.files.iter().find(|f| f.path == path))
     }
 
     /// Get all files.
@@ -873,7 +907,7 @@ impl SourceMap {
         };
         let (line, column) = file.line_col(offset);
         Some(crate::ErrorLocation {
-            file: file.path.clone(),
+            file: file.display_path().to_path_buf(),
             line,
             column,
         })
@@ -884,7 +918,7 @@ impl SourceMap {
     pub fn format_span(&self, file_id: usize, span: &Span) -> String {
         if let Some(file) = self.get(file_id) {
             let (line, col) = file.line_col(span.start());
-            format!("{}:{}:{}", file.path.display(), line, col)
+            format!("{}:{}:{}", file.display_path().display(), line, col)
         } else {
             format!("?:{}..{}", span.start(), span.end())
         }
@@ -894,6 +928,39 @@ impl SourceMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3494: a file opened through a symlink is shown by the path it was
+    /// opened by, in every location the map renders, and found by either path.
+    #[test]
+    fn test_display_path_is_the_opened_path_and_both_paths_find_the_file() {
+        let mut sm = SourceMap::new();
+        let other = sm.add_file(PathBuf::from("/l/other.beancount"), "x\n".into());
+        let id = sm.add_opened_file(
+            PathBuf::from("/real/main.beancount"),
+            PathBuf::from("/l/link.beancount"),
+            "a\nb\n".into(),
+        );
+        let file = sm.get(id).unwrap();
+        assert_eq!(file.display_path(), Path::new("/l/link.beancount"));
+
+        let at = sm.locate(id as u16, 2).expect("located");
+        assert_eq!(at.file, PathBuf::from("/l/link.beancount"));
+        assert_eq!((at.line, at.column), (2, 1));
+        assert_eq!(
+            sm.format_span(id, &Span::new(2, 3)),
+            "/l/link.beancount:2:1"
+        );
+
+        for path in ["/l/link.beancount", "/real/main.beancount"] {
+            assert_eq!(sm.get_by_path(Path::new(path)).map(|f| f.id), Some(id));
+        }
+        assert_eq!(
+            sm.get_by_path(Path::new("/l/other.beancount"))
+                .map(|f| f.id),
+            Some(other)
+        );
+        assert!(sm.get_by_path(Path::new("/real/other.beancount")).is_none());
+    }
 
     /// #2713: a placeholder location gets an id in the reserved range, one
     /// id per `(name, line)`, that resolves back to its name and line and is

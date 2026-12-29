@@ -330,14 +330,14 @@ fn padding_site(
                 };
                 (PathBuf::from(format!("<unlocated balance {what}>")), 0)
             },
-            |source| (source.path.clone(), balance.span.start()),
+            |source| (source.display_path().to_path_buf(), balance.span.start()),
         );
         Site {
             key: (
-                (pad_source.path.clone(), pad.span.start()),
+                (pad_source.display_path().to_path_buf(), pad.span.start()),
                 Some(balance_key),
             ),
-            file: pad_source.path.display().to_string(),
+            file: pad_source.display_path().display().to_string(),
             line,
             unidentified: None,
             padding: true,

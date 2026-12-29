@@ -158,7 +158,7 @@ pub fn run_with_writer<W: std::io::Write>(
                     if let Some(file) = result.source_map.get(spanned.file_id as usize) {
                         let (line, _col) = file.line_col(spanned.span.start());
                         (
-                            Some(file.path.to_string_lossy().into_owned()),
+                            Some(file.display_path().to_string_lossy().into_owned()),
                             u32::try_from(line).ok(),
                         )
                     } else {

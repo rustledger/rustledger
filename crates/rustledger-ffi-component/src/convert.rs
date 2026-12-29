@@ -2186,11 +2186,13 @@ fn spans_from_lines(
     source_map: &rustledger_loader::SourceMap,
     placeholders: &std::collections::HashSet<(String, u32)>,
 ) -> Vec<(rustledger_core::Span, u16)> {
+    // Keyed as the session's files are named: by each file's displayed path,
+    // which is what the load recorded for its directives (#3494).
     let ids: std::collections::HashMap<String, usize> = source_map
         .files()
         .iter()
         .enumerate()
-        .map(|(id, f)| (f.path.display().to_string(), id))
+        .map(|(id, f)| (f.display_path().display().to_string(), id))
         .collect();
     lines
         .iter()

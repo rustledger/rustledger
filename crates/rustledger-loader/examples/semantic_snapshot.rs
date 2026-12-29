@@ -169,7 +169,7 @@ impl Ctx<'_> {
         self.source_map
             .get(file_id as usize)
             .map_or((String::new(), 0), |f| {
-                (self.paths.rel(&f.path), f.line_col(offset).0)
+                (self.paths.rel(f.display_path()), f.line_col(offset).0)
             })
     }
 
@@ -184,7 +184,7 @@ impl Ctx<'_> {
         } else {
             self.source_map
                 .get(file_id as usize)
-                .and_then(|f| f.path.parent().map(|dir| dir.join(path)))
+                .map(|f| f.dir().join(path))
                 .unwrap_or_else(|| path.to_path_buf())
         };
         let mut folded = PathBuf::new();

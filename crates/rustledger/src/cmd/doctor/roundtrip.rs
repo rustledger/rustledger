@@ -80,14 +80,10 @@ pub(super) fn cmd_roundtrip<W: Write>(file: &PathBuf, writer: &mut W) -> Result<
         files.len()
     )?;
 
-    // Precompute the canonical parent of the entry file once; the per-
-    // file loop calls `relative_path` N times and recomputing
-    // canonicalize() on every call is O(N) syscalls.
-    let entry_parent: Option<PathBuf> = file
-        .canonicalize()
-        .ok()
-        .and_then(|c| c.parent().map(Path::to_path_buf));
-    let entry_parent = entry_parent.as_deref();
+    // The entry file's directory as the files' paths are shown
+    // (`SourceFile::display_path`: symlinks kept, #3494), so each file is
+    // named relative to it.
+    let entry_parent = files.first().and_then(|f| f.display_path().parent());
 
     let mut all_stable = true;
     let mut total_directives = 0usize;
@@ -108,7 +104,7 @@ pub(super) fn cmd_roundtrip<W: Write>(file: &PathBuf, writer: &mut W) -> Result<
             writeln!(
                 writer,
                 "  [{}] {} parse error(s) — skipping",
-                relative_path(&sf.path, entry_parent),
+                relative_path(sf.display_path(), entry_parent),
                 parse_result.errors.len()
             )?;
             all_stable = false;
@@ -131,14 +127,14 @@ pub(super) fn cmd_roundtrip<W: Write>(file: &PathBuf, writer: &mut W) -> Result<
             writeln!(
                 writer,
                 "  [stable]   {} ({} directives)",
-                relative_path(&sf.path, entry_parent),
+                relative_path(sf.display_path(), entry_parent),
                 parse_result.directives.len()
             )?;
         } else if reparsed.errors.is_empty() && reparsed_count == parse_result.directives.len() {
             writeln!(
                 writer,
                 "  [reflow]   {} ({} directives) — bytes change but structure preserved",
-                relative_path(&sf.path, entry_parent),
+                relative_path(sf.display_path(), entry_parent),
                 parse_result.directives.len()
             )?;
             all_stable = false;
@@ -146,7 +142,7 @@ pub(super) fn cmd_roundtrip<W: Write>(file: &PathBuf, writer: &mut W) -> Result<
             writeln!(
                 writer,
                 "  [MISMATCH] {} — original {} directives, re-parse {} directives, {} errors",
-                relative_path(&sf.path, entry_parent),
+                relative_path(sf.display_path(), entry_parent),
                 parse_result.directives.len(),
                 reparsed_count,
                 reparsed.errors.len()

@@ -4304,3 +4304,128 @@ fn test_load_raw_file_ids_on_directives_and_postings() {
         ]
     );
 }
+
+// ============================================================================
+// Paths shown for a file reached through a symlink (#3494)
+// ============================================================================
+
+/// #3494: every path the loader shows names a file by the path it was opened
+/// by, as beancount names it, never by the symlink's target that is its
+/// identity. `main.beancount` links to `real/main.beancount`, and `d` links to
+/// `realdir`: the entry file includes `d/inc.beancount` (a parse error, an
+/// option only the top-level file may set, and an include back to the entry
+/// file through `..`, a cycle), then `realdir/inc.beancount`, the same file
+/// again by its physical path (a duplicate).
+///
+/// Identity still decides what is the same file: the cycle and the duplicate
+/// are both found through the symlinks.
+#[cfg(unix)]
+#[test]
+fn test_load_errors_name_files_by_the_path_they_were_opened_by() {
+    use rustledger_loader::{LoadOptions, load};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("real")).unwrap();
+    std::fs::create_dir_all(root.join("realdir")).unwrap();
+    std::fs::write(
+        root.join("real/main.beancount"),
+        "include \"d/inc.beancount\"\n\
+         include \"realdir/inc.beancount\"\n\
+         2024-01-01 open Assets:A\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("realdir/inc.beancount"),
+        "option \"title\" \"T\"\n\
+         include \"../main.beancount\"\n\
+         2024-01-02 bogus\n",
+    )
+    .unwrap();
+    let link = root.join("main.beancount");
+    std::os::unix::fs::symlink(root.join("real/main.beancount"), &link).unwrap();
+    std::os::unix::fs::symlink(root.join("realdir"), root.join("d")).unwrap();
+    let inc = root.join("d/inc.beancount");
+    let shown = |p: &Path| p.display().to_string();
+
+    let raw = Loader::new().load(&link).expect("load");
+    let parse_path = raw.errors.iter().find_map(|e| match e {
+        LoadError::ParseErrors { path, .. } => Some(path.clone()),
+        _ => None,
+    });
+    assert_eq!(parse_path.as_deref(), Some(inc.as_path()));
+    let parse_failure = raw
+        .errors
+        .iter()
+        .find(|e| matches!(e, LoadError::ParseErrors { .. }))
+        .expect("a parse error");
+    let parse_at: Vec<_> =
+        rustledger_loader::parse_errors_to_ledger_errors(parse_failure, &raw.source_map)
+            .into_iter()
+            .map(|e| e.location.map(|at| (at.file, at.line)))
+            .collect();
+    assert_eq!(
+        parse_at,
+        [Some((inc.clone(), 3))],
+        "the parse error is at d/inc.beancount:3"
+    );
+    let cycle = raw.errors.iter().find_map(|e| match e {
+        LoadError::IncludeCycle { cycle, .. } => Some(cycle.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        cycle,
+        Some(vec![shown(&link), shown(&inc), shown(&link)]),
+        "the cycle is found through the symlinks and named as opened"
+    );
+    let duplicate = raw.errors.iter().find_map(|e| match e {
+        LoadError::DuplicateInclude { path } => Some(path.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        duplicate,
+        Some(shown(&root.join("realdir/inc.beancount"))),
+        "the duplicate is found through the symlink and named as reached"
+    );
+
+    let ledger = load(&link, &LoadOptions::default()).expect("load");
+    let mut located: Vec<(String, std::path::PathBuf, usize)> = ledger
+        .errors
+        .iter()
+        .filter_map(|e| {
+            let at = e.location.as_ref()?;
+            Some((e.code.clone(), at.file.clone(), at.line))
+        })
+        .chain(ledger.options.warnings.iter().filter_map(|w| {
+            let site = w.site.as_ref()?;
+            Some((w.code.to_string(), site.file.clone().into(), site.line))
+        }))
+        .collect();
+    located.sort();
+    located.dedup();
+    assert!(
+        located.iter().any(|(code, file, line)| code == "E0004"
+            && *file == root.join("realdir/inc.beancount")
+            && *line == 1),
+        "the duplicate is at the file as reached: {located:?}"
+    );
+    assert!(
+        located
+            .iter()
+            .any(|(code, file, line)| code == "E7009" && *file == inc && *line == 1),
+        "the option is at d/inc.beancount:1: {located:?}"
+    );
+    assert!(
+        located
+            .iter()
+            .any(|(code, file, line)| code == "E0002" && *file == inc && *line == 2),
+        "the cycle is at its include in d/inc.beancount: {located:?}"
+    );
+    for (code, file, _) in &located {
+        assert!(
+            *file == link || *file == inc || *file == root.join("realdir/inc.beancount"),
+            "{code} is located by a path the ledger was not opened by: {}",
+            file.display()
+        );
+    }
+}

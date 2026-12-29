@@ -2259,7 +2259,10 @@ fn dispatch_plugins(
         .map_or_else(|| std::path::Path::new("."), crate::SourceFile::dir);
     // The main file as errors name it, where each found document is placed
     // (line 0), as beancount places it (#2713).
-    let main_file = source_map.files().first().map(|f| f.path.as_path());
+    let main_file = source_map
+        .files()
+        .first()
+        .map(crate::SourceFile::display_path);
 
     // Access the process-wide registry singleton. The registry is
     // immutable and stateless, so the same instance services every
@@ -2612,7 +2615,10 @@ fn build_wrappers(
         .map(|spanned| {
             let (filename, lineno) = if let Some(file) = source_map.get(spanned.file_id as usize) {
                 let (line, _col) = file.line_col(spanned.span.start());
-                (Some(file.path.display().to_string()), Some(line as u32))
+                (
+                    Some(file.display_path().display().to_string()),
+                    Some(line as u32),
+                )
             } else if let Some((name, line)) = source_map.placeholder(spanned.file_id) {
                 // A later plugin sees the placeholder location an earlier
                 // one gave, as beancount's next plugin sees its meta (#2713).
@@ -2712,7 +2718,7 @@ pub fn plugin_error_to_ledger_error(
                         rustledger_plugin::escape_untrusted_line(file).into_owned(),
                     )
                 },
-                |f| f.path.clone(),
+                |f| f.display_path().to_path_buf(),
             );
         ledger_err = ledger_err.with_location(ErrorLocation {
             file: resolved_path,
@@ -2777,7 +2783,7 @@ pub fn parse_errors_to_ledger_errors(
                 let (line, column) = file.line_col(e.span.start());
                 err = err
                     .with_location(ErrorLocation {
-                        file: file.path.clone(),
+                        file: file.display_path().to_path_buf(),
                         line,
                         column,
                     })
@@ -4386,5 +4392,35 @@ mod source_lines_tests {
         assert_eq!(lone.position(0, 2), SourcePosition::new(2, 1));
         map.drop_text();
         assert_eq!(source_lines(&map).text(0, 0..1), None);
+    }
+}
+
+#[cfg(all(test, feature = "plugins"))]
+mod plugin_location_tests {
+    use super::build_wrappers;
+    use crate::SourceMap;
+    use rustledger_core::{Directive, Open, Span, Spanned};
+    use std::path::PathBuf;
+
+    /// #3494: a plugin sees a directive's `filename` as the path its file was
+    /// opened by (`SourceFile::display_path`), as beancount's plugins see it,
+    /// not the symlink's target the file's identity resolves to.
+    #[test]
+    fn test_build_wrappers_names_the_opened_path() {
+        let mut map = SourceMap::new();
+        let id = map.add_opened_file(
+            PathBuf::from("/real/main.beancount"),
+            PathBuf::from("/l/link.beancount"),
+            "\n2024-01-01 open Assets:A\n".into(),
+        );
+        let date = rustledger_core::naive_date(2024, 1, 1).unwrap();
+        let open = Spanned::new(
+            Directive::Open(Open::new(date, "Assets:A")),
+            Span::new(1, 1),
+        )
+        .with_file_id(id);
+        let wrappers = build_wrappers(&[open], &map);
+        assert_eq!(wrappers[0].filename.as_deref(), Some("/l/link.beancount"));
+        assert_eq!(wrappers[0].lineno, Some(2));
     }
 }

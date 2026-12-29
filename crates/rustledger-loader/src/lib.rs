@@ -304,6 +304,17 @@ impl LoadError {
         }
     }
 
+    /// This error with the file it could not read or decrypt named by
+    /// `opened`, the path the file was opened by, rather than by the identity
+    /// the read was given: an error shows a file as
+    /// [`SourceFile::display_path`] does (#3494).
+    fn shown_at(mut self, opened: &Path) -> Self {
+        if let Self::Io { path, .. } | Self::Decryption { path, .. } = &mut self {
+            opened.clone_into(path);
+        }
+        self
+    }
+
     /// A suggested fix for this error, where there is one.
     #[must_use]
     pub const fn hint(&self) -> Option<&'static str> {
@@ -767,8 +778,10 @@ pub struct Loader {
     /// Files that have been loaded (for cycle detection), with their file
     /// ids (to record an include of one in the source map).
     loaded_files: HashMap<PathBuf, u16>,
-    /// Stack for cycle detection during loading (maintains order for error messages).
-    include_stack: Vec<PathBuf>,
+    /// The files being loaded, outermost first: each one's identity (what
+    /// [`Self::include_stack_set`] holds) and the path it was opened by, which
+    /// a cycle error shows (#3494).
+    include_stack: Vec<(PathBuf, PathBuf)>,
     /// Set for O(1) cycle detection (mirrors `include_stack`).
     include_stack_set: HashSet<PathBuf>,
     /// Root directory for path traversal protection.
@@ -1062,8 +1075,8 @@ impl Loader {
             let cycle: Vec<String> = self
                 .include_stack
                 .iter()
-                .map(|p| p.display().to_string())
-                .chain(std::iter::once(path.display().to_string()))
+                .map(|(_, opened)| opened.display().to_string())
+                .chain(std::iter::once(opened.display().to_string()))
                 .collect();
             // The caller's include loop attaches the site (`at_include`).
             return Err(LoadError::IncludeCycle {
@@ -1077,7 +1090,8 @@ impl Loader {
         // it; record the same and do the same.
         if self.loaded_files.contains_key(&path_buf) {
             errors.push(LoadError::DuplicateInclude {
-                path: path.display().to_string(),
+                // As reached this time, as beancount names it (#3494).
+                path: opened.display().to_string(),
             });
             return Ok(());
         }
@@ -1091,9 +1105,9 @@ impl Loader {
                 // Route decryption through the filesystem so a sandboxed fs (the
                 // WASI component) can delegate to a host capability (#1667); the
                 // default impl shells out to gpg.
-                self.fs.decrypt(path)?
+                self.fs.decrypt(path).map_err(|e| e.shown_at(opened))?
             } else {
-                self.fs.read(path)?
+                self.fs.read(path).map_err(|e| e.shown_at(opened))?
             };
             // The processing pipeline never reads currency/account occurrences
             // (LSP-only); skip collecting them — see `parse_without_occurrences`.
@@ -1121,14 +1135,15 @@ impl Loader {
 
         // Mark as loading (update both stack and set)
         self.include_stack_set.insert(path_buf.clone());
-        self.include_stack.push(path_buf.clone());
+        self.include_stack
+            .push((path_buf.clone(), opened.to_path_buf()));
         self.loaded_files.insert(path_buf.clone(), fid_u16);
 
         // Collect parse errors
         if !result.errors.is_empty() {
             source_map.set_parse_errors(file_id, &result.errors);
             errors.push(LoadError::ParseErrors {
-                path: path.to_path_buf(),
+                path: opened.to_path_buf(),
                 errors: result.errors,
             });
         }
@@ -1149,7 +1164,7 @@ impl Loader {
             // file and line, as beancount's do (#2925), and so does a
             // rejection that refuses queries (`Options::query_refusal`).
             let site = source_map.get(file_id).map(|file| OptionSite {
-                file: file.path.display().to_string(),
+                file: file.display_path().display().to_string(),
                 line: file.line_forward(&mut line_cursor, span.start()),
             });
             options.set_in_file_at(file_id, &key, &value, top_level, site);
@@ -1179,7 +1194,7 @@ impl Loader {
         let base_dir = opened.parent().unwrap_or(Path::new("."));
         for (include_path, span) in &result.includes {
             let include_site = IncludeSite {
-                file: path_buf.clone(),
+                file: opened.to_path_buf(),
                 span: *span,
                 file_id: fid_u16,
             };
@@ -1414,7 +1429,7 @@ impl Loader {
         }
 
         // Pop from stack and set
-        if let Some(popped) = self.include_stack.pop() {
+        if let Some((popped, _)) = self.include_stack.pop() {
             self.include_stack_set.remove(&popped);
         }
 

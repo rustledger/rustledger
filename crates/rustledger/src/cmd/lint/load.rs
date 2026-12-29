@@ -129,7 +129,7 @@ fn find_source<'a>(
     source_map: &'a SourceMap,
     path: &Path,
 ) -> Option<&'a rustledger_loader::SourceFile> {
-    source_map.files().iter().find(|f| f.path == path)
+    source_map.get_by_path(path)
 }
 
 /// Load `path`, load errors and all.
@@ -374,10 +374,10 @@ impl LedgerSites<'_> {
                 .get(&(directive.file_id, directive.span.start()))
                 .is_some_and(|&count| count > 1);
             TransactionSite {
-                key: (source.path.clone(), directive.span.start()),
-                file: source.path.display().to_string(),
+                key: (source.display_path().to_path_buf(), directive.span.start()),
+                file: source.display_path().display().to_string(),
                 line,
-                lines: Some((source.path.clone(), line, last)),
+                lines: Some((source.display_path().to_path_buf(), line, last)),
                 unidentified: shared.then_some(
                     "several transactions share one source location \
                      (a plugin inserted one)",

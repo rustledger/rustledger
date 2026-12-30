@@ -69,43 +69,7 @@ impl Executor<'_> {
         query: &SelectQuery,
         keep_origins: bool,
     ) -> Result<QueryResult, QueryError> {
-        // A `*` argument to anything but `count` (#2880), then aggregates
-        // where bean-query's compiler refuses them (#2827), before any path
-        // runs the query. bean-query resolves a call before it checks where
-        // the call is, so `WHERE sum(*) > 0` names the call.
-        Self::check_star_arguments(query)?;
-        Self::check_aggregate_placement(query)?;
-        // An attribute its structured operand lacks (`entry.naration`, Q-6) and
-        // a comparison between types that cannot be compared (`date =
-        // '2024-03-01'`, #3507), judged against the row source's column types
-        // before any row is read. A created table's columns are typed by its
-        // rows, so none is known there, but its literals still are.
-        //
-        // In bean-query's compile order (`_select`), so a query that trips
-        // two checks fails with the one it reports: the FROM filter, then
-        // each target, its mixed-aggregate refusal right after its own types
-        // (`_compile_targets`, #3573), then WHERE, GROUP BY, HAVING, ORDER
-        // BY and PIVOT BY. `check_group_by_coverage` repeats the mixed check
-        // on the resolved targets; it finds nothing new by then.
-        let columns = super::evaluation::ColumnTypes::of(query.from.as_ref())
-            .unwrap_or(super::evaluation::ColumnTypes::Table(&[]));
-        let check = |exprs: &mut dyn Iterator<Item = &Expr>| {
-            super::evaluation::check_static_types(exprs, &columns)
-        };
-        check(&mut query.from.iter().filter_map(|f| f.filter.as_ref()))?;
-        for target in &query.targets {
-            check(&mut std::iter::once(&target.expr))?;
-            Self::refuse_mixed_target(&target.expr)?;
-        }
-        check(
-            &mut query
-                .where_clause
-                .iter()
-                .chain(query.group_by.iter().flatten())
-                .chain(query.having.iter())
-                .chain(query.order_by.iter().flatten().map(|o| &o.expr))
-                .chain(query.pivot_by.iter().flatten()),
-        )?;
+        Self::check_compile_errors(query)?;
         // Check if we have a subquery
         if let Some(from) = &query.from {
             if let Some(subquery) = &from.subquery {
@@ -422,48 +386,77 @@ impl Executor<'_> {
         reads
     }
 
-    /// Refuse a `*` argument to any function but `count`, in any clause, as
-    /// bean-query 0.2.0's compiler does: its grammar takes `fname '(' '*'
-    /// ')'` for every function, and only `count(*)` has a signature for it,
-    /// so `sum(*)` is `no function matches "sum(*)" name and argument types`.
-    /// rledger ran `sum(*)` and answered one blank row (#2880). A window
-    /// call (an rledger extension) takes `*` only for `count` too.
+    /// The errors bean-query's compiler reports for a `SELECT`, refused
+    /// before any path runs the query, in the order it compiles the clauses
+    /// (`_select`), so a query wrong in two places fails with the error it
+    /// reports there:
+    ///
+    /// 1. the FROM filter: its types ([`super::evaluation::check_static_types`]:
+    ///    an attribute its structured operand lacks, Q-6; a comparison
+    ///    between types that cannot be compared, #3507, #3581; a `*`
+    ///    argument to anything but `count`, #2880), then an aggregate in it;
+    /// 1. each target: its types, then `mixed aggregates and non-aggregates
+    ///    are not allowed` (`_compile_targets`, #3573), then an aggregate of
+    ///    an aggregate;
+    /// 1. WHERE: its types, then an aggregate in it, so `WHERE sum(number) =
+    ///    'x'` names the comparison, as there (#3581);
+    /// 1. each GROUP BY item: its types, then an aggregate it is or names;
+    /// 1. HAVING, ORDER BY and PIVOT BY: their types.
+    ///
+    /// The types are judged against the row source's column types; a
+    /// created table's columns are typed by its rows, so none is known
+    /// there, but its literals still are. `check_group_by_coverage` repeats
+    /// the mixed check on the resolved targets; it finds nothing new by
+    /// then.
     ///
     /// # Errors
     ///
-    /// [`QueryError::UnknownFunction`] naming the call as bean-query does,
-    /// its name lower-cased (`SUM(*)` is `sum(*)`).
-    fn check_star_arguments(query: &SelectQuery) -> Result<(), QueryError> {
-        Self::refuse_star_arguments(Self::clause_exprs(query))
-    }
-
-    /// Every expression of a `SELECT`'s clauses, in the order bean-query
-    /// compiles them: targets, FROM filter, WHERE, GROUP BY, HAVING, PIVOT BY,
-    /// ORDER BY.
-    fn clause_exprs(query: &SelectQuery) -> impl Iterator<Item = &Expr> {
-        query
-            .targets
-            .iter()
-            .map(|t| &t.expr)
-            .chain(query.from.iter().filter_map(|f| f.filter.as_ref()))
-            .chain(query.where_clause.iter())
-            .chain(query.group_by.iter().flatten())
-            .chain(query.having.iter())
-            .chain(query.pivot_by.iter().flatten())
-            .chain(query.order_by.iter().flatten().map(|o| &o.expr))
+    /// The first of these, see [`super::evaluation::check_static_types`],
+    /// [`Self::refuse_mixed_target`] and the aggregate refusals.
+    fn check_compile_errors(query: &SelectQuery) -> Result<(), QueryError> {
+        let columns = super::evaluation::ColumnTypes::of(query.from.as_ref())
+            .unwrap_or(super::evaluation::ColumnTypes::Table(&[]));
+        let check = |exprs: &mut dyn Iterator<Item = &Expr>| {
+            super::evaluation::check_static_types(exprs, &columns)
+        };
+        if let Some(filter) = query.from.as_ref().and_then(|f| f.filter.as_ref()) {
+            check(&mut std::iter::once(filter))?;
+            Self::refuse_aggregate_in(filter, "FROM")?;
+        }
+        for target in &query.targets {
+            check(&mut std::iter::once(&target.expr))?;
+            Self::refuse_mixed_target(&target.expr)?;
+            Self::refuse_aggregate_of_aggregate(&target.expr)?;
+        }
+        if let Some(where_clause) = &query.where_clause {
+            check(&mut std::iter::once(where_clause))?;
+            Self::refuse_aggregate_in(where_clause, "WHERE")?;
+        }
+        for item in query.group_by.iter().flatten() {
+            check(&mut std::iter::once(item))?;
+            Self::refuse_aggregate_group(query, item)?;
+        }
+        check(
+            &mut query
+                .having
+                .iter()
+                .chain(query.order_by.iter().flatten().map(|o| &o.expr))
+                .chain(query.pivot_by.iter().flatten()),
+        )
     }
 
     /// The compile-time checks of a `JOURNAL`, `BALANCES` or `PRINT`
     /// statement's FROM filter and WHERE clause, in the order bean-query
-    /// compiles them (FROM, then WHERE; in each, the calls, then where the
-    /// aggregates are): a `*` argument to anything but `count`
-    /// ([`Self::check_star_arguments`]), and an aggregate, which bean-query
-    /// refuses in both (`aggregates are not allowed in FROM clause`). These
-    /// statements ran neither check, so `BALANCES WHERE sum(*) > 0` and
-    /// `PRINT FROM count(*) = 1` answered (#2880). An attribute its
-    /// structured operand lacks is refused too, and so is a comparison
-    /// between types that cannot be compared, judged against `columns`, the
-    /// columns the filter reads ([`super::evaluation::check_static_types`]).
+    /// compiles them (FROM, then WHERE; in each, its types, then where the
+    /// aggregates are), as [`Self::check_compile_errors`] does for a
+    /// `SELECT`: a `*` argument to anything but `count`, an attribute its
+    /// structured operand lacks and a comparison between types that cannot
+    /// be compared, judged against `columns`, the columns the filter reads
+    /// ([`super::evaluation::check_static_types`]), and an aggregate, which
+    /// bean-query refuses in both (`aggregates are not allowed in FROM
+    /// clause`). These statements ran neither the `*` nor the aggregate
+    /// check, so `BALANCES WHERE sum(*) > 0` and `PRINT FROM count(*) = 1`
+    /// answered (#2880).
     ///
     /// # Errors
     ///
@@ -480,44 +473,13 @@ impl Executor<'_> {
         ];
         for (expr, clause) in clauses {
             let Some(expr) = expr else { continue };
-            Self::refuse_star_arguments(std::iter::once(expr))?;
             super::evaluation::check_static_types(
                 std::iter::once(expr),
                 &super::evaluation::ColumnTypes::Table(columns),
             )?;
-            if Self::is_aggregate_expr(expr) {
-                return Err(QueryError::Aggregation(format!(
-                    "aggregates are not allowed in {clause} clause"
-                )));
-            }
+            Self::refuse_aggregate_in(expr, clause)?;
         }
         Ok(())
-    }
-
-    /// The first call among `exprs` (and the expressions inside them) that
-    /// takes a `*` but is not `count`, refused (see
-    /// [`Self::check_star_arguments`]).
-    fn refuse_star_arguments<'e>(
-        exprs: impl IntoIterator<Item = &'e Expr>,
-    ) -> Result<(), QueryError> {
-        let mut refused = None;
-        let mut note = |expr: &Expr| {
-            let (name, args) = match expr {
-                Expr::Function(call) => (&call.name, &call.args),
-                Expr::Window(call) => (&call.name, &call.args),
-                _ => return,
-            };
-            if refused.is_none()
-                && !name.eq_ignore_ascii_case("count")
-                && args.iter().any(|a| matches!(a, Expr::Wildcard))
-            {
-                refused = Some(format!("{}(*)", name.to_lowercase()));
-            }
-        };
-        for expr in exprs {
-            super::visit_expr(expr, &mut note);
-        }
-        refused.map_or(Ok(()), |call| Err(QueryError::UnknownFunction(call)))
     }
 
     /// Execute a SELECT query that sources from a subquery.

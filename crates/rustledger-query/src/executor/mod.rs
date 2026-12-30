@@ -463,6 +463,7 @@ mod execution;
 mod operators;
 mod quoted_columns;
 mod running_balance;
+mod signatures;
 mod sort;
 mod system_tables;
 mod window;
@@ -4026,34 +4027,58 @@ fn output_references_column(query: &SelectQuery, name: &str) -> bool {
 /// Call `visit` on `expr` and every expression inside it, in the clauses
 /// [`expr_references_column`] walks.
 fn visit_expr<'e>(expr: &'e Expr, visit: &mut impl FnMut(&'e Expr)) {
-    visit(expr);
+    walk_expr(expr, visit, false);
+}
+
+/// [`visit_expr`], each expression visited after the expressions inside it:
+/// the order bean-query's compiler compiles them in (an operand before its
+/// operator, an argument before its call), so the first error it meets is
+/// the first one this visits.
+fn visit_expr_post_order<'e>(expr: &'e Expr, visit: &mut impl FnMut(&'e Expr)) {
+    walk_expr(expr, visit, true);
+}
+
+/// The walk of [`visit_expr`] (`post_order` unset) and
+/// [`visit_expr_post_order`].
+fn walk_expr<'e>(expr: &'e Expr, visit: &mut impl FnMut(&'e Expr), post_order: bool) {
+    if !post_order {
+        visit(expr);
+    }
     match expr {
-        Expr::Function(call) => call.args.iter().for_each(|a| visit_expr(a, visit)),
+        Expr::Function(call) => call
+            .args
+            .iter()
+            .for_each(|a| walk_expr(a, visit, post_order)),
         Expr::Window(call) => {
-            call.args.iter().for_each(|a| visit_expr(a, visit));
+            call.args
+                .iter()
+                .for_each(|a| walk_expr(a, visit, post_order));
             for p in call.over.partition_by.iter().flatten() {
-                visit_expr(p, visit);
+                walk_expr(p, visit, post_order);
             }
             for o in call.over.order_by.iter().flatten() {
-                visit_expr(&o.expr, visit);
+                walk_expr(&o.expr, visit, post_order);
             }
         }
         Expr::Attribute { operand, .. } | Expr::Subscript { operand, .. } => {
-            visit_expr(operand, visit);
+            walk_expr(operand, visit, post_order);
         }
         Expr::BinaryOp(op) => {
-            visit_expr(&op.left, visit);
-            visit_expr(&op.right, visit);
+            walk_expr(&op.left, visit, post_order);
+            walk_expr(&op.right, visit, post_order);
         }
-        Expr::UnaryOp(op) => visit_expr(&op.operand, visit),
-        Expr::Paren(inner) => visit_expr(inner, visit),
+        Expr::UnaryOp(op) => walk_expr(&op.operand, visit, post_order),
+        Expr::Paren(inner) => walk_expr(inner, visit, post_order),
         Expr::Between { value, low, high } => {
-            visit_expr(value, visit);
-            visit_expr(low, visit);
-            visit_expr(high, visit);
+            walk_expr(value, visit, post_order);
+            walk_expr(low, visit, post_order);
+            walk_expr(high, visit, post_order);
         }
-        Expr::Set(items) => items.iter().for_each(|i| visit_expr(i, visit)),
+        Expr::Set(items) => items.iter().for_each(|i| walk_expr(i, visit, post_order)),
         Expr::Column(_) | Expr::Wildcard | Expr::Literal(_) => {}
+    }
+    if post_order {
+        visit(expr);
     }
 }
 

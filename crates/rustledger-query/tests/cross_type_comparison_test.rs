@@ -380,3 +380,67 @@ fn test_compare_metadata_cast_on_the_grouped_path() {
         Ok(vec!["2024,4".to_string()])
     );
 }
+
+#[test]
+fn test_compare_and_aggregate_checks_report_in_bean_query_order() {
+    // A query that trips this check and one of #3573's reports the one
+    // bean-query compiles first: the FROM filter, each target (its types,
+    // then whether it mixes aggregates with columns), WHERE, GROUP BY,
+    // HAVING (its types, then whether it is an aggregate), ORDER BY.
+    let mixed = "aggregation error: mixed aggregates and non-aggregates are not allowed";
+    let having = "aggregation error: the HAVING clause must be an aggregate expression";
+    let operator = |m: &str| format!("operator \"{m}\" not supported");
+    for (query, message) in [
+        (
+            "SELECT number + sum(number) WHERE date = 'x'",
+            mixed.to_string(),
+        ),
+        ("SELECT number + sum(number), date = 'x'", mixed.to_string()),
+        (
+            "SELECT date = 'x', number + sum(number)",
+            operator("equal(date, str)"),
+        ),
+        (
+            "SELECT number + sum(number) FROM year = '2024'",
+            operator("equal(int, str)"),
+        ),
+        (
+            "SELECT date = 'x' FROM year = '2024'",
+            operator("equal(int, str)"),
+        ),
+        (
+            "SELECT account, number + sum(number) GROUP BY account HAVING sum(number) = 'x'",
+            mixed.to_string(),
+        ),
+        (
+            "SELECT account, sum(number) GROUP BY account HAVING account = 'x'",
+            having.to_string(),
+        ),
+        (
+            "SELECT account, sum(number) GROUP BY account HAVING date = 'x'",
+            operator("equal(date, str)"),
+        ),
+        (
+            "SELECT account, sum(number) GROUP BY account HAVING sum(number) = 'x'",
+            operator("equal(decimal, str)"),
+        ),
+        (
+            "SELECT account, sum(position) GROUP BY account HAVING sum(position) = 5",
+            operator("equal(inventory, int)"),
+        ),
+        (
+            "SELECT account, max(date) GROUP BY account HAVING max(date) = 'x'",
+            operator("equal(date, str)"),
+        ),
+        (
+            "SELECT account, sum(number) WHERE year = 'x' GROUP BY account HAVING date = 'y'",
+            operator("equal(int, str)"),
+        ),
+        (
+            "SELECT account, count(*) GROUP BY account ORDER BY date = 'x'",
+            operator("equal(date, str)"),
+        ),
+    ] {
+        assert_eq!(run_on(META_LEDGER, query), Err(message), "{query}");
+    }
+}

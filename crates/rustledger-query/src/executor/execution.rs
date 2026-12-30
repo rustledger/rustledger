@@ -80,9 +80,32 @@ impl Executor<'_> {
         // '2024-03-01'`, #3507), judged against the row source's column types
         // before any row is read. A created table's columns are typed by its
         // rows, so none is known there, but its literals still are.
+        //
+        // In bean-query's compile order (`_select`), so a query that trips
+        // two checks fails with the one it reports: the FROM filter, then
+        // each target, its mixed-aggregate refusal right after its own types
+        // (`_compile_targets`, #3573), then WHERE, GROUP BY, HAVING, ORDER
+        // BY and PIVOT BY. `check_group_by_coverage` repeats the mixed check
+        // on the resolved targets; it finds nothing new by then.
         let columns = super::evaluation::ColumnTypes::of(query.from.as_ref())
             .unwrap_or(super::evaluation::ColumnTypes::Table(&[]));
-        super::evaluation::check_static_types(Self::clause_exprs(query), &columns)?;
+        let check = |exprs: &mut dyn Iterator<Item = &Expr>| {
+            super::evaluation::check_static_types(exprs, &columns)
+        };
+        check(&mut query.from.iter().filter_map(|f| f.filter.as_ref()))?;
+        for target in &query.targets {
+            check(&mut std::iter::once(&target.expr))?;
+            Self::refuse_mixed_target(&target.expr)?;
+        }
+        check(
+            &mut query
+                .where_clause
+                .iter()
+                .chain(query.group_by.iter().flatten())
+                .chain(query.having.iter())
+                .chain(query.order_by.iter().flatten().map(|o| &o.expr))
+                .chain(query.pivot_by.iter().flatten()),
+        )?;
         // Check if we have a subquery
         if let Some(from) = &query.from {
             if let Some(subquery) = &from.subquery {

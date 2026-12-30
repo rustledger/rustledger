@@ -918,7 +918,8 @@ pub(super) fn is_untyped(expr: &Expr) -> bool {
 /// operator, as far as it is known before any row is read: `object` for an
 /// untyped metadata value ([`is_untyped`]), a literal's type (`NULL` for
 /// `NULL`), `bool` for a comparison or a logical operation, a column's or an
-/// attribute's declared type ([`static_type`]), `int` for `count`. `None`
+/// attribute's declared type ([`static_type`]), `int` for `count`, and the
+/// type `sum`, `min`, `max`, `first` and `last` give their argument. `None`
 /// when it is not known here (most function results, arithmetic), which
 /// leaves the comparison to run.
 ///
@@ -966,6 +967,26 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
         .then_some("bool"),
         Expr::Between { .. } => Some("bool"),
         Expr::Function(call) if call.name.eq_ignore_ascii_case("count") => Some("int"),
+        // bean-query's `sum`, `min`, `max`, `first` and `last` take their
+        // argument's type, but `sum` of an amount or a position is an
+        // inventory.
+        Expr::Function(call)
+            if call.args.len() == 1
+                && ["sum", "min", "max", "first", "last"]
+                    .iter()
+                    .any(|n| call.name.eq_ignore_ascii_case(n)) =>
+        {
+            let arg = comparison_type(&call.args[0], columns)?;
+            if call.name.eq_ignore_ascii_case("sum") {
+                match arg {
+                    "int" | "decimal" => Some(arg),
+                    "amount" | "position" | "inventory" => Some("inventory"),
+                    _ => None,
+                }
+            } else {
+                Some(arg)
+            }
+        }
         Expr::Column(name) if name.eq_ignore_ascii_case("id") => None,
         _ => static_type(expr, columns),
     }

@@ -314,6 +314,8 @@ GROUP BY 1
 
 A name in `GROUP BY` names a SELECT alias only if it is that alias as written, after an unquoted name is folded to lower case, as in bean-query: `SELECT account AS Acct … GROUP BY ACCT` groups by it, `SELECT account AS "Acct" … GROUP BY Acct` is an error (`acct` is no column). Group by its position (`GROUP BY 1`) instead.
 
+Every column of a grouped query that is not an aggregate must be one of its groups, as in bean-query: a `GROUP BY` item names it by position, by its column name, or by being the same expression (parentheses and the case of a function name aside). Otherwise the query is an error, naming each column missing: `SELECT account, sum(position) GROUP BY year` fails with `all non-aggregates must be covered by GROUP-BY clause in aggregate query: the following targets are missing: "account"`, as a year's total has no one account. The same holds for an `ORDER BY` expression that is no SELECT column, which the message names `"None"`: `SELECT account, sum(position) GROUP BY account ORDER BY date` is an error. Add the column to `GROUP BY` (`GROUP BY year, account`), or aggregate it (`first(date)`, `max(date)`). A function of a group is not one itself: `SELECT account, length(account), count(*) GROUP BY account` needs `GROUP BY account, 2`. Without `GROUP BY`, a query with an aggregate groups by every non-aggregate column (`SELECT account, sum(position)` is `… GROUP BY account`), so only an `ORDER BY` can miss.
+
 ## ORDER BY Clause
 
 ```sql

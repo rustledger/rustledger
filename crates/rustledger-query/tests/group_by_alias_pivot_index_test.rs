@@ -164,16 +164,31 @@ fn test_pivot_by_second_column_grouped_by_its_expression_pivots() {
 
 #[test]
 fn test_pivot_by_second_column_not_grouped_returns_error() {
-    // bean-query refuses both, the first with its GROUP BY coverage check
-    // (which rledger does not have), so the PIVOT check refuses it here.
-    for query in [
-        "SELECT account, year, year AS y, sum(position) GROUP BY account, y PIVOT BY account, year",
-        r#"SELECT account, year AS "Y", sum(position) GROUP BY account, "Y" PIVOT BY account, "Y""#,
+    // bean-query refuses both with its GROUP BY coverage check, which comes
+    // before the PIVOT BY one (#3570): the second PIVOT BY column is a
+    // non-aggregate target no GROUP BY item names.
+    for (query, missing) in [
+        (
+            "SELECT account, year, year AS y, sum(position) GROUP BY account, y PIVOT BY account, year",
+            "year",
+        ),
+        (
+            r#"SELECT account, year AS "Y", sum(position) GROUP BY account, "Y" PIVOT BY account, "Y""#,
+            "Y",
+        ),
     ] {
         assert_eq!(
             run(query),
-            Err("the second PIVOT BY column must be a GROUP BY column".to_string()),
+            Err(format!(
+                "all non-aggregates must be covered by GROUP-BY clause in aggregate query: \
+                 the following targets are missing: \"{missing}\""
+            )),
             "{query}"
         );
     }
+    // A second PIVOT BY column that is an aggregate is no group either.
+    assert_eq!(
+        run("SELECT account, year, sum(number) AS n GROUP BY account, year PIVOT BY account, n"),
+        Err("the second PIVOT BY column must be a GROUP BY column".to_string()),
+    );
 }

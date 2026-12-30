@@ -93,6 +93,151 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
+    /// Refuse an aggregate query that computes a non-aggregate expression
+    /// that is not one of its groups, as bean-query's compiler does
+    /// (beanquery 0.2.0, `_select` after `_compile_order_by`). Such a column
+    /// has no one value per group: rledger showed the group's first row's,
+    /// so `SELECT account, sum(position) GROUP BY year` labelled each year's
+    /// total with one of its accounts (#3570).
+    ///
+    /// Judged from the query alone, before any row is read, as bean-query
+    /// compiles it. The targets are the SELECT columns, a `*` expanded to
+    /// `wildcard_columns` (the row source's wildcard columns); each GROUP BY
+    /// item resolves to one of them as in `_compile_group_by`: an integer is
+    /// a 1-based index, a name that is a target's name exactly is that
+    /// target (the last of that name, bean-query's dict of names), anything
+    /// else the first target computing the same expression
+    /// ([`super::same_expression`]), or a new, invisible target. An ORDER BY
+    /// item resolves the same way, except that its new target may be an
+    /// aggregate. Every non-aggregate target, visible or not, must then be a
+    /// group. With no GROUP BY, the groups are the non-aggregate SELECT
+    /// columns (implicit grouping, #575), so only an ORDER BY can miss.
+    ///
+    /// An expression it compiles that reads a column the row source lacks
+    /// (`is_column` says which it has) is refused as unknown, as bean-query's
+    /// compiler refuses it, rather than as a target missing from GROUP BY:
+    /// `SELECT account AS "Acct" ... GROUP BY Acct` names no target and no
+    /// column. An ORDER BY index out of range is left to the sort, which
+    /// reports it.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError::UnknownColumn`] for a column the row source lacks,
+    /// [`QueryError::GroupByInvalidIndex`] for a GROUP BY index that is no
+    /// SELECT column, [`QueryError::GroupByMissingTargets`] naming every
+    /// target missing from the groups.
+    pub(super) fn check_group_by_coverage<C: AsRef<str>>(
+        &self,
+        query: &crate::ast::SelectQuery,
+        wildcard_columns: &[C],
+        is_column: impl Fn(&str) -> bool,
+    ) -> Result<(), QueryError> {
+        if !Self::is_aggregate_query(query) {
+            return Ok(());
+        }
+        let known = |expr: &Expr| {
+            let mut unknown = None;
+            super::visit_expr(expr, &mut |e| {
+                if let Expr::Column(name) = e
+                    && unknown.is_none()
+                    && !is_column(name)
+                {
+                    unknown = Some(name.clone());
+                }
+            });
+            unknown.map_or(Ok(()), |name| Err(QueryError::UnknownColumn(name)))
+        };
+        // (expression, name, aggregate), the visible targets first. A
+        // wildcard column is the column itself, named by it.
+        let mut targets: Vec<(Expr, Option<String>, bool)> = Vec::new();
+        for target in &query.targets {
+            if matches!(target.expr, Expr::Wildcard) {
+                targets.extend(
+                    wildcard_columns
+                        .iter()
+                        .map(|c| c.as_ref().to_string())
+                        .map(|c| (Expr::Column(c.clone()), Some(c), false)),
+                );
+            } else {
+                let name = target
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| self.target_header(target));
+                known(&target.expr)?;
+                let aggregate = Self::is_aggregate_expr(&target.expr);
+                targets.push((target.expr.clone(), Some(name), aggregate));
+            }
+        }
+        let visible = targets.len();
+        // A name is the last visible target of that name, as bean-query's
+        // `{target.name: index ...}` keeps the last.
+        let by_name = |targets: &[(Expr, Option<String>, bool)], name: &str| {
+            targets[..visible]
+                .iter()
+                .rposition(|(_, n, _)| n.as_deref() == Some(name))
+        };
+        // The first target computing `expr`, appended as an invisible one if
+        // none does.
+        let by_expression = |targets: &mut Vec<(Expr, Option<String>, bool)>, expr: &Expr| {
+            known(expr)?;
+            Ok::<_, QueryError>(
+                targets
+                    .iter()
+                    .position(|(e, _, _)| super::same_expression(e, expr))
+                    .unwrap_or_else(|| {
+                        targets.push((expr.clone(), None, Self::is_aggregate_expr(expr)));
+                        targets.len() - 1
+                    }),
+            )
+        };
+
+        let mut groups: Vec<usize> = Vec::new();
+        if let Some(group_by) = &query.group_by {
+            for item in group_by {
+                let index = match item {
+                    Expr::Literal(Literal::Integer(n)) => usize::try_from(*n)
+                        .ok()
+                        .and_then(|n| n.checked_sub(1))
+                        .filter(|&i| i < visible)
+                        .ok_or_else(|| QueryError::GroupByInvalidIndex(n.to_string()))?,
+                    Expr::Column(name) => match by_name(&targets, name) {
+                        Some(i) => i,
+                        None => by_expression(&mut targets, item)?,
+                    },
+                    _ => by_expression(&mut targets, item)?,
+                };
+                groups.push(index);
+            }
+        } else {
+            groups.extend((0..visible).filter(|&i| !targets[i].2));
+        }
+        for spec in query.order_by.iter().flatten() {
+            match &spec.expr {
+                Expr::Literal(Literal::Integer(n)) => {
+                    if !usize::try_from(*n).is_ok_and(|n| (1..=visible).contains(&n)) {
+                        return Ok(());
+                    }
+                }
+                Expr::Column(name) if by_name(&targets, name).is_some() => {}
+                expr => {
+                    by_expression(&mut targets, expr)?;
+                }
+            }
+        }
+
+        let missing: Vec<String> = targets
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, _, aggregate))| !aggregate && !groups.contains(i))
+            .map(|(_, (_, name, _))| name.clone().unwrap_or_else(|| "None".to_string()))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(QueryError::GroupByMissingTargets(missing))
+        }
+    }
+
     /// Whether an aggregate in `expr` (not under another aggregate) has an
     /// aggregate among its arguments, as `sum(cost(sum(position)))` does.
     /// bean-query collects a target's top-level aggregates the same way
@@ -214,17 +359,16 @@ impl<'a> Executor<'a> {
                 // Positional ordinal: `GROUP BY 1` groups by the 1st SELECT
                 // column (1-based, beanquery/SQL semantics). Without this the
                 // integer is grouped on as a constant, collapsing every row
-                // into one group. Out-of-range positions error, matching the
-                // `ORDER BY <n>` behavior, rather than silently collapsing.
+                // into one group. An out-of-range position is an error, with
+                // bean-query's wording, rather than silently collapsing
+                // (`check_group_by_coverage` refuses it first, the same way).
                 if let Expr::Literal(Literal::Integer(n)) = expr {
-                    let n = *n;
-                    if n < 1 || (n as usize) > targets.len() {
-                        return Err(QueryError::Evaluation(format!(
-                            "GROUP BY position {n} is out of range (1..={})",
-                            targets.len()
-                        )));
-                    }
-                    return Ok(targets[(n as usize) - 1].expr.clone());
+                    return usize::try_from(*n)
+                        .ok()
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| targets.get(i))
+                        .map(|t| t.expr.clone())
+                        .ok_or_else(|| QueryError::GroupByInvalidIndex(n.to_string()));
                 }
                 if let Expr::Column(name) = expr
                     && let Some(target_expr) = alias_map.get(name)
@@ -767,7 +911,11 @@ impl<'a> Executor<'a> {
                 }
             }
             Expr::Column(_) => {
-                // For non-aggregate columns in aggregate query, take first value
+                // A non-aggregate column of an aggregate query: the group's
+                // first row's, which is every row's, as a SELECT column is
+                // one of the groups (`check_group_by_coverage`, #3570).
+                // Outside one (in HAVING, or beside an aggregate in a target)
+                // it is the first row's alone.
                 if let Some(ctx) = group.first() {
                     self.evaluate_expr(expr, ctx)
                 } else {

@@ -100,6 +100,38 @@ pub enum QueryError {
     /// key column isn't in it").
     #[error("PIVOT BY requires an explicit GROUP BY clause")]
     PivotWithoutGroupBy,
+    /// A GROUP BY index is not one of the SELECT columns (1-based): `0`, or
+    /// more than there are.
+    ///
+    /// Bean-query message: `invalid GROUP-BY column index {n}`. Same
+    /// wording reused for upstream parity.
+    #[error("invalid GROUP-BY column index {0}")]
+    GroupByInvalidIndex(String),
+    /// An aggregate query computes a non-aggregate expression that is not
+    /// one of its groups, so the expression has no one value per group: a
+    /// SELECT column, or an ORDER BY expression, missing from GROUP BY
+    /// (#3570).
+    ///
+    /// Holds the name of each target missing, in SELECT order: its header,
+    /// or `None` for an ORDER BY expression that is no SELECT column, as
+    /// bean-query names an invisible target. Bean-query message: `all
+    /// non-aggregates must be covered by GROUP-BY clause in aggregate query:
+    /// the following targets are missing: "date","None"`. Same wording
+    /// reused for upstream parity.
+    #[error(
+        "all non-aggregates must be covered by GROUP-BY clause in aggregate query: the following targets are missing: {}",
+        quoted_list(.0)
+    )]
+    GroupByMissingTargets(Vec<String>),
+}
+
+/// `names` each in double quotes, comma-separated, as bean-query lists them.
+fn quoted_list(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("\"{n}\""))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 impl From<ParseError> for QueryError {

@@ -350,10 +350,10 @@ Pivot results to create columns from row values:
 SELECT root(account, 2), year(date), sum(cost(position))
 WHERE account ~ "Expenses"
 GROUP BY 1, 2
-PIVOT BY 2
+PIVOT BY 1, 2
 ```
 
-Note: PIVOT BY must reference a SELECT output column, either by name or by its 1-indexed position; pivoting by an arbitrary expression (for example, `PIVOT BY YEAR(date)`) is not supported.
+PIVOT BY takes exactly two SELECT output columns: the first names the rows, the second's values become the new columns, and the second must also be a GROUP BY column. Name each by its column name, which must match the header exactly (`"Acct"` for `AS "Acct"`), or by its 1-based position. rledger also accepts an expression that is one of the SELECT targets (`PIVOT BY account, year(date)`), which bean-query rejects as a syntax error; an expression that is not a target is an error.
 
 The new columns are the second column's values sorted by value, NULL first, as
 bean-query sorts them. The rows follow the query's `ORDER BY`, applied before

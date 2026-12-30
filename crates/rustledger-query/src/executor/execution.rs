@@ -75,11 +75,14 @@ impl Executor<'_> {
         // the call is, so `WHERE sum(*) > 0` names the call.
         Self::check_star_arguments(query)?;
         Self::check_aggregate_placement(query)?;
-        // An attribute its structured operand lacks (`entry.naration`), judged
-        // against the row source's column types before any row is read (Q-6).
-        if let Some(columns) = super::evaluation::ColumnTypes::of(query.from.as_ref()) {
-            super::evaluation::check_attributes(Self::clause_exprs(query), &columns)?;
-        }
+        // An attribute its structured operand lacks (`entry.naration`, Q-6) and
+        // a comparison between types that cannot be compared (`date =
+        // '2024-03-01'`, #3507), judged against the row source's column types
+        // before any row is read. A created table's columns are typed by its
+        // rows, so none is known there, but its literals still are.
+        let columns = super::evaluation::ColumnTypes::of(query.from.as_ref())
+            .unwrap_or(super::evaluation::ColumnTypes::Table(&[]));
+        super::evaluation::check_static_types(Self::clause_exprs(query), &columns)?;
         // Check if we have a subquery
         if let Some(from) = &query.from {
             if let Some(subquery) = &from.subquery {
@@ -435,13 +438,14 @@ impl Executor<'_> {
     /// refuses in both (`aggregates are not allowed in FROM clause`). These
     /// statements ran neither check, so `BALANCES WHERE sum(*) > 0` and
     /// `PRINT FROM count(*) = 1` answered (#2880). An attribute its
-    /// structured operand lacks is refused too, judged against `columns`, the
-    /// columns the filter reads ([`super::evaluation::check_attributes`]).
+    /// structured operand lacks is refused too, and so is a comparison
+    /// between types that cannot be compared, judged against `columns`, the
+    /// columns the filter reads ([`super::evaluation::check_static_types`]).
     ///
     /// # Errors
     ///
-    /// [`QueryError::UnknownFunction`], [`QueryError::Type`] or
-    /// [`QueryError::Aggregation`].
+    /// [`QueryError::UnknownFunction`], [`QueryError::Type`],
+    /// [`QueryError::OperatorNotSupported`] or [`QueryError::Aggregation`].
     pub(super) fn check_shorthand_filters(
         from: Option<&crate::ast::FromClause>,
         where_clause: Option<&Expr>,
@@ -454,7 +458,7 @@ impl Executor<'_> {
         for (expr, clause) in clauses {
             let Some(expr) = expr else { continue };
             Self::refuse_star_arguments(std::iter::once(expr))?;
-            super::evaluation::check_attributes(
+            super::evaluation::check_static_types(
                 std::iter::once(expr),
                 &super::evaluation::ColumnTypes::Table(columns),
             )?;
@@ -1205,7 +1209,7 @@ impl Executor<'_> {
                     return Ok(value);
                 }
                 let right = self.evaluate_subquery_expr(&op.right, row, column_map)?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_subquery_expr(&op.operand, row, column_map)?;

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rustledger_core::{Amount, CostNumber, Position, Transaction};
 
-use crate::ast::{Expr, Literal, Target};
+use crate::ast::{BinaryOperator, Expr, Literal, Target};
 use crate::error::QueryError;
 
 use super::Executor;
@@ -255,7 +255,7 @@ impl Executor<'_> {
     /// time.
     ///
     /// An attribute a structured type does not have is refused before any
-    /// row is read, by [`check_attributes`] (Q-6): `entry.naration` is
+    /// row is read, by [`check_static_types`] (Q-6): `entry.naration` is
     /// bean-query's compile error `structured type has no attribute`, where
     /// it used to be a NULL in every row, so a typo hid. That check knows
     /// the operand's type from the table's column types; an operand whose
@@ -677,7 +677,7 @@ impl Executor<'_> {
 /// (`beanquery/sources/beancount.py`), and the `Date` structure
 /// (`beanquery/query_env.py`).
 ///
-/// The one list [`check_attributes`] judges an attribute by, and the one
+/// The one list [`check_static_types`] judges an attribute by, and the one
 /// [`Executor::eval_attribute`] answers from: a test reads every attribute
 /// here off a real value of its type, so the two cannot drift.
 pub(super) const STRUCTURED_TYPES: &[(&str, &[(&str, &str)])] = &[
@@ -829,11 +829,15 @@ fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
 /// [`Executor::eval_attribute`]. An attribute that exists but holds nothing
 /// (a transaction with no payee) is NULL, not an error, as there.
 ///
+/// A comparison between two types no operator compares is refused here too,
+/// see [`refuse_comparison`].
+///
 /// # Errors
 ///
 /// [`QueryError::Type`] for the first attribute, in clause order, that its
-/// operand's structured type lacks.
-pub(super) fn check_attributes<'e>(
+/// operand's structured type lacks; [`QueryError::OperatorNotSupported`] for
+/// the first comparison between types that cannot be compared.
+pub(super) fn check_static_types<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
     columns: &ColumnTypes<'_>,
 ) -> Result<(), QueryError> {
@@ -850,12 +854,163 @@ pub(super) fn check_attributes<'e>(
                 .any(|(attribute, _)| attribute.eq_ignore_ascii_case(name))
         {
             refused = Some(no_such_attribute(type_name, name));
+        } else if let Expr::BinaryOp(op) = expr {
+            refused = refuse_comparison(op, columns);
         }
     };
     for expr in exprs {
         super::visit_expr(expr, &mut note);
     }
     refused.map_or(Ok(()), Err)
+}
+
+/// bean-query's name of a comparison operator (its AST class, lower-cased),
+/// or `None` for an operator that is no comparison.
+const fn comparison_name(op: BinaryOperator) -> Option<&'static str> {
+    Some(match op {
+        BinaryOperator::Eq => "equal",
+        BinaryOperator::Ne => "notequal",
+        BinaryOperator::Lt => "less",
+        BinaryOperator::Le => "lesseq",
+        BinaryOperator::Gt => "greater",
+        BinaryOperator::Ge => "greatereq",
+        _ => return None,
+    })
+}
+
+/// Whether `expr` is a value with no type of its own until a row is read:
+/// one metadata value, which may be a string on one entry and a number on
+/// the next. bean-query types these `object`: `meta`, `entry_meta`,
+/// `any_meta`, `getitem` (and a subscript, which is `getitem`), and the
+/// two-argument `open_meta` / `commodity_meta` / `currency_meta`.
+/// `posting_meta` (rledger's name for `meta`) and `get` (for `getitem`) are
+/// the same. So is `first`, `last`, `min` or `max` of one, whose type there
+/// is its argument's.
+///
+/// The one test both halves of the comparison rule use: the compile-time
+/// refusal ([`refuse_comparison`]) lets such an operand meet any type it
+/// can be cast to, and [`Executor::binary_op_on_operands`] casts it, so the
+/// two cannot disagree about which operands those are.
+pub(super) fn is_untyped(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(inner) => is_untyped(inner),
+        Expr::Subscript { .. } => true,
+        Expr::Function(call) => {
+            let named = |names: &[&str]| names.iter().any(|n| call.name.eq_ignore_ascii_case(n));
+            match call.args.as_slice() {
+                [arg] if named(&["FIRST", "LAST", "MIN", "MAX"]) => is_untyped(arg),
+                [_] => named(super::META_FUNCTIONS) || named(&["GETITEM", "GET"]),
+                [_, _] => named(&[
+                    "GETITEM",
+                    "GET",
+                    "OPEN_META",
+                    "COMMODITY_META",
+                    "CURRENCY_META",
+                ]),
+                _ => named(&["GETITEM", "GET"]),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The type bean-query's compiler gives `expr` when it picks a comparison
+/// operator, as far as it is known before any row is read: `object` for an
+/// untyped metadata value ([`is_untyped`]), a literal's type (`NULL` for
+/// `NULL`), `bool` for a comparison or a logical operation, a column's or an
+/// attribute's declared type ([`static_type`]), `int` for `count`. `None`
+/// when it is not known here (most function results, arithmetic), which
+/// leaves the comparison to run.
+///
+/// Not `id`: its type is `int` here and `str` there (a hash), so judging it
+/// would refuse `id = 'x'`, which bean-query runs. Not a double-quoted
+/// string either: it may name a column (`"date"`, #2596), which is only
+/// settled once the row source is.
+fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
+    use crate::ast::{QuoteStyle, UnaryOperator};
+    if is_untyped(expr) {
+        return Some("object");
+    }
+    match expr {
+        Expr::Literal(literal) => Some(match literal {
+            Literal::String(s) if s.quote() == Some(QuoteStyle::Double) => return None,
+            Literal::String(_) => "str",
+            Literal::Integer(_) => "int",
+            Literal::Number(_) => "decimal",
+            Literal::Date(_) => "date",
+            Literal::Boolean(_) => "bool",
+            Literal::Null => "NULL",
+        }),
+        Expr::Paren(inner) => comparison_type(inner, columns),
+        Expr::UnaryOp(op) => match op.op {
+            UnaryOperator::Neg => {
+                comparison_type(&op.operand, columns).filter(|t| matches!(*t, "int" | "decimal"))
+            }
+            UnaryOperator::Not | UnaryOperator::IsNull | UnaryOperator::IsNotNull => Some("bool"),
+        },
+        Expr::BinaryOp(op) => matches!(
+            op.op,
+            BinaryOperator::Eq
+                | BinaryOperator::Ne
+                | BinaryOperator::Lt
+                | BinaryOperator::Le
+                | BinaryOperator::Gt
+                | BinaryOperator::Ge
+                | BinaryOperator::Regex
+                | BinaryOperator::NotRegex
+                | BinaryOperator::In
+                | BinaryOperator::NotIn
+                | BinaryOperator::And
+                | BinaryOperator::Or
+        )
+        .then_some("bool"),
+        Expr::Between { .. } => Some("bool"),
+        Expr::Function(call) if call.name.eq_ignore_ascii_case("count") => Some("int"),
+        Expr::Column(name) if name.eq_ignore_ascii_case("id") => None,
+        _ => static_type(expr, columns),
+    }
+}
+
+/// Refuse a comparison between two types no operator compares, before any
+/// row is read, as bean-query's compiler does (#3507).
+///
+/// bean-query 0.2.0 defines `=`, `!=`, `<`, `<=`, `>` and `>=` on exactly
+/// these pairs of types (`query_compile.py`, `_intypes`): `int` and
+/// `decimal` in any combination, `date` with `date`, `str` with `str`. A
+/// pair of two different types outside them is refused: `date =
+/// '2024-03-01'` is `operator "equal(date, str)" not supported` there, where
+/// it answered FALSE on every row here (and `!=` TRUE), so a quoted date
+/// silently matched nothing.
+///
+/// An untyped metadata value (`object`) meets any type it can be cast to:
+/// bean-query casts it to the other operand's type (`compiler.py`,
+/// `_binaryop`), which [`Executor::binary_op_on_operands`] does when the
+/// row is read. One with no cast (an amount, a position, `NULL`) is refused
+/// as there: `operator "equal(object, position)" not supported`.
+///
+/// Two operands of the same type are deliberately left to run, though
+/// bean-query refuses some of those pairs too (`bool`, `amount`,
+/// `position`, `NULL`, two metadata values): that is a separate question
+/// from the cross-type comparison here, and rledger answers them. So is an
+/// operand whose type is not known here ([`comparison_type`]), which
+/// [`Executor::values_equal`] and [`Executor::compare_values`] judge by
+/// value. `IN` is not checked at all: bean-query does not check it either,
+/// and `date IN ('2024-03-01', 'x')` is FALSE there.
+fn refuse_comparison(op: &crate::ast::BinaryOp, columns: &ColumnTypes<'_>) -> Option<QueryError> {
+    let name = comparison_name(op.op)?;
+    let left = comparison_type(&op.left, columns)?;
+    let right = comparison_type(&op.right, columns)?;
+    let numeric = |t: &str| matches!(t, "int" | "decimal");
+    let castable = |t: &str| matches!(t, "str" | "int" | "decimal" | "date" | "bool");
+    let allowed = match (left, right) {
+        ("object", other) | (other, "object") => other == "object" || castable(other),
+        (a, b) => a == b || (numeric(a) && numeric(b)),
+    };
+    (!allowed).then(|| QueryError::OperatorNotSupported {
+        op: name.to_string(),
+        left: left.to_string(),
+        right: right.to_string(),
+    })
 }
 
 /// Columns a `FROM` filter can read with one value per transaction: the

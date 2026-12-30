@@ -81,6 +81,32 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
         .map_err(|_| QueryError::Evaluation("date overflow".to_string()))
 }
 
+/// An untyped (metadata) value `value`, cast to the type of `other` as
+/// bean-query's compiler casts it before a comparison (#3507): with its
+/// `str()`, `decimal()` (for an `int` as well: "the Beancount parser does
+/// not emit int typed values"), or `date()`. Those return NULL where the
+/// value does not convert, so `decimal('abc')` and `date(1234)` are NULL,
+/// and the comparison NULL with them, not an error.
+///
+/// `None` when no cast applies: `other` is NULL (the comparison is NULL
+/// anyway), a boolean (bean-query casts with `bool()` and then refuses the
+/// `bool` comparison, which rledger answers by value), or a type with no
+/// cast, which the compile-time check refuses when it is known there.
+fn cast_untyped(value: &Value, other: &Value) -> Option<Value> {
+    let cast = match other {
+        Value::String(_) => Executor::value_to_str(value),
+        Value::Integer(_) | Value::Number(_) => Executor::value_to_decimal(value),
+        // bean-query's `date()`: a date, or a string in `%Y-%m-%d` form.
+        Value::Date(_) => Ok(match value {
+            Value::Date(d) => Value::Date(*d),
+            Value::String(s) => s.parse::<NaiveDate>().map_or(Value::Null, Value::Date),
+            _ => Value::Null,
+        }),
+        _ => return None,
+    };
+    Some(cast.unwrap_or(Value::Null))
+}
+
 impl Executor<'_> {
     /// Evaluate a binary operation.
     pub(super) fn evaluate_binary_op(
@@ -107,7 +133,55 @@ impl Executor<'_> {
         // `binary_op_on_values` owns the operator semantics — including the
         // NULL-comparison rule (a comparison involving NULL yields NULL, which
         // is falsy, so WHERE still drops rows with a missing optional field).
-        self.binary_op_on_values(op.op, &left, &right)
+        self.binary_op_on_operands(op, &left, &right)
+    }
+
+    /// Apply `op` to its evaluated operands `left` and `right`: the one
+    /// entry every evaluation path (rows, groups, HAVING, subqueries, tables)
+    /// takes for a binary operation it has the expression of.
+    ///
+    /// It is [`Self::binary_op_on_values`], after bean-query's cast of an
+    /// untyped operand in a comparison (#3507). A metadata value has no type
+    /// until it is read, so bean-query's compiler wraps it in a cast to the
+    /// other operand's type (`compiler.py`, `_binaryop`): `entry_meta('check')
+    /// = '1234'` compares `str(entry_meta('check'))`, which matches a `check:
+    /// 1234` written as a number; `meta('n') < 2000` compares
+    /// `decimal(meta('n'))`, NULL for a value that is not a number. Here the
+    /// cast is to the other operand's VALUE type, which is its declared type
+    /// whenever it is known; `is_untyped` (in `evaluation.rs`) is the test
+    /// for which operand is the untyped one, shared with the compile-time
+    /// check that refuses the comparisons no cast can serve.
+    pub(super) fn binary_op_on_operands(
+        &self,
+        op: &BinaryOp,
+        left: &Value,
+        right: &Value,
+    ) -> Result<Value, QueryError> {
+        if matches!(
+            op.op,
+            BinaryOperator::Eq
+                | BinaryOperator::Ne
+                | BinaryOperator::Lt
+                | BinaryOperator::Le
+                | BinaryOperator::Gt
+                | BinaryOperator::Ge
+        ) {
+            use super::evaluation::is_untyped;
+            match (is_untyped(&op.left), is_untyped(&op.right)) {
+                (true, false) => {
+                    if let Some(cast) = cast_untyped(left, right) {
+                        return self.binary_op_on_values(op.op, &cast, right);
+                    }
+                }
+                (false, true) => {
+                    if let Some(cast) = cast_untyped(right, left) {
+                        return self.binary_op_on_values(op.op, left, &cast);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.binary_op_on_values(op.op, left, right)
     }
 
     /// Whether `name` is in this row's `accounts` / `other_accounts` column,
@@ -201,6 +275,13 @@ impl Executor<'_> {
     }
 
     /// Check if two values are equal.
+    ///
+    /// Values of two types it has no arm for are not equal. A comparison
+    /// whose operand types the query already names (`date = '2024-03-01'`)
+    /// never gets here: `refuse_comparison` (in `evaluation.rs`) refuses it
+    /// before any row is read, as bean-query does (#3507). What does is a pair
+    /// whose types only the rows say (most function results), and `IN`, whose
+    /// operands bean-query does not check either.
     pub(super) fn values_equal(&self, left: &Value, right: &Value) -> bool {
         // BQL treats NULL = NULL as TRUE
         match (left, right) {

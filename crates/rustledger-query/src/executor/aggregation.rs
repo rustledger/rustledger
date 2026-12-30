@@ -929,7 +929,7 @@ impl<'a> Executor<'a> {
                 }
                 let right = self.evaluate_aggregate_expr(&op.right, group)?;
                 // Re-evaluate with computed values
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_aggregate_expr(&op.operand, group)?;
@@ -1039,7 +1039,7 @@ impl<'a> Executor<'a> {
                     return Ok(value);
                 }
                 let right = self.evaluate_having_expr(&op.right, row, col_map, alias_map, group)?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_having_expr(&op.operand, row, col_map, alias_map, group)?;
@@ -1421,7 +1421,7 @@ impl<'a> Executor<'a> {
                     return Ok(value);
                 }
                 let right = self.evaluate_aggregate_table_expr(&op.right, group, column_map)?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_aggregate_table_expr(&op.operand, group, column_map)?;
@@ -1501,7 +1501,7 @@ impl<'a> Executor<'a> {
                 let right = self.evaluate_having_table_expr(
                     &op.right, row, col_map, alias_map, group, column_map,
                 )?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_having_table_expr(

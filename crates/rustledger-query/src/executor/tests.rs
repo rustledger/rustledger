@@ -3902,7 +3902,7 @@ fn test_upper_name_matches_to_uppercase() {
     }
 }
 
-/// Q-6 drift guard: `STRUCTURED_TYPES`, the list `check_attributes` refuses
+/// Q-6 drift guard: `STRUCTURED_TYPES`, the list `check_static_types` refuses
 /// an attribute by, is exactly what each structured value answers. Every
 /// object (transaction, `open`, `close`, cost) has exactly the listed keys,
 /// so an attribute added to a builder but not to the list (refused though it

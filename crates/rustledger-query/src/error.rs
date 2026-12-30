@@ -123,6 +123,23 @@ pub enum QueryError {
         quoted_list(.0)
     )]
     GroupByMissingTargets(Vec<String>),
+    /// A comparison between two types no operator compares, known from the
+    /// query alone: `date = '2024-03-01'`, `year = '2024'`, `number < 'x'`
+    /// (#3507).
+    ///
+    /// Holds bean-query's name of the operator (`equal`, `notequal`,
+    /// `less`, `lesseq`, `greater`, `greatereq`) and of each operand's type.
+    /// Bean-query message: `operator "equal(date, str)" not supported`. Same
+    /// wording reused for upstream parity.
+    #[error("operator \"{op}({left}, {right})\" not supported")]
+    OperatorNotSupported {
+        /// The operator, as bean-query names it.
+        op: String,
+        /// The left operand's type.
+        left: String,
+        /// The right operand's type.
+        right: String,
+    },
 }
 
 /// `names` each in double quotes, comma-separated, as bean-query lists them.

@@ -582,7 +582,10 @@ order of preference:
    (pad expansion), `rustledger_core::OrderedBalance` (beancount's
    summarization inventory, exact: BQL `OPEN ON` / `CLOSE` and the date
    window's clamp), `rustledger_core::format::{escape_csv, escape_string}`
-   and `DisplayContext` (rendering).
+   and `DisplayContext` (rendering), `FUNCTIONS` / `function_type` in
+   `rustledger-query/src/executor/signatures.rs` (every BQL function's argument
+   and result types, checked against bean-query's registry by
+   `test_function_signatures_match_beanquery`).
 1. **If the copy is deliberate, document the divergence at BOTH sites** with
    cross-references naming each other and a revisit condition (examples:
    `is_booking_reduction`'s paired comments; the valuation plugin's

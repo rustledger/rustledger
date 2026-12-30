@@ -122,7 +122,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: write # "Commit results to compatibility branch" (schedule only)
       pull-requests: write # the PR comment (pull_request only)

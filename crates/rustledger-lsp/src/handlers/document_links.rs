@@ -134,7 +134,13 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
         // the loader's own expansion, so the link names the files a load reads.
         // `pattern_ok` distinguishes a syntactically invalid pattern (the
         // loader reports a distinct error) from one that matches nothing.
-        let (glob_first, glob_count, pattern_ok) = if is_glob {
+        //
+        // A match is counted only if it exists at the path the loader opens.
+        // The expansion lists directories through the OS, which follows a
+        // symlink before applying `..`, while the loader opens the lexically
+        // collapsed spelling; the two can differ, and then the loader (and
+        // beancount 3.2.3) report the collapsed file missing (#3566).
+        let (glob_first, glob_count, glob_missing, pattern_ok) = if is_glob {
             // `glob` takes a `&str` pattern, so a PATTERN under a non-UTF-8
             // directory is still lossy — a limitation of that crate, not of the
             // payload. The matches it returns are `PathBuf` and are kept as
@@ -145,22 +151,29 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
                 .map(|p| DiskFileSystem.glob(&p.to_string_lossy()))
             {
                 Some(Ok(paths)) => {
-                    let count = paths.len();
                     // Each match spelled as the loader opens it
                     // (`normalize_lexical`, as `Loader::load_recursive` does
                     // per matched path), so a `..` the expansion kept
                     // collapses textually here as it does there (#3545).
-                    let first = paths
+                    let (found, missing): (Vec<PathBuf>, Vec<PathBuf>) = paths
+                        .into_iter()
+                        .map(|p| DiskFileSystem.normalize_lexical(&p))
+                        .partition(|p| p.exists());
+                    // The target is the first match that exists; when none
+                    // does, the first missing one, the file `rledger check`
+                    // reports (the tooltip then says "File not found").
+                    let count = found.len();
+                    let first = found
                         .into_iter()
                         .next()
-                        .map(|p| DiskFileSystem.normalize_lexical(&p));
-                    (first, count, true)
+                        .or_else(|| missing.first().cloned());
+                    (first, count, missing.len(), true)
                 }
-                Some(Err(_)) => (None, 0, false),
-                None => (None, 0, true),
+                Some(Err(_)) => (None, 0, 0, false),
+                None => (None, 0, 0, true),
             }
         } else {
-            (None, 0, true)
+            (None, 0, 0, true)
         };
 
         let exists = if is_glob {
@@ -216,8 +229,15 @@ pub fn handle_document_link_resolve(link: DocumentLink) -> DocumentLink {
         let tooltip = if is_glob {
             if !pattern_ok {
                 format!("⚠ Invalid include pattern: {}", path)
-            } else if exists {
+            } else if exists && glob_missing == 0 {
                 format!("Open {} included file(s) matching: {}", glob_count, path)
+            } else if exists {
+                format!(
+                    "Open {} included file(s) matching: {} (⚠ {} matched file(s) not found)",
+                    glob_count, path, glob_missing
+                )
+            } else if glob_missing > 0 {
+                format!("⚠ File not found: {}", path)
             } else {
                 format!("⚠ No files match include pattern: {}", path)
             }
@@ -1161,6 +1181,93 @@ mod uri_resolution_tests {
             loader_included_file(root, "a/link/../x*.beancount"),
             "the link must name the file the loader reads"
         );
+    }
+
+    /// The #3566 layout: `a/link -> ../b/c`, `b/xb.beancount` present and
+    /// `a/xb.beancount` absent, so `a/link/../x*.beancount` matches through
+    /// the OS (`b/`) a file the loader then opens as the missing
+    /// `a/xb.beancount`. With `both`, `xa.beancount` exists in `a/` and `b/`,
+    /// so a second match is there where the loader opens it.
+    #[cfg(unix)]
+    fn glob_match_missing_layout(both: bool) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("a")).expect("mkdir");
+        std::fs::create_dir_all(root.join("b/c")).expect("mkdir");
+        std::os::unix::fs::symlink("../b/c", root.join("a/link")).expect("symlink");
+        std::fs::write(root.join("b/xb.beancount"), "2020-01-01 open Assets:B\n").expect("write");
+        if both {
+            for dir in ["a", "b"] {
+                std::fs::write(
+                    root.join(dir).join("xa.beancount"),
+                    "2020-01-01 open Assets:A\n",
+                )
+                .expect("write");
+            }
+        }
+        tmp
+    }
+
+    /// The paths the loader reports missing (E0001) for `include "<path>"`
+    /// in `root/main.beancount`.
+    #[cfg(unix)]
+    fn loader_missing_files(root: &Path, path: &str) -> Vec<PathBuf> {
+        let main = root.join("main.beancount");
+        std::fs::write(&main, format!("include \"{path}\"\n")).expect("write");
+        let loaded = rustledger_loader::Loader::new().load(&main).expect("load");
+        loaded
+            .errors
+            .iter()
+            .filter_map(|e| match e {
+                rustledger_loader::LoadError::Io { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #3566: a glob match that does not exist where the loader opens it is
+    /// not counted. Its only match is missing, so the tooltip says
+    /// "File not found", as for a missing literal include, and the target is
+    /// the file the loader (and beancount 3.2.3) report missing.
+    #[cfg(unix)]
+    #[test]
+    fn test_document_link_resolve_glob_include_match_missing_where_loader_opens_it() {
+        let tmp = glob_match_missing_layout(false);
+        let root = tmp.path();
+        let pattern = "a/link/../x*.beancount";
+        let (target, tooltip) = include_link_target(root, pattern);
+        assert_eq!(tooltip, format!("⚠ File not found: {pattern}"));
+        let missing = loader_missing_files(root, pattern);
+        assert_eq!(missing.len(), 1, "the loader reports one missing file");
+        assert_eq!(
+            target, missing[0],
+            "the link names the loader's missing file"
+        );
+        assert_eq!(
+            target,
+            DiskFileSystem.normalize_lexical(&root.join("a/xb.beancount"))
+        );
+    }
+
+    /// #3566, mixed: one match exists where the loader opens it, one does
+    /// not. Only the existing one is counted and targeted; the missing one is
+    /// named in the tooltip.
+    #[cfg(unix)]
+    #[test]
+    fn test_document_link_resolve_glob_include_counts_only_matches_that_exist() {
+        let tmp = glob_match_missing_layout(true);
+        let root = tmp.path();
+        let pattern = "a/link/../x*.beancount";
+        let (target, tooltip) = include_link_target(root, pattern);
+        assert_eq!(
+            tooltip,
+            format!("Open 1 included file(s) matching: {pattern} (⚠ 1 matched file(s) not found)")
+        );
+        assert_eq!(
+            target,
+            root.join("a/xa.beancount").canonicalize().expect("canon")
+        );
+        assert_eq!(loader_missing_files(root, pattern).len(), 1);
     }
 
     /// A `..` that crosses a symlink collapses textually, as beancount and

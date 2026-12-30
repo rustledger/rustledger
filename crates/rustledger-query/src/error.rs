@@ -76,6 +76,13 @@ pub enum QueryError {
     /// same column`. Same wording reused for upstream parity.
     #[error("the two PIVOT BY columns cannot be the same column")]
     PivotSameColumn,
+    /// A PIVOT BY column index is not one of the SELECT columns (1-based):
+    /// `0`, or more than there are.
+    ///
+    /// Bean-query message: `invalid PIVOT BY column index {n}`. Same
+    /// wording reused for upstream parity.
+    #[error("invalid PIVOT BY column index {0}")]
+    PivotInvalidIndex(String),
     /// PIVOT BY's second column isn't in the GROUP BY clause.
     ///
     /// The second pivot column has to be a GROUP BY key — otherwise

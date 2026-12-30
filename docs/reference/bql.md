@@ -312,6 +312,8 @@ SELECT year(date), sum(position)
 GROUP BY 1
 ```
 
+A name in `GROUP BY` names a SELECT alias only if it is that alias as written, after an unquoted name is folded to lower case, as in bean-query: `SELECT account AS Acct … GROUP BY ACCT` groups by it, `SELECT account AS "Acct" … GROUP BY Acct` is an error (`acct` is no column). Group by its position (`GROUP BY 1`) instead.
+
 ## ORDER BY Clause
 
 ```sql

@@ -34,6 +34,24 @@ fn find_column(columns: &[String], name: &str) -> Option<usize> {
     columns.iter().position(|c| c.to_lowercase() == lower)
 }
 
+/// Whether `a` and `b` are the same expression to bean-query, which compares
+/// compiled expressions: parentheses around either aside, and a function
+/// named in any case (`year(date)` is `YEAR(date)`; the parser keeps a
+/// function name's spelling for the header).
+fn same_expression(a: &Expr, b: &Expr) -> bool {
+    match (super::unparenthesized(a), super::unparenthesized(b)) {
+        (Expr::Function(f), Expr::Function(g)) => {
+            f.name.eq_ignore_ascii_case(&g.name)
+                && f.args.len() == g.args.len()
+                && f.args
+                    .iter()
+                    .zip(&g.args)
+                    .all(|(x, y)| same_expression(x, y))
+        }
+        (a, b) => a == b,
+    }
+}
+
 impl Executor<'_> {
     pub(super) fn sort_results(
         &self,
@@ -295,12 +313,11 @@ impl Executor<'_> {
         }
 
         // Validation #4: the second column (the one spread into new columns)
-        // must be a GROUP BY target. Resolve each GROUP BY expression to its
-        // result column index and check membership.
+        // must be a GROUP BY target. Resolve each GROUP BY item to its
+        // result column as bean-query does and check membership.
         let pivot_in_group_by = gb
             .iter()
-            .filter_map(|expr| self.find_pivot_column(result, expr, targets).ok())
-            .any(|idx| idx == pivot_value_col_idx);
+            .any(|item| self.group_by_item_names(item, result, targets, pivot_value_col_idx));
         if !pivot_in_group_by {
             return Err(QueryError::PivotSecondNotInGroupBy);
         }
@@ -513,10 +530,44 @@ impl Executor<'_> {
         )))
     }
 
+    /// Whether GROUP BY item `item` names result column `col`, resolved as
+    /// bean-query's `_compile_group_by` resolves it (#3568): an index
+    /// (1-based); a name that is a column header exactly (a target name);
+    /// otherwise an expression, naming the target that computes the same
+    /// expression. So `SELECT year AS y ... GROUP BY year PIVOT BY 1, y`
+    /// finds `year` in the target headed `y`.
+    ///
+    /// The target of a column is known positionally only without a `*`,
+    /// which expands to several columns; with one, an expression item falls
+    /// back to [`Self::find_pivot_column`].
+    fn group_by_item_names(
+        &self,
+        item: &Expr,
+        result: &QueryResult,
+        targets: &[Target],
+        col: usize,
+    ) -> bool {
+        if let Expr::Literal(Literal::Integer(n)) = item {
+            return usize::try_from(*n).ok().and_then(|n| n.checked_sub(1)) == Some(col);
+        }
+        if let Expr::Column(name) = item
+            && let Some(i) = result.columns.iter().position(|c| c == name)
+        {
+            return i == col;
+        }
+        if targets.iter().any(|t| matches!(t.expr, Expr::Wildcard)) {
+            return self.find_pivot_column(result, item, targets).ok() == Some(col);
+        }
+        targets
+            .get(col)
+            .is_some_and(|t| same_expression(&t.expr, item))
+    }
+
     /// The result column `pivot_expr` names, a name matched regardless of
-    /// case: for the GROUP BY membership check of `PIVOT BY`. The `PIVOT BY`
-    /// items themselves go through [`Self::resolve_pivot_by`], which matches
-    /// a name exactly.
+    /// case: for a `PIVOT BY` item that is not a name (an index, an
+    /// expression), and for a GROUP BY item of a `SELECT *` query in the
+    /// membership check ([`Self::group_by_item_names`]). A `PIVOT BY` name
+    /// goes through [`Self::resolve_pivot_by`], which matches it exactly.
     pub(super) fn find_pivot_column(
         &self,
         result: &QueryResult,
@@ -536,28 +587,22 @@ impl Executor<'_> {
                         ))
                     })
             }
-            Expr::Literal(Literal::Integer(n)) => {
-                let idx = (*n as usize).saturating_sub(1);
-                if idx < result.columns.len() {
-                    Ok(idx)
-                } else {
-                    Err(QueryError::Evaluation(format!(
-                        "PIVOT BY column index {n} out of range"
-                    )))
-                }
-            }
+            // 1-based, as bean-query's `_compile_pivot_by` takes it, with
+            // its wording: `0` is invalid there, not the first column
+            // (#3568).
+            Expr::Literal(Literal::Integer(n)) => usize::try_from(*n)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&idx| idx < result.columns.len())
+                .ok_or_else(|| QueryError::PivotInvalidIndex(n.to_string())),
             Expr::Literal(Literal::Number(n)) => {
                 // Defensive: literal whole numbers parse as Integer (issue #938),
                 // so this arm is only reachable for fractional literals like `1.0`.
                 use rust_decimal::prelude::ToPrimitive;
-                let idx = n.to_usize().unwrap_or(0).saturating_sub(1);
-                if idx < result.columns.len() {
-                    Ok(idx)
-                } else {
-                    Err(QueryError::Evaluation(format!(
-                        "PIVOT BY column index {n} out of range"
-                    )))
-                }
+                n.to_usize()
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|&idx| idx < result.columns.len())
+                    .ok_or_else(|| QueryError::PivotInvalidIndex(n.to_string()))
             }
             Expr::Function(func) => {
                 // Two-tier resolution matching `sort_results`'s ORDER BY

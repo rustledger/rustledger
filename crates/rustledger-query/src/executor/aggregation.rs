@@ -194,13 +194,18 @@ impl<'a> Executor<'a> {
     /// replace it with the aliased expression. For example, in:
     ///   `SELECT month(date) AS m, COUNT(*) GROUP BY m`
     /// the GROUP BY `m` is resolved to `month(date)`.
+    ///
+    /// The alias must match exactly, as bean-query's `_compile_group_by`
+    /// looks a name up in a dict of target names: the parser has folded an
+    /// unquoted name to lower case and kept a quoted alias as written, so
+    /// `GROUP BY Acct` (`acct`) does not name `AS "Acct"` (#3568).
     pub(super) fn resolve_group_by_aliases(
         group_exprs: &[Expr],
         targets: &[Target],
     ) -> Result<Vec<Expr>, QueryError> {
         let alias_map: HashMap<String, Expr> = targets
             .iter()
-            .filter_map(|t| t.alias.as_ref().map(|a| (a.to_uppercase(), t.expr.clone())))
+            .filter_map(|t| t.alias.as_ref().map(|a| (a.clone(), t.expr.clone())))
             .collect();
 
         group_exprs
@@ -222,7 +227,7 @@ impl<'a> Executor<'a> {
                     return Ok(targets[(n as usize) - 1].expr.clone());
                 }
                 if let Expr::Column(name) = expr
-                    && let Some(target_expr) = alias_map.get(&name.to_uppercase())
+                    && let Some(target_expr) = alias_map.get(name)
                 {
                     Ok(target_expr.clone())
                 } else {

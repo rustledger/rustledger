@@ -1246,7 +1246,7 @@ impl Executor<'_> {
                 let val = self.evaluate_subquery_expr(value, row, column_map)?;
                 let low_val = self.evaluate_subquery_expr(low, row, column_map)?;
                 let high_val = self.evaluate_subquery_expr(high, row, column_map)?;
-                self.between_values(&val, &low_val, &high_val)
+                self.between_operands([&**value, &**low, &**high], &val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 // Evaluate all elements and collect as Set (supports any value types)

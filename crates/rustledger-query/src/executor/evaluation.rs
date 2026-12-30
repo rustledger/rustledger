@@ -183,7 +183,7 @@ impl Executor<'_> {
                 let val = self.evaluate_expr(value, ctx)?;
                 let low_val = self.evaluate_expr(low, ctx)?;
                 let high_val = self.evaluate_expr(high, ctx)?;
-                self.between_values(&val, &low_val, &high_val)
+                self.between_operands([&**value, &**low, &**high], &val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 // Evaluate all elements and collect as Set (supports any value types)
@@ -829,8 +829,8 @@ fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
 /// [`Executor::eval_attribute`]. An attribute that exists but holds nothing
 /// (a transaction with no payee) is NULL, not an error, as there.
 ///
-/// A comparison between two types no operator compares is refused here too,
-/// see [`refuse_comparison`].
+/// A comparison or a `BETWEEN` bean-query has no operator for is refused
+/// here too, see [`refuse_comparison`] and [`refuse_between`].
 ///
 /// # Errors
 ///
@@ -856,6 +856,8 @@ pub(super) fn check_static_types<'e>(
             refused = Some(no_such_attribute(type_name, name));
         } else if let Expr::BinaryOp(op) = expr {
             refused = refuse_comparison(op, columns);
+        } else if let Expr::Between { value, low, high } = expr {
+            refused = refuse_between(value, low, high, columns);
         }
     };
     for expr in exprs {
@@ -992,45 +994,101 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
     }
 }
 
-/// Refuse a comparison between two types no operator compares, before any
-/// row is read, as bean-query's compiler does (#3507).
+/// Refuse a comparison bean-query has no operator for, before any row is
+/// read, as its compiler does (#3507).
 ///
 /// bean-query 0.2.0 defines `=`, `!=`, `<`, `<=`, `>` and `>=` on exactly
 /// these pairs of types (`query_compile.py`, `_intypes`): `int` and
-/// `decimal` in any combination, `date` with `date`, `str` with `str`. A
-/// pair of two different types outside them is refused: `date =
-/// '2024-03-01'` is `operator "equal(date, str)" not supported` there, where
-/// it answered FALSE on every row here (and `!=` TRUE), so a quoted date
-/// silently matched nothing.
+/// `decimal` in any combination, `date` with `date`, `str` with `str`. Any
+/// other pair is refused, two of the same type included: `date =
+/// '2024-03-01'` is `operator "equal(date, str)" not supported` there, and
+/// `(number > 0) = TRUE` is `operator "equal(bool, bool)" not supported`.
+/// Here the first answered FALSE on every row (and `!=` TRUE), so a quoted
+/// date silently matched nothing; equality on two amounts, positions,
+/// inventories, sets or maps was FALSE even for a value and itself, as
+/// `values_equal` has no arm for them.
 ///
-/// An untyped metadata value (`object`) meets any type it can be cast to:
-/// bean-query casts it to the other operand's type (`compiler.py`,
-/// `_binaryop`), which [`Executor::binary_op_on_operands`] does when the
-/// row is read. One with no cast (an amount, a position, `NULL`) is refused
-/// as there: `operator "equal(object, position)" not supported`.
+/// An untyped metadata value (`object`) meets a `str`, `int`, `decimal` or
+/// `date`: bean-query casts it to that type (`compiler.py`, `_binaryop`),
+/// which [`Executor::binary_op_on_operands`] does when the row is read. Its
+/// cast to `bool` leaves a `bool` pair, refused under that name (`equal(bool,
+/// bool)`), and a type with no cast (an amount, a position, `NULL`, another
+/// metadata value) is refused as `object`: `operator "equal(object,
+/// position)" not supported`.
 ///
-/// Two operands of the same type are deliberately left to run, though
-/// bean-query refuses some of those pairs too (`bool`, `amount`,
-/// `position`, `NULL`, two metadata values): that is a separate question
-/// from the cross-type comparison here, and rledger answers them. So is an
-/// operand whose type is not known here ([`comparison_type`]), which
-/// [`Executor::values_equal`] and [`Executor::compare_values`] judge by
-/// value. `IN` is not checked at all: bean-query does not check it either,
-/// and `date IN ('2024-03-01', 'x')` is FALSE there.
+/// An operand whose type is not known here ([`comparison_type`]) is left to
+/// [`Executor::values_equal`] and [`Executor::compare_values`], which judge
+/// by value. `IN` is not checked at all: bean-query does not check it
+/// either, and `date IN ('2024-03-01', 'x')` is FALSE there.
 fn refuse_comparison(op: &crate::ast::BinaryOp, columns: &ColumnTypes<'_>) -> Option<QueryError> {
     let name = comparison_name(op.op)?;
     let left = comparison_type(&op.left, columns)?;
     let right = comparison_type(&op.right, columns)?;
-    let numeric = |t: &str| matches!(t, "int" | "decimal");
-    let castable = |t: &str| matches!(t, "str" | "int" | "decimal" | "date" | "bool");
-    let allowed = match (left, right) {
-        ("object", other) | (other, "object") => other == "object" || castable(other),
-        (a, b) => a == b || (numeric(a) && numeric(b)),
+    let refuse = |left: &str, right: &str| {
+        Some(QueryError::OperatorNotSupported {
+            op: name.to_string(),
+            left: left.to_string(),
+            right: right.to_string(),
+        })
     };
-    (!allowed).then(|| QueryError::OperatorNotSupported {
-        op: name.to_string(),
-        left: left.to_string(),
-        right: right.to_string(),
+    match (left, right) {
+        ("object", "object") => refuse(left, right),
+        ("object", "bool") | ("bool", "object") => refuse("bool", "bool"),
+        ("object", other) | (other, "object")
+            if matches!(other, "str" | "int" | "decimal" | "date") =>
+        {
+            None
+        }
+        ("object", _) | (_, "object") => refuse(left, right),
+        _ if comparable(&[left, right]) => None,
+        _ => refuse(left, right),
+    }
+}
+
+/// Whether bean-query compares values of `types` with one another: all
+/// numbers (`int` and `decimal` in any mix), all dates, or all strings
+/// (`query_compile.py`, `_intypes` and `_comparable`).
+fn comparable(types: &[&str]) -> bool {
+    let all = |ok: &dyn Fn(&str) -> bool| types.iter().all(|t| ok(t));
+    all(&|t| matches!(t, "int" | "decimal")) || all(&|t| t == "date") || all(&|t| t == "str")
+}
+
+/// Refuse a `BETWEEN` bean-query has no operator for, before any row is
+/// read: its three operands must all be numbers, all dates or all strings
+/// (`_comparable`), so `date BETWEEN '2024-01-01' AND '2024-12-31'` is
+/// `operator "date BETWEEN str AND str" not supported` there. It failed here
+/// per row with `cannot compare values`.
+///
+/// Deliberately more lenient than bean-query on one point: an untyped
+/// metadata value is cast to the other operands' type per row
+/// ([`Executor::between_operands`]), as in a comparison, where bean-query's
+/// `_between` does no cast and refuses `entry_meta('n') BETWEEN 1 AND 10`
+/// (`object BETWEEN int AND int`). `x BETWEEN a AND b` is `x >= a AND x <=
+/// b`, and those two comparisons cast the metadata value there, so this
+/// answers what they answer (compatibility.md Q-31). The metadata operands
+/// meet only a type they can be cast to; the others must still be
+/// comparable, and three metadata values are refused as there. An operand
+/// whose type is not known here is left to run.
+fn refuse_between(
+    value: &Expr,
+    low: &Expr,
+    high: &Expr,
+    columns: &ColumnTypes<'_>,
+) -> Option<QueryError> {
+    let types = [
+        comparison_type(value, columns)?,
+        comparison_type(low, columns)?,
+        comparison_type(high, columns)?,
+    ];
+    let typed: Vec<&str> = types.iter().copied().filter(|t| *t != "object").collect();
+    // Every comparable type is one a metadata value can be cast to; three
+    // metadata values have no type to be cast to, as two do not in a
+    // comparison.
+    let allowed = !typed.is_empty() && comparable(&typed);
+    (!allowed).then(|| QueryError::BetweenNotSupported {
+        value: types[0].to_string(),
+        low: types[1].to_string(),
+        high: types[2].to_string(),
     })
 }
 

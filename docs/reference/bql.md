@@ -187,14 +187,27 @@ The two sides must be comparable, as in bean-query: numbers (integers and
 decimals in any mix), two dates, or two strings. A date is written bare,
 `2024-01-15`; a quoted `'2024-01-15'` is a string, and `date = '2024-01-15'`
 is refused before any row is read, with bean-query's message: `operator
-"equal(date, str)" not supported`. So are `year = '2024'` and `number < '5'`.
+"equal(date, str)" not supported`. So are `year = '2024'` and `number < '5'`,
+and a comparison of two values of any other type, even the same one:
+booleans (`(number > 0) = TRUE`; use the condition itself, or `NOT`),
+`NULL` (use `IS NULL`), amounts, positions, inventories, sets and metadata
+maps (`operator "equal(amount, amount)" not supported`).
+
+`x BETWEEN a AND b` takes the same types: three numbers, three dates or
+three strings. `date BETWEEN '2024-01-01' AND '2024-12-31'` is refused with
+`operator "date BETWEEN str AND str" not supported`; write the dates bare.
 
 A metadata value (`meta('k')`, `entry_meta('k')`, `any_meta('k')`,
 `entry.meta['k']`) has no type until it is read, so it is converted to the
 other side's type first, as bean-query converts it: `entry_meta('check') =
 '1234'` matches `check: 1234` as well as `check: "1234"`, and
 `meta('n') < 100` is NULL (not an error) on a posting whose `n` is not a
-number. `IN` is not checked: a value of another type is simply not a member.
+number. The same holds in `BETWEEN`, where bean-query refuses a metadata
+value instead (`object BETWEEN int AND int`): rledger reads `entry_meta('n')
+BETWEEN 1 AND 10` as `entry_meta('n') >= 1 AND entry_meta('n') <= 10`. Two
+metadata values are not compared with each other (`meta('a') = meta('b')`):
+convert one first, `str(meta('a')) = meta('b')`. `IN` is not checked: a
+value of another type is simply not a member.
 
 ### String Matching
 

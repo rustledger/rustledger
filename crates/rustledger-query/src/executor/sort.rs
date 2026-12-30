@@ -34,24 +34,6 @@ fn find_column(columns: &[String], name: &str) -> Option<usize> {
     columns.iter().position(|c| c.to_lowercase() == lower)
 }
 
-/// Whether `a` and `b` are the same expression to bean-query, which compares
-/// compiled expressions: parentheses around either aside, and a function
-/// named in any case (`year(date)` is `YEAR(date)`; the parser keeps a
-/// function name's spelling for the header).
-fn same_expression(a: &Expr, b: &Expr) -> bool {
-    match (super::unparenthesized(a), super::unparenthesized(b)) {
-        (Expr::Function(f), Expr::Function(g)) => {
-            f.name.eq_ignore_ascii_case(&g.name)
-                && f.args.len() == g.args.len()
-                && f.args
-                    .iter()
-                    .zip(&g.args)
-                    .all(|(x, y)| same_expression(x, y))
-        }
-        (a, b) => a == b,
-    }
-}
-
 impl Executor<'_> {
     pub(super) fn sort_results(
         &self,
@@ -560,7 +542,7 @@ impl Executor<'_> {
         }
         targets
             .get(col)
-            .is_some_and(|t| same_expression(&t.expr, item))
+            .is_some_and(|t| super::same_expression(&t.expr, item))
     }
 
     /// The result column `pivot_expr` names, a name matched regardless of

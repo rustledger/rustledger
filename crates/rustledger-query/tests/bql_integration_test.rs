@@ -2080,11 +2080,12 @@ fn test_pivot_by_same_column_rejected() {
 
 #[test]
 fn test_pivot_by_second_column_must_be_in_group_by() {
-    // The second pivot column must be a GROUP BY target. Here `account`
-    // is a SELECT target but NOT in GROUP BY, so it can't be the row key.
+    // The second pivot column must be a GROUP BY target. Every
+    // non-aggregate target is a group (#3570), so the one that is not is an
+    // aggregate: `total` can't be the row key. Same answer as bean-query.
     let query = parse(
-        "SELECT account, currency, SUM(number) GROUP BY currency \
-         PIVOT BY currency, account",
+        "SELECT account, currency, SUM(number) AS total GROUP BY account, currency \
+         PIVOT BY account, total",
     )
     .expect("should parse");
     let directives = make_test_directives();
@@ -10878,9 +10879,10 @@ fn test_group_by_positional_ordinal() {
     );
 
     // Out-of-range position errors instead of silently grouping on the
-    // constant (which would collapse every row into one group).
+    // constant (which would collapse every row into one group), with
+    // bean-query's wording.
     let err = execute_query_err("SELECT account, sum(number) GROUP BY 5", &directives);
-    assert!(err.to_string().contains("out of range"), "got: {err}");
+    assert_eq!(err.to_string(), "invalid GROUP-BY column index 5");
 }
 
 #[test]

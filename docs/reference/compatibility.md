@@ -1373,11 +1373,11 @@ BQL (Beancount Query Language) compatibility was tested with 11 standard queries
 | `SELECT DISTINCT account ORDER BY account LIMIT 20` | List accounts |
 | `SELECT COUNT(*) AS total` | Count postings |
 | `SELECT currency, COUNT(*) GROUP BY currency` | Currency breakdown |
-| `SELECT YEAR(date), COUNT(*) GROUP BY year` | Annual counts |
+| `SELECT YEAR(date), COUNT(*) GROUP BY YEAR(date)` | Annual counts |
 | `SELECT DISTINCT ROOT(account)` | Account roots |
 | `SELECT DISTINCT LEAF(account)` | Account leaves |
 | `SELECT account, SUM(position) GROUP BY account` | Balance summary |
-| `SELECT MONTH(date), COUNT(*) GROUP BY month` | Monthly counts |
+| `SELECT MONTH(date), COUNT(*) GROUP BY MONTH(date)` | Monthly counts |
 | `SELECT date, narration ORDER BY date LIMIT 10` | Transactions |
 | `SELECT account, FIRST(date) GROUP BY account` | First dates |
 | `SELECT MIN(date), MAX(date)` | Date range |

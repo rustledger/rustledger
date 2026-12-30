@@ -172,10 +172,11 @@ fn test_entry_meta_group_by_expression_on_entries_table() {
 fn test_entry_meta_wrapped_in_function_on_postings_table() {
     // rledger-only: bean-query types `entry_meta` as `object` and refuses
     // `upper(object)`. A function OF the key is evaluated on the row too.
+    // It is its own group: a function of a GROUP BY item is not one (#3570).
     assert_eq!(
         keyed_counts(
             "SELECT upper(entry_meta('kind')) AS k, count(*) AS n FROM #postings \
-             WHERE account = 'Expenses:Example' GROUP BY entry_meta('kind')"
+             WHERE account = 'Expenses:Example' GROUP BY k"
         ),
         vec![(Some("ALPHA".into()), 1), (Some("BETA".into()), 1)]
     );

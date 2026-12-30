@@ -99,6 +99,12 @@ impl Executor<'_> {
             return self.execute_select_with_origins(&resolved, keep_origins);
         }
 
+        // A non-aggregate the groups do not cover, refused before any row
+        // is read, as bean-query compiles it (#3570).
+        self.check_group_by_coverage(query, super::WILDCARD_COLUMNS, |name| {
+            super::quoted_columns::is_posting_column(&name.to_lowercase())
+        })?;
+
         // Find ORDER BY expressions not in SELECT and add as hidden columns.
         let hidden_targets = self.find_hidden_order_by_targets(query);
         let num_hidden = hidden_targets.len();
@@ -510,6 +516,16 @@ impl Executor<'_> {
             return self.execute_select_from_subquery(&resolved, inner_query, keep_origins);
         }
 
+        // A non-aggregate the groups do not cover (#3570); a `*` is the
+        // subquery's columns.
+        let wildcard = Self::wildcard_columns(&inner_result.columns, &[]);
+        self.check_group_by_coverage(outer_query, &wildcard, |name| {
+            inner_result
+                .columns
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(name))
+        })?;
+
         // Build a column name -> index mapping for the inner result
         let inner_column_map: FxHashMap<String, usize> = inner_result
             .columns
@@ -667,6 +683,13 @@ impl Executor<'_> {
         {
             return self.execute_select_from_table(&resolved, table_name, keep_origins);
         }
+
+        // A non-aggregate the groups do not cover (#3570); a `*` is the
+        // table's visible columns.
+        let wildcard = Self::wildcard_columns(&table.columns, &table.hidden);
+        self.check_group_by_coverage(query, &wildcard, |name| {
+            table.columns.iter().any(|c| c.eq_ignore_ascii_case(name))
+        })?;
 
         // Build a column name -> index mapping for the table
         let column_map: FxHashMap<String, usize> = table
@@ -1012,6 +1035,16 @@ impl Executor<'_> {
             }
         }
         Ok(names)
+    }
+
+    /// The columns a `*` over `columns` expands to, as
+    /// [`Self::resolve_subquery_column_names`] expands it.
+    fn wildcard_columns(columns: &[String], table_hidden: &[String]) -> Vec<String> {
+        columns
+            .iter()
+            .filter(|c| !Self::wildcard_hidden(c, table_hidden))
+            .cloned()
+            .collect()
     }
 
     /// Whether a table column is hidden from `SELECT *` expansion.

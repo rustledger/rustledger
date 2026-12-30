@@ -176,7 +176,7 @@ fn neg_and_abs_keep_the_cost() {
     assert_eq!(
         rows(
             "SELECT neg(position), abs(neg(position)), neg(sum(position)) \
-             WHERE account = 'Assets:Stock' GROUP BY position"
+             WHERE account = 'Assets:Stock' GROUP BY 1, 2"
         ),
         vec![vec![
             Value::Position(Box::new(lot(dec!(-10)))),

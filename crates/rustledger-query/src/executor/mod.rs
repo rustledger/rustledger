@@ -4227,6 +4227,63 @@ pub(super) fn order_by_target<'t>(expr: &Expr, targets: &'t [Target]) -> Option<
     })
 }
 
+/// Whether `a` and `b` are the same expression to bean-query, which compares
+/// compiled expressions (`c_target_expressions.index(c_expr)` in
+/// `_compile_group_by` / `_compile_order_by`): parentheses aside, at any
+/// depth, as its parse tree has no node for them, and a function named in
+/// any case (`year(date)` is `YEAR(date)`; the parser keeps a function name's
+/// spelling for the header, and folds a column name to lower case itself).
+///
+/// What a GROUP BY or ORDER BY item that is neither an index nor a target
+/// name is matched against the targets with: the PIVOT BY GROUP BY check
+/// (#3568) and the GROUP BY coverage check (#3570) both go through it.
+pub(super) fn same_expression(left: &Expr, right: &Expr) -> bool {
+    match (unparenthesized(left), unparenthesized(right)) {
+        (Expr::Function(f), Expr::Function(g)) => {
+            f.name.eq_ignore_ascii_case(&g.name) && all_same(&f.args, &g.args)
+        }
+        (Expr::BinaryOp(x), Expr::BinaryOp(y)) => {
+            x.op == y.op && same_expression(&x.left, &y.left) && same_expression(&x.right, &y.right)
+        }
+        (Expr::UnaryOp(x), Expr::UnaryOp(y)) => {
+            x.op == y.op && same_expression(&x.operand, &y.operand)
+        }
+        (
+            Expr::Between { value, low, high },
+            Expr::Between {
+                value: other_value,
+                low: other_low,
+                high: other_high,
+            },
+        ) => {
+            same_expression(value, other_value)
+                && same_expression(low, other_low)
+                && same_expression(high, other_high)
+        }
+        (Expr::Set(x), Expr::Set(y)) => all_same(x, y),
+        (
+            Expr::Attribute { operand, name },
+            Expr::Attribute {
+                operand: other_operand,
+                name: other_name,
+            },
+        ) => name == other_name && same_expression(operand, other_operand),
+        (
+            Expr::Subscript { operand, key },
+            Expr::Subscript {
+                operand: other_operand,
+                key: other_key,
+            },
+        ) => key == other_key && same_expression(operand, other_operand),
+        (left, right) => left == right,
+    }
+}
+
+/// [`same_expression`] pairwise, the lists the same length.
+fn all_same(a: &[Expr], b: &[Expr]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_expression(x, y))
+}
+
 /// `expr` without the parentheses around the whole of it: what bean-query's
 /// parse tree holds for it, having no node for parentheses.
 fn unparenthesized(mut expr: &Expr) -> &Expr {

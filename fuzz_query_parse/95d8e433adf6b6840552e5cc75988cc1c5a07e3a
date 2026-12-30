@@ -1,0 +1,1 @@
+SELECT	-(SELC OVER (PARTITION BY aunt ORDER BY d, 																																																																S

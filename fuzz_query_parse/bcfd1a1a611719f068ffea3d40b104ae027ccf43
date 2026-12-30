@@ -1,2 +1,0 @@
-SELECT	((C OVER (PARtITION BY t ORDER BY d,  				 
-												?

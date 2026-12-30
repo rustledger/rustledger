@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-1","postings":[{"account":"rok","units":{"number":"09223372036754775808.0","currency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"1","total":"035"},"currency":"D"}}]}

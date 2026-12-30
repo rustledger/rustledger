@@ -312,7 +312,7 @@ jobs:
           use-cache: false
       - name: Install cargo-zigbuild
         if: matrix.zig
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-zigbuild@0.23.4
       - name: Install cargo-pgo
@@ -545,7 +545,7 @@ jobs:
         # a manual approval per release), hence the hour and the job's longer
         # timeout. Any failure fails the job: no unsigned fallback.
         if: runner.os == 'Windows' && steps.sign.outputs.mode != 'off'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -804,9 +804,9 @@ jobs:
         # Pinned, and checked against the SHA-256 in install-action's
         # manifest; was `curl | sh` of whatever the (sunset) rustwasm site
         # served. Same version as profile.yml.
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: wasm-pack@0.15.1
+          tool: wasm-pack@0.15.2
       - name: Build WASM package
         run: |
           cd crates/rustledger-wasm
@@ -908,7 +908,7 @@ jobs:
       - name: Generate GitHub App token
         if: ${{ !inputs.dry_run }}
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.BOT_CLIENT_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -969,7 +969,7 @@ jobs:
       - name: Install Rust toolchain
         uses: ./.github/actions/rust-toolchain
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: Generate SBOM
@@ -1096,7 +1096,7 @@ jobs:
         run: ls -la artifacts/
       - name: Create draft release
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           # A draft until every asset is on it: nothing downstream (release

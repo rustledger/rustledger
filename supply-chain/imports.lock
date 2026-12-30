@@ -72,8 +72,8 @@ user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
 
 [[publisher.async-trait]]
-version = "0.1.92"
-when = "2026-08-08"
+version = "0.1.95"
+when = "2026-12-26"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
@@ -591,15 +591,15 @@ user-login = "sffc"
 user-name = "Shane F. Carr"
 
 [[publisher.prettyplease]]
-version = "0.3.0"
-when = "2026-07-18"
+version = "0.3.2"
+when = "2026-12-28"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.proc-macro2]]
-version = "1.0.107"
-when = "2026-07-19"
+version = "1.0.113"
+when = "2026-12-27"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
@@ -684,8 +684,8 @@ user-login = "sunfishcode"
 user-name = "Dan Gohman"
 
 [[publisher.rustix]]
-version = "1.1.6"
-when = "2026-10-27"
+version = "1.1.7"
+when = "2026-12-22"
 user-id = 6825
 user-login = "sunfishcode"
 user-name = "Dan Gohman"
@@ -719,8 +719,8 @@ user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.serde_json]]
-version = "1.0.157"
-when = "2026-12-07"
+version = "1.0.158"
+when = "2026-12-30"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
@@ -754,8 +754,8 @@ user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.syn]]
-version = "3.0.10"
-when = "2026-11-09"
+version = "3.0.13"
+when = "2026-12-30"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
@@ -775,15 +775,15 @@ user-login = "BurntSushi"
 user-name = "Andrew Gallant"
 
 [[publisher.thiserror]]
-version = "2.0.21"
-when = "2026-09-23"
+version = "2.0.27"
+when = "2026-12-28"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.thiserror-impl]]
-version = "2.0.21"
-when = "2026-09-23"
+version = "2.0.27"
+when = "2026-12-28"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"

@@ -16,10 +16,10 @@ set -euo pipefail
 
 PREFIX=${1:?usage: install-tools.sh PREFIX}
 
-# hledger: the release binary, 2.0 (hledger's own comparison used the 1.99.5
+# hledger: the release binary, 2.0.3 (hledger's own comparison used the 1.99.5
 # preview); its `print --export` writes the beancount files.
-HLEDGER_VERSION=2.0
-HLEDGER_SHA256=59863ba8f20c9db697b152472a4f962322b62f368751a7ef9ba305ef77cffc70
+HLEDGER_VERSION=2.0.3
+HLEDGER_SHA256=2bf174a9fc217b329e0d96d4c974e2f944e5e96a8826f063f383a61662babeda
 # ledger: built from the release tag (no Linux binaries are published; Ubuntu's
 # package is 3.3.2), Release mode, as hledger's page uses an optimized build.
 LEDGER_VERSION=3.4.1

@@ -24,17 +24,17 @@ set -euo pipefail
 #   curl -fsSL https://static.rust-lang.org/rustup/archive/<version>/<triple>/rustup-init[.exe] | sha256sum
 # (cross-check against the published `rustup-init[.exe].sha256` beside it).
 # The nightly dependency report flags a newer release (scripts/dependency-updates.py).
-RUSTUP_VERSION=1.29.3
+RUSTUP_VERSION=1.29.4
 rustup_init_sha256() {
   case "$1" in
-    x86_64-unknown-linux-gnu) echo b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
-    aarch64-unknown-linux-gnu) echo 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
-    x86_64-unknown-linux-musl) echo 1552169aba2836777136ccff7a381e95c17233b5d8250cd5e10ae3cb971bfcfc ;;
-    aarch64-unknown-linux-musl) echo 956deacdc27ab82ae7ac821d5d3e9e95e4795d476d17efe99743bb8531ca1031 ;;
-    x86_64-apple-darwin) echo bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429 ;;
-    aarch64-apple-darwin) echo 63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
-    x86_64-pc-windows-msvc) echo 38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db ;;
-    aarch64-pc-windows-msvc) echo 407e0d72f81d26a01f9d032b8317908cbb2917ba22765474b682b41390792ad9 ;;
+    x86_64-unknown-linux-gnu) echo dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+    aarch64-unknown-linux-gnu) echo 62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+    x86_64-unknown-linux-musl) echo a397e77f0ad7c5238e11a33ac1b3dfe93afe226fe58eea5193b137046c9e1fce ;;
+    aarch64-unknown-linux-musl) echo d1a89ace81f633bc00a712e34a95fb4131609ac7f1f1719657742709b18116c7 ;;
+    x86_64-apple-darwin) echo f97e49b1b02ec47930267463c8f1167971e1cef8b664ef98eabb891cdd420d40 ;;
+    aarch64-apple-darwin) echo 217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8 ;;
+    x86_64-pc-windows-msvc) echo 0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b ;;
+    aarch64-pc-windows-msvc) echo 0d1c9c7694cc96d5d578fbc014b0dad3ee9672759a8647e2db36198ba9fa8297 ;;
     *) return 1 ;;
   esac
 }

@@ -82,6 +82,10 @@ audit-as-crates-io = false
 [policy.rustledger-wit-contract]
 criteria = "safe-to-run"
 
+[[exemptions.adler32furious]]
+version = "0.1.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.agcli]]
 version = "0.19.0"
 criteria = "safe-to-deploy"
@@ -123,7 +127,7 @@ version = "0.10.2"
 criteria = "safe-to-run"
 
 [[exemptions.bitflags]]
-version = "2.13.2"
+version = "2.13.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.blake3]]
@@ -131,7 +135,7 @@ version = "1.8.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
-version = "0.12.2"
+version = "0.12.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.borsh]]
@@ -155,7 +159,7 @@ version = "1.25.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.cc]]
-version = "1.14.0"
+version = "1.16.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cfg-if]]
@@ -163,7 +167,7 @@ version = "1.0.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.clipboard-win]]
-version = "5.5.0"
+version = "5.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.console]]
@@ -275,7 +279,7 @@ version = "1.0.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.error-code]]
-version = "3.4.0"
+version = "3.4.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.find-msvc-tools]]
@@ -283,7 +287,7 @@ version = "0.1.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.flate2]]
-version = "1.1.11"
+version = "1.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.fluent-uri]]
@@ -431,7 +435,7 @@ version = "1.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.js-sys]]
-version = "0.3.107"
+version = "0.3.108"
 criteria = "safe-to-deploy"
 
 [[exemptions.lazy_static]]
@@ -439,7 +443,7 @@ version = "1.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.libc]]
-version = "0.2.191"
+version = "0.2.192"
 criteria = "safe-to-deploy"
 
 [[exemptions.libmimalloc-sys]]
@@ -539,11 +543,11 @@ version = "0.1.47"
 criteria = "safe-to-deploy"
 
 [[exemptions.num_enum]]
-version = "0.7.6"
+version = "0.7.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.num_enum_derive]]
-version = "0.7.6"
+version = "0.7.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.once_cell]]
@@ -770,8 +774,12 @@ criteria = "safe-to-deploy"
 version = "3.3.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.sirocco]]
+version = "0.4.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.smallvec]]
-version = "1.16.6"
+version = "1.16.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.socket2]]
@@ -891,11 +899,11 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq]]
-version = "3.6.0"
+version = "3.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq-proto]]
-version = "0.7.2"
+version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.utf8-zero]]
@@ -903,7 +911,7 @@ version = "0.8.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
-version = "1.29.3"
+version = "1.30.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.version_check]]
@@ -911,39 +919,39 @@ version = "0.9.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-futures]]
-version = "0.4.80"
+version = "0.4.81"
 criteria = "safe-to-run"
 
 [[exemptions.wasm-bindgen-macro]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-macro-support]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-shared]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-test]]
-version = "0.3.80"
+version = "0.3.81"
 criteria = "safe-to-run"
 
 [[exemptions.wasm-bindgen-test-macro]]
-version = "0.3.80"
+version = "0.3.81"
 criteria = "safe-to-run"
 
 [[exemptions.wasm-bindgen-test-shared]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-run"
 
 [[exemptions.web-sys]]
-version = "0.3.107"
+version = "0.3.108"
 criteria = "safe-to-run"
 
 [[exemptions.webpki-roots]]
@@ -1019,7 +1027,7 @@ version = "0.11.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
-version = "9.9.0"
+version = "9.10.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zlib-rs]]

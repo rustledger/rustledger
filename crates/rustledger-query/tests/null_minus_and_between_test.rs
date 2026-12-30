@@ -87,12 +87,15 @@ fn between_with_a_null_operand_is_null() {
             vec![vec![n(dec!(5))]],
             "{from:?}"
         );
+        // A NULL written as a bound is refused, as bean-query refuses it
+        // (`int BETWEEN NULL AND int`, #3507); a NULL value is NULL above.
+        let query = parse(&format!("SELECT DISTINCT 1 BETWEEN NULL AND 2 {from}")).expect("parses");
         assert_eq!(
-            run(
-                LEDGER,
-                &format!("SELECT DISTINCT 1 BETWEEN NULL AND 2, 1 BETWEEN 0 AND NULL {from}")
-            ),
-            vec![vec![Value::Null, Value::Null]],
+            Executor::new(&[])
+                .execute(&query)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Err("operator \"int BETWEEN NULL AND int\" not supported".to_string()),
             "{from:?}"
         );
         assert_eq!(

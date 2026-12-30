@@ -1118,7 +1118,7 @@ impl<'a> Executor<'a> {
                 let val = self.evaluate_aggregate_expr(value, group)?;
                 let low_val = self.evaluate_aggregate_expr(low, group)?;
                 let high_val = self.evaluate_aggregate_expr(high, group)?;
-                self.between_values(&val, &low_val, &high_val)
+                self.between_operands([&**value, &**low, &**high], &val, &low_val, &high_val)
             }
             _ => {
                 // For other expressions (Literal, Wildcard, Window), evaluate on first row.
@@ -1234,7 +1234,7 @@ impl<'a> Executor<'a> {
                 let val = self.evaluate_having_expr(value, row, col_map, alias_map, group)?;
                 let low_val = self.evaluate_having_expr(low, row, col_map, alias_map, group)?;
                 let high_val = self.evaluate_having_expr(high, row, col_map, alias_map, group)?;
-                self.between_values(&val, &low_val, &high_val)
+                self.between_operands([&**value, &**low, &**high], &val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 // Evaluate all elements and collect as Set (supports any value types)
@@ -1610,7 +1610,7 @@ impl<'a> Executor<'a> {
                 let val = self.evaluate_aggregate_table_expr(value, group, column_map)?;
                 let low_val = self.evaluate_aggregate_table_expr(low, group, column_map)?;
                 let high_val = self.evaluate_aggregate_table_expr(high, group, column_map)?;
-                self.between_values(&val, &low_val, &high_val)
+                self.between_operands([&**value, &**low, &**high], &val, &low_val, &high_val)
             }
             _ => {
                 // For non-aggregate expressions (Column, Literal, Wildcard, etc.),
@@ -1709,7 +1709,7 @@ impl<'a> Executor<'a> {
                     .evaluate_having_table_expr(low, row, col_map, alias_map, group, column_map)?;
                 let high_val = self
                     .evaluate_having_table_expr(high, row, col_map, alias_map, group, column_map)?;
-                self.between_values(&val, &low_val, &high_val)
+                self.between_operands([&**value, &**low, &**high], &val, &low_val, &high_val)
             }
             Expr::Set(elements) => {
                 let mut values = Vec::with_capacity(elements.len());

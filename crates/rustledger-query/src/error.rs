@@ -132,7 +132,8 @@ pub enum QueryError {
     GroupByMissingTargets(Vec<String>),
     /// A comparison between two types no operator compares, known from the
     /// query alone: `date = '2024-03-01'`, `year = '2024'`, `number < 'x'`
-    /// (#3507).
+    /// (#3507), or two of a type with no comparison, such as `bool` or
+    /// `amount`.
     ///
     /// Holds bean-query's name of the operator (`equal`, `notequal`,
     /// `less`, `lesseq`, `greater`, `greatereq`) and of each operand's type.
@@ -146,6 +147,22 @@ pub enum QueryError {
         left: String,
         /// The right operand's type.
         right: String,
+    },
+    /// A `BETWEEN` whose three operands are not all numbers, all dates or
+    /// all strings, known from the query alone: `date BETWEEN '2024-01-01'
+    /// AND '2024-12-31'`.
+    ///
+    /// Holds each operand's type. Bean-query message: `operator "date
+    /// BETWEEN str AND str" not supported`. Same wording reused for upstream
+    /// parity.
+    #[error("operator \"{value} BETWEEN {low} AND {high}\" not supported")]
+    BetweenNotSupported {
+        /// The tested value's type.
+        value: String,
+        /// The lower bound's type.
+        low: String,
+        /// The upper bound's type.
+        high: String,
     },
 }
 

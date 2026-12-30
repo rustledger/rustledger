@@ -170,6 +170,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-28 | `TRUE` and `1` in one column (`meta('kk')` over a `kk: TRUE` and a `kk: 1`) | F | `GROUP BY` makes one group of them (`True,2`), `DISTINCT` keeps both | two values in both | #3521, #3515 | `test_true_and_one_stay_apart_unlike_bean_query_group_by` | yes |
 | Q-29 | `HAVING` reading a column outside its aggregates (`HAVING sum(number) > number`, `HAVING count(*) > 0 AND account = 'Assets:B'`) | F | runs, reading the column off the last posting scanned, the same one for every group, even one `WHERE` dropped | the SELECT column's value for each group; a column that is no SELECT column is refused | #3573 | `test_having_column_outside_aggregates_must_be_a_select_column` | yes |
 | Q-30 | `HAVING` on an aggregate's alias (`count(*) AS cnt … HAVING cnt > 1`) | O | the alias is an unknown column | the aggregate's value for each group | #3573 | `test_having_alias_of_an_aggregate_still_runs` | yes |
+| Q-31 | A metadata value in `BETWEEN` (`entry_meta('n') BETWEEN 1 AND 10`) | F | refused: `operator "object BETWEEN int AND int" not supported` (its `_between` casts nothing, where its comparisons cast) | the metadata value cast to the other operands' type per row, as `x >= a AND x <= b` casts it; NULL where it does not convert | #3507 | `test_between_casts_metadata_unlike_bean_query` | yes |
 
 ### Reports
 

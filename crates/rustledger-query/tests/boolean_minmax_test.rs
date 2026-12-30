@@ -76,10 +76,8 @@ fn min_max_order_booleans_false_before_true() {
 fn comparison_operators_still_refuse_booleans() {
     let err = run("SELECT (number > 0) < (number > 5)")
         .expect_err("`<` on two booleans must stay an error");
-    assert!(
-        err.contains("cannot compare"),
-        "expected a type error, got {err}",
-    );
+    // Refused before any row is read, with bean-query's message.
+    assert_eq!(err, "operator \"less(bool, bool)\" not supported");
 }
 
 /// Numbers still aggregate, so the new arm did not shadow the existing ones.

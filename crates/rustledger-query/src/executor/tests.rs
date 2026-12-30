@@ -3261,7 +3261,7 @@ fn account_set_membership_materializes_no_set() {
         ("SELECT count(*) FROM 'Assets:A1' IN other_accounts", 40),
         // Under parentheses and another operator.
         (
-            "SELECT count(*) WHERE ('Assets:A1' IN other_accounts) = TRUE",
+            "SELECT count(*) WHERE NOT ('Assets:A1' NOT IN other_accounts)",
             40,
         ),
         // A GROUP BY key, evaluated per posting.

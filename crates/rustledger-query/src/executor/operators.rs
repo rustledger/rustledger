@@ -90,8 +90,8 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
 ///
 /// `None` when no cast applies: `other` is NULL (the comparison is NULL
 /// anyway), a boolean (bean-query casts with `bool()` and then refuses the
-/// `bool` comparison, which rledger answers by value), or a type with no
-/// cast, which the compile-time check refuses when it is known there.
+/// `bool` comparison), or a type with no cast: the compile-time check
+/// refuses both when the type is known there.
 fn cast_untyped(value: &Value, other: &Value) -> Option<Value> {
     let cast = match other {
         Value::String(_) => Executor::value_to_str(value),
@@ -251,8 +251,45 @@ impl Executor<'_> {
         }
     }
 
+    /// `value BETWEEN low AND high` on its evaluated operands, given their
+    /// expressions `exprs`: the one entry every evaluation path takes.
+    ///
+    /// An untyped (metadata) operand is cast to the type of the first typed
+    /// one ([`cast_untyped`]), as the comparisons `value >= low AND value <=
+    /// high` it stands for cast it ([`Self::binary_op_on_operands`]). More
+    /// lenient than bean-query, whose `_between` does no cast and refuses
+    /// the query (`object BETWEEN int AND int`); see `refuse_between` in
+    /// `evaluation.rs` and compatibility.md Q-31.
+    pub(super) fn between_operands(
+        &self,
+        exprs: [&Expr; 3],
+        value: &Value,
+        low: &Value,
+        high: &Value,
+    ) -> Result<Value, QueryError> {
+        use super::evaluation::is_untyped;
+        let untyped = exprs.map(is_untyped);
+        let values = [value, low, high];
+        let target = (0..3)
+            .find(|&i| !untyped[i] && !matches!(values[i], Value::Null))
+            .map(|i| values[i]);
+        if let Some(target) = target
+            && untyped.contains(&true)
+        {
+            let cast = |i: usize| {
+                if untyped[i] {
+                    cast_untyped(values[i], target).unwrap_or_else(|| values[i].clone())
+                } else {
+                    values[i].clone()
+                }
+            };
+            return self.between_values(&cast(0), &cast(1), &cast(2));
+        }
+        self.between_values(value, low, high)
+    }
+
     /// `value BETWEEN low AND high`, the one definition every evaluation path
-    /// calls. NULL when any of the three is NULL, like the comparisons it
+    /// calls (through [`Self::between_operands`]). NULL when any of the three is NULL, like the comparisons it
     /// stands for, so `WHERE cost_number BETWEEN 1 AND 2` drops a posting
     /// held without a cost instead of failing the query.
     pub(super) fn between_values(

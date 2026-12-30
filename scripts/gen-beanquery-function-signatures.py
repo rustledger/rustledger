@@ -30,8 +30,10 @@ bean-query upgrade:
 
 import importlib.metadata
 
-import beanquery.query_env  # noqa: F401  (registers the functions)
 from beanquery import query_compile, types
+
+# Loaded for its side effect: importing it registers the functions.
+importlib.import_module("beanquery.query_env")
 
 
 def type_name(dtype):

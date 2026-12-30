@@ -107,6 +107,13 @@ pub enum QueryError {
     /// wording reused for upstream parity.
     #[error("invalid GROUP-BY column index {0}")]
     GroupByInvalidIndex(String),
+    /// An ORDER BY index is not one of the SELECT columns (1-based): `0`, or
+    /// more than there are.
+    ///
+    /// Bean-query message: `invalid ORDER-BY column index {n}`. Same
+    /// wording reused for upstream parity (#3574).
+    #[error("invalid ORDER-BY column index {0}")]
+    OrderByInvalidIndex(String),
     /// An aggregate query computes a non-aggregate expression that is not
     /// one of its groups, so the expression has no one value per group: a
     /// SELECT column, or an ORDER BY expression, missing from GROUP BY

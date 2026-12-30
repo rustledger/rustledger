@@ -165,6 +165,16 @@ impl<'a> Executor<'a> {
                     .unwrap_or_else(|| self.target_header(target));
                 known(&target.expr)?;
                 let aggregate = Self::is_aggregate_expr(&target.expr);
+                // A column read beside an aggregate (`number + sum(number)`)
+                // has no one value per group: rledger read the group's first
+                // row (#3573). bean-query refuses it as it compiles each
+                // target (`_compile_targets`), a constant beside an aggregate
+                // (`sum(number) + 1`) being fine.
+                if aggregate && !Self::columns_outside_aggregates(&target.expr).is_empty() {
+                    return Err(QueryError::Aggregation(
+                        "mixed aggregates and non-aggregates are not allowed".to_string(),
+                    ));
+                }
                 targets.push((target.expr.clone(), Some(name), aggregate));
             }
         }
@@ -211,6 +221,9 @@ impl<'a> Executor<'a> {
         } else {
             groups.extend((0..visible).filter(|&i| !targets[i].2));
         }
+        if let Some(having) = &query.having {
+            self.check_having(having, &targets[..visible], &known, &is_column)?;
+        }
         for spec in query.order_by.iter().flatten() {
             match &spec.expr {
                 Expr::Literal(Literal::Integer(n)) => {
@@ -235,6 +248,157 @@ impl<'a> Executor<'a> {
             Ok(())
         } else {
             Err(QueryError::GroupByMissingTargets(missing))
+        }
+    }
+
+    /// Refuse a HAVING clause that is not an aggregate expression, as
+    /// bean-query's compiler does (`_compile_group_by`, `the HAVING clause
+    /// must be an aggregate expression`), and one that reads a column
+    /// outside its aggregates that is not a SELECT column, which bean-query
+    /// runs (#3573).
+    ///
+    /// `targets` are the visible targets of [`Self::check_group_by_coverage`]
+    /// (expression, name, aggregate), whose non-aggregates are all groups by
+    /// now.
+    ///
+    /// A column outside the aggregates is read the way the HAVING evaluator
+    /// reads it (`evaluate_having_expr`): a name that is a SELECT column, its
+    /// alias or its name, is that column's value for the group, so an alias
+    /// of an aggregate (`COUNT(*) AS cnt ... HAVING cnt > 1`, an rledger
+    /// extension: bean-query has no such column) makes the clause an
+    /// aggregate one. Under a non-aggregate function (`length(account)`) the
+    /// evaluator reads the column off the group's first row instead, so there
+    /// it must be a SELECT column that is that column itself, a group.
+    ///
+    /// Stricter than bean-query, deliberately: it evaluates such a column on
+    /// the last row its scan read, the last posting of the whole table (even
+    /// one WHERE dropped), for every group alike: `value = c_expr(context)`
+    /// after the scan in `query_execute.py`. So the HAVING clause
+    /// `sum(number) > number` compares every group with one arbitrary
+    /// posting, and a test
+    /// `account = 'Assets:B'` beside an aggregate keeps every group or none,
+    /// by what the ledger's last posting is. That answer depends on row
+    /// order, so rledger refuses the column rather than copying it
+    /// (compatibility.md Q-29, `aggregate_target_having_rules_test.rs`).
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError::UnknownColumn`] for a column that is neither a SELECT
+    /// column nor one of the row source's, [`QueryError::Aggregation`] for
+    /// the two refusals.
+    fn check_having(
+        &self,
+        having: &Expr,
+        targets: &[(Expr, Option<String>, bool)],
+        known: &impl Fn(&Expr) -> Result<(), QueryError>,
+        is_column: &impl Fn(&str) -> bool,
+    ) -> Result<(), QueryError> {
+        let target = |name: &str| {
+            targets
+                .iter()
+                .rfind(|(_, n, _)| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        };
+        let mut aggregate = false;
+        let mut stray = None;
+        for (name, under_call) in Self::columns_outside_aggregates(having) {
+            match target(name) {
+                Some((_, _, true)) if !under_call => aggregate = true,
+                Some((Expr::Column(column), _, false)) if column.eq_ignore_ascii_case(name) => {}
+                Some(_) if !under_call => {}
+                _ if !is_column(name) => return Err(QueryError::UnknownColumn(name.to_string())),
+                _ => {
+                    stray.get_or_insert(name);
+                }
+            }
+        }
+        let mut aggregates = Vec::new();
+        Self::collect_top_aggregates(having, &mut aggregates);
+        for call in &aggregates {
+            known(call)?;
+        }
+        if !aggregate && aggregates.is_empty() {
+            return Err(QueryError::Aggregation(
+                "the HAVING clause must be an aggregate expression".to_string(),
+            ));
+        }
+        match stray {
+            Some(name) => Err(QueryError::Aggregation(format!(
+                "HAVING reads \"{name}\" outside an aggregate, and it is not a SELECT column: \
+                 it has no one value per group"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The columns `expr` reads outside its aggregates, each with whether a
+    /// non-aggregate function call encloses it, as bean-query's
+    /// `get_columns_and_aggregates` collects them: nothing under an
+    /// aggregate call counts. `number + sum(number)` reads `number`;
+    /// `sum(number) + 1` reads nothing.
+    fn columns_outside_aggregates(expr: &Expr) -> Vec<(&str, bool)> {
+        fn walk<'e>(expr: &'e Expr, under_call: bool, found: &mut Vec<(&'e str, bool)>) {
+            match expr {
+                Expr::Column(name) => found.push((name, under_call)),
+                Expr::Function(func) if Executor::is_aggregate_function(&func.name) => {}
+                Expr::Function(func) => func.args.iter().for_each(|a| walk(a, true, found)),
+                Expr::Window(call) => {
+                    let partition = call.over.partition_by.iter().flatten();
+                    let order = call.over.order_by.iter().flatten().map(|o| &o.expr);
+                    call.args
+                        .iter()
+                        .chain(partition)
+                        .chain(order)
+                        .for_each(|a| walk(a, true, found));
+                }
+                Expr::BinaryOp(op) => {
+                    walk(&op.left, under_call, found);
+                    walk(&op.right, under_call, found);
+                }
+                Expr::UnaryOp(op) => walk(&op.operand, under_call, found),
+                Expr::Paren(inner) => walk(inner, under_call, found),
+                Expr::Attribute { operand, .. } | Expr::Subscript { operand, .. } => {
+                    walk(operand, under_call, found);
+                }
+                Expr::Between { value, low, high } => {
+                    for e in [value, low, high] {
+                        walk(e, under_call, found);
+                    }
+                }
+                Expr::Set(items) => items.iter().for_each(|i| walk(i, under_call, found)),
+                Expr::Wildcard | Expr::Literal(_) => {}
+            }
+        }
+        let mut found = Vec::new();
+        walk(expr, false, &mut found);
+        found
+    }
+
+    /// The aggregate calls in `expr` that no other aggregate encloses.
+    fn collect_top_aggregates<'e>(expr: &'e Expr, found: &mut Vec<&'e Expr>) {
+        match expr {
+            Expr::Function(func) if Self::is_aggregate_function(&func.name) => found.push(expr),
+            Expr::Function(func) => func
+                .args
+                .iter()
+                .for_each(|a| Self::collect_top_aggregates(a, found)),
+            Expr::BinaryOp(op) => {
+                Self::collect_top_aggregates(&op.left, found);
+                Self::collect_top_aggregates(&op.right, found);
+            }
+            Expr::UnaryOp(op) => Self::collect_top_aggregates(&op.operand, found),
+            Expr::Paren(inner) => Self::collect_top_aggregates(inner, found),
+            Expr::Attribute { operand, .. } | Expr::Subscript { operand, .. } => {
+                Self::collect_top_aggregates(operand, found);
+            }
+            Expr::Between { value, low, high } => {
+                for e in [value, low, high] {
+                    Self::collect_top_aggregates(e, found);
+                }
+            }
+            Expr::Set(items) => items
+                .iter()
+                .for_each(|i| Self::collect_top_aggregates(i, found)),
+            Expr::Column(_) | Expr::Wildcard | Expr::Literal(_) | Expr::Window(_) => {}
         }
     }
 

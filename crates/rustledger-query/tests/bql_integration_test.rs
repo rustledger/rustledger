@@ -4148,7 +4148,7 @@ fn test_in_operator_single_element_no_trailing_comma() {
     let result = execute_query(
         r"SELECT currency, sum(number) AS total
           GROUP BY currency
-          HAVING currency IN ('EUR')",
+          HAVING count(*) > 0 AND currency IN ('EUR')",
         &directives,
     );
     assert_eq!(result.rows.len(), 1, "Expected 1 EUR group");
@@ -4870,7 +4870,7 @@ fn test_empty_function() {
 fn test_only_function_with_inventory() {
     let directives = make_holdings_directives();
     let result = execute_query(
-        r#"SELECT only(currency, sum(position)) as only_amt
+        r#"SELECT only(first(currency), sum(position)) as only_amt
            WHERE account ~ "Brokerage"
            GROUP BY currency"#,
         &directives,
@@ -5773,7 +5773,7 @@ fn test_value_no_currency_aggregated_returns_as_is() {
     let result = execute_query(
         r#"SELECT account, value(sum(position)) as val
            GROUP BY account
-           HAVING account = "Expenses:Food""#,
+           HAVING count(*) > 0 AND account = "Expenses:Food""#,
         &directives,
     );
 
@@ -10830,7 +10830,7 @@ fn test_order_by_positional_ordinal() {
     );
     // Out-of-range position errors instead of silently no-opping.
     let err = execute_query_err("SELECT account ORDER BY 5", &directives);
-    assert!(err.to_string().contains("out of range"), "got: {err}");
+    assert_eq!(err.to_string(), "invalid ORDER-BY column index 5");
 }
 
 #[test]

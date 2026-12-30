@@ -86,7 +86,8 @@ pub(super) const DOCUMENTS_COLUMNS: &[ColumnInfo] = &[
     col("meta", "metadata", "Directive metadata (not in `SELECT *`)"),
 ];
 
-/// The columns of `#accounts`. `currencies` and `booking` are rledger's own.
+/// The columns of `#accounts`. `currencies` and `booking` are rledger's own,
+/// and not in `SELECT *`.
 pub(super) const ACCOUNTS_COLUMNS: &[ColumnInfo] = &[
     col("account", "str", "Account name"),
     col(
@@ -99,8 +100,16 @@ pub(super) const ACCOUNTS_COLUMNS: &[ColumnInfo] = &[
         "close",
         "The account's `close` directive, structured (NULL if still open)",
     ),
-    col("currencies", "set", "Currencies the account allows"),
-    col("booking", "str", "Booking method, else NULL"),
+    col(
+        "currencies",
+        "set",
+        "Currencies the account allows (not in `SELECT *`)",
+    ),
+    col(
+        "booking",
+        "str",
+        "Booking method, else NULL (not in `SELECT *`)",
+    ),
 ];
 
 /// The columns of `#transactions`.
@@ -748,7 +757,8 @@ impl Executor<'_> {
     /// take an attribute of. See [`Self::open_object`] for their fields.
     /// `currencies` and `booking` repeat `open.currencies` and
     /// `open.booking`; bean-query has no such columns, and they stay for the
-    /// queries written against them.
+    /// queries written against them. `SELECT *` leaves them out, as
+    /// bean-query's `*` is `account, open, close` (#3574).
     ///
     /// An account opened or closed twice keeps its EARLIEST directive of
     /// each kind, the first of them on a tie, as beancount's
@@ -757,7 +767,7 @@ impl Executor<'_> {
         // A directive with its source location, while the earliest is chosen.
         type Located<'d, T> = Option<(&'d T, Option<&'d SourceLocation>)>;
         let columns = column_names(ACCOUNTS_COLUMNS);
-        let mut table = Table::new(columns);
+        let mut table = Table::new(columns).with_wildcard(&["account", "open", "close"]);
 
         let mut accounts: FxHashMap<
             &str,

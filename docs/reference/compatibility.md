@@ -168,6 +168,8 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-26 | `lineno`, `filename`, `location`, `meta('lineno')` and `any_meta('lineno')` of a posting a plugin created (`currency_accounts`) | F | `NULL` | the transaction's location | #1510, #3489, #3495 | `plugin_posting_location.rs` | yes |
 | Q-27 | DISTINCT over amounts, positions or inventories that differ only by scale (`1.0 USD`, `1.00 USD`) | F | two rows, while `GROUP BY` makes one group of them | one value in both | #3512, #3515 | `test_distinct_amount_merges_scales_unlike_bean_query` | yes |
 | Q-28 | `TRUE` and `1` in one column (`meta('kk')` over a `kk: TRUE` and a `kk: 1`) | F | `GROUP BY` makes one group of them (`True,2`), `DISTINCT` keeps both | two values in both | #3521, #3515 | `test_true_and_one_stay_apart_unlike_bean_query_group_by` | yes |
+| Q-29 | `HAVING` reading a column outside its aggregates (`HAVING sum(number) > number`, `HAVING count(*) > 0 AND account = 'Assets:B'`) | F | runs, reading the column off the last posting scanned, the same one for every group, even one `WHERE` dropped | the SELECT column's value for each group; a column that is no SELECT column is refused | #3573 | `test_having_column_outside_aggregates_must_be_a_select_column` | yes |
+| Q-30 | `HAVING` on an aggregate's alias (`count(*) AS cnt … HAVING cnt > 1`) | O | the alias is an unknown column | the aggregate's value for each group | #3573 | `test_having_alias_of_an_aggregate_still_runs` | yes |
 
 ### Reports
 

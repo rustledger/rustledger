@@ -256,6 +256,62 @@ impl Executor<'_> {
         }
     }
 
+    /// BQL's `repr(x)`: Python's `repr()` of the value, as bean-query 0.2.0
+    /// gives it (#3583). NULL for NULL, as there.
+    ///
+    /// `Decimal('10')`, `'Assets:Cash'`, `datetime.date(2024, 1, 2)`, `1`,
+    /// `True`, `frozenset({'t1'})`, `relativedelta(months=+1)`; an amount, a
+    /// position and an inventory are what `str()` gives, as beancount's
+    /// classes repr as they print (`10 USD`, `(10 USD)`).
+    ///
+    /// A whole-number metadata value (`n: 12`) is `12`: rledger's parser
+    /// reads it as an integer, where beancount 3 reads `Decimal('12')`
+    /// (compatibility.md Q-32).
+    ///
+    /// Two deliberate differences (Q-32 too): a set's elements
+    /// are in sorted order, where Python's is its hash order, which differs
+    /// from run to run; and a metadata map or an entry reads as its cell
+    /// does, as `str()` gives it (Q-11), where bean-query dumps the Python
+    /// object, `{'filename': ..., 'lineno': 8, ...}` and `Transaction(meta=...,
+    /// postings=[...])`, with keys beancount adds for itself.
+    pub(crate) fn value_to_repr(val: &Value) -> Value {
+        let repr = match val {
+            Value::Null => return Value::Null,
+            Value::String(s) => python_str_repr(s),
+            Value::Number(n) => format!("Decimal('{}')", rustledger_core::decimal::python_str(*n)),
+            Value::Integer(i) => i.to_string(),
+            Value::Boolean(b) => if *b { "True" } else { "False" }.to_string(),
+            Value::Date(d) => format!("datetime.date({}, {}, {})", d.year(), d.month(), d.day()),
+            Value::StringSet(items) => {
+                let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
+                items.sort_unstable();
+                python_frozenset(items.into_iter().map(python_str_repr))
+            }
+            // A literal list, `('a', 'b')`, which only `IN` takes here, is a
+            // Python list in bean-query, in the order written.
+            Value::Set(items) => {
+                let items: Vec<String> = items
+                    .iter()
+                    .map(|item| match Self::value_to_repr(item) {
+                        Value::String(s) => s,
+                        _ => "None".to_string(),
+                    })
+                    .collect();
+                format!("[{}]", items.join(", "))
+            }
+            Value::Interval(interval) => python_relativedelta(interval),
+            Value::Amount(_)
+            | Value::Position(_)
+            | Value::Inventory(_)
+            | Value::Metadata(_)
+            | Value::Object(_)
+            | Value::TableMeta(_) => {
+                return Self::value_to_str(val).unwrap_or(Value::Null);
+            }
+        };
+        Value::String(repr)
+    }
+
     /// Convert a Value to integer.
     pub(crate) fn value_to_int(val: &Value) -> Result<Value, QueryError> {
         use rust_decimal::prelude::ToPrimitive;
@@ -333,6 +389,100 @@ impl Executor<'_> {
         }
         Ok(Value::Null)
     }
+}
+
+/// Python's `repr()` of a `str`: in single quotes, or in double quotes
+/// when it holds a single quote and no double one, with backslash escapes
+/// for the backslash, the quote, `\t`, `\n`, `\r` and any character Python
+/// does not print (`\x07`, `\u200b`).
+///
+/// Which non-ASCII characters Python prints is its Unicode database's
+/// call (`str.isprintable`); this takes the control characters, the
+/// separators other than a space, and the invisible format characters as
+/// unprintable, which covers what a ledger string holds.
+fn python_str_repr(s: &str) -> String {
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if !python_printable(c) => {
+                let code = u32::from(c);
+                if code < 0x100 {
+                    out.push_str(&format!("\\x{code:02x}"));
+                } else if code < 0x1_0000 {
+                    out.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    out.push_str(&format!("\\U{code:08x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// Whether Python's `repr()` writes `c` as itself: see [`python_str_repr`].
+const fn python_printable(c: char) -> bool {
+    if c == ' ' {
+        return true;
+    }
+    !(c.is_control()
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{feff}'
+        ))
+}
+
+/// Python's `repr()` of a `frozenset` whose elements' reprs are `items`.
+fn python_frozenset(items: impl Iterator<Item = String>) -> String {
+    let items: Vec<String> = items.collect();
+    if items.is_empty() {
+        "frozenset()".to_string()
+    } else {
+        format!("frozenset({{{}}})", items.join(", "))
+    }
+}
+
+/// Python's `repr()` of the `dateutil.relativedelta` bean-query's
+/// `interval()` builds for `interval`: `relativedelta(days=+1)`, a week as
+/// seven days, a quarter (an rledger unit) as three months, and twelve
+/// months or more carried into years, as `relativedelta` normalizes them
+/// (`relativedelta(years=+1, months=+2)`). `relativedelta()` for zero.
+fn python_relativedelta(interval: &super::super::types::Interval) -> String {
+    use super::super::types::IntervalUnit;
+    let count = i128::from(interval.count);
+    let (years, months, days) = match interval.unit {
+        IntervalUnit::Day => (0, 0, count),
+        IntervalUnit::Week => (0, 0, count * 7),
+        IntervalUnit::Month => (count / 12, count % 12, 0),
+        IntervalUnit::Quarter => ((count * 3) / 12, (count * 3) % 12, 0),
+        IntervalUnit::Year => (count, 0, 0),
+    };
+    let fields: Vec<String> = [("years", years), ("months", months), ("days", days)]
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(name, n)| format!("{name}={n:+}"))
+        .collect();
+    format!("relativedelta({})", fields.join(", "))
 }
 
 #[cfg(test)]

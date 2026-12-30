@@ -2913,6 +2913,10 @@ impl<'a> Executor<'a> {
                 Self::require_args_count(name_upper, args, 1)?;
                 Self::value_to_str(&args[0])
             }
+            "REPR" => {
+                Self::require_args_count(name_upper, args, 1)?;
+                Ok(Self::value_to_repr(&args[0]))
+            }
             "INT" => {
                 Self::require_args_count(name_upper, args, 1)?;
                 Self::value_to_int(&args[0])

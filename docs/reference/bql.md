@@ -202,6 +202,19 @@ quarter is `2024-Q1`), `units(position) = units(position)` is
 metadata map is named `metadata` there (`entry.meta = entry.meta` is
 `equal(metadata, metadata)`), the `meta` column `dict`.
 
+An arithmetic expression has its type before any row is read too, the one
+bean-query's operators give it: `+`, `-`, `*` and `%` of two integers give
+an integer, any other mix of integers and decimals (and `/` of any two
+numbers) a decimal, `'a' + 'b'` is the string `ab`, `date + 1` and `date -
+1` a date, `date - date` an integer, a date and an `interval()` a date. So
+`number * 2 = 'x'` is refused as `number = 'x'` is, `equal(decimal, str)`.
+Arithmetic on any other pair of types is refused the same way, with
+bean-query's message: `TRUE + 1` is `operator "add(bool, int)" not
+supported` (a boolean is no number to `+`, though `-TRUE` is `-1`), `number
++ NULL` is `add(decimal, NULL)`, `units(position) * 2` is `mul(amount,
+int)`, and `-'x'` is `operator "neg(str)" not supported`. One rledger
+extension: a whole-valued decimal counts days too, `date + 30.0`.
+
 `x BETWEEN a AND b` takes the same types: three numbers, three dates or
 three strings. `date BETWEEN '2024-01-01' AND '2024-12-31'` is refused with
 `operator "date BETWEEN str AND str" not supported`; write the dates bare.
@@ -216,7 +229,11 @@ value instead (`object BETWEEN int AND int`): rledger reads `entry_meta('n')
 BETWEEN 1 AND 10` as `entry_meta('n') >= 1 AND entry_meta('n') <= 10`. Two
 metadata values are not compared with each other (`meta('a') = meta('b')`):
 convert one first, `str(meta('a')) = meta('b')`. `IN` is not checked: a
-value of another type is simply not a member.
+value of another type is simply not a member. Arithmetic converts a metadata
+value the same way: `entry_meta('n') + 1` adds the number, NULL where `n` is
+not one, and `entry_meta('n') + 'x'` joins its text. bean-query does not
+convert one for `-`, so `-meta('n')` is refused (`neg(object)`): write `0 -
+meta('n')` or `neg(decimal(meta('n')))`.
 
 ### String Matching
 
@@ -536,6 +553,15 @@ prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,
 reads as its cell does (`t1, t2`, `{key: value}`), where bean-query prints the
 Python repr (`frozenset({'t1'})`).
 
+`repr(x)` is Python's `repr()` of the value, as in bean-query:
+`Decimal('10')`, `'Assets:Cash'`, `datetime.date(2024, 1, 2)`, `1`, `True`,
+`frozenset({'t1'})` and `relativedelta(months=+1)` for an interval; an amount, a position or an
+inventory reads as `str()` gives it (`10 USD`), as beancount's classes print.
+`NULL` stays `NULL`. Two differences: a set lists its elements sorted, where
+Python's order changes from run to run, and a metadata map or an `entry`
+reads as `str()` gives it, where bean-query dumps the Python object
+(compatibility.md Q-32).
+
 ### Date Functions
 
 | Function | Description | Example |
@@ -603,6 +629,7 @@ and NULL when there are several.
 | Function | Description |
 |----------|-------------|
 | `length(str)` | String length |
+| `repr(x)` | Python's `repr()` of any value: `Decimal('10')`, `'Assets:Cash'` |
 | `upper(str)` | Convert to uppercase |
 | `lower(str)` | Convert to lowercase |
 | `root(account, n)` | First n account segments |

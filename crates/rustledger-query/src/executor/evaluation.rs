@@ -880,7 +880,9 @@ pub(super) fn check_static_types<'e>(
         {
             refused = Some(no_such_attribute(type_name, name));
         } else if let Expr::BinaryOp(op) = expr {
-            refused = refuse_comparison(op, columns);
+            refused = refuse_comparison(op, columns).or_else(|| arithmetic_type(op, columns).err());
+        } else if let Expr::UnaryOp(op) = expr {
+            refused = negation_type(op, columns).err();
         } else if let Expr::Between { value, low, high } = expr {
             refused = refuse_between(value, low, high, columns);
         }
@@ -889,6 +891,84 @@ pub(super) fn check_static_types<'e>(
         super::visit_expr_post_order(expr, &mut note);
     }
     refused.map_or(Ok(()), Err)
+}
+
+/// bean-query's name of an arithmetic operator (its AST class,
+/// lower-cased), or `None` for an operator that is not arithmetic.
+const fn arithmetic_name(op: BinaryOperator) -> Option<&'static str> {
+    Some(match op {
+        BinaryOperator::Add => "add",
+        BinaryOperator::Sub => "sub",
+        BinaryOperator::Mul => "mul",
+        BinaryOperator::Div => "div",
+        BinaryOperator::Mod => "mod",
+        _ => return None,
+    })
+}
+
+/// The type of an arithmetic operation (`+ - * / %`) before any row is read,
+/// as bean-query's compiler gives it ([`super::signatures::binary_operator_type`],
+/// #3583): `number * 2` is a `decimal`, so `number * 2 = 'x'` is refused as
+/// `number = 'x'` is. `Ok(None)` when `op` is no arithmetic operation, or an
+/// operand's type is not known here ([`comparison_type`]), which leaves it to
+/// run.
+///
+/// # Errors
+///
+/// [`QueryError::OperatorNotSupported`] for an operation bean-query has no
+/// signature for, naming its operand types as it does: `TRUE + 1` is
+/// `operator "add(bool, int)" not supported`, `number + NULL` is
+/// `add(decimal, NULL)`. Here these failed per row ("arithmetic requires
+/// numeric values") or, with a NULL, answered NULL.
+fn arithmetic_type(
+    op: &crate::ast::BinaryOp,
+    columns: &ColumnTypes<'_>,
+) -> Result<Option<&'static str>, QueryError> {
+    let Some(name) = arithmetic_name(op.op) else {
+        return Ok(None);
+    };
+    let (Some(left), Some(right)) = (
+        comparison_type(&op.left, columns),
+        comparison_type(&op.right, columns),
+    ) else {
+        return Ok(None);
+    };
+    super::signatures::binary_operator_type(name, left, right)
+        .map(Some)
+        .map_err(|(left, right)| QueryError::OperatorNotSupported {
+            op: name.to_string(),
+            left: left.to_string(),
+            right: right.to_string(),
+        })
+}
+
+/// The type of `-x` before any row is read, as bean-query's compiler gives
+/// it ([`super::signatures::unary_operator_type`], #3583): `x`'s, an `int`
+/// for a `bool`. `Ok(None)` when `op` is no negation or `x`'s type is not
+/// known here.
+///
+/// # Errors
+///
+/// [`QueryError::UnaryOperatorNotSupported`] for a negation of any other
+/// type, as bean-query refuses it: `-'x'` is `operator "neg(str)" not
+/// supported`, and so are `-NULL` (`neg(NULL)`) and the negation of a
+/// metadata value, which it does not cast (`neg(object)`).
+fn negation_type(
+    op: &crate::ast::UnaryOp,
+    columns: &ColumnTypes<'_>,
+) -> Result<Option<&'static str>, QueryError> {
+    if op.op != crate::ast::UnaryOperator::Neg {
+        return Ok(None);
+    }
+    let Some(operand) = comparison_type(&op.operand, columns) else {
+        return Ok(None);
+    };
+    super::signatures::unary_operator_type("neg", operand)
+        .map(Some)
+        .ok_or_else(|| QueryError::UnaryOperatorNotSupported {
+            op: "neg".to_string(),
+            operand: operand.to_string(),
+        })
 }
 
 /// bean-query's name of a comparison operator (its AST class, lower-cased),
@@ -938,9 +1018,11 @@ pub(super) fn is_untyped(expr: &Expr) -> bool {
 /// `NULL`), `bool` for a comparison or a logical operation, a column's or an
 /// attribute's declared type ([`static_type`]), and a function's result
 /// type as bean-query's function registry gives it for its arguments' types
-/// ([`super::signatures::function_type`], #3581). `None` when it is not
-/// known here (arithmetic, a function result that depends on an argument
-/// whose type is not known), which leaves the comparison to run.
+/// ([`super::signatures::function_type`], #3581), and an arithmetic
+/// operation's as bean-query's operator registry gives it
+/// ([`arithmetic_type`], [`negation_type`], #3583). `None` when it is not
+/// known here (a function result that depends on an argument whose type is
+/// not known, arithmetic on one), which leaves the comparison to run.
 ///
 /// Not `id`: its type is `int` here and `str` there (a hash), so judging it
 /// would refuse `id = 'x'`, which bean-query runs. Not a double-quoted
@@ -963,11 +1045,12 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
         }),
         Expr::Paren(inner) => comparison_type(inner, columns),
         Expr::UnaryOp(op) => match op.op {
-            UnaryOperator::Neg => {
-                comparison_type(&op.operand, columns).filter(|t| matches!(*t, "int" | "decimal"))
-            }
+            UnaryOperator::Neg => negation_type(op, columns).ok().flatten(),
             UnaryOperator::Not | UnaryOperator::IsNull | UnaryOperator::IsNotNull => Some("bool"),
         },
+        Expr::BinaryOp(op) if arithmetic_name(op.op).is_some() => {
+            arithmetic_type(op, columns).ok().flatten()
+        }
         Expr::BinaryOp(op) => matches!(
             op.op,
             BinaryOperator::Eq

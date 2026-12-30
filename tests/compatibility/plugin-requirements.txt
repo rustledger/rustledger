@@ -2,12 +2,28 @@
 # oracle environment that runs beancount over the corpus (`compat.yml`: the
 # compatibility-test and semantic-parity jobs). Without them beancount fails
 # to import the plugin and the ledger has no verdict, so the plugin is never
-# compared (#3234). Pinned to immutable commits where installed from git, so
-# an upstream commit cannot turn CI red; bump deliberately.
-beanahead
-tariochbctools
-beancount_plugin_utils
-beancount-share
+# compared (#3234).
+#
+# Every requirement is pinned: a PyPI package to an exact version (`==`), a
+# git one to an immutable commit. The corpus baselines are strict (#3557), so
+# an unpinned plugin's new upstream release could move a verdict, or turn CI
+# red, with no change in this repository.
+#
+# To bump one, change its pin here and re-pin any verdict that moves in the
+# same PR (the parity manifests' `--update`, tests/baselines/README.md); the
+# PR's semantic-parity and compatibility jobs show what moved.
+# tariochbctools 1.7.1 is its last release that installs on the jobs'
+# Python 3.11 (1.8.0 needs Python >= 3.12).
+#
+# The plugins' own dependencies are left unpinned: beancount and beanquery
+# are pinned by both jobs' install lines (`BEANCOUNT_VERSION` /
+# `BEANQUERY_VERSION` in compat.yml), and of the rest only python-dateutil
+# reaches the oracle (beanquery's date functions), held below 3 by
+# blockcypher's `<3.0.0`.
+beanahead==0.5.2
+tariochbctools==1.7.1
+beancount_plugin_utils==0.0.4
+beancount-share==0.1.11
 # Includes the box_accrual plugin (added upstream in 6d67ce6cbdb5, #990).
 beancount_reds_plugins @ git+https://github.com/redstreet/beancount_reds_plugins@c94911f15ddb8776eac8280e6688ead578aaf344
 beancount_lazy_plugins @ git+https://github.com/Evernight/beancount-lazy-plugins@1a685eddbd5e15e420fdf93604506eed6ca94c45

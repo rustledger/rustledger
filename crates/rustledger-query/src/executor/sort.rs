@@ -65,9 +65,7 @@ impl Executor<'_> {
                 Expr::Literal(Literal::Integer(n)) => {
                     let n = *n;
                     if n < 1 || (n as usize) > visible_cols {
-                        return Err(QueryError::Evaluation(format!(
-                            "ORDER BY position {n} is out of range (1..={visible_cols})"
-                        )));
+                        return Err(QueryError::OrderByInvalidIndex(n.to_string()));
                     }
                     (n as usize) - 1
                 }

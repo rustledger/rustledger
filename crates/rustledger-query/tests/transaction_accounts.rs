@@ -143,7 +143,7 @@ fn test_account_sets_in_grouping_having_and_hidden_ordering() {
     let having = executor
         .execute(
             &parse(
-                "SELECT accounts, count(*) GROUP BY accounts HAVING 'Expenses:Food' IN accounts",
+                "SELECT accounts, count(*) GROUP BY accounts HAVING count(*) > 0 AND 'Expenses:Food' IN accounts",
             )
             .unwrap(),
         )

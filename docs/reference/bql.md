@@ -168,7 +168,7 @@ SELECT date, currency, amount FROM #prices
 
 The filter expression comes first, as in beanquery: `FROM year = 2024 OPEN ON 2024-01-01`. The summary, conversion and transfer entries are the ones bean-query books, with its narrations (`Conversion for (-11.0 USD, 10 EUR)`), numbers at its scale and entries in its order. Each residual and earning is computed exactly, so a remainder that rounding would lose is booked rather than dropped. The account names come from the [account-name options](options.md#account-name-options). `PRINT` prints these entries; see [PRINT](#print).
 
-`FROM #name` reads one of the system tables instead of the postings: `#postings`, `#entries`, `#transactions`, `#accounts`, `#balances`, `#commodities`, `#documents`, `#events`, `#notes` and `#prices`. In the `rledger query` shell, `.describe <table>` lists a table's columns. `FROM` also takes a [subquery](#subqueries), or the name of a table `CREATE TABLE` made earlier in the same session (the query shell, a WASM ledger, or the FFI component's `session`).
+`FROM #name` reads one of the system tables instead of the postings: `#postings`, `#entries`, `#transactions`, `#accounts`, `#balances`, `#commodities`, `#documents`, `#events`, `#notes` and `#prices`. In the `rledger query` shell, `.describe <table>` lists a table's columns. `SELECT *` reads a table's columns as bean-query's `*` does, which is not always all of them: `SELECT * FROM #accounts` is `account`, `open` and `close`, and the `currencies` and `booking` columns, rledger's own copies of `open.currencies` and `open.booking`, are read by name. `FROM` also takes a [subquery](#subqueries), or the name of a table `CREATE TABLE` made earlier in the same session (the query shell, a WASM ledger, or the FFI component's `session`).
 
 ## WHERE Clause
 
@@ -316,6 +316,12 @@ A name in `GROUP BY` names a SELECT alias only if it is that alias as written, a
 
 Every column of a grouped query that is not an aggregate must be one of its groups, as in bean-query: a `GROUP BY` item names it by position, by its column name, or by being the same expression (parentheses and the case of a function name aside). Otherwise the query is an error, naming each column missing: `SELECT account, sum(position) GROUP BY year` fails with `all non-aggregates must be covered by GROUP-BY clause in aggregate query: the following targets are missing: "account"`, as a year's total has no one account. The same holds for an `ORDER BY` expression that is no SELECT column, which the message names `"None"`: `SELECT account, sum(position) GROUP BY account ORDER BY date` is an error. Add the column to `GROUP BY` (`GROUP BY year, account`), or aggregate it (`first(date)`, `max(date)`). A function of a group is not one itself: `SELECT account, length(account), count(*) GROUP BY account` needs `GROUP BY account, 2`. Without `GROUP BY`, a query with an aggregate groups by every non-aggregate column (`SELECT account, sum(position)` is `… GROUP BY account`), so only an `ORDER BY` can miss.
 
+A SELECT column that holds an aggregate may not also read a column outside it, as in bean-query: `SELECT account, number + sum(number) GROUP BY account` fails with `mixed aggregates and non-aggregates are not allowed`, since `number` has no one value per group (rledger used to read the group's first row). The column counts even under a function (`length(account) + count(*)`); a constant (`sum(number) + 1`) and a column inside the aggregate (`sum(number + 1)`) do not.
+
+### HAVING
+
+`HAVING` filters the groups, and must be an aggregate expression, as in bean-query: `… GROUP BY account HAVING account = 'Assets:Cash'` fails with `the HAVING clause must be an aggregate expression`. Filter on a group with `WHERE`, or beside an aggregate: `HAVING count(*) > 0 AND account = 'Assets:Cash'`. A name in `HAVING` outside its aggregates is the group's value of the SELECT column of that name or alias, so an alias of an aggregate makes the clause an aggregate one (`SELECT account, count(*) AS n … HAVING n > 1`, which bean-query refuses as an unknown column). A column that is no SELECT column is an error there (`HAVING reads "number" outside an aggregate, and it is not a SELECT column: it has no one value per group`), and so is one under a function unless the SELECT column is that column itself. bean-query runs `HAVING sum(number) > number`, but reads `number` off the last posting it scanned, the same posting for every group, so its answer depends on the ledger's order; rledger refuses it (compatibility Q-29).
+
 ## ORDER BY Clause
 
 ```sql
@@ -328,7 +334,12 @@ ORDER BY year(date), month(date)
 
 /* By expression */
 ORDER BY sum(position) DESC
+
+/* By position (1-indexed) */
+ORDER BY 2 DESC
 ```
+
+A position that is no SELECT column, `0` included, is an error, as in bean-query: `SELECT account ORDER BY 5` fails with `invalid ORDER-BY column index 5`.
 
 Amounts sort by currency, then number, so each currency's values stay
 together: `-5.00 EUR`, `5.00 EUR`, `-5 USD`, `5 USD`. Positions sort by units

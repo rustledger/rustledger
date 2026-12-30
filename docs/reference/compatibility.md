@@ -936,13 +936,21 @@ a posting that does not reduce a lot (a purchase, a sale under NONE, or one
 opening a short), where no step of beancount's rule resolves the currency,
 still takes the currency rustledger infers from the other postings, where
 beancount refuses (`Failed to categorize posting`). No gain lands in two
-currencies there.
+currencies there. The other postings include a sale in the same transaction,
+whose cost comes from its lot: `-10 HOOL {}` out of a USD lot beside
+`10 HOOL {}` into another account books the purchase at that USD cost. Where
+nothing in the transaction names a currency at all (`10 HOOL {}` beside
+`5 HOOL {}`, or `{2024-01-01}`, `{"label"}`, `{100}`), there is nothing to
+infer: rustledger refuses the posting as beancount does (`cannot infer the
+cost currency of the ... posting`), rather than book the lots without a cost
+and accept a transaction that balances nothing (#3580).
 
 Pinned by `test_parse_reports_a_cost_and_price_currency_mismatch`
-(`crates/rustledger-parser/tests/stray_char_matrix.rs`) and by
+(`crates/rustledger-parser/tests/stray_char_matrix.rs`), by
 `crates/rustledger-booking/tests/cost_currency_2571.rs`
 (`an_unresolved_empty_cost_sells_by_the_accounts_method`,
-`the_commoditys_own_postings_do_not_name_its_cost_currency`).
+`the_commoditys_own_postings_do_not_name_its_cost_currency`) and by
+`crates/rustledger-loader/tests/empty_cost_no_currency_3580.rs`.
 
 ### 18. Total Prices and Total Costs That Do Not Divide Evenly
 

@@ -772,6 +772,7 @@ mod tests {
             I::AmbiguousInferredCostCurrency {
                 candidates: "EUR, USD".into(),
             },
+            I::UnresolvedCostCurrency { account: acct() },
             I::UnsolvableUnits {
                 account: acct(),
                 reason: "r",

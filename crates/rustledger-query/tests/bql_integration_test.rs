@@ -7076,7 +7076,7 @@ fn postings_table_materializes_balances_when_the_query_needs_them() {
     let directives = make_test_directives();
 
     let filtered = execute_query(
-        "SELECT account FROM #postings WHERE account_balance != 0",
+        "SELECT account FROM #postings WHERE account_balance IS NOT NULL",
         &directives,
     );
     assert!(

@@ -1196,7 +1196,7 @@ impl Executor<'_> {
                 //     regardless of the SELECT list, so the TABLE is the
                 //     output. Gating on `output_references_column` released
                 //     the snapshot before the row was built, and
-                //     `WHERE account_balance != 0` then matched nothing.
+                //     `WHERE account_balance IS NOT NULL` then matched nothing.
                 //
                 // A wildcard reads neither: this table's `SELECT *` is the
                 // default source's `WILDCARD_COLUMNS` (#2829), which excludes

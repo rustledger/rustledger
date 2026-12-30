@@ -165,16 +165,7 @@ impl<'a> Executor<'a> {
                     .unwrap_or_else(|| self.target_header(target));
                 known(&target.expr)?;
                 let aggregate = Self::is_aggregate_expr(&target.expr);
-                // A column read beside an aggregate (`number + sum(number)`)
-                // has no one value per group: rledger read the group's first
-                // row (#3573). bean-query refuses it as it compiles each
-                // target (`_compile_targets`), a constant beside an aggregate
-                // (`sum(number) + 1`) being fine.
-                if aggregate && !Self::columns_outside_aggregates(&target.expr).is_empty() {
-                    return Err(QueryError::Aggregation(
-                        "mixed aggregates and non-aggregates are not allowed".to_string(),
-                    ));
-                }
+                Self::refuse_mixed_target(&target.expr)?;
                 targets.push((target.expr.clone(), Some(name), aggregate));
             }
         }
@@ -328,6 +319,29 @@ impl<'a> Executor<'a> {
             ))),
             None => Ok(()),
         }
+    }
+
+    /// Refuse a target that reads a column beside an aggregate (`number +
+    /// sum(number)`): it has no one value per group, and rledger read the
+    /// group's first row (#3573). bean-query refuses it as it compiles each
+    /// target (`_compile_targets`), a constant beside an aggregate
+    /// (`sum(number) + 1`) being fine.
+    ///
+    /// Called target by target where the targets' other compile-time checks
+    /// run (`execute_select_with_origins`), so an earlier target's refusal
+    /// comes before a later target's, and before the WHERE clause's, as
+    /// there; and by [`Self::check_group_by_coverage`].
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError::Aggregation`] for a mixed target.
+    pub(super) fn refuse_mixed_target(expr: &Expr) -> Result<(), QueryError> {
+        if Self::is_aggregate_expr(expr) && !Self::columns_outside_aggregates(expr).is_empty() {
+            return Err(QueryError::Aggregation(
+                "mixed aggregates and non-aggregates are not allowed".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// The columns `expr` reads outside its aggregates, each with whether a
@@ -1093,7 +1107,7 @@ impl<'a> Executor<'a> {
                 }
                 let right = self.evaluate_aggregate_expr(&op.right, group)?;
                 // Re-evaluate with computed values
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_aggregate_expr(&op.operand, group)?;
@@ -1203,7 +1217,7 @@ impl<'a> Executor<'a> {
                     return Ok(value);
                 }
                 let right = self.evaluate_having_expr(&op.right, row, col_map, alias_map, group)?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_having_expr(&op.operand, row, col_map, alias_map, group)?;
@@ -1585,7 +1599,7 @@ impl<'a> Executor<'a> {
                     return Ok(value);
                 }
                 let right = self.evaluate_aggregate_table_expr(&op.right, group, column_map)?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_aggregate_table_expr(&op.operand, group, column_map)?;
@@ -1665,7 +1679,7 @@ impl<'a> Executor<'a> {
                 let right = self.evaluate_having_table_expr(
                     &op.right, row, col_map, alias_map, group, column_map,
                 )?;
-                self.binary_op_on_values(op.op, &left, &right)
+                self.binary_op_on_operands(op, &left, &right)
             }
             Expr::UnaryOp(op) => {
                 let val = self.evaluate_having_table_expr(

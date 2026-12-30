@@ -183,6 +183,19 @@ WHERE date <= 2024-12-31
 WHERE date != 2024-01-15
 ```
 
+The two sides must be comparable, as in bean-query: numbers (integers and
+decimals in any mix), two dates, or two strings. A date is written bare,
+`2024-01-15`; a quoted `'2024-01-15'` is a string, and `date = '2024-01-15'`
+is refused before any row is read, with bean-query's message: `operator
+"equal(date, str)" not supported`. So are `year = '2024'` and `number < '5'`.
+
+A metadata value (`meta('k')`, `entry_meta('k')`, `any_meta('k')`,
+`entry.meta['k']`) has no type until it is read, so it is converted to the
+other side's type first, as bean-query converts it: `entry_meta('check') =
+'1234'` matches `check: 1234` as well as `check: "1234"`, and
+`meta('n') < 100` is NULL (not an error) on a posting whose `n` is not a
+number. `IN` is not checked: a value of another type is simply not a member.
+
 ### String Matching
 
 ```sql
